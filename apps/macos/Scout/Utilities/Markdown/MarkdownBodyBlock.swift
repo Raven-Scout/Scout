@@ -8,7 +8,16 @@ nonisolated struct MarkdownTask: Equatable, Sendable {
     var depth: Int = 0
 }
 
-/// A structural block of a markdown body: headings, task lists, quotes,
+/// One item of a plain list: `- text`, `* text`, `+ text`, or `1. text` / `1) text`. `marker` is the
+/// ordered item's number as written ("3.", "2)"), nil for a bullet. `depth` is its nesting level (0 at the
+/// top), from its indent.
+nonisolated struct MarkdownListItem: Equatable, Sendable {
+    let marker: String?
+    let text: String
+    var depth: Int = 0
+}
+
+/// A structural block of a markdown body: headings, task lists, plain lists, quotes,
 /// prose paragraphs and fenced code. Inline markup (bold, links,
 /// `[[wikilinks]]`) stays in the text and is rendered by `InlineMarkdownText`;
 /// markup it can't render (math, a stray `**`) is rewritten first by
@@ -20,6 +29,8 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     /// Consecutive task-list lines, in order.
     case tasks([MarkdownTask])
+    /// Consecutive plain list items, bulleted or numbered, in order.
+    case list([MarkdownListItem])
     /// Consecutive `>` lines, without their markers; paragraphs inside are
     /// separated by a blank line. A callout (`> [!note] Title`) carries its
     /// kind, lowercased, and its title (the kind, capitalised, when the line
@@ -33,6 +44,12 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     private static let taskRe = try! NSRegularExpression(
         pattern: #"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\][ \t]+(\S.*)$"#
     )
+    /// `- text`, `* text`, `+ text`, `1. text`, `1) text`, at any indent. A task line is matched first.
+    private static let listRe = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$"#
+    )
+    /// A thematic break: three or more `-`, `*` or `_`, spaces between allowed (`---`, `- - -`). Not a list.
+    private static let ruleRe = try! NSRegularExpression(pattern: #"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$"#)
     /// `> text`, up to three spaces in. Nested markers (`> > text`) are peeled too.
     private static let quoteRe = try! NSRegularExpression(pattern: #"^ {0,3}>"#)
     /// `[!warning]`, `[!note]+ Title`: the first line of a callout.
@@ -44,6 +61,9 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         var proseBuffer: [String] = []
         var codeBuffer: [String] = []
         var taskBuffer: [MarkdownTask] = []
+        var listBuffer: [MarkdownListItem] = []
+        /// The line before was blank: an indented line then is not a continuation of the item above.
+        var afterBlank = false
         var quoteBuffer: [String] = []
         var codeLanguage: String?
         var inCode = false
@@ -56,6 +76,10 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         func flushTasks() {
             if !taskBuffer.isEmpty { blocks.append(.tasks(nested(taskBuffer))) }
             taskBuffer.removeAll(keepingCapacity: true)
+        }
+        func flushList() {
+            if !listBuffer.isEmpty { blocks.append(.list(nestedItems(listBuffer))) }
+            listBuffer.removeAll(keepingCapacity: true)
         }
         func flushQuote() {
             if !quoteBuffer.isEmpty, let q = quote(from: quoteBuffer) { blocks.append(q) }
@@ -73,6 +97,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
                 } else {
                     flushQuote()
                     flushTasks()
+                    flushList()
                     flushProse()
                     let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                     codeLanguage = lang.isEmpty ? nil : lang
@@ -83,6 +108,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             if inCode { codeBuffer.append(line); continue }
             if let inner = quoteContent(of: line) {
                 flushTasks()
+                flushList()
                 flushProse()
                 quoteBuffer.append(inner)
                 continue
@@ -90,13 +116,32 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             // A quote ends at the first line without a `>`, blank or not.
             flushQuote()
             if let task = task(in: line) {
+                flushList()
                 flushProse()
                 taskBuffer.append(task)
                 continue
             }
-            // A blank line inside a task list doesn't end it; anything else does.
-            if trimmed.isEmpty && !taskBuffer.isEmpty { continue }
+            if let item = listItem(in: line) {
+                flushTasks()
+                flushProse()
+                listBuffer.append(item)
+                afterBlank = false
+                continue
+            }
+            // A blank line inside a list doesn't end it; anything else does, but an indented line right under
+            // an item is more of that item's text.
+            if trimmed.isEmpty && !(taskBuffer.isEmpty && listBuffer.isEmpty) {
+                afterBlank = true
+                continue
+            }
+            if !listBuffer.isEmpty, !afterBlank, line.first == " " || line.first == "\t", let last = listBuffer.last {
+                listBuffer[listBuffer.count - 1] = MarkdownListItem(
+                    marker: last.marker, text: last.text + " " + InlineMarkupCleanup.clean(trimmed), depth: last.depth)
+                continue
+            }
+            afterBlank = false
             flushTasks()
+            flushList()
             if let heading = heading(in: line) {
                 flushProse()
                 blocks.append(heading)
@@ -108,6 +153,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         if inCode { blocks.append(.code(language: codeLanguage, code: codeBuffer.joined(separator: "\n"))) }
         flushQuote()
         flushTasks()
+        flushList()
         flushProse()
         return blocks
     }
@@ -144,6 +190,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         case .prose(let t), .heading(_, let t): return t.count
         case .code(_, let c): return c.count
         case .tasks(let tasks): return tasks.reduce(0) { $0 + $1.text.count }
+        case .list(let items): return items.reduce(0) { $0 + $1.text.count }
         case .quote(_, let title, let text): return (title?.count ?? 0) + text.count
         }
     }
@@ -165,6 +212,15 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
                 kept.append(task)
             }
             return kept.isEmpty ? nil : .tasks(kept)
+        case .list(let items):
+            var kept: [MarkdownListItem] = []
+            var used = 0
+            for item in items {
+                used += item.text.count
+                if used > limit { break }
+                kept.append(item)
+            }
+            return kept.isEmpty ? nil : .list(kept)
         case .quote(let kind, let title, let text):
             let room = limit - (title?.count ?? 0)
             guard room > 0 else { return nil }
@@ -190,6 +246,21 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         let indent = ns.substring(with: m.range(at: 1)).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
         let text = InlineMarkupCleanup.clean(ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces))
         return MarkdownTask(checked: ns.substring(with: m.range(at: 2)) != " ", text: text, depth: indent)
+    }
+
+    private static func listItem(in line: String) -> MarkdownListItem? {
+        let ns = line as NSString
+        let whole = NSRange(location: 0, length: ns.length)
+        guard ruleRe.firstMatch(in: line, range: whole) == nil,
+              let m = listRe.firstMatch(in: line, range: whole) else { return nil }
+        // `depth` holds the indent width (a tab counts 4) until `nestedItems` ranks it.
+        let indent = ns.substring(with: m.range(at: 1)).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+        let marker = ns.substring(with: m.range(at: 2))
+        let raw = ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
+        // An empty task box (`- [ ]` with no text) is not an item: it stays the text it is.
+        if raw == "[ ]" || raw.lowercased() == "[x]" { return nil }
+        let text = InlineMarkupCleanup.clean(raw)
+        return MarkdownListItem(marker: marker.first?.isNumber == true ? marker : nil, text: text, depth: indent)
     }
 
     /// The text of a `>` line with every leading marker (and the one space
@@ -242,6 +313,17 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             let level = open.count
             open.append(t.depth)
             return MarkdownTask(checked: t.checked, text: t.text, depth: level)
+        }
+    }
+
+    /// Indent widths to nesting levels, as `nested` ranks tasks.
+    private static func nestedItems(_ items: [MarkdownListItem]) -> [MarkdownListItem] {
+        var open: [Int] = []
+        return items.map { item in
+            while let last = open.last, last >= item.depth { open.removeLast() }
+            let level = open.count
+            open.append(item.depth)
+            return MarkdownListItem(marker: item.marker, text: item.text, depth: level)
         }
     }
 

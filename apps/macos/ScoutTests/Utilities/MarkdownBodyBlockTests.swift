@@ -117,9 +117,10 @@ struct MarkdownBodyBlockTests {
         ])
     }
 
-    @Test func aPlainBulletOrALinkIsNotATask() {
+    @Test func aPlainBulletOrALinkIsAListItemNotATask() {
         #expect(MarkdownBodyBlock.blocks(from: "- plain bullet\n- [a link](https://example.com)")
-                == [.prose("- plain bullet\n- [a link](https://example.com)")])
+                == [.list([MarkdownListItem(marker: nil, text: "plain bullet"),
+                           MarkdownListItem(marker: nil, text: "[a link](https://example.com)")])])
     }
 
     @Test func aTaskKeepsAnAliasedWikilinkForTheInlineRenderer() {
@@ -256,5 +257,75 @@ struct MarkdownBodyBlockQuoteTests {
         #expect(MarkdownBodyView.calloutLabel(nil) == "Callout")
         #expect(MarkdownBodyView.accessibilityPrefix(kind: "warning") == "Warning: ")
         #expect(MarkdownBodyView.accessibilityPrefix(kind: nil) == "Quote: ")
+    }
+}
+
+@Suite("MarkdownBodyBlock lists")
+struct MarkdownBodyBlockListTests {
+    private func bullet(_ text: String, _ depth: Int = 0) -> MarkdownListItem {
+        MarkdownListItem(marker: nil, text: text, depth: depth)
+    }
+
+    @Test func aFlatListIsOneBlockOfItems() {
+        #expect(MarkdownBodyBlock.blocks(from: "Waiting on:\n- Sam's numbers\n* Priya's review\n+ The demo") == [
+            .prose("Waiting on:"),
+            .list([bullet("Sam's numbers"), bullet("Priya's review"), bullet("The demo")]),
+        ])
+    }
+
+    @Test func anOrderedListKeepsItsNumbers() {
+        #expect(MarkdownBodyBlock.blocks(from: "1. Draft the RFC\n2) Send it to Priya\n10. Ship") == [
+            .list([MarkdownListItem(marker: "1.", text: "Draft the RFC"),
+                   MarkdownListItem(marker: "2)", text: "Send it to Priya"),
+                   MarkdownListItem(marker: "10.", text: "Ship")]),
+        ])
+    }
+
+    @Test func aNestedListNestsByIndent() {
+        let body = "- Rollout\n  - Staging\n    - Smoke test\n  - Production\n- Follow-up"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .list([bullet("Rollout"), bullet("Staging", 1), bullet("Smoke test", 2), bullet("Production", 1),
+                   bullet("Follow-up")]),
+        ])
+        // Tabs nest too, one level per step.
+        #expect(MarkdownBodyBlock.blocks(from: "- Top\n\t1. Under it") == [
+            .list([bullet("Top"), MarkdownListItem(marker: "1.", text: "Under it", depth: 1)]),
+        ])
+    }
+
+    @Test func anItemKeepsItsInlineMarkupForTheRenderer() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Ask [[people/priya|Priya]] about **PROJ-1234** in `#ops`") == [
+            .list([bullet("Ask [[people/priya|Priya]] about **PROJ-1234** in `#ops`")]),
+        ])
+    }
+
+    @Test func anIndentedLineContinuesTheItemAboveAndABlankLineKeepsTheListTogether() {
+        let body = "- Sam sends the numbers\n  by Thursday\n\n- Priya reviews\nAfter the list."
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .list([bullet("Sam sends the numbers by Thursday"), bullet("Priya reviews")]),
+            .prose("After the list."),
+        ])
+    }
+
+    @Test func textThatOnlyLooksLikeAListStaysProse() {
+        #expect(MarkdownBodyBlock.blocks(from: "Waiting on Sam - he said Friday.\nIt was -1 degrees, 1.5 hours.")
+                == [.prose("Waiting on Sam - he said Friday.\nIt was -1 degrees, 1.5 hours.")])
+        #expect(MarkdownBodyBlock.blocks(from: "Before.\n\n---\n\nAfter.")
+                == [.prose("Before."), .prose("---"), .prose("After.")])
+        #expect(MarkdownBodyBlock.blocks(from: "- - -") == [.prose("- - -")])
+        #expect(MarkdownBodyBlock.blocks(from: "* * *") == [.prose("* * *")])
+    }
+
+    @Test func aTaskListAndAListAreApartBlocks() {
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n- Bring the slides") == [
+            .tasks([MarkdownTask(checked: false, text: "Book the room")]),
+            .list([bullet("Bring the slides")]),
+        ])
+    }
+
+    @Test func aListIsCutWithinItsBudget() {
+        let shown = MarkdownBodyBlock.prefix([.list([bullet("abc"), bullet("def")])], characters: 4)
+        #expect(shown.blocks == [.list([bullet("abc")])])
+        #expect(shown.truncated)
     }
 }

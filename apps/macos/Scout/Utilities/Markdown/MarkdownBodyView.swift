@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Renders a markdown body (an action item's context note) as a vertical stack of headings, task lists,
-/// quotes and callouts, prose paragraphs (inline markdown) and verbatim code
+/// plain lists, quotes and callouts, prose paragraphs (inline markdown) and verbatim code
 /// panels.
 struct MarkdownBodyView: View {
     /// The size and ink of the running text, and the headings over it.
@@ -42,6 +42,8 @@ struct MarkdownBodyView: View {
                     heading(level: level, text: text)
                 case .tasks(let tasks):
                     taskList(tasks)
+                case .list(let items):
+                    list(items)
                 case .quote(let kind, let title, let text):
                     quote(kind: kind, title: title, text: text)
                 }
@@ -79,6 +81,41 @@ struct MarkdownBodyView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(task.checked ? "Done" : "Not done")
             }
+        }
+    }
+
+    /// A plain list: each item a row with its marker (a bullet by depth, or the number as written) and its
+    /// text beside it, so a wrapped line hangs under the text, not the marker. Nested by depth.
+    private func list(_ items: [MarkdownListItem]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(item.marker ?? Self.bullet(depth: item.depth))
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Ink.p3)
+                        .frame(minWidth: item.marker == nil ? 10 : 18, alignment: .trailing)
+                        // A bullet says nothing; a number says where the item is.
+                        .accessibilityHidden(item.marker == nil)
+                    InlineMarkdownText(item.text)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(reading.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, CGFloat(item.depth) * 18)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    /// "•" at the top, "◦" one level in, "▪" deeper.
+    nonisolated static func bullet(depth: Int) -> String {
+        switch depth {
+        case 0: return "•"
+        case 1: return "◦"
+        default: return "▪"
         }
     }
 
