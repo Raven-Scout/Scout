@@ -225,6 +225,16 @@ struct HealthCardWordsTests {
                                            context: W.context())
         #expect(stale.title == "Evening dreaming hasn't run for 5 hours")
         #expect(stale.action == .checkAgain)
+        #expect(stale.line == "Make sure this Mac is awake at its scheduled time, then check again.")
+        // A Skip schedule whose runs the engine dropped because the Mac was asleep: the hint is Skip's own.
+        let asleep = HealthPlainWords.words(
+            for: W.finding("slot.stale:dreaming-evening",
+                           summary: "dreaming-evening last fired 3 d ago. Its runs since were skipped: the Mac was asleep or off at their time, and it is set to Skip.",
+                           since: "2026-11-16T10:30:00Z"),
+            context: W.context())
+        #expect(asleep.title == "Evening dreaming hasn't run for 5 hours")
+        #expect(asleep.line?.contains("It's set to Skip") == true)
+        #expect(asleep.line?.contains("Run late") == true)
         let never = HealthPlainWords.words(for: W.finding("slot.never_fired:dreaming-evening"), context: W.context())
         #expect(never.title == "Evening dreaming hasn't run yet" && never.action == .checkAgain)
 

@@ -186,6 +186,8 @@ nonisolated enum RunOutcomeDisplay {
             // `since` is the last fire: usually the session's end, not its start.
             guard let since else { return "Ran, but Scout has no record of how the run ended" }
             return "Ran \(age(now.timeIntervalSince(since))) ago, but Scout has no record of how the run ended"
+        case asleepSkipKind:
+            return "Skipped its last run: the Mac was asleep or off then"
         default:
             // A kind this build doesn't know: the engine's own sentence, with
             // the schedule's name in place of its key.
@@ -193,19 +195,45 @@ nonisolated enum RunOutcomeDisplay {
         }
     }
 
+    /// The engine's note for a run of a Skip schedule it dropped because the
+    /// Mac was asleep or off at the run's time (`slot.asleep_skipped:<key>`,
+    /// `health._asleep_skip_finding`). Not a warning: it is what Skip is for.
+    static let asleepSkipKind = "asleep_skipped"
+
     /// Every schedule's warning lines, keyed by slot key, worst first.
-    /// Notes stay on the Health page.
+    /// Notes stay on the Health page, except a Skip schedule's dropped run,
+    /// which its row names as information so the run doesn't seem to vanish.
     static func slotWarnings(_ health: RunHealth?, now: Date = Date()) -> [String: [SlotWarning]] {
         var out: [String: [SlotWarning]] = [:]
         for finding in health?.findings ?? [] {
-            guard let (_, key) = slotFinding(finding.id) else { continue }
+            guard let (kind, key) = slotFinding(finding.id) else { continue }
             let group = Group(severity: finding.severity)
-            guard group != .note else { continue }
+            let severity: Problem.Severity
+            switch group {
+            case .red: severity = .error
+            case .yellow: severity = .warning
+            case .note:
+                guard kind == asleepSkipKind else { continue }
+                severity = .info
+            }
             out[key, default: []].append(SlotWarning(text: slotLine(finding, now: now),
-                                                     severity: group == .red ? .error : .warning,
-                                                     id: finding.id))
+                                                     severity: severity, id: finding.id))
         }
         return out.mapValues { $0.sorted { $0.severity > $1.severity } }
+    }
+
+    /// A note on the Health page's "Everything else" list: plain words for a
+    /// Skip schedule's dropped run, the engine's own sentence for any other.
+    static func noteLine(_ finding: RunHealth.Finding) -> String {
+        guard let (kind, key) = slotFinding(finding.id), kind == asleepSkipKind else { return finding.summary }
+        return "\(DisplayName.slotKey(key)) skipped a run: the Mac was asleep or off at its time, and it's set to Skip."
+    }
+
+    /// Whether a `slot.stale` finding is about a Skip schedule whose runs were
+    /// dropped because the Mac was asleep: the engine says so in its summary
+    /// (`health._schedule_findings`, held by `test_health_schedule.py`).
+    static func staleBecauseAsleep(_ finding: RunHealth.Finding) -> Bool {
+        finding.summary.contains("the Mac was asleep or off at their time, and it is set to Skip")
     }
 
     /// "40 min", "5 hours", "3 days".
