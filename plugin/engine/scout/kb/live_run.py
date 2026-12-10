@@ -644,7 +644,7 @@ _AGENT_SETTINGS_FILE = re.compile(
 )
 _USER_GIT_CONFIG_FILE = re.compile(r"(?:^|/)\.gitconfig$|(?:^|/)\.config/git(?:/|$)", re.IGNORECASE)
 
-_WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred"}
+_WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred", "trash"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last argument is the one written
 # A path at or below a .git folder, in any letter case.
 _IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
@@ -1877,7 +1877,7 @@ _EMBEDDED: list[str] | None = None
 # The forms that callback returns: a read of a KB note, and a read whose path the gate can't work out.
 KB_READ = "a knowledge-base read"
 UNRESOLVED_READ = "a read the gate can't resolve"
-_REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv"}
+_REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv", "trash"}  # trash: macOS, moves to the Trash (round 2, item 2)
 # Per call: how many paths were checked (above the cap the command is denied as too complex to check, so a run
 # can't make the gate slow enough to time out: review of #637), the shell variables set so far
 # (`d=.claude; echo > $d/x`, each with every value it can take: a `for` loop's words), and the here-documents.
@@ -1928,6 +1928,20 @@ _PROGRAM_WRITES = re.compile(
     |\b(?:system|exec|qx|shell_exec|passthru|proc_open|popen|file_put_contents|fopen|unlink|rename|symlink|link
         |copy|tempnam|chmod|truncate)\s*[({]
     |\b(?:unlink|rename|symlink|link|truncate|chmod)\s+[$"'@]
+    """,
+    re.VERBOSE,
+)
+# What an inline program does that removes or moves a file or folder: each path it names is then judged as a
+# removal too (_program_escape), so `os.rename('C', 'T/gone')` of a folder holding a bare repository is refused as
+# `mv C T/gone` is (review of #985, round 2, item 1). A str's .replace() is too common to count; a Path's does.
+_PROGRAM_REMOVES = re.compile(
+    r"""\bos\.(?:replace|renames?|remove|unlink|rmdir|removedirs)\s*\(
+    |\bshutil\.(?:move|rmtree)\s*\(
+    |\.(?:rename|unlink|rmdir)\s*\(|\bPath\s*\([^()]*\)\s*\.replace\s*\(
+    |\b(?:rename|rm|rmdir|unlink)Sync\b|\bfs(?:\.promises)?\.(?:rename|rm|rmdir|unlink)\b
+    |\bFile\.(?:rename|delete|unlink)\b|\bFileUtils\.(?:mv|move|rm\w*|remove\w*)\b|\bDir\.(?:rmdir|delete|unlink)\b
+    |\bDeno\.(?:remove|rename)\w*\b
+    |\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s*\(|\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s+(?=[$"'@])
     """,
     re.VERBOSE,
 )
@@ -2179,7 +2193,7 @@ def _segment_bodies(segment: str) -> list[str]:
 
 
 def _program_writes(program: str) -> bool:
-    if _PROGRAM_WRITES.search(program):
+    if _PROGRAM_WRITES.search(program) or _PROGRAM_REMOVES.search(program):
         return True
     return _OPEN_CALL.search(program) is not None and _WRITE_MODE.search(program) is not None
 
@@ -2191,6 +2205,33 @@ def _write_targets(program: str) -> set[str]:
         end = min(_close(program, m.end(), ")"), m.end() + 2000)
         for pattern in _PATH_LITERALS[:2]:
             out.update(lit[1] for lit in pattern.finditer(program[m.end() : end]))
+    return out
+
+
+def _remove_targets(program: str) -> list[str]:
+    """The string literals inside a removing or moving call's arguments (:data:`_PROGRAM_REMOVES`), whitespace-free,
+    ``.`` and ``..`` included: what the call may take away, with or without a ``/``."""
+    out: list[str] = []
+    for m in _PROGRAM_REMOVES.finditer(program):
+        start = m.end()
+        while start < len(program) and program[start] in " \t":
+            start += 1
+        if m[0].endswith("(") or program[start : start + 1] == "(":
+            start += 0 if m[0].endswith("(") else 1
+            end = min(_close(program, start, ")"), start + 2000)
+        else:  # Perl's `rename $a, "b";`: to the statement's end
+            stop = re.search(r"[;\n]", program[start : start + 2000])
+            end = start + (stop.start() if stop else min(2000, len(program) - start))
+        spans = [program[start:end], m[0]]  # m[0]: `Path('code').replace(`'s receiver is inside the match
+        if m[0].lstrip().startswith((".", "Path")):  # a method: its receiver, `Path('code').rename(…)`, goes
+            line = max(program.rfind("\n", 0, m.start()), program.rfind(";", 0, m.start()), m.start() - 500)
+            spans.append(program[line + 1 : m.start()])
+        for span in spans:
+            for pattern in _PATH_LITERALS[:2]:
+                for lit in pattern.finditer(span):
+                    text = lit[1].strip()
+                    if text and not any(ch.isspace() for ch in text) and text not in out:
+                        out.append(text)
     return out
 
 
@@ -2238,11 +2279,13 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
                 if found is not None and found != "detach":
                     return found
     targets = _write_targets(joined)
+    written: list[str] = []
     for path in _inline_paths(joined):
         if _dynamic(path):
             continue  # "$" in a program's string isn't a shell variable (must-fix 2c)
         if _basename(path.rstrip("/")) in _INVOKED and path not in targets:
             continue  # scripts/scoutctl run, not written (must-fix 2d)
+        written.append(path)
         found = _check(path, False, cwd)
         if found is not None:
             return found
@@ -2253,6 +2296,15 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
         for lit in pattern.finditer(joined):
             if not any(ch.isspace() for ch in lit[1]) and hook_paths.protected_token(lit[1]):
                 return hook_paths.INLINE_WRITE
+    # A program that removes or moves: which literal it removes is a guess (`d = 'C'; shutil.rmtree(d)`), so each
+    # is judged as removed, as `rm -rf`/`mv` of it would be (review of #985, round 2, item 1); and a bare name in
+    # a removing call's own arguments or receiver (`os.rename('code', …)`, `Path('code').rename(…)`), not only a
+    # literal with a `/`. Last, so a write the checks above refuse keeps their wording.
+    if _PROGRAM_REMOVES.search(joined) is not None:
+        for path in [*(p for p in _remove_targets(joined) if not _dynamic(p)), *written]:
+            found = _check(path, True, cwd)
+            if found is not None:
+                return found
     return None
 
 
@@ -5106,7 +5158,7 @@ def _removed_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
         return []
     name = raw_read._command_name(stripped.words[0])
     plain = [w for w in stripped.words[1:] if not w.startswith("-")]
-    if name in ("rm", "grm", "rmdir", "grmdir", "unlink"):
+    if name in ("rm", "grm", "rmdir", "grmdir", "unlink", "trash"):
         gone = plain
     elif name in ("mv", "gmv"):
         gone = plain[:-1]

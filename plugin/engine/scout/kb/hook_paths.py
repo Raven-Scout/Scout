@@ -1048,28 +1048,49 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     return None
 
 
+# How many folder levels below a removed or moved folder are looked through for a git dir (_holds_a_bare_repository):
+# children, grandchildren and their children (review of #985, round 2, item 3).
+BARE_REPO_DEPTH = 3
+# How many folders that walk looks at before it refuses the removal as too many to check: folders only, so a
+# folder of thousands of notes passes (round 2, item 4). Its own number, as the extract checks have theirs.
+MAX_REMOVAL_FOLDERS = 4096
+
+
 def _holds_a_bare_repository(folder: str) -> str | None:
-    """:data:`GIT_DIR` when a direct child of ``folder`` looks like a git dir and isn't named ``.git``,
-    :data:`TOO_MANY` past :data:`MAX_TREE_ENTRIES` entries, else None.
+    """:data:`GIT_DIR` when a folder up to :data:`BARE_REPO_DEPTH` levels below ``folder`` looks like a git dir and
+    isn't named ``.git``; :data:`TOO_MANY` past :data:`MAX_REMOVAL_FOLDERS` folders looked at; else None.
 
     Moving such a folder away and making it again with only some of the repository copied back plants a hook in
     a working repository whose path says nothing of git (``mv C /tmp/x``, ``mkdir -p C/bare.git/hooks``, a hook,
-    then the rest copied back: review of #985, item 1). A child named ``.git`` is left out: removing a whole
-    checkout stays allowed (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. A git dir
-    deeper down (``C/a/bare.git``) is not looked for, as :func:`tree_write_protected` doesn't."""
-    try:
-        with os.scandir(folder) as entries:
-            for n, entry in enumerate(entries):
-                if n >= MAX_TREE_ENTRIES:
-                    return TOO_MANY
-                if (
-                    _norm(entry.name) != ".git"
-                    and entry.is_dir(follow_symlinks=False)
-                    and looks_like_git_dir(entry.path)
-                ):
-                    return GIT_DIR
-    except OSError:
-        pass  # not a folder, or gone: nothing below it to judge
+    then the rest copied back: review of #985, item 1; ``G/proj/bare.git`` the same way through ``mv G``: round 2,
+    item 3). A folder named ``.git`` is neither counted nor entered: removing a whole checkout stays allowed
+    (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. Only folders count toward the
+    cap, and links aren't followed, so removing a folder of thousands of notes is not refused for its size (round
+    2, item 4). A git dir deeper than :data:`BARE_REPO_DEPTH` levels is not looked for: a known gap."""
+    level = [folder]
+    seen = 0
+    for _ in range(BARE_REPO_DEPTH):
+        below: list[str] = []
+        for parent in level:
+            try:
+                with os.scandir(parent) as entries:
+                    for entry in entries:
+                        if _norm(entry.name) == ".git":
+                            continue
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        seen += 1
+                        if seen > MAX_REMOVAL_FOLDERS:
+                            return TOO_MANY
+                        if looks_like_git_dir(entry.path):
+                            return GIT_DIR
+                        below.append(entry.path)
+            except OSError:
+                continue  # not a folder, or gone: nothing below it to judge
+        level = below
     return None
 
 

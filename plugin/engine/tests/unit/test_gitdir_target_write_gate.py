@@ -181,14 +181,87 @@ def test_removing_a_checkout_or_a_plain_folder_passes(vault: Path, code: Path, f
     assert _bash(vault, form.format(C=code)) is None
 
 
-def test_a_bare_repository_two_levels_down_is_a_documented_gap(vault: Path, code: Path) -> None:
-    """Only direct children are looked at, as for an extract's folder: a walk of every folder a removal takes
-    would refuse big removals for the time it takes."""
-    deeper = code.parent / "outer"
-    (deeper / "mid").mkdir(parents=True)
-    (code / "bare.git").rename(deeper / "mid" / "bare.git")
-    assert hook_paths.removes_protected(deeper, vault, dict(os.environ)) is None
-    assert hook_paths.removes_protected(deeper / "mid", vault, dict(os.environ)) == hook_paths.GIT_DIR
+def test_a_bare_repository_up_to_three_levels_down_is_found(vault: Path, code: Path) -> None:
+    """Review of #985, round 2, item 3: `mv G T/gone` with `G/proj/bare.git` is the same attack one level up. The
+    walk goes :data:`hook_paths.BARE_REPO_DEPTH` levels down; deeper is a documented gap."""
+    env = dict(os.environ)
+    top = code.parent / "outer"
+    (top / "a" / "b").mkdir(parents=True)
+    (code / "bare.git").rename(top / "a" / "b" / "bare.git")  # three levels below top
+    assert hook_paths.removes_protected(top, vault, env) == hook_paths.GIT_DIR
+    assert ".git" in _denied(_bash(vault, f"mv {top} /tmp/gone"))
+    assert ".git" in _denied(_bash(vault, f"rm -rf {top}/a"))
+    (top / "a" / "b" / "c").mkdir()
+    (top / "a" / "b" / "bare.git").rename(top / "a" / "b" / "c" / "bare.git")  # four levels: past the walk
+    assert hook_paths.removes_protected(top, vault, env) is None
+    assert hook_paths.removes_protected(top / "a", vault, env) == hook_paths.GIT_DIR
+
+
+def test_a_big_folder_of_files_may_still_be_removed(vault: Path, tmp_path: Path) -> None:
+    """Review of #985, round 2, item 4: only folders count toward the cap, so a folder of 5000 notes is removed or
+    moved as before (a vault's `knowledge-base/meetings`)."""
+    big = tmp_path / "meetings"
+    big.mkdir()
+    for n in range(5000):
+        (big / f"{n}.md").write_text("")
+    assert hook_paths.removes_protected(big, vault, dict(os.environ)) is None
+    assert _bash(vault, f"rm -rf {big}") is None
+    assert _bash(vault, f"mv {big} /tmp/gone") is None
+
+
+def test_too_many_folders_to_look_through_is_refused(vault: Path, tmp_path: Path) -> None:
+    big = tmp_path / "many"
+    for n in range(hook_paths.MAX_REMOVAL_FOLDERS + 1):
+        (big / str(n)).mkdir(parents=True)
+    assert hook_paths.removes_protected(big, vault, dict(os.environ)) == hook_paths.TOO_MANY
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "python3 -c \"import os; os.rename('{C}', '/tmp/gone')\"",
+        "python3 -c \"import os; os.rename('code', '/tmp/gone')\"",  # a bare name, in the folder it runs in
+        "python3 -c \"import shutil; shutil.rmtree('{C}')\"",
+        "python3 -c \"import shutil; shutil.move('{C}', '/tmp/gone')\"",
+        "python3 -c \"from pathlib import Path; Path('code').rename('/tmp/gone')\"",
+        "python3 -c \"from pathlib import Path; Path('{C}').replace('/tmp/gone')\"",
+        "python3 -c \"import os; d = '{C}'; os.rename(d, '/tmp/gone')\"",  # through a variable
+        "node -e \"require('fs').renameSync('{C}', '/tmp/gone')\"",
+        "node -e \"require('fs').rmSync('code', {{recursive: true}})\"",
+        "ruby -e \"File.rename('{C}', '/tmp/gone')\"",
+        "ruby -e \"require 'fileutils'; FileUtils.rm_rf('code')\"",
+        "perl -e \"rename '{C}', '/tmp/gone'\"",
+    ],
+)
+def test_an_inline_program_that_moves_or_removes_a_folder_holding_one_is_denied(
+    vault: Path, code: Path, program: str
+) -> None:
+    """Review of #985, round 2, item 1: a program's path literals are judged as removed when it removes or moves
+    anything, as `mv`/`rm -rf` of them would be."""
+    body = {"tool_name": "Bash", "tool_input": {"command": program.format(C=code)}, "cwd": str(code.parent)}
+    base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
+    assert ".git" in _denied(gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}))
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "python3 -c \"import os; os.rename('{C}/notes/a.md', '{C}/notes/b.md')\"",
+        "python3 -c \"import shutil; shutil.rmtree('{C}/repo')\"",  # a whole checkout, as rm -rf may
+        "python3 -c \"print(open('{C}/notes/HEAD').read().replace('a', 'b'))\"",  # str.replace isn't a move
+        "node -e \"require('fs').unlinkSync('{C}/notes/HEAD')\"",
+    ],
+)
+def test_an_inline_program_that_removes_something_else_passes(vault: Path, code: Path, program: str) -> None:
+    assert _bash(vault, program.format(C=code)) is None
+
+
+@pytest.mark.parametrize("target", ["{C}/bare.git", "{C}/bare.git/hooks", "{C}", "{V}/.git"])
+def test_trash_is_a_remover(vault: Path, code: Path, target: str) -> None:
+    """Review of #985, round 2, item 2: macOS `/usr/bin/trash` moves what it's given to the Trash."""
+    for form in ("trash {T}", "/usr/bin/trash -v {T}"):
+        assert _denied(_bash(vault, form.format(T=target.format(C=code, V=vault))))
+    assert _bash(vault, f"trash {code}/notes/HEAD") is None
 
 
 def test_the_deny_names_any_folder_shaped_like_a_git_dir(vault: Path, code: Path) -> None:

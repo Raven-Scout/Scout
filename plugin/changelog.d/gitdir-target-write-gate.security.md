@@ -10,6 +10,10 @@
   folder in `~/.scout-worktrees` is a linked worktree of (`status`, `diff` and `log` still work). The run gate
   also refuses a write to any folder that looks like a git dir (a `HEAD` beside `objects` and `refs`, or beside
   a `commondir` file), or to anything below one, wherever it is; an extract into a folder that holds one; and
-  moving or removing a folder that holds one, which could make it again with a hook planted (a whole checkout,
-  whose git dir is its `.git`, may still be removed). The engine-change flow is unchanged: its clones have
-  their own `.git` folder, which git itself writes in.
+  moving or removing a folder that holds one up to three levels down, which could make it again with a hook
+  planted (a whole checkout, whose git dir is its `.git`, may still be removed; only folders count toward the
+  4096-entry limit, so a big folder of notes may still be moved). That goes for `mv`, `rm`, macOS `trash` and
+  for an inline program that renames or removes anything (Python's `os.rename`/`shutil.rmtree`, Node's
+  `renameSync`/`rmSync`, Ruby's `File.rename`/`FileUtils`, Perl's `rename`): each path it names is judged as
+  removed. The engine-change flow is unchanged: its clones have their own `.git` folder, which git itself
+  writes in.
