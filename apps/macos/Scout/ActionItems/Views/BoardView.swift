@@ -13,6 +13,8 @@ struct BoardView: View {
     /// Switches the page to the List view, offered by the read-only hint.
     /// `nil` leaves the button out.
     var openList: (() -> Void)?
+    /// Opens a card's action item page on the Daily Briefing's stack. `nil`: the cards do not open.
+    var openItem: ((ActionTask) -> Void)?
 
     /// The hint above the columns (audit #49): the board looked editable but
     /// nothing on it acts on a task.
@@ -31,13 +33,15 @@ struct BoardView: View {
         scoutDirectory: URL,
         density: ActionItemsDisplay.Density = .comfortable,
         fields: ActionItemsDisplay.Fields = .init(),
-        openList: (() -> Void)? = nil
+        openList: (() -> Void)? = nil,
+        openItem: ((ActionTask) -> Void)? = nil
     ) {
         self.columns = columns
         self.scoutDirectory = scoutDirectory
         self.density = density
         self.fields = fields
         self.openList = openList
+        self.openItem = openItem
     }
 
     /// Columns built from the sections in file order.
@@ -108,7 +112,8 @@ struct BoardView: View {
                 WindowSummaryRow(window: window, tasks: column.tasks, action: showMore, showAll: showAll)
                 ForEach(window.visible(column.tasks)) { task in
                     BoardCardView(task: task, kind: column.kind, scoutDirectory: scoutDirectory,
-                                  density: density, fields: fields)
+                                  density: density, fields: fields,
+                                  onOpen: openItem.map { open in { open(task) } })
                 }
                 ShowMoreRow(window: window, tasks: column.tasks, action: showMore, showAll: showAll)
             }

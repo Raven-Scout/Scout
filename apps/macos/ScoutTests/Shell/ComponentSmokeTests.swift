@@ -385,6 +385,21 @@ struct ComponentSmokeTests {
         }
     }
 
+    @Test("a board card with onOpen offers to open its action item")
+    func boardCardOpensItsActionItem() async {
+        let task = SmokeFixtures.task(subject: "Reply to Priya")
+        let label = "Open action item: Reply to Priya"
+        let opening = await AccessibilityTree.nodes(of: BoardCardView(
+            task: task, kind: .todo, scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), onOpen: {}))
+        #expect(opening.contains { $0.role == "AXButton" && $0.label == label },
+                "\(opening.map(\.description).joined(separator: "\n"))")
+        let plain = await AccessibilityTree.nodes(of: BoardCardView(
+            task: task, kind: .todo, scoutDirectory: URL(fileURLWithPath: "/tmp/scout")))
+        #expect(!plain.contains { $0.label == label })
+        #expect(plain.contains { $0.label == "Reply to Priya" || $0.value == "Reply to Priya" },
+                "the card without onOpen lost its title:\n\(plain.map(\.description).joined(separator: "\n"))")
+    }
+
     @Test("the prompt box renders at the default and a row's inset")
     func promptBoxInsets() async {
         for inset: CGFloat in [20, 14] {

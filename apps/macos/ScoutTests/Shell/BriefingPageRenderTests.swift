@@ -244,6 +244,34 @@ struct BriefingPageRenderTests {
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
     }
 
+    @Test func aPrepNoteShowsItsPage() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let folder = vault.root.appendingPathComponent("knowledge-base/platform-standup")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "---\ntype: meeting\nupdated: 2026-12-08\n---\nAsk Alex about PROJ-1234.\n"
+            .write(to: folder.appendingPathComponent("2026-12-08.md"), atomically: true, encoding: .utf8)
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        let nodes = await nodes(vault, route: .prep(note: "platform-standup/2026-12-08", meeting: "Platform standup"))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
+            .map { $0.label.isEmpty ? $0.value : $0.label }
+        let daily = try #require(crumbs.firstIndex(of: "Daily Briefing"), "\(dump)")
+        let meetings = try #require(crumbs[daily...].firstIndex(of: "Meetings today"), "\(dump)")
+        #expect(crumbs[meetings...].contains("Platform standup"), "\(dump)")
+        #expect(linkRow("Open in Knowledge Base", in: nodes) != nil, "\(dump)")
+        #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+    }
+
+    /// A link to the context note of an action item the day lacks: context notes are outside the knowledge
+    /// base's index, so the note page offers Obsidian.
+    @Test func aContextNoteLinkToAnUnknownTagFallsBack() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .note("action-items/context/NTX"))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
+    }
+
     @Test func aVaultWithoutAKnowledgeBaseFallsBack() async throws {
         let vault = try await vault(); defer { vault.tearDown() }
         try FileManager.default.removeItem(at: vault.root.appendingPathComponent("knowledge-base"))
@@ -278,7 +306,7 @@ struct BriefingPageRenderTests {
         BriefingNotePage(target: target, scoutDirectory: vault.root,
                          crumbs: [.init(label: "Daily Briefing", target: .list),
                                   .init(label: BriefingBreadcrumb.noteName(target), target: nil)],
-                         onBack: {}, onCrumb: { _ in }, push: { _ in }, openInKnowledgeBase: { _ in },
+                         onBack: {}, onCrumb: { _ in }, openNote: { _ in }, openInKnowledgeBase: { _ in },
                          loadsIndex: loadsIndex)
             .environment(\.locale, Locale(identifier: "en_US"))
             .environment(\.calendar, Self.calendar)

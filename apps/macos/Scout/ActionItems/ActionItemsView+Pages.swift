@@ -28,7 +28,7 @@ extension ActionItemsView {
                     crumbs: crumbs, pager: pager,
                     onOp: { op, line in try await submitFromPage(op, line: line, key: key) },
                     onBack: { stack.back() }, onCrumb: crumbTapped, onPage: pageTo,
-                    openNote: { push(.note($0)) },
+                    openNote: openNote,
                     openCrossRef: openCrossRef,
                     openOnToday: { displayedDate = now() },
                     fields: display.fields, reloadKey: docService.revision)
@@ -45,12 +45,12 @@ extension ActionItemsView {
             }
         case .note(let target), .prep(let target, _):
             BriefingNotePage(target: target, scoutDirectory: scoutDirectory, crumbs: crumbs,
-                             onBack: { stack.back() }, onCrumb: crumbTapped, push: push,
+                             onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                              openInKnowledgeBase: { [openKBNote] in openKBNote?($0) })
         case .digest:
             DigestPage(content: sections == nil ? nil : railContent.digestContent, loaded: sections != nil,
                        day: displayedDate, time: railContent.digestTime, crumbs: crumbs,
-                       onBack: { stack.back() }, onCrumb: crumbTapped, openNote: { push(.note($0)) },
+                       onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                        openPage: openPage)
         }
     }
@@ -65,17 +65,26 @@ extension ActionItemsView {
         return key.tag.map { "#\($0) is not in today's file." } ?? "This action item is not in today's file."
     }
 
-    /// A cross-ref on a page (`#TAG`): the page of the action item with that tag in the shown day, done or
-    /// not; a toast when the day has none.
+    /// A cross-ref (`#TAG`), on a row or on a page: the page of the action item with that tag anywhere in the
+    /// shown day (Done and archive groups included), over whatever shows, so Back returns there; a toast
+    /// when the day has none.
     func openCrossRef(_ tag: String) {
         guard case .loaded(let doc) = docService.state else { return }
-        guard let task = doc.sections.lazy.flatMap(\.tasks).first(where: { $0.shortPrefix?.uppercased() == tag.uppercased() })
-        else {
-            let onToday = Calendar.current.isDate(displayedDate, inSameDayAs: now())
-            writes.showToast("#\(tag) is not in \(onToday ? "today's" : "this day's") file.")
+        guard let key = ActionItemKey.tagged(tag, in: doc.sections) else {
+            writes.showToast("#\(tag) isn't in this day's file.")
             return
         }
-        push(.item(ActionItemKey(task, in: doc.sections)))
+        push(.item(key))
+    }
+
+    /// Every note link opened from the Daily Briefing (linked notes, note references, inline wikilinks, digest
+    /// rows, links inside a note page): a link to another action item's context note opens that action item's
+    /// page when the shown day has it, anything else the note page (`BriefingLinkRoute`).
+    func openNote(_ target: String) {
+        let sections: [ActionSection] = {
+            if case .loaded(let doc) = docService.state { return doc.sections } else { return [] }
+        }()
+        push(BriefingLinkRoute.route(for: target, in: sections))
     }
 
     /// Opens `route` over the current page. An action item key that finds the action item on top already
@@ -90,8 +99,17 @@ extension ActionItemsView {
     /// The page's write, through the shared write path. After its own Done or Reopen of an untagged action
     /// item the key is made again from the reparsed day (`ActionItemKey.toggled(in:)`), so the page stays
     /// on it; when that can't be told, the key stays, and the page shows what it finds.
+    ///
+    /// The action item's place among the list's rows before the write is kept (`leftRow`), so Back from a
+    /// page whose Done took it off the list puts the cursor on the row now in its place.
     private func submitFromPage(_ op: WriteOp, line: Int?, key: ActionItemKey) async throws {
+        let place: Int? = {
+            guard case .loaded(let doc) = docService.state, let found = key.find(in: doc.sections) else { return nil }
+            return navigableRows.firstIndex { $0.id == found.task.id }
+        }()
         try await writes.submit(op, lineNumber: line)
+        var shown = key
+        defer { leftRow = place.map { LeftRow(key: shown, place: $0) } }
         switch op {
         case .markDone, .reopen: break
         default: return
@@ -99,6 +117,7 @@ extension ActionItemsView {
         guard case .loaded(let doc) = docService.state, stack.top == .item(key),
               let next = key.toggled(in: doc.sections), next != key else { return }
         stack.replaceTop(.item(next))
+        shown = next
     }
 
     private func crumbTapped(_ target: BriefingBreadcrumb.Crumb.Target) {
@@ -142,19 +161,30 @@ extension ActionItemsView {
     }
 
     /// Makes the row of `key`'s action item the cursor row, paging it in first when its section's window
-    /// has not built it, and scrolls to it.
+    /// has not built it, and scrolls to it. An action item its page's own write took off the list (Done, with
+    /// the Done section folded) leaves the cursor on the row now in its place (`BriefingBackCursor`).
     private func putCursor(on key: ActionItemKey) {
-        guard case .loaded(let doc) = docService.state, let found = key.find(in: doc.sections) else { return }
-        if !navigableRows.contains(where: { $0.id == found.task.id }),
+        guard case .loaded(let doc) = docService.state else { return }
+        let found = key.find(in: doc.sections)
+        if let found, !navigableRows.contains(where: { $0.id == found.task.id }),
            let target = ActionItemsLayout.revealTarget(in: listSections(doc), subject: found.task.matchableSubject,
                                                        shortPrefix: found.task.shortPrefix) {
             folding.open(target.section)
             windows[target.section, default: TaskWindow()].reveal(target.index)
             reconcileCursor()
         }
-        guard navigableRows.contains(where: { $0.id == found.task.id }) else { return }
-        cursorTaskID = found.task.id
-        pendingScrollID = found.task.id
+        let place = leftRow?.key == key ? leftRow?.place : nil
+        leftRow = nil
+        guard let row = BriefingBackCursor.row(for: found?.task.id, place: place, in: navigableRows.map(\.id))
+        else { return }
+        cursorTaskID = row
+        pendingScrollID = row
+    }
+
+    /// An action item a page wrote to, and its index among the list's rows just before the write.
+    struct LeftRow: Equatable {
+        let key: ActionItemKey
+        let place: Int
     }
 }
 

@@ -1,8 +1,9 @@
 import SwiftUI
 
 // In-app targets for a task's `- Refs:` chips (Raven-Scout/Scout#295): an
-// entity chip opens its note in the Knowledge Base tab, a cross-ref chip
-// scrolls the list to the tagged item.
+// entity chip opens its note (in the Knowledge Base tab, or on the Daily
+// Briefing's page stack from a page), a cross-ref chip opens the tagged
+// action item's page.
 
 /// A closure in the environment that compares by its owner, never by the closure.
 /// The views reading these handlers are the Action Items cards (#83/#88 hot
@@ -39,21 +40,16 @@ private struct OpenKBNoteKey: EnvironmentKey {
     static let defaultValue: StableAction<String>? = nil
 }
 
-/// Scrolls the List to the item tagged `[#TAG]` (tag without `#`). Set by
-/// the List view; nil elsewhere, where cross-ref chips stay inert.
+/// Opens the page of the action item tagged `[#TAG]` (tag without `#`). Set by
+/// the Daily Briefing; nil elsewhere, where cross-ref chips stay inert.
 private struct RevealTaggedTaskKey: EnvironmentKey {
     static let defaultValue: StableAction<String>? = nil
 }
 
-/// Called when a task row appears, so a cross-ref can scroll to a row it
+/// Called when a task row appears, so Back from a page can scroll to a row it
 /// just paged in once that row exists.
 private struct TaskRowAppearedKey: EnvironmentKey {
     static let defaultValue: StableAction<UUID>? = nil
-}
-
-/// The task a cross-ref just scrolled to, outlined briefly so it is findable.
-private struct HighlightedTaskIDKey: EnvironmentKey {
-    static let defaultValue: UUID? = nil
 }
 
 extension EnvironmentValues {
@@ -70,11 +66,6 @@ extension EnvironmentValues {
     var taskRowAppeared: StableAction<UUID>? {
         get { self[TaskRowAppearedKey.self] }
         set { self[TaskRowAppearedKey.self] = newValue }
-    }
-
-    var highlightedTaskID: UUID? {
-        get { self[HighlightedTaskIDKey.self] }
-        set { self[HighlightedTaskIDKey.self] = newValue }
     }
 }
 
@@ -101,28 +92,5 @@ enum KBNoteRequest {
     /// The `obsidian://` URL entity chips opened before Raven-Scout/Scout#295.
     static func fallbackURL(for target: String) -> URL? {
         TaskDeepLink.entity(path: target, label: nil).openURL(linearWorkspace: "")
-    }
-}
-
-/// Finds the row a cross-ref chip points at in the sections the List shows.
-enum CrossRefLocator {
-    struct Location: Equatable {
-        let sectionID: UUID
-        /// Position in the section's (filtered) task list — what `TaskWindow`
-        /// counts, so `reveal(index)` builds the row.
-        let index: Int
-        let taskID: UUID
-    }
-
-    /// The first open row tagged `tag` (case-insensitive). The Done drawer is
-    /// skipped: it is collapsed by default, so there is no row to scroll to.
-    static func locate(tag: String, in sections: [ActionSection]) -> Location? {
-        let wanted = tag.lowercased()
-        for section in sections where section.kind != .done {
-            if let index = section.tasks.firstIndex(where: { $0.shortPrefix?.lowercased() == wanted }) {
-                return Location(sectionID: section.id, index: index, taskID: section.tasks[index].id)
-            }
-        }
-        return nil
     }
 }

@@ -41,7 +41,6 @@ struct SectionView: View {
     /// macOS a DisclosureGroup label does not react to clicks, only its small
     /// arrow does.
     @State private var archiveFolding = ListFolding()
-    @Environment(\.highlightedTaskID) private var highlightedTaskID
     @Environment(\.taskRowAppeared) private var taskRowAppeared
 
     var body: some View {
@@ -109,20 +108,11 @@ struct SectionView: View {
                         onOp: onOp,
                         open: { openItem(task) }
                     )
-                    // A cross-ref scrolls here by id and outlines the row for
-                    // a moment (Raven-Scout/Scout#295).
+                    // Back from a page scrolls here by id.
                     .id(task.id)
                     .onAppear { taskRowAppeared?(task.id) }
                     .overlay(alignment: .top) {
                         if task.id != first, task.indentLevel == 0 { EditorialRule() }
-                    }
-                    .overlay {
-                        if highlightedTaskID == task.id {
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(DS.Accent.fill, lineWidth: 1.5)
-                                .padding(2)
-                                .allowsHitTesting(false)
-                        }
                     }
                 }
             }

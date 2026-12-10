@@ -44,11 +44,10 @@ struct ActionItemsView: View {
     /// Which sections are open (`ListFolding`). Page state, so the page opens
     /// short on every visit; reset per day like `windows`.
     @State var folding = ListFolding()
-    /// The row a cross-ref chip just scrolled to, outlined for a moment.
-    @State private var highlightedTaskID: UUID?
-    @State private var highlightTask: Task<Void, Never>?
-    /// A row a cross-ref paged in; scrolled to once it appears.
+    /// The cursor row Back from a page paged in; scrolled to once it appears.
     @State var pendingScrollID: UUID?
+    /// The action item a page last wrote to and its place in the list before the write (`putCursor`).
+    @State var leftRow: LeftRow?
     @FocusState private var searchFocused: Bool
     /// The keyboard-current row (#50) and the list's own focus, which the
     /// arrow keys need. See `ActionItemsKeyboardContext`.
@@ -205,7 +204,7 @@ struct ActionItemsView: View {
     }
 
     /// Opens the page of the action item `id` names in the shown day, archive groups included: a row's
-    /// click, its line under Recently completed, Return or Space.
+    /// click, its line under Recently completed, Return or Space, a Board card.
     private func openItem(id: UUID) {
         guard case .loaded(let doc) = docService.state,
               let task = doc.sections.lazy.flatMap({ $0.tasks + $0.collapsed.flatMap(\.tasks) })
@@ -306,7 +305,8 @@ struct ActionItemsView: View {
                 scoutDirectory: scoutDirectory,
                 density: display.density,
                 fields: display.fields,
-                openList: { displayProfile.currentView = .list }
+                openList: { displayProfile.currentView = .list },
+                openItem: { openItem(id: $0.id) }
             )
         } else if case .loaded(let doc) = docService.state, viewMode == .topics {
             TopicBoardView(
@@ -345,8 +345,8 @@ struct ActionItemsView: View {
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         guard railContent.hasContent else { return nil }
         return BriefingRail(content: railContent, day: displayedDate, today: today(),
-                            openNote: { [openKBNote] in openKBNote?($0) },
-                            openDigestNote: { push(.note($0)) },
+                            openPrep: { push(.prep(note: $0, meeting: $1)) },
+                            openDigestNote: openNote,
                             openDigest: { push(.digest) })
     }
 
@@ -363,13 +363,12 @@ struct ActionItemsView: View {
     private var listContent: some View {
         ScrollViewReader { proxy in
             scrollingList
-                .environment(\.revealTaggedTask, StableAction { revealTagged($0, proxy: proxy) })
+                .environment(\.revealTaggedTask, StableAction { openCrossRef($0) })
                 .environment(\.taskRowAppeared, StableAction { id in
                     guard id == pendingScrollID else { return }
                     pendingScrollID = nil
                     scroll(to: id, proxy: proxy)
                 })
-                .environment(\.highlightedTaskID, highlightedTaskID)
                 .environment(\.actionItemsKeyboard, keyboardContext)
                 .environment(\.cardClickFocus, clickFocus)
                 // A row already built never appears again: scroll to it now (Back from a page).
@@ -622,43 +621,8 @@ struct ActionItemsView: View {
         reconcileSelection()
     }
 
-    /// A cross-ref chip (`#TAG`): open the tagged row's section if it is
-    /// folded, page the row in if the section's window hasn't built it yet,
-    /// scroll to it, and outline it for a moment (Raven-Scout/Scout#295). A row
-    /// the List doesn't show (done, archived, hidden by the filter or search,
-    /// or not in today's file) gets a toast.
-    private func revealTagged(_ tag: String, proxy: ScrollViewProxy) {
-        guard case .loaded(let doc) = docService.state,
-              let found = CrossRefLocator.locate(tag: tag, in: listSections(doc)) else {
-            writes.showToast("#\(tag) isn't in the list. It may be done, archived, or hidden by the filter.")
-            return
-        }
-        let section = listSections(doc).first { $0.id == found.sectionID }
-        // Built means on screen now: in an open section, inside its window.
-        let built = section.map { section in
-            folding.isOpen(section, ask: ask)
-                && window(for: section).visible(section.tasks).contains { $0.id == found.taskID }
-        } ?? false
-        folding.open(found.sectionID)
-        highlightedTaskID = found.taskID
-        if built {
-            scroll(to: found.taskID, proxy: proxy)
-        } else {
-            // Page the row in; its onAppear scrolls once it exists.
-            pendingScrollID = found.taskID
-            windows[found.sectionID, default: TaskWindow()].reveal(found.index)
-            reconcileSelection()
-        }
-        highlightTask?.cancel()
-        highlightTask = Task {
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            highlightedTaskID = nil
-        }
-    }
-
     /// `anchor: nil` scrolls only as far as it takes to show the row, as the
-    /// arrow keys want; a cross-ref jump centres it.
+    /// arrow keys want; Back from a page centres it.
     private func scroll(to id: UUID, proxy: ScrollViewProxy, anchor: UnitPoint? = .center) {
         // After this update's layout, so a row that just appeared has a frame.
         DispatchQueue.main.async {

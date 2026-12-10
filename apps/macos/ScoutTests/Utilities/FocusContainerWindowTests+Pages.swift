@@ -852,6 +852,84 @@ extension FocusContainerWindowTests {
         }
     }
 
+    @Test("a meeting's Prep link on the rail opens its note on the stack, not in the Knowledge Base")
+    func aMeetingPrepLinkOpensOnTheStack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault("""
+                # Day
+
+                ## 🔴 Urgent
+                - [ ] [#XI7391] Reply to Priya
+
+                ## 📅 Meetings
+
+                | Time | Meeting | Prep | Status |
+                |------|---------|------|--------|
+                | 09:30 | Platform standup | [[platform-standup/2026-12-08|prep]] | upcoming |
+
+                """)
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Prep for Platform standup", in: window), "no Prep link on the rail")
+            var nodes: [AccessibilityTree.Node] = []
+            for _ in 0..<10 {
+                nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if nodes.contains(where: { $0.role == "AXButton" && $0.label == "Back" }) { break }
+                try await settle(100)
+            }
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(vault.state.requestedSidebar == nil, "the prep note went to the Knowledge Base")
+            let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "no page:\n\(dump)")
+            let onRow = nodes.filter { abs($0.frame.midY - back.frame.midY) < 6 }
+                .map { $0.label.isEmpty ? $0.value : $0.label }
+            let daily = try #require(onRow.firstIndex(of: "Daily Briefing"), "no root crumb:\n\(dump)")
+            let meetings = try #require(onRow[daily...].firstIndex(of: "Meetings today"), "\(dump)")
+            #expect(onRow[meetings...].contains("Platform standup"), "\(dump)")
+        }
+    }
+
+    @Test("a link to another action item's context note opens that action item's page; Back returns")
+    func aContextNoteLinkOpensTheOtherActionItem() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let context = vault.root.appendingPathComponent("action-items/context")
+            try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
+            try "---\nupdated: 2026-12-08\n---\nPriya waits on the room: [[action-items/context/IOTA]].\n"
+                .write(to: context.appendingPathComponent("XI7391.md"), atomically: true, encoding: .utf8)
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            @MainActor func nodes() async throws -> [AccessibilityTree.Node] {
+                await AccessibilityTree.nodes(in: try #require(window.contentView))
+            }
+            var shown: [AccessibilityTree.Node] = []
+            for _ in 0..<10 {
+                shown = try await nodes()
+                if shown.contains(where: { $0.role == "AXButton" && $0.label.hasPrefix("IOTA") }) { break }
+                try await settle(100)
+            }
+            try #require(try await clickButton("IOTA", in: window), "no IOTA under Linked notes")
+            shown = try await nodes()
+            var dump = shown.map(\.description).joined(separator: "\n")
+            #expect(vault.state.requestedSidebar == nil, "the link went to the Knowledge Base")
+            #expect(shown.contains { $0.role == "AXHeading" && $0.label == "Book the room" },
+                    "Book the room's page didn't open:\n\(dump)")
+            let back = try #require(shown.first { $0.role == "AXButton" && $0.label == "Back" }, "no page:\n\(dump)")
+            let onRow = shown.filter { abs($0.frame.midY - back.frame.midY) < 6 }
+                .map { $0.label.isEmpty ? $0.value : $0.label }
+            let reply = try #require(onRow.firstIndex(of: "Reply to Priya"), "Reply to Priya is not a crumb:\n\(dump)")
+            #expect(onRow[reply...].contains("Book the room"), "the crumbs don't end in Book the room:\n\(dump)")
+
+            try #require(try await clickButton("Back", in: window), "no Back")
+            shown = try await nodes()
+            dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.contains { $0.role == "AXHeading" && $0.label == "Reply to Priya" },
+                    "Back did not return to Reply to Priya's page:\n\(dump)")
+        }
+    }
+
     private static let s = ("s", UInt16(1))
 
     /// Polls for the engine's mark-done calls, up to 2 s.
@@ -1051,7 +1129,7 @@ extension FocusContainerWindowTests {
             defer { window.close() }
             try #require(try await clickButton("#NTX", in: window), "no #NTX row")
             let toast = await AccessibilityTree.nodes(in: try #require(window.contentView))
-            #expect(toast.shows("#NTX is not in today's file."),
+            #expect(toast.shows("#NTX isn't in this day's file."),
                     "no toast for a cross-ref the day lacks:\n\(toast.map(\.description).joined(separator: "\n"))")
             try #require(try await clickButton("#IOTA", in: window), "no #IOTA row")
             let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))

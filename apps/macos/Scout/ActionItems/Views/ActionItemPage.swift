@@ -30,7 +30,7 @@ struct ActionItemPage: View {
     let onPage: (UUID) -> Void
     /// Pushes a note page; every note link on this page goes through it.
     let openNote: (String) -> Void
-    /// A cross-ref (`#TAG`): its action item's page, or a toast when the shown day has none.
+    /// A cross-ref chip (`#TAG`): its action item's page over this one, or a toast when the shown day has none.
     let openCrossRef: (String) -> Void
     let openOnToday: () -> Void
     /// The display profile's fields, as a row reads them: whether the `/scout-plan` chip shows.

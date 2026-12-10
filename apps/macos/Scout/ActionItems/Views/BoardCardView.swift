@@ -2,8 +2,9 @@ import SwiftUI
 
 /// A compact, read-only card on the Action Items board (issue #15). Shows the
 /// task's short prefix, subject, and a footer of status/source affordances.
-/// It writes nothing: the List view remains the place to act on a task. The one
-/// action here is Launch Claude (#52), which only reads the task.
+/// It writes nothing itself: with `onOpen` a click on the card (or its title, a
+/// button for the keyboard and VoiceOver) opens the action item page, where it
+/// can be acted on. Its own action is Launch Claude (#52), which only reads the task.
 struct BoardCardView: View {
     let task: ActionTask
     let kind: ActionSection.Kind
@@ -11,6 +12,8 @@ struct BoardCardView: View {
     /// Display options from the profile (#52). Defaults draw today's card.
     var density: ActionItemsDisplay.Density = .comfortable
     var fields = ActionItemsDisplay.Fields()
+    /// Opens the action item's page. `nil`: the card does not open.
+    var onOpen: (() -> Void)?
 
     @State private var launchError: String?
     @Environment(\.openKBNote) private var openKBNote
@@ -21,16 +24,9 @@ struct BoardCardView: View {
     private var effectiveKind: ActionSection.Kind { task.snoozedFromKind ?? kind }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let card = VStack(alignment: .leading, spacing: 8) {
             header
-            InlineMarkdownText(task.subject)
-                .dsFont(.body, .serif, weight: .medium)
-                .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p1)
-                .strikethrough(task.done, color: DS.Ink.decorative)
-                .lineLimit(density == .compact ? 2 : 3)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+            title
             footer
                 .textSelection(.enabled)
             if let launchError {
@@ -43,6 +39,38 @@ struct BoardCardView: View {
         }
         .editorialCard(padding: density == .compact ? 8 : 12,
                        accentBar: DS.priorityColor(effectiveKind).opacity(task.done ? 0.5 : 1))
+        if let onOpen {
+            // A click anywhere on the card opens it; the launch menu and the references keep their own clicks.
+            card
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpen)
+        } else {
+            card
+        }
+    }
+
+    private var subject: some View {
+        InlineMarkdownText(task.subject)
+            .dsFont(.body, .serif, weight: .medium)
+            .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p1)
+            .strikethrough(task.done, color: DS.Ink.decorative)
+            .lineLimit(density == .compact ? 2 : 3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// With `onOpen`, the title is the card's button, so the keyboard and VoiceOver can open it; without, it
+    /// is selectable text.
+    @ViewBuilder
+    private var title: some View {
+        if let onOpen {
+            Button(action: onOpen) { subject.contentShape(Rectangle()) }
+                .buttonStyle(.plainHit)
+                .help("Open the action item page")
+                .accessibilityLabel("Open action item: \(task.plainSubject)")
+        } else {
+            subject.textSelection(.enabled)
+        }
     }
 
     private var header: some View {

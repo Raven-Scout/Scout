@@ -267,20 +267,22 @@ struct ListFoldingTests {
         #expect(!ListFolding().isOpen(Self.watching, ask: ask))
     }
 
-    /// A cross-reference to a row in a folded section: the locator finds the
-    /// row, and opening its section puts it on screen.
+    /// Back from the page of an action item in a folded section: its row is
+    /// found, and opening its section puts it on screen for the cursor.
     @Test func aLinkToARowInAFoldedSectionOpensIt() throws {
-        let tagged = Self.section(.personal, tasks: [Self.task("Call Sam back", tag: "NTX")])
+        let call = Self.task("Call Sam back", tag: "NTX")
+        let tagged = Self.section(.personal, tasks: [call])
         let sections = [Self.urgent, Self.personal, tagged]
         var folding = ListFolding()
         #expect(!folding.isOpen(tagged))
 
-        let found = try #require(CrossRefLocator.locate(tag: "NTX", in: sections))
-        #expect(found.sectionID == tagged.id)
-        folding.open(found.sectionID)
+        let found = try #require(ActionItemsLayout.revealTarget(in: sections, subject: call.matchableSubject,
+                                                                shortPrefix: "NTX"))
+        #expect(found.section == tagged.id)
+        folding.open(found.section)
         #expect(folding.isOpen(tagged))
         let rows = ActionItemsKeyboardContext.navigableRows(in: folding.openSections(in: sections), windows: [:])
-        #expect(rows.contains { $0.id == found.taskID })
+        #expect(rows.contains { $0.id == call.id })
     }
 
     @Test func aLinkOpensASectionFoldedDuringASearch() {

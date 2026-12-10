@@ -10,8 +10,9 @@ import SwiftUI
 /// (`KnowledgeBaseService.load()`, a no-op once it is loaded and watched). Until the index is built the page
 /// waits; a note the index does not know, or a vault without a knowledge base, offers Obsidian instead.
 ///
-/// A link inside the note opens the next note on the stack. Esc goes back one level, from the page or from
-/// inside the rendered note (`KBReaderWebView.onEscape`).
+/// A link inside the note opens on the stack: the next note, or the page of an action item whose context note
+/// it names (`BriefingLinkRoute`). Esc goes back one level, from the page or from inside the rendered note
+/// (`KBReaderWebView.onEscape`).
 struct BriefingNotePage: View {
     /// The wikilink target, as linked ("people/priya"); for a prep page, its note.
     let target: String
@@ -19,8 +20,8 @@ struct BriefingNotePage: View {
     let crumbs: [BriefingBreadcrumb.Crumb]
     let onBack: () -> Void
     let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
-    /// Opens a page over this one; every link inside the note goes through it.
-    let push: (BriefingRoute) -> Void
+    /// Opens a link over this page, through `BriefingLinkRoute`; every link inside the note goes through it.
+    let openNote: (String) -> Void
     /// Opens the note on the Knowledge Base page, by its vault-relative path.
     let openInKnowledgeBase: (String) -> Void
     /// Off only in tests that hold the index in its first state.
@@ -89,8 +90,8 @@ struct BriefingNotePage: View {
             guard let key = readKey else { read = nil; return }
             read = (key, knowledgeBase.readFile(scoutDirectory.appendingPathComponent(key.path)))
         }
-        // A link in the note opens the next note here, never on the Knowledge Base page.
-        .environment(\.openKBNote, StableAction(owner: "note page") { push(.note($0)) })
+        // A link in the note opens on the stack here, never on the Knowledge Base page.
+        .environment(\.openKBNote, StableAction(owner: "note page") { openNote($0) })
     }
 
     private var openPath: String? {

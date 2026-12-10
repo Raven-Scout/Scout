@@ -36,7 +36,7 @@ nonisolated struct ActionItemKey: Hashable, Sendable {
     }
 }
 
-extension ActionItemKey {
+nonisolated extension ActionItemKey {
     init(_ task: ActionTask, in sections: [ActionSection]) {
         let namesakes = Self.namesakes(of: task.matchableSubject, done: task.done, in: sections)
         self.init(tag: task.shortPrefix, subject: task.matchableSubject,
@@ -74,6 +74,17 @@ extension ActionItemKey {
         return ActionItemKey(flipped[0].task, in: sections)
     }
 
+    /// The key of the action item tagged `tag` anywhere in the day (Done and archive groups included), or nil.
+    /// A leading "#" is ignored; the tag is compared case-insensitively.
+    static func tagged(_ tag: String, in sections: [ActionSection]) -> ActionItemKey? {
+        let wanted = tag.hasPrefix("#") ? String(tag.dropFirst()) : tag
+        guard !wanted.isEmpty,
+              let found = everyTask(in: sections)
+                  .first(where: { $0.task.shortPrefix?.caseInsensitiveCompare(wanted) == .orderedSame })
+        else { return nil }
+        return ActionItemKey(found.task, in: sections)
+    }
+
     /// The day's tasks in file order, each with the section it sits in.
     private static func everyTask(in sections: [ActionSection]) -> [(task: ActionTask, section: ActionSection)] {
         sections
@@ -105,5 +116,46 @@ nonisolated enum BriefingPager {
         return Position(index: index, count: shown.count,
                         previous: index > 0 ? shown[index - 1] : nil,
                         next: index + 1 < shown.count ? shown[index + 1] : nil)
+    }
+}
+
+nonisolated enum BriefingLinkRoute {
+    /// Where context notes live, vault-relative.
+    private static let contextFolder = "action-items/context/"
+
+    /// Where a note link opened from the Daily Briefing goes. A link to another action item's context note
+    /// (`action-items/context/<TAG>`, with or without `.md`, a `|alias` or a `#heading`) is `.item` when the tag
+    /// is in the day, else `.note(target)` (the note page then falls back to Obsidian: context notes are
+    /// outside the knowledge-base index). Any other target is `.note(target)`.
+    static func route(for target: String, in sections: [ActionSection]) -> BriefingRoute {
+        guard let tag = contextNoteTag(target), let key = ActionItemKey.tagged(tag, in: sections) else {
+            return .note(target)
+        }
+        return .item(key)
+    }
+
+    /// "action-items/context/XI7391.md|why" -> "XI7391"; nil for any other target.
+    private static func contextNoteTag(_ target: String) -> String? {
+        var path = Substring(target)
+        if let bar = path.firstIndex(of: "|") { path = path[..<bar] }
+        if let hash = path.firstIndex(of: "#") { path = path[..<hash] }
+        var name = path.trimmingCharacters(in: .whitespaces)
+        guard name.lowercased().hasPrefix(contextFolder) else { return nil }
+        name = String(name.dropFirst(contextFolder.count))
+        if name.lowercased().hasSuffix(".md") { name = String(name.dropLast(3)) }
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        return name
+    }
+}
+
+/// Where the list's cursor goes when the last page closes.
+nonisolated enum BriefingBackCursor {
+    /// The row of the action item last shown (`item`) when the list shows it; else the row now in its place
+    /// (`place`, its index among the shown rows before it left, as Done on its page takes it off the list),
+    /// or the last row when the list got shorter. Nil when there is no row, or no place to go by.
+    static func row(for item: UUID?, place: Int?, in rows: [UUID]) -> UUID? {
+        if let item, rows.contains(item) { return item }
+        guard let place, !rows.isEmpty else { return nil }
+        return rows[min(place, rows.count - 1)]
     }
 }

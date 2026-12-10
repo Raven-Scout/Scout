@@ -181,4 +181,63 @@ struct ActionItemKeyTests {
         try #require(sub.indentLevel > 0)
         #expect(ActionItemKey(sub, in: day).find(in: day) == nil)
     }
+
+    // MARK: Other ways in: a cross-reference and a link to a context note
+
+    private static let crossRefDay =
+        "## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n\n## ✅ Done\n- [x] [#IOTA] Book the room\n"
+
+    @Test func aCrossRefFindsADoneActionItemToo() throws {
+        let day = try sections(Self.crossRefDay)
+        let key = try #require(ActionItemKey.tagged("#iota", in: day))
+        #expect(key.tag == "IOTA")
+        #expect(key.find(in: day)?.task.done == true)
+    }
+
+    @Test func aCrossRefToAnotherDayFindsNothing() throws {
+        #expect(ActionItemKey.tagged("NTX", in: try sections(Self.crossRefDay)) == nil)
+    }
+
+    @Test func aContextNoteLinkOpensItsActionItem() throws {
+        let day = try sections(Self.crossRefDay)
+        for target in ["action-items/context/XI7391", "action-items/context/XI7391.md|why",
+                       "action-items/context/xi7391#Why"] {
+            guard case .item(let key) = BriefingLinkRoute.route(for: target, in: day) else {
+                Issue.record("\(target) is not an action item")
+                continue
+            }
+            #expect(key.tag == "XI7391", "\(target)")
+        }
+    }
+
+    @Test func aContextNoteLinkOutsideTheDayIsANote() throws {
+        #expect(BriefingLinkRoute.route(for: "action-items/context/NTX", in: try sections(Self.crossRefDay))
+                == .note("action-items/context/NTX"))
+    }
+
+    @Test func anyOtherLinkIsANote() throws {
+        let day = try sections(Self.crossRefDay)
+        #expect(BriefingLinkRoute.route(for: "people/priya", in: day) == .note("people/priya"))
+        // A note that only ends in a tag's name is not a context note.
+        #expect(BriefingLinkRoute.route(for: "projects/XI7391", in: day) == .note("projects/XI7391"))
+    }
+
+    // MARK: The cursor after Back
+
+    @Test func backPutsTheCursorOnTheActionItemsRowWhenItIsShown() {
+        let a = UUID(), b = UUID(), c = UUID()
+        #expect(BriefingBackCursor.row(for: b, place: 0, in: [a, b, c]) == b)
+    }
+
+    /// Done on its page took the action item off the list: the cursor goes to the row now in its place.
+    @Test func backFromAnActionItemThatLeftTheListLandsOnItsNeighbour() {
+        let a = UUID(), c = UUID(), gone = UUID()
+        #expect(BriefingBackCursor.row(for: gone, place: 1, in: [a, c]) == c)
+        #expect(BriefingBackCursor.row(for: nil, place: 1, in: [a, c]) == c)
+        // It was the last row: the one above.
+        #expect(BriefingBackCursor.row(for: gone, place: 2, in: [a, c]) == c)
+        #expect(BriefingBackCursor.row(for: gone, place: 5, in: []) == nil)
+        // No place known (never on the list): nothing to land on.
+        #expect(BriefingBackCursor.row(for: gone, place: nil, in: [a, c]) == nil)
+    }
 }
