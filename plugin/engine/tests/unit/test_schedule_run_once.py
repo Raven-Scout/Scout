@@ -475,3 +475,34 @@ def test_cli_refusal_exits_non_zero_with_the_reason_on_stderr(vault: Path) -> No
     assert result.exit_code == 1
     assert result.stderr.startswith("failed: a nightly-dreaming run is going")
     popen.assert_not_called()
+
+
+def test_cli_json_says_what_it_started(vault: Path) -> None:
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_NOW),
+        patch("scout.scripts.schedule_tick.subprocess.Popen") as popen,
+    ):
+        popen.return_value.pid = 5151
+        result = CliRunner().invoke(app, ["schedule", "run-once", "dreaming", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "ok": True,
+        "kind": "dreaming",
+        "mode": "dreaming-oneoff",
+        "runner": "run-dreaming.sh",
+        "pid": 5151,
+    }
+
+
+@pytest.mark.parametrize("kind", ["briefing", "nightly"])
+def test_cli_json_refusal_names_the_reason_code_and_keeps_the_failed_line(vault: Path, kind: str) -> None:
+    """The code is what to switch on; the exit code and the `failed: …` line stay as they are without --json."""
+    _live_session(vault, "nightly-dreaming")
+    with patch("scout.scripts.schedule_tick.subprocess.Popen") as popen:
+        result = CliRunner().invoke(app, ["schedule", "run-once", kind, "--json"])
+    assert result.exit_code == 1
+    out = json.loads(result.stdout)
+    reason = "run_live" if kind == "briefing" else "unknown_kind"
+    assert (out["ok"], out["kind"], out["reason"]) == (False, kind, reason)
+    assert result.stderr == f"failed: {out['error']}\n"
+    popen.assert_not_called()
