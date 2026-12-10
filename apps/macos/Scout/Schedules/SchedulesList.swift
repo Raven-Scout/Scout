@@ -123,6 +123,10 @@ struct SchedulesList: View {
             .accessibilitySelected(isSelected)
             .accessibilityHint("Opens this schedule's settings")
             .accessibilityIdentifier("schedules-row-\(key)")
+            // The arrow keys stop on rows, not on the link under one, so the
+            // row carries the link's action too: VoiceOver's Actions rotor
+            // reaches Health from the row the keys are on.
+            .modifier(SlotWarningAction(warnings: warnings[key] ?? [], onOpenHealth: onOpenHealth))
             // Beside the row, not inside it: a link of its own to the Health page.
             SlotWarningLink(warnings: warnings[key] ?? [], onOpenHealth: onOpenHealth)
                 .padding(.leading, layout.textLeading)

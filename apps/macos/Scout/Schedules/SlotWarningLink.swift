@@ -35,3 +35,20 @@ struct SlotWarningLink: View {
         return warnings.count > 1 ? "\(first.text), and \(warnings.count - 1) more" : first.text
     }
 }
+
+/// The needs-a-look link's action, on the schedule's row: the arrow keys
+/// stop on rows, so a VoiceOver user on a row reaches Health without
+/// leaving the list. No action when the schedule has no warning; the row
+/// keeps its identity either way, so a warning arriving doesn't rebuild it.
+struct SlotWarningAction: ViewModifier {
+    let warnings: [RunOutcomeDisplay.SlotWarning]
+    let onOpenHealth: () -> Void
+
+    func body(content: Content) -> some View {
+        content.accessibilityActions {
+            if !warnings.isEmpty {
+                Button("See what happened", action: onOpenHealth)
+            }
+        }
+    }
+}

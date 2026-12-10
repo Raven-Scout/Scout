@@ -17,24 +17,61 @@ struct SessionsSectionsView: View {
     /// The list's own width: below `SessionRowView.stacksBelow` a row puts
     /// its buttons under its text instead of beside it.
     @State private var width: CGFloat?
+    /// The list is one Tab stop; ↑ ↓ Home End move between its rows once it
+    /// has the keys, and a click on a row gives it them. Without this a
+    /// keyboard-only user couldn't pick a session, so couldn't reach its pane.
+    @FocusState private var listFocused: Bool
+
+    /// The rows in the order drawn, each session once: one that needs you
+    /// and has helpers working is in two sections, and the arrows stop on
+    /// its first row.
+    static func keyboardOrder(_ page: SessionsPage) -> [String] {
+        var seen: Set<String> = []
+        return page.sections.flatMap { page.rows(in: $0) }.map(\.id).filter { seen.insert($0).inserted }
+    }
+
+    /// The section whose copy of `id` the arrows stop on, ring and scroll to:
+    /// the first one drawn. The other copy is still selected with it.
+    static func keyboardSection(of id: String, in page: SessionsPage) -> SessionsSection? {
+        page.sections.first { section in page.rows(in: section).contains { $0.id == id } }
+    }
+
+    /// The session VoiceOver names as the arrow keys reach `id`.
+    static func name(of id: String, in page: SessionsPage) -> String? {
+        page.sections.lazy.flatMap { page.rows(in: $0) }.first { $0.id == id }?.session.displayTitle
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                ForEach(page.sections) { section in
-                    self.section(section)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    ForEach(page.sections) { section in
+                        self.section(section)
+                    }
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .motionAnimation(.easeInOut(duration: 0.2), value: page.sections.map { page.rows(in: $0).map(\.id) })
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .motionAnimation(.easeInOut(duration: 0.2), value: page.sections.map { page.rows(in: $0).map(\.id) })
+            .dsFocusContainer($listFocused)
+            .keyboardListNavigation(
+                when: listFocused,
+                ids: { Self.keyboardOrder(page) },
+                selection: $selectedID,
+                announce: { Self.name(of: $0, in: page) }
+            ) { id in
+                proxy.scrollTo(id)
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     private func section(_ section: SessionsSection) -> some View {
         let rows = page.rows(in: section)
+        // The row the ring marks while the list has the keys: the open one,
+        // else the first, which ↓ picks from nothing.
+        let ringed = KeyboardListNavigation.ringed(selectedID, in: Self.keyboardOrder(page))
         return VStack(alignment: .leading, spacing: 6) {
             TodaySectionHeader(title: section.title, note: page.headingNote(for: section))
                 .padding(.horizontal, SessionRowView.inset)
@@ -46,13 +83,23 @@ struct SessionsSectionsView: View {
                     .padding(.vertical, 6)
             }
             ForEach(rows) { row in
+                // A session in two sections: only its first copy is the
+                // keyboard's, so one ring shows and scrolling goes to one place.
+                let isKeyboardCopy = Self.keyboardSection(of: row.id, in: page) == section
                 SessionRowView(
                     row: row,
                     now: now,
                     isSelected: selectedID == row.id,
                     stacked: (width ?? .infinity) < SessionRowView.stacksBelow,
-                    onSelect: { selectedID = row.id },
+                    isRinged: isKeyboardCopy && ringed == row.id,
+                    onSelect: {
+                        selectedID = row.id
+                        // In the click's own action: set a turn later, a
+                        // focus move out of the sidebar is dropped.
+                        listFocused = true
+                    },
                     onOpenInClaude: onOpenInClaude)
+                    .id(isKeyboardCopy ? row.id : "\(section.rawValue)/\(row.id)")
                 if row.id != rows.last?.id {
                     EditorialRule(color: DS.Rule.soft)
                         .padding(.horizontal, SessionRowView.inset)
@@ -73,6 +120,8 @@ struct SessionRowView: View {
     var isSelected = false
     /// Buttons under the text, for a narrow list.
     var stacked = false
+    /// The list's keyboard cursor is on this row (`dsCursorRing`).
+    var isRinged = false
     let onSelect: () -> Void
     let onOpenInClaude: () -> Void
 
@@ -89,6 +138,7 @@ struct SessionRowView: View {
         layout {
             Button(action: onSelect) { text }
                 .buttonStyle(.plainHit) // ds-guard: hit area — the row's text opens its details
+                .dsContainerItem()
                 .accessibilityHint("Shows this session's details")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             if hasActions {
@@ -102,6 +152,7 @@ struct SessionRowView: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(DS.Paper.sunk.opacity(isSelected ? 1 : hovering ? 0.5 : 0))
         }
+        .dsCursorRing(isRinged, cornerRadius: 6, outset: 0)
         .onHover { hovering = $0 }
     }
 

@@ -126,7 +126,7 @@ struct MainWindowFitsWindowTests {
     /// "Scout X is ready" above the page: the banner is held to its full
     /// height, so it is the trigger every page shares while an update waits.
     @Test("the real window stays inside its frame with the update banner up",
-          arguments: [SidebarItem.controlCenter, .sessions, .actionItems, .lab])
+          arguments: [SidebarItem.controlCenter, .sessions, .actionItems, .schedules, .lab])
     func theRealWindowFitsWithTheUpdateBanner(_ item: SidebarItem) async throws {
         let vault = try await PageLayoutTests.loadedVault(); defer { vault.tearDown() }
         vault.updates.applyAppEvent(.found(version: "99.0.0"))
