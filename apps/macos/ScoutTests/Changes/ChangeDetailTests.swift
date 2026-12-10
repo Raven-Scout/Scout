@@ -133,18 +133,68 @@ struct ChangeDetailTests {
 
     // MARK: - Links
 
-    @Test func patternLinkOpensTheMistakeAudit() throws {
-        let why = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "g", inferred: false)
-        let links = DetailModel.links(for: why, vault: nil)
-        #expect(links == [.note(label: "Open the mistake audit", path: "scout/records/scout-mistake-audit.md")])
+    private static func tempVault(_ files: [String]) throws -> URL {
+        let vault = FileManager.default.temporaryDirectory.appendingPathComponent("ChangeDetailVault-\(UUID().uuidString)")
+        for rel in files {
+            let url = vault.appendingPathComponent(rel)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "x".write(to: url, atomically: true, encoding: .utf8)
+        }
+        return vault
+    }
 
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ChangeDetail-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let state = AppState(configuration: .testing(scoutDirectory: tmp))
+    /// Layout v2: the mistake audit is one of Scout's records, outside the knowledge base, so the Knowledge
+    /// Base tab can't show it. It opens with the system.
+    @Test func patternLinkOpensTheMistakeAuditFileOnLayoutV2() throws {
+        let vault = try Self.tempVault(["scout/records/scout-mistake-audit.md"])
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let why = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "g", inferred: false)
+        let links = DetailModel.links(for: why, vault: vault)
+        #expect(links.count == 1)
+        guard case .file(let label, let url) = try #require(links.first) else {
+            Issue.record("expected a file link"); return
+        }
+        #expect(label == "Open the mistake audit")
+        #expect(url.path == vault.resolvingSymlinksInPath().path + "/scout/records/scout-mistake-audit.md")
+        var note: String?, opened: URL?
+        links[0].perform(openNote: { note = $0 }, openFile: { opened = $0 })
+        #expect(note == nil && opened == url)
+    }
+
+    /// Layout v1: the audit is a knowledge-base note, opened in the Knowledge Base tab.
+    @Test func patternLinkOpensTheMistakeAuditNoteOnLayoutV1() throws {
+        let vault = try Self.tempVault(["knowledge-base/scout-mistake-audit.md"])
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let why = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "g", inferred: false)
+        let links = DetailModel.links(for: why, vault: vault)
+        #expect(links == [.note(label: "Open the mistake audit", path: "knowledge-base/scout-mistake-audit.md")])
+
+        let state = AppState(configuration: .testing(scoutDirectory: vault))
         var opened: URL?
         links[0].perform(openNote: { state.requestOpenKBNote($0) }, openFile: { opened = $0 })
-        #expect(state.pendingKBNote == "scout/records/scout-mistake-audit.md")
+        #expect(state.pendingKBNote == "knowledge-base/scout-mistake-audit.md")
         #expect(opened == nil)
+    }
+
+    @Test func patternLinkIsLeftOutWhenTheAuditIsNotThere() throws {
+        let vault = try Self.tempVault(["outside.md"])
+        defer { try? FileManager.default.removeItem(at: vault) }
+        // A link out of the records folder is not the audit.
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent("scout/records"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: vault.appendingPathComponent("scout/records/scout-mistake-audit.md"),
+            withDestinationURL: vault.appendingPathComponent("outside.md"))
+        let why = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "g", inferred: false)
+        #expect(DetailModel.links(for: why, vault: vault).isEmpty)
+        #expect(DetailModel.links(for: why, vault: nil).isEmpty)
+    }
+
+    @Test func wishlistLinkAlsoFindsALayoutV1Entry() throws {
+        let vault = try Self.tempVault(["docs/wishlist/red-carry.md"])
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let url = try #require(DetailModel.wishlistURL(slug: "red-carry", vault: vault))
+        #expect(url.path == vault.resolvingSymlinksInPath().path + "/docs/wishlist/red-carry.md")
+        #expect(DetailModel.wishlistURL(slug: "missing", vault: vault) == nil)
     }
 
     @Test func wishlistLinkOnlyForAWellFormedSlugInsideTheVault() throws {
@@ -445,7 +495,10 @@ struct ChangeDetailTests {
     @Test func theDetailShowsTheOverlapAndNoCalibrationLines() async throws {
         let r = try await rig()
         let row = try changeRow(Self.wrongID, in: r.service)   // overlaps two changes; baseline measured
-        let view = ChangeDetailView(changeID: row.id, vaultDirectory: nil, model: ChangeDetailModel(),
+        // The audit link is drawn only when the vault has the file.
+        let vault = try Self.tempVault(["scout/records/scout-mistake-audit.md"])
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let view = ChangeDetailView(changeID: row.id, vaultDirectory: vault, model: ChangeDetailModel(),
                                     decisions: r.decisions, service: r.service,
                                     openNote: { _ in }, openFile: { _ in }, onClose: {})
         let nodes = await AccessibilityTree.nodes(of: view.frame(width: 700, height: 900), size: CGSize(width: 700, height: 900))

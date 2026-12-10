@@ -94,7 +94,7 @@ nonisolated struct KBChangeEntry: Identifiable, Equatable, Sendable {
     let saves: Int
     /// Notes about the owner's world, newest save first.
     let notes: [Note]
-    /// Scout's own records (`KBTreeGrouping.isRecord`): logs, audits, queues.
+    /// Scout's own pages (`KBTreeGrouping.isRecord`): indexes and queues, and on layout v1 its logs and audits.
     let records: [Note]
 }
 
@@ -111,13 +111,14 @@ nonisolated enum KBChanges {
     static let defaultWindowHours = 48
     static let maxWindowHours = 7 * 24
 
-    static let knowledgeBasePrefix = "knowledge-base/"
+    static let knowledgeBasePrefix = VaultLayout.knowledgeBase + "/"
 
     // MARK: - From saves to entries
 
     /// The saves grouped by who made them, newest entry first. Saves that
-    /// touched nothing in the knowledge base are left out.
-    static func entries(from commits: [KBDeltaCommit]) -> [KBChangeEntry] {
+    /// touched nothing in the knowledge base are left out. `spaces` is the
+    /// vault's space folders (`VaultLayout.spaces(of:)`), empty on layout v1.
+    static func entries(from commits: [KBDeltaCommit], spaces: Set<String> = []) -> [KBChangeEntry] {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         var bySource: [KBChangeSource: [(date: Date, commit: KBDeltaCommit)]] = [:]
@@ -131,19 +132,20 @@ nonisolated enum KBChanges {
             var cluster: [(date: Date, commit: KBDeltaCommit)] = []
             for item in dated.sorted(by: { $0.date < $1.date }) {
                 if let last = cluster.last, item.date.timeIntervalSince(last.date) > sessionGap {
-                    out.append(entry(source, cluster))
+                    out.append(entry(source, cluster, spaces))
                     cluster = []
                 }
                 cluster.append(item)
             }
-            if !cluster.isEmpty { out.append(entry(source, cluster)) }
+            if !cluster.isEmpty { out.append(entry(source, cluster, spaces)) }
         }
         return out.sorted { $0.newest != $1.newest ? $0.newest > $1.newest : $0.id < $1.id }
     }
 
     /// `cluster` is oldest first and never empty.
     private static func entry(_ source: KBChangeSource,
-                              _ cluster: [(date: Date, commit: KBDeltaCommit)]) -> KBChangeEntry {
+                              _ cluster: [(date: Date, commit: KBDeltaCommit)],
+                              _ spaces: Set<String>) -> KBChangeEntry {
         let newest = cluster[cluster.count - 1]
         var order: [String] = []
         var isPrivate: [String: Bool] = [:]
@@ -162,8 +164,8 @@ nonisolated enum KBChanges {
         return KBChangeEntry(
             id: newest.commit.sha, source: source, newest: newest.date, oldest: cluster[0].date,
             sentence: sentence(newest.commit.subject), saves: cluster.count,
-            notes: all.filter { !KBTreeGrouping.isRecord($0.path) },
-            records: all.filter { KBTreeGrouping.isRecord($0.path) })
+            notes: all.filter { !KBTreeGrouping.isRecord($0.path, spaces: spaces) },
+            records: all.filter { KBTreeGrouping.isRecord($0.path, spaces: spaces) })
     }
 
     /// A save's description as a sentence: the session's name off the

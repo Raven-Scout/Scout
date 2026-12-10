@@ -1,0 +1,1 @@
+- **`scoutctl vault layout --json` names the Lab folder and the reserved space names** (`engine/scout/layout.py`): `paths.lab_dir` (`knowledge-base/lab`) and a top-level `reserved_space_keys` list. The app uses them to tell a space folder from a Scout-wide one. Additive, `schema_version` stays 1.

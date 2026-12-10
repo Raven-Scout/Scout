@@ -36,26 +36,34 @@ struct KBOverviewView: View {
         [Pane.map, .health].filter { $0 != pane }
     }
 
-    /// Canonical hub notes, in display order. Each resolves by its note stem
-    /// through the wikilink index (so a moved hub still gets a link), with an
-    /// exact-path fallback for non-markdown files the index doesn't cover.
+    /// Canonical hub notes, in display order. Each is looked for at the path
+    /// the layout gives it; when it isn't there (layout v1, a moved hub) it
+    /// resolves by its note stem through the wikilink index. The path comes
+    /// first because on layout v2 a stem isn't unique: every space has a
+    /// `projects.md`, and the stem resolves to whichever the tree lists last.
     /// Hubs that resolve to nothing on disk are hidden.
-    static let quickLinks: [(stem: String, fallbackPath: String, label: String, icon: String)] = [
-        ("people",          "knowledge-base/people.md",            "People",   "person.2"),
+    nonisolated static let quickLinks: [(stem: String, path: String, label: String, icon: String)] = [
+        ("people",          VaultLayout.peopleIndex,               "People",   "person.2"),
         ("projects",        VaultLayout.defaultProjectsIndex,      "Projects", "folder"),
         ("issues",          "knowledge-base/issues.md",            "Issues",   "exclamationmark.triangle"),
-        ("review-queue",    "knowledge-base/review-queue.md",      "Review",   "checkmark.circle"),
+        ("review-queue",    VaultLayout.reviewQueue,               "Review",   "checkmark.circle"),
     ]
 
-    private func presentQuickLinks() -> [(path: String, label: String, icon: String)] {
-        let present = Set(service.tree.flatMap(\.allFiles).map(\.relativePath))
-        return Self.quickLinks.compactMap { ql in
-            if let resolved = service.resolveWikilink(ql.stem), present.contains(resolved) {
-                return (resolved, ql.label, ql.icon)
-            }
-            if present.contains(ql.fallbackPath) { return (ql.fallbackPath, ql.label, ql.icon) }
+    /// The hubs that exist, each with the path its link opens. `present` is
+    /// every file in the tree; `resolve` is the wikilink index.
+    nonisolated static func presentQuickLinks(
+        present: Set<String>, resolve: (String) -> String?
+    ) -> [(path: String, label: String, icon: String)] {
+        quickLinks.compactMap { ql in
+            if present.contains(ql.path) { return (ql.path, ql.label, ql.icon) }
+            if let resolved = resolve(ql.stem), present.contains(resolved) { return (resolved, ql.label, ql.icon) }
             return nil
         }
+    }
+
+    private func presentQuickLinks() -> [(path: String, label: String, icon: String)] {
+        Self.presentQuickLinks(present: Set(service.tree.flatMap(\.allFiles).map(\.relativePath)),
+                               resolve: service.resolveWikilink)
     }
 
     var body: some View {
