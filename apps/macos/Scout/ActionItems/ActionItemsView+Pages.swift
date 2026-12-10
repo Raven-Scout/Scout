@@ -20,22 +20,23 @@ extension ActionItemsView {
             let found = sections.flatMap(key.find(in:))
             let pager = stack.showsPager
                 ? found.flatMap { BriefingPager.position(of: $0.task.id, in: navigableRows.map(\.id)) } : nil
-            frame(crumbs, pager: pager) {
-                if let found {
-                    Text(found.task.plainSubject)
-                        .dsFont(.display, .serif, weight: .medium)
-                        .foregroundStyle(DS.Ink.p1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 900, alignment: .leading)
-                        .padding(.horizontal, 40)
-                        .padding(.top, 24)
-                        .padding(.bottom, 16)
-                } else if sections != nil {
-                    Text("This action item is no longer in this day's file.")
-                        .dsFont(.headline, .serif)
-                        .foregroundStyle(DS.Ink.p2)
-                        .padding(.horizontal, 40)
-                        .padding(.top, 28)
+            if let found {
+                ActionItemPage(
+                    task: found.task, section: found.section, displayedDate: displayedDate, today: now(),
+                    scoutDirectory: scoutDirectory, crumbs: crumbs, pager: pager,
+                    onOp: { op, line in try await submitFromPage(op, line: line, key: key) },
+                    onBack: { stack.back() }, onCrumb: crumbTapped, onPage: pageTo,
+                    openNote: { push(.note($0)) },
+                    openOnToday: { displayedDate = now() })
+            } else {
+                frame(crumbs, pager: nil) {
+                    if sections != nil {
+                        Text(Self.missingLine(key, displayed: displayedDate, today: now()))
+                            .dsFont(.headline, .serif)
+                            .foregroundStyle(DS.Ink.p2)
+                            .padding(.horizontal, 40)
+                            .padding(.top, 28)
+                    }
                 }
             }
         case .note, .prep, .digest:
@@ -43,23 +44,56 @@ extension ActionItemsView {
         }
     }
 
+    /// What a page says when its key finds no action item: on today "#XI7391 is not in today's file." (an
+    /// earlier day's page opened on today, say), on another day that it has left that day's file.
+    static func missingLine(_ key: ActionItemKey, displayed: Date, today: Date,
+                            calendar: Calendar = .current) -> String {
+        guard calendar.isDate(displayed, inSameDayAs: today) else {
+            return "This action item is no longer in this day's file."
+        }
+        return key.tag.map { "#\($0) is not in today's file." } ?? "This action item is not in today's file."
+    }
+
+    /// Opens `route` over the current page. An action item key that finds the action item on top already
+    /// opens nothing (`BriefingStack.push`).
+    func push(_ route: BriefingRoute) {
+        let sections: [ActionSection]? = {
+            if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
+        }()
+        stack.push(route) { key in sections.flatMap(key.find(in:))?.task.id }
+    }
+
+    /// The page's write, through the shared write path. After its own Done or Reopen of an untagged action
+    /// item the key is made again from the reparsed day (`ActionItemKey.toggled(in:)`), so the page stays
+    /// on it; when that can't be told, the key stays, and the page shows what it finds.
+    private func submitFromPage(_ op: WriteOp, line: Int?, key: ActionItemKey) async throws {
+        try await writes.submit(op, lineNumber: line)
+        switch op {
+        case .markDone, .reopen: break
+        default: return
+        }
+        guard case .loaded(let doc) = docService.state, stack.top == .item(key),
+              let next = key.toggled(in: doc.sections), next != key else { return }
+        stack.replaceTop(.item(next))
+    }
+
+    private func crumbTapped(_ target: BriefingBreadcrumb.Crumb.Target) {
+        switch target {
+        case .list: stack.popToList()
+        case .depth(let depth): stack.back(to: depth)
+        }
+    }
+
+    private func pageTo(_ id: UUID) {
+        guard case .loaded(let doc) = docService.state,
+              let task = doc.sections.flatMap(\.tasks).first(where: { $0.id == id }) else { return }
+        stack.replaceTop(.item(ActionItemKey(task, in: doc.sections)))
+    }
+
     private func frame<Content: View>(_ crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?,
                                       @ViewBuilder content: () -> Content) -> some View {
-        BriefingPageFrame(
-            crumbs: crumbs, pager: pager,
-            onBack: { stack.back() },
-            onCrumb: { target in
-                switch target {
-                case .list: stack.popToList()
-                case .depth(let depth): stack.back(to: depth)
-                }
-            },
-            onPage: { id in
-                guard case .loaded(let doc) = docService.state,
-                      let task = doc.sections.flatMap(\.tasks).first(where: { $0.id == id }) else { return }
-                stack.replaceTop(.item(ActionItemKey(task, in: doc.sections)))
-            },
-            content: content)
+        BriefingPageFrame(crumbs: crumbs, pager: pager, onBack: { stack.back() }, onCrumb: crumbTapped,
+                          onPage: pageTo, content: content)
     }
 
     /// A page opened: the list lets go of the keys (the page's own container takes them). The last one

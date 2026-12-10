@@ -225,20 +225,6 @@ struct TaskCardView: View {
         if !expanded { onCollapse?() }
     }
 
-    /// Whether the comment composer shows. Open tasks always; a done task only
-    /// with a `[#TAG]`, because scoutctl reaches a done task by `--by-id` alone
-    /// (its `--subject` lookup matches open tasks).
-    static func canComment(_ task: ActionTask) -> Bool {
-        !task.done || task.shortPrefix != nil
-    }
-
-    /// Whether a comment's Edit and Delete show: only where a comment could be
-    /// added, and only while writes are on. With the engine check failing
-    /// they'd fail every time, so they're left out like any write.
-    static func canChangeComments(_ task: ActionTask, writesEnabled: Bool) -> Bool {
-        writesEnabled && canComment(task)
-    }
-
     // MARK: - Source/context chips
 
     private var chips: [TaskChip] {
@@ -542,7 +528,7 @@ struct TaskCardView: View {
     // Typed properties rather than inline `cond ? nil : { … }` ternaries:
     // Xcode 26.3 (CI) can't type-check those inside the detail VStack.
     private var editCommentHandler: ((Int, String) async -> Bool)? {
-        guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
+        guard CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index, newText in
             // The row hides Edit for a comment without a selector; this is
             // the backstop, so a guessed index is never sent.
@@ -557,7 +543,7 @@ struct TaskCardView: View {
     }
 
     private var deleteCommentHandler: ((Int) async -> Void)? {
-        guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
+        guard CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index in
             guard let selector = task.commentSelector(at: index) else { return }
             await runOp(.deleteComment(
@@ -607,7 +593,7 @@ struct TaskCardView: View {
                 await runOp(op)
             }
 
-            if Self.canComment(task) {
+            if CommentRules.canComment(task) {
                 CommentComposerView(task: task, displayedDate: displayedDate) { text in
                     let author = CommentAuthor.configuredName()
                     return await runOp(.addComment(

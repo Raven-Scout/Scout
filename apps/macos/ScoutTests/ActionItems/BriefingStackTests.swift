@@ -27,6 +27,26 @@ struct BriefingStackTests {
         #expect(stack.path == [.item(k)])
     }
 
+    /// Keys compare by value, counts included, so a key made before a reparse differs from a fresh one for
+    /// the same action item. Push compares what the keys find, so the page never opens over itself.
+    @Test func pushingAStaleKeyForTheTopDoesNothing() {
+        let id = UUID()
+        let fresh = ActionItemKey(tag: nil, subject: "Follow up with Sam", place: 0, namesakes: 1)
+        let stale = ActionItemKey(tag: nil, subject: "Follow up with Sam", place: 0, namesakes: 2)
+        #expect(fresh != stale)
+        var stack = BriefingStack()
+        stack.push(.item(fresh))
+        stack.push(.item(stale)) { _ in id }
+        #expect(stack.path == [.item(fresh)])
+        // Keys that find different action items, or nothing, are different pages.
+        stack.push(.item(k2)) { $0 == k2 ? UUID() : id }
+        #expect(stack.path == [.item(fresh), .item(k2)])
+        var unresolved = BriefingStack()
+        unresolved.push(.item(fresh))
+        unresolved.push(.item(stale)) { _ in nil }
+        #expect(unresolved.path == [.item(fresh), .item(stale)])
+    }
+
     @Test func backPopsOneAndTheLastBackShowsTheList() {
         var stack = BriefingStack()
         stack.push(.item(k))

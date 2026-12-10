@@ -364,11 +364,15 @@ extension FocusContainerWindowTests {
             let key = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
             let window = try await open(briefing(vault, route: .item(key)), width: 1100, height: 700)
             defer { window.close() }
-            var reached: [String] = listHolds(window) ? ["before any Tab: \(responder(window))"] : []
+            // The page holds the keys on its own sink as it opens; that one is the page's, not the list's.
+            let pageSink = try #require(window.firstResponder as? DSFocusSinkView,
+                                        "the page didn't take the keys: \(responder(window))")
+            @MainActor func listHolds() -> Bool { window.firstResponder !== pageSink && self.listHolds(window) }
+            var reached: [String] = []
             for press in 1...10 {
                 WindowEvents.press(WindowEvents.tab, in: window)
                 try await settle(150)
-                if listHolds(window) { reached.append("Tab \(press): \(responder(window))") }
+                if listHolds() { reached.append("Tab \(press): \(responder(window))") }
             }
             #expect(reached.isEmpty, "the list under the page took the keys:\n\(reached.joined(separator: "\n"))")
         }
@@ -382,10 +386,12 @@ extension FocusContainerWindowTests {
             let key = ActionItemKey(tag: "IOTA", subject: "Book the room", place: 0)
             let window = try await open(briefing(vault, route: .item(key)), width: 1100, height: 700)
             defer { window.close() }
-            try #require(!(window.firstResponder is DSFocusSinkView), "the list had the keys under the page")
+            // The page holds the keys on its own sink; the list's is another.
+            let pageSink = try #require(window.firstResponder as? DSFocusSinkView,
+                                        "the page didn't take the keys: \(responder(window))")
             // Back is the first control of the breadcrumb row, at its left end.
             let landed = try await WindowEvents.clickDown(x: 60, fromTop: 4, step: 4, in: window) {
-                window.firstResponder is DSFocusSinkView
+                window.firstResponder is DSFocusSinkView && window.firstResponder !== pageSink
             }
             #expect(landed != nil, "no click on Back gave the list the keys; they are on \(responder(window))")
             try await settle(400)
@@ -401,6 +407,166 @@ extension FocusContainerWindowTests {
             #expect(row("Book the room")?.isSelected == true, "Book the room isn't the cursor row:\n\(dump)")
             #expect(row("Reply to Priya")?.isSelected == false, "Reply to Priya is the cursor row:\n\(dump)")
             #expect(!nodes.shows("Previous action item"), "the page is still up:\n\(dump)")
+        }
+    }
+}
+
+// MARK: - The action item page's keys
+
+extension FocusContainerWindowTests {
+    private static let escape = ("\u{1b}", UInt16(53))
+    private static let d = ("d", UInt16(2))
+    private static let replyToPriya = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
+
+    /// Today's file with `text`, loaded, and a writer whose engine calls are only recorded.
+    private func pageVault(_ text: String = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n")
+        async throws -> (SmokeVault, RecordingRunner, ActionItemsWriterBox) {
+        let vault = try SmokeVault()
+        let today = ActionItemsDay.today()
+        try text.write(to: vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                       atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: today)
+        let recorder = RecordingRunner()
+        let writer = ActionItemsWriter(scoutctl: URL(fileURLWithPath: "/usr/local/bin/scoutctl"),
+                                       actionItemsDirectory: vault.state.actionItemsDirectory,
+                                       scoutDirectory: vault.root, runner: recorder, gitService: nil)
+        let box = ActionItemsWriterBox(writer: writer, boardWriter: vault.state.actionItemsWriterBox.boardWriter)
+        return (vault, recorder, box)
+    }
+
+    /// The Daily Briefing with `route` open, its writes recorded, and notes opening the way the window opens
+    /// them (`MainWindowView`): on the Knowledge Base, through `AppState`.
+    private func pageBriefing(_ vault: SmokeVault, _ box: ActionItemsWriterBox, route: BriefingRoute) -> some View {
+        ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                        actionItemsDirectory: vault.state.actionItemsDirectory, startingRoute: route)
+            .environmentObject(vault.state.actionItemsDocumentService)
+            .environmentObject(box)
+            .environmentObject(vault.state.actionItemsEnvState)
+            .environmentObject(vault.state.displayProfileService)
+            .environmentObject(vault.state.vaultUndo)
+            .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
+    }
+
+    /// Clicks the middle of the first button whose name starts with `name`, found in the window's
+    /// accessibility tree. False when there is none.
+    private func clickButton(_ name: String, in window: NSWindow) async throws -> Bool {
+        let host = try #require(window.contentView)
+        let nodes = await AccessibilityTree.nodes(in: host)
+        guard let node = nodes.first(where: { $0.role == "AXButton" && $0.label.hasPrefix(name) }),
+              node.frame != .zero else {
+            Issue.record("no \(name) button:\n\(nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n"))")
+            return false
+        }
+        let point = window.convertPoint(fromScreen: NSPoint(x: node.frame.midX, y: node.frame.midY))
+        WindowEvents.click(point, in: window)
+        try await settle(400)
+        return true
+    }
+
+    private func markDoneCalls(_ recorder: RecordingRunner) async -> Int {
+        await recorder.calls.filter { $0.arguments.contains("mark-done") }.count
+    }
+
+    @Test("D on an action item page marks it done")
+    func dOnThePageMarksDone() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            WindowEvents.press(Self.d, in: window)
+            var calls = 0
+            for _ in 0..<20 {
+                calls = await markDoneCalls(recorder)
+                if calls > 0 { break }
+                try await settle(100)
+            }
+            #expect(calls == 1, "D made \(calls) mark-done calls; the keys are on \(responder(window))")
+        }
+    }
+
+    @Test("D in the page's comment box is text, not Done")
+    func dInTheCommentBoxIsText() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Add comment", in: window), "no Add comment on the page")
+            WindowEvents.type("ad", in: window)
+            try await settle(400)
+            let editor = window.firstResponder as? NSTextView
+            #expect(editor?.isFieldEditor == false && editor?.string.hasSuffix("d") == true,
+                    "the keys aren't in the comment box: \(responder(window))")
+            let calls = await markDoneCalls(recorder)
+            #expect(calls == 0, "D in the comment box marked the action item done")
+        }
+    }
+
+    @Test("Esc in the page's comment box closes the box, not the page")
+    func escInTheCommentBoxClosesTheBoxNotThePage() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Add comment", in: window), "no Add comment on the page")
+            WindowEvents.type("x", in: window)
+            try await settle()
+            try #require(window.firstResponder is NSTextView, "the comment box didn't take the keys")
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(400)
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Add comment" },
+                    "the comment box is still open:\n\(dump)")
+            #expect(nodes.contains { $0.label == "Previous action item" }, "Esc closed the page:\n\(dump)")
+        }
+    }
+
+    @Test("Esc on an action item page gives the list the keys, its cursor on that action item's row")
+    func escPutsTheCursorOnTheRow() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let key = ActionItemKey(tag: "IOTA", subject: "Book the room", place: 0)
+            let window = try await open(pageBriefing(vault, box, route: .item(key)), width: 1100, height: 700)
+            defer { window.close() }
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            func row(_ text: String) -> AccessibilityTree.Node? {
+                nodes.first { $0.label.contains(text) || $0.value.contains(text) }
+            }
+            #expect(!nodes.shows("Previous action item"), "Esc left the page up:\n\(dump)")
+            #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
+            #expect(row("Book the room")?.isSelected == true, "Book the room isn't the cursor row:\n\(dump)")
+        }
+    }
+
+    @Test("a note reference on the page opens on the stack, not in the Knowledge Base")
+    func aNoteReferenceOpensOnTheStack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("priya", in: window), "no priya reference on the page")
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(vault.state.requestedSidebar == nil, "the note went to the Knowledge Base")
+            let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
+            let breadcrumbEnd = crumbs.firstIndex { $0.value == "priya" || $0.label == "priya" }
+            #expect(breadcrumbEnd != nil, "the crumbs don't end in priya:\n\(dump)")
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Reply to Priya" },
+                    "the action item is not a crumb under the note:\n\(dump)")
         }
     }
 }

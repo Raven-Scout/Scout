@@ -12,8 +12,14 @@ struct TaskActionsView: View {
     /// card while no comment editor has focus, else nil (UI audit #42).
     var doneShortcut: KeyboardShortcut? = nil
     let onOp: @MainActor (WriteOp) async -> Void
+    /// The action item page's: a "Start an agent session" button, and the launch menu as an icon.
+    var startAgent: (() -> Void)? = nil
+    /// The action item page's: whether Snooze's popover is open, so its S key opens the same popover. When
+    /// set, Done, Snooze and Reopen show the page's keys (`ActionItemPageKeys`) and Copy sits at the far end,
+    /// as the page's bar lays it out.
+    var snoozeShown: Binding<Bool>? = nil
 
-    @State private var showingSnooze = false
+    @State private var ownSnoozeShown = false
     @State private var launchError: String?
     @State private var didCopy = false
     @State private var copyResetTask: Task<Void, Never>?
@@ -25,21 +31,25 @@ struct TaskActionsView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 if task.done {
-                    EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward") {
+                    EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward",
+                                          style: onPage ? .primary : .plain,
+                                          keycap: onPage ? AppShortcut.reopen : nil) {
                         Task { await onOp(.reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
                     }
                     .disabled(!writesEnabled)
                 } else {
                     EditorialActionButton("Done", systemImage: "checkmark", style: .primary,
-                                          keyboardShortcut: doneShortcut) {
+                                          keyboardShortcut: doneShortcut,
+                                          keycap: onPage ? AppShortcut.markDone : nil, help: "Mark done") {
                         Task { await onOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
                     }
                     .disabled(!writesEnabled)
-                    EditorialActionButton("Snooze", systemImage: "moon.zzz") {
-                        showingSnooze = true
+                    EditorialActionButton("Snooze", systemImage: "moon.zzz",
+                                          keycap: onPage ? AppShortcut.snooze : nil) {
+                        showingSnooze.wrappedValue = true
                     }
                     .disabled(!writesEnabled)
-                    .popover(isPresented: $showingSnooze) {
+                    .popover(isPresented: showingSnooze) {
                         SnoozePopoverView(sourceDate: displayedDate) { target in
                             await onOp(.snooze(
                                 subject: task.matchableSubject,
@@ -47,12 +57,24 @@ struct TaskActionsView: View {
                                 until: target,
                                 fromKind: kind.rawValue
                             ))
-                            showingSnooze = false
+                            showingSnooze.wrappedValue = false
                         } onCancel: {
-                            showingSnooze = false
+                            showingSnooze.wrappedValue = false
                         }
                     }
-                    LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, launchError: $launchError)
+                    if !onPage {
+                        LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, launchError: $launchError)
+                    }
+                }
+                if onPage {
+                    Spacer(minLength: 12)
+                    if let startAgent, !task.done {
+                        EditorialActionButton("Start an agent session", systemImage: "sparkles",
+                                              help: "Tell Claude what to do about this action item",
+                                              action: startAgent)
+                        LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, style: .icon,
+                                         launchError: $launchError)
+                    }
                 }
                 copyMenu
             }
@@ -63,6 +85,11 @@ struct TaskActionsView: View {
             }
         }
     }
+
+    /// On the action item page's bar (`snoozeShown` set) rather than in a card.
+    private var onPage: Bool { snoozeShown != nil }
+
+    private var showingSnooze: Binding<Bool> { snoozeShown ?? $ownSnoozeShown }
 
     /// Split control mirroring `LaunchClaudeMenu`: the primary button copies
     /// full context; the chevron is a real menu hit-region for the other

@@ -2,27 +2,29 @@ import SwiftUI
 
 /// The frame of a page over the Daily Briefing list (the prototype's `.crumbs` row over `.mb`): a breadcrumb
 /// row on sunk paper with Back and its keycap, the crumbs and, on an action item page, "k of N" with the
-/// previous and next action item at the far end; below it the page's content, which scrolls; and an
-/// optional bar pinned at the bottom.
+/// previous and next action item at the far end; below it an optional header that stays put (the
+/// prototype's `.mh`), the page's content, which scrolls, and an optional bar pinned at the bottom.
 ///
 /// It sets no minimum height, so the page always fits the window (`pageFitsWindowHeight`).
-struct BriefingPageFrame<Content: View, Bar: View>: View {
+struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
     let crumbs: [BriefingBreadcrumb.Crumb]
     let pager: BriefingPager.Position?
     let onBack: () -> Void
     let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
     let onPage: (UUID) -> Void
+    let header: Header
     let content: Content
     let bar: Bar
 
     init(crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?, onBack: @escaping () -> Void,
          onCrumb: @escaping (BriefingBreadcrumb.Crumb.Target) -> Void, onPage: @escaping (UUID) -> Void,
-         @ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
+         @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
         self.crumbs = crumbs
         self.pager = pager
         self.onBack = onBack
         self.onCrumb = onCrumb
         self.onPage = onPage
+        self.header = header()
         self.content = content()
         self.bar = bar()
     }
@@ -31,6 +33,7 @@ struct BriefingPageFrame<Content: View, Bar: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             breadcrumbRow
             EditorialRule()
+            header
             ScrollView {
                 content
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -51,8 +54,11 @@ struct BriefingPageFrame<Content: View, Bar: View>: View {
                 crumbView(crumb, isLast: index == crumbs.count - 1)
             }
             if let pager {
+                // Below the crumbs' own priority: the crumbs take their width first, the gap the rest.
                 Spacer(minLength: 12)
+                    .layoutPriority(-2)
                 pagerControls(pager)
+                    .fixedSize()
             }
         }
         .font(DS.font(.body))
@@ -95,12 +101,14 @@ struct BriefingPageFrame<Content: View, Bar: View>: View {
     @ViewBuilder
     private func crumbView(_ crumb: BriefingBreadcrumb.Crumb, isLast: Bool) -> some View {
         if let target = crumb.target {
+            // Gives way like the current page's crumb: a long title truncates rather than push the pager
+            // past the window's edge.
             Button(crumb.label) { onCrumb(target) }
                 .buttonStyle(.dsLink)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: 420, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(-1)
         } else if isLast {
             // The page itself: the strongest crumb.
             Text(crumb.label)
@@ -138,12 +146,12 @@ struct BriefingPageFrame<Content: View, Bar: View>: View {
     }
 }
 
-extension BriefingPageFrame where Bar == EmptyView {
-    /// A page with nothing pinned at the bottom.
+extension BriefingPageFrame where Header == EmptyView, Bar == EmptyView {
+    /// A page with all its content scrolling and nothing pinned at the bottom.
     init(crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?, onBack: @escaping () -> Void,
          onCrumb: @escaping (BriefingBreadcrumb.Crumb.Target) -> Void, onPage: @escaping (UUID) -> Void,
          @ViewBuilder content: () -> Content) {
         self.init(crumbs: crumbs, pager: pager, onBack: onBack, onCrumb: onCrumb, onPage: onPage,
-                  content: content, bar: { EmptyView() })
+                  header: { EmptyView() }, content: content, bar: { EmptyView() })
     }
 }

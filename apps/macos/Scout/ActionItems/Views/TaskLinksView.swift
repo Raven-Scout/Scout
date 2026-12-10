@@ -11,6 +11,9 @@ struct TaskLinksView: View {
     /// time here, just under the description, where the hand check saw no
     /// ring (UI audit T4). Off, these are the only chips, and stay stops.
     var headerHasChips = false
+    /// The action item page's References: one link row per link (`PageLinkRow`), stacked, instead of
+    /// chips in a line.
+    var asRows = false
     @Environment(\.openKBNote) private var openKBNote
 
     /// Only links with an external URL open here; in-app refs (cross-refs) and
@@ -20,6 +23,18 @@ struct TaskLinksView: View {
     var body: some View {
         if openableLinks.isEmpty {
             EmptyView()
+        } else if asRows {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(openableLinks) { link in
+                    if case .entity(let target, _) = link, let openKBNote {
+                        PageLinkRow(title: label(for: link), systemImage: iconName(for: link), external: false,
+                                    help: "Open \(link.displayLabel)") { openKBNote(target) }
+                    } else if let url = link.openURL {
+                        PageLinkRow(title: label(for: link), systemImage: iconName(for: link), external: true,
+                                    help: url.absoluteString) { NSWorkspace.shared.open(url) }
+                    }
+                }
+            }
         } else {
             HStack(spacing: 6) {
                 ForEach(openableLinks) { link in
@@ -89,5 +104,51 @@ struct TaskLinksView: View {
         case .slackThread:                  return "slack thread"
         case .entity, .crossRef, .plainRef: return link.displayLabel
         }
+    }
+}
+
+/// One link on a page's side column (the prototype's `.lnk`): an icon, the name with an optional line under
+/// it, and an arrow that says whether it opens in the app (›) or outside it (↗).
+struct PageLinkRow: View {
+    let title: String
+    let systemImage: String
+    var sublabel: String? = nil
+    let external: Bool
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Accent.ink)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(DS.font(.body))
+                        .foregroundStyle(DS.Ink.p1)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let sublabel {
+                        Text(sublabel)
+                            .font(DS.font(.caption))
+                            .foregroundStyle(DS.Ink.p3)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: external ? "arrow.up.right" : "chevron.right")
+                    .font(DS.font(.caption2))
+                    .foregroundStyle(DS.Ink.p3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .editorialCard(padding: 0, cornerRadius: 8)
+        }
+        .buttonStyle(.dsCard(cornerRadius: 8))
+        .help(help)
     }
 }

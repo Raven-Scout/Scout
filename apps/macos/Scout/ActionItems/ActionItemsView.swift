@@ -10,8 +10,10 @@ struct ActionItemsView: View {
     @Environment(\.undoManager) private var undoManager
     let scoutDirectory: URL
     let actionItemsDirectory: URL
+    /// The start of today. Tests pass a fixed one; the app reads the clock.
+    let now: () -> Date
 
-    @State private var displayedDate: Date
+    @State var displayedDate: Date
     /// Redraws the page at midnight: the day it shows may have just become an earlier one, and its banner
     /// and read-only controls follow. The page stays on that day, so nothing typed in a card is lost.
     @ObservedObject private var dayTick = DayTick.shared
@@ -20,7 +22,7 @@ struct ActionItemsView: View {
     /// only when one of them changes (#83/#88). `nil` with the default profile.
     @State private var layout: ActionItemsLayout?
     /// Done, Snooze, Reopen and comments, for every row and page this view shows, and the page's toast.
-    @State private var writes: ActionItemWrites
+    @State var writes: ActionItemWrites
     /// The pages open over the list (an action item, a note, the digest). The list stays alive under them.
     @State var stack: BriefingStack
     /// Bumped by the window when something asks for the Daily Briefing: the pages close.
@@ -74,17 +76,19 @@ struct ActionItemsView: View {
 
     /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
     /// `startingRoute` opens it with that page over the list. `writes` lets a test watch the write path's
-    /// lifetime; the app passes none.
+    /// lifetime; the app passes none. `now` is today's start (`ActionItemsDay.today()`); tests fix it.
     init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil,
-         startingRoute: BriefingRoute? = nil, homeRequest: Int = 0, writes: ActionItemWrites? = nil) {
+         startingRoute: BriefingRoute? = nil, homeRequest: Int = 0, writes: ActionItemWrites? = nil,
+         now: @escaping () -> Date = { ActionItemsDay.today() }) {
         self.scoutDirectory = scoutDirectory
         self.actionItemsDirectory = actionItemsDirectory
         self.homeRequest = homeRequest
-        _displayedDate = State(initialValue: startingOn ?? Self.today())
+        self.now = now
+        _displayedDate = State(initialValue: startingOn ?? now())
         var stack = BriefingStack()
         if let startingRoute { stack.push(startingRoute) }
         _stack = State(initialValue: stack)
-        _writes = State(initialValue: writes ?? ActionItemWrites())
+        _writes = State(initialValue: writes ?? ActionItemWrites(today: now))
     }
 
     var body: some View {
@@ -95,10 +99,15 @@ struct ActionItemsView: View {
                 .opacity(stack.top == nil ? 1 : 0)
                 .disabled(stack.top != nil)
                 .accessibilityHidden(stack.top != nil)
+                // Nor a scroll wheel over the page: the list's scroll offset folds its header, which is
+                // observed state.
+                .allowsHitTesting(stack.top == nil)
             if let top = stack.top {
                 page(for: top)
                     .id(top)
                     .background(DS.Paper.base)
+                    .environment(\.actionItemsWritesEnabled,
+                                 Self.writesEnabled(envCheck.result, displayed: displayedDate, today: now()))
             }
         }
         .overlay(alignment: .top) {
@@ -188,7 +197,7 @@ struct ActionItemsView: View {
             }
             content
                 .environment(\.actionItemsWritesEnabled,
-                             Self.writesEnabled(envCheck.result, displayed: displayedDate, today: Self.today()))
+                             Self.writesEnabled(envCheck.result, displayed: displayedDate, today: today()))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
@@ -212,7 +221,7 @@ struct ActionItemsView: View {
     // MARK: - Header
 
     private var header: some View {
-        let today = Self.today()
+        let today = now()
         let loaded: Bool = { if case .loaded = docService.state { return true } else { return false } }()
         return BriefingHeader(
             collapsed: headerCollapsed,
@@ -307,7 +316,7 @@ struct ActionItemsView: View {
     /// anything to show.
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         guard railContent.hasContent else { return nil }
-        return BriefingRail(content: railContent, day: displayedDate, today: Self.today(),
+        return BriefingRail(content: railContent, day: displayedDate, today: today(),
                             openNote: { [openKBNote] in openKBNote?($0) })
     }
 
@@ -481,8 +490,8 @@ struct ActionItemsView: View {
     /// digest are rail cards (`BriefingRail`), never list sections.
     @ViewBuilder
     private func loadedContent(_ doc: ActionItemsDocument) -> some View {
-        if !DayWriteRule.allowsWrites(displayed: displayedDate, today: Self.today()) {
-            EarlierDayBanner(day: displayedDate) { displayedDate = Self.today() }
+        if !DayWriteRule.allowsWrites(displayed: displayedDate, today: today()) {
+            EarlierDayBanner(day: displayedDate) { displayedDate = today() }
         }
         if !doc.preamble.isEmpty {
             preamble(doc.preamble)
@@ -528,7 +537,7 @@ struct ActionItemsView: View {
                 .padding(.top, 24)
         }
         if !ask.isSearching {
-            ExtraSectionsView(sections: extra, day: displayedDate, today: Self.today())
+            ExtraSectionsView(sections: extra, day: displayedDate, today: today())
         }
     }
 
@@ -720,7 +729,7 @@ struct ActionItemsView: View {
     }
 
     private func missingState(url: URL) -> some View {
-        let isFuture = displayedDate > Self.today()
+        let isFuture = displayedDate > today()
         return VStack(spacing: 14) {
             Image(systemName: isFuture ? "calendar" : "calendar.badge.exclamationmark")
                 .font(DS.symbol(26))
@@ -737,8 +746,8 @@ struct ActionItemsView: View {
                     Button("Previous day") { displayedDate = prev }
                         .buttonStyle(.dsSecondary)
                 }
-                if !Calendar.current.isDate(displayedDate, inSameDayAs: Self.today()) {
-                    Button("Today") { displayedDate = Self.today() }
+                if !Calendar.current.isDate(displayedDate, inSameDayAs: today()) {
+                    Button("Today") { displayedDate = today() }
                         .buttonStyle(.dsSecondary)
                 }
             }
@@ -1089,10 +1098,10 @@ struct ActionItemsView: View {
         filter.applied(to: section)
     }
 
-    /// Start of *today* in the user's local timezone — matching the engine's
-    /// daily-file naming (#46). Formerly hardcoded to Eastern.
-    private static func today() -> Date {
-        ActionItemsDay.today()
+    /// Start of *today* in the user's local timezone, matching the engine's
+    /// daily-file naming (#46): `now`, which tests fix.
+    private func today() -> Date {
+        now()
     }
 }
 

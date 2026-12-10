@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+@testable import Scout
+
+/// What the action item page says about an action item, apart from drawing it: its Details facts and the
+/// read-only line of an earlier day.
+@MainActor
+@Suite("Action item page")
+struct ActionItemPageTests {
+    private static let utc: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }()
+    private static let locale = Locale(identifier: "en_US")
+
+    private func found(_ body: String, subject: String) throws -> (task: ActionTask, section: ActionSection) {
+        let text = "# Action Items\n\n" + body
+        let sections = try ActionItemsParser.parse(text: text, sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-08.md"),
+                                                   sourceBytes: text.utf8.count).sections
+        let section = try #require(sections.first { $0.tasks.contains { $0.plainSubject.contains(subject) } })
+        let task = try #require(section.tasks.first { $0.plainSubject.contains(subject) })
+        return (task, section)
+    }
+
+    private func day(_ month: Int, _ day: Int) -> Date {
+        Self.utc.date(from: DateComponents(year: 2026, month: month, day: day))!
+    }
+
+    private func facts(_ pairs: [(String, String)]) -> [ActionItemPage.Fact] {
+        pairs.map { ActionItemPage.Fact(label: $0.0, value: $0.1) }
+    }
+
+    /// The workstream is the `- Topic:` tag as the day file writes it; its name lives in `topics.md`, which
+    /// the page does not read.
+    @Test func factsListOnlyWhatTheAppHas() throws {
+        let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya\n  - Topic: #BBBB\n", subject: "Reply")
+        let note = TaskContextNote.Note(
+            path: "action-items/context/XI7391.md", body: "Waiting on Sam",
+            frontmatter: NoteFrontmatter(text: "---\ncreated: 2026-11-30\nupdated: 2026-12-08\n---\nWaiting on Sam\n",
+                                         timeZone: Self.utc.timeZone))
+        let got = ActionItemPage.facts(task: item.task, section: item.section, note: note,
+                                       calendar: Self.utc, locale: Self.locale)
+        #expect(got == facts([("Priority", "To Do"), ("Workstream", "#BBBB"), ("Tag", "#XI7391"),
+                              ("Note created", "November 30, 2026"), ("Note updated", "December 8, 2026")]))
+    }
+
+    @Test func factsWithoutANoteOrWorkstream() throws {
+        let item = try found("## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n", subject: "Reply")
+        let got = ActionItemPage.facts(task: item.task, section: item.section, note: nil,
+                                       calendar: Self.utc, locale: Self.locale)
+        #expect(got == facts([("Priority", "Urgent"), ("Tag", "#XI7391")]))
+    }
+
+    @Test func readOnlyLineNamesTheDay() {
+        #expect(ActionItemPage.readOnlyLine(day: day(12, 8), calendar: Self.utc, locale: Self.locale)
+                == "Read only: this is Tuesday, December 8.")
+    }
+
+    /// "Open on today" keeps the page and looks the action item up in today's file; one that isn't there
+    /// says so by its tag. On another day the page says the action item has left that day's file.
+    @Test func aMissingActionItemNamesTheDay() {
+        let today = day(12, 10)
+        let tagged = ActionItemKey(tag: "XI7391", subject: "Reply to Priya")
+        let untagged = ActionItemKey(tag: nil, subject: "Reply to Priya")
+        #expect(ActionItemsView.missingLine(tagged, displayed: today, today: today, calendar: Self.utc)
+                == "#XI7391 is not in today's file.")
+        #expect(ActionItemsView.missingLine(untagged, displayed: today, today: today, calendar: Self.utc)
+                == "This action item is not in today's file.")
+        #expect(ActionItemsView.missingLine(tagged, displayed: day(12, 8), today: today, calendar: Self.utc)
+                == "This action item is no longer in this day's file.")
+    }
+}

@@ -26,7 +26,7 @@ struct DoneTaskCommentsTests {
 
     @Test(arguments: cases)
     func whoCanComment(_ c: (done: Bool, prefix: String?, canComment: Bool)) {
-        #expect(TaskCardView.canComment(Self.task(done: c.done, prefix: c.prefix)) == c.canComment)
+        #expect(CommentRules.canComment(Self.task(done: c.done, prefix: c.prefix)) == c.canComment)
     }
 
     /// R2: with the engine check failing, Edit and Delete on a comment are
@@ -34,8 +34,8 @@ struct DoneTaskCommentsTests {
     @Test(arguments: cases)
     func commentChangesFollowTheEngineCheck(_ c: (done: Bool, prefix: String?, canComment: Bool)) {
         let task = Self.task(done: c.done, prefix: c.prefix)
-        #expect(TaskCardView.canChangeComments(task, writesEnabled: true) == c.canComment)
-        #expect(!TaskCardView.canChangeComments(task, writesEnabled: false))
+        #expect(CommentRules.canChangeComments(task, writesEnabled: true) == c.canComment)
+        #expect(!CommentRules.canChangeComments(task, writesEnabled: false))
     }
 
     @Test("a card renders with its writes turned off")

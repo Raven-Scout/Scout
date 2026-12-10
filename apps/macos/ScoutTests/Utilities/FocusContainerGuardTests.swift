@@ -15,6 +15,7 @@ struct FocusContainerGuardTests {
     /// Each container, and the file that rings its current item.
     static let cursorRings: [String: String] = [
         "ActionItems/ActionItemsView.swift": "ActionItems/Views/TaskCardView.swift",
+        "ActionItems/Views/ActionItemPage.swift": "ActionItems/Views/ActionItemPage.swift",
         "Schedules/SchedulesList.swift": "Schedules/SchedulesList.swift",
         "Sessions/Views/SessionsSectionsView.swift": "Sessions/Views/SessionsSectionsView.swift",
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",

@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// Who may comment on an action item, and change its comments: the same rules on a row and on its page.
+nonisolated enum CommentRules {
+    /// Whether the comment composer shows. Open action items always; a done one only with a `[#TAG]`,
+    /// because scoutctl reaches a done action item by `--by-id` alone (its `--subject` lookup matches open
+    /// ones).
+    static func canComment(_ task: ActionTask) -> Bool {
+        !task.done || task.shortPrefix != nil
+    }
+
+    /// Whether a comment's Edit and Delete show: only where a comment could be added, and only while
+    /// writes are on. With the engine check failing they'd fail every time, so they're left out like any
+    /// write.
+    static func canChangeComments(_ task: ActionTask, writesEnabled: Bool) -> Bool {
+        writesEnabled && canComment(task)
+    }
+}
+
 /// Collapsed-by-default composer. Most task cards don't need an editor
 /// allocated — LazyVGrid ends up instantiating a ``TextEditor`` (NSTextView
 /// under the hood) per open task, which stalls scroll on a full day. The
@@ -36,6 +53,11 @@ struct CommentComposerView: View {
     private var expandedEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
+                // Esc closes the box, as Cancel does, and is not a key for the page around it.
+                .onKeyPress(.escape) {
+                    cancel()
+                    return .handled
+                }
             HStack(spacing: 4) {
                 if !CommentAuthor.isNameSet(authorName: authorName) {
                     // UI audit #85: say who the comment will be signed as, and

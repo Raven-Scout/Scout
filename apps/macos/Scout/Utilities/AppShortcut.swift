@@ -31,6 +31,12 @@ nonisolated enum AppShortcut {
     /// A page over the Daily Briefing (an action item, a note, the digest): back one page. Its frame shows
     /// the keycap beside Back; the page's own key handler binds it.
     static let back = KeyboardShortcut(.escape, modifiers: [])
+    /// The action item page: mark it done, open Snooze, reopen a done one. Bare letters, so never bound as
+    /// a button's shortcut (a field would lose them); the page's key handler binds them while the page
+    /// itself has the keys (`ActionItemPageKeys`), and its buttons show them as keycaps.
+    static let markDone = KeyboardShortcut("d", modifiers: [])
+    static let snooze = KeyboardShortcut("s", modifiers: [])
+    static let reopen = KeyboardShortcut("r", modifiers: [])
 
     /// Bound by the system, not by a view of ours: Edit ▸ Undo and the app
     /// menu's Settings…. The only keycaps a label may show without binding.

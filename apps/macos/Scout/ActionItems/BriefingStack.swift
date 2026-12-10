@@ -23,9 +23,16 @@ nonisolated struct BriefingStack: Equatable {
         return true
     }
 
-    /// Opens `route` over the current page; nothing when it is the current page already.
-    mutating func push(_ route: BriefingRoute) {
+    /// Opens `route` over the current page; nothing when it is the current page already. Two action item
+    /// keys are one page when `resolve` finds the same action item for both: a key compares by value, counts
+    /// taken when it was made included, so a key made before a reparse differs from a fresh one for the
+    /// same action item (review of Task 3).
+    mutating func push(_ route: BriefingRoute, resolve: (ActionItemKey) -> UUID? = { _ in nil }) {
         guard route != top else { return }
+        if case .item(let new) = route, case .item(let current)? = top,
+           let id = resolve(new), id == resolve(current) {
+            return
+        }
         path.append(route)
     }
 

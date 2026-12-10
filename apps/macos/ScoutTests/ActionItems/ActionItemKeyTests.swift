@@ -164,6 +164,16 @@ struct ActionItemKeyTests {
         #expect(key.toggled(in: day) == nil, "re-keyed onto the done namesake")
     }
 
+    /// A key made while the done side already held a namesake: after its own Done lands there are two done
+    /// namesakes, and which one was written can't be told, so no key (review of Task 3).
+    @Test func aToggleWithANamesakeAlreadyOnTheOtherSideFollowsNothing() throws {
+        let before = try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n- [x] Follow up with Sam\n")
+        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 0), in: before)
+        try #require(key.others == 1)
+        let after = try sections("## 🟡 To Do\n\n## ✅ Done\n- [x] Follow up with Sam\n- [x] Follow up with Sam\n")
+        #expect(key.toggled(in: after) == nil)
+    }
+
     /// An indented sub-line has no page of its own: its key finds nothing.
     @Test func anUntaggedSubLineFindsNothing() throws {
         let day = try sections("## 🟡 To Do\n- [ ] Plan the offsite\n  - [ ] Follow up with Sam\n")
