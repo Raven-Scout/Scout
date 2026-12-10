@@ -28,6 +28,9 @@ nonisolated enum AppShortcut {
     /// The Lab walkthrough: the previous and the next step (Return is Next too).
     static let labStepBack = KeyboardShortcut("[", modifiers: .command)
     static let labStepNext = KeyboardShortcut("]", modifiers: .command)
+    /// A page over the Daily Briefing (an action item, a note, the digest): back one page. Its frame shows
+    /// the keycap beside Back; the page's own key handler binds it.
+    static let back = KeyboardShortcut(.escape, modifiers: [])
 
     /// Bound by the system, not by a view of ours: Edit ▸ Undo and the app
     /// menu's Settings…. The only keycaps a label may show without binding.
@@ -60,7 +63,7 @@ nonisolated enum ShortcutLabel {
     private static func keyText(_ key: KeyEquivalent) -> String {
         switch key {
         case .return:     return "↵"
-        case .escape:     return "⎋"
+        case .escape:     return "Esc"
         case .delete:     return "⌫"
         case .tab:        return "⇥"
         case .space:      return "Space"

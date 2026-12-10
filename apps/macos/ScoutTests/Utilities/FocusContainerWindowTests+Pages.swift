@@ -321,6 +321,90 @@ extension FocusContainerWindowTests {
     }
 }
 
+// MARK: - Pages over the Daily Briefing
+
+extension FocusContainerWindowTests {
+    private static let briefingDay =
+        "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n"
+
+    /// A vault whose today holds two action items, loaded.
+    private func briefingVault() async throws -> SmokeVault {
+        let vault = try SmokeVault()
+        let today = ActionItemsDay.today()
+        try Self.briefingDay.write(to: vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                                   atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: today)
+        return vault
+    }
+
+    /// The real Daily Briefing, opened with `route` over its list.
+    private func briefing(_ vault: SmokeVault, route: BriefingRoute) -> some View {
+        ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                        actionItemsDirectory: vault.state.actionItemsDirectory, startingRoute: route)
+            .environmentObject(vault.state.actionItemsDocumentService)
+            .environmentObject(vault.state.actionItemsWriterBox)
+            .environmentObject(vault.state.actionItemsEnvState)
+            .environmentObject(vault.state.displayProfileService)
+            .environmentObject(vault.state.vaultUndo)
+    }
+
+    /// The list's keys (its focus sink) or a text control: the header's search, a comment editor. With
+    /// Keyboard navigation off these are all Tab reaches, so under a page none of them may.
+    private func listHolds(_ window: NSWindow) -> Bool {
+        let responder = window.firstResponder
+        return responder is DSFocusSinkView || responder is NSText || responder is NSTextField
+    }
+
+    @Test("an action item page over the Daily Briefing: Tab never reaches the list under it")
+    func tabOnAPageNeverReachesTheList() async throws {
+        try await KeyWindowGate.run {
+            let vault = try await briefingVault()
+            defer { vault.tearDown() }
+            let key = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
+            let window = try await open(briefing(vault, route: .item(key)), width: 1100, height: 700)
+            defer { window.close() }
+            var reached: [String] = listHolds(window) ? ["before any Tab: \(responder(window))"] : []
+            for press in 1...10 {
+                WindowEvents.press(WindowEvents.tab, in: window)
+                try await settle(150)
+                if listHolds(window) { reached.append("Tab \(press): \(responder(window))") }
+            }
+            #expect(reached.isEmpty, "the list under the page took the keys:\n\(reached.joined(separator: "\n"))")
+        }
+    }
+
+    @Test("Back from an action item page gives the list the keys, its cursor on that action item's row")
+    func backPutsTheCursorOnTheRow() async throws {
+        try await KeyWindowGate.run {
+            let vault = try await briefingVault()
+            defer { vault.tearDown() }
+            let key = ActionItemKey(tag: "IOTA", subject: "Book the room", place: 0)
+            let window = try await open(briefing(vault, route: .item(key)), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(!(window.firstResponder is DSFocusSinkView), "the list had the keys under the page")
+            // Back is the first control of the breadcrumb row, at its left end.
+            let landed = try await WindowEvents.clickDown(x: 60, fromTop: 4, step: 4, in: window) {
+                window.firstResponder is DSFocusSinkView
+            }
+            #expect(landed != nil, "no click on Back gave the list the keys; they are on \(responder(window))")
+            try await settle(400)
+            let host = try #require(window.contentView)
+            let nodes = await AccessibilityTree.nodes(in: host)
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            func row(_ text: String) -> AccessibilityTree.Node? {
+                nodes.first { $0.label.contains(text) || $0.value.contains(text) }
+            }
+            // The list holds the keys, so the ring is drawn on the cursor row and only there
+            // (`KeyboardListNavigation.ringed` names one row): the cursor row is the one the title marks.
+            #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
+            #expect(row("Book the room")?.isSelected == true, "Book the room isn't the cursor row:\n\(dump)")
+            #expect(row("Reply to Priya")?.isSelected == false, "Reply to Priya is the cursor row:\n\(dump)")
+            #expect(!nodes.shows("Previous action item"), "the page is still up:\n\(dump)")
+        }
+    }
+}
+
 /// A probe's own space, top-down from its top-left: the window content's.
 /// (SwiftUI's global space starts above it, under the title bar.)
 private let probeSpace = "focus-probe"

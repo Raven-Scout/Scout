@@ -1,0 +1,90 @@
+import Foundation
+
+/// A page the Daily Briefing opens over its list.
+nonisolated enum BriefingRoute: Hashable, Sendable {
+    case item(ActionItemKey)
+    /// A wikilink target or a vault-relative path, resolved by the note page.
+    case note(String)
+    /// A rail meeting row's prep note, drawn by the note page.
+    case prep(note: String, meeting: String)
+    case digest
+}
+
+/// The pages open over the Daily Briefing list, bottom first. Empty: the list shows.
+nonisolated struct BriefingStack: Equatable {
+    private(set) var path: [BriefingRoute] = []
+
+    var top: BriefingRoute? { path.last }
+
+    /// Opens `route` over the current page; nothing when it is the current page already.
+    mutating func push(_ route: BriefingRoute) {
+        guard route != top else { return }
+        path.append(route)
+    }
+
+    /// Swaps the current page for `route` (the pager); on an empty stack, opens it.
+    mutating func replaceTop(_ route: BriefingRoute) {
+        if path.isEmpty { path = [route] } else { path[path.count - 1] = route }
+    }
+
+    mutating func back() {
+        if !path.isEmpty { path.removeLast() }
+    }
+
+    /// Keeps `path[0...depth]`.
+    mutating func back(to depth: Int) {
+        guard depth >= 0, depth < path.count else { return }
+        path.removeSubrange((depth + 1)...)
+    }
+
+    mutating func popToList() {
+        path = []
+    }
+}
+
+/// The breadcrumb over a page: where it sits under the Daily Briefing, and which crumbs go back.
+nonisolated enum BriefingBreadcrumb {
+    struct Crumb: Equatable {
+        enum Target: Equatable { case list, depth(Int) }
+        let label: String
+        /// nil: not a link (a section label, the current page).
+        let target: Target?
+    }
+
+    /// "Daily Briefing", then per route: an item adds its section title, then its title; a note its name;
+    /// a prep note "Meetings today" (not a link), then the meeting's name; the digest "Scout Digest".
+    /// The section and "Meetings today" say where the first page came from, so only the first page adds
+    /// them, as the prototype's trail does. The last crumb is never a link.
+    static func crumbs(_ path: [BriefingRoute], itemTitle: (ActionItemKey) -> (section: String, title: String)?)
+        -> [Crumb] {
+        var crumbs = [Crumb(label: "Daily Briefing", target: .list)]
+        for (depth, route) in path.enumerated() {
+            let target: Crumb.Target? = depth == path.count - 1 ? nil : .depth(depth)
+            switch route {
+            case .item(let key):
+                let titled = itemTitle(key)
+                if depth == 0, let section = titled?.section {
+                    crumbs.append(Crumb(label: section, target: nil))
+                }
+                crumbs.append(Crumb(label: titled?.title ?? key.subject, target: target))
+            case .note(let note):
+                crumbs.append(Crumb(label: noteName(note), target: target))
+            case .prep(_, let meeting):
+                if depth == 0 { crumbs.append(Crumb(label: "Meetings today", target: nil)) }
+                crumbs.append(Crumb(label: meeting, target: target))
+            case .digest:
+                crumbs.append(Crumb(label: "Scout Digest", target: target))
+            }
+        }
+        return crumbs
+    }
+
+    /// "people/priya#Role" -> "priya"; "Platform auth.md" -> "Platform auth".
+    static func noteName(_ target: String) -> String {
+        var name = target
+        if let hash = name.firstIndex(of: "#") { name = String(name[..<hash]) }
+        if let slash = name.lastIndex(of: "/") { name = String(name[name.index(after: slash)...]) }
+        if name.lowercased().hasSuffix(".md") { name = String(name.dropLast(3)) }
+        return name
+    }
+}

@@ -20,7 +20,11 @@ struct ActionItemsView: View {
     /// only when one of them changes (#83/#88). `nil` with the default profile.
     @State private var layout: ActionItemsLayout?
     /// Done, Snooze, Reopen and comments, for every row and page this view shows, and the page's toast.
-    @State private var writes = ActionItemWrites()
+    @State private var writes: ActionItemWrites
+    /// The pages open over the list (an action item, a note, the digest). The list stays alive under them.
+    @State private var stack: BriefingStack
+    /// Bumped by the window when something asks for the Daily Briefing: the pages close.
+    let homeRequest: Int
     @State private var isSelecting = false
     @State private var selectedTaskIDs: Set<UUID> = []
     /// Cached IDs the bulk bar's Select all / "all selected" check operate
@@ -69,33 +73,33 @@ struct ActionItemsView: View {
     @Environment(\.locale) private var locale
 
     /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
-    init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil) {
+    /// `startingRoute` opens it with that page over the list. `writes` lets a test watch the write path's
+    /// lifetime; the app passes none.
+    init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil,
+         startingRoute: BriefingRoute? = nil, homeRequest: Int = 0, writes: ActionItemWrites? = nil) {
         self.scoutDirectory = scoutDirectory
         self.actionItemsDirectory = actionItemsDirectory
+        self.homeRequest = homeRequest
         _displayedDate = State(initialValue: startingOn ?? Self.today())
+        var stack = BriefingStack()
+        if let startingRoute { stack.push(startingRoute) }
+        _stack = State(initialValue: stack)
+        _writes = State(initialValue: writes ?? ActionItemWrites())
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !envCheck.result.ok {
-                environmentBanner
+        ZStack {
+            listPage
+                // Under a page the list stays alive, so its scroll, folds and cursor are there on Back, but
+                // nothing reaches it: not the pointer, not Tab, not VoiceOver.
+                .opacity(stack.top == nil ? 1 : 0)
+                .disabled(stack.top != nil)
+                .accessibilityHidden(stack.top != nil)
+            if let top = stack.top {
+                page(for: top)
+                    .id(top)
+                    .background(DS.Paper.base)
             }
-            header
-            if !headerCollapsed {
-                BriefingFilterStrip(filter: $filter, view: $displayProfile.currentView)
-            }
-            content
-                .environment(\.actionItemsWritesEnabled,
-                             Self.writesEnabled(envCheck.result, displayed: displayedDate, today: Self.today()))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.Paper.base)
-        // ⌘F focuses the header's search field.
-        .background {
-            Button("Find") { searchFocused = true }
-                .keyboardShortcut(AppShortcut.find)
-                .frame(width: 0, height: 0)
-                .opacity(0)
         }
         .overlay(alignment: .top) {
             ZStack {
@@ -107,14 +111,6 @@ struct ActionItemsView: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: writes.toast)
         }
-        .overlay(alignment: .bottom) {
-            if isSelecting {
-                bulkCopyBar
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
         .onAppear {
             wireWrites()
             load()
@@ -123,6 +119,10 @@ struct ActionItemsView: View {
             reconcileCursor()
         }
         .onChange(of: undoManager) { _, _ in wireWrites() }
+        // The context's closures read this view's state, so they hold the `@State` box that holds `writes`:
+        // a cycle until the context goes. Only the whole view going clears it; a page pushed over the list
+        // keeps it, and the pages share it.
+        .onDisappear { writes.context = nil }
         // Opening the page with the check failed tries it once more.
         .task {
             if !envCheck.result.ok { await envCheck.recheck?() }
@@ -167,6 +167,45 @@ struct ActionItemsView: View {
         .onChange(of: folding) { _, _ in
             reconcileSelection()
             reconcileCursor(lettingGoOfFolded: true)
+        }
+        .onChange(of: stack) { old, new in stackChanged(from: old, to: new) }
+        // The list never holds the keys under a page, even when it asked for them as the view appeared.
+        .onChange(of: listFocused) { _, focused in
+            if focused, stack.top != nil { listFocused = false }
+        }
+        .onChange(of: homeRequest) { _, _ in stack.popToList() }
+    }
+
+    /// The Daily Briefing's own page: banner, header, filters, the list and the bulk bar.
+    private var listPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !envCheck.result.ok {
+                environmentBanner
+            }
+            header
+            if !headerCollapsed {
+                BriefingFilterStrip(filter: $filter, view: $displayProfile.currentView)
+            }
+            content
+                .environment(\.actionItemsWritesEnabled,
+                             Self.writesEnabled(envCheck.result, displayed: displayedDate, today: Self.today()))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DS.Paper.base)
+        // ⌘F focuses the header's search field, only while the list shows.
+        .background {
+            Button("Find") { if stack.top == nil { searchFocused = true } }
+                .keyboardShortcut(AppShortcut.find)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+        }
+        .overlay(alignment: .bottom) {
+            if isSelecting {
+                bulkCopyBar
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
     }
 
@@ -215,6 +254,98 @@ struct ActionItemsView: View {
             undoManager: undoManager,
             displayedDate: { displayedDate },
             reopened: revealReopened)
+    }
+
+    // MARK: - Pages
+
+    /// The page for `route`, over the list. An action item is found again by its key on every body pass
+    /// (cheap, and it follows each reparse); the note, prep and digest pages draw only their frame until
+    /// their content lands.
+    @ViewBuilder
+    private func page(for route: BriefingRoute) -> some View {
+        let sections: [ActionSection]? = {
+            if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
+        }()
+        let crumbs = BriefingBreadcrumb.crumbs(stack.path) { key in
+            guard let found = sections.flatMap(key.find(in:)) else { return nil }
+            return (found.section.title, found.task.plainSubject)
+        }
+        switch route {
+        case .item(let key):
+            let found = sections.flatMap(key.find(in:))
+            frame(crumbs, pager: found.flatMap { BriefingPager.position(of: $0.task.id, in: navigableRows.map(\.id)) }) {
+                if let found {
+                    Text(found.task.plainSubject)
+                        .dsFont(.display, .serif, weight: .medium)
+                        .foregroundStyle(DS.Ink.p1)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 900, alignment: .leading)
+                        .padding(.horizontal, 40)
+                        .padding(.top, 24)
+                        .padding(.bottom, 16)
+                } else if sections != nil {
+                    Text("This action item is no longer in this day's file.")
+                        .dsFont(.headline, .serif)
+                        .foregroundStyle(DS.Ink.p2)
+                        .padding(.horizontal, 40)
+                        .padding(.top, 28)
+                }
+            }
+        case .note, .prep, .digest:
+            frame(crumbs, pager: nil) { EmptyView() }
+        }
+    }
+
+    private func frame<Content: View>(_ crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        BriefingPageFrame(
+            crumbs: crumbs, pager: pager,
+            onBack: { stack.back() },
+            onCrumb: { target in
+                switch target {
+                case .list: stack.popToList()
+                case .depth(let depth): stack.back(to: depth)
+                }
+            },
+            onPage: { id in
+                guard case .loaded(let doc) = docService.state,
+                      let task = doc.sections.flatMap(\.tasks).first(where: { $0.id == id }) else { return }
+                stack.replaceTop(.item(ActionItemKey(task, in: doc.sections)))
+            },
+            content: content)
+    }
+
+    /// A page opened: the list lets go of the keys (the page's own container takes them). The last one
+    /// closed: the cursor goes to the row of the action item last shown, paged in and scrolled to, and the
+    /// list takes the keys back.
+    private func stackChanged(from old: BriefingStack, to new: BriefingStack) {
+        if new.top != nil {
+            listFocused = false
+            return
+        }
+        guard old.top != nil else { return }
+        let lastItem = old.path.reversed().lazy.compactMap { route -> ActionItemKey? in
+            if case .item(let key) = route { return key } else { return nil }
+        }.first
+        if let lastItem { putCursor(on: lastItem) }
+        // A turn later: the list is enabled again only once this update lands.
+        DispatchQueue.main.async { listFocused = true }
+    }
+
+    /// Makes the row of `key`'s action item the cursor row, paging it in first when its section's window
+    /// has not built it, and scrolls to it.
+    private func putCursor(on key: ActionItemKey) {
+        guard case .loaded(let doc) = docService.state, let found = key.find(in: doc.sections) else { return }
+        if !navigableRows.contains(where: { $0.id == found.task.id }),
+           let target = ActionItemsLayout.revealTarget(in: listSections(doc), subject: found.task.matchableSubject,
+                                                       shortPrefix: found.task.shortPrefix) {
+            folding.open(target.section)
+            windows[target.section, default: TaskWindow()].reveal(target.index)
+            reconcileCursor()
+        }
+        guard navigableRows.contains(where: { $0.id == found.task.id }) else { return }
+        cursorTaskID = found.task.id
+        pendingScrollID = found.task.id
     }
 
     // MARK: - Content
@@ -294,6 +425,12 @@ struct ActionItemsView: View {
                 .environment(\.highlightedTaskID, highlightedTaskID)
                 .environment(\.actionItemsKeyboard, keyboardContext)
                 .environment(\.cardClickFocus, clickFocus)
+                // A row already built never appears again: scroll to it now (Back from a page).
+                .onChange(of: pendingScrollID) { _, id in
+                    guard let id, navigableRows.contains(where: { $0.id == id }) else { return }
+                    pendingScrollID = nil
+                    scroll(to: id, proxy: proxy)
+                }
                 .onChange(of: scrollToTopRequest) { _, _ in
                     withMotion(.easeInOut(duration: 0.25)) { proxy.scrollTo(Self.listTopID, anchor: .top) }
                 }

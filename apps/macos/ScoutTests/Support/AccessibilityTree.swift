@@ -107,6 +107,21 @@ enum AccessibilityTree {
         return out
     }
 
+    /// Every element under `host`, a view a window test already shows: read in place, so what the test
+    /// did to that window (clicks, keys) is what the read sees.
+    static func nodes(in host: NSView) async -> [Node] {
+        await acquireGate()
+        defer { releaseGate() }
+        switchOn()
+        defer { switchOff() }
+        try? await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        var out: [Node] = []
+        collect(host, into: &out, depth: 0)
+        return out
+    }
+
     fileprivate static func collect(_ element: Any, into out: inout [Node], depth: Int) {
         guard depth < 40, let object = element as? NSObject else { return }
         // Modern elements answer the `accessibility…` methods; AppKit's table

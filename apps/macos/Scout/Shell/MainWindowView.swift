@@ -2,6 +2,8 @@ import SwiftUI
 
 struct MainWindowView: View {
     @State private var selection: SidebarItem
+    /// Bumped when something asks for the Daily Briefing, so it closes the pages open over its list.
+    @State private var briefingHome = 0
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var updates: UpdateService
     @Environment(\.openWindow) private var openWindow
@@ -107,6 +109,7 @@ struct MainWindowView: View {
         }
         .onChange(of: appState.requestedSidebar) { _, requested in
             guard let requested else { return }
+            briefingHome = Self.briefingHomeRequest(after: requested, current: briefingHome)
             selection = requested
             appState.requestedSidebar = nil
         }
@@ -114,6 +117,7 @@ struct MainWindowView: View {
             // The Go menu can reopen a closed window with a page already
             // requested; `onChange` doesn't fire for a value set before appear.
             if let requested = appState.requestedSidebar {
+                briefingHome = Self.briefingHomeRequest(after: requested, current: briefingHome)
                 selection = requested
                 appState.requestedSidebar = nil
             }
@@ -141,6 +145,12 @@ struct MainWindowView: View {
         gatesTabs || onboardingActive
     }
 
+    /// A request for the Daily Briefing (the Go menu, a notification) asks it to show its list, closing
+    /// any page open over it; a request for another page leaves the number as it is.
+    nonisolated static func briefingHomeRequest(after request: SidebarItem, current: Int) -> Int {
+        request == .actionItems ? current + 1 : current
+    }
+
     @ViewBuilder
     private var detail: some View {
         switch selection {
@@ -157,7 +167,8 @@ struct MainWindowView: View {
         case .actionItems:
             ActionItemsView(
                 scoutDirectory: appState.scoutDirectory,
-                actionItemsDirectory: appState.actionItemsDirectory
+                actionItemsDirectory: appState.actionItemsDirectory,
+                homeRequest: briefingHome
             )
             .environmentObject(appState.actionItemsDocumentService)
             .environmentObject(appState.actionItemsWriterBox)

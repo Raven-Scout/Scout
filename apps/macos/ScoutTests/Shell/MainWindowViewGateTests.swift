@@ -80,4 +80,11 @@ struct MainWindowViewGateTests {
             #expect(briefing == !gated, "briefing content mismatch (gated=\(gated)):\n\(dump)")
         }
     }
+
+    /// Asking for the Daily Briefing (the Go menu, a notification) closes the pages open over its list;
+    /// asking for another page leaves them, so the request number stays.
+    @Test func goingToTheBriefingAsksItToShowTheList() {
+        #expect(MainWindowView.briefingHomeRequest(after: .actionItems, current: 3) == 4)
+        #expect(MainWindowView.briefingHomeRequest(after: .lab, current: 3) == 3)
+    }
 }
