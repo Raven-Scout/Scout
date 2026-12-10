@@ -29,7 +29,8 @@ extension ActionItemsView {
                     onBack: { stack.back() }, onCrumb: crumbTapped, onPage: pageTo,
                     openNote: { push(.note($0)) },
                     openCrossRef: openCrossRef,
-                    openOnToday: { displayedDate = now() })
+                    openOnToday: { displayedDate = now() },
+                    fields: display.fields, reloadKey: sections?.hashValue ?? 0)
             } else {
                 frame(crumbs, pager: nil) {
                     if sections != nil {

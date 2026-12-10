@@ -64,6 +64,8 @@ struct CommentComposerView: View {
     private var expandedEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
+                .preference(key: CommentDraftPendingKey.self,
+                            value: !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 // Esc closes the box and keeps the draft for the next time it opens; an always-open box
                 // only lets go of the keys. Either way Esc is not a key for the page around it.
                 .onKeyPress(.escape) {
@@ -176,6 +178,15 @@ struct CommentTextEditor: View {
 /// reads it so ⌘↵ goes to that editor's Send or Save, not to Done on the
 /// keyboard-current card: two buttons bound to one key would fire either.
 struct CommentEditorFocusedKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+/// True while a comment box on the page holds text: the action item page keeps that box when its day turns
+/// read only.
+struct CommentDraftPendingKey: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()

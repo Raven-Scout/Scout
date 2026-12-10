@@ -106,6 +106,8 @@ struct BriefingPageRenderTests {
         #expect(nodes.contains { $0.role == "AXButton" && $0.label.contains("Copy") }, "no Copy:\n\(dump)")
         #expect(nodes.contains { $0.label == "Launch in Claude" }, "no launch menu:\n\(dump)")
         #expect(button("Start an agent session", in: nodes) == nil, "\(dump)")
+        // The prototype has no comment box on an earlier day.
+        #expect(!nodes.contains { $0.role == "AXTextArea" }, "an earlier day offers a comment box:\n\(dump)")
     }
 
     /// An action item with every kind of reference, a named workstream and a `/scout-plan` estimate, and a
@@ -338,6 +340,46 @@ struct BriefingPageRenderTests {
         let tall = await AccessibilityTree.nodes(of: notePage(vault, service), size: CGSize(width: 1280, height: 860))
         let tallNote = try #require(tall.first { $0.label == "Note" })
         #expect(tallNote.frame.height > 400, "the box does not fill the column: \(tallNote.frame)")
+    }
+
+    // MARK: The two columns at the narrowest page
+
+    /// The narrowest page the window allows: its minimum width less the widest sidebar (240).
+    private static let minPageWidth = MainWindowSize.minWidth - 240
+
+    /// The side column is the prototype's 270, not the list's rail; the main column keeps at least 440 at the
+    /// narrowest page, beside it (nothing stacks).
+    @Test func theColumnsFitTheNarrowestPage() async throws {
+        #expect(BriefingPageColumns<EmptyView, EmptyView>.sideWidth == 270)
+        #expect(BriefingPageColumns<EmptyView, EmptyView>.mainWidth(pageWidth: Self.minPageWidth) >= 440)
+        let vault = try await pageVault(); defer { vault.tearDown() }
+        let nodes = await AccessibilityTree.nodes(of: view(vault, route: .item(Self.replyToPriya)),
+                                                  size: CGSize(width: Self.minPageWidth, height: 860))
+        let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+        let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "\(dump)")
+        try #require(back.frame != .zero, "no frames in this read")
+        let pageLeft = back.frame.minX - 32
+        // Each column is a scroll area: the main one at the page's left inset, the side one under Details.
+        let details = try #require(nodes.first { $0.role == "AXHeading" && $0.label == "Details" }, "\(dump)")
+        let side = try #require(nodes.first { $0.role == "AXScrollArea" && abs($0.frame.minX - details.frame.minX) < 1 },
+                                "\(dump)")
+        let main = try #require(nodes.first { $0.role == "AXScrollArea" && abs($0.frame.minX - (pageLeft + 40)) < 1 },
+                                "\(dump)")
+        #expect(abs(side.frame.width - 270) <= 1, "the side column is \(side.frame.width) wide:\n\(dump)")
+        #expect(main.frame.width >= 440, "the main column is \(main.frame.width) wide:\n\(dump)")
+        #expect(side.frame.maxX <= pageLeft + Self.minPageWidth - 40 + 1, "the side column runs off:\n\(dump)")
+    }
+
+    /// The note page at the narrowest page: its note box beside the side column, at least 440 wide and as
+    /// tall as its minimum.
+    @Test func theNotePageFitsTheNarrowestPage() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let nodes = await AccessibilityTree.nodes(of: view(vault, route: .note("people/priya")),
+                                                  size: CGSize(width: Self.minPageWidth, height: MainWindowSize.minHeight))
+        let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+        let note = try #require(nodes.first { $0.label == "Note" }, "\(dump)")
+        #expect(note.frame.width >= 440, "the note box is \(note.frame.width) wide:\n\(dump)")
+        #expect(note.frame.height >= BriefingNotePage.minNoteHeight - 1, "\(note.frame)")
     }
 
     // MARK: The breadcrumb in a narrow window

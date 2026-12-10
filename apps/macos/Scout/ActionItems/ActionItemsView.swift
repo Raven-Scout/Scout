@@ -970,7 +970,7 @@ struct ActionItemsView: View {
         return listSections(sections, filter: everyStatus)
     }
 
-    private var display: ActionItemsDisplay { displayProfile.profile.actionItems }
+    var display: ActionItemsDisplay { displayProfile.profile.actionItems }
 
     /// The session's List/Board choice. The view switch sets it; the tab
     /// opens in the profile's default view.

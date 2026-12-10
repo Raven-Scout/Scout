@@ -63,6 +63,25 @@ struct ActionItemPageTests {
         #expect(got == facts([("Priority", "To Do"), ("Workstream", "Billing cleanup"), ("Tag", "#XI7391")]))
     }
 
+    /// The card's rule with the profile's fields, less a plain "Done": the bar's stamp says that.
+    @Test func theStatusChipFollowsTheCardAndTheProfile() throws {
+        let open = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya\n  - estimate: 45m\n", subject: "Reply")
+        #expect(ActionItemPage.statusChip(open.task, fields: .init(), today: day(12, 8)) == .plan("45m"))
+        #expect(ActionItemPage.statusChip(open.task, fields: .init(plan: false), today: day(12, 8)) == .none)
+        let logged = try found("## ✅ Done\n- [x] [#XI7391] Reply to Priya\n  - actual: 1h (2026-12-08)\n",
+                               subject: "Reply")
+        #expect(ActionItemPage.statusChip(logged.task, fields: .init(), today: day(12, 8)) == .done("Done · 1h"))
+        #expect(ActionItemPage.statusChip(logged.task, fields: .init(plan: false), today: day(12, 8)) == .none)
+        let plain = try found("## ✅ Done\n- [x] [#XI7391] Reply to Priya\n", subject: "Reply")
+        #expect(ActionItemPage.statusChip(plain.task, fields: .init(), today: day(12, 8)) == .none)
+    }
+
+    @Test func theCommentBoxShowsOnAWritableDayOrToKeepADraft() {
+        #expect(ActionItemPage.showsComposer(dayWritable: true, keepsDraft: false))
+        #expect(ActionItemPage.showsComposer(dayWritable: false, keepsDraft: true))
+        #expect(!ActionItemPage.showsComposer(dayWritable: false, keepsDraft: false))
+    }
+
     @Test func readOnlyLineNamesTheDay() {
         #expect(ActionItemPage.readOnlyLine(day: day(12, 8), calendar: Self.utc, locale: Self.locale)
                 == "Read only: this is Tuesday, December 8.")

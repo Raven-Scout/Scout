@@ -49,7 +49,7 @@ struct BriefingPageHeader<Title: View, Meta: View>: View {
 }
 
 /// A page's two columns (the prototype's `.dgrid`): the main column (`.dcol`, at most 720 wide) and the side
-/// column (`.drail`) right after it. The side column stays put while the main column scrolls, as the
+/// column (`.drail`, `sideWidth` 270 as the prototype's CSS has it, not the list's wider rail) right after it. The side column stays put while the main column scrolls, as the
 /// prototype's `position: sticky; top: 0` keeps it; it scrolls on its own only when it is taller than the
 /// page. The prototype has no breakpoint for the grid: the side column keeps its width and the main column
 /// gives way, down to the narrowest window.
@@ -69,6 +69,15 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
 
     static var mainMaxWidth: CGFloat { 720 }
     static var gap: CGFloat { 36 }
+    /// The prototype's `.drail { width: 270px }`. Its own constant: the list's rail (`BriefingLayout.railWidth`)
+    /// is wider, and at the minimum window the main column would be left under 400.
+    static var sideWidth: CGFloat { 270 }
+    static var sidePadding: CGFloat { 40 }
+
+    /// The main column's width on a page `pageWidth` wide.
+    static func mainWidth(pageWidth: CGFloat) -> CGFloat {
+        min(mainMaxWidth, max(0, pageWidth - 2 * sidePadding - gap - sideWidth))
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: Self.gap) {
@@ -80,11 +89,13 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
                     .padding(.top, 22)
                     .padding(.bottom, 28)
             }
-            .frame(width: BriefingLayout.railWidth)
+            .frame(width: Self.sideWidth)
             .frame(maxHeight: .infinity, alignment: .top)
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 40)
+        // As wide as the two columns can use, at the left: the main column takes every point the side column
+        // leaves (a Spacer here would split the slack with it).
+        .frame(maxWidth: Self.mainMaxWidth + Self.gap + Self.sideWidth, alignment: .topLeading)
+        .padding(.horizontal, Self.sidePadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -283,9 +294,18 @@ struct PageClickKeys: ViewModifier {
         /// A view of the page's: once it has left its window, the page is gone and nothing is checked.
         private weak var anchor: NSView?
         private weak var window: NSWindow?
-        private var observation: NSKeyValueObservation?
-        private var monitor: Any?
+        // Unsafe only so `deinit` can let go of them; every other use is on the main actor.
+        nonisolated(unsafe) private var observation: NSKeyValueObservation?
+        nonisolated(unsafe) private var monitor: Any?
         private var takeKeys: () -> Void = {}
+        /// A reclaim has just run: the focus it clears moves the first responder to the window for a moment,
+        /// which must not count as one more idle click.
+        private var reclaiming = false
+
+        deinit {
+            observation?.invalidate()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
 
         func start(_ anchor: NSView, takeKeys: @escaping () -> Void) {
             self.takeKeys = takeKeys
@@ -324,8 +344,11 @@ struct PageClickKeys: ViewModifier {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.check(tries: tries - 1) }
                 return
             }
-            guard PageClickKeys.keysAreIdle(window.firstResponder) else { return }
+            guard !reclaiming, PageClickKeys.keysAreIdle(window.firstResponder) else { return }
+            reclaiming = true
             takeKeys()
+            // Past the reclaim's own two turns, so the next click is checked again.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.reclaiming = false }
         }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 import WebKit
@@ -714,6 +715,64 @@ extension FocusContainerWindowTests {
         }
     }
 
+    /// Today's page, a draft (or none) in the comment box, then midnight (the clock moves and `DayTick`
+    /// fires, as `NSCalendarDayChanged` makes it). Returns the text of the box holding the draft afterwards
+    /// (nil when it is gone), whether a click on that box still reaches it, and the box's AX node.
+    private func dayTurnsReadOnly(draft: String?) async throws
+        -> (text: String?, clickReaches: Bool, node: AccessibilityTree.Node?, dump: String) {
+        let (vault, _, box) = try await pageVault()
+        defer { vault.tearDown() }
+        final class Clock { var now = ActionItemsDay.today() }
+        let clock = Clock()
+        let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya), now: { clock.now }),
+                                    width: 1100, height: 700)
+        defer { window.close() }
+        if let draft {
+            try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
+            WindowEvents.type(draft, in: window)
+            try await settle()
+            WindowEvents.press(Self.escape, in: window)
+            try await settle()
+        }
+        clock.now = Calendar.current.date(byAdding: .day, value: 1, to: clock.now)!
+        DayTick.shared.objectWillChange.send()
+        try await settle(600)
+        let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+        let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+        try #require(nodes.shows("Read only: this is "), "the page did not turn read only:\n\(dump)")
+        let node = nodes.first { $0.role == "AXTextArea" }
+        // A disabled view takes no hit test: look the box's text view up in the window by its draft.
+        @MainActor func textViews(in view: NSView) -> [NSTextView] {
+            (view as? NSTextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
+        }
+        let host = try #require(window.contentView)
+        let draftBox = draft.flatMap { draft in textViews(in: host).first { $0.string == draft } }
+        // Disabled: SwiftUI keeps the text view editable and takes it out of hit testing.
+        let reaches = draftBox.map { box in
+            host.hitTest(host.convert(box.convert(NSPoint(x: box.bounds.midX, y: box.bounds.midY), to: nil),
+                                      from: nil)) === box
+        } ?? false
+        return (draftBox?.string, reaches, node, dump)
+    }
+
+    @Test("a day that turns read only keeps a comment draft in its box, disabled")
+    func aDraftOutlivesMidnight() async throws {
+        try await KeyWindowGate.run {
+            let result = try await dayTurnsReadOnly(draft: "x")
+            #expect(result.text == "x", "the box with the draft went away:\n\(result.dump)")
+            #expect(result.node?.value == "x", "the box is not on the page:\n\(result.dump)")
+            #expect(!result.clickReaches, "a click still reaches the box on a read-only day")
+        }
+    }
+
+    @Test("a day that turns read only with an empty comment box drops the box")
+    func anEmptyBoxGoesAtMidnight() async throws {
+        try await KeyWindowGate.run {
+            let result = try await dayTurnsReadOnly(draft: nil)
+            #expect(result.node == nil, "an empty box stayed on a read-only day:\n\(result.dump)")
+        }
+    }
+
     @Test("Open on today keeps the page and looks the action item up in today's file")
     func openOnTodayReResolvesThePage() async throws {
         try await KeyWindowGate.run {
@@ -760,8 +819,8 @@ extension FocusContainerWindowTests {
             let dump = nodes.map(\.description).joined(separator: "\n")
             #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Reply to Priya" },
                     "Reply to Priya is not a crumb under the new page:\n\(dump)")
-            #expect(nodes.contains { ($0.role == "AXStaticText" || $0.role == "AXHeading") && $0.value == "Book the room" }
-                    || nodes.shows("Book the room"), "Book the room's page didn't open:\n\(dump)")
+            #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Book the room" },
+                    "Book the room's page didn't open:\n\(dump)")
         }
     }
 

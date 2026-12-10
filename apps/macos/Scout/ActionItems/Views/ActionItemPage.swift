@@ -32,6 +32,11 @@ struct ActionItemPage: View {
     /// A cross-ref (`#TAG`): its action item's page, or a toast when the shown day has none.
     let openCrossRef: (String) -> Void
     let openOnToday: () -> Void
+    /// The display profile's fields, as the card reads them: whether the `/scout-plan` chip shows.
+    var fields: ActionItemsDisplay.Fields = .init()
+    /// Changes on each reparse of the day file: the workstream names are read again then, as the
+    /// Workstreams view reads `topics.md` again on each new set of sections.
+    var reloadKey: Int = 0
 
     /// The context note as read in `.task`, never in `body`, with what is worked out from it there.
     @State private var note: TaskContextNote.Note?
@@ -42,6 +47,11 @@ struct ActionItemPage: View {
     /// The workstream's name from `topics.md` (or the user's from `topic-names.md`), read in `.task`.
     @State private var workstreamName: String?
     @State private var snoozeShown = false
+    /// The comment box holds text, as the composer reports it (`CommentDraftPendingKey`). Only a mounted box
+    /// reports, so it is true only for a box that was there on a day that took writes: when the day turns
+    /// read only, that box stays (disabled) while it holds the draft, decided in the same pass that turns the
+    /// day, so the box is never dropped and made again with its text lost.
+    @State private var draftPending = false
     /// The "Start an agent session" prompt is open.
     @State private var asking = false
     @State private var editorFocused = false
@@ -91,11 +101,21 @@ struct ActionItemPage: View {
         "Read only: this is \(PageDates.template("EEEEMMMMd", day, calendar: calendar, locale: locale))."
     }
 
-    /// The `/scout-plan` chip's text, as the card shows it (`TaskStatusLabels`): "10:00-10:45 · 45m", or
-    /// "Done · 1h" once the action item is done with its time logged. Nil for a snoozed action item (its own
-    /// chip says so) and when the plan has nothing.
-    static func statusChip(_ task: ActionTask, today: Date) -> TaskStatusLabels.TrailingStatus {
-        TaskStatusLabels.trailingStatus(task, fields: .init(), today: today)
+    /// The header's status chip, from the card's rule (`TaskStatusLabels.trailingStatus`, with the profile's
+    /// `fields`): `.plan("10:00-10:45 · 45m")` for an open action item with a plan, `.done("Done · 1h")` for a
+    /// done one with its time logged. A plain `.done("Done")` becomes `.none`: the bar's stamp says that
+    /// already. `.snoozed` is passed on; the page draws its own "snoozed until" chip for it.
+    static func statusChip(_ task: ActionTask, fields: ActionItemsDisplay.Fields,
+                           today: Date) -> TaskStatusLabels.TrailingStatus {
+        let status = TaskStatusLabels.trailingStatus(task, fields: fields, today: today)
+        if case .done(let label) = status, label == "Done" { return .none }
+        return status
+    }
+
+    /// Whether the comment box shows: on a day that takes writes, and on one that turned read only while
+    /// the page was open with a draft in the box (it stays, disabled). Never on a day that opened read only.
+    static func showsComposer(dayWritable: Bool, keepsDraft: Bool) -> Bool {
+        dayWritable || keepsDraft
     }
 
     /// The shown day takes writes (`DayWriteRule`); an earlier day is read only.
@@ -135,6 +155,7 @@ struct ActionItemPage: View {
         .onChange(of: snoozeShown) { _, open in if !open { pageFocused = true } }
         // The day turned read only (midnight, or the page shows an earlier day now): the prompt and the
         // popover go, and the keys come back to the page. A comment draft stays, in its disabled box.
+        .onPreferenceChange(CommentDraftPendingKey.self) { draftPending = $0 }
         .onChange(of: dayWritable) { _, writable in
             guard !writable else { return }
             asking = false
@@ -154,7 +175,7 @@ struct ActionItemPage: View {
         .task(id: LinkedKey(task: task, note: note?.body)) {
             linked = LinkedNotes.collect(task: task, contextNote: note?.body)
         }
-        .task(id: task.fields.topic) {
+        .task(id: WorkstreamKey(topic: task.fields.topic, reload: reloadKey)) {
             workstreamName = Self.workstreamName(task.fields.topic,
                                                  in: TopicsFileLoader.load(from: actionItemsDirectory))
         }
@@ -162,6 +183,11 @@ struct ActionItemPage: View {
         // the action item's text open here exactly like a linked note, and a cross-ref opens its page.
         .environment(\.openKBNote, StableAction(owner: Self.actionOwner) { openNote($0) })
         .environment(\.revealTaggedTask, StableAction(owner: Self.actionOwner) { openCrossRef($0) })
+    }
+
+    private struct WorkstreamKey: Equatable {
+        let topic: String?
+        let reload: Int
     }
 
     /// What `LinkedNotes.collect` reads: the action item's text and links, and the note's body.
@@ -242,7 +268,7 @@ struct ActionItemPage: View {
             if let tag = task.shortPrefix {
                 Text("#\(tag)").dsTag(.mono)
             }
-            switch Self.statusChip(task, today: today) {
+            switch Self.statusChip(task, fields: fields, today: today) {
             case .done(let label):
                 DSPill(label, tone: .ok)
             case .plan(let label):
@@ -346,9 +372,9 @@ struct ActionItemPage: View {
             if !task.comments.isEmpty {
                 CommentListView(comments: task.comments, onEdit: editComment, onDelete: deleteComment)
             }
-            // Open from the start, as the prototype's box is. On a day that turned read only it stays, disabled,
-            // so a draft written before midnight is not lost.
-            if CommentRules.canComment(task) {
+            // Open from the start, as the prototype's box is, on a day that takes writes. On a day that turned
+            // read only it stays, disabled, only when it holds a draft, so nothing typed before midnight is lost.
+            if CommentRules.canComment(task), Self.showsComposer(dayWritable: dayWritable, keepsDraft: draftPending) {
                 CommentComposerView(task: task, displayedDate: displayedDate, expanded: true) { text in
                     await runOp(.addComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
                                             text: text, author: CommentAuthor.configuredName()))
