@@ -4,6 +4,10 @@ struct MainWindowView: View {
     @State private var selection: SidebarItem
     /// Bumped when something asks for the Daily Briefing, so it closes the pages open over its list.
     @State private var briefingHome = 0
+    /// The status bar's height, as drawn (taller at larger text sizes).
+    @State private var statusBarHeight = StatusBarView.minHeight
+    /// The bottom safe area the detail column inherits from the split view (`statusBarClearance`).
+    @State private var inheritedBottomInset: CGFloat = 0
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var updates: UpdateService
     @Environment(\.openWindow) private var openWindow
@@ -16,6 +20,12 @@ struct MainWindowView: View {
     /// any page; the app always opens on the Daily Briefing.
     init(initialSelection: SidebarItem = MainWindowView.defaultPage) {
         _selection = State(initialValue: initialSelection)
+    }
+
+    /// What the detail column adds at its bottom so its pages end above the status bar: the strip's height
+    /// less the bottom inset the column already inherits, never below zero.
+    nonisolated static func statusBarClearance(bar: CGFloat, inherited: CGFloat) -> CGFloat {
+        max(0, bar - inherited)
     }
 
     var body: some View {
@@ -59,6 +69,12 @@ struct MainWindowView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 AppUpdateBanner(updates: updates)
             }
+            // The status bar is the split view's bottom inset, but the detail column is hosted in its own
+            // view and is not told (its bottom safe area reads 0 on macOS 26): a page's pinned bar ended under
+            // the strip at the minimum window. So the column clears it itself, by whatever the inset it
+            // inherits leaves uncovered. Scroll views still scroll under the strip, their ends above it.
+            .safeAreaPadding(.bottom, Self.statusBarClearance(bar: statusBarHeight, inherited: inheritedBottomInset))
+            .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inheritedBottomInset = $0 }
             // Nothing in the column, the page or the banner above it, may set
             // its minimum height: either made the split view taller than the
             // window, and the top of both columns slid under the title bar
@@ -100,6 +116,7 @@ struct MainWindowView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             StatusBarView(viewLabel: selection.statusLabel)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { statusBarHeight = $0 }
         }
         .onAppear {
             // So a notification click can reopen this window once it's closed (card C3).

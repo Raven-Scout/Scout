@@ -193,10 +193,12 @@ struct ActionItemsView: View {
         }
     }
 
-    /// Opens the page of the action item `id` names in the shown day: a row's click, Return or Space.
+    /// Opens the page of the action item `id` names in the shown day, archive groups included: a row's
+    /// click, its line under Recently completed, Return or Space.
     private func openItem(id: UUID) {
         guard case .loaded(let doc) = docService.state,
-              let task = doc.sections.lazy.flatMap(\.tasks).first(where: { $0.id == id }) else { return }
+              let task = doc.sections.lazy.flatMap({ $0.tasks + $0.collapsed.flatMap(\.tasks) })
+                  .first(where: { $0.id == id }) else { return }
         push(.item(ActionItemKey(task, in: doc.sections)))
     }
 
@@ -533,7 +535,7 @@ struct ActionItemsView: View {
                 onShowMore: { showMore(in: section) },
                 onShowAll: { showAll(in: filtered(section)) },
                 onOp: writes.submit,
-                openItem: { push(.item(ActionItemKey($0, in: doc.sections))) },
+                openItem: { openItem(id: $0.id) },
                 density: display.density,
                 fields: display.fields,
                 kinds: arranged.kinds,

@@ -35,6 +35,8 @@ struct BriefingNotePage: View {
     /// The height the note's box has to fill (`mainColumn`).
     @State private var noteRoom: CGFloat = 0
     @FocusState private var pageFocused: Bool
+    /// Tab brought the keys to the page: only then does its header show the ring (`BriefingPageRing`).
+    @State private var keysByTab = false
 
     /// The note box never gets shorter than this: in a short window the main column scrolls instead.
     static let minNoteHeight: CGFloat = 200
@@ -69,6 +71,7 @@ struct BriefingNotePage: View {
             EmptyView()
         }
         .dsFocusContainer($pageFocused, showsCursor: pageFocused)
+        .briefingPageTracksTab(pageFocused, byTab: $keysByTab)
         .onKeyPress(phases: .down) { press in
             // The action item page's rule with nothing to write: only Esc, and only while the page has the keys.
             guard ActionItemPageKeys.action(for: press.key, modifiers: press.modifiers, done: false,
@@ -109,7 +112,7 @@ struct BriefingNotePage: View {
     // MARK: - Header (the prototype's `.mh`)
 
     private var header: some View {
-        BriefingPageHeader(dot: DS.Ink.p3, ringed: pageFocused) {
+        BriefingPageHeader(dot: DS.Ink.p3, ringed: pageFocused && keysByTab) {
             Text(BriefingBreadcrumb.noteName(target))
                 .foregroundStyle(DS.Ink.p1)
         } meta: {

@@ -98,6 +98,8 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
             }
         }
         .buttonStyle(.ds(.secondary, size: .small))
+        // Its natural width, always: the crumbs give way, never the "Esc" keycap.
+        .fixedSize()
         .accessibilityLabel("Back")
         .help(ShortcutLabel.help("Back", AppShortcut.back))
     }
@@ -113,20 +115,22 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
         if let target = crumb.target {
             // Gives way like the current page's crumb: a long title truncates rather than push the pager
             // past the window's edge.
-            Button(crumb.label) { onCrumb(target) }
-                .buttonStyle(.dsLink)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 420, alignment: .leading)
-                .layoutPriority(-1)
+            CrumbWidth(cap: 420) {
+                Button(crumb.label) { onCrumb(target) }
+                    .buttonStyle(.dsLink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .layoutPriority(-1)
         } else if isLast {
             // The page itself: the strongest crumb.
-            Text(crumb.label)
-                .font(DS.font(.body, weight: .medium))
-                .foregroundStyle(DS.Ink.p1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 420, alignment: .leading)
-                .layoutPriority(-1)
+            CrumbWidth(cap: 420) {
+                Text(crumb.label)
+                    .font(DS.font(.body, weight: .medium))
+                    .foregroundStyle(DS.Ink.p1)
+                    .truncationMode(.tail)
+            }
+            .layoutPriority(-1)
         } else {
             Text(crumb.label)
         }
@@ -153,6 +157,22 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
         .disabled(id == nil)
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+/// A crumb at its own width, at most `cap`, and narrower when the row is short: a `frame(maxWidth:)` took
+/// the whole cap for a short crumb, and opened a wide gap after "Daily Briefing".
+private struct CrumbWidth: Layout {
+    let cap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        guard let crumb = subviews.first else { return .zero }
+        let width = min(crumb.sizeThatFits(.unspecified).width, cap, proposal.width ?? .infinity)
+        return crumb.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

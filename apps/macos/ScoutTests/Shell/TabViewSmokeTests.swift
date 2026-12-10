@@ -18,7 +18,7 @@ struct TabViewSmokeTests {
         await vault.state.actionItemsDocumentService.load(date: Self.fixtureDay)
         // Without this the test silently renders the missing-day chrome —
         // the same render as `actionItemsRendersMissingDay` — and the
-        // populated card pipeline is never evaluated.
+        // populated list is never evaluated.
         guard case .loaded = vault.state.actionItemsDocumentService.state else {
             Issue.record("fixture day did not load: \(vault.state.actionItemsDocumentService.state)")
             return
@@ -46,8 +46,8 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.vaultUndo))
     }
 
-    /// Reads the rendered page: an earlier day shows the banner and its cards' quick Done is off; today shows
-    /// neither, and the card's "Mark done" is disabled only on the earlier day.
+    /// Reads the rendered page: an earlier day shows the banner and its rows' Done is off while their agent
+    /// session stays on; today shows neither, and a row's "Mark done" is disabled only on the earlier day.
     @Test("an earlier day shows the banner and no writable Done; today shows neither")
     func earlierDayShowsBannerAndNoWriteControls() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
@@ -74,7 +74,7 @@ struct TabViewSmokeTests {
                     .environmentObject(vault.state.vaultUndo),
                 size: CGSize(width: 1280, height: 860))
             let dump = nodes.map(\.description).joined(separator: "\n")
-            #expect(nodes.contains { $0.value.contains("Review the tracing job") }, "card missing:\n\(dump)")
+            #expect(nodes.contains { $0.value.contains("Review the tracing job") }, "row missing:\n\(dump)")
             let banner = nodes.contains { $0.label.contains(EarlierDayBanner.body)
                 || $0.value.contains(EarlierDayBanner.body) }
             let goToToday = nodes.contains { $0.label == "Go to today" }

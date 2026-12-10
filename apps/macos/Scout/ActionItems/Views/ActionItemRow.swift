@@ -15,6 +15,17 @@ struct ActionItemRow: View {
     enum QuickAction: Equatable {
         case done, snooze, copy, agent, reopen
 
+        /// The icon of an icon button; Reopen is a titled button.
+        var systemImage: String? {
+            switch self {
+            case .done: return "checkmark"
+            case .snooze: return "moon.zzz"
+            case .copy: return "doc.on.doc"
+            case .agent: return "sparkles"
+            case .reopen: return nil
+            }
+        }
+
         /// Saves to the day file, so it is off while writes are (the engine check, an earlier day).
         var needsWrites: Bool {
             switch self {
@@ -120,7 +131,6 @@ struct ActionItemRow: View {
                 Circle()
                     .fill(DS.priorityColor(effectiveKind))
                     .frame(width: 8, height: 8)
-                    .opacity(task.done ? 0.5 : 1)
                     .padding(.top, 8)
                     .accessibilityHidden(true)
                 textColumn
@@ -131,6 +141,12 @@ struct ActionItemRow: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, density == .compact ? 8 : 14)
+            // The row's own line opens the page; the prompt box and the error under it are not a way in.
+            .contentShape(Rectangle())
+            .onTapGesture { tapped() }
+            // A click on the line makes it the cursor row and gives the list the keys, beside whatever the
+            // click did (a quick action still does its own thing).
+            .simultaneousGesture(TapGesture().onEnded { keyboard.focusCard?(task.id) })
             if asking {
                 PromptBox(context: { TaskActionsView.agentContext(task, kind: effectiveKind, scoutDirectory: scoutDirectory) },
                           session: task.fields.session, scoutDirectory: scoutDirectory, isOpen: $asking,
@@ -145,21 +161,10 @@ struct ActionItemRow: View {
                     .padding(.bottom, 10)
             }
         }
-        .background(rowFill)
-        .contentShape(Rectangle())
+        .background(hovered ? DS.Paper.base : Color.clear)
         .onHover { hovered = $0 }
-        .onTapGesture { tapped() }
-        // A click anywhere on the row makes it the cursor row and gives the list the keys, beside whatever
-        // the click did (a quick action still does its own thing).
-        .simultaneousGesture(TapGesture().onEnded { keyboard.focusCard?(task.id) })
         .dsCursorRing(keyboard.ringID == task.id, cornerRadius: 8, outset: -2)
         .contextMenu { contextMenuItems }
-    }
-
-    /// Picked for copying, the prototype's `.picked`; under the pointer, `.row:hover`.
-    private var rowFill: Color {
-        if isSelected { return DS.Accent.wash.opacity(0.55) }
-        return hovered ? DS.Paper.base : .clear
     }
 
     private func tapped() {
@@ -240,19 +245,26 @@ struct ActionItemRow: View {
 
     // MARK: - Meta line (the prototype's `.meta`)
 
+    /// The tag, the workstream and the status wrap onto more lines when the row is narrow, as the
+    /// prototype's `flex-wrap` does; the quick actions stay at the first line's trailing edge.
     private var meta: some View {
-        HStack(alignment: .center, spacing: 8) {
-            if let tag = task.shortPrefix {
-                metaTag("#\(tag)")
+        HStack(alignment: .top, spacing: 8) {
+            FlowLayout(spacing: 8, lineSpacing: 4) {
+                if let tag = task.shortPrefix {
+                    metaTag("#\(tag)")
+                }
+                if let topic = task.fields.topic, !topic.isEmpty {
+                    metaTag(workstreamName ?? "#\(topic)")
+                        .help("Workstream #\(topic)")
+                }
+                status
             }
-            if let topic = task.fields.topic, !topic.isEmpty {
-                metaTag(workstreamName ?? "#\(topic)")
-                    .help("Workstream #\(topic)")
-            }
-            status
-            Spacer(minLength: 8)
+            // The quick actions are drawn first and keep their width; the meta texts take what is left.
+            .frame(maxWidth: .infinity, minHeight: selection == nil ? QuickActionsPicture.box.height : 0,
+                   alignment: .leading)
             if selection == nil {
                 quickActionsSlot
+                    .layoutPriority(1)
             }
         }
     }
@@ -262,6 +274,7 @@ struct ActionItemRow: View {
             .font(DS.font(.caption2, .mono, weight: .medium))
             .foregroundStyle(DS.Ink.p3)
             .lineLimit(1)
+            .truncationMode(.middle)
     }
 
     /// The plan chip, the snooze date, or "Done · 1h" once `/scout-plan` has the time. A plain "Done" is the
@@ -288,33 +301,41 @@ struct ActionItemRow: View {
     // MARK: - Quick actions (the prototype's `.meta .qa`)
 
     /// Whether the quick actions are live buttons: under the pointer, on the cursor row (its Done binds
-    /// ⌘↵), while one of them is in use, and on a done row. Every other row draws them as one picture of
-    /// the same size, faded, with the buttons as its accessibility representation, so VoiceOver reaches
-    /// them on every row: four buttons a row cost more layout than a collapsed card did.
+    /// ⌘↵), while one of them is in use. Every other open row draws them as one picture of the same size,
+    /// with the buttons as its accessibility representation, so VoiceOver reaches them on every row: four
+    /// buttons a row cost more layout than a collapsed card did.
     private var liveActions: Bool {
-        task.done || hovered || isCursor || showingSnooze || didCopy
+        hovered || isCursor || showingSnooze || didCopy
     }
 
+    /// One slot of fixed size, the prototype's `.meta .qa`: the picture always there, the live buttons laid
+    /// over it box for box, so going live changes no layout. The slot fades from .55 to full strength on
+    /// hover or on the cursor row (`transition: opacity .12s`); a closed row's stay at full strength.
     @ViewBuilder
     private var quickActionsSlot: some View {
+        let actions = Self.quickActions(for: task)
         Group {
-            if liveActions {
-                quickActions
+            if task.done {
+                // Reopen, a titled button: no picture, it is the row's one action.
+                quickActions(actions)
             } else {
-                // The prototype's `.meta .qa` at rest; a snoozed row's stay at full strength (`.row.closed`).
-                QuickActionsPicture(writesEnabled: writesEnabled)
-                    .opacity(closed ? 1 : 0.55)
-                    .accessibilityRepresentation { quickActions }
+                QuickActionsPicture(actions: actions, writesEnabled: writesEnabled)
+                    .opacity(liveActions ? 0 : 1)
+                    .accessibilityRepresentation { quickActions(actions) }
+                    // Live, the buttons over it are the ones VoiceOver reads.
+                    .accessibilityHidden(liveActions)
+                    .overlay(alignment: .leading) {
+                        if liveActions { quickActions(actions) }
+                    }
             }
         }
-        // A fade, never a relayout: the picture and the buttons take the same room.
-        .transition(.opacity)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: liveActions)
+        .opacity(hovered || isCursor || closed ? 1 : 0.55)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered || isCursor)
     }
 
-    private var quickActions: some View {
-        HStack(spacing: 4) {
-            ForEach(Self.quickActions(for: task), id: \.self) { action in
+    private func quickActions(_ actions: [QuickAction]) -> some View {
+        HStack(spacing: QuickActionsPicture.spacing) {
+            ForEach(actions, id: \.self) { action in
                 quickButton(action)
             }
         }
@@ -324,12 +345,12 @@ struct ActionItemRow: View {
     private func quickButton(_ action: QuickAction) -> some View {
         switch action {
         case .done:
-            iconButton("checkmark", label: "Mark done", shortcut: keyboard.doneShortcut(for: task.id)) {
+            iconButton(action.systemImage ?? "", label: "Mark done", shortcut: keyboard.doneShortcut(for: task.id)) {
                 run(TaskActionsView.markDone(task))
             }
             .writeControl(writesEnabled)
         case .snooze:
-            iconButton("moon.zzz", label: "Snooze") { showingSnooze = true }
+            iconButton(action.systemImage ?? "", label: "Snooze") { showingSnooze = true }
                 .writeControl(writesEnabled)
                 .popover(isPresented: $showingSnooze) {
                     SnoozePopoverView(sourceDate: displayedDate) { target in
@@ -340,10 +361,10 @@ struct ActionItemRow: View {
                     }
                 }
         case .copy:
-            iconButton(didCopy ? "checkmark" : "doc.on.doc", label: "Copy this action item",
+            iconButton(didCopy ? "checkmark" : action.systemImage ?? "", label: "Copy this action item",
                        help: "Copy this action item with its full context") { copy() }
         case .agent:
-            iconButton("sparkles", label: "Start an agent session",
+            iconButton(action.systemImage ?? "", label: "Start an agent session",
                        help: "Tell Claude what to do about this action item") { ask() }
         case .reopen:
             Button("Reopen") { run(TaskActionsView.reopen(task)) }
@@ -395,8 +416,9 @@ struct ActionItemRow: View {
                     RowStamp(done: task.done)
                 } else {
                     // The prototype's `›`, as text: one fewer symbol image per row.
+                    // Lighter than the title, as the prototype's 16px `.chev` under a 17px title.
                     Text(verbatim: "›")
-                        .font(DS.font(.title))
+                        .font(DS.font(.body))
                         .foregroundStyle(DS.Ink.p3)
                         .frame(width: 18, height: 22)
                 }
@@ -491,19 +513,21 @@ private struct QuickActionsPicture: View {
     static let box = CGSize(width: 28, height: 26)
     static let spacing: CGFloat = 4
     static let radius: CGFloat = 7
-    static let symbols = ["checkmark", "moon.zzz", "doc.on.doc", "sparkles"]
+    /// The row's icon actions (`ActionItemRow.quickActions(for:)`), in order.
+    let actions: [ActionItemRow.QuickAction]
     let writesEnabled: Bool
 
     var body: some View {
-        let count = CGFloat(Self.symbols.count)
+        let symbols = actions.compactMap { action in action.systemImage.map { (action, $0) } }
+        let count = CGFloat(symbols.count)
         Canvas { context, _ in
-            for (index, name) in Self.symbols.enumerated() {
+            for (index, (action, name)) in symbols.enumerated() {
                 let rect = CGRect(x: CGFloat(index) * (Self.box.width + Self.spacing), y: 0,
                                   width: Self.box.width, height: Self.box.height)
                 let shape = Path(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), cornerRadius: Self.radius)
-                // Done and Snooze save: dimmed while writes are off, as the buttons are.
+                // An action that saves is dimmed while writes are off, as its button is.
                 var cell = context
-                cell.opacity = index < 2 && !writesEnabled ? 0.45 : 1
+                cell.opacity = action.needsWrites && !writesEnabled ? 0.45 : 1
                 cell.fill(shape, with: .color(DS.Paper.raised))
                 cell.stroke(shape, with: .color(DS.Rule.hard), lineWidth: 0.5)
                 let symbol = cell.resolve(Text(Image(systemName: name)).font(DS.font(.caption))
@@ -511,7 +535,7 @@ private struct QuickActionsPicture: View {
                 cell.draw(symbol, at: CGPoint(x: rect.midX, y: rect.midY))
             }
         }
-        .frame(width: count * Self.box.width + (count - 1) * Self.spacing, height: Self.box.height)
+        .frame(width: max(0, count * Self.box.width + (count - 1) * Self.spacing), height: Self.box.height)
     }
 }
 

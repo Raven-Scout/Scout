@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The page an action item opens into over the Daily Briefing (the prototype's `openItem`): a header with
@@ -60,6 +61,8 @@ struct ActionItemPage: View {
     /// A comment write that did not land, shown under the comments.
     @State private var commentError: String?
     @FocusState private var pageFocused: Bool
+    /// Tab brought the keys to the page: only then does its header show the ring (`BriefingPageRing`).
+    @State private var keysByTab = false
     /// Off while the engine check fails; the page's day decides the rest (`dayWritable`).
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     @Environment(\.calendar) private var calendar
@@ -138,6 +141,7 @@ struct ActionItemPage: View {
             bar
         }
         .dsFocusContainer($pageFocused, showsCursor: pageOwnsKeys)
+        .briefingPageTracksTab(pageFocused, byTab: $keysByTab)
         .onKeyPress(phases: .down) { press in
             guard let action = ActionItemPageKeys.action(for: press.key, modifiers: press.modifiers,
                                                          done: task.done, writable: writable,
@@ -249,7 +253,7 @@ struct ActionItemPage: View {
     // MARK: - Header (the prototype's `.mh`)
 
     private var header: some View {
-        BriefingPageHeader(dot: DS.priorityColor(kind), ringed: pageOwnsKeys) {
+        BriefingPageHeader(dot: DS.priorityColor(kind), ringed: pageOwnsKeys && keysByTab) {
             InlineMarkdownText(task.subject)
                 .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p1)
                 .strikethrough(task.done, color: DS.Ink.decorative)
@@ -334,12 +338,21 @@ struct ActionItemPage: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 PageSectionLabel("Context note")
                 if let note {
-                    Text(notePlace(note))
-                        .font(DS.font(.label, .mono))
-                        .foregroundStyle(DS.Ink.p3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    // The path gives way in its middle; "updated <date>" always shows whole.
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(note.path)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let updated = note.frontmatter.updated {
+                            Text(" · updated \(PageDates.long(updated, calendar: calendar, locale: locale))")
+                                .lineLimit(1)
+                                .fixedSize()
+                                .layoutPriority(1)
+                        }
+                    }
+                    .font(DS.font(.caption, .mono))
+                    .foregroundStyle(DS.Ink.p3)
+                    .textSelection(.enabled)
                 }
             }
             .padding(.bottom, 10)
@@ -353,12 +366,6 @@ struct ActionItemPage: View {
             }
         }
         .editorialCard(padding: 18, cornerRadius: 12)
-    }
-
-    /// "action-items/context/XI7391.md · updated December 8, 2026".
-    private func notePlace(_ note: TaskContextNote.Note) -> String {
-        guard let updated = note.frontmatter.updated else { return note.path }
-        return "\(note.path) · updated \(PageDates.long(updated, calendar: calendar, locale: locale))"
     }
 
     private var comments: some View {

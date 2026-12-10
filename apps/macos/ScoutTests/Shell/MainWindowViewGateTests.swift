@@ -88,3 +88,23 @@ struct MainWindowViewGateTests {
         #expect(MainWindowView.briefingHomeRequest(after: .lab, current: 3) == 3)
     }
 }
+
+/// The detail column clears the status bar by what its inherited bottom inset leaves uncovered.
+@Suite("MainWindowView.statusBarClearance")
+struct StatusBarClearanceTests {
+    @Test("no inset inherited: the whole strip")
+    func nothingInherited() {
+        #expect(MainWindowView.statusBarClearance(bar: 26, inherited: 0) == 26)
+    }
+
+    @Test("the inset inherited already covers the strip: nothing more, never a negative padding")
+    func alreadyCovered() {
+        #expect(MainWindowView.statusBarClearance(bar: 26, inherited: 26) == 0)
+        #expect(MainWindowView.statusBarClearance(bar: 26, inherited: 40) == 0)
+    }
+
+    @Test("a taller strip at a larger text size")
+    func tallerStrip() {
+        #expect(MainWindowView.statusBarClearance(bar: 34, inherited: 10) == 24)
+    }
+}

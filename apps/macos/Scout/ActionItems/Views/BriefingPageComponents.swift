@@ -6,8 +6,8 @@ import SwiftUI
 // role.
 
 /// A page's header (the prototype's `.mh`): a dot, the title in the display serif and a line of meta chips
-/// under it, with a rule below. It stays put above the columns. `ringed`: the page holds the keys itself, so
-/// the header is where its cursor ring goes.
+/// under it, with a rule below. It stays put above the columns. `ringed`: the page holds the keys and Tab
+/// brought them there (`BriefingPageRing`), so the header is where its cursor ring goes.
 struct BriefingPageHeader<Title: View, Meta: View>: View {
     let dot: Color
     let ringed: Bool
@@ -44,6 +44,34 @@ struct BriefingPageHeader<Title: View, Meta: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .dsCursorRing(ringed, cornerRadius: 10, outset: -4)
             EditorialRule()
+        }
+    }
+}
+
+/// When a page's header shows the cursor ring. The prototype draws none on the page, and a page takes the
+/// keys itself whenever it opens or is clicked, so a ring there was a frame around the header all the time.
+/// The ring stays for keyboard navigation: it shows when Tab (or Shift-Tab) moved the keys onto the page,
+/// so a Tab stop is never silent, and goes once the keys leave.
+enum BriefingPageRing {
+    static let tabKeyCode: UInt16 = 48
+
+    /// Whether the keys arriving now came by Tab: the event being handled is a Tab key-down.
+    nonisolated static func arrivedByTab(isKeyDown: Bool, keyCode: UInt16?) -> Bool {
+        isKeyDown && keyCode == tabKeyCode
+    }
+
+    @MainActor static func arrivedByTab(_ event: NSEvent?) -> Bool {
+        // `keyCode` raises on any event that is not a key event: read it only for a key-down.
+        guard let event, event.type == .keyDown else { return false }
+        return arrivedByTab(isKeyDown: true, keyCode: event.keyCode)
+    }
+}
+
+extension View {
+    /// Keeps `byTab` true while the page holds the keys that Tab brought it (`BriefingPageRing`).
+    func briefingPageTracksTab(_ focused: Bool, byTab: Binding<Bool>) -> some View {
+        onChange(of: focused) { _, focused in
+            byTab.wrappedValue = focused && BriefingPageRing.arrivedByTab(NSApp.currentEvent)
         }
     }
 }

@@ -625,13 +625,16 @@ extension FocusContainerWindowTests {
                     "the page isn't Book the room's:\n\(dump)")
             #expect(!shown.contains { $0.value.contains("Reply to Priya") || $0.label.contains("Reply to Priya") },
                     "the list shows under the page:\n\(dump)")
-            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once. Esc goes once the
-            // page holds the keys (it takes them a turn after it opens), and the page may take a moment to go.
-            for _ in 0..<20 where !(window.firstResponder is DSFocusSinkView) { try await settle(100) }
-            WindowEvents.press(Self.escape, in: window)
-            for _ in 0..<20 {
-                try await settle(100)
-                shown = try await nodes()
+            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once. The page takes the
+            // keys a turn after it opens, and on a busy runner an Esc before that reaches nothing: press it
+            // again, only while the page is still up, until it goes.
+            for _ in 0..<5 {
+                WindowEvents.press(Self.escape, in: window)
+                for _ in 0..<10 {
+                    try await settle(100)
+                    shown = try await nodes()
+                    if !shown.contains(where: { $0.label == "Previous action item" }) { break }
+                }
                 if !shown.contains(where: { $0.label == "Previous action item" }) { break }
             }
             try await settle(300)
@@ -644,6 +647,97 @@ extension FocusContainerWindowTests {
             let call = await recorder.calls.first { $0.arguments.contains("mark-done") }
             #expect(call?.arguments.contains { $0.contains("IOTA") } == true,
                     "⌘↵ marked another action item done: \(String(describing: call?.arguments))")
+        }
+    }
+
+    @Test("at the minimum window the item page's bar ends above the status bar")
+    func theItemPageBarClearsTheStatusBar() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, _) = try await pageVault()
+            defer { vault.tearDown() }
+            // The window as the app builds it: the status bar is the split view's bottom inset.
+            let main = MainWindowView(initialSelection: .actionItems)
+                .environmentObject(vault.state)
+                .environmentObject(vault.updates)
+            let window = try await open(main, width: MainWindowSize.minWidth, height: MainWindowSize.minHeight)
+            defer { window.close() }
+            try await settle(600)
+            // The row's chevron: a synthetic click reaches a Button in the list, not a tap gesture.
+            try #require(try await clickButton("Open action item", in: window), "no row to open")
+            var shown: [AccessibilityTree.Node] = []
+            for _ in 0..<20 {
+                shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if shown.contains(where: { $0.label == "Previous action item" }) { break }
+                try await settle(100)
+            }
+            let dump = shown.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+            try #require(shown.contains { $0.label == "Previous action item" }, "no page opened:\n\(dump)")
+            // The page's Done, in its bar: the last "Done" button (the list's status filter has one too, and the
+            // list is gone under the page, but the bar is the lowest either way).
+            let done = try #require(shown.filter { $0.role == "AXButton" && $0.label == "Done" }
+                                        .min { $0.frame.minY < $1.frame.minY }, "no Done on the page:\n\(dump)")
+            let status = try #require(shown.element("status-bar"), "no status bar:\n\(dump)")
+            // Screen coordinates, y up: Done's bottom edge is at or above the strip's top edge.
+            #expect(done.frame.minY >= status.frame.maxY - 0.5,
+                    "Done \(done.frame) runs under the status bar \(status.frame):\n\(dump)")
+            // The crumbs run root › section › page from the left, no gap after the root.
+            let back = try #require(shown.first { $0.role == "AXButton" && $0.label == "Back" }, "no Back:\n\(dump)")
+            let onRow = shown.filter { abs($0.frame.midY - back.frame.midY) < 6 }
+            let root = try #require(onRow.first { $0.role == "AXButton" && $0.label == "Daily Briefing" },
+                                    "no root crumb:\n\(dump)")
+            let section = try #require(onRow.first { $0.label == "Urgent" || $0.value == "Urgent" },
+                                       "no section crumb:\n\(dump)")
+            #expect(section.frame.minX - root.frame.maxX < 40,
+                    "a gap after the root crumb: \(root.frame) then \(section.frame)")
+        }
+    }
+
+    /// A synthetic click does not fire a SwiftUI tap gesture inside the list's scroll view in this harness (it
+    /// lands on the clip view; Buttons still get it), so the open-on-tap is driven through the row's chevron,
+    /// and the clicks that must not open are on a quick action and inside the prompt box.
+    @Test("a row opens its page from its chevron; a click on its quick action or in its prompt box does not")
+    func aClickOnTheRowOpensItsPage() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            @MainActor func nodes() async throws -> [AccessibilityTree.Node] {
+                await AccessibilityTree.nodes(in: try #require(window.contentView))
+            }
+            // The first row is the cursor row, so its quick actions are live buttons.
+            WindowEvents.press(WindowEvents.down, in: window)
+            try await settle(300)
+            var shown = try await nodes()
+            var dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.filter { $0.label == "Start an agent session" }.count == 2,
+                    "one agent quick action a row, the live row's not twice:\n\(dump)")
+            try #require(try await clickButton("Start an agent session", in: window), "no agent quick action")
+            shown = try await nodes()
+            dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.shows("Previous action item"), "the quick action opened the page:\n\(dump)")
+            let field = try #require(shown.first { $0.role == "AXTextField" }, "the prompt box didn't open:\n\(dump)")
+            // A click in the prompt box, left of its field: the box's own padding.
+            WindowEvents.click(window.convertPoint(fromScreen: NSPoint(x: field.frame.minX - 6, y: field.frame.midY)),
+                               in: window)
+            try await settle(400)
+            shown = try await nodes()
+            dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.shows("Previous action item"), "a click in the prompt box opened the page:\n\(dump)")
+            #expect(shown.contains { $0.role == "AXTextField" }, "the prompt box closed:\n\(dump)")
+            // The second row's chevron opens that row's page.
+            let chevrons = shown.filter { $0.role == "AXButton" && $0.label == "Open action item" }
+            let second = try #require(chevrons.count == 2 ? chevrons.min { $0.frame.minY < $1.frame.minY } : nil,
+                                      "two rows, two chevrons:\n\(dump)")
+            WindowEvents.click(window.convertPoint(fromScreen: NSPoint(x: second.frame.midX, y: second.frame.midY)),
+                               in: window)
+            for _ in 0..<10 where !shown.shows("Previous action item") {
+                try await settle(100)
+                shown = try await nodes()
+            }
+            dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.shows("Previous action item"), "the chevron opened no page:\n\(dump)")
+            #expect(!shown.shows("Reply to Priya"), "the page isn't Book the room's:\n\(dump)")
         }
     }
 

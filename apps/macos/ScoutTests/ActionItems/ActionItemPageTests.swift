@@ -122,3 +122,29 @@ struct ActionItemPageTests {
                 == "This action item is no longer in this day's file.")
     }
 }
+
+/// The page's header rings only when Tab brought the keys (`BriefingPageRing`).
+@Suite("BriefingPageRing")
+@MainActor
+struct BriefingPageRingTests {
+    @Test("a Tab key-down brings the ring; another key, or none, does not")
+    func tabOnly() {
+        #expect(BriefingPageRing.arrivedByTab(isKeyDown: true, keyCode: BriefingPageRing.tabKeyCode))
+        #expect(!BriefingPageRing.arrivedByTab(isKeyDown: true, keyCode: 36))   // Return opened the page
+        #expect(!BriefingPageRing.arrivedByTab(isKeyDown: true, keyCode: 53))   // Esc left the comment box
+        #expect(!BriefingPageRing.arrivedByTab(isKeyDown: false, keyCode: nil))
+        #expect(!BriefingPageRing.arrivedByTab(nil))
+    }
+
+    @Test("a click is no Tab, and reading it does not raise (keyCode is a key event's only)")
+    func aClickIsNoTab() throws {
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 0))
+        #expect(!BriefingPageRing.arrivedByTab(click))
+        let tab = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: BriefingPageRing.tabKeyCode))
+        #expect(BriefingPageRing.arrivedByTab(tab))
+    }
+}
