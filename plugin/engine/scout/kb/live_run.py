@@ -815,6 +815,9 @@ PLANTED = "planted"
 # A process a program starts from an argument list it builds at run time (`subprocess.run([x, "push"])`), when the
 # command names git, a KB path or a protected file: a form of its own (kb_read_gate denies it); else it's recorded.
 BUILT_COMMAND = "a command a program builds at run time"
+# A sqlite3 call in a scheduled run that takes commands the gate can't check (:func:`_sqlite_form`): from its
+# stdin, from a file, or a dot-command or SQL function that runs a program. kb_read_gate denies it.
+SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
@@ -3488,6 +3491,86 @@ def _sender_stdin_read(
             inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
             if inner is not None and inner != "detach":
                 return inner
+    return None
+
+
+_SQLITE_NAMES = ("sqlite3", "sqlite")
+# sqlite3's options that take values, and how many words each takes (its shell.c). `--x` is `-x`.
+_SQLITE_TAKES = {"-init": 1, "-cmd": 1, "-separator": 1, "-newline": 1, "-nullvalue": 1, "-vfs": 1, "-mmap": 1,
+                 "-heap": 1, "-maxsize": 1, "-nonce": 1, "-escape": 1, "-pagecache": 2, "-lookaside": 2}  # fmt: skip
+_SQLITE_EXITS = ("-version", "-help")  # it prints and exits before it would read its stdin
+# Dot-commands that run a program (`.shell`, `.system`, `.excel`), read commands from a file (`.read`) or load code
+# (`.load`). sqlite3 takes any unique prefix (`.sh` runs `.shell`), so a dot-command whose name starts one of these
+# is one.
+_SQLITE_RUNS = ("shell", "system", "read", "load", "excel")
+# `.once`, `.output`, `.import`, `.trace` and `.log` run a program when their file starts with `|`; `.once -e` and
+# `-x` open one. Only `.separator`, `.mode` and `.nullvalue` take a `|` that is text.
+_SQLITE_PIPE_TEXT = ("se", "mo", "nu")
+_SQLITE_CALLS = re.compile(r"\b(?:edit|load_extension)\b", re.I)  # SQL functions that run a program or load code
+
+
+def _sqlite_runs(text: str, *, sql: bool = True) -> bool:
+    """Whether sqlite3 text (an operand, a ``-cmd`` value) may run a program or read commands from a file: a
+    dot-command line in :data:`_SQLITE_RUNS`, a ``|`` or ``-e``/``-x`` in another, or (``sql``: not the database's
+    own name) ``edit()``/``load_extension()``. Read loosely, failing closed: any line, any letter case, a
+    dot-command name with a quote or backslash."""
+    if sql and _SQLITE_CALLS.search(text):
+        return True
+    for line in re.split(r"[\r\n]", text):
+        rest = line.lstrip()
+        if not rest.startswith("."):
+            continue
+        words = rest[1:].split(None, 1)  # sqlite3 skips blanks after the dot: `. shell x` is `.shell x`
+        token = words[0] if words else ""
+        if re.search(r"[\"'\\]", token):
+            return True  # `."sh" x`: sqlite3 takes quotes off a dot-command's name too
+        name = token.casefold()
+        if name and any(full.startswith(name) for full in _SQLITE_RUNS):
+            return True
+        if "|" in rest and not name.startswith(_SQLITE_PIPE_TEXT):
+            return True
+        if name.startswith("o") and re.search(r"(?:^|\s)--?[ex](?:\s|$)", rest[1 + len(token) :]):
+            return True
+    return False
+
+
+def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list[str], fed: str | None) -> str | None:
+    """:data:`SQLITE_UNCHECKED` for a sqlite3 call in a scheduled run that takes commands the gate can't check: on its
+    stdin (no SQL operand, so it reads whatever it is handed; a pipe, a here-document, a here-string or an input
+    redirect), from a file (``-init``, ``.read``), in text the shell fills in (a ``$`` or backtick), or one that
+    runs a program (:func:`_sqlite_runs`). Its plain SQL operands are judged as before (other_reads' ``_sqlite``).
+    A stopgap that fails closed: no SQL parser."""
+    from scout.kb import raw_read
+
+    stripped = raw_read._strip(words)
+    if not stripped.words or raw_read._command_name(stripped.words[0]) not in _SQLITE_NAMES:
+        return None
+    if any(c in w for w in stripped.words[1:] for c in "$`"):
+        return SQLITE_UNCHECKED  # a word the shell fills in (or splits) at run time
+    args = [_unshield(w) for w in stripped.words[1:]]
+    plain: list[str] = []
+    texts: list[str] = []
+    exits = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if not a.startswith("-"):
+            plain.append(a)
+            continue
+        flag = a[1:] if a.startswith("--") else a
+        if flag == "-init":
+            return SQLITE_UNCHECKED  # its commands are in a file
+        if flag == "-cmd":
+            texts += args[i : i + 1]
+        exits = exits or flag in _SQLITE_EXITS
+        i += _SQLITE_TAKES.get(flag, 0)
+    # The database's name is judged too: an option sqlite3 reads otherwise may make it an operand.
+    if any(_sqlite_runs(t) for t in [*plain[1:], *texts]) or any(_sqlite_runs(t, sql=False) for t in plain[:1]):
+        return SQLITE_UNCHECKED
+    handed = fed is not None or bool(strings) or bool(reads) or _HD_MARK.search(segment) is not None
+    if not exits and (len(plain) < 2 or handed):
+        return SQLITE_UNCHECKED  # it reads commands from its stdin
     return None
 
 
@@ -9529,6 +9612,8 @@ def _segment_escape(
             )
         if found is None and _KB_READ is not None:
             found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
+        if found is None and _KB_READ is not None:
+            found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_read(literal_words, cwd, oldpwd)
         if found is None and _GIT_READ is not None and _KB_READ is not None:

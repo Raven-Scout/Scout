@@ -158,6 +158,8 @@ CASE_RULES = (
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
+    # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
+    _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -1717,6 +1719,14 @@ def test_a_program_in_any_letter_case_reaches_python_in_a_run(world: World, shel
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert [c for c in GH_FORMS if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
 
 
 def test_the_old_filter_let_gh_settings_writes_through() -> None:
