@@ -1,0 +1,1 @@
+- **What only the one-view Action Items page had is gone with it** (`Scout/ActionItems/`): "Review the oldest 10" in Inbox, Loose ends and Set aside, the "Also urgent" fold under Focus's picks, the single "Snoozed" line, and the one-line rows with the next step or "Waiting" / "Blocked" under the title. Inbox and Loose ends are listed in the Workstreams view again.

@@ -7,3 +7,4 @@
 - **To Do is open when the page opens**, like Focus and Urgent. The list opens on open action items; pick "All" or "Done" to see completed ones.
 - **The Board always shows every status**, so its Done column is not hidden by the Open filter; the status chips are hidden there.
 - "Topics" is now "Workstreams" in the view switch and in Settings.
+- **Daily Briefing replaces the one-view Action Items page from 0.18.31** (`Scout/ActionItems/`). It keeps the List, Board and Workstreams views, the status filter, the section chips and the View menu, and Settings > Action Items has "Default view", "Group" and "Done range" again. A closed card shows its title and summary again. That page's "Tell Claude what to do about this" button stays on the closed card of every item not yet done. The new Sessions and Schedules pages are unchanged.
