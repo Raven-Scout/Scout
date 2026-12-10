@@ -26,7 +26,7 @@ final class ActionItemsDocumentService: ObservableObject {
 
     /// Everything the document on screen was parsed from.
     ///
-    /// One user action parses the same file twice — `handleOp` reparses
+    /// One user action parses the same file twice — `ActionItemWrites.submit` reparses
     /// explicitly so the change shows immediately, and scoutctl's own write
     /// trips FSEvents a moment later — so the second parse is pure waste. An
     /// mtime/size guard can't catch that safely: flipping `- [ ]` to `- [x]`

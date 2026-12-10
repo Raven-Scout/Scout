@@ -19,8 +19,8 @@ struct ActionItemsView: View {
     /// Sort and grouping for the current document, filter and profile, rebuilt
     /// only when one of them changes (#83/#88). `nil` with the default profile.
     @State private var layout: ActionItemsLayout?
-    @State private var toast: String?
-    @State private var toastTask: Task<Void, Never>?
+    /// Done, Snooze, Reopen and comments, for every row and page this view shows, and the page's toast.
+    @State private var writes = ActionItemWrites()
     @State private var isSelecting = false
     @State private var selectedTaskIDs: Set<UUID> = []
     /// Cached IDs the bulk bar's Select all / "all selected" check operate
@@ -98,11 +98,14 @@ struct ActionItemsView: View {
                 .opacity(0)
         }
         .overlay(alignment: .top) {
-            if let t = toast {
-                toastView(t)
-                    .padding(.top, 12)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            ZStack {
+                if let t = writes.toast {
+                    toastView(t)
+                        .padding(.top, 12)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: writes.toast)
         }
         .overlay(alignment: .bottom) {
             if isSelecting {
@@ -113,11 +116,13 @@ struct ActionItemsView: View {
             }
         }
         .onAppear {
+            wireWrites()
             load()
             relayout()
             refreshRail()
             reconcileCursor()
         }
+        .onChange(of: undoManager) { _, _ in wireWrites() }
         // Opening the page with the check failed tries it once more.
         .task {
             if !envCheck.result.ok { await envCheck.recheck?() }
@@ -197,7 +202,19 @@ struct ActionItemsView: View {
     /// The day file in Obsidian, as the Knowledge Base page opens a note there (the KB's index lacks it).
     private func openDayFileInObsidian() {
         guard let url = BriefingHeaderModel.obsidianURL(of: docServiceExpectedURL(), in: scoutDirectory),
-              NSWorkspace.shared.open(url) else { return setToast("Couldn't open the day file in Obsidian.") }
+              NSWorkspace.shared.open(url) else { return writes.showToast("Couldn't open the day file in Obsidian.") }
+    }
+
+    /// Points the shared write path at this page's services, day and undo manager.
+    private func wireWrites() {
+        writes.context = .init(
+            writer: writerBox.writer,
+            documents: docService,
+            environment: envCheck,
+            vaultUndo: vaultUndo,
+            undoManager: undoManager,
+            displayedDate: { displayedDate },
+            reopened: revealReopened)
     }
 
     // MARK: - Content
@@ -442,7 +459,7 @@ struct ActionItemsView: View {
                 window: window(for: section),
                 onShowMore: { showMore(in: section) },
                 onShowAll: { showAll(in: filtered(section)) },
-                onOp: handleOp,
+                onOp: writes.submit,
                 density: display.density,
                 fields: display.fields,
                 kinds: arranged.kinds,
@@ -515,7 +532,7 @@ struct ActionItemsView: View {
     private func revealTagged(_ tag: String, proxy: ScrollViewProxy) {
         guard case .loaded(let doc) = docService.state,
               let found = CrossRefLocator.locate(tag: tag, in: listSections(doc)) else {
-            setToast("#\(tag) isn't in the list. It may be done, archived, or hidden by the filter.")
+            writes.showToast("#\(tag) isn't in the list. It may be done, archived, or hidden by the filter.")
             return
         }
         let section = listSections(doc).first { $0.id == found.sectionID }
@@ -704,45 +721,6 @@ struct ActionItemsView: View {
 
     // MARK: - Actions
 
-    private func handleOp(_ op: WriteOp, lineNumber: Int?) async throws {
-        // The cards' controls are off already; this catches any path that
-        // still reaches a write while the check fails.
-        // `today` is read now, so a Done that arrives after midnight on a day
-        // that has just become an earlier one is refused too.
-        let date = displayedDate
-        guard Self.writesEnabled(envCheck.result, displayed: date, today: Self.today()) else {
-            throw Self.refusal(envCheck.result, displayed: date, today: Self.today())
-        }
-        let writer = writerBox.writer
-        do {
-            let result = try await writer.submit(op, displayedDate: date, shownDigest: docService.shownDigest)
-            await docService.reparseCurrent()
-            if case .reopen(let subject, let shortPrefix) = op {
-                revealReopened(subject: subject, shortPrefix: shortPrefix)
-            }
-            if let step = Self.undoStep(for: op, result: result, writer: writer, date: date,
-                                        writesEnabled: { [envCheck] in
-                                            Self.writesEnabled(envCheck.result, displayed: date, today: Self.today())
-                                        },
-                                        refusal: { [envCheck] in
-                                            Self.refusal(envCheck.result, displayed: date, today: Self.today())
-                                        }) {
-                vaultUndo.register(step, with: undoManager) { [docService] in
-                    await docService.reparseCurrent()
-                }
-            } else if let why = result.undoUnavailable {
-                vaultUndo.noteNotUndoable(op.actionName, why)
-            }
-        } catch let err as ActionItemsWriterError {
-            // Whatever happened, show what's in the file now (C10).
-            await docService.reparseCurrent()
-            if case .cliNonZeroExit(_, _, let kind) = err, kind == .environment {
-                await MainActor.run { setToast("Couldn't save: Scout's engine isn't working. See Settings ▸ Engine.") }
-            }
-            throw err
-        }
-    }
-
     /// How a completed write is undone: the engine's inverse when the op has
     /// one (mark done ↔ reopen, by `[#TAG]`), otherwise restoring the day
     /// file's bytes. nil when the write changed nothing.
@@ -769,28 +747,6 @@ struct ActionItemsView: View {
         }
         guard let change = result.change else { return nil }
         return .restoring(change) { change, direction in try await writer.restore(change, direction) }
-    }
-
-    private func setToast(_ text: String) {
-        if reduceMotion {
-            toast = text
-        } else {
-            withAnimation(.easeOut(duration: 0.18)) { toast = text }
-        }
-        // Cancel the previous dismiss timer: a text-equality guard alone lets
-        // an earlier identical toast's sleeper dismiss this one early.
-        toastTask?.cancel()
-        toastTask = Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                if reduceMotion {
-                    toast = nil
-                } else {
-                    withAnimation(.easeIn(duration: 0.15)) { toast = nil }
-                }
-            }
-        }
     }
 
     // MARK: - Bulk copy
@@ -935,7 +891,7 @@ struct ActionItemsView: View {
             ClaudeLauncher.prompt(for: tasks, format: format, contextNotes: notes),
             forType: .string
         )
-        setToast("Copied \(tasks.count) action item\(tasks.count == 1 ? "" : "s") as \(format.label.lowercased()).")
+        writes.showToast("Copied \(tasks.count) action item\(tasks.count == 1 ? "" : "s") as \(format.label.lowercased()).")
     }
 
     private func load() {
