@@ -59,7 +59,9 @@ STANDARD_COMMANDS: tuple[str, ...] = (
     "scoutctl bootstrap doctor",
 )
 # Failure classes that clear by themselves (the app's Problem.softFailureClasses).
-TRANSIENT_CLASSES = frozenset({"rate_limited", "auth_race", "network", "git_lock", "lease_held"})
+TRANSIENT_CLASSES = frozenset(
+    {"rate_limited", "auth_race", "org_settings", "start_timeout", "network", "git_lock", "lease_held"}
+)
 _LOG_SCAN_BYTES = 262144
 _REF_RE = r"(?P<ref>(?:refs/[A-Za-z0-9._/-]{1,200})|HEAD|index)"
 # "protected file" / "protected files" (scout.sandbox.integrity), and "file(s)" in logs written before v0.18.22.

@@ -16,6 +16,15 @@
 #     being refreshed"                              (sign-in race: another Claude
 #                                                    Code process was refreshing
 #                                                    the shared login)
+#   - "Claude Code is still loading your organization's settings" and its
+#     siblings ("couldn't load … (timed out)", "couldn't reach Anthropic to
+#     load …")                                      (managed settings not loaded
+#                                                    yet: no session started)
+#   - "=== Scout session start timeout: " with exit 75
+#                                                   (`agent-runtime exec` stopped
+#                                                    an attempt that started no
+#                                                    session; off by default, see
+#                                                    START_TIMEOUT_PATTERN below)
 #
 # Does NOT retry on:
 #   - 401 / 403 auth failures   (need user intervention)
@@ -50,9 +59,20 @@
 #                              minimum seconds between auth-failure desktop
 #                              notifications (default: one a day)
 #   SCOUT_NO_CAFFEINATE=1      hold no idle-sleep assertion (see POWER below)
+#   SCOUT_SESSION_START_TIMEOUT_S=300, SCOUT_SESSION_START_ACTION=stop
+#                              read by `scoutctl agent-runtime exec`, not here: how
+#                              long, in awake time, it watches an attempt for a
+#                              session to start (0 or off: no watch), and whether an
+#                              attempt that starts none is stopped (exit 75) and
+#                              retried here. Without `stop` it is only written to
+#                              the log. See START_TIMEOUT_PATTERN below.
 #   SCOUT_SANDBOX_PROFILE, SCOUT_SANDBOX_STATUS
 #                              set by the runners: run each attempt inside this
 #                              sandbox-exec profile (see WRITE SANDBOX below)
+#   SCOUT_PRERUN_REFRESH=0     no pre-run login refresh (see PRE-RUN LOGIN REFRESH below);
+#   SCOUT_PRERUN_REFRESH_TIMEOUT_S=60
+#                              how long its one Claude call may take (the watchdog,
+#                              SCOUT_PRERUN_REFRESH_WATCHDOG_S, stops it 15 s later)
 #   SCOUTCTL_BIN, SCOUT_RUN_TYPE, SCOUT_RUN_STARTED
 #                              set by the runners: record each failed attempt's
 #                              spend and budget the retry by it (see ATTEMPT COST below);
@@ -68,6 +88,9 @@ if [ "$#" -lt 2 ]; then
 fi
 
 LOG_FILE="$1"; shift
+# The run's log name, for the session-tool-log Stop hook: it keeps the claude.ai connectors the run was
+# offered under it, and run-outcome.sh (given the same log) copies that run's count into its ledger row.
+export SCOUT_RUN_LOG="${LOG_FILE##*/}"
 CLAUDE_BIN="$1"; shift
 AGENT_BIN="${SCOUT_AGENT_BIN:-$CLAUDE_BIN}"; unset SCOUT_AGENT_BIN
 
@@ -115,7 +138,43 @@ fi
 # cron gives a run) `.` is one byte, `’` three. The refresh is one token request by the
 # other process, done in seconds, so the default 60 s backoff is ample, and
 # SCOUT_RETRY_MAX bounds it: a race that is still there on the last attempt ends the run.
-TRANSIENT_PATTERNS='socket connection was closed unexpectedly|Unable to connect to API \([A-Za-z]+\)|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 5[0-9][0-9] |API Error: 403 Attention Required! \| Cloudflare|^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed'
+#
+# The four `organization.{1,3}s settings` alternatives are Claude Code's managed-settings
+# gate, added 2026-12-01. An account whose organization publishes settings can't start a
+# session until the CLI has loaded them. On 2026-11-26 a morning briefing died on "Claude
+# Code is still loading your organization's settings. <organization> requires them before
+# a session can start; this usually takes a few seconds.": exit 1, $0.00, no session, and
+# "not classified as transient". The first alternative is that line. The other three are
+# the same gate's other "not loaded yet" endings, read from the CLI (2.1.x), which itself
+# ends each with "Try again": "couldn't load your organization's settings (timed out)",
+# "…: Anthropic returned an error" / "…: Anthropic asked it to retry shortly", and
+# "couldn't reach Anthropic to load your organization's settings (could not connect)".
+# Deliberately NOT here, because a retry can't fix them: the gate's "the reply came from
+# a network proxy", "couldn't apply your organization's managed settings", "doesn't allow
+# Claude Code for this account", "because of an internal error" and "does not load your
+# organization's settings in the mode this session was launched in". All are anchored to
+# the line start, like the sign-in race, and the line names the organization only after
+# the part matched here. run-outcome.sh's ORG_SETTINGS_RE is the same four.
+#
+TRANSIENT_PATTERNS='socket connection was closed unexpectedly|Unable to connect to API \([A-Za-z]+\)|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 5[0-9][0-9] |API Error: 403 Attention Required! \| Cloudflare|^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed|^(Error: )?Claude Code is still loading your organization.{1,3}s settings|^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings'
+
+# `scoutctl agent-runtime exec`'s banner (scout/agent_runtimes/exec.py) when it stops an
+# attempt that started no session within SCOUT_SESSION_START_TIMEOUT_S of awake time: the
+# hang with no message at all (that run of 2026-11-26 ended 1814 s after it started
+# without ever starting a session). Retried only together with exec's exit code 75, so a
+# session that fails some other way and merely prints the line isn't rerun whole
+# (run-outcome.sh's START_TIMEOUT_RE asks for the same pair). The stop is off unless the
+# runner's environment has SCOUT_SESSION_START_ACTION=stop; until then exec only writes
+# "=== Scout session start watch: … would have stopped …" to this log and the run goes on.
+# SCOUT_START_TIMEOUT_RETRIED tells exec that this wrapper retries the exit code: an
+# engine never stops an attempt under a wrapper that would call it "not classified".
+START_TIMEOUT_PATTERN='^=== Scout session start timeout: '
+START_TIMEOUT_EXIT=75
+export SCOUT_START_TIMEOUT_RETRIED=1
+
+# The sign-in race's two alternatives from TRANSIENT_PATTERNS: a retry after one refreshes the
+# login first (see PRE-RUN LOGIN REFRESH below).
+SIGN_IN_RACE_PATTERN='^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed'
 
 # Auth-failure class (HTTP 401/403). NOT retried — re-authentication needs a human —
 # but surfaced with a concrete remediation instead of the opaque "not classified"
@@ -179,10 +238,89 @@ fi
 # With a token exported, `claude auth login` can't fix a rejection: the token
 # overrides the login.
 case "$TOKEN_SOURCE" in keychain|file) AUTH_FIX="scoutctl auth setup-token" ;; esac
+
+# PRE-RUN LOGIN REFRESH (stopgap R3, spec 2026-12-08-run-login-connectors §6.2). A run on the
+# interactive login runs inside the write sandbox, which can't write Claude Code's refresh lock or
+# the Keychain, so a run whose access token is due dies within seconds on the sign-in race
+# ("couldn't verify your sign-in with Anthropic yet"; failure_class auth_race). Here, outside the
+# sandbox, `scoutctl auth refresh-login` makes one minimal `claude -p` call (cheapest model, no
+# tools, no MCP, no user settings) with the account's own HOME and config folder, so the CLI
+# refreshes the login and saves it before the run starts. Only for a claude-code run on the login:
+# a token needs no refresh. It never blocks the run: whatever it says is one log line, and a
+# watchdog stops it at SCOUT_PRERUN_REFRESH_TIMEOUT_S (default 60) plus a margin. It never sees a
+# credential. SCOUT_PRERUN_REFRESH=0 turns it off. `scoutctl auth prepare-run` replaces it later.
+# Seconds from the environment: digits only (at most 5), read as decimal (10#: "09" isn't octal), and 0 or
+# anything else means the default. An arithmetic error here would end the wrapper before the run under set -e.
+seconds_or() {  # value default
+    case "$1" in ''|*[!0-9]*|??????*) echo "$2"; return 0 ;; esac
+    if [ $(( 10#$1 )) -gt 0 ]; then echo $(( 10#$1 )); else echo "$2"; fi
+}
+PRERUN_REFRESH_TIMEOUT_S="$(seconds_or "${SCOUT_PRERUN_REFRESH_TIMEOUT_S:-}" 60)"
+LOGIN_REFRESH=""      # off | token | other_runtime | unavailable | ok | rejected | failed | timed_out
+prerun_refresh() {
+    if [ "${SCOUT_PRERUN_REFRESH:-1}" = "0" ]; then LOGIN_REFRESH=off; return 0; fi
+    if [ -n "$TOKEN_SOURCE" ]; then LOGIN_REFRESH=token; return 0; fi
+    if [ "${SCOUT_AGENT_RUNTIME:-claude-code}" != "claude-code" ]; then LOGIN_REFRESH=other_runtime; return 0; fi
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ]; then
+        LOGIN_REFRESH=unavailable
+        echo "=== Claude sign-in: no pre-run login refresh (the runner passed no scoutctl) ===" >> "$LOG_FILE"
+        return 0
+    fi
+    local out_file line rc=0 pid waited=0 limit stopped=0 grace=0
+    out_file="$(mktemp "${TMPDIR:-/tmp}/scout-login-refresh.XXXXXX" 2>/dev/null)" || out_file=""
+    if [ -z "$out_file" ]; then
+        LOGIN_REFRESH=unavailable
+        echo "=== Claude sign-in: no pre-run login refresh (no temp file could be made) ===" >> "$LOG_FILE"
+        return 0
+    fi
+    # The engine stops the call at the timeout; the watchdog covers the engine itself.
+    "$SCOUTCTL_BIN" auth refresh-login --timeout "$PRERUN_REFRESH_TIMEOUT_S" --claude-bin "$AGENT_BIN" \
+        < /dev/null > "$out_file" 2>> "$LOG_FILE" &
+    pid=$!
+    limit="$(seconds_or "${SCOUT_PRERUN_REFRESH_WATCHDOG_S:-}" $(( PRERUN_REFRESH_TIMEOUT_S + 15 )))"
+    limit=$(( limit * 5 ))
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$waited" -ge "$limit" ]; then
+            stopped=1
+            # TERM lets the engine stop its Claude call; one that ignores it gets KILL 3 s later.
+            kill "$pid" 2>/dev/null || true
+            while kill -0 "$pid" 2>/dev/null && [ "$grace" -lt 15 ]; do
+                sleep 0.2
+                grace=$((grace + 1))
+            done
+            kill -KILL "$pid" 2>/dev/null || true
+            break
+        fi
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+    wait "$pid" 2>/dev/null || rc=$?
+    line="$(head -n 1 "$out_file" 2>/dev/null | tr -d '\r' | cut -c 1-300 || true)"
+    rm -f "$out_file" 2>/dev/null || true
+    if [ "$stopped" -eq 1 ]; then
+        LOGIN_REFRESH=timed_out
+        line="pre-run login refresh stopped after $(( waited / 5 )) s; the run goes ahead"
+    else
+        case "$rc" in
+            0) LOGIN_REFRESH=ok ;;
+            3) LOGIN_REFRESH=timed_out ;;
+            4) LOGIN_REFRESH=token ;;
+            5) LOGIN_REFRESH=rejected ;;
+            2) LOGIN_REFRESH=unavailable
+               line="no pre-run login refresh (this engine has no \`scoutctl auth refresh-login\`)" ;;
+            *) LOGIN_REFRESH=failed ;;
+        esac
+    fi
+    [ -n "$line" ] || line="pre-run login refresh ended with exit $rc; the run goes ahead"
+    echo "=== Claude sign-in: $line ===" >> "$LOG_FILE"
+    return 0
+}
+prerun_refresh || true
+
 # How this run signed in, for `scoutctl bootstrap doctor` / `scoutctl health`.
 # Best-effort, and never the token.
-printf '{"at": %s, "source": "%s", "token_unreadable": %s}\n' \
-    "$(date +%s)" "${TOKEN_SOURCE:-login}" "$([ "$TOKEN_UNREADABLE" -eq 1 ] && echo true || echo false)" \
+printf '{"at": %s, "source": "%s", "token_unreadable": %s, "login_refresh": "%s"}\n' \
+    "$(date +%s)" "${TOKEN_SOURCE:-login}" "$([ "$TOKEN_UNREADABLE" -eq 1 ] && echo true || echo false)" "$LOGIN_REFRESH" \
     > "$(dirname "$LOG_FILE")/.claude-sign-in.json" 2>/dev/null || true
 
 # The auth banner lands in the session log, which nobody reads while scheduled
@@ -428,6 +566,9 @@ while :; do
     ATTEMPT_TAIL="$(tail -c +$(( 10#$attempt_start + 1 )) "$LOG_FILE" 2>/dev/null | tail -n 50 || true)"
     is_transient=0
     grep -qE "$TRANSIENT_PATTERNS" <<<"$ATTEMPT_TAIL" && is_transient=1
+    if [ "$exit_code" -eq "$START_TIMEOUT_EXIT" ] && grep -qE "$START_TIMEOUT_PATTERN" <<<"$ATTEMPT_TAIL"; then
+        is_transient=1
+    fi
 
     # Every failed attempt's spend is recorded, whether or not a retry follows.
     # After the snapshot, so the engine's report can't push the attempt's own
@@ -512,5 +653,10 @@ while :; do
     # The elapsed time, not just the intent: a host that slept through the
     # backoff anyway (lid closed) shows up here as hours, not as "${sleep_s}s".
     echo "=== Backoff done after $(( $(date +%s) - slept_from ))s ===" >> "$LOG_FILE"
+    # A sign-in race inside the sandbox comes back on the retry unless the login is refreshed
+    # out here first (see PRE-RUN LOGIN REFRESH).
+    if grep -qE "$SIGN_IN_RACE_PATTERN" <<<"$ATTEMPT_TAIL"; then
+        prerun_refresh || true
+    fi
     attempt=$(( attempt + 1 ))
 done

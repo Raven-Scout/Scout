@@ -1,8 +1,9 @@
 """``scoutctl kb delta``: the vault's own commits since a point, each changed path labelled (#453, spec §6.1).
 
 Replaces ``git log`` / ``git diff HEAD~1`` in the phases. ``since`` is a git
-revision (``HEAD~3``, a sha: the commits after it) or a duration ``<n>h``,
-``<n>d`` or ``<n>w`` (``git log --since``). Commits come newest first, each
+revision (``HEAD~3``, a sha: the commits after it), a duration ``<n>h``,
+``<n>d`` or ``<n>w``, or a date ``YYYY-MM-DD`` (midnight, local time) or
+``YYYY-MM-DDTHH:MM[:SS]`` with an optional offset (all ``git log --since``). Commits come newest first, each
 compared with its first parent (a merge shows what it brought in), with
 renames detected; a rename lists both its source and its destination. In a
 shallow clone, the boundary commit is compared with its recorded parent when
@@ -37,15 +38,16 @@ Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from scout.kb.git_io import (
+    BlobHeads,
     BlobUnreadable,
     Change,
     LogCommit,
-    blob_head,
     commit_changes,
     commit_diff,
     git_bytes,
@@ -70,7 +72,10 @@ from scout.kb.privacy import (
 from scout.kb.read import FROM_AGENT_NOTICE, Output, UsageError, _mark, all_labels
 
 _DURATION = re.compile(r"^(\d{1,6})([hdw])$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\Z")
 _UNITS = {"h": "hours", "d": "days", "w": "weeks"}
+_FULL_SHA = re.compile(r"^[0-9a-f]{40}\Z")
+SINCE_FORMS = "a duration such as 8h, 2d or 1w, a date such as 2026-12-01, or a commit's full 40-character sha"
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,7 @@ class Commit:
     paths: list[tuple[str, Label]]
     diff: str | None
     shallow_boundary: bool = False  # a shallow clone cut its parent off: its changes are unknown
+    date: str = ""  # the committer date, ISO 8601
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -90,6 +96,7 @@ class Commit:
             "paths": [{"path": p, "label": label.to_json()} for p, label in self.paths],
             "diff": self.diff,
             "shallow_boundary": self.shallow_boundary,
+            "date": self.date,
         }
 
 
@@ -98,24 +105,63 @@ def _is_repo(root: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == b"true"
 
 
-def _log(root: Path, since: str) -> list[LogCommit]:
+def _as_date(since: str) -> str | None:
+    """``since`` as a date ``git log --since`` takes, when it is one (a real calendar date), else None."""
+    import datetime as dt
+
+    if not _DATE.match(since):
+        return None
+    try:
+        dt.date.fromisoformat(since[:10])
+    except ValueError:
+        return None
+    return since if len(since) > 10 else f"{since} 00:00"
+
+
+def _log(root: Path, since: str, *, strict: bool, max_count: int | None = None) -> list[LogCommit]:
+    """The commits since ``since``, newest first (at most ``max_count``).
+
+    ``strict`` (any reader but the owner's full ones) takes only a duration, a date, or a full sha that is
+    an ancestor of HEAD. Any other revision is refused alike, found or not: git's revision syntax can search
+    commit messages (``HEAD^{/text}``, ``:/text``), so whether it resolves would tell a reader about the
+    subjects of commits it can't see, one guess at a time.
+    """
     if not _is_repo(root):
         raise UsageError(f"not a git repository: {root}")
     m = _DURATION.match(since)
     if m:
-        return log_commits(root, since_date=f"{int(m.group(1))} {_UNITS[m.group(2)]} ago")
-    sha = git_resolve_commit(root, since)
+        return log_commits(root, since_date=f"{int(m.group(1))} {_UNITS[m.group(2)]} ago", max_count=max_count)
+    when = _as_date(since)
+    if when is not None:
+        return log_commits(root, since_date=when, max_count=max_count)
+    sha = _ancestor_sha(root, since) if strict else git_resolve_commit(root, since)
     if sha is None:
-        raise UsageError(f"--since must be a commit or a duration such as 8h, 2d or 1w: {since!r}")
-    return log_commits(root, since_sha=sha)
+        if strict:
+            raise UsageError(f"--since must be {SINCE_FORMS} (one HEAD has): {since!r}")
+        raise UsageError(
+            f"--since must be a commit, a duration such as 8h, 2d or 1w, or a date such as 2026-12-01: {since!r}"
+        )
+    return log_commits(root, since_sha=sha, max_count=max_count)
+
+
+def _ancestor_sha(root: Path, since: str) -> str | None:
+    """``since`` when it is a full commit sha HEAD has, else None: never a name, a suffix or a search."""
+    if not _FULL_SHA.match(since):
+        return None
+    if git_bytes(root, "cat-file", "-e", f"{since}^{{commit}}").returncode != 0:
+        return None
+    if git_bytes(root, "merge-base", "--is-ancestor", since, "HEAD").returncode != 0:
+        return None
+    return since
 
 
 class _Labeller:
     """Labels for one ``delta`` call: the current index is read once."""
 
-    def __init__(self, root: Path, policy: Policy) -> None:
+    def __init__(self, root: Path, policy: Policy, heads: BlobHeads) -> None:
         self.root = root
         self.policy = policy
+        self.heads = heads
         self.now = all_labels(root, policy)
 
     def _current(self, rel: str) -> Label | None:
@@ -133,7 +179,7 @@ class _Labeller:
         text = None
         if rev is not None and rel.lower().endswith(".md"):
             try:
-                data = blob_head(self.root, rev, rel, HEAD_BYTES)
+                data = self.heads.head(rev, rel, HEAD_BYTES)
             except BlobUnreadable:
                 return classify(rel, None, self.policy, unreadable=True)
             text = decode_head(data) if data is not None else None
@@ -166,32 +212,126 @@ def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
+    return list(iter_delta(vault, reader, since, with_diff))
+
+
+class DeltaWalk:
+    """:func:`iter_delta`'s commits, one at a time. ``capped`` is True when there were more commits since
+    ``since`` than ``max_commits``: the oldest of them are not walked."""
+
+    def __init__(self, commits: Iterator[Commit], capped: bool) -> None:
+        self._commits = commits
+        self.capped = capped
+
+    def __iter__(self) -> Iterator[Commit]:
+        return self._commits
+
+    def __next__(self) -> Commit:
+        return next(self._commits)
+
+    def close(self) -> None:
+        close = getattr(self._commits, "close", None)
+        if close is not None:
+            close()
+
+
+def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_commits: int | None = None) -> DeltaWalk:
+    """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
+    stops there, and the older commits are never labelled. ``max_commits`` caps how many commits are
+    walked at all (``DeltaWalk.capped`` says when it cut some off).
+
+    ``UsageError`` is raised here, before the first commit, as :func:`delta` raises it. Close the
+    walk (or run it out) to stop its git process.
+    """
     if not reads_any(reader):
-        return []
+        return DeltaWalk(iter(()), False)
     root = vault.resolve()
-    commits = _log(root, since)
+    full = reader in FULL_READERS
+    commits = _log(root, since, strict=not full, max_count=None if max_commits is None else max_commits + 1)
+    capped = max_commits is not None and len(commits) > max_commits
+    if capped:
+        commits = commits[:max_commits]
     if not commits:
-        return []
-    labeller = _Labeller(root, load_policy(root))
+        return DeltaWalk(iter(()), capped)
+    return DeltaWalk(_labelled(root, reader, commits, with_diff), capped)
+
+
+def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
-    out: list[Commit] = []
-    for commit in commits:
-        if commit.parent is None and commit.sha in shallow:
-            parent = recorded_parent(root, commit.sha)
-            if parent is None:  # not a root that added every file: its own changes are unknown
-                if full:
-                    out.append(Commit(commit.sha, commit.subject, commit.author, [], None, shallow_boundary=True))
+    with BlobHeads(root) as heads:
+        labeller = _Labeller(root, load_policy(root), heads)
+        subjects = _SubjectCheck(root, reader, labeller)
+        for commit in commits:
+            if commit.parent is None and commit.sha in shallow:
+                parent = recorded_parent(root, commit.sha)
+                if parent is None:  # not a root that added every file: its own changes are unknown
+                    if full:
+                        yield Commit(
+                            commit.sha, commit.subject, commit.author, [], None, shallow_boundary=True, date=commit.date
+                        )
+                    continue
+                commit = replace(commit, parent=parent)
+            touched = _paths(labeller, commit, commit_changes(root, commit))
+            paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
+            if not paths:
                 continue
-            commit = replace(commit, parent=parent)
-        touched = _paths(labeller, commit, commit_changes(root, commit))
-        paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
-        if not paths:
+            shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
+            subject = commit.subject if shown else WITHHELD_SUBJECT
+            diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
+            yield Commit(
+                sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
+            )
+
+
+class _SubjectCheck:
+    """Whether a commit subject may be shown to ``reader``: always for a full reader; for any other, only
+    when it names no note the reader can't see (the mirror's hidden-name scanner). A commit that touched
+    only visible notes can still be about a hidden one ("met Sam about the offer"). Built on first use."""
+
+    def __init__(self, root: Path, reader: str, labeller: _Labeller) -> None:
+        self.root = root
+        self.reader = reader
+        self.labeller = labeller
+        self.full = reader in FULL_READERS
+        self._scanner: Any = None
+        self._broken = False
+
+    def may_show(self, subject: str) -> bool:
+        if self.full:
+            return True
+        if self._scanner is None and not self._broken:
+            try:
+                self._scanner = _hidden_scanner(self.root, self.reader, self.labeller)
+            except Exception:  # noqa: BLE001 - fail closed: no scanner, no subjects
+                self._broken = True
+        if self._broken:
+            return False
+        return not self._scanner.lines(subject)
+
+
+def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
+    """The delegate mirror's scanner over every file ``reader`` can't see now, read from the working tree."""
+    from scout import delegate_mirror as dm
+    from scout.kb.outbound import note_from_text, terms_of, with_shared
+
+    hidden = sorted(rel for rel, label in labeller.now.items() if not visible_to(label, reader, labeller.policy))
+    notes = []
+    links = set()
+    for rel in hidden:
+        path = root / rel
+        if path.is_symlink():
+            links.add(rel)
             continue
-        subject = commit.subject if len(paths) == len(touched) else WITHHELD_SUBJECT
-        diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
-        out.append(Commit(sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff))
-    return out
+        if not rel.lower().endswith(".md"):
+            continue
+        try:
+            with path.open("rb") as fh:
+                head = fh.read(HEAD_BYTES)
+        except OSError:
+            continue
+        notes.append(note_from_text(rel, decode_head(head)))
+    return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)
 
 
 def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:

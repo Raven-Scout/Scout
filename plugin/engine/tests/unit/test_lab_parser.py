@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
 from scout.errors import LabError
 from scout.lab import paths
+from scout.lab.model import ModelRef
 from scout.lab.parser import load_thread, parse_experiment, parse_front_page, parse_timeline
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
@@ -14,6 +16,13 @@ THREAD_DIR = FIXTURES / "summary-drift"
 
 def _front() -> str:
     return (THREAD_DIR / "summary-drift.md").read_text(encoding="utf-8")
+
+
+def _front_without_standing() -> str:
+    """The fixture front page with its '## Where it stands' section taken out, so a test can put its own in."""
+    text, n = re.subn(r"## Where it stands\n.*?(?=^## )", "", _front(), count=1, flags=re.DOTALL | re.MULTILINE)
+    assert n == 1 and "## Where it stands" not in text
+    return text
 
 
 def test_parses_fixture_thread() -> None:
@@ -45,6 +54,39 @@ def test_unanswered_owner_comments() -> None:
     got = t.unanswered_owner_comments()
     assert got == [("Q3", t.open[0].comments[1])]
     assert got[0][1].text == "and report how many false alarms it raises"
+
+
+def test_where_it_stands_is_optional() -> None:
+    t = parse_front_page("summary-drift", _front_without_standing())
+    assert t.standing is None
+    assert t.problems == []
+
+
+def test_where_it_stands_is_read() -> None:
+    text = _front_without_standing().replace(
+        "## Current understanding", "## Where it stands\nLine one.\nLine two.\n\n## Current understanding", 1
+    )
+    t = parse_front_page("summary-drift", text)
+    assert t.standing == "Line one.\nLine two."
+    assert t.problems == []
+
+
+def test_the_fixture_where_it_stands_is_read() -> None:
+    t = parse_front_page("summary-drift", _front())
+    assert (
+        t.standing
+        == "Changed length alone is a weak staleness signal.\nHashing the cited sections is the next thing to try."
+    )
+    assert t.problems == []
+
+
+def test_where_it_stands_present_but_empty_is_an_empty_string() -> None:
+    text = _front_without_standing().replace(
+        "## Current understanding", "## Where it stands\n\n## Current understanding", 1
+    )
+    t = parse_front_page("summary-drift", text)
+    assert t.standing == ""
+    assert t.problems == []
 
 
 def test_question_text_may_contain_middle_dot() -> None:
@@ -158,3 +200,19 @@ def test_load_thread(tmp_path: Path) -> None:
     assert load_thread(tmp_path, "summary-drift").slug == "summary-drift"
     with pytest.raises(LabError):
         load_thread(tmp_path, "missing")
+
+
+def test_experiment_ml_fields_parse() -> None:
+    sha1, sha2 = "1" * 40, "2" * 40
+    extra = (
+        "timeout_hours: 6\ndisk_budget_bytes: 8589934592\n"
+        f'models:\n  - repo: org/model-a\n    revision: "{sha1}"\n  - repo: org/model-b.v2\n    revision: "{sha2}"\n'
+    )
+    path = THREAD_DIR / "experiments" / "summary-drift-E2-section-hash.md"
+    text = path.read_text(encoding="utf-8").replace("visibility: normal\n", f"visibility: normal\n{extra}", 1)
+    e = parse_experiment("summary-drift", text)
+    assert e.timeout_hours == 6.0
+    assert e.disk_budget_bytes == 8589934592
+    assert e.models == [ModelRef("org/model-a", sha1), ModelRef("org/model-b.v2", sha2)]
+    plain = parse_experiment("summary-drift", path.read_text(encoding="utf-8"))
+    assert (plain.timeout_hours, plain.models, plain.disk_budget_bytes) == (None, [], None)

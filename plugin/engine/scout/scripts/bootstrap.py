@@ -29,7 +29,10 @@ import yaml
 
 from scout import config as scout_config
 from scout import custom_connectors, layout, safe_write, yaml_blocks
-from scout.errors import ConfigError
+from scout.errors import ConfigError, LabError
+from scout.lab import migration as lab_migration
+from scout.lab import ops as lab_ops
+from scout.lab.model import owner_handle
 from scout.plural import noun
 from scout.scripts import brain_merge, vault_drift
 from scout.scripts.bootstrap_doctor import DoctorReport, run_doctor
@@ -75,6 +78,9 @@ class BootstrapConfig:
     # (phase_assembly.WRAP_CHANNELS) get the wrap notification section.
     # None = all of them.
     wrap_channels: frozenset[str] | None = None
+    # The clock for the times the install stamps (the Lab migration marker). None = the vault's
+    # wall clock. The eval fixture build pins it, so two builds of the same day are identical.
+    now: _dt.datetime | None = None
 
     def __post_init__(self) -> None:
         # Vaults configured before a probe-key rename (gmail → email) carry the
@@ -132,8 +138,6 @@ _CAT1_DIR_LAYOUT = (
     "knowledge-base/people",
     "knowledge-base/organizations",
     "knowledge-base/recurring-tasks",
-    # Per-file items: one research topic per file.
-    "knowledge-base/research-queue",
     "scout/brain",
     "scout/runners",
     "scout/scripts",
@@ -223,7 +227,6 @@ _INSTALL_ONLY_TEMPLATES = (
     # Vault-owned files (cat 2): seeded by install, upgrade and migrate-legacy
     # only where the vault has none, so a file added here reaches existing
     # vaults too. Never overwritten.
-    ("scout/records/dreaming-proposals.md", "templates/dreaming-proposals.md.tmpl"),
     ("scout/records/scout-mistake-audit.md", "templates/scout-mistake-audit.md.tmpl"),
     ("scout/records/session-log.md", "templates/knowledge-base/session-log.md.tmpl"),
     ("knowledge-base/review-queue.md", "templates/review-queue.md.tmpl"),
@@ -235,8 +238,6 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/knowledge-base.md", "templates/knowledge-base/knowledge-base.md.tmpl"),
     ("knowledge-base/people.md", "templates/knowledge-base/people.md.tmpl"),
     ("knowledge-base/channels.md", "templates/knowledge-base/channels.md.tmpl"),
-    # The research run log (its items are files in knowledge-base/research-queue/).
-    ("knowledge-base/research-queue.md", "templates/knowledge-base/research-queue.md.tmpl"),
 )
 
 # Seeded per registered space, like the cat-2 templates (``{space}`` is the key): the
@@ -309,6 +310,8 @@ def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
         "INSTANCE_NAME": cfg.instance_name,
         "INSTANCE_NAME_LOWER": cfg.instance_name_lower,
         "USER_NAME": cfg.user_name,
+        # The handle the app signs the owner's comments with, so a run never folds the name itself.
+        "USER_HANDLE": owner_handle(cfg.user_name),
         "USER_EMAIL": cfg.user_email,
         "USER_SLACK_ID": cfg.connector_inputs.get("user_slack_id", ""),
         "GITHUB_USERNAME": cfg.connector_inputs.get("github_username", ""),
@@ -1392,6 +1395,8 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         _stage_install_scoutctl_shim(cfg)
         _stage_version_stamp(cfg, is_upgrade=False)
         _stage_readme(cfg)
+        # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
+        _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
@@ -1434,19 +1439,38 @@ def _stage_migrations(cfg: BootstrapConfig) -> object:
     """Run idempotent data-format migrations on an existing vault.
 
     First ``migrate_perfile`` (single-file Wishlist and research queue to one
-    file per item, at their v1 paths), then the layout move
-    (``layout_migrate.migrate_layout``), which also re-homes v1 record folders
-    an older app or plugin recreated on a v2 vault. Both no-op when done.
-    Raises :class:`LayoutDeferred` when the move must wait: every later stage
-    would write v2 files into a v1 vault.
+    file per item, at their v1 paths), then the one-time move onto the Lab (its
+    open queue items are read after ``migrate_perfile`` has split them into
+    files, and its research topic notes at the paths the history has), then the
+    layout move (``layout_migrate.migrate_layout``), which also re-homes v1
+    record folders an older app or plugin recreated on a v2 vault. All no-op
+    when done: the Lab step on a vault with a ``.scout-state/lab-migration.json``
+    marker. A Lab step that fails (a corrupt marker, an unreadable git history)
+    warns and lets the upgrade go on: it wrote no marker, so the next upgrade
+    retries it. Raises :class:`LayoutDeferred` when the layout move must wait:
+    every later stage would write v2 files into a v1 vault.
     """
     from scout import layout_migrate
 
     migrate_perfile(cfg.vault)
+    try:
+        lab_migration.migrate(cfg.vault)
+    except LabError as e:
+        print(f"warning: lab migration skipped: {e}; the next scout-update retries", file=sys.stderr)
     outcome = layout_migrate.migrate_layout(cfg.vault, plugin_root=cfg.plugin_root)
     if outcome.state == "deferred":
         raise LayoutDeferred(outcome, outcome.reason)
     return outcome
+
+
+def _stage_lab_migration_done(vault: Path, now: _dt.datetime | None = None) -> None:
+    """Mark a new vault's Lab migration ``done`` (ruling R8): it never had a research queue to move.
+
+    Without the marker, the research topic notes Lab-era runs write would read as past research on the first
+    upgrade and set off a needless grouping run. ``now`` is :attr:`BootstrapConfig.now`.
+    """
+    when = lab_ops.stamp(vault, now).replace(" ", "T")  # as the migration stamps it: the vault's zone
+    lab_migration.write_state(vault, lab_migration.MigrationState("done", when, when, [], []))
 
 
 def _stage_privacy_report(vault: Path) -> None:

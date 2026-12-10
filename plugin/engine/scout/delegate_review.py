@@ -19,6 +19,13 @@ are listed too, while still within a week, so the owner can reject one.
     every delegate, its author included (``Label.delegate_source``). ``inbox revert`` removes it while
     unchanged.
 
+  - a note edit (``kind: note_edit``) as exact replacements in an existing ``knowledge-base`` note, in one
+    commit, only when every ``old`` text was in the delegate's mirror copy of that note, still is in what the
+    delegate would see now, occurs exactly once in the note's body, and the note's frontmatter (so its privacy
+    label) stays as it was. The edited note keeps its own label: the agent's words then reach whoever could read
+    the note, which is why the list shows the change in full. ``inbox revert`` puts the note back while it is
+    unchanged since.
+
   After accepting, runs read the text. That is the one way an agent's text reaches a run, and only because the
   owner reviewed it.
 - **reject** records ``rejected`` and removes the local copy.
@@ -54,10 +61,11 @@ import yaml
 
 from scout import delegate_apply as da
 from scout import delegate_inbox as di
+from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
 from scout.kb.privacy import FROM_AGENTS
 from scout.kb.reader import is_delegate_id
-from scout.repo_sync import RepoSyncError, headless_gate
+from scout.repo_sync import RepoSyncError, git, headless_gate
 
 FROM_AGENTS_PARTS = tuple(FROM_AGENTS.strip("/").split("/"))  # ("knowledge-base", "from-agents")
 REVIEW_WINDOW = da.STALE_AFTER  # a limited op is listed while it could still be applied
@@ -109,7 +117,7 @@ def look_alikes(text: str) -> list[str]:
 class Item:
     delegate: str
     ulid: str
-    kind: str  # observation | comment | op
+    kind: str  # observation | comment | op | note_edit
     status: str  # waiting | held | limited
     proposed: str  # the ULID's own time
     made_at: str  # the agent's claim
@@ -159,7 +167,7 @@ def _verified(dir_fd: int, delegate: str, ulid: str, taken: Mapping[str, Mapping
 
 def _status(proposal: dp.Proposal, entry: Mapping[str, Any] | None, when: dt.datetime) -> str | None:
     outcome = entry.get("outcome") if entry else None
-    if proposal.kind == "observation":
+    if proposal.kind in dp.REVIEWED_KINDS:
         return "waiting" if outcome is None else None
     if outcome == "held":
         return "held"
@@ -168,8 +176,25 @@ def _status(proposal: dp.Proposal, entry: Mapping[str, Any] | None, when: dt.dat
     return None
 
 
+def edit_text(edits: Sequence[Mapping[str, str]]) -> str:
+    """A note edit's replacements as the owner reads them: each ``old`` line as ``- ``, each ``new`` as ``+ ``."""
+    out: list[str] = []
+    for n, edit in enumerate(edits, 1):
+        out.append(f"@@ edit {n} of {len(edits)}")
+        out += [f"- {line}" for line in edit["old"].split("\n")]
+        out += [f"+ {line}" for line in edit["new"].split("\n")] if edit["new"] else ["+ (deleted)"]
+    return "\n".join(out)
+
+
 def _item(proposal: dp.Proposal, status: str) -> Item:
     body = proposal.body
+    if proposal.kind == "note_edit":
+        raw = edit_text(body["edits"])
+        item = Item(delegate=proposal.delegate, ulid=proposal.id, kind="note_edit", status=status,
+                    proposed=di._stamp(dp.ulid_time(proposal.id)), made_at=proposal.made_at, text=shown(raw),
+                    about=shown(body["path"]), source=shown(body["reason"]) if "reason" in body else None)  # fmt: skip
+        item.look_alikes = look_alikes(" ".join(v for v in (raw, body.get("reason")) if v))
+        return item
     raw = body.get("text") or body.get("args", {}).get("comment") or ""
     item = Item(
         delegate=proposal.delegate,
@@ -274,7 +299,7 @@ def accept(
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> Decision:
-    """Write an observation or a held comment into the vault, after the owner typed its ULID again."""
+    """Write an observation, a note edit or a held comment into the vault, after the owner typed its ULID again."""
     env = os.environ if env is None else env
     headless_gate(env, "Accepting an agent's proposal")
     _confirmed(ulid, confirm, "accept")
@@ -297,6 +322,8 @@ def accept(
                 raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for you to accept it ({why})")
             if proposal.kind == "observation":
                 decision = _accept_observation(vault, proposal, when, commit, state, applied)
+            elif proposal.kind == "note_edit":
+                decision = _accept_note_edit(vault, proposal, when, commit, state, applied)
             else:
                 decision = _accept_comment(vault, proposal, when, commit, state, applied)
             _remove_copy(dir_fd, ulid)
@@ -438,6 +465,109 @@ def _accept_comment(
                     notes=[f"Undo it with: scoutctl inbox revert {ulid}"])  # fmt: skip
 
 
+def _refuse(why: str, rel: str) -> RepoSyncError:
+    return RepoSyncError("note_edit_refused", f"refused: {why} ({rel}); nothing was written")
+
+
+def _body_start(text: str) -> int:
+    """Where a note's body starts: just past its frontmatter's closing line, or 0 when it has none."""
+    lines = text.split("\n")
+    end = dm._frontmatter_end(lines)
+    return 0 if end is None else sum(len(line) + 1 for line in lines[: end + 1])
+
+
+def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
+    """``text`` with each ``old`` replaced by its ``new``. Each ``old`` must occur exactly once, inside the body,
+    and no two may overlap; the replacements are made on the text as it is, not one after another."""
+    start = _body_start(text)
+    spans: list[tuple[int, int, str]] = []
+    for n, edit in enumerate(edits, 1):
+        old = edit["old"]
+        if text.count(old) != 1:  # no count: the full note may hold it on lines the delegate wasn't shown
+            raise _refuse(f"edit {n}'s old text doesn't appear exactly once in the note", rel)
+        at = text.index(old)
+        if at < start:
+            raise _refuse(f"edit {n} would change the note's frontmatter", rel)
+        spans.append((at, at + len(old), edit["new"]))
+    spans.sort()
+    for (_a, end, _n), (nxt, _e, _m) in zip(spans, spans[1:], strict=False):
+        if nxt < end:
+            raise _refuse("two edits overlap", rel)
+    out, here = [], 0
+    for a, b, new in spans:
+        out += [text[here:a], new]
+        here = b
+    return "".join([*out, text[here:]])
+
+
+def apply_note_edits(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
+    """``text`` with the edits made, as accepting a note edit makes them: each ``old`` exactly once, in the body,
+    none overlapping. ``RepoSyncError`` (``proposal_refused``-style) when one can't be made."""
+    return _edited(text, edits, rel)
+
+
+def shown_to(vault: Path, delegate: str, rel: str) -> str | None:
+    """The note ``rel`` as ``delegate`` is shown it now: HEAD's text without the lines that name a note it can't
+    see (what accepting an edit checks ``old`` against). None when it isn't visible to it or can't be made clean."""
+    scanner, visible = da._Seen(vault, delegate)._load()
+    if rel not in visible:
+        return None
+    shown = git(vault, "show", f"HEAD:{rel}", check=False)
+    if shown.returncode != 0:
+        return None
+    redacted = dm.redact_lines(shown.stdout, scanner, markdown=True, rel=rel)
+    return None if redacted is None else redacted[0]
+
+
+def _accept_note_edit(
+    vault: Path,
+    proposal: dp.Proposal,
+    when: dt.datetime,
+    commit: da.Committer,
+    state: di.InboxState,
+    applied: dict[str, dict[str, Any]],
+) -> Decision:
+    from scout.kb.privacy import classifier_block, note_facts
+
+    body = proposal.body
+    delegate, ulid, rel, edits = proposal.delegate, proposal.id, body["path"], body["edits"]
+    if not da._plain(vault, rel):
+        raise _refuse("the note isn't a plain file in the vault", rel)
+    if not da._clean(vault, rel):
+        raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit them, then accept again")
+    data = (vault / rel).read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise _refuse("the note isn't UTF-8 text", rel) from e
+    seen = da._Seen(vault, delegate)
+    mirrored = [p.stdout for c in seen.commits if (p := git(vault, "show", f"{c}:{rel}", check=False)).returncode == 0]
+    if not mirrored:
+        raise _refuse(f"{delegate}'s mirror never showed this note", rel)
+    scanner, visible = seen._load()
+    if rel not in visible:
+        raise _refuse(f"the note isn't visible to {delegate} any more", rel)
+    redacted = dm.redact_lines(text, scanner, markdown=True, rel=rel)
+    for n, edit in enumerate(edits, 1):
+        if not any(edit["old"] in m for m in mirrored):
+            raise _refuse(f"edit {n}'s old text wasn't in what {delegate}'s mirror showed", rel)
+        if redacted is None or edit["old"] not in redacted[0]:
+            raise _refuse(f"edit {n}'s old text isn't in what {delegate} would see now", rel)
+    after = _edited(text, edits, rel)
+    if classifier_block(after) != classifier_block(text) or note_facts(after) != note_facts(text):
+        raise _refuse("the edit would change the note's frontmatter or privacy label", rel)
+    new = after.encode("utf-8")
+    saved = da._snapshot(vault, [rel])
+    da._write_bytes(vault / rel, new)
+    message = f"inbox: note edit to {rel} from delegate-{delegate} ({ulid}), accepted by the owner"
+    sha = da._commit_change(vault, message, saved, commit)
+    applied[ulid] = {"kind": "note_edit", "path": rel, "before_sha256": _sha(data), "sha256": _sha(new),
+                     "commit": sha, "outcome": "accepted", "at": di._stamp(when)}  # fmt: skip
+    di.save_state(vault, state)
+    undo = f"Undo it with: scoutctl inbox revert {ulid} (while the note is unchanged since)"
+    return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha, note=rel, notes=[undo])
+
+
 def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mapping[str, str] | None = None) -> Decision:
     """Record ``rejected`` for an item that waits, and remove its local copy. Nothing reaches the vault."""
     headless_gate(os.environ if env is None else env, "Rejecting an agent's proposal")
@@ -453,8 +583,12 @@ def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mappi
             proposal = _verified(dir_fd, delegate, ulid, state.taken[delegate]) if dir_fd is not None else None
             if proposal is None or dir_fd is None or _status(proposal, applied.get(ulid), when) is None:
                 raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for review")
-            entry = {"kind": proposal.kind} if proposal.kind == "observation" else {
-                "op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}  # fmt: skip
+            if proposal.kind == "observation":
+                entry: dict[str, Any] = {"kind": proposal.kind}
+            elif proposal.kind == "note_edit":
+                entry = {"kind": proposal.kind, "path": proposal.body["path"]}
+            else:
+                entry = {"op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}
             applied[ulid] = {**entry, "outcome": "rejected", "at": di._stamp(when)}
             di.save_state(vault, state)
             _remove_copy(dir_fd, ulid)
@@ -809,6 +943,32 @@ def revert_observation(
     saved = da._snapshot(vault, [rel])
     (vault / rel).unlink()
     sha = da._commit_change(vault, f"inbox: revert delegate-{delegate}'s observation ({ulid})", saved, commit)
+    state.applied[delegate][ulid] = {**entry, "outcome": "reverted", "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
+                                     "revert_commit": sha}  # fmt: skip
+    di.save_state(vault, state)
+
+
+def revert_note_edit(
+    vault: Path, delegate: str, ulid: str, entry: dict[str, Any], state: di.InboxState, commit: da.Committer
+) -> None:
+    """``inbox revert`` of an accepted note edit: put the note back as it was before, in a commit, only while it
+    is unchanged since. The caller holds the session and inbox locks."""
+    rel, done = str(entry.get("path")), entry.get("commit")
+    if not isinstance(done, str) or not dp.NOTE_PATH_RE.match(rel) or not da._plain(vault, rel):
+        raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
+    if not da._clean(vault, rel):
+        raise RepoSyncError("revert_dirty", f"refused: {rel} has edits not committed yet; commit or discard them")
+    if not hmac.compare_digest(_sha((vault / rel).read_bytes()), str(entry.get("sha256"))):
+        raise RepoSyncError(
+            "revert_conflict", f"refused: {rel} changed since the edit was accepted, so revert leaves it alone"
+        )
+    shown_before = git(vault, "show", f"{done}^:{rel}", check=False)
+    before = shown_before.stdout.encode("utf-8")
+    if shown_before.returncode != 0 or not hmac.compare_digest(_sha(before), str(entry.get("before_sha256"))):
+        raise RepoSyncError("revert_conflict", f"refused: the note as it was before {ulid} can't be found")
+    saved = da._snapshot(vault, [rel])
+    da._write_bytes(vault / rel, before)
+    sha = da._commit_change(vault, f"inbox: revert delegate-{delegate}'s note edit to {rel} ({ulid})", saved, commit)
     state.applied[delegate][ulid] = {**entry, "outcome": "reverted", "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
                                      "revert_commit": sha}  # fmt: skip
     di.save_state(vault, state)

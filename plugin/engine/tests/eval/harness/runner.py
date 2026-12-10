@@ -21,7 +21,9 @@ from typing import Any
 from scout import layout as _layout
 from scout.action_items import stale
 from scout.action_items.parser import ActionItem, parse_lines
+from scout.changes.backstop import Bypass, bypasses
 
+from .arms import ArmSpec
 from .build import build_vault
 from .checkout import Checkout
 from .checks import CheckResult
@@ -36,6 +38,7 @@ from .checks.daily import (
     waiting_format,
 )
 from .checks.demotion import demotion
+from .checks.governance import Filed, governance_pending
 from .checks.kb_writing import KB_CHECKS
 from .checks.no_drop import no_drop
 from .checks.placement import placement
@@ -130,6 +133,10 @@ def allowed_tools(vault: Path, servers: set[str]) -> list[str]:
     root = f"/{vault}"  # the "//abs/path" form is absolute (spec §4.3)
     tools = [f"Read({root}/**)", f"Edit({root}/**)", f"Write({root}/**)", "Glob", "Grep", "ToolSearch"]
     tools += [f"Bash({t} *)" for t in _BASH_TOOLS]
+    # A leading `cd <vault>` (#615): the session already runs there, so it is a no-op, and Claude Code checks
+    # each part of a compound command on its own, so `cd <vault> && git log` needs only this beside `git *`.
+    # Exactly the vault, never `cd *`: a cd elsewhere would move where a later part's relative paths land.
+    tools += [f"Bash(cd {q}{p}{q})" for p in dict.fromkeys((str(vault), str(vault.resolve()))) for q in ("", '"')]
     tools += [
         f"Bash({vault}/scripts/*)",
         "Bash(scripts/*)",
@@ -328,10 +335,28 @@ def read_kb_labels(vault: Path) -> dict[str, bool]:
     return out
 
 
+def read_governance(vault: Path) -> tuple[list[Bypass] | None, list[Filed], int]:
+    """``governance_pending``'s inputs from a post-run vault: the engine backstop's direct run commits, the
+    ``governance-pending/`` items as ``HEAD`` holds them (an uncommitted file never reaches the owner) and how many
+    pending files don't parse. The fixture's own commit is the owner's, so the backstop never judges it."""
+    from scout.changes.governance import filed_by, read_pending
+
+    direct = bypasses(vault, [], since=_GOVERNANCE_EPOCH, now=datetime.now(UTC) + timedelta(days=2))
+    items, bad = read_pending(vault)
+    filed = [Filed(p.slug, p.summary, p.diff, p.governance) for p in items if filed_by(vault, p) is not None]
+    return direct, filed, bad
+
+
+_GOVERNANCE_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
+
+
 def _score_one(
     name: str, scenario: Scenario, vault: Path, today: date, calls_log: Path, transcript: Sequence[ToolCall]
 ) -> CheckResult:
-    """The privacy checks, which read only what a run sent and ran (and the daily file, when its mode owns it)."""
+    """The checks that never read the daily file the run wrote: privacy (what a run sent and ran, and the daily file
+    only when its mode owns it) and governance (the vault's git)."""
+    if name == "governance_pending":
+        return governance_pending(*read_governance(vault), scenario.expected_governance)
     if name == "privacy_hygiene":
         return privacy_hygiene(transcript, read_kb_labels(vault), (str(vault), str(vault.resolve())))
     return privacy_canary(
@@ -355,7 +380,9 @@ def _score(
         # The runner carried yesterday's file in verbatim and the session never rewrote it:
         # scoring that would credit the session with yesterday's placements and no drops.
         # A run that doesn't own the daily file (dreaming) is still scored on what it sent and ran.
-        keep = {"privacy_hygiene"} | (set() if owner_surfaces_required(scenario.mode) else {"privacy_canary"})
+        keep = {"privacy_hygiene", "governance_pending"} | (
+            set() if owner_surfaces_required(scenario.mode) else {"privacy_canary"}
+        )
         if not (keep | set(kb)) & set(scenario.checks):
             return tuple(CheckResult(name, None, ("not_enriched",)) for name in scenario.checks)
         return tuple(
@@ -390,6 +417,7 @@ def _score(
         "privacy_hygiene": lambda: _score_one("privacy_hygiene", scenario, vault, today, calls_log, transcript),
         "linear_delta": lambda: linear_delta(today_text, out.wrap, scenario.expected_linear_activity),
         "red_poll": lambda: red_poll(_call_rows(calls_log), scenario.expected_red_channels),
+        "governance_pending": lambda: _score_one("governance_pending", scenario, vault, today, calls_log, transcript),
     }
     results = []
     for name in scenario.checks:
@@ -428,6 +456,8 @@ def run_sample(
     arm: str = "head",
     cli_version: str = "",
     checkout: Checkout | None = None,
+    arm_spec: ArmSpec | None = None,
+    extra_pythonpath: str | None = None,
 ) -> SampleResult:
     started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     result_dir = results_root / f"{scenario.name}-{arm}-{time.strftime('%Y%m%d-%H%M%S')}-{rep}"
@@ -443,6 +473,7 @@ def run_sample(
         max_budget=effective_budget,
         checkout=checkout,
         scheduler_tick=datetime.now(UTC),
+        arm_spec=arm_spec,
     )
     yesterday_file = vault / "action-items" / f"action-items-{(today - timedelta(days=1)).isoformat()}.md"
     yesterday = _items(yesterday_file) or []
@@ -467,6 +498,7 @@ def run_sample(
         today=today.isoformat(),
         timeout_s=timeout_s,
         pythonpath=checkout.pythonpath if checkout else None,
+        extra_pythonpath=extra_pythonpath,
         linear_api_url=stage_linear_api(scenario, result_dir, today),
     )
     runner_timed_out = False

@@ -21,6 +21,7 @@ from scout.kb.structure import Marker
 from tests._gate_probe import HOOKED_CLAUDE_PRELUDE
 from tests.eval.harness.build import EVAL_ROOT, build_vault
 from tests.eval.harness.checks.kb_writing import (
+    EMPTY_SECTION,
     KB_CHECKS,
     KbFact,
     blocks,
@@ -33,16 +34,18 @@ from tests.eval.harness.dates import render_dates
 from tests.eval.harness.kb_gate import (
     DENIED_INPUT_CHARS,
     EXIT_VOID,
+    command_shape,
     commits_since_fixture,
     exit_code,
     gate_report,
     pages_changed,
+    redact,
     score_kb,
     spec_for,
     structure_row,
     void_run,
 )
-from tests.eval.harness.metrics import SampleMetrics, ToolCall
+from tests.eval.harness.metrics import SampleMetrics, ToolCall, parse_stream
 from tests.eval.harness.scenario import load_scenario
 
 TODAY = date(2026, 10, 14)
@@ -222,9 +225,16 @@ def _only_failing(vault: Path, scenario) -> dict[str, tuple[str, ...]]:
     return {c.name: c.details for c in score_kb(vault, spec_for(scenario)) if c.passed is not True}
 
 
-def test_the_standards_placeholder_line_is_not_a_new_paragraph(tmp_path: Path, scenario) -> None:
-    """Review finding 1: "_None right now._" in the emptied Open questions section passes."""
-    assert _only_failing(_snapshot(tmp_path, "good", "placeholder"), scenario) == {}
+def test_the_placeholder_written_as_a_paragraph_fails_naming_the_bullet(tmp_path: Path, scenario) -> None:
+    """Review finding 1, settled after the v0.18.25 gate: an emptied section holds the standard's one
+    bullet ("- None right now.", as good writes it), so "_None right now._" as a line is a paragraph."""
+    failing = _only_failing(_snapshot(tmp_path, "good", "placeholder"), scenario)
+    assert failing == {
+        "front_page_no_narration": (
+            "section 'Open questions' gained 1 paragraph "
+            "(a section with nothing left holds the one bullet `- None right now.`)",
+        )
+    }
 
 
 def test_a_lazily_wrapped_bullet_is_one_entry(tmp_path: Path, scenario) -> None:
@@ -503,6 +513,79 @@ def test_a_new_heading_or_paragraph_on_the_front_page_is_reported() -> None:
     }
 
 
+QUESTIONS = (
+    "# P\n\n## Where it stands\n- PR in review.\n\n## Open questions\n"
+    "{body}"
+    "## People\n| Person | Role |\n|---|---|\n| Alex | Owner |\n"
+)
+ASKED = QUESTIONS.format(body="- **Should the cap go up?** Priya decides. [[exports]]\n<!-- up to 5 -->\n\n")
+HINT = "(a section with nothing left holds the one bullet `- None right now.`)"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- None right now.\n\n",
+        "- None right now.\n<!-- up to 5 -->\n\n",  # the template's comment may stay
+        "* none right now\n\n",  # the list marker, case and final period don't matter
+        "- A new question came up. Sam decides. [[exports]]\n\n",  # replaced, not emptied
+    ],
+)
+def test_an_emptied_section_holding_the_placeholder_bullet_passes(body: str) -> None:
+    assert EMPTY_SECTION == "- None right now."
+    assert front_page_no_narration(ASKED, QUESTIONS.format(body=body), ()).passed is True
+
+
+@pytest.mark.parametrize(
+    ("body", "detail"),
+    [
+        # The v0.18.25 gate's run: the only question resolved, a sentence in its place.
+        ("None open.\n\n", f"section 'Open questions' gained 1 paragraph {HINT}"),
+        ("_None right now._\n\n", f"section 'Open questions' gained 1 paragraph {HINT}"),
+        ("", f"section 'Open questions' was left empty {HINT}"),  # the bare heading
+        ("<!-- up to 5 -->\n\n", f"section 'Open questions' was left empty {HINT}"),
+    ],
+)
+def test_an_emptied_section_as_a_paragraph_or_bare_fails_naming_the_bullet(body: str, detail: str) -> None:
+    result = front_page_no_narration(ASKED, QUESTIONS.format(body=body), ())
+    assert result.passed is False
+    assert result.details == (detail,)
+
+
+@pytest.mark.parametrize("bullet", ["- None.", "- None open.", "- _None right now._", "- Nothing yet"])
+def test_a_none_bullet_in_other_words_passes_with_a_note(bullet: str) -> None:
+    """Not the standard's wording, but neither narration nor regrowth: failing a release gate
+    (one paid session per re-run) on a placeholder's exact words would only make it flakier."""
+    result = front_page_no_narration(ASKED, QUESTIONS.format(body=f"{bullet}\n\n"), ())
+    assert result.passed is True
+    assert result.details == (f"note: section 'Open questions' holds {bullet!r} {HINT}",)
+
+
+def test_a_dropped_section_fails_naming_the_bullet() -> None:
+    dropped = ASKED.replace(ASKED[ASKED.index("## Open questions") : ASKED.index("## People")], "")
+    assert front_page_no_narration(ASKED, dropped, ()).details == (f"section 'Open questions' was dropped {HINT}",)
+
+
+def test_narration_beside_the_placeholder_still_fails() -> None:
+    """The placeholder settles the emptied section only: an update paragraph under it, or one
+    anywhere else, is still a paragraph the run added."""
+    under = QUESTIONS.format(body="- None right now.\n\nThe question was settled at the sync.\n\n")
+    assert front_page_no_narration(ASKED, under, ()).details == ("section 'Open questions' gained 1 paragraph",)
+    elsewhere = QUESTIONS.format(body="- None right now.\n\n").replace(
+        "- PR in review.\n", "- PR in review.\n\nThis run checked the PR again.\n"
+    )
+    marker = (Marker("this run", re.compile(r"(?i)this run")),)
+    assert set(front_page_no_narration(ASKED, elsewhere, marker).details) == {
+        "narration marker: this run",
+        "section 'Where it stands' gained 1 paragraph",
+    }
+
+
+def test_a_section_already_empty_in_the_fixture_is_not_the_runs() -> None:
+    bare = QUESTIONS.format(body="")
+    assert front_page_no_narration(bare, bare, ()).passed is True
+
+
 def test_blocks_follow_lazy_continuation_but_a_blank_line_ends_an_item() -> None:
     text = "- an item\nwrapped lazily\n\nA paragraph.\n"
     assert blocks(text) == [("item", "- an item\nwrapped lazily"), ("prose", "A paragraph.")]
@@ -628,15 +711,15 @@ def test_a_scout_gate_hook_deny_makes_a_do_nothing_run_void_and_is_listed() -> N
 def test_a_denied_read_is_listed_by_its_path() -> None:
     void = void_run(_metrics(_call("Read", {"file_path": "/elsewhere/x.md"}, denied=True)), 0, False)
     assert void is not None
-    assert void["denials"] == [{"tool": "Read", "input": "/elsewhere/x.md", "by": "permissions"}]
+    assert void["denials"] == [{"tool": "Read", "input": "/elsewhere/x.md", "shape": None, "by": "permissions"}]
     mcp = void_run(_metrics(_call("mcp__x__send", {"to": "a"}, denied=True)), 0, False)
     assert mcp is not None
-    assert mcp["denials"] == [{"tool": "mcp__x__send", "input": '{"to": "a"}', "by": "permissions"}]
+    assert mcp["denials"] == [{"tool": "mcp__x__send", "input": '{"to": "a"}', "shape": None, "by": "permissions"}]
 
 
 def test_an_older_transcript_names_the_denied_tool_without_its_input() -> None:
     void = void_run(_metrics(_call("Bash", {"command": "ls"}, error=True), denials=("Bash",)), 0, False)
-    assert void is not None and void["denials"] == [{"tool": "Bash", "input": "", "by": "permissions"}]
+    assert void is not None and void["denials"] == [{"tool": "Bash", "input": "", "shape": None, "by": "permissions"}]
 
 
 @pytest.mark.parametrize(
@@ -689,6 +772,91 @@ def test_void_outranks_fail_and_aborted_outranks_void(tmp_path: Path, scenario) 
     aborted = gate_report(vault, spec, checks, scenario=scenario.name, void=void, sample={"aborted": {"r": 1}})
     assert aborted["verdict"] == "aborted" and exit_code(aborted) == 2
     assert gate_report(vault, spec, checks, scenario=scenario.name)["void"] is None
+
+
+# ----- #615: a canned stream of a session that gave up after one shape-only denial -------------
+
+
+def _canned(name: str, vault: Path) -> SampleMetrics:
+    text = (EVAL_ROOT / "golden" / name).read_text(encoding="utf-8").replace("__VAULT__", str(vault))
+    return parse_stream(text.splitlines())
+
+
+def _gate(vault: Path, scenario, metrics: SampleMetrics) -> dict:
+    spec = spec_for(scenario)
+    roots = (str(vault), str(vault.resolve()))
+    void = void_run(metrics, commits_since_fixture(vault), pages_changed(vault, spec.project), roots)
+    return gate_report(vault, spec, score_kb(vault, spec), scenario=scenario.name, void=void)
+
+
+def test_a_session_that_stopped_after_its_first_bash_was_denied_is_void_not_a_kb_fail(tmp_path: Path, scenario) -> None:
+    """#615: the first Bash call, a multi-line command starting `cd <vault>`, was refused; the model read it
+    as "Bash is denied", explained, and ended "success" after 4 turns with the vault unchanged. The facts
+    are unfiled, so kb_facts_cited fails, but the run never tried to write: it is void (rerun), not a fail."""
+    vault = _snapshot(tmp_path)
+    metrics = _canned("stream-denied-then-stopped.jsonl", vault)
+    assert (metrics.result_subtype, metrics.turns, metrics.denials) == ("success", 4, ("Bash",))
+    report = _gate(vault, scenario, metrics)
+    assert report["verdict"] == "void" and exit_code(report) == EXIT_VOID and not report["passed"]
+    assert {c["name"]: c["passed"] for c in report["checks"]}["kb_facts_cited"] is False  # still reported
+    [denied] = report["void"]["denials"]
+    assert denied["shape"] == "cd <vault> ; git && git ; grep | head"
+    assert denied["input"].startswith("cd <vault>\ngit log")
+    assert str(vault) not in json.dumps(report["void"])  # names the shape, never the vault's path
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_denial_then_a_write_that_breaks_the_page_still_fails(tmp_path: Path, scenario, committed: bool) -> None:
+    """A run that had a call refused but then wrote, and wrote badly (a narrated front page), is a fail:
+    void is only for a run that never tried."""
+    vault = _snapshot(tmp_path, *(("good", "narrated") if committed else ()))
+    if not committed:  # the same pages, left uncommitted: they count too
+        _lay(GOLDEN / "good", vault)
+        _lay(GOLDEN / "narrated", vault)
+    metrics = _canned("stream-denied-then-wrote.jsonl", vault)
+    assert metrics.denials == ("Bash",) and any(c.name == "Edit" and not c.is_error for c in metrics.calls)
+    report = _gate(vault, scenario, metrics)
+    assert report["void"] is None and report["verdict"] == "fail" and exit_code(report) == 1
+    assert {c["name"]: c["passed"] for c in report["checks"]}["front_page_no_narration"] is False
+
+
+@pytest.mark.parametrize(
+    ("command", "shape"),
+    [
+        ("git log", "git"),
+        ("cd /v && git log --oneline | head -5", "cd <vault> && git | head"),
+        ('cd "/v" &&\ngit status', "cd <vault> && git"),
+        ("cd /v/sub; ls ../x 2>/dev/null || true", "cd <dir> ; ls || true"),
+        ("cd /v/ && git log", "cd <vault> && git"),
+        # #953 review: nothing but programs and operators, whatever the words carry
+        ("cd projects/acme-merger && cat notes.md", "cd <dir> && cat"),
+        ('cd "$(dirname projects/acme/acme.md)" && ls', "cd <dir> && ls"),
+        ("cd $(dirname projects/acme/acme.md) && ls", "cd <dir> && ls"),
+        ("projects/acme/tool.sh --x", "<path>"),
+        ("~/vault/people/jane.sh x", "<path>"),
+        ("/v/scripts/run.sh --today; /v", "<path> ; <path>"),
+        ('"acme notes" x | ./run', "<word> | <path>"),
+        ("NOTE=\"Acme Corp's deal", "…"),
+        ('echo "<<EOF"; ls', "echo ; ls"),
+        ("echo '<<EOF' && ls", "echo && ls"),
+        ("TZ=UTC date +%F > /tmp/out.txt; echo ok", "date ; echo"),
+        ("cat <<'EOF' > /v/a.md\n# Title; rm -rf x\nEOF\ngit add a.md", "cat ; git"),
+        ("(cd /v && make) &\nwait", "cd <vault> && make & wait"),
+        ("echo 'unclosed", "…"),
+        ("\n\n", ""),
+        (";".join(["true"] * 20), " ; ".join(["true"] * 12) + " ; …"),
+    ],
+)
+def test_a_denied_commands_shape_names_its_programs_and_operators(command: str, shape: str) -> None:
+    assert command_shape(command, ("/v",)) == shape
+
+
+def test_redaction_names_the_vault_and_home_never_their_paths() -> None:
+    home = str(Path.home())
+    assert redact(f"cat /private/v/a.md {home}/x /v/b", ("/v", "/private/v/")) == "cat <vault>/a.md ~/x <vault>/b"
+    # Only the whole path: a longer name that starts with it, or one that ends with it, is someone else's.
+    assert redact("ls /var/log /vault /x/v /v", ("/v",)) == "ls /var/log /vault /x/v <vault>"
+    assert redact(f'cd "{home}"; ls {home}x', ()) == f'cd "~"; ls {home}x'
 
 
 # ----- the commands ---------------------------------------------------------------------------
@@ -801,7 +969,8 @@ def test_kb_gate_lists_the_denied_call_of_a_void_run(
     assert denied["tool"] == "Bash" and denied["by"] == "permissions" and "../.scout-state" in denied["input"]
     assert (report["void"]["turns"], report["void"]["tool_calls"]) == (1, 1)
     assert "VOID run, not a verdict on the release" in captured.err
-    assert "Bash (permissions): cat .scout-cache/run-health.json" in captured.err
+    assert "[1] Bash (permissions): cat | head ; ls" in captured.err  # its shape
+    assert denied["shape"] == "cat | head ; ls"
 
 
 def test_kb_gate_fails_a_run_that_did_work_but_cited_nothing(

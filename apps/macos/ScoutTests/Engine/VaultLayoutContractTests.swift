@@ -58,23 +58,4 @@ struct VaultLayoutContractTests {
         let projects = try #require(spacePaths["projects"]).replacingOccurrences(of: "{space}", with: VaultLayout.defaultSpace)
         #expect(VaultLayout.defaultProjectsIndex == projects + "/projects.md")
     }
-
-    @Test func theFolderSettingsDefaultToTheLayout() {
-        #expect(PerFileTabConfig.wishlist.directoryDefaultRelative == VaultLayout.wishlistDir)
-        #expect(PerFileTabConfig.research.directoryDefaultRelative == VaultLayout.researchQueueDir)
-    }
-
-    @Test func anOverrideNamingTheV1DefaultIsCleared() throws {
-        let suite = "VaultLayoutContractTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let scoutDir = URL(fileURLWithPath: "/tmp/ScoutVault")
-        defaults.set("/tmp/ScoutVault/dreaming-proposals", forKey: "dreamingProposalsPath")
-        defaults.set("docs/wishlist", forKey: "wishlistPath")
-        defaults.set("/Users/alex/elsewhere", forKey: "researchQueuePath")
-        VaultLayout.clearV1DefaultOverrides(defaults, scoutDir: scoutDir)
-        #expect(defaults.string(forKey: "dreamingProposalsPath") == nil)
-        #expect(defaults.string(forKey: "wishlistPath") == nil)
-        #expect(defaults.string(forKey: "researchQueuePath") == "/Users/alex/elsewhere")
-    }
 }

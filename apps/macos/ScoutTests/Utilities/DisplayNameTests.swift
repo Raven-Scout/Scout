@@ -139,7 +139,7 @@ struct DisplayNameTests {
         let e = DisplayName.failureClass("disk_full")
         #expect(e.title == "Disk full")
         #expect(e.fix?.contains("log") == true)
-        #expect(DisplayName.failureClass("oauth_expired").title == "Signed out of Claude")
+        #expect(DisplayName.failureClass("oauth_expired").title == "Couldn't sign in to Claude")
     }
 
     // MARK: - Schedules
@@ -171,9 +171,13 @@ struct DisplayNameTests {
         #expect(OnMissPolicy.fire.displayName == "Run late")
         #expect(OnMissPolicy.skip.displayName == "Skip")
         #expect(OnMissPolicy.collapse.displayName == "Latest only")
-        // Engine semantics (#193): skip still runs late inside the window,
-        // like fire; collapse runs only the latest missed schedule of a kind.
-        #expect(OnMissPolicy.skip.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
+        // Engine semantics: skip drops a run the Mac was asleep or off for
+        // (never one Scout was only busy for); fire runs late inside the
+        // window; collapse runs only the latest missed schedule of a kind.
+        #expect(OnMissPolicy.skip.explanation.contains("If the Mac was asleep or off at its time, that run is skipped"))
+        #expect(OnMissPolicy.skip.explanation.contains("still runs when that one ends"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Run late"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Runs late"))
         #expect(OnMissPolicy.fire.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
         #expect(OnMissPolicy.collapse.explanation.contains("only the latest one runs"))
         #expect(OnMissPolicy.collapse.explanation.contains("that also use Latest only"))
@@ -286,7 +290,7 @@ struct ProblemTests {
         #expect(Problem(failureClass: "network").severity == .warning)
         // The sign-in race is retried and the login is fine: never "an error Scout doesn't recognise".
         #expect(Problem(failureClass: "auth_race").severity == .warning)
-        #expect(Problem(failureClass: "auth_race").title == "Claude login was busy")
+        #expect(Problem(failureClass: "auth_race").title == "Couldn't sign in to Claude")
         #expect(Problem(failureClass: "rate_limited").title == "Usage limit reached")
     }
 
@@ -343,6 +347,22 @@ struct ProblemTests {
 @Suite("Plain-language surfaces")
 @MainActor
 struct PlainLanguageSurfaceTests {
+
+    @Test("a change Scout made to its own rules is described without file names or settings keys")
+    func governanceBypassWords() {
+        let reasons = ["section:privacy", "section:engine-changes", "section:self-change-commits", "section:autonomy",
+                       "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
+                       "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet", "config:kb_lint"]
+        let shown = reasons.map(GovernanceBypass.words(for:)) + [
+            BypassedStrip.unknownNote, FlaggedEdits.title, ChangeCard.bypassPill,
+            FlaggedEdits.olderLine(count: 2, last: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 0)),
+        ]
+        for text in shown {
+            for banned in ["_", ".yaml", ".md", "scout-config", "scoutctl", "config:", "section:", "term:", "SKILL"] {
+                #expect(!text.contains(banned), "\(text) shows \(banned)")
+            }
+        }
+    }
 
     @Test("the Sessions banner speaks plainly and keeps the engine message in details")
     func sessionsBanner() throws {

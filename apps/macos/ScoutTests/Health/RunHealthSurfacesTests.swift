@@ -201,8 +201,9 @@ struct RunHealthBannerModelTests {
         let ledger = try RunLedgerContractTests.fixture()
         let p = try #require(RunOutcomeDisplay.bannerProblem(ledger.health))
         #expect(p.details?.contains("Finding: gates.probe_unsafe") == true)
-        // The integrity restore (red) and today's failed research run (yellow, R1).
-        #expect(p.impact == "2 more problems are on the Health page.")
+        // The integrity restore (red), an Antigravity run's denied calls (yellow) and today's failed research
+        // run (yellow, R1).
+        #expect(p.impact == "3 more problems are on the Health page.")
     }
 }
 
@@ -223,23 +224,17 @@ struct RunHealthSurfacesSmokeTests {
         }
     }
 
-    @Test("schedule rows and cards render their warning lines")
+    @Test("the schedules list renders each schedule's warning link")
     func schedulesRender() {
         var selected: String? = "morning-briefing"
         let binding = Binding(get: { selected }, set: { selected = $0 })
         let warnings = RunOutcomeDisplay.slotWarnings(S.health(.red, [S.stale, S.silent]), now: S.now)
         let all = warnings["morning-briefing"] ?? []
         #expect(all.count == 2)
-        ViewHost.render(SlotTableRow(slot: SmokeFixtures.slot(), isSelected: false, nameWidth: 220, warnings: all),
-                        size: CGSize(width: 900, height: 80))
-        ViewHost.render(SlotCard(slot: SmokeFixtures.slot(), isSelected: true, warnings: all),
-                        size: CGSize(width: 300, height: 260))
+        ViewHost.render(SlotWarningLink(warnings: all, onOpenHealth: {}), size: CGSize(width: 600, height: 40))
         let keyed = Dictionary(SmokeFixtures.slots.map { ($0.key, all) }, uniquingKeysWith: { a, _ in a })
-        ViewHost.render(SchedulesMasterTable(slots: SmokeFixtures.slots, newDraftSlot: nil,
-                                             selectedSlotKey: binding, warnings: keyed),
+        ViewHost.render(SchedulesList(agenda: SchedulesAgenda.compose(slots: SmokeFixtures.slots, now: S.now),
+                                      newDraftSlot: nil, selectedSlotKey: binding, warnings: keyed, now: S.now),
                         size: CGSize(width: 900, height: 500))
-        ViewHost.render(SchedulesMasterCards(slots: SmokeFixtures.slots, newDraftSlot: nil,
-                                             selectedSlotKey: binding, warnings: keyed),
-                        size: CGSize(width: 900, height: 600))
     }
 }

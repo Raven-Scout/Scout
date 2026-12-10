@@ -7,14 +7,13 @@ import SwiftUI
 nonisolated extension SidebarItem {
     var title: String {
         switch self {
-        case .controlCenter: return "Control Center"
+        case .controlCenter: return "Today"
         case .health:        return "Health"
         case .sessions:      return "Sessions"
         case .actionItems:   return "Action Items"
         case .schedules:     return "Schedules"
-        case .proposals:     return "Proposals"
-        case .wishlist:      return "Wishlist"
-        case .research:      return "Research"
+        case .changes:       return "Changes"
+        case .lab:           return "Lab"
         case .knowledgeBase: return "Knowledge Base"
         }
     }
@@ -26,9 +25,8 @@ nonisolated extension SidebarItem {
         case .sessions:      return "rectangle.stack.badge.person.crop"
         case .actionItems:   return "checklist"
         case .schedules:     return "calendar.badge.clock"
-        case .proposals:     return "lightbulb"
-        case .wishlist:      return "star"
-        case .research:      return "magnifyingglass"
+        case .changes:       return "chart.xyaxis.line"
+        case .lab:           return "flask"
         case .knowledgeBase: return "books.vertical"
         }
     }
@@ -48,10 +46,9 @@ nonisolated extension SidebarItem {
         case .sessions:      return "3"
         case .actionItems:   return "4"
         case .schedules:     return "5"
-        case .proposals:     return "6"
-        case .wishlist:      return "7"
-        case .research:      return "8"
-        case .knowledgeBase: return "9"
+        case .changes:       return "6"
+        case .lab:           return "7"
+        case .knowledgeBase: return "8"
         }
     }
 
@@ -63,9 +60,8 @@ nonisolated extension SidebarItem {
         case .sessions:      return "sidebar-sessions"
         case .actionItems:   return "sidebar-action-items"
         case .schedules:     return "sidebar-schedules"
-        case .proposals:     return "sidebar-proposals"
-        case .wishlist:      return "sidebar-wishlist"
-        case .research:      return "sidebar-research"
+        case .changes:       return "sidebar-changes"
+        case .lab:           return "sidebar-lab"
         case .knowledgeBase: return "sidebar-knowledge-base"
         }
     }
@@ -73,9 +69,7 @@ nonisolated extension SidebarItem {
     /// How VoiceOver reads a row's badge ("3 need you", "1 update").
     func badgeDescription(_ count: Int) -> String {
         switch self {
-        case .sessions:  return "\(count) need\(count == 1 ? "s" : "") you"
-        case .proposals: return "\(count) awaiting a decision"
-        case .wishlist, .research: return "\(count) active"
+        case .sessions, .changes, .lab: return "\(count) need\(count == 1 ? "s" : "") you"
         default:         return "\(count)"
         }
     }
@@ -83,18 +77,29 @@ nonisolated extension SidebarItem {
 
 // MARK: - Go menu
 
-/// The Go menu: one item per page, ⌘1–⌘9 down the sidebar, like Finder's
+/// The Go menu: one item per page, ⌘1–⌘8 down the sidebar, like Finder's
 /// Go menu (Settings isn't a page: it is the app menu's ⌘, window). It
 /// fronts the main window (reopening it if it was closed) and switches the
 /// sidebar through `AppState.requestedSidebar`, the same path the menu-bar
 /// panel already uses.
 struct GoCommands: Commands {
     let appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        // Menus are built at launch, before any window or the menu-bar panel
+        // appears, so this is the one place an `openWindow` exists when
+        // "Start in menu bar" suppressed the main window. Hand it over for
+        // a Dock-icon click (`AppDelegate.applicationShouldHandleReopen`).
+        let _ = adoptOpener()
         CommandMenu("Go") {
             GoMenuItems(appState: appState)
         }
+    }
+
+    private func adoptOpener() {
+        guard appState.openMainWindow == nil else { return }
+        appState.openMainWindow = { [openWindow] in openWindow(id: "main") }
     }
 }
 

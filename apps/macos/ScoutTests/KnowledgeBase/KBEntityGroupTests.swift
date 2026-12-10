@@ -61,6 +61,21 @@ struct KBEntityGroupClassificationTests {
         #expect(KBEntityGroup.of("review-queue.md") == .research)
     }
 
+    @Test("the lab folder groups under Research, beside the queues")
+    func of_labFolderIsResearch() {
+        #expect(KBEntityGroup.of("knowledge-base/lab/summary-drift/summary-drift.md") == .research)
+        #expect(KBEntityGroup.of("knowledge-base/lab/lab.md") == .research)
+        // Whole components only: a note merely containing "lab" is not research.
+        #expect(KBEntityGroup.of("knowledge-base/labels/x.md") == .other)
+    }
+
+    @Test("only knowledge-base/lab/ is the Lab: a lab folder elsewhere keeps its own group")
+    func of_labIsAnchoredToTheKnowledgeBase() {
+        #expect(KBEntityGroup.of("knowledge-base/personal/pet-vet/lab/result.md") == .personal)
+        #expect(KBEntityGroup.of("knowledge-base/topics/lab/x.md") == .topics)
+        #expect(KBEntityGroup.of("knowledge-base/personal/pet-vet/lab.md") == .personal)
+    }
+
     @Test("ontology is a directory-only rule — an ontology.md stem is Other")
     func of_ontologyHasNoStemRule() {
         #expect(KBEntityGroup.of("ontology.md") == .other)
@@ -130,6 +145,28 @@ struct KBEntityGroupClassificationTests {
                     "personal", "logs", "audits", "meetings", "other"])
         #expect(KBEntityGroup(rawValue: "people") == .people)
         #expect(KBEntityGroup(rawValue: "nonsense") == nil)
+    }
+}
+
+/// The KB overview's hub quick links.
+@Suite("KBOverviewView — quick links")
+@MainActor
+struct KBOverviewQuickLinksTests {
+
+    @Test("the overview's chips: the index, channels, Lab and ontology ones are gone")
+    func overviewChips() {
+        #expect(KBOverviewView.quickLinks.map(\.label) == ["People", "Projects", "Issues", "Review"])
+        let stems = KBOverviewView.quickLinks.map(\.stem)
+        for gone in ["knowledge-base", "channels", "lab", "schema"] {
+            #expect(!stems.contains(gone), "\(gone)")
+        }
+    }
+
+    @Test("the research queue no longer has a tile; the review queue keeps one")
+    func queueTiles() {
+        let stems = KBOverviewView.quickLinks.map(\.stem)
+        #expect(!stems.contains("research-queue"))
+        #expect(stems.contains("review-queue"))
     }
 }
 

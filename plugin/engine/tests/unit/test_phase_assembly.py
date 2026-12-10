@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
+from scout.scripts.bootstrap import BootstrapConfig
 from scout.scripts.phase_assembly import (
     parse_phase_file,
     render_template,
@@ -227,6 +229,25 @@ def test_every_assembled_brain_file_carries_the_run_health_phase(kind):
     assert 'Never write "by this run"' in text
 
 
+def test_research_brain_assembles_with_the_lab():
+    """The Lab phases reach RESEARCH.md only, and nothing in it still points at the retired queue."""
+    from scout.scripts.bootstrap import _assemble
+    from tests.unit.test_briefing_mode_layer import _config
+
+    cfg = _config(enabled_connectors={"slack", "telegram"})
+    assert cfg.plugin_root.resolve() == PHASES_ROOT.parent.resolve()
+    research = _assemble(cfg, "RESEARCH")
+    for needle in ("PHASE 1: THE LAB", "PHASE 2E: EXPERIMENTS", "scoutctl lab experiment run"):
+        assert needle in research, needle
+    for gone in ("research-queue/", "research_queue"):
+        assert gone not in research, gone
+    for kind in ("SKILL", "DREAMING"):
+        text = _assemble(cfg, kind)
+        assert "PHASE 1: THE LAB" not in text and "PHASE 2E: EXPERIMENTS" not in text, kind
+        assert "{{USER_NAME}}" not in text, kind
+    assert "{{USER_NAME}}" not in research and "Test User" in research
+
+
 # --- the RESPOND brain (immediate response, spec 2026-11-21 §4) -------------------------------------------
 
 PHASES_ROOT = Path(__file__).parent.parent.parent.parent / "phases"
@@ -352,3 +373,81 @@ def test_brain_kinds_include_respond():
     # The changes scanner reads old commits too, so it knows each brain at its v1 (root) and v2 path.
     assert BRAIN_FILES == names | {layout.brain_path(k) for k in BRAIN_KINDS}
     assert names <= diagnostics._STRUCTURAL_FILES and names <= diagnostics._STRUCTURAL_MD
+
+
+# --- the back-port provenance marker (#170) -------------------------------------------------------------
+
+
+def test_parse_drops_the_backport_marker_from_the_body(tmp_path):
+    pf = tmp_path / "a.md"
+    pf.write_text(
+        "---\nphase: core\nname: A\n---\n<!-- backported 2026-12-08 -->\nBody {{USER_NAME}}.\n"
+        "---\nphase: core\nname: B\n---\n\n<!--   backported 2026-06-01   -->\n\nSecond.\n",
+        encoding="utf-8",
+    )
+    a, b = parse_phase_file(pf)
+    assert a.body == "Body {{USER_NAME}}."
+    assert b.body == "Second."
+
+
+def test_parse_keeps_other_comments_and_a_marker_below_the_first_line(tmp_path):
+    """Only the line right after the fence is provenance; a comment the body itself carries renders."""
+    pf = tmp_path / "a.md"
+    pf.write_text(
+        "---\nphase: core\nname: A\n---\n<!-- Write your notes here -->\nText.\n<!-- backported 2026-12-08 -->\n",
+        encoding="utf-8",
+    )
+    (a,) = parse_phase_file(pf)
+    assert a.body == "<!-- Write your notes here -->\nText.\n<!-- backported 2026-12-08 -->"
+
+
+@pytest.mark.parametrize("kind", ["SKILL", "DREAMING", "RESEARCH", "RESPOND"])
+def test_marking_every_shipped_section_leaves_every_brain_file_unchanged(tmp_path, kind):
+    """A back-ported fragment assembles exactly as before: the brain-size pins, `bootstrap drift`
+    and the upgrade's 3-way merge all read `_assemble`, so none of them ever sees a marker."""
+    import shutil
+
+    from scout.scripts.bootstrap import _assemble
+    from scout.scripts.phase_backport import mark_backported
+
+    connectors = {s for f in (PHASES_ROOT / "connectors").glob("*.md") for s in _requires(f)}
+    clone = tmp_path / "plugin"
+    shutil.copytree(PHASES_ROOT, clone / "phases")
+    marked = 0
+    for pf in sorted((clone / "phases").rglob("*.md")):
+        try:
+            sections = parse_phase_file(pf)
+        except (ValueError, yaml.YAMLError):
+            continue
+        text = pf.read_text(encoding="utf-8")
+        for s in sections:
+            if s.body:
+                text = mark_backported(text, s.body, "2026-12-08")
+                marked += 1
+        pf.write_text(text, encoding="utf-8")
+    assert marked > 50
+    shipped = _assemble(_assembly_config(PHASES_ROOT.parent, connectors), kind, custom={})
+    assert _assemble(_assembly_config(clone, connectors), kind, custom={}) == shipped
+
+
+def _requires(pf: Path) -> set[str]:
+    return {s.requires for s in parse_phase_file(pf) if s.requires}
+
+
+def _assembly_config(plugin_root: Path, connectors: set[str]) -> BootstrapConfig:
+    """A config assembling ``plugin_root``'s phases with ``connectors`` enabled."""
+
+    return BootstrapConfig(
+        vault=Path("/tmp/does-not-matter"),
+        plugin_root=plugin_root,
+        instance_name="TestScout",
+        instance_name_lower="testscout",
+        user_name="Test User",
+        user_email="test@example.com",
+        timezone="America/New_York",
+        platform="macos",
+        plugin_version="0.0.0",
+        enabled_connectors=connectors,
+        connector_inputs={},
+        skip_jobs=True,
+    )

@@ -4,11 +4,11 @@ import Foundation
 
 @Suite("Topic board — writes through scoutctl")
 struct BoardWriterTests {
-    private actor CommitLog: GitServiceProtocol {
+    /// Conforms in the extension below the suite, not here: Swift 6.2 can reject an actor that
+    /// takes a `nonisolated protocol` conformance on its declaration. Fileprivate so that
+    /// extension can name it.
+    fileprivate actor CommitLog {
         var commits: [(paths: [String], message: String)] = []
-        func commitPaths(_ relPaths: [String], message: String) async throws {
-            commits.append((relPaths, message))
-        }
     }
 
     private let vault = URL(fileURLWithPath: "/tmp/vault")
@@ -111,14 +111,20 @@ struct BoardWriterTests {
     }
 }
 
-/// R2 review: Rename topic and Dismiss run `scoutctl action-items` like the
-/// List's writes, so the page's engine-check switch turns them off too.
+/// Closing an Inbox entry runs `scoutctl action-items` like Done and Snooze,
+/// so the page's engine-check switch turns it off too.
 @MainActor
-@Suite("Topic board — writes follow the engine check")
+@Suite("Inbox and Loose ends — closing an entry follows the engine check")
 struct BoardWritesGateTests {
-    @Test func boardWritesNeedTheEngineCommandsAndAPassingCheck() {
-        #expect(TopicBoardView.boardWritesAllowed(engineSupports: true, writesEnabled: true))
-        #expect(!TopicBoardView.boardWritesAllowed(engineSupports: true, writesEnabled: false))
-        #expect(!TopicBoardView.boardWritesAllowed(engineSupports: false, writesEnabled: true))
+    @Test func closingAnEntryNeedsTheEngineCommandAndAPassingCheck() {
+        #expect(ActionItemsView.entryWritesAllowed(engineSupports: true, writesEnabled: true))
+        #expect(!ActionItemsView.entryWritesAllowed(engineSupports: true, writesEnabled: false))
+        #expect(!ActionItemsView.entryWritesAllowed(engineSupports: false, writesEnabled: true))
+    }
+}
+
+extension BoardWriterTests.CommitLog: GitServiceProtocol {
+    func commitPaths(_ relPaths: [String], message: String) async throws {
+        commits.append((relPaths, message))
     }
 }

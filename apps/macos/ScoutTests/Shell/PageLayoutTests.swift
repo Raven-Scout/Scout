@@ -40,18 +40,14 @@ struct PageLayoutTests {
             view = AnyView(SchedulesView()
                 .environmentObject(state.scheduleEditService)
                 .environmentObject(state.modelSettingsService))
-        case .proposals:
-            view = AnyView(ProposalsView()
-                .environmentObject(state.proposalsDocumentService)
-                .environmentObject(state.proposalsWriterBox))
-        case .wishlist:
-            view = AnyView(PerFileListView(config: .wishlist)
-                .environmentObject(state.wishlistDocumentService)
-                .environmentObject(state.perFileWriterBox))
-        case .research:
-            view = AnyView(PerFileListView(config: .research)
-                .environmentObject(state.researchDocumentService)
-                .environmentObject(state.perFileWriterBox))
+        case .changes:
+            view = AnyView(ChangesView()
+                .environmentObject(state.changesService)
+                .environmentObject(state.changesDecisions))
+        case .lab:
+            view = AnyView(LabListView()
+                .environmentObject(state.labService)
+                .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) }))
         case .knowledgeBase:
             view = AnyView(KnowledgeBaseView()
                 .environmentObject(state.knowledgeBaseService)
@@ -59,7 +55,6 @@ struct PageLayoutTests {
         }
         return AnyView(view
             .environmentObject(state)
-            .environmentObject(state.proposalsDocumentService)
             .environmentObject(state.vaultUndo)
             .environmentObject(vault.updates))
     }
@@ -77,9 +72,7 @@ struct PageLayoutTests {
         #expect(doc.sections.flatMap(\.tasks).count >= 100)
         #expect(!state.knowledgeBaseService.tree.isEmpty)
         #expect((state.sessionIndexService.index?.sessions.count ?? 0) >= 100)
-        #expect(state.wishlistDocumentService.activeCount > 0)
-        #expect(!state.researchDocumentService.items.isEmpty)
-        #expect(state.proposalsDocumentService.pendingCount > 0)
+        #expect(state.labService.list?.threads.isEmpty == false)
         #expect(!state.scheduleEditService.slots.isEmpty)
         #expect(!state.sessionLogService.runs.isEmpty)
         return vault
@@ -88,7 +81,6 @@ struct PageLayoutTests {
     static func window(_ item: SidebarItem, in vault: BigVault) -> some View {
         MainWindowView(initialSelection: item)
             .environmentObject(vault.state)
-            .environmentObject(vault.state.proposalsDocumentService)
             .environmentObject(vault.updates)
     }
 
@@ -101,37 +93,19 @@ struct PageLayoutTests {
                 "\(item) needs \(needed) pt; it gets \(available) pt at a \(LayoutSize.windowWidths[0]) pt window")
     }
 
-    // MARK: - Action Items filter row
-
-    @Test("the Action Items filter row fits beside its controls at every width")
-    func actionItemsFilterRowFits() {
-        var filter = ActionItemsFilter(kinds: [.urgent, .watching, .digest], status: .snoozed, searchText: "")
-        let binding = Binding(get: { filter }, set: { filter = $0 })
-        let minimum = LayoutHarness.minimumWidth(of: FilterChipsView(filter: binding), height: 40)
-        // The view switch, View menu and Select beside it, plus the row's
-        // padding: what the filters can never have.
-        let besideIt: CGFloat = 400
-        for window in LayoutSize.windowWidths {
-            let available = LayoutSize.pageWidth(window: window) - besideIt
-            #expect(minimum <= available, "filters need \(minimum) pt; \(available) pt left at a \(window) pt window")
+    @Test("the Changes page fits the page width at the minimum window with a loaded digest")
+    func changesPageFitsWhenLoaded() async throws {
+        let service = try await LoadedChangesService.make()
+        guard case .loaded = service.state else { Issue.record("fixtures did not load: \(service.state)"); return }
+        let page = ChangesView()
+            .environmentObject(service)
+            .environmentObject(LoadedChangesService.decisions())
+        let available = LayoutSize.pageWidth(window: LayoutSize.windowWidths[0])
+        let needed = LayoutHarness.minimumWidth(of: page, height: LayoutSize.minimumPageHeight)
+        #expect(needed <= available, "Changes needs \(needed) pt; it gets \(available) pt at the minimum window")
+        for width in LayoutSize.windowWidths {
+            ViewHost.render(page, size: CGSize(width: width, height: LayoutSize.minimumWindowHeight))
         }
-    }
-
-    @Test("the compact menus name what is chosen")
-    func filterMenuTitles() {
-        #expect(FilterChipsView.kindMenuTitle(for: []) == "Sections: All")
-        #expect(FilterChipsView.kindMenuTitle(for: [.watching]) == "Sections: Watching")
-        // Listed in chip order, not set order.
-        #expect(FilterChipsView.kindMenuTitle(for: [.digest, .urgent, .todo]) == "Sections: Urgent + 2")
-        #expect(FilterChipsView.statusTitle(.snoozed) == "Snoozed")
-    }
-
-    /// UI audit T4: "Done" was both a status filter and a section chip. The status owns the word.
-    @Test("Done names one control: the status filter, not a section chip too")
-    func doneIsOnlyAStatus() {
-        #expect(ActionItemsFilter.Status.allCases.map(FilterChipsView.statusTitle).contains("Done"))
-        #expect(!FilterChipsView.kindOptions.map(\.label).contains("Done"))
-        #expect(!FilterChipsView.kindOptions.map(\.kind).contains(.done))
     }
 
     // MARK: - Sessions header and detail pane
@@ -141,14 +115,8 @@ struct PageLayoutTests {
         let vault = try await Self.loadedVault(); defer { vault.tearDown() }
         let service = vault.state.sessionIndexService
         let index = try #require(service.index)
-        var mode = SessionsViewMode.board
-        // The longest project name chosen: the menu label is at its widest.
-        var filter = SessionsFilter()
-        filter.projectKey = index.projects.max { $0.name.count < $1.name.count }?.key
-        let header = SessionsHeader(
-            viewMode: Binding(get: { mode }, set: { mode = $0 }),
-            filter: Binding(get: { filter }, set: { filter = $0 }),
-            counts: [:], projects: SessionsLayout.menuProjects(index: index), service: service)
+        // The counts line at its longest: every section has sessions.
+        let header = SessionsHeader(summary: SessionsPage(index: index).summary, service: service)
 
         let minimum = LayoutHarness.minimumWidth(of: header, height: 400)
         let title = LayoutHarness.size(of: Text("Sessions").font(DS.font(.display, .serif, weight: .medium)),
@@ -257,18 +225,6 @@ struct PageLayoutTests {
         #expect(LayoutSize.minimumWindowHeight == MainWindowSize.minHeight)
         // Lowered from 1100 × 640 (UI audit #8/#98).
         #expect(MainWindowSize.minWidth < 1100)
-    }
-
-    @Test("a progress-log body collapses; a short one doesn't")
-    func longBodies() {
-        #expect(!PerFileItemCardView.isLongBody([.prose("Group digest lines by source.")]))
-        let log = (1...18).map { "- 2026-06-\($0): \(BigVault.longTitle($0))." }.joined(separator: "\n")
-        #expect(PerFileItemCardView.isLongBody([.prose("Context."), .prose(log)]))
-        #expect(PerFileItemCardView.isLongBody([.prose(String(repeating: "word ", count: 200))]))
-        // Headings and task lists count too: a card's status is short, its sub-tasks can be many.
-        #expect(!PerFileItemCardView.isLongBody([.heading(level: 2, text: "Status"), .prose("Two of four done.")]))
-        let tasks = (1...10).map { MarkdownTask(checked: false, text: "Sub-task \($0)") }
-        #expect(PerFileItemCardView.isLongBody([.heading(level: 2, text: "Status"), .tasks(tasks)]))
     }
 
     @Test("the adaptive control names the chosen option")

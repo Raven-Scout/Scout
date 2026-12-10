@@ -64,6 +64,7 @@ def _render(tmpl: Path, out: Path, scout_dir: Path) -> Path:
         "{{INSTANCE_NAME}}": "Scout",
         "{{MAX_BUDGET}}": "25",
         "{{USER_NAME}}": "Alex",
+        "{{USER_EMAIL}}": "alex@example.com",
         "{{USER_SLACK_ID}}": "U0123456789",
     }.items():
         text = text.replace(placeholder, value)

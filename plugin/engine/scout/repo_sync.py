@@ -684,7 +684,7 @@ def scoped_policy_json(policy: Policy, rules: LocalOnlyRules, mirrored: Sequence
     def hit(glob: str) -> bool:
         return any(glob_match(glob, rel) for rel in mirrored)
 
-    doc = policy.to_json()
+    doc = policy.outbound_json()
     doc["local_only"]["default"] = rules.in_scope_entries(policy.local_only)
     doc["visibility_defaults"] = [
         {"glob": g, "visibility": v}
@@ -721,7 +721,7 @@ def policy_document(
         "schema_version": SCHEMA_VERSION,
         "generator": "scoutctl repo sync",
         "engine_version": scout.__version__,
-        "policy": policy.to_json(),
+        "policy": policy.outbound_json(),  # no delegates: never globs and profiles stay home
         "host_local_only_paths": list(host_entries),
         "labels": [label.to_json() for label in sorted(labels, key=lambda lb: lb.path)],
     }
