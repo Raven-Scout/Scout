@@ -70,9 +70,10 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         var listBuffer: [MarkdownListItem] = []
         /// The line before was blank: an indented line then is not a continuation of the item above.
         var afterBlank = false
-        /// The indent widths of the open items above, through the list and task blocks of one run, so a task
-        /// under a bullet (or a bullet under a task) keeps its nesting across the two blocks.
-        var openIndents: [Int] = []
+        /// The indent widths of the open items above, and whether each is numbered, through the list and task
+        /// blocks of one run, so a task under a bullet (or a bullet under a task) keeps its nesting across the
+        /// two blocks.
+        var openIndents: [(indent: Int, numbered: Bool)] = []
         var quoteBuffer: [String] = []
         var codeLanguage: String?
         var inCode = false
@@ -99,11 +100,18 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         /// An item's nesting level from its indent width: one under the nearest open item indented less, so a
         /// list indented by 2 spaces, 4 spaces or tabs nests one level per step, even when branches of the
         /// same list use different widths.
-        func level(indent: Int) -> Int {
-            while let last = openIndents.last, last >= indent { openIndents.removeLast() }
+        func level(indent: Int, numbered: Bool = false) -> Int {
+            while let last = openIndents.last, last.indent >= indent { openIndents.removeLast() }
             let level = openIndents.count
-            openIndents.append(indent)
+            openIndents.append((indent, numbered))
             return level
+        }
+        /// A numbered item not at 1 right under an item's text (no blank line between) goes on a numbered list
+        /// open at its indent, or else it is more of that item's text, as CommonMark reads it: "2026. We wait"
+        /// under a bullet does not start a list.
+        func continuesTheItemAbove(_ item: MarkdownListItem) -> Bool {
+            guard !listBuffer.isEmpty, !afterBlank, !item.startsAtOneOrIsBullet else { return false }
+            return !openIndents.contains { $0.indent == item.depth && $0.numbered }
         }
         /// A paragraph is running: the last prose line is text, not blank.
         func paragraphRuns() -> Bool {
@@ -149,11 +157,20 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             }
             // Inside a running paragraph only a bullet or a list starting at 1 begins a list: a hard-wrapped
             // line that starts "2026. We" is more of the paragraph.
-            if let item = listItem(in: line), !paragraphRuns() || item.startsAtOneOrIsBullet {
+            if let item = listItem(in: line), !paragraphRuns() || item.startsAtOneOrIsBullet,
+               !continuesTheItemAbove(item) {
                 flushTasks()
                 flushProse()
-                listBuffer.append(MarkdownListItem(marker: item.marker, text: item.text, depth: level(indent: item.depth)))
+                listBuffer.append(MarkdownListItem(marker: item.marker, text: item.text,
+                                                   depth: level(indent: item.depth, numbered: item.marker != nil)))
                 afterBlank = false
+                continue
+            }
+            // A rule right under a list ends it and stands on its own, before whatever follows.
+            if isRule(trimmed), !(taskBuffer.isEmpty && listBuffer.isEmpty), !afterBlank {
+                endListRun()
+                flushProse()
+                blocks.append(.prose(trimmed))
                 continue
             }
             // A blank line inside a list doesn't end it; anything else does, but a line right under an item,

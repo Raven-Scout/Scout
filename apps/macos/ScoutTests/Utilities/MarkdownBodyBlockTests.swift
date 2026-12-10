@@ -359,10 +359,30 @@ struct MarkdownBodyBlockListTests {
     }
 
     /// An indented thematic break under an item is not the item's text.
+    /// CommonMark would make "Sam sends the numbers" a heading over the indented `---`; the least surprising
+    /// reading here is the item, then a rule, then the paragraph after it.
     @Test func anIndentedRuleIsNotAnItemsText() {
-        let blocks = MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\n  ---\nAfter.")
-        #expect(blocks.first == .list([bullet("Sam sends the numbers")]))
-        #expect(!blocks.contains(.list([bullet("Sam sends the numbers ---")])))
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\n  ---\nAfter.")
+                == [.list([bullet("Sam sends the numbers")]), .prose("---"), .prose("After.")])
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\n---\nAfter.")
+                == [.list([bullet("Sam sends the numbers")]), .prose("---"), .prose("After.")])
+    }
+
+    /// A numbered line right under an item interrupts it only as the item's own list goes on, or as a new list
+    /// starting at 1: "2026. We wait" under a bullet is more of the bullet's text, as CommonMark reads it.
+    @Test func aYearUnderABulletIsMoreOfItsText() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Priya moved the launch to the end of\n2026. We wait for Sam.")
+                == [.list([bullet("Priya moved the launch to the end of 2026. We wait for Sam.")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- Priya moved the launch to\n  2026. We wait.")
+                == [.list([bullet("Priya moved the launch to 2026. We wait.")])])
+        // A list's own next number, a new list at 1, and any number after a blank line still start items.
+        #expect(MarkdownBodyBlock.blocks(from: "1. Book the room\n2. Send the invite")
+                == [.list([MarkdownListItem(marker: "1.", text: "Book the room"),
+                           MarkdownListItem(marker: "2.", text: "Send the invite")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- Book the room\n1. Send the invite")
+                == [.list([bullet("Book the room"), MarkdownListItem(marker: "1.", text: "Send the invite")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- Book the room\n\n3. Send the invite")
+                == [.list([bullet("Book the room"), MarkdownListItem(marker: "3.", text: "Send the invite")])])
     }
 
     /// Numbered markers line up: the column is as wide as the widest marker of the list.
