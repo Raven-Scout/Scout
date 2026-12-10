@@ -54,6 +54,17 @@ final class ChangesService: ObservableObject {
     private var timer: Timer?
     private var generation = 0
 
+    /// Reads still running. The timer's `tick()` skips while one runs (#938): a slow engine read never has a
+    /// second one stacked behind it. Other callers (file events, a user action) still read at once.
+    private var reading = 0
+    var isReading: Bool { reading > 0 }
+
+    /// The timer's read: skipped while an earlier read is still running.
+    func tick() async {
+        guard reading == 0 else { return }
+        await refresh()
+    }
+
     init(scoutctl: @escaping @MainActor () -> URL?, runner: any ProcessRunner, environment: [String: String] = [:],
          logsDirectory: URL, pendingDirectory: URL, fileEvents: any FileSystemEventSource,
          clock: any ClockSource = SystemClock()) {
@@ -72,6 +83,8 @@ final class ChangesService: ObservableObject {
     }
 
     func refresh() async {
+        reading += 1
+        defer { reading -= 1 }
         generation += 1
         let mine = generation
         guard let exe = scoutctl() else {
@@ -200,7 +213,7 @@ final class ChangesService: ObservableObject {
         }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 

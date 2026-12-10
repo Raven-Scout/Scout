@@ -21,6 +21,17 @@ final class EngineHealthService: ObservableObject {
     /// results instead of overwriting a fresher one (spec §4.4 re-entrancy).
     private var generation = 0
 
+    /// Reads still running. The timer's `tick()` skips while one runs (#938): a slow engine read never has a
+    /// second one stacked behind it. Other callers (file events, a user action) still read at once.
+    private var reading = 0
+    var isReading: Bool { reading > 0 }
+
+    /// The timer's read: skipped while an earlier read is still running.
+    func tick() async {
+        guard reading == 0 else { return }
+        await refresh()
+    }
+
     /// `initialState` lets the caller pass the synchronously located state so
     /// the window gate is correct from the very first frame, before the async
     /// `refresh()` has had a chance to run.
@@ -64,6 +75,8 @@ final class EngineHealthService: ObservableObject {
     /// tries to publish wins, and an older, slower call's results are
     /// discarded rather than overwriting the newer ones.
     func refresh() async {
+        reading += 1
+        defer { reading -= 1 }
         generation += 1
         let myGeneration = generation
         let locator = self.locator
@@ -151,7 +164,7 @@ final class EngineHealthService: ObservableObject {
     func startPeriodicRefresh(interval: TimeInterval = 600) {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 

@@ -28,6 +28,17 @@ final class ScheduleService: ObservableObject {
     private let clock: any ClockSource
     private var pollTimer: Timer?
 
+    /// Reads still running. The timer's `tick()` skips while one runs (#938): a slow engine read never has a
+    /// second one stacked behind it. Other callers (file events, a user action) still read at once.
+    private var reading = 0
+    var isReading: Bool { reading > 0 }
+
+    /// The timer's read: skipped while an earlier read is still running.
+    func tick() async {
+        guard reading == 0 else { return }
+        await refresh()
+    }
+
     init(
         scoutctl: URL,
         runner: any ProcessRunner,
@@ -45,7 +56,7 @@ final class ScheduleService: ObservableObject {
                                  // a double-call doesn't orphan a still-firing one.
         Task { await self.refresh() }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 
@@ -75,6 +86,8 @@ final class ScheduleService: ObservableObject {
     /// `upcoming.first` and get the soonest fire. The window is
     /// `lookAheadHours`, so every configured slot is in the list.
     func refresh() async {
+        reading += 1
+        defer { reading -= 1 }
         defer { if !hasLoaded { hasLoaded = true } }
         let output: ProcessResult
         do {
