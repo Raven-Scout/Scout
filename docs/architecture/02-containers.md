@@ -89,7 +89,7 @@ Edges left off the diagram to keep it legible, all real:
   bootstrap`, `crontab`); `schedule install-wake-schedule` sets a `pmset` wake.
 - `scoutctl self-update check` fetches the raw `marketplace.json` from the
   GitHub repo over HTTPS; it reports and never applies.
-- The desktop app calls `scoutctl schedule fire-now`, `schedule list --json`,
+- The desktop app calls `scoutctl schedule fire-now`, `schedule run-once`, `schedule list --json`,
   `action-items mark-done --by-id` and reads `engine/manifest.json`.
 
 ## Brain files: assembled, not referenced

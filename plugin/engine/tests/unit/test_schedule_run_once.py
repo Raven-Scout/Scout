@@ -195,6 +195,99 @@ def test_a_lock_left_by_a_dead_process_does_not_refuse(vault: Path) -> None:
     popen.assert_called_once()
 
 
+def test_a_stale_run_marker_does_not_name_the_lock_s_holder(vault: Path) -> None:
+    """A crashed run left its marker; an upgrade now holds the lock. The refusal must not name the dead run."""
+    _live_session(vault, None)
+    lock = vault / ".scout-logs" / ".scout-session.lock"
+    lock.with_name(lock.name + ".run").write_text("999999 nightly-dreaming\n", encoding="utf-8")
+
+    ev, popen = _start("briefing")
+
+    assert (ev.kind, ev.payload["reason"]) == ("oneoff.failed", "run_live")
+    assert "nightly-dreaming" not in ev.payload["error"]
+    assert "another run is going" in ev.payload["error"]
+    popen.assert_not_called()
+
+
+# A runner is spawned before it takes the session lock. In that gap a second start must be refused too, or it
+# spawns a second runner that waits for the first and then runs again. The live "runner" is this test process
+# (its PID is alive); ps is faked to say it runs the runner script.
+
+
+def _ps_says(command: str | None):
+    return patch("scout.scripts.schedule_tick._process_command", return_value=command)
+
+
+def test_two_run_once_calls_back_to_back_start_one_run(vault: Path) -> None:
+    with _ps_says(f"/bin/bash {vault}/run-scout.sh"):
+        first, _ = _start("briefing", pid=os.getpid())
+        second, popen = _start("briefing")
+
+    assert first.kind == "oneoff.started"
+    assert (second.kind, second.payload["reason"]) == ("oneoff.failed", "run_starting")
+    assert "a briefing-oneoff run is starting" in second.payload["error"]
+    popen.assert_not_called()
+
+
+def test_a_slot_the_tick_just_fired_refuses_a_run_once(vault: Path) -> None:
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_NOW),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+        patch("scout.scripts.schedule_tick.subprocess.Popen") as tick_popen,
+    ):
+        tick_popen.return_value.pid = os.getpid()
+        assert tick_run().payload["fired"] == ["morning-slot"]
+
+    with _ps_says(f"/bin/bash {vault}/run-scout.sh"):
+        ev, popen = _start("dreaming")
+
+    assert (ev.kind, ev.payload["reason"]) == ("oneoff.failed", "run_starting")
+    assert "a morning-slot run is starting" in ev.payload["error"]
+    popen.assert_not_called()
+
+
+def test_a_runner_that_has_exited_refuses_nothing(vault: Path) -> None:
+    with _ps_says(None), patch("scout.scripts.bootstrap_lock._pid_alive", return_value=False):
+        _start("briefing", pid=999999)
+        ev, popen = _start("briefing")
+    assert ev.kind == "oneoff.started"
+    popen.assert_called_once()
+
+
+def test_a_reused_pid_is_not_a_starting_run(vault: Path) -> None:
+    with _ps_says("/usr/bin/python3 some-other-program"):
+        _start("research", pid=os.getpid())
+        ev, popen = _start("research")
+    assert ev.kind == "oneoff.started"
+    popen.assert_called_once()
+
+
+def test_an_alive_pid_ps_can_t_read_counts_as_starting(vault: Path) -> None:
+    """Refusing a start is the safe side of a duplicate run."""
+    with _ps_says(None):
+        _start("research", pid=os.getpid())
+        ev, popen = _start("research")
+    assert (ev.kind, ev.payload["reason"]) == ("oneoff.failed", "run_starting")
+    popen.assert_not_called()
+
+
+def test_a_start_older_than_the_window_is_not_starting(vault: Path) -> None:
+    old = (_NOW - timedelta(minutes=40)).astimezone(ZoneInfo("UTC"))
+    row = {
+        "id": "x",
+        "ts": old.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "kind": "oneoff.started",
+        "source": "cli:schedule_run_once",
+        "payload": {"mode": "research-oneoff", "runner": "run-research.sh", "pid_spawned": os.getpid()},
+    }
+    log = vault / ".scout-logs" / f"schedule-events-{old:%Y-%m-%d}.jsonl"
+    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with _ps_says(f"/bin/bash {vault}/run-research.sh"):
+        ev, popen = _start("research")
+    assert ev.kind == "oneoff.started"
+    popen.assert_called_once()
+
+
 def test_refused_while_the_tick_lock_is_held(vault: Path) -> None:
     lock_path = vault / ".scout-state" / ".schedule-tick.lock"
     lock_path.touch()
