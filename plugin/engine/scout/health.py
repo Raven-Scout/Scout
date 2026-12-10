@@ -226,6 +226,9 @@ class OutcomeRow:
     sign_in_reason: str | None = None
     claude_ai_tools: int | None = None
     claude_ai_servers: int | None = None
+    # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
+    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
+    skip_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -373,6 +376,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
+        skip_reason=obj["skip_reason"] if obj.get("skip_reason") in BUDGET_SKIP_REASONS else None,
     )
 
 
@@ -383,6 +387,8 @@ _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
+# The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
+BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"})
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")

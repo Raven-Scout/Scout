@@ -147,6 +147,41 @@ def test_a_budget_skip_records_a_skipped_budget_row(vault: Path, runner: str) ->
     assert row["exit_code"] == 0
     # The budget skip releases the lock it took.
     assert not (vault / ".scout-logs" / ".scout-session.lock").exists()
+    # An engine that prints no skip_reason (an older one) leaves none: the scheduler treats it as final.
+    assert "skip_reason" not in row
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize(
+    ("code", "reason"), [(1, "cost_cap"), (2, "usage_limit"), (2, "rate_limit"), (2, "recent_failure")]
+)
+def test_a_budget_skip_records_why_the_check_said_no(vault: Path, runner: str, code: int, reason: str) -> None:
+    """The scheduler offers a budget-skipped slot again after a limit that lifts, never after a cost
+    cap the owner set (#919): the runner reads the check's reason into the ledger row."""
+    _script(
+        vault / "scripts" / "budget-check.sh",
+        f"#!/bin/bash\necho '[budget-check] words'\necho '[budget-check] skip_reason: {reason}'\nexit {code}\n",
+    )
+
+    result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT)
+
+    assert result.returncode == 0, result.stderr
+    assert not (vault / "session-ran").exists()
+    (row,) = _ledger(vault)
+    assert (row["outcome"], row["skip_reason"]) == ("skipped_budget", reason)
+    # The check's own lines still reach the run log.
+    log = "\n".join(p.read_text(encoding="utf-8") for p in (vault / ".scout-logs").glob("*.log"))
+    assert f"[budget-check] skip_reason: {reason}" in log and "[budget-check] words" in log
+    assert health.read_outcomes(vault)[0].skip_reason == reason
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_a_skip_reason_that_isnt_a_known_code_is_not_recorded(vault: Path, runner: str) -> None:
+    _script(vault / "scripts" / "budget-check.sh", "#!/bin/bash\necho '[budget-check] skip_reason: other'\nexit 1\n")
+
+    assert _run(vault, runner, SCOUT_FORCE_MODE=SLOT).returncode == 0
+    (row,) = _ledger(vault)
+    assert row["outcome"] == "skipped_budget" and "skip_reason" not in row
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

@@ -526,9 +526,9 @@ def _ended(at: _dt.datetime, outcome: str = "failed", failure_class: str = "auth
     )
 
 
-def _due(rows: list[OutcomeRow], *, now: _dt.datetime, fired: _dt.datetime = FIRED, budget_period=None, **slot_kwargs):
+def _due(rows: list[OutcomeRow], *, now: _dt.datetime, fired: _dt.datetime = FIRED, budget_backoff=None, **slot_kwargs):
     sched = Schedule({"b": _slot("b", **{**MORNING, **slot_kwargs})})
-    return st._compute_due_slots(sched, {"b": fired}, now, outcomes=lambda: rows, budget_period=budget_period)
+    return st._compute_due_slots(sched, {"b": fired}, now, outcomes=lambda: rows, budget_backoff=budget_backoff)
 
 
 @pytest.mark.parametrize(
@@ -564,6 +564,7 @@ def test_a_run_that_did_not_happen_is_offered_again(outcome: str, failure_class:
         ("failed", "timeout"),
         ("failed", "unknown"),
         ("failed", ""),
+        ("skipped_budget", ""),
         ("skipped_redundant", ""),
         ("skipped_gates", ""),
         ("skipped_sandbox", ""),
@@ -706,73 +707,105 @@ def _rate_limited(at: _dt.datetime, lifts: _dt.datetime, slot: str = "a") -> Out
     return dataclasses.replace(_ended(at, "failed", "rate_limited", slot=slot), resets_at=lifts)
 
 
-def test_a_budget_skip_is_offered_again_once_its_budget_window_has_passed() -> None:
-    """A run the budget gate skipped for spend is not tried again inside the window it was
-    skipped in, and is once that window has passed, inside the slot's missed window."""
+def _budget(at: _dt.datetime, reason: str | None, slot: str = "b") -> OutcomeRow:
+    import dataclasses
+
+    return dataclasses.replace(_ended(at, "skipped_budget", "", slot=slot), skip_reason=reason)
+
+
+HOUR = _dt.timedelta(hours=1)
+
+
+@pytest.mark.parametrize("reason", ["cost_cap", "token_cap", None])
+def test_a_budget_skip_for_a_cap_or_no_reason_is_never_offered_again(reason: str | None) -> None:
+    """The owner chose the cap (#919 review): a slot it skipped stays skipped. A row from a runner
+    that recorded no reason can't be told from one, so it is final too."""
     ended = FIRED + _dt.timedelta(minutes=1)
-    period = _dt.timedelta(hours=3)
-    rows = [_ended(ended, "skipped_budget", "")]
-    assert _due(rows, now=ended + period - _dt.timedelta(seconds=1), budget_period=lambda: period) == []
-    assert [c.attempt for c in _due(rows, now=ended + period, budget_period=lambda: period)] == [2]
-    # Without a budget window given, the budget check's default.
-    assert _due(rows, now=ended + _dt.timedelta(hours=4)) == []
-    assert [c.attempt for c in _due(rows, now=ended + _dt.timedelta(hours=5))] == [2]
+    for later in (st.REOFFER_GAP, 3 * HOUR, 5 * HOUR + _dt.timedelta(minutes=50)):
+        assert _due([_budget(ended, reason)], now=ended + later) == []
 
 
-def test_a_budget_skip_under_a_usage_limit_is_offered_again_when_the_limit_lifts() -> None:
-    """The ledger says when the usage limit holding the runs lifts: the skipped slot runs then,
-    not a budget window later."""
-    lifts = FIRED + _dt.timedelta(hours=1)
+def test_a_usage_limit_skip_is_offered_again_when_the_limit_lifts() -> None:
+    """The ledger says when the usage limit holding the runs lifts: the skipped slot runs then."""
+    lifts = FIRED + HOUR
     limit = _rate_limited(TARGET - _dt.timedelta(minutes=30), lifts)
-    skipped = _ended(FIRED + _dt.timedelta(minutes=1), "skipped_budget", "")
+    skipped = _budget(FIRED + _dt.timedelta(minutes=1), "usage_limit")
     assert _due([limit, skipped], now=lifts - _dt.timedelta(seconds=1)) == []
     assert [c.attempt for c in _due([limit, skipped], now=lifts)] == [2]
-    # A limit that lifted before the skip did not hold it: the budget window applies.
-    gone = _rate_limited(TARGET - _dt.timedelta(minutes=30), FIRED)
-    assert _due([gone, skipped], now=lifts) == []
     # A limit that lifts a minute after the skip still leaves the usual gap.
     soon = _rate_limited(TARGET - _dt.timedelta(minutes=30), skipped.finished_at + _dt.timedelta(minutes=1))
     assert _due([soon, skipped], now=skipped.finished_at + _dt.timedelta(minutes=5)) == []
     assert [c.attempt for c in _due([soon, skipped], now=skipped.finished_at + st.REOFFER_GAP)] == [2]
 
 
-def test_the_budget_window_is_read_once_and_only_for_a_budget_skip() -> None:
+def test_a_usage_limit_skip_the_ledger_names_no_reset_for_waits_like_a_rate_limit() -> None:
+    skipped = _budget(FIRED + _dt.timedelta(minutes=1), "usage_limit")
+    assert _due([skipped], now=skipped.finished_at + 2 * HOUR - _dt.timedelta(seconds=1)) == []
+    assert [c.attempt for c in _due([skipped], now=skipped.finished_at + 2 * HOUR)] == [2]
+
+
+@pytest.mark.parametrize(("reason", "waits"), [("rate_limit", 2), ("recent_failure", 1)])
+def test_a_backoff_skip_is_offered_again_after_the_budget_checks_backoff(reason: str, waits: int) -> None:
+    """The check backs off for twice its failure backoff after a rate limit, and for the backoff
+    after a failed run: the skipped slot is offered again once that has passed."""
+    skipped = _budget(FIRED + _dt.timedelta(minutes=1), reason)
+    backoff = _dt.timedelta(minutes=30)
+    after = skipped.finished_at + waits * backoff
+    assert _due([skipped], now=after - _dt.timedelta(seconds=1), budget_backoff=lambda: backoff) == []
+    assert [c.attempt for c in _due([skipped], now=after, budget_backoff=lambda: backoff)] == [2]
+    # Without a backoff given, the budget check's default.
+    assert [c.attempt for c in _due([skipped], now=skipped.finished_at + waits * HOUR)] == [2]
+
+
+def test_the_budget_backoff_is_read_once_and_only_for_a_backoff_skip() -> None:
     reads: list[int] = []
 
-    def period() -> _dt.timedelta:
+    def backoff() -> _dt.timedelta:
         reads.append(1)
-        return _dt.timedelta(hours=1)
+        return HOUR
 
     ended = FIRED + _dt.timedelta(minutes=3)
     sched = Schedule({key: _slot(key, **MORNING) for key in ("a", "b", "c")})
-    lock = [_ended(ended, "skipped_lock", "", slot="a")]
-    st._compute_due_slots(sched, {"a": FIRED}, ended + st.REOFFER_GAP, outcomes=lambda: lock, budget_period=period)
+    lock = [_ended(ended, "skipped_lock", "", slot="a"), _budget(ended, "cost_cap", slot="c")]
+    st._compute_due_slots(
+        sched, {"a": FIRED, "c": FIRED}, ended + st.REOFFER_GAP, outcomes=lambda: lock, budget_backoff=backoff
+    )
     assert reads == []
-    budget = [_ended(ended, "skipped_budget", "", slot=k) for k in ("b", "c")]
+    budget = [_budget(ended, "recent_failure", slot=k) for k in ("b", "c")]
     candidates = st._compute_due_slots(
-        sched, {"b": FIRED, "c": FIRED}, ended + _dt.timedelta(hours=1), outcomes=lambda: budget, budget_period=period
+        sched, {"b": FIRED, "c": FIRED}, ended + HOUR, outcomes=lambda: budget, budget_backoff=backoff
     )
     assert [(c.slot_key, c.attempt) for c in candidates] == [("a", 1), ("b", 2), ("c", 2)] and reads == [1]
 
 
 def test_budget_skips_count_toward_the_limit_of_two() -> None:
     ends = [FIRED + _dt.timedelta(minutes=m) for m in (1, 61, 121)]
-    rows = [_ended(at, "skipped_budget", "") for at in ends]
-    hour = _dt.timedelta(hours=1)
-    assert [c.attempt for c in _due(rows[:2], now=ends[1] + hour, fired=ends[1], budget_period=lambda: hour)] == [3]
-    assert _due(rows, now=ends[2] + hour, fired=ends[2], budget_period=lambda: hour) == []
+    rows = [_budget(at, "recent_failure") for at in ends]
+    assert [c.attempt for c in _due(rows[:2], now=ends[1] + HOUR, fired=ends[1])] == [3]
+    assert _due(rows, now=ends[2] + HOUR, fired=ends[2]) == []
 
 
-def test_the_default_budget_window_is_the_budget_checks() -> None:
+def test_a_cap_skip_ends_the_offers_for_that_target() -> None:
+    """A cost-capped run, then a Run now that lost the lock wait: the cap still holds."""
+    first = _budget(FIRED + _dt.timedelta(minutes=1), "cost_cap")
+    second = _ended(FIRED + _dt.timedelta(minutes=31), "skipped_lock", "")
+    assert _due([first, second], now=second.finished_at + HOUR, fired=second.finished_at) == []
+
+
+def test_the_reasons_offered_again_are_ones_the_ledger_can_hold() -> None:
+    from scout import health
     from scout.scripts import budget_check
 
-    assert _dt.timedelta(hours=budget_check.DEFAULT_WINDOW_HOURS) == st._DEFAULT_BUDGET_PERIOD
+    assert st.REOFFER_BUDGET_REASONS < health.BUDGET_SKIP_REASONS
+    assert {budget_check.USAGE_LIMIT, budget_check.RATE_LIMIT, budget_check.RECENT_FAILURE} == st.REOFFER_BUDGET_REASONS
+    assert budget_check.COST_CAP in health.BUDGET_SKIP_REASONS - st.REOFFER_BUDGET_REASONS
+    assert _dt.timedelta(minutes=budget_check.DEFAULT_FAILURE_BACKOFF_MIN) == st._DEFAULT_BUDGET_BACKOFF
 
 
-def test_budget_period_reads_the_vaults_budget_window(tmp_path: Path) -> None:
-    assert st._budget_period(tmp_path) == st._DEFAULT_BUDGET_PERIOD
-    (tmp_path / "scout-config.yaml").write_text("budget:\n  window_hours: 3\n", encoding="utf-8")
-    assert st._budget_period(tmp_path) == _dt.timedelta(hours=3)
+def test_budget_backoff_reads_the_vaults_failure_backoff(tmp_path: Path) -> None:
+    assert st._budget_backoff(tmp_path) == st._DEFAULT_BUDGET_BACKOFF
+    (tmp_path / "scout-config.yaml").write_text("budget:\n  failure_backoff_minutes: 20\n", encoding="utf-8")
+    assert st._budget_backoff(tmp_path) == _dt.timedelta(minutes=20)
 
 
 def test_a_budget_config_that_cannot_be_read_falls_back_to_the_default(
@@ -784,9 +817,69 @@ def test_a_budget_config_that_cannot_be_read_falls_back_to_the_default(
         raise ValueError(f"bad {tmp_path}")
 
     monkeypatch.setattr(budget_check, "load_config", boom)
-    assert st._budget_period(tmp_path) == st._DEFAULT_BUDGET_PERIOD
+    assert st._budget_backoff(tmp_path) == st._DEFAULT_BUDGET_BACKOFF
     err = capsys.readouterr().err
     assert "budget config not read: ValueError" in err and str(tmp_path) not in err
+
+
+# ---------------------------------------------------------------------------
+# _hold_reoffers: a slot offered again waits while another run is going
+# ---------------------------------------------------------------------------
+
+
+def _fire(keys_attempts: dict[str, int]) -> tuple[dict[str, Decision], dict[str, SlotCandidate]]:
+    import dataclasses
+
+    cands = {k: dataclasses.replace(_candidate(k, target=TARGET), attempt=a) for k, a in keys_attempts.items()}
+    return {k: Decision(action="fire") for k in cands}, cands
+
+
+def test_a_reoffer_waits_while_another_run_is_going() -> None:
+    """When a usage limit lifts, every slot it held is due at once: the second must not start under
+    the first, where it would lose the lock wait and spend an offer."""
+    decisions, cands = _fire({"a": 1, "b": 2, "c": 3})
+    assert st._hold_reoffers(decisions, cands, lambda: True) == ["b", "c"]
+    assert decisions == {
+        "a": Decision(action="fire"),
+        "b": Decision(action="wait", reason=st.REOFFER_WAIT),
+        "c": Decision(action="wait", reason=st.REOFFER_WAIT),
+    }
+    assert st._filter_winner_by_priority(Schedule({k: c.slot for k, c in cands.items()}), decisions) == "a"
+
+
+def test_a_reoffer_fires_when_no_run_is_going_and_busy_is_asked_only_for_one() -> None:
+    def unasked() -> bool:
+        raise AssertionError("asked whether a run is going")
+
+    first, cands = _fire({"a": 1})
+    assert st._hold_reoffers(first, cands, unasked) == [] and first == {"a": Decision(action="fire")}
+    again, cands = _fire({"b": 2})
+    assert st._hold_reoffers(again, cands, lambda: False) == [] and again == {"b": Decision(action="fire")}
+
+
+def test_run_busy_is_a_live_lock_or_a_runner_starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(st, "_live_run_mode", lambda _v: None)
+    monkeypatch.setattr(st, "_starting_run", lambda _l, _n: None)
+    assert st._run_busy(tmp_path, tmp_path, NOW) is False
+    monkeypatch.setattr(st, "_starting_run", lambda _l, _n: "b")
+    assert st._run_busy(tmp_path, tmp_path, NOW) is True
+    monkeypatch.setattr(st, "_live_run_mode", lambda _v: "")
+    assert st._run_busy(tmp_path, tmp_path, NOW) is True
+
+
+def test_usage_hold_until_names_its_caller_in_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scout import health
+
+    def boom(_vault: Path) -> list[OutcomeRow]:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(health, "read_outcomes", boom)
+    assert st._usage_hold_until(tmp_path, NOW, caller="schedule tick --explain") is None
+    assert "scout: schedule tick --explain: run ledger not read: RuntimeError" in capsys.readouterr().err
+    assert st._usage_hold_until(tmp_path, NOW) is None
+    assert "scout: run-once: run ledger not read" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

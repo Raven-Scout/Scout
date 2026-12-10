@@ -189,8 +189,15 @@ BUDGET_CHECK="$SCOUT_DIR/scripts/budget-check.sh"
 if [ -x "$BUDGET_CHECK" ]; then
     # SCOUT_BUDGET_SLOT: the back-offs read this slot's runtime's rows only (plan 2F.2), so a quota one
     # provider hit doesn't pause another's slots. An env var, not a flag, so an older engine just ignores it.
-    if ! SCOUT_BUDGET_SLOT="$MODE" "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
+    BUDGET_RC=0
+    BUDGET_OUT="$(SCOUT_BUDGET_SLOT="$MODE" "$BUDGET_CHECK" --verbose 2>&1)" || BUDGET_RC=$?
+    [ -n "$BUDGET_OUT" ] && printf '%s\n' "$BUDGET_OUT" >> "$LOG_FILE"
+    if [ "$BUDGET_RC" -ne 0 ]; then
         echo "=== Budget check: skipping this run ===" >> "$LOG_FILE"
+        # Why, from the check's `skip_reason:` line, for the skip's ledger row: the scheduler offers the slot
+        # again after a limit that lifts by itself, never after a cost cap. An older engine prints none.
+        SCOUT_SKIP_REASON="$(sed -n 's/^\[budget-check\] skip_reason: \([a-z_]*\)$/\1/p' <<<"$BUDGET_OUT" | tail -n 1)"
+        export SCOUT_SKIP_REASON
         scout_record_skip skipped_budget
         exit 0
     fi
@@ -343,6 +350,7 @@ if [ "$AGENT_RC" -eq 2 ] && [ "$SCOUT_AGENT_RUNTIME" = claude-code ]; then
     AGENT_EXEC=0
 elif [ "$AGENT_RC" -eq 4 ]; then
     echo "=== agent runtime $SCOUT_AGENT_RUNTIME: past its daily token ceiling — skipping this run ===" >> "$LOG_FILE"
+    export SCOUT_SKIP_REASON=token_cap  # a cap the owner set: the slot is not offered again
     scout_record_skip skipped_budget
     exit 0
 elif [ "$AGENT_RC" -ne 0 ]; then

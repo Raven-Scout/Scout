@@ -49,6 +49,13 @@ from scout.scripts.schedule_tick import (
 _FROZEN_NOW = datetime(2026, 5, 11, 8, 5, tzinfo=ZoneInfo("America/New_York"))
 
 
+@pytest.fixture(autouse=True)
+def _no_run_going(monkeypatch):
+    """A slot offered again waits while another run is going (_run_busy). The fakes here spawn PID 42,
+    which _starting_run would look up with ps on this machine: say no run is going unless a test says so."""
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: False)
+
+
 # Helper for synthesizing slots in tests.
 def _slot(
     key: str,
@@ -742,7 +749,7 @@ def _tick_at(tmp_path: Path, now: datetime) -> list[dict]:
 
 
 def _record_outcome(
-    tmp_path: Path, finished: datetime, outcome: str, failure_class: str, trigger: str = "schedule"
+    tmp_path: Path, finished: datetime, outcome: str, failure_class: str, trigger: str = "schedule", **extra: object
 ) -> None:
     """A run-outcomes.jsonl row as run-outcome.sh writes it."""
     row = {
@@ -754,6 +761,7 @@ def _record_outcome(
         "outcome": outcome,
         "failure_class": failure_class,
         "trigger": trigger,
+        **extra,
     }
     with (tmp_path / ".scout-logs" / "run-outcomes.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
@@ -909,7 +917,7 @@ def test_a_new_reason_for_the_same_target_is_reported(tmp_path, monkeypatch):
 
 def test_a_budget_skip_fires_again_after_the_usage_limit_lifts(tmp_path, monkeypatch):
     """A run the budget gate held back for a Claude usage limit runs once the limit lifts,
-    inside its missed window."""
+    inside its missed window. A run it held back for the owner's cost cap never does."""
     _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
     lifts = _FROZEN_NOW + timedelta(hours=1)
     limit = {
@@ -922,9 +930,33 @@ def test_a_budget_skip_fires_again_after_the_usage_limit_lifts(tmp_path, monkeyp
     }
     (tmp_path / ".scout-logs" / "run-outcomes.jsonl").write_text(json.dumps(limit) + "\n")
     assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
-    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "")
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", skip_reason="usage_limit")
     assert len(_tick_at(tmp_path, lifts - timedelta(minutes=5))) == 1
     assert [p.get("attempt") for p in _tick_at(tmp_path, lifts)] == [None, 2]
+
+
+@pytest.mark.parametrize("extra", [{"skip_reason": "cost_cap"}, {}])
+def test_a_cost_capped_or_unexplained_budget_skip_never_fires_again(tmp_path, monkeypatch, extra):
+    """The owner chose the cap; a row from an older runner names no reason and counts as a cap."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", **extra)
+    for minutes in (15, 60, 125, 230):
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+
+
+def test_a_reoffer_waits_while_another_run_holds_the_lock(tmp_path, monkeypatch):
+    """When a limit lifts, the slots it held run one after another, not under each other."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    busy = {"now": True}
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: busy["now"])
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=15))) == 1
+    completed = _events(tmp_path, "schedule.tick.completed")[-1]
+    assert completed["deferred"] == ["smoke-slot"] and completed["skipped"] == []
+    busy["now"] = False
+    assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=20))] == [None, 2]
 
 
 def _files(root: Path) -> dict[str, int]:
@@ -1000,6 +1032,10 @@ def test_explain_names_a_reported_skip_and_a_second_attempt(tmp_path, monkeypatc
     with patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW + timedelta(minutes=20)):
         due = explain()
     assert "]: due: fires now, its 08:00 run, attempt 2 (its run ended skipped_lock at 08:06)" in due
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: True)
+    with patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW + timedelta(minutes=20)):
+        held = explain()
+    assert "]: due: waits while another run is going or starting, its 08:00 run, attempt 2 (" in held
     assert "usage limit" not in due
 
 
