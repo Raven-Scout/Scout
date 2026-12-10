@@ -229,12 +229,21 @@ nonisolated enum RunOutcomeDisplay {
         return "\(DisplayName.slotKey(key)) skipped a run: the Mac was asleep or off at its time, and it's set to Skip."
     }
 
-    /// Whether a `slot.stale` finding is about a Skip schedule whose runs were
-    /// dropped because the Mac was asleep: the engine says so in its summary
-    /// (`health._schedule_findings`, held by `test_health_schedule.py`).
-    static func staleBecauseAsleep(_ finding: RunHealth.Finding) -> Bool {
-        finding.summary.contains("the Mac was asleep or off at their time, and it is set to Skip")
+    /// The engine's cause for a Skip schedule's runs dropped because the Mac
+    /// was asleep or off (`health.ASLEEP_SKIP_CAUSE`), on its
+    /// `slot.asleep_skipped` note and on a `slot.stale` it caused. The shared
+    /// doctor fixture carries both.
+    static let asleepSkipCause = "asleep_skip"
+
+    /// Whether a finding is about a Skip schedule whose runs were dropped
+    /// because the Mac was asleep or off.
+    static func becauseAsleep(_ finding: RunHealth.Finding) -> Bool {
+        finding.cause == asleepSkipCause
     }
+
+    /// A Skip schedule that hasn't run because the Mac keeps sleeping through
+    /// its time: what to do about it.
+    static let skipAsleepFix = "It's set to Skip, so a run the Mac is asleep or off for is skipped. Keep this Mac awake at its scheduled time, or set the schedule to Run late."
 
     /// "40 min", "5 hours", "3 days".
     static func age(_ seconds: TimeInterval) -> String {
@@ -392,6 +401,8 @@ nonisolated enum RunOutcomeDisplay {
             let name = DisplayName.slotKey(key)
             let line = slotLine(finding, now: now)
             switch kind {
+            case "stale" where becauseAsleep(finding):
+                plain = ("\(name): \(line)", skipAsleepFix)
             case "stale", "never_fired":
                 plain = ("\(name): \(line)", awakeFix)
             case "fired_silent":

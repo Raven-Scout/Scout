@@ -9,9 +9,9 @@ enum RunHealthSamples {
     static let now = try! Date("2026-11-17T12:00:00Z", strategy: .iso8601)
 
     static func finding(_ id: String, _ severity: String = "yellow", since: String? = nil,
-                        summary: String = "engine words") -> RunHealth.Finding {
+                        summary: String = "engine words", cause: String? = nil) -> RunHealth.Finding {
         RunHealth.Finding(id: id, severity: severity, since: since, summary: summary,
-                          fix: "Open Settings ▸ Engine.", source: "schedule")
+                          fix: "Open Settings ▸ Engine.", source: "schedule", cause: cause)
     }
 
     static func health(_ severity: DoctorReport.Severity, _ findings: [RunHealth.Finding]) -> RunHealth {
@@ -32,7 +32,8 @@ enum RunHealthSamples {
     static let unknownKind = finding("slot.too_slow:morning-briefing", "red", summary: "morning-briefing ran long.")
     /// A Skip schedule's run the engine dropped because the Mac was asleep (`health._asleep_skip_finding`).
     static let asleep = finding("slot.asleep_skipped:dreaming-evening", "note", since: "2026-11-17T08:00:00Z",
-                                summary: "dreaming-evening did not run at 2026-11-17T07:00:00Z: the Mac was asleep or off then, and the schedule is set to Skip.")
+                                summary: "dreaming-evening did not run at 2026-11-17T07:00:00Z: the Mac was asleep or off then, and the schedule is set to Skip.",
+                                cause: "asleep_skip")
 
     /// Every graced id first seen `minutes` before `now`.
     static func seen(_ ids: [String], minutesAgo minutes: Double) -> [String: Date] {

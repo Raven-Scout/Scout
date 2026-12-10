@@ -242,6 +242,10 @@ class Finding:
     log: str | None = None
     # When a usage-limit pause lifts (runs.paused only).
     until: datetime | None = None
+    # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
+    # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
+    # slot.stale whose runs were dropped that way).
+    cause: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -254,6 +258,7 @@ class Finding:
             "detail": self.detail,
             "log": self.log,
             "until": _iso_or_none(self.until),
+            "cause": self.cause,
         }
 
 
@@ -1765,6 +1770,8 @@ def last_tick_completed(vault: Path) -> datetime | None:
 # the run's time (schedule_tick.ASLEEP_REASON). Recorded as a slot.skipped event, never as a ledger row: no
 # run started.
 ASLEEP_SKIP_REASON = "mac-asleep"
+# The finding cause (Finding.cause) clients key their wording on, so a reworded summary never changes it.
+ASLEEP_SKIP_CAUSE = "asleep_skip"
 # How many daily event logs to look back through for those skips (a slot goes stale after two of its gaps).
 ASLEEP_SKIP_LOGS = 8
 # A dropped run is listed for this long after it was dropped.
@@ -2248,6 +2255,7 @@ def _schedule_findings(
                     ),
                     fix=_ASLEEP_STALE_FIX if skip is not None else _STALE_FIX,
                     source="schedule",
+                    cause=ASLEEP_SKIP_CAUSE if skip is not None else None,
                 )
             )
         # last-fire.json holds the dispatch or, usually, the session end (a
@@ -2290,6 +2298,7 @@ def _asleep_skip_finding(key: str, skip: AsleepSkip) -> Finding:
         summary=f"{key} did not run{when}: the Mac was asleep or off then, and the schedule is set to Skip.",
         fix=_ASLEEP_FIX,
         source="events",
+        cause=ASLEEP_SKIP_CAUSE,
     )
 
 

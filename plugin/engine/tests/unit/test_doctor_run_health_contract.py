@@ -41,6 +41,14 @@ slots:
     missed_window_hours: 4
     on_miss: skip
     cooldown_minutes: 0
+  dreaming-evening:
+    type: dreaming
+    runner: run-dreaming.sh
+    fires_at_local: "18:30"
+    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]
+    missed_window_hours: 4
+    on_miss: skip
+    cooldown_minutes: 0
 """
 
 
@@ -91,9 +99,15 @@ def _build_vault(root: Path) -> Path:
     # login. Its last fire is that last run's session end, 2 s before the ledger row's finished_at
     # (§13.1). weekly-research fired on its own Wednesday slot and left no outcome (slot.fired_silent).
     starts = (NOW - timedelta(hours=100), NOW - timedelta(hours=78), NOW - timedelta(hours=54))
+    # dreaming-evening is set to Skip and last ran five days ago, before the oldest briefing row (a yellow
+    # slot.stale): the Mac was asleep at its time since. The tick dropped last night's run (a slot.skipped event,
+    # reason mac-asleep), so the stale finding and the slot.asleep_skipped note both carry cause "asleep_skip",
+    # which clients word by.
+    dream = datetime(2026, 10, 6, 18, 30, tzinfo=UTC)
     fires = {
         "morning-briefing": _ts(starts[-1] + timedelta(seconds=60 - 2)),
         "weekly-research": _ts(datetime(2026, 10, 7, 14, 0, tzinfo=UTC)),
+        "dreaming-evening": _ts(dream + timedelta(seconds=60 - 2)),
     }
     (state / "last-fire.json").write_text(json.dumps({"schema_version": 1, "last_fire": fires}), encoding="utf-8")
     rows = []
@@ -111,6 +125,19 @@ def _build_vault(root: Path) -> Path:
                 "log": None,
             }
         )
+    rows.insert(
+        0,
+        {
+            "slot": "dreaming-evening",
+            "mode": "dreaming",
+            "started_at": int(dream.timestamp()),
+            "finished_at": int(dream.timestamp()) + 60,
+            "duration_s": 60,
+            "exit_code": 0,
+            "failure_class": "ok",
+            "log": None,
+        },
+    )
     # The newest failure's log survives, so its finding quotes the CLI's own error and links the log (#445).
     rows[-1]["log"] = "scout-2026-10-09_06-00.log"
     (logs / rows[-1]["log"]).write_text(
@@ -126,6 +153,24 @@ def _build_vault(root: Path) -> Path:
     }
     day = (NOW - timedelta(minutes=5)).date().isoformat()
     (logs / f"schedule-events-{day}.jsonl").write_text(json.dumps(tick) + "\n", encoding="utf-8")
+    dropped_at = datetime(2026, 10, 10, 20, 0, tzinfo=UTC)
+    asleep = {
+        "id": "y",
+        "ts": _ts(dropped_at),
+        "kind": "slot.skipped",
+        "source": "cli:schedule_tick",
+        "payload": {
+            "slot_key": "dreaming-evening",
+            "reason": "mac-asleep",
+            "slot_type": "dreaming",
+            "target_local": "2026-10-10T18:30:00+00:00",
+            "asleep_since_utc": "2026-10-10T17:00:00Z",
+            "asleep_until_utc": "2026-10-10T20:00:00Z",
+        },
+    }
+    (logs / f"schedule-events-{dropped_at.date().isoformat()}.jsonl").write_text(
+        json.dumps(asleep) + "\n", encoding="utf-8"
+    )
     # A headless engine's last self-update (#360): gives the app its "Updates" row (update.last).
     update_outcomes.append(
         v,
@@ -195,10 +240,16 @@ def test_the_fixture_exercises_the_contract_shape(tmp_path, monkeypatch):
     auth = next(f for f in rh["findings"] if f["id"] == "auth.expired")
     assert auth["detail"] == "OAuth token has expired"
     assert auth["log"] == "/Users/alex/Scout/.scout-logs/scout-2026-10-09_06-00.log"
-    assert all({"detail", "log", "until"} <= set(f) for f in rh["findings"])
+    assert all({"detail", "log", "until", "cause"} <= set(f) for f in rh["findings"])
     assert sorted(rh["slots"][0]) == ["key", "last_fire", "last_outcome", "type"]
     outcomes = [s["last_outcome"] for s in rh["slots"]]
-    assert len(outcomes) == 2 and sum(o is None for o in outcomes) == 1
+    assert len(outcomes) == 3 and sum(o is None for o in outcomes) == 1
+    # A Skip schedule the Mac slept through: both findings about it carry the cause clients word by.
+    by_id = {f["id"]: f for f in rh["findings"]}
+    assert by_id["slot.stale:dreaming-evening"]["cause"] == "asleep_skip"
+    assert by_id["slot.asleep_skipped:dreaming-evening"]["severity"] == "note"
+    assert by_id["slot.asleep_skipped:dreaming-evening"]["cause"] == "asleep_skip"
+    assert all(f["cause"] is None for i, f in by_id.items() if not i.endswith(":dreaming-evening"))
     assert "pytest" not in json.dumps(d)
 
 
