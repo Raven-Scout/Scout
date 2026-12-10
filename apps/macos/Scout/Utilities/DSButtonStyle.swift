@@ -227,15 +227,6 @@ extension View {
         focusable(false)
     }
 
-    /// Takes a control out of the Tab loop when `skips`: for a second copy
-    /// of a control that is already a Tab stop elsewhere on the same item,
-    /// so Tab doesn't stop twice for one link (UI audit T4). The pointer and
-    /// VoiceOver still reach it.
-    @ViewBuilder
-    func dsSkipsTab(_ skips: Bool) -> some View {
-        if skips { focusable(false) } else { self }
-    }
-
     /// The keyboard focus ring Scout draws itself: on a `dsField` and on a
     /// focusable container's current item. Buttons get the system's.
     func dsFocusRing(_ isFocused: Bool, cornerRadius: CGFloat = 6, outset: CGFloat = 2) -> some View {

@@ -1,9 +1,10 @@
 import Foundation
 
 /// An action item's context note, `<vault>/action-items/context/<TAG>.md`.
-/// The daily file keeps one line per item; this note holds its status,
-/// evidence and links, and goes into Full context / Launch Claude. Read only
-/// on an explicit action — never during the parse or the first paint.
+/// The daily file keeps one line per action item; this note holds its status,
+/// evidence and links, and goes into Full context / Launch Claude. Read when
+/// something asks for it (the action item's page, Copy, an agent session),
+/// never during the parse or a row's paint.
 nonisolated enum TaskContextNote {
     /// The `[#TAG]` recognition grammar: 2–8 of `[A-Z0-9]`, at least one
     /// letter. Checked here too, independent of the parser, so no other
