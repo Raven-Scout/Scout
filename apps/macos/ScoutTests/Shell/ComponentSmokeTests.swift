@@ -472,9 +472,64 @@ struct ComponentSmokeTests {
     func tableMeasuresEachCellOnce() async {
         let rows = (1...200).map { "| Row \($0) | The reason for row \($0) runs on a little | Alex |" }
         let blocks = MarkdownBodyBlock.blocks(from: "| A | B | C |\n|---|---|---|\n" + rows.joined(separator: "\n"))
-        MarkdownTableLayout.measureCount = 0
-        _ = await tableExtent(blocks, width: 600)
+        // The counter is this test's own, so tests running beside it do not add to it.
+        let counter = TableMeasureCounter()
+        _ = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).environment(\.tableMeasureCounter, counter)
+            .frame(width: 600), size: CGSize(width: 600, height: 700))
         let cells = 3 * 201
-        #expect(MarkdownTableLayout.measureCount <= cells * 4, "\(MarkdownTableLayout.measureCount) measurements for \(cells) cells")
+        #expect(counter.count <= cells * 4, "\(counter.count) measurements for \(cells) cells")
+    }
+
+    @Test("a table that fits its column sits in a disabled scroll view, one that overflows in an enabled one")
+    func tableScrollsOnlyWhenItOverflows() async {
+        let fits = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: Self.threeColumnTable).frame(width: 600),
+                                                 size: CGSize(width: 600, height: 700))
+        #expect(fits.contains { $0.identifier == "markdown-table-fits" }, "\(fits.map(\.description).joined(separator: "\n"))")
+        #expect(!fits.contains { $0.identifier == "markdown-table-scrolls" })
+        let word = String(repeating: "w", count: 80)
+        let wide = MarkdownBodyBlock.blocks(from: "| One | Two |\n|---|---|\n| \(word) | b |")
+        let over = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: wide).frame(width: 200),
+                                                 size: CGSize(width: 200, height: 700))
+        #expect(over.contains { $0.identifier == "markdown-table-scrolls" }, "\(over.map(\.description).joined(separator: "\n"))")
+        #expect(!over.contains { $0.identifier == "markdown-table-fits" })
+    }
+
+    @Test("each cell's text is one accessibility element, not two")
+    func cellTextIsOneElement() async {
+        let word = String(repeating: "w", count: 30)
+        let blocks = MarkdownBodyBlock.blocks(from: "| One | Two |\n|---|---|\n| Keep the current supplier \(word) | Alex |")
+        let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: 600))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.filter { ($0.label + " " + $0.value).contains("Keep the current supplier") }.count == 1, "\(dump)")
+        #expect(nodes.filter { ($0.label + " " + $0.value).contains(word) }.count == 1, "\(dump)")
+    }
+
+    @Test("a table's rows are measured again when the reading style changes")
+    func tableRemeasuresWhenTheReadingStyleChanges() async throws {
+        let blocks = MarkdownBodyBlock.blocks(from: "| One | Two |\n|---|---|\n| Keep the current supplier for another quarter | Alex |")
+        func rootView(_ reading: MarkdownBodyView.Reading) -> some View {
+            MarkdownBodyView(blocks: blocks, reading: reading).frame(width: 300)
+        }
+        let host = NSHostingView(rootView: rootView(.standard))
+        host.frame = CGRect(x: 0, y: 0, width: 300, height: 700)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        func cellHeight() async -> CGFloat? {
+            await AccessibilityTree.nodes(in: host).first { $0.value.contains("Keep the current") }?.frame.height
+        }
+        let standard = try #require(await cellHeight())
+        host.rootView = rootView(.page)
+        let page = try #require(await cellHeight())
+        #expect(page > standard, "standard \(standard), page \(page)")
+    }
+
+    @Test("the layout's cache key follows the text size and the reading style")
+    func tableLayoutKeyFollowsSizeAndReading() {
+        let key = MarkdownTableView.layoutKey
+        #expect(key(1, .standard) != key(1.25, .standard))
+        #expect(key(1, .standard) != key(1, .page))
+        #expect(key(1, .page) == key(1, .page))
     }
 }

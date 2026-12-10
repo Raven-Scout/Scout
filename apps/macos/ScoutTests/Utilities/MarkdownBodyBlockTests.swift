@@ -550,4 +550,24 @@ struct MarkdownBodyBlockTableTests {
             .table(headers: ["B"], rows: [["2"]]),
         ])
     }
+
+    @Test func aRowEndsAtAHeadingAQuoteAListAFenceOrARule() {
+        let head = "| A |\n|---|\n| 1 |\n"
+        #expect(MarkdownBodyBlock.blocks(from: head + "## A | B") == [
+            .table(headers: ["A"], rows: [["1"]]), .heading(level: 2, text: "A | B"),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "> a | b") == [
+            .table(headers: ["A"], rows: [["1"]]), .quote(kind: nil, title: nil, text: "a | b"),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "- x | y") == [
+            .table(headers: ["A"], rows: [["1"]]), .list([MarkdownListItem(marker: nil, text: "x | y")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "- [ ] x | y") == [
+            .table(headers: ["A"], rows: [["1"]]), .tasks([MarkdownTask(checked: false, text: "x | y")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "```sh | x\nls\n```") == [
+            .table(headers: ["A"], rows: [["1"]]), .code(language: "sh | x", code: "ls"),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "---") == [.table(headers: ["A"], rows: [["1"]]), .prose("---")])
+    }
 }

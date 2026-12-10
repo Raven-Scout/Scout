@@ -333,6 +333,15 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     /// `---`, `:---`, `:---:`, `---:`: one cell of a delimiter row.
     private static let delimiterCellRe = try! NSRegularExpression(pattern: #"^:?-+:?$"#)
 
+    /// A line that continues a table: it has a pipe and is not a heading, a quote, a list or task item, a
+    /// fence or a rule, each of which ends the table and keeps its own block type.
+    private static func isTableRow(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.contains("|") && !trimmed.hasPrefix("```") && !isRule(trimmed)
+            && quoteContent(of: line) == nil && heading(in: line) == nil
+            && task(in: line) == nil && listItem(in: line) == nil
+    }
+
     /// The table starting at `lines[start]` and the index of the first line after it, or nil when the next
     /// line is not a delimiter row of the header's width (the `|` line is then prose).
     private static func parseTable(in lines: [String], at start: Int) -> (MarkdownBodyBlock, Int)? {
@@ -347,7 +356,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         else { return nil }
         var rows: [[String]] = []
         var end = start + 2
-        while end < lines.count, lines[end].contains("|") {
+        while end < lines.count, isTableRow(lines[end]) {
             var cells = tableCells(of: lines[end])
             if cells.count > headers.count { cells.removeLast(cells.count - headers.count) }
             while cells.count < headers.count { cells.append("") }
