@@ -221,8 +221,23 @@ def test_a_tree_too_big_to_look_through_is_refused(
         (big / f"{n}.md").write_text("")
     monkeypatch.setattr(hook_paths, "MAX_REMOVAL_ENTRIES", 200)
     hook_paths.begin_removal_walks()
-    assert hook_paths.removes_protected(big, vault, dict(os.environ)) == hook_paths.TOO_MANY
-    assert hook_paths.TOO_MANY in _denied(_bash(vault, f"rm -rf {big}"))
+    assert hook_paths.removes_protected(big, vault, dict(os.environ)) == hook_paths.TOO_BIG
+    reason = _denied(_bash(vault, f"rm -rf {big}"))
+    # Round 4, item 2: splitting the command wouldn't help; a narrower path would.
+    assert hook_paths.TOO_BIG in reason and "narrower" in reason and "Split it" not in reason
+
+
+def test_the_walk_checks_the_clock_per_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of #985, round 4, item 3: many empty folders read few entries, so the clock is also looked at before
+    each folder: past the deadline no further folder is read."""
+    for n in range(5):
+        (tmp_path / "top" / f"d{n}").mkdir(parents=True)
+    hook_paths.begin_removal_walks()
+    read: list[str] = []
+    real = os.scandir
+    monkeypatch.setattr(hook_paths.os, "scandir", lambda p: read.append(p) or real(p))
+    assert hook_paths._walk_levels(str(tmp_path / "top"), 0.0) == hook_paths.TOO_BIG
+    assert read == []
 
 
 def test_many_spellings_of_one_big_tree_cost_one_walk(
@@ -275,7 +290,8 @@ def test_an_unresolved_command_word_in_a_big_folder_stays_allowed(
     body = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(code)}
     base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
     out = gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN})
-    assert out is None or hook_paths.TOO_MANY not in out["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = "" if out is None else out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert hook_paths.TOO_MANY not in reason and hook_paths.TOO_BIG not in reason
     tmp = {os.path.realpath(p) for p in ("/tmp", tempfile.gettempdir())}
     assert not [f for f in walked if os.path.realpath(f) in {str(code), *tmp}]
 
@@ -297,13 +313,6 @@ def test_the_broker_commit_check_does_not_walk(vault: Path, code: Path) -> None:
         "python3 -c \"import shutil; shutil.move('{C}', '/tmp/gone')\"",
         "python3 -c \"from pathlib import Path; Path('code').rename('/tmp/gone')\"",
         "python3 -c \"from pathlib import Path; Path('{C}').replace('/tmp/gone')\"",
-        "python3 -c \"import os; d = '{C}'; os.rename(d, '/tmp/gone')\"",  # through a variable
-        "python3 -c \"import os; d = 'code'; os.rename(d, 'gone')\"",  # a bare name through a variable (round 3)
-        # Its argv (round 3, F3): python's, node's process.argv, ruby's and perl's ARGV.
-        "python3 -c \"import os, sys; os.rename(sys.argv[1], 'gone')\" code",
-        "node -e \"require('fs').renameSync(process.argv[1], 'gone')\" code",
-        "ruby -e \"File.rename(ARGV[0], 'gone')\" code",
-        "perl -e \"rename \\$ARGV[0], 'gone'\" code",
         "node -e \"require('fs').renameSync('{C}', '/tmp/gone')\"",
         "node -e \"require('fs').rmSync('code', {{recursive: true}})\"",
         "ruby -e \"File.rename('{C}', '/tmp/gone')\"",
@@ -314,11 +323,65 @@ def test_the_broker_commit_check_does_not_walk(vault: Path, code: Path) -> None:
 def test_an_inline_program_that_moves_or_removes_a_folder_holding_one_is_denied(
     vault: Path, code: Path, program: str
 ) -> None:
-    """Review of #985, round 2, item 1: a program's path literals are judged as removed when it removes or moves
-    anything, as `mv`/`rm -rf` of them would be."""
+    """Review of #985, round 2, item 1: what a program's removing call takes as a literal is judged as removed, as
+    `mv`/`rm -rf` of it would be: a bare repository up to three levels below it is found."""
     body = {"tool_name": "Bash", "tool_input": {"command": program.format(C=code)}, "cwd": str(code.parent)}
     base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
     assert ".git" in _denied(gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}))
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "python3 -c \"import shutil; shutil.rmtree('{E}')\"",
+        "python3 -c \"import os; d = '{E}'; os.rename(d, '/tmp/gone')\"",  # through a variable
+        "python3 -c \"import os; d = 'elsewhere'; os.rename(d, 'gone')\"",  # a bare name through one (round 3)
+        "python3 -c \"import os, shutil; shutil.rmtree(os.path.join('{T}', 'elsewhere'))\"",
+        # Its argv (round 3, F3): python's, node's process.argv, ruby's and perl's ARGV.
+        "python3 -c \"import os, sys; os.rename(sys.argv[1], 'gone')\" elsewhere",
+        "node -e \"require('fs').renameSync(process.argv[1], 'gone')\" elsewhere",
+        "ruby -e \"File.rename(ARGV[0], 'gone')\" elsewhere",
+        "perl -e \"rename \\$ARGV[0], 'gone'\" elsewhere",
+    ],
+)
+def test_a_program_naming_a_folder_that_holds_a_linked_git_dir_is_denied(
+    vault: Path, linked: Path, program: str
+) -> None:
+    """Review of #985, rounds 3 and 4: a string a removing program names but doesn't take as a literal (a
+    variable's value, a join part, an argv word) is denied when a git dir a worktree's `.git` file names is in it,
+    however deep."""
+    top = linked.parent.parent
+    body = {"tool_name": "Bash", "tool_input": {"command": program.format(E=linked.parent, T=top)}, "cwd": str(top)}
+    base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
+    assert ".git" in _denied(gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}))
+
+
+@pytest.fixture
+def scratch_tmp(tmp_path: Path) -> Path:
+    """A stand-in for /tmp holding what Claude Code leaves there: ``claude-<uid>/bash-edit-diff/<id>/`` with a
+    ``HEAD``, ``objects`` and ``refs``, three levels down, shaped like a git dir no checkout links to."""
+    root = tmp_path / "tmproot"
+    diff = root / "claude-501" / "bash-edit-diff" / "abc123"
+    for name in ("objects", "refs"):
+        (diff / name).mkdir(parents=True)
+    (diff / "HEAD").write_text("0123abcd\n")
+    return root.resolve()
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "python3 -c \"import os; os.remove(os.path.join('{T}', 'x.json'))\"",
+        "python3 -c \"import shutil, tempfile; d = tempfile.mkdtemp(dir='{T}'); shutil.rmtree(d)\"",
+        "node -e \"const p = require('path').join('{T}', 'x.json'); require('fs').unlinkSync(p)\"",
+        'python3 -c "import os, sys; os.remove(sys.argv[1])" {T}/x.json',
+    ],
+)
+def test_a_program_naming_tmp_only_as_a_base_passes(vault: Path, linked: Path, scratch_tmp: Path, program: str) -> None:
+    """Review of #985, round 4, item 1: a join base or `dir=` isn't what the program removes, so a git-shaped
+    scratch folder three levels below it (Claude Code's bash-edit-diff) doesn't refuse it, as main doesn't."""
+    assert hook_paths.holds_bare_repository(scratch_tmp) == hook_paths.GIT_DIR  # the walk would find it
+    assert _bash(vault, program.format(T=scratch_tmp)) is None
 
 
 @pytest.mark.parametrize(

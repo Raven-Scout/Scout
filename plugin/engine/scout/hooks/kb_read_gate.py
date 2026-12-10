@@ -78,6 +78,7 @@ from scout.kb.live_run import (
     MATCH,
     MATCH_FOLDER,
     MATCH_NAME,
+    NAMES,
     PREFIX,
     TREE,
     FoundWrite,
@@ -307,6 +308,14 @@ def _deny_too_many(form: str) -> str:
     return (
         f"{MARK} This shell command names more files than Scout's gate checks in one call ({form}). Split it into "
         "smaller commands."
+    )
+
+
+def _deny_too_big(form: str) -> str:
+    return (
+        f"{MARK} This command removes or moves a folder with more below it than Scout's gate can look through for "
+        f"a git repository in one call ({form}). Splitting the command doesn't help: name a narrower folder, the "
+        "files or subfolders you mean to remove or move."
     )
 
 
@@ -568,6 +577,7 @@ def _deny_skip_form(form: str) -> str:
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
+        hp.TOO_BIG: _deny_too_big,
         hp.UNRESOLVED: _deny_unresolved,
         hp.LINKS_UNSEEN: _deny_links_unseen,
         hp.INLINE_WRITE: _deny_inline_write,
@@ -970,6 +980,7 @@ def _decide_bash(
             FOLLOWS: hook_paths.follows_links_protected,
             PREFIX: hook_paths.prefix_write_protected,
             HOLDS: lambda path, _vault, env: hook_paths.holds_bare_repository(path, env),
+            NAMES: lambda path, vault, env: hook_paths.names_linked_git_dir(path, env, vault),
         }.get(str(removes), removal_of if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)

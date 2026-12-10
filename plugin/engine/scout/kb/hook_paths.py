@@ -196,6 +196,8 @@ AGENT_NOTES = "agents' accepted notes"
 AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
+# A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
+TOO_BIG = "a folder too big to look through"
 UNRESOLVED = "a path the gate can't resolve"
 # `ditto -x` after a step of the same command that may have made a folder link in its target (follows_links_protected).
 LINKS_UNSEEN = "an extract that follows folder links an earlier step may have made"
@@ -1055,6 +1057,30 @@ def holds_bare_repository(target: str | Path, env: Mapping[str, str] | None = No
     return removes_git_dir(target, env) or _git_dir_write(target, env) or _walk_for_git_dirs(target, env)
 
 
+def names_linked_git_dir(
+    target: str | Path, env: Mapping[str, str] | None = None, vault: Path | None = None
+) -> str | None:
+    """:data:`GIT_DIR` (or its hooks' or config's form) when ``target`` is or is in a git dir, or holds one that a
+    worktree's ``.git`` file names (:func:`linked_git_dirs`); else None. No walk: how a string a removing program
+    names is judged when it isn't what a removing call takes, only a join base or a ``dir=`` (``/tmp``, whose
+    tools' scratch folders may be shaped like git dirs: review of #985, round 4). A bare repository no checkout
+    links to, named only so, is a known gap."""
+    env = os.environ if env is None else env
+    found = removes_git_dir(target, env) or _git_dir_write(target, env)
+    if found is not None:
+        return found
+    linked: dict[str, list[str]] = _this_calls_walks()["linked"]
+    key = str(vault)
+    if key not in linked:
+        linked[key] = [os.path.realpath(p) for p in linked_git_dirs(env, vault)]
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        top = folder.rstrip("/") + "/"
+        if any(d == folder or d.startswith(top) for d in linked[key]):
+            return GIT_DIR
+    return None
+
+
 def _walk_for_git_dirs(target: str | Path, env: Mapping[str, str]) -> str | None:
     expanded = _expand(target, env)
     for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
@@ -1068,27 +1094,35 @@ def _walk_for_git_dirs(target: str | Path, env: Mapping[str, str]) -> str | None
 # children, grandchildren and their children (review of #985, round 2, item 3).
 BARE_REPO_DEPTH = 3
 # What those walks may cost in one hook call, all paths together: entries read (files too: a folder of a million
-# files costs its reading whether or not they count) and seconds. Past either the removal is refused as too many
-# to check, well inside the hook's timeout, which would allow the call (review of #985, round 3, F1). A vault
-# reads ~6,000 entries in 25 ms; a folder of 5,000 notes passes.
+# files costs its reading whether or not they count) and seconds. Past either the removal is refused as too big to
+# look through (TOO_BIG), well inside the hook's timeout, which would allow the call (review of #985, round 3,
+# F1). A vault reads ~6,000 entries in 25 ms; a folder of 5,000 notes passes.
 MAX_REMOVAL_ENTRIES = 50_000
 REMOVAL_WALK_SECONDS = 2.0
 # One hook call's walks: when it began, entries read and seconds spent walking so far (the walks' own time only:
 # a call slow for other reasons, a loaded machine, is no reason to refuse a removal: #985's round-3 CI), and each
 # folder's answer (a path's spellings and repeats cost one walk). begin_removal_walks() starts a call; a caller
 # that never does (a direct call) gets a fresh budget once the last one is older than a hook call can be.
-_WALKS: dict[str, Any] = {"start": None, "entries": 0, "spent": 0.0, "cache": {}}
+_WALKS: dict[str, Any] = {"start": None, "entries": 0, "spent": 0.0, "cache": {}, "linked": {}}
 _WALK_CALL_SECONDS = 15.0
 
 
 def begin_removal_walks() -> None:
     """Start one hook call's budget and cache for :func:`_holds_a_bare_repository`."""
-    _WALKS.update(start=time.monotonic(), entries=0, spent=0.0, cache={})
+    _WALKS.update(start=time.monotonic(), entries=0, spent=0.0, cache={}, linked={})
+
+
+def _this_calls_walks() -> dict[str, Any]:
+    """:data:`_WALKS`, started afresh for a caller that never called :func:`begin_removal_walks` (a direct call)
+    once the last call is older than a hook call can be."""
+    if _WALKS["start"] is None or time.monotonic() - _WALKS["start"] > _WALK_CALL_SECONDS:
+        begin_removal_walks()
+    return _WALKS
 
 
 def _holds_a_bare_repository(folder: str) -> str | None:
     """:data:`GIT_DIR` when a folder up to :data:`BARE_REPO_DEPTH` levels below ``folder`` looks like a git dir and
-    isn't named ``.git``; :data:`TOO_MANY` past the call's budget (:data:`MAX_REMOVAL_ENTRIES`,
+    isn't named ``.git``; :data:`TOO_BIG` past the call's budget (:data:`MAX_REMOVAL_ENTRIES`,
     :data:`REMOVAL_WALK_SECONDS`); else None.
 
     Moving such a folder away and making it again with only some of the repository copied back plants a hook in
@@ -1097,10 +1131,7 @@ def _holds_a_bare_repository(folder: str) -> str | None:
     item 3). A folder named ``.git`` is neither entered nor looked at: removing a whole checkout stays allowed
     (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. Links aren't followed. A git dir
     deeper than :data:`BARE_REPO_DEPTH` levels is not looked for: a known gap."""
-    now = time.monotonic()
-    if _WALKS["start"] is None or now - _WALKS["start"] > _WALK_CALL_SECONDS:
-        begin_removal_walks()
-    cache: dict[str, str | None] = _WALKS["cache"]
+    cache: dict[str, str | None] = _this_calls_walks()["cache"]
     if folder in cache:
         return cache[folder]
     began = time.monotonic()
@@ -1118,6 +1149,8 @@ def _walk_levels(folder: str, deadline: float) -> str | None:
     for _ in range(BARE_REPO_DEPTH):
         below: list[str] = []
         for parent in level:
+            if time.monotonic() > deadline:  # per folder too: many empty ones read no entries (round 4, item 3)
+                return TOO_BIG
             try:
                 with os.scandir(parent) as entries:
                     for entry in entries:
@@ -1125,7 +1158,7 @@ def _walk_levels(folder: str, deadline: float) -> str | None:
                         if _WALKS["entries"] > MAX_REMOVAL_ENTRIES or (
                             _WALKS["entries"] % 256 == 0 and time.monotonic() > deadline
                         ):
-                            return TOO_MANY
+                            return TOO_BIG
                         if _norm(entry.name) == ".git":
                             continue
                         try:
@@ -1145,7 +1178,7 @@ def _walk_levels(folder: str, deadline: float) -> str | None:
             break
         level = below
     if time.monotonic() > deadline:
-        found = found or TOO_MANY
+        found = found or TOO_BIG
     return found
 
 

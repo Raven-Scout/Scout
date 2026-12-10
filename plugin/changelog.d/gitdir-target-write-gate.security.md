@@ -12,9 +12,11 @@
   a `commondir` file), or to anything below one, wherever it is; an extract into a folder that holds one; and
   moving or removing a folder that holds one up to three levels down, which could make it again with a hook
   planted (a whole checkout, whose git dir is its `.git`, may still be removed). That look is capped per call
-  at 50,000 entries read and 2 seconds, past which the removal is refused, so a folder of a few thousand notes
-  may still be moved. That goes for `mv`, `rm`, macOS `trash` and for an inline program that renames or
-  removes anything (Python's `os.rename`/`shutil.rmtree`, Node's `renameSync`/`rmSync`, Ruby's
-  `File.rename`/`FileUtils`, Perl's `rename`): each string it holds that could be a path, and each word passed
-  to it, is checked for a git dir in or below it. The engine-change flow is unchanged: its clones have their
-  own `.git` folder, which git itself writes in.
+  at 50,000 entries read and 2 seconds, past which the removal is refused as a folder too big to look through
+  (name a narrower one), so a folder of a few thousand notes may still be moved. That goes for `mv`, `rm`,
+  macOS `trash` and for what an inline program that renames or removes anything takes as a literal (Python's
+  `os.rename`/`shutil.rmtree`, Node's `renameSync`/`rmSync`, Ruby's `File.rename`/`FileUtils`, Perl's
+  `rename`). Its other strings that could be a path, and each word passed to it, are refused only when they are
+  or are in a git dir, or hold one a `.git` file names, so a program that removes a file it builds from `/tmp`
+  still runs. The engine-change flow is unchanged: its clones have their own `.git` folder, which git itself
+  writes in.

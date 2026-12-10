@@ -1823,6 +1823,11 @@ FOLLOWS = "follows"
 # judged only for a git dir in it or at it (scout.kb.hook_paths.holds_bare_repository), never as the removal of a
 # protected folder, so naming the vault's top and removing a file in it passes (review of #985, round 3, F2).
 HOLDS = "holds"
+# NAMES: any other string such a program names (a join base, a `dir=`, a variable's value, an argv word): judged
+# without a walk, only for a git dir at it or in it, or one a worktree's `.git` file names below it
+# (scout.kb.hook_paths.names_linked_git_dir). HOLDS is kept for what a removing call itself takes, a literal as
+# its first argument (review of #985, round 4: `os.remove(os.path.join('/tmp', 'x'))` walked /tmp).
+NAMES = "names"
 
 
 @dataclass(frozen=True)
@@ -2273,18 +2278,38 @@ def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] 
         for lit in pattern.finditer(joined):
             if not any(ch.isspace() for ch in lit[1]) and hook_paths.protected_token(lit[1]):
                 return hook_paths.INLINE_WRITE
-    # A program that removes or moves: what it takes is a guess (`d = 'code'; os.rename(d, 'gone')`, its argv), so
-    # every string it holds and every argv word is judged for a git dir at it, in it or up to three levels below
-    # it (HOLDS), as `mv`/`rm -rf` of it would be (review of #985, rounds 2 and 3). Not as the removal of a
+    # A program that removes or moves: what a call takes as a literal is judged for a git dir at it, in it or up to
+    # three levels below it (HOLDS), as `mv`/`rm -rf` of it would be (review of #985, rounds 2 and 3). What else it
+    # may take is a guess (`d = 'code'; os.rename(d, 'gone')`, its argv), so every other string it holds and every
+    # argv word is judged without a walk (NAMES): a git dir at it or in it, or one a worktree's `.git` file names
+    # below it. A join base like `/tmp` is no removal of /tmp (round 4). Neither is judged as the removal of a
     # protected folder: a program that names the vault's top and removes a file in it passes (round 3, F2). A
     # name without a `/` counts only when it is there in the folder the program runs in. Last, so a write the
     # checks above refuse keeps their wording.
     if _PROGRAM_REMOVES.search(joined) is not None:
+        taken = _removal_targets(joined)
         for path in _removal_candidates(joined, argv, cwd, written):
-            found = _check(path, HOLDS, cwd)
+            found = _check(path, HOLDS if path in taken else NAMES, cwd)
             if found is not None:
                 return found
     return None
+
+
+# A literal a removing call takes itself: its first argument (`shutil.rmtree('code')`, `rename 'C', …`), or the
+# path a pathlib call is made on (`Path('code').rename(…)`).
+_TAKEN_LITERAL = re.compile(r"""\s*\(?\s*(['"])([^'"\s]+)\1""")
+_PATH_TAKEN = re.compile(r"""\bPath\s*\(\s*(['"])([^'"\s]+)\1\s*\)\s*\.\s*(?:rename|replace|unlink|rmdir)\s*\(""")
+
+
+def _removal_targets(program: str) -> set[str]:
+    """The literals a removing program's calls take as what they remove or move (:data:`_TAKEN_LITERAL`): those
+    are walked for a git dir below (HOLDS); its other strings only looked at (NAMES)."""
+    out = {m[2] for m in _PATH_TAKEN.finditer(program)}
+    for m in _PROGRAM_REMOVES.finditer(program):
+        taken = _TAKEN_LITERAL.match(program, m.end())
+        if taken is not None:
+            out.add(taken[2].strip())
+    return out
 
 
 def _program_argv(words: list[str], program: str) -> list[str]:
