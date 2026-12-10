@@ -644,7 +644,7 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("at the minimum window the item page's bar ends above the status bar")
+    @Test("at the minimum window the item page's bar and the Undo toast end above the status bar")
     func theItemPageBarClearsTheStatusBar() async throws {
         try await KeyWindowGate.run {
             let (vault, _, _) = try await pageVault()
@@ -674,6 +674,23 @@ extension FocusContainerWindowTests {
             // Screen coordinates, y up: Done's bottom edge is at or above the strip's top edge.
             #expect(done.frame.minY >= status.frame.maxY - 0.5,
                     "Done \(done.frame) runs under the status bar \(status.frame):\n\(dump)")
+            // The Undo toast, after a write, clears the strip too: its capsule (the Undo button and 9 pt of
+            // padding under it) ends at or above the strip's top edge.
+            vault.state.vaultUndo.register(UndoStep(actionName: "Mark Done", undo: {}, redo: {}), with: nil) {}
+            var undo: AccessibilityTree.Node?
+            for _ in 0..<20 {
+                shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                undo = shown.first { $0.role == "AXButton" && $0.label == "Undo" && $0.frame != .zero }
+                if undo != nil { break }
+                try await settle(100)
+            }
+            // Where it rests, after its slide in from the bottom.
+            try await settle(400)
+            shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            undo = shown.first { $0.role == "AXButton" && $0.label == "Undo" && $0.frame != .zero }
+            let toast = try #require(undo, "no Undo toast:\n\(shown.map { "\($0.description) \($0.frame)" }.joined(separator: "\n"))")
+            #expect(toast.frame.minY - 9 >= status.frame.maxY - 0.5,
+                    "the Undo toast \(toast.frame) runs under the status bar \(status.frame)")
             // The crumbs run root › section › page from the left, no gap after the root.
             let back = try #require(shown.first { $0.role == "AXButton" && $0.label == "Back" }, "no Back:\n\(dump)")
             let onRow = shown.filter { abs($0.frame.midY - back.frame.midY) < 6 }

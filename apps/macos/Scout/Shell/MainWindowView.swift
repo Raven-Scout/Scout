@@ -83,7 +83,9 @@ struct MainWindowView: View {
             .background(PaperBackdrop())
             .environmentObject(appState.vaultUndo)
             .overlay(alignment: .bottomTrailing) {
+                // An overlay is outside the column's safe-area padding: it clears the status bar the same way.
                 WriteFeedbackOverlay(controller: appState.vaultUndo)
+                    .padding(.bottom, Self.statusBarClearance(bar: statusBarHeight, inherited: inheritedBottomInset))
             }
             .sheet(isPresented: upgradeSheetPresented) {
                 EngineUpgradeSheet(
