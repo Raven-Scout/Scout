@@ -417,15 +417,16 @@ def build_rules(
     # could read it could send; its pushes and clones go through the broker, outside the sandbox. ssh still reads
     # its config, known hosts and the public keys, allowed back below (after the carve-outs, with the deny's own
     # operation, as the secrets' are). ~/.config/gh stays readable: every `gh` call reads hosts.yml.
-    for home in hook_paths.homes(env):
-        for rel in hook_paths.CREDENTIAL_TREES:
-            secrets += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(home / rel), env)]
-            # Listing the folder itself shows names, not keys, as the hook layer allows (`ls ~/.ssh`, `find ~/.ssh`
-            # without -exec): the ~/.scout-secrets pattern. A folder below it (~/.gnupg/private-keys-v1.d) stays
-            # unlistable, which only fails closed.
-            readable += [Rule("allow", "file-read-data", "literal", form) for form in _forms(str(home / rel), env)]
-        for rel in hook_paths.CREDENTIAL_FILES:
-            secrets += [Rule("deny", "file-read-data", "literal", form) for form in _forms(str(home / rel), env)]
+    # Also where a variable in the run's environment moves one ($AWS_CONFIG_FILE, $GNUPGHOME, $KUBECONFIG …).
+    for store, is_tree in hook_paths.credential_stores(env):
+        if not is_tree:
+            secrets += [Rule("deny", "file-read-data", "literal", form) for form in _forms(str(store), env)]
+            continue
+        secrets += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(store), env)]
+        # Listing the folder itself shows names, not keys, as the hook layer allows (`ls ~/.ssh`, `find ~/.ssh`
+        # without -exec): the ~/.scout-secrets pattern. A folder below it (~/.gnupg/private-keys-v1.d) stays
+        # unlistable, which only fails closed.
+        readable += [Rule("allow", "file-read-data", "literal", form) for form in _forms(str(store), env)]
     for ssh in hook_paths.ssh_dirs(env):
         readable += [
             Rule("allow", "file-read-data", "regex", f"^{_rx_escape(form)}/({hook_paths.SSH_READABLE.pattern})$")

@@ -2112,9 +2112,15 @@ _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat
 # (hook_paths.SSH_READABLE): `os.path.join(home, ".ssh", "config")` is denied too, as the gate can't follow it.
 # Any `.docker` counts: `os.path.join(home, ".docker", "config.json")` spells the file in parts. Only as a path
 # part, though: after a path or string boundary and before none of a host name's characters, so a URL
-# (`docs.aws.amazon.com`, `hub.docker.com`) or a note's prose naming one is no credential read.
+# (`docs.aws.amazon.com`, `hub.docker.com`) or a note's prose naming one is no credential read. The words without
+# a dot count only after `.config/` (gcloud's folder, git's credential store), or for gcloud as a string of its own
+# (`os.path.join(home, ".config", "gcloud")`), so prose or a note's folder that names `gcloud` isn't one. A program
+# that writes one of these (hook_paths.credential_config) spells it too, so it is refused here before its write is
+# judged.
 _CREDENTIAL_WORDS = re.compile(
-    r"(?:^|(?<=[/\\'\"`\s,(\[{+~=:]))\.(?:ssh|aws|gnupg|netrc|docker)(?![\w.-])", re.IGNORECASE
+    r"(?:^|(?<=[/\\'\"`\s,(\[{+~=:]))\.(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials)(?![\w.-])"
+    r"|\.config[/\\]+(?:gcloud|git[/\\]+credentials)(?![\w.-])|(?<=['\"])gcloud(?=['\"])",
+    re.IGNORECASE,
 )
 _SSH_READABLE_AFTER = re.compile(r"^[/\\]+(?:config|known_hosts[\w.\-]*|[\w.@\-]+\.pub)(?![\w.@\-/\\])", re.IGNORECASE)
 # Commands that only list or test a path, never read what is in it.

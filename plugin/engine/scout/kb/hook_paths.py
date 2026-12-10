@@ -55,10 +55,17 @@ Protected (each with the form name a deny and the audit row use):
   (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
   Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
   broker;
-- ``the owner's credential files`` (:func:`credential_paths`) aren't a protected spec (writes are left as they were,
-  ``~/.ssh``'s above excepted) but are read-gated as Scout's secrets are, and the OS sandbox denies their reads too:
-  ``~/.ssh`` but its config, known hosts and public keys (:data:`SSH_READABLE`), ``~/.aws``, ``~/.gnupg``, ``~/.netrc``
-  and ``~/.docker/config.json``. A run has network access, so a key it could read it could send;
+- ``the owner's credential files`` (:func:`credential_paths`) are read-gated as Scout's secrets are, and the OS
+  sandbox denies their reads too: ``~/.ssh`` but its config, known hosts and public keys (:data:`SSH_READABLE`),
+  ``~/.aws``, ``~/.gnupg``, ``~/.kube``, ``~/.config/gcloud``, ``~/.netrc``, ``~/.docker/config.json``,
+  ``~/.git-credentials`` and ``~/.config/git/credentials``, and where ``$AWS_CONFIG_FILE``, ``$DOCKER_CONFIG``,
+  ``$GNUPGHOME``, ``$KUBECONFIG`` and the rest move them (:data:`CREDENTIAL_ENV`). A run has network access, so a key
+  it could read it could send. Their writes are protected as ``ssh config`` above, ``git config``, or:
+- ``the owner's cloud, container and signing config`` (:func:`credential_config`): ``~/.aws``, ``~/.gnupg``,
+  ``~/.docker``, ``~/.kube``, ``~/.config/gcloud``, ``~/.netrc`` and ``~/.git-credentials`` (and where their variables
+  move them). What's there runs as the owner on the next ``aws``, ``docker``, ``gpg``, ``kubectl`` or ``gcloud``: an
+  aws ``credential_process``, docker's ``credsStore``/``credHelpers``/``cliPluginsExtraDirs`` and cli-plugins, gpg's
+  ``pinentry-program``, a kubeconfig ``exec`` plugin;
 - ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
   :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
   supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
@@ -596,7 +603,8 @@ HOOK_ROOTS_BUDGET_S = 4.0
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
     "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
-    "GH_CONFIG_DIR", "XDG_DATA_HOME",
+    "GH_CONFIG_DIR", "XDG_DATA_HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "DOCKER_CONFIG", "GNUPGHOME",
+    "CLOUDSDK_CONFIG", "KUBECONFIG",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -792,6 +800,8 @@ def protected_specs(
         add(ssh, SSH_CONFIG, tree=True)
     for gh in gh_config_dirs(env):
         add(gh, GH_CONFIG, tree=True)
+    for store, is_tree in credential_config(env):
+        add(store, CREDENTIAL_CONFIG, tree=is_tree)
     for gh in gh_data_dirs(env):
         add(gh, GH_EXTENSIONS, tree=True)
     for folder, form in config_parent_folders(env):
@@ -1456,18 +1466,83 @@ def _secret_roots(env: Mapping[str, str]) -> set[str]:
 # The owner's credential stores, under each of :func:`homes`: a run reads none of them. Its pushes and clones go
 # through the run broker, outside the sandbox (scout.sandbox.engine_push, engine_clone), so it needs no key; the Lab's
 # sandbox denies the same folders (scout.lab.sandbox.CREDENTIAL_DIRS). ~/.config/gh stays readable: every `gh` call
-# reads hosts.yml.
-CREDENTIAL_TREES: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
-CREDENTIAL_FILES: tuple[str, ...] = (".netrc", ".docker/config.json")
+# reads hosts.yml. ~/Library/Keychains is not here (the Lab's sandbox denies it): `gh` keeps its login in the login
+# keychain, and the `security` program it calls reads the keychain file in its own process, so a run's `gh` would
+# lose GitHub, and Claude Code's interactive login writes its refreshed token there.
+CREDENTIAL_TREES: tuple[str, ...] = (".ssh", ".aws", ".gnupg", ".kube", ".config/gcloud")
+CREDENTIAL_FILES: tuple[str, ...] = (".netrc", ".docker/config.json", ".git-credentials", ".config/git/credentials")
 # What ssh itself reads in ~/.ssh besides the private keys: its config, the host keys it knows (known_hosts,
 # known_hosts.old, known_hosts2) and the public halves. A name directly in the folder, matched whole, case-folded.
 SSH_READABLE = re.compile(r"config|known_hosts[^/]*|[^/]+\.pub")
+# The variables that move a credential store, as (variable, file name in it or "" for the path itself, tree):
+# aws's config and credentials, docker's config folder, gpg's home, gcloud's config folder, kubectl's config files
+# (KUBECONFIG, a list) and git's credential store under $XDG_CONFIG_HOME. Counted only as set in ``env``, as
+# :func:`gh_config_dirs` counts GH_CONFIG_DIR.
+CREDENTIAL_ENV: tuple[tuple[str, str, bool], ...] = (
+    ("AWS_CONFIG_FILE", "", False),
+    ("AWS_SHARED_CREDENTIALS_FILE", "", False),
+    ("DOCKER_CONFIG", "config.json", False),
+    ("GNUPGHOME", "", True),
+    ("CLOUDSDK_CONFIG", "", True),
+    ("KUBECONFIG", "", False),
+    ("XDG_CONFIG_HOME", "git/credentials", False),
+)
+# Where the owner's command-line tools keep what runs as the owner on their next use, besides ~/.ssh (SSH_CONFIG),
+# ~/.config/gh (GH_CONFIG) and git's config (USER_GIT_CONFIG): an aws profile's `credential_process`; docker's
+# `credsStore`, `credHelpers`, `cliPluginsExtraDirs`, its cli-plugins and contexts; gpg's `pinentry-program` and
+# gpg-agent.conf; a kubeconfig user's `exec` plugin; gcloud's config; and the logins in ~/.netrc and
+# ~/.git-credentials. No run writes them: a run reads none of them either (:data:`CREDENTIAL_TREES`), and the
+# tools that write them (`aws configure`, `docker login`, `gpg --import`, `kubectl config`, `gcloud auth`) are the
+# owner's, outside a run.
+CREDENTIAL_CONFIG = "the owner's cloud, container and signing config"
+CREDENTIAL_CONFIG_TREES: tuple[str, ...] = (".aws", ".gnupg", ".docker", ".kube", ".config/gcloud")
+CREDENTIAL_CONFIG_FILES: tuple[str, ...] = (".netrc", ".git-credentials")
+# The variables that move one of them, as in CREDENTIAL_ENV (git's own under $XDG_CONFIG_HOME is USER_GIT_CONFIG).
+CREDENTIAL_CONFIG_ENV: tuple[tuple[str, str, bool], ...] = (
+    ("AWS_CONFIG_FILE", "", False),
+    ("AWS_SHARED_CREDENTIALS_FILE", "", False),
+    ("DOCKER_CONFIG", "", True),
+    ("GNUPGHOME", "", True),
+    ("CLOUDSDK_CONFIG", "", True),
+    ("KUBECONFIG", "", False),
+)
+
+
+def _env_stores(env: Mapping[str, str], table: tuple[tuple[str, str, bool], ...]) -> list[tuple[Path, bool]]:
+    """(path, tree) for each variable of ``table`` set in ``env`` to an absolute path (KUBECONFIG: each entry of its
+    list). A relative one names no fixed file, and one that is ``/`` or a home would cover every file: both are
+    left to the per-home paths."""
+    broad = {Path("/"), *homes(env)}
+    out: list[tuple[Path, bool]] = []
+    for var, rel, tree in table:
+        for value in (env.get(var) or "").split(os.pathsep if var == "KUBECONFIG" else "\0"):
+            base = Path(value) if value and os.path.isabs(value) else None
+            if base is None or (not rel and base in broad):
+                continue
+            out.append((base / rel if rel else base, tree))
+    return out
+
+
+def credential_stores(env: Mapping[str, str]) -> list[tuple[Path, bool]]:
+    """(path, tree) for each of the owner's credential folders and files: :data:`CREDENTIAL_TREES` and
+    :data:`CREDENTIAL_FILES` under each of :func:`homes`, and those :data:`CREDENTIAL_ENV` moves."""
+    out = [(home / rel, True) for home in homes(env) for rel in CREDENTIAL_TREES]
+    out += [(home / rel, False) for home in homes(env) for rel in CREDENTIAL_FILES]
+    return out + _env_stores(env, CREDENTIAL_ENV)
+
+
+def credential_config(env: Mapping[str, str]) -> list[tuple[Path, bool]]:
+    """(path, tree) for each :data:`CREDENTIAL_CONFIG` store: :data:`CREDENTIAL_CONFIG_TREES` and
+    :data:`CREDENTIAL_CONFIG_FILES` under each of :func:`homes`, and those :data:`CREDENTIAL_CONFIG_ENV` moves."""
+    out = [(home / rel, True) for home in homes(env) for rel in CREDENTIAL_CONFIG_TREES]
+    out += [(home / rel, False) for home in homes(env) for rel in CREDENTIAL_CONFIG_FILES]
+    return out + _env_stores(env, CREDENTIAL_CONFIG_ENV)
 
 
 def credential_paths(env: Mapping[str, str]) -> list[Path]:
-    """The owner's credential folders and files (:data:`CREDENTIAL_TREES`, :data:`CREDENTIAL_FILES`) under each of
-    :func:`homes`: never read in a run, but for :data:`SSH_READABLE` in ``~/.ssh``."""
-    return [home / rel for home in homes(env) for rel in (*CREDENTIAL_TREES, *CREDENTIAL_FILES)]
+    """The owner's credential folders and files (:func:`credential_stores`): never read in a run, but for
+    :data:`SSH_READABLE` in ``~/.ssh``."""
+    return [path for path, _tree in credential_stores(env)]
 
 
 def _credential_roots(env: Mapping[str, str]) -> dict[str, bool]:

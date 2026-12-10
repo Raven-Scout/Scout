@@ -145,6 +145,20 @@ def _cases(w: World) -> list[str]:
         str(h / ".local" / "share" / "other-tool" / "x"),
         str(v / ".git" / "lfs" / "objects" / "x"),
         str(v / ".git" / "rebase-merge" / "todo"),
+        # What runs as the owner on the next aws, docker, gpg, kubectl or gcloud, and the logins (hook_paths.
+        # credential_config); and their neighbours, which stay writable.
+        str(h / ".aws" / "config"),
+        str(h / ".aws" / "credentials"),
+        str(h / ".docker" / "config.json"),
+        str(h / ".docker" / "cli-plugins" / "docker-x"),
+        str(h / ".docker" / "contexts" / "meta" / "m" / "meta.json"),
+        str(h / ".gnupg" / "gpg-agent.conf"),
+        str(h / ".kube" / "config"),
+        str(h / ".config" / "gcloud" / "configurations" / "config_default"),
+        str(h / ".netrc"),
+        str(h / ".git-credentials"),
+        str(h / ".awsome" / "x"),
+        str(h / ".netrc.bak"),
     ]
 
 
@@ -195,6 +209,25 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_the_owners_credential_file
     listing = world.sh(f'ls "{h}/.ssh"').stdout.split()
     assert "id_ed25519" in listing and "known_hosts" in listing
     assert world.sh(f'ls "{h}/.gnupg/private-keys-v1.d"').returncode != 0
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_other_credential_stores(world: World) -> None:
+    """~/.kube, ~/.config/gcloud, ~/.git-credentials and git's credential store under ~/.config (fake ones here, under
+    the scratch HOME) can't be read; git's own config and docker's other files can. The folders can be listed."""
+    h = world.home
+    denied = (".kube/config", ".config/gcloud/credentials.db", ".git-credentials", ".config/git/credentials")
+    readable = (".config/git/ignore", ".docker/features.json")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    for rel in (".kube", ".config/gcloud"):
+        assert world.sh(f'ls "{h / rel}"').returncode == 0, rel
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")

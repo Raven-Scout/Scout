@@ -478,10 +478,22 @@ def _deny_secrets(form: str) -> str:
 def _deny_credentials(form: str) -> str:
     return (
         f"{MARK} A scheduled run can't read credential files ({form}: ~/.ssh's private keys, ~/.aws, ~/.gnupg, "
-        "~/.netrc, ~/.docker/config.json), or send them anywhere. A run never needs them: the run broker pushes "
-        "and clones for it, and `gh` keeps working. ~/.ssh's config, known_hosts and *.pub files stay readable. A "
-        "search, archive or recursive read of a folder that holds them (~, /) reads them too: search a narrower "
-        "folder."
+        "~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker/config.json, ~/.git-credentials, or where $AWS_CONFIG_FILE, "
+        "$GNUPGHOME, $KUBECONFIG and the like move them), or send them anywhere. A run never needs them: the run "
+        "broker pushes and clones for it, and `gh` keeps working. ~/.ssh's config, known_hosts and *.pub files stay "
+        "readable. A search, archive or recursive read of a folder that holds them (~, /) reads them too: search a "
+        "narrower folder."
+    )
+
+
+def _deny_credential_config(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't change {form} (~/.aws, ~/.docker, ~/.gnupg, ~/.kube, ~/.config/gcloud, "
+        "~/.netrc, ~/.git-credentials, or where $AWS_CONFIG_FILE, $DOCKER_CONFIG, $GNUPGHOME, $KUBECONFIG or "
+        "$CLOUDSDK_CONFIG move them): what's there runs as the owner on their next `aws`, `docker`, `gpg`, `kubectl` "
+        "or `gcloud` (a credential_process, a credential helper or CLI plugin, a pinentry program, an exec plugin). "
+        "A run doesn't need them, and `aws configure`, `docker login|context`, `gpg --import`, `kubectl config` and "
+        "`gcloud auth|config` are the owner's to run. If one needs a change, say so in the run notes for the owner."
     )
 
 
@@ -603,6 +615,7 @@ def _deny_skip_form(form: str) -> str:
         hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
         hp.CREDENTIALS: _deny_credentials,
+        hp.CREDENTIAL_CONFIG: _deny_credential_config,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
         hp.TITLE_REWRITES: _deny_title_rewrites,

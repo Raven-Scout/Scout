@@ -345,10 +345,14 @@ GNU_REASON = (
 )
 TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
 CREDENTIALS_REASON = (
-    "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, ~/.docker) are read-gated in runs: a command"
-    " or Read that names one goes to Python, spelled from ~ too (`cd; cat .ssh/id_rsa`)"
+    "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker,"
+    " ~/.git-credentials) are read-gated in runs: a command or Read that names one goes to Python, spelled from ~"
+    " too (`cd; cat .ssh/id_rsa`)"
 )
-CREDENTIALS_ALT = r"\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr])"
+CREDENTIALS_ALT = (
+    r"\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Kk][Uu][Bb][Ee]"
+    r"|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])|[Gg][Cc][Ll][Oo][Uu][Dd]"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -371,7 +375,7 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
 # A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
-CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker)", re.IGNORECASE)
+CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
 # A command with a grep in it: every one goes to Python now.
