@@ -212,6 +212,19 @@ enum DS {
         return (scaled(style.pointSize) * serifExtraLeading).rounded()
     }
 
+    /// The line spacing that makes a line `lineHeight` ems tall (CSS's `line-height`) over a face whose own
+    /// line is `natural` ems. Rounded to the point; never negative.
+    nonisolated static func leading(pointSize: CGFloat, lineHeight: CGFloat, natural: CGFloat) -> CGFloat {
+        (pointSize * max(0, lineHeight - natural)).rounded()
+    }
+
+    /// The line spacing for serif text in `style` set `lineHeight` ems tall: the long reading on a page,
+    /// which the prototype sets at 1.55. Newsreader's own line is 1.00 em, New York's 1.19.
+    static func serifLeading(_ style: TextStyle, lineHeight: CGFloat) -> CGFloat {
+        leading(pointSize: scaled(style.pointSize), lineHeight: lineHeight,
+                natural: BrandFont.available ? 1 : 1 + serifExtraLeading)
+    }
+
     /// The semantic font for a role. Prefer this over a raw `sans(_:)` size.
     /// Serif text takes `View.dsFont(_:.serif)`, which adds its leading.
     static func font(_ style: TextStyle, _ voice: Voice = .sans, weight: Font.Weight = .regular) -> Font {
@@ -332,6 +345,13 @@ extension View {
     func dsFont(_ style: DS.TextStyle, _ voice: DS.Voice = .sans, weight: Font.Weight = .regular) -> some View {
         font(DS.font(style, voice, weight: weight))
             .lineSpacing(DS.extraLeading(style, voice))
+    }
+
+    /// Serif reading text in a role with its lines `lineHeight` ems tall (`DS.serifLeading`); nil keeps
+    /// `dsFont`'s leading.
+    func dsReading(_ style: DS.TextStyle, weight: Font.Weight = .regular, lineHeight: CGFloat?) -> some View {
+        font(DS.font(style, .serif, weight: weight))
+            .lineSpacing(lineHeight.map { DS.serifLeading(style, lineHeight: $0) } ?? DS.extraLeading(style, .serif))
     }
 }
 

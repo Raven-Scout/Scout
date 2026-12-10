@@ -358,7 +358,8 @@ struct ActionItemPage: View {
             .padding(.bottom, 10)
             .overlay(alignment: .bottom) { EditorialRule() }
             if note != nil {
-                MarkdownBodyView(blocks: noteBlocks)
+                // The prototype's `.te p`: the note reads at the size of the page's text, not a card's.
+                MarkdownBodyView(blocks: noteBlocks, reading: .page)
             } else if noteRead {
                 Text("This action item has no context note yet.")
                     .dsFont(.headline, .serif)

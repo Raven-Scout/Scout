@@ -1,10 +1,29 @@
 import SwiftUI
 
-/// Renders a markdown body (a task's context note) as a vertical stack of headings, task lists,
+/// Renders a markdown body (an action item's context note) as a vertical stack of headings, task lists,
 /// quotes and callouts, prose paragraphs (inline markdown) and verbatim code
 /// panels.
 struct MarkdownBodyView: View {
+    /// The size and ink of the running text, and the headings over it.
+    struct Reading: Equatable {
+        let text: DS.TextStyle
+        /// Lines this many ems tall (`DS.serifLeading`); nil for `dsFont`'s leading.
+        let lineHeight: CGFloat?
+        /// The text in `DS.Ink.p1`, not the quieter `p2`.
+        let fullInk: Bool
+        /// Headings of level 1 and 2; deeper ones take `text`.
+        let heading: DS.TextStyle
+
+        /// A body in a smaller place: a workstream step's context note.
+        static let standard = Reading(text: .body, lineHeight: nil, fullInk: false, heading: .headline)
+        /// The action item page's context note, the prototype's `.te p`: 15px/1.55 serif in full ink.
+        static let page = Reading(text: .headline, lineHeight: 1.55, fullInk: true, heading: .title)
+
+        var ink: Color { fullInk ? DS.Ink.p1 : DS.Ink.p2 }
+    }
+
     let blocks: [MarkdownBodyBlock]
+    var reading: Reading = .standard
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -13,8 +32,8 @@ struct MarkdownBodyView: View {
                 switch block {
                 case .prose(let text):
                     InlineMarkdownText(text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(DS.Ink.p2)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(reading.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 case .code(_, let code):
@@ -32,7 +51,7 @@ struct MarkdownBodyView: View {
 
     private func heading(level: Int, text: String) -> some View {
         InlineMarkdownText(text)
-            .dsFont(level <= 2 ? .headline : .body, .serif, weight: .semibold)
+            .dsReading(level <= 2 ? reading.heading : reading.text, weight: .semibold, lineHeight: reading.lineHeight)
             .foregroundStyle(DS.Ink.p1)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -51,8 +70,8 @@ struct MarkdownBodyView: View {
                         .foregroundStyle(task.checked ? DS.Status.ok : DS.Ink.p3)
                         .accessibilityHidden(true)
                     InlineMarkdownText(task.text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(task.checked ? DS.Ink.p3 : DS.Ink.p2)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(task.checked ? DS.Ink.p3 : reading.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -80,8 +99,8 @@ struct MarkdownBodyView: View {
                 }
                 if !text.isEmpty {
                     InlineMarkdownText(text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(DS.Ink.p2)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(reading.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
