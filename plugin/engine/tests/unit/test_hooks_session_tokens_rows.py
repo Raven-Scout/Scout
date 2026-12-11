@@ -1040,6 +1040,54 @@ def test_a_lock_held_too_long_falls_back_to_an_append(
     assert [r["session_id"] for r in _rows(tracker)] == ["old-1", "sess-a"]
 
 
+def test_the_append_when_the_lock_is_busy_starts_its_own_line(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer with no lock is halfway through a row: the Stop that can't get the lock appends on a new line."""
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0) + _old_row("half-1", 1)[:40], encoding="utf-8")
+    monkeypatch.setattr(session_tokens, "_LOCK_WAIT_S", 0.05)
+    with safe_write.open_lock(session_tokens._lock_path(tracker)) as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        _stop(_write(tmp_path / "t.jsonl", range(1)))
+
+    lines = tracker.read_text(encoding="utf-8").splitlines()
+    assert all(line.count('"session_id"') <= 1 for line in lines), f"rows glued together: {lines}"
+    assert json.loads(lines[-1])["session_id"] == "sess-a"
+
+
+def test_the_plain_append_starts_its_own_line(tracker: Path) -> None:
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0) + _old_row("half-1", 1)[:40], encoding="utf-8")
+    session_tokens._append_row({"session_id": "sess-c", "num_turns": 1})
+
+    lines = tracker.read_text(encoding="utf-8").splitlines()
+    assert lines[-1] == '{"session_id":"sess-c","num_turns":1}'
+    assert lines[-2] == _old_row("half-1", 1)[:40]
+
+
+def test_the_carry_over_never_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A late half row goes over at once, ended with a newline: waiting would let a row start in the new file."""
+    old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    head, half = _old_row("old-1", 0).encode(), _old_row("late-1", 1).encode()[:40]
+    old.write_bytes(head + half)
+    new.write_bytes(b"x\n")
+
+    def no_sleeping(_s: float) -> None:
+        raise AssertionError("the carry-over waited")
+
+    monkeypatch.setattr(session_tokens.time, "sleep", no_sleeping)
+    old_fd = os.open(old, os.O_RDONLY)
+    dir_fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        session_tokens._carry_over(old_fd, len(head), dir_fd, new.name)
+    finally:
+        os.close(old_fd)
+        os.close(dir_fd)
+
+    assert new.read_bytes() == b"x\n" + half + b"\n"
+
+
 def test_a_rewrite_that_fails_leaves_every_row_in_place(
     tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -601,13 +601,15 @@ def _append_row(record: dict[str, Any], vault: Path | None = None) -> None:
 
     What every engine before #924 did on each Stop, and still the fallback when
     the row can't be replaced (``_write_row``): a session's extra rows are
-    dropped by the next Stop that can.
+    dropped by the next Stop that can. Like every append here it starts its own
+    line (``_append_bytes``): a writer with no lock may be halfway through a row.
     """
     tracker = _tracker_path(vault)
     try:
         tracker.parent.mkdir(parents=True, exist_ok=True)
-        with safe_write.open_append(tracker) as f:
-            f.write(_dumped(record) + "\n")
+        with safe_write.nofollow_dir(tracker.parent, []) as dir_fd:
+            if dir_fd is not None:
+                _append_bytes(dir_fd, tracker.name, (_dumped(record) + "\n").encode("utf-8"))
     except OSError:
         pass
 
