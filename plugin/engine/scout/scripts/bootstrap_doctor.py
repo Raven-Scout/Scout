@@ -15,6 +15,7 @@ import shlex
 import stat
 import subprocess
 import xml.parsers.expat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -1605,6 +1606,122 @@ def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[
     return warnings, notes
 
 
+# --- long-running scoutctl processes (#928) -------------------------------------------
+
+# A scoutctl process older than this is listed. The sign-ins (`auth setup-token | sign-in | login`) stop on
+# their own long before it, so one this old was left by an engine without that limit, or its limit was
+# raised; it holds the sign-in lock, so a new sign-in reports busy. Others (`mcp serve`) may run for days.
+LONG_RUNNING_SCOUTCTL = timedelta(hours=2)
+_SIGN_IN_VERBS = frozenset({"setup-token", "sign-in", "login"})
+_SHOWN_COMMAND_CHARS = 200
+_TOKEN_SHAPED = re.compile(r"sk-ant-[A-Za-z0-9_-]+")
+
+
+@dataclass(frozen=True)
+class ProcessRow:
+    pid: int
+    age: timedelta
+    command: str
+
+
+def _parse_etime(text: str) -> timedelta:
+    """``ps``'s elapsed time, ``[[dd-]hh:]mm:ss``, as a timedelta. ValueError on anything else."""
+    days = 0
+    if "-" in text:
+        head, text = text.split("-", 1)
+        days = int(head)
+    fields = text.split(":")
+    if not 1 <= len(fields) <= 3 or not all(f.isdigit() for f in fields):
+        raise ValueError(f"not a ps elapsed time: {text!r}")
+    seconds = 0
+    for f in fields:
+        seconds = seconds * 60 + int(f)
+    return timedelta(days=days, seconds=seconds)
+
+
+def _list_processes() -> list[ProcessRow] | None:
+    """Every process's pid, age and command line, from ``ps`` (macOS and Linux); None when ps can't say. Pure
+    read: nothing is signalled."""
+    try:
+        done = subprocess.run(
+            ["ps", "-A", "-ww", "-o", "pid=,etime=,command="], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    rows: list[ProcessRow] = []
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            rows.append(ProcessRow(int(parts[0]), _parse_etime(parts[1]), parts[2]))
+        except ValueError:
+            continue
+    return rows
+
+
+def _scoutctl_words(command: str) -> list[str] | None:
+    """``command`` from its scoutctl word on (``scoutctl auth setup-token …``), or None if it isn't scoutctl.
+
+    A program named ``scoutctl`` anywhere on the line (the shim, the venv's entry point, a shell running
+    one), or ``python -m scout.cli``.
+    """
+    words = command.split()
+    for i, word in enumerate(words):
+        if os.path.basename(word) == "scoutctl":
+            return words[i:]
+        if word == "-m" and words[i + 1 : i + 2] == ["scout.cli"]:
+            return ["scoutctl", *words[i + 2 :]]
+    return None
+
+
+def _shown_command(command: str, home: Path | None) -> str:
+    shown = _TOKEN_SHAPED.sub("sk-ant-…", command)
+    if home is not None:
+        shown = shown.replace(str(home), "~")
+    if len(shown) > _SHOWN_COMMAND_CHARS:
+        shown = shown[: _SHOWN_COMMAND_CHARS - 1] + "…"
+    return shown
+
+
+def _check_long_running_scoutctl(
+    *,
+    list_processes: Callable[[], list[ProcessRow] | None] | None = None,
+    own_pid: int | None = None,
+    threshold: timedelta = LONG_RUNNING_SCOUTCTL,
+    home: Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """scoutctl processes running longer than ``threshold``, oldest first, as (warnings, notes).
+
+    A sign-in that old is a warning; any other is a note with its pid, age and command. Read-only: it
+    names the pid for the owner and never stops anything.
+    """
+    rows = (list_processes or _list_processes)()
+    if rows is None:
+        return [], ["couldn't list running processes to look for long-running scoutctl commands"]
+    own = os.getpid() if own_pid is None else own_pid
+    warnings: list[str] = []
+    notes: list[str] = []
+    for row in sorted(rows, key=lambda r: r.age, reverse=True):
+        if row.pid == own or row.age < threshold:
+            continue
+        words = _scoutctl_words(row.command)
+        if words is None:
+            continue
+        shown = _shown_command(row.command, home)
+        if words[1:2] == ["auth"] and len(words) > 2 and words[2] in _SIGN_IN_VERBS:
+            warnings.append(
+                f"a scoutctl sign-in has been waiting {_age(row.age)} (pid {row.pid}: {shown}). It holds the "
+                "sign-in lock, so a new sign-in reports busy: finish it or close its terminal tab, or stop "
+                f"pid {row.pid} yourself"
+            )
+        else:
+            notes.append(f"long-running scoutctl process: pid {row.pid}, running {_age(row.age)}: {shown}")
+    return warnings, notes
+
+
 def run_doctor(
     *, vault: Path, check_jobs: bool = True, home: Path | None = None, now: datetime | None = None
 ) -> DoctorReport:
@@ -1809,6 +1926,13 @@ def run_doctor(
         # Engine pointer vs. what's actually installed (plist, on-disk scoutctl).
         _, pointer_warnings = _check_engine_pointer(home=home, vault=vault)
         warnings.extend(pointer_warnings)
+        # scoutctl commands left running for hours (#928): pid, age and command, read from ps; nothing is stopped.
+        try:
+            long_warnings, long_notes = _check_long_running_scoutctl(home=home)
+        except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+            long_warnings, long_notes = [], [f"couldn't look for long-running scoutctl commands: {e}"]
+        warnings.extend(long_warnings)
+        notes.extend(long_notes)
         # The agent CLIs the runners launch, one per runtime the schedule uses (spec 2026-11-13 §8.9).
         # Gated with the other host-runtime checks: they inspect this machine's binaries, not the vault's content.
         runtimes, runtime_warnings, runtime_notes = _scheduled_runtimes(vault=vault)

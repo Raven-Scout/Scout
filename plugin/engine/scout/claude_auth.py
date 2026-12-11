@@ -28,14 +28,17 @@ import os
 import platform
 import pwd
 import re
+import signal
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from types import FrameType
+from typing import Any, Protocol, runtime_checkable
 
 from scout.plural import count
 
@@ -547,12 +550,185 @@ def last_sign_in(vault: Path) -> LastSignIn | None:
 
 # --- `scoutctl auth setup-token` ---------------------------------------------------
 
+# How long `scoutctl auth setup-token` waits in all for the person: the question, the browser sign-in
+# `claude setup-token` runs, and the paste (#928). Minutes, because a person signs in through a browser
+# and may have to find a code; bounded, because a setup left in a terminal tab nobody looks at waited for
+# days, holding the sign-in lock the app's "Sign in with Claude" needs. `--timeout` sets another.
+SETUP_TIMEOUT_SECONDS = 30 * 60
+# How often the watch looks at the clock and the parent.
+_WATCH_TICK_SECONDS = 1.0
+# How long the CLI gets to exit after SIGTERM before SIGKILL.
+_STOP_GRACE_SECONDS = 3.0
+
+
+class SetupInterrupted(Exception):
+    """The setup stopped waiting: its time ran out (``reason`` "timeout") or the process that started it
+    went away ("parent_gone")."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+    def describe(self, timeout: float) -> str:
+        if self.reason == "parent_gone":
+            return "The process that started scoutctl auth setup-token went away; stopped, nothing stored."
+        minutes = max(1, round(timeout / 60))
+        return (
+            f"Stopped after {count(minutes, 'minute')} with no token: nothing stored. Run {SETUP_COMMAND} "
+            "again when you're ready, or give it longer with --timeout SECONDS."
+        )
+
+
+class SetupWatch:
+    """Bounds what `scoutctl auth setup-token` waits on: a question, the CLI, a paste, a pipe (#928).
+
+    While the block runs, a SIGALRM interval timer looks every ``_WATCH_TICK_SECONDS`` at the clock and at
+    this process's parent. Past the time limit, or once the parent recorded at the start is no longer the
+    parent (it exited, and launchd or init adopted this process), the tick raises SetupInterrupted, once,
+    from whatever the main thread is blocked in. Nothing is stopped by name: whoever started a child
+    stops it by its recorded pid (``_run_inherited``). Outside the main thread there is no timer, and the
+    block runs unbounded as before.
+
+    ``held()`` keeps a due stop from landing inside a block (starting the CLI): it lands at the end.
+    """
+
+    _active: SetupWatch | None = None
+
+    def __init__(
+        self,
+        timeout: float,
+        *,
+        parent_pid: int | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        getppid: Callable[[], int] = os.getppid,
+    ) -> None:
+        self.timeout = timeout
+        self._clock = clock
+        self._getppid = getppid
+        recorded = getppid() if parent_pid is None else parent_pid
+        # Started by launchd or init itself: no parent to lose, only the time limit.
+        self.parent_pid: int | None = None if recorded <= 1 else recorded
+        self._deadline = 0.0
+        self._fired = False
+        self._holding = False
+        self._pending: str | None = None
+        self._armed = False
+        self._previous: Any = None
+
+    def _due(self) -> str | None:
+        if self._clock() >= self._deadline:
+            return "timeout"
+        if self.parent_pid is not None and self._getppid() != self.parent_pid:
+            return "parent_gone"
+        return None
+
+    def _tick(self, _signum: int, _frame: FrameType | None) -> None:
+        if self._fired:
+            return
+        reason = self._due()
+        if reason is None:
+            return
+        if self._holding:
+            self._pending = reason
+            return
+        self._fired = True
+        raise SetupInterrupted(reason)
+
+    def __enter__(self) -> SetupWatch:
+        self._deadline = self._clock() + self.timeout
+        try:
+            self._previous = signal.signal(signal.SIGALRM, self._tick)
+        except ValueError:  # not the main thread: no timer there
+            return self
+        self._armed = True
+        SetupWatch._active = self
+        signal.setitimer(signal.ITIMER_REAL, _WATCH_TICK_SECONDS, _WATCH_TICK_SECONDS)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.disarm()
+
+    def disarm(self) -> None:
+        """Stop the timer and put SIGALRM back; idempotent. Nothing raises SetupInterrupted after this."""
+        self._fired = True
+        if not self._armed:
+            return
+        self._armed = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, self._previous if self._previous is not None else signal.SIG_DFL)
+        if SetupWatch._active is self:
+            SetupWatch._active = None
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        self._holding = True
+        try:
+            yield
+        finally:
+            self._holding = False
+        if self._pending is not None and not self._fired:
+            self._fired = True
+            raise SetupInterrupted(self._pending)
+
+
+def _tty_state() -> Any:
+    """This terminal's settings, to put back if the CLI is stopped while it has the terminal in raw mode."""
+    import termios
+
+    try:
+        return termios.tcgetattr(0) if os.isatty(0) else None
+    except (OSError, termios.error):  # termios.error is no OSError
+        return None
+
+
+def _restore_tty(state: Any) -> None:
+    import termios
+
+    if state is None:
+        return
+    with contextlib.suppress(OSError, termios.error):
+        termios.tcsetattr(0, termios.TCSANOW, state)
+
+
+def _stop_child(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the CLI this command started, by its recorded pid and never by name: SIGTERM, then SIGKILL.
+
+    The pid is still ours until the child is reaped (``wait``), so it can't be someone else's by then.
+    """
+    if proc.poll() is not None:
+        return
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=_STOP_GRACE_SECONDS)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    with contextlib.suppress(OSError):
+        proc.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=_STOP_GRACE_SECONDS)
+
 
 def _run_inherited(argv: list[str]) -> int:
-    """Run ``argv`` on this terminal: `claude setup-token` signs in through a browser and prints the token."""
-    import subprocess
+    """Run ``argv`` on this terminal: `claude setup-token` signs in through a browser and prints the token.
 
-    return subprocess.run(argv, check=False).returncode
+    It keeps this terminal and process group, as before, so it can draw and read keys. Whatever stops the
+    wait (the setup's time limit, its parent going away, Ctrl-C) stops it too, and the terminal's settings
+    are put back.
+    """
+    watch = SetupWatch._active
+    tty = _tty_state()
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        with watch.held() if watch is not None else contextlib.nullcontext():
+            proc = subprocess.Popen(argv)
+        return proc.wait()
+    except BaseException:
+        if proc is not None:
+            _stop_child(proc)
+        _restore_tty(tty)
+        raise
 
 
 def _read_secret(prompt: str) -> str:
@@ -593,10 +769,15 @@ def setup_token(
     say: Callable[[str], None],
     confirm: Callable[[str], bool] | None = None,
     now: datetime | None = None,
+    timeout: float = SETUP_TIMEOUT_SECONDS,
+    parent_pid: int | None = None,
 ) -> int:
     """Run `claude setup-token`, then store the token the user pastes back. Returns the CLI's exit code.
 
     Says first that token runs lose the claude.ai connectors, and with ``confirm`` asks before going on.
+    The question, the CLI and the paste together get ``timeout`` seconds, and stop if the process that
+    started this one goes away (``SetupWatch``; ``parent_pid`` defaults to the parent now): then it says
+    so and returns 1 with nothing stored. Storing the pasted token is never cut off.
     """
     if not interactive:
         say(
@@ -611,20 +792,54 @@ def setup_token(
     )
     say(f"Scout keeps it in {store.location}, outside your vault, for scheduled runs.")
     say(CONNECTORS_WARNING)
-    if confirm is not None and not confirm("Switch scheduled runs to a long-lived token anyway?"):
-        say("Nothing changed; scheduled runs keep their current sign-in.")
-        return 1
     try:
-        code = run([claude_bin, "setup-token"])
-    except OSError as e:
-        say(f"Couldn't start {claude_bin}: {e.strerror or e}. Pass the claude CLI with --claude-bin.")
-        return 2
-    if code != 0:
-        say(f"claude setup-token failed (exit {code}); nothing stored.")
-        return 2
-    try:
-        pasted = read_secret("Paste the token it printed (input hidden): ")
-    except (EOFError, KeyboardInterrupt):
-        say("Cancelled; nothing stored.")
+        with SetupWatch(timeout, parent_pid=parent_pid):
+            if confirm is not None and not confirm("Switch scheduled runs to a long-lived token anyway?"):
+                say("Nothing changed; scheduled runs keep their current sign-in.")
+                return 1
+            try:
+                code = run([claude_bin, "setup-token"])
+            except OSError as e:
+                say(f"Couldn't start {claude_bin}: {e.strerror or e}. Pass the claude CLI with --claude-bin.")
+                return 2
+            if code != 0:
+                say(f"claude setup-token failed (exit {code}); nothing stored.")
+                return 2
+            try:
+                pasted = read_secret("Paste the token it printed (input hidden): ")
+            except (EOFError, KeyboardInterrupt):
+                say("Cancelled; nothing stored.")
+                return 1
+    except SetupInterrupted as e:
+        _say_quietly(say, e.describe(timeout))
         return 1
     return store_pasted(store, pasted, say=say, now=now)
+
+
+def store_piped(
+    store: TokenStore,
+    read: Callable[[], str],
+    *,
+    say: Callable[[str], None],
+    timeout: float = SETUP_TIMEOUT_SECONDS,
+    parent_pid: int | None = None,
+    now: datetime | None = None,
+) -> int:
+    """`setup-token --stdin`: read a token made elsewhere with ``read``, then store it (``store_pasted``).
+
+    A pipe that never closes is stopped like the interactive setup (``SetupWatch``): it says so and
+    returns 1 with nothing stored.
+    """
+    try:
+        with SetupWatch(timeout, parent_pid=parent_pid):
+            pasted = read()
+    except SetupInterrupted as e:
+        _say_quietly(say, e.describe(timeout))
+        return 1
+    return store_pasted(store, pasted, say=say, now=now)
+
+
+def _say_quietly(say: Callable[[str], None], message: str) -> None:
+    """Say why the setup stopped; a terminal that is already gone (the parent closed it) isn't an error."""
+    with contextlib.suppress(OSError, ValueError):
+        say(message)

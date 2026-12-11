@@ -6095,11 +6095,19 @@ def _register_auth() -> None:
         yes: bool = typer.Option(
             False, "--yes", "-y", help="Don't ask before switching (runs then lose the claude.ai connectors)."
         ),
+        timeout: float = typer.Option(
+            1800.0,
+            "--timeout",
+            min=1.0,
+            help="Seconds to wait in all for the sign-in and the paste (or the --stdin pipe) before stopping.",
+        ),
     ) -> None:
         """Create a long-lived token with `claude setup-token` and store it for scheduled runs.
 
         Runs that sign in with it get none of your claude.ai connectors (Granola, Slack, Gmail…):
-        Claude Code loads those only for your interactive login. It asks before switching.
+        Claude Code loads those only for your interactive login. It asks before switching. It stops,
+        storing nothing, after --timeout seconds (30 minutes by default) or when the process that
+        started it goes away.
         """
         import sys as _sys
 
@@ -6113,7 +6121,7 @@ def _register_auth() -> None:
                 typer.echo(refusal.message)
                 raise typer.Exit(code=2)
             if from_stdin:
-                code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
+                code = _ca.store_piped(store, _sys.stdin.read, say=typer.echo, timeout=timeout)
             else:
                 from scout.scripts.bootstrap import resolve_claude_bin
 
@@ -6125,6 +6133,7 @@ def _register_auth() -> None:
                     read_secret=_ca._read_secret,
                     say=typer.echo,
                     confirm=None if yes else (lambda q: typer.confirm(q, default=False)),
+                    timeout=timeout,
                 )
         raise typer.Exit(code=code)
 
