@@ -7,7 +7,9 @@ import SwiftUI
 /// What the action item page says about an action item, apart from drawing it: its Details facts and the
 /// read-only line of an earlier day.
 @MainActor
-@Suite("Action item page")
+// The window tests added here share KeyWindowGate. Queue at most one from
+// this suite to avoid a convoy ahead of another suite's one-minute limit.
+@Suite("Action item page", .serialized)
 struct ActionItemPageTests {
     private static let utc: Calendar = {
         var c = Calendar(identifier: .gregorian)
