@@ -150,6 +150,25 @@ SINKS = [
     f"setopt promptsubst; v='$({READ})'; print -P \"$v\"",
     f"setopt promptsubst; print -P '$({READ})'",
     f"echo ${{(e):-'$({READ})'}}",
+    # GREP_OPTIONS puts words before grep's count (BSD grep), so the count may hold code (review round 1)
+    f"p='[$({READ})]'; GREP_OPTIONS=\"-H --label=a$p\" bash -c 'x=$(grep -c q < docs/a.md); echo $((x))'",
+    f"p='[$({READ})]'; export GREP_OPTIONS=\"-H --label=a$p\"; x=$(grep -c q < docs/a.md); echo $((x))",
+    f'p=\'[$({READ})]\'; export GREP_"OPTIONS"="-H --label=a$p"; x=$(grep -c q < docs/a.md); echo $((x))',
+    # review round 3: a quoted array assignment bash parses again, nested flags, an option set by a built name,
+    # and a prompt that runs its value
+    f"x='a[$({READ})]'; declare -a 'a=([x]=1)'",
+    f"x='a[$({READ})]'; f(){{ local -a \"a=([x]=1)\"; }}; f",
+    f"x='a[$({READ})]'; k=x; declare -a \"a=([$k]=1)\"",
+    f"v='*(e.{READ}.)'; echo ${{~${{v}}}}",
+    f"v='$({READ})'; echo ${{(e)${{v}}}}",
+    f"o=globsubs; setopt ${{o}}t; v='*(e.{READ}.)'; echo $v",
+    f"o=GLOB_SUBST; options[$o]=on; v='*(e.{READ}.)'; echo $v",
+    f"unsetopt noglobsubst; v='*(e.{READ}.)'; echo $v",
+    f"zsh -o globsubst -c 'v=\"*(e.{READ}.)\"; echo $v'",
+    f"PS4='$({READ})'; set -x; :",
+    f"PS4='$({READ})' bash -xc ':'",
+    f"setopt promptsubst; PS4='$({READ})'; set -x; :",
+    f"PROMPT='$({READ})'; print -P \"$PROMPT\"",
 ]
 
 
@@ -182,11 +201,6 @@ OTHER_RULES = [
     f"x='a[$({READ})]'; unset \"$x\"",
     f"x='a[$({READ})]'; export \"$x\"",
     f"x='a[$({READ})]'; f() {{ local \"$x\"; }}; f",
-    # GREP_OPTIONS puts words before grep's count (BSD grep): the count is a value the gate can't read, which
-    # arithmetic reads, so PATH_FORM keeps its reason (review round 1)
-    f"p='[$({READ})]'; GREP_OPTIONS=\"-H --label=a$p\" bash -c 'x=$(grep -c q < docs/a.md); echo $((x))'",
-    f"p='[$({READ})]'; export GREP_OPTIONS=\"-H --label=a$p\"; x=$(grep -c q < docs/a.md); echo $((x))",
-    f'p=\'[$({READ})]\'; export GREP_"OPTIONS"="-H --label=a$p"; x=$(grep -c q < docs/a.md); echo $((x))',
     # a quoted pattern that starts with `-` is an option to grep, without `-e` or `--` before it
     "n=$(grep -c '-H' docs/a.md); echo $((n + 1))",
 ]
@@ -244,6 +258,13 @@ ALLOWED = [
     "v=docs; echo ${~v}/*.md",
     "setopt globsubst; v='docs/*.md'; echo $v",
     "setopt promptsubst; print -P '%F{red}done%f'",
+    # review round 3: an option named outside its setter, or turned off, and a prompt with a plain expansion
+    "grep -rn GLOB_SUBST docs; sha=$(git rev-parse HEAD); echo $sha",
+    "setopt noglobsubst; v=$(git rev-parse HEAD); echo $v",
+    "echo 'setopt promptsubst'; v=$(git rev-parse HEAD); print -P \"$v\"",
+    "PS4='+ ${LINENO}: '; set -x; echo hi",
+    "declare -a 'a=([0]=x [1]=y)'; echo ${a[1]}",
+    "declare 'msg=use $(pwd) here'; echo \"$msg\"",
 ]
 
 
@@ -254,7 +275,7 @@ def test_ordinary_arithmetic_stays_allowed(home: Path, command: str) -> None:
 
 def test_an_unread_value_in_arithmetic_keeps_the_path_reason() -> None:
     # review round 1: the eval-sink label replaces PATH_FORM's only for a value that holds code as written
-    assert _escape(OTHER_RULES[-2]) == live_run.PATH_FORM
+    assert _escape(OTHER_RULES[0]) == live_run.PATH_FORM
 
 
 def test_a_long_test_is_read_in_linear_time() -> None:

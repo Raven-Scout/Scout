@@ -610,10 +610,12 @@ def _deny_eval_sink(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, arithmetic (`$((x))`, `(( x ))`, `let`, `[[ $x -eq 0 ]]`, `${{a[x]}}`, "
         "`a=([x]=1)`, `${s:x}`), zsh's `${(e)v}`, `${(%)v}`, `${~v}`, `print -P` and `$v` under GLOB_SUBST, "
-        "and `${!v}`, `${v@P}` or `[[ -v $v ]]` don't read a variable whose value holds `$(`, a backtick, a glob "
+        "`${!v}`, `${v@P}`, `[[ -v $v ]]` and a prompt (`PS4` with `set -x`) don't read a variable whose value "
+        "holds `$(`, a backtick, a glob "
         "qualifier that runs code, or text the gate can't read, such as a command's output or `read` input "
         f"({form}): the shell runs what that value spells, which the gate never saw. Use literal numbers, "
-        "a counter, or a number from `wc -l`, `grep -c` or `date +%s`, and spell any command out where it runs."
+        "a counter, or a number from `wc -l`, `grep -c` (with GREP_OPTIONS unset) or `date +%s`, and spell any "
+        "command out where it runs."
     )
 
 
