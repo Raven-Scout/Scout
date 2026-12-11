@@ -814,6 +814,192 @@ struct MeetingFileEditorTests {
         #expect(MeetingFile(text: vault.disk() ?? "").prep[1].body == "- Book the room")
     }
 
+    /// `## Synthesis` above `## Prep` and no `## Notes`: the first notes put the section above the Prep parts.
+    /// The two "Ask" parts are six lines apart, the length of the section one line of notes creates.
+    private static let synthesisFirst = """
+        # Weekly
+
+        ## Synthesis
+        - Decided
+
+        ## Prep
+
+        ### Ask
+        - a
+        - b
+        - c
+        - d
+
+        ### Ask
+        - a
+        - b
+        - c
+        - d
+
+        ### Later
+        - z
+
+        """
+
+    @Test func notesCreatedAboveTwinsOpenTheTwinClicked() async throws {
+        let vault = try MeetingVault(text: Self.synthesisFirst), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(drawn.map(\.heading) == ["Ask", "Ask", "Later"])
+        #expect(drawn.map(\.lines) == [8..<12, 14..<18, 20..<21])
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Mine"))
+        #expect(editor.text.components(separatedBy: "\n").count == Self.synthesisFirst.components(separatedBy: "\n").count + 6)
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        #expect(editor.file.prep.map(\.lines) == [14..<18, 20..<24, 26..<27])
+        #expect(editor.notice == nil)
+        editor.type("- second")
+        await editor.flush()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.notes == "Mine")
+        #expect(disk.prep.map(\.body) == ["- a\n- b\n- c\n- d", "- second", "- z"])
+    }
+
+    @Test func aPartBelowNotesCreatedAboveOpensWhereItMoved() async throws {
+        let vault = try MeetingVault(text: Self.synthesisFirst), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Mine\nand more"))
+        #expect(editor.beginEdit(of: drawn[2]))
+        #expect(editor.editing == .part(2))
+        #expect(editor.file.prep[2].lines == 27..<28)
+        #expect(editor.file.prep[2].heading == "Later")
+        editor.type("- later")
+        await editor.flush()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.notes == "Mine\nand more")
+        #expect(disk.prep.map(\.body) == ["- a\n- b\n- c\n- d", "- a\n- b\n- c\n- d", "- later"])
+    }
+
+    @Test func notesCreatedBelowPrepLeaveThePartsWhereTheyWere() async throws {
+        // The last part has no text and its heading is the line above `## Synthesis`, where the section goes.
+        let text = "# Weekly\n\n## Prep\n\n### Ask\n- a\n\n### Empty\n## Synthesis\n- Decided\n"
+        for clicked in 0..<2 {
+            let vault = try MeetingVault(text: text), gate = IdleGate()
+            let editor = makeEditor(vault, gate: gate)
+            let drawn = editor.file.prep
+            #expect(drawn.map(\.lines) == [5..<6, 8..<8])
+            #expect(editor.beginNotesEdit())
+            #expect(editor.type("Mine"))
+            #expect(editor.beginEdit(of: drawn[clicked]))
+            #expect(editor.editing == .part(clicked))
+            #expect(editor.file.prep.map(\.lines) == [5..<6, 8..<8])
+            editor.type("- typed")
+            await editor.flush()
+            let disk = MeetingFile(text: vault.disk() ?? "")
+            #expect(disk.notes == "Mine")
+            #expect(disk.prep.map(\.heading) == ["Ask", "Empty"])
+            #expect(disk.prep[clicked].body == "- typed")
+            #expect(disk.synthesis == "- Decided")
+        }
+    }
+
+    @Test func notesCreatedAtTheEndLeaveThePartsWhereTheyWere() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Ask\n- a\n\n### Empty\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Mine"))
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        editor.type("- typed")
+        await editor.flush()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.notes == "Mine")
+        #expect(disk.prep.map(\.body) == ["- a", "- typed"])
+    }
+
+    @Test func notesTypedAbovePrepMoveThePartClicked() async throws {
+        let text = "# Weekly\n\n## Notes\n\n- one\n\n## Synthesis\n- Decided\n\n## Prep\n\n### Ask\n- a\n\n### Ask\n- a\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(drawn.map(\.lines) == [12..<13, 15..<16])
+        #expect(editor.beginNotesEdit())
+        // Three lines more: the first twin is now where the second was.
+        #expect(editor.type("- one\n- two\n- three\n- four"))
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        #expect(editor.file.prep.map(\.lines) == [15..<16, 18..<19])
+        editor.type("- second")
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("- one"))
+        #expect(editor.beginEdit(of: editor.file.prep[0]))
+        #expect(editor.editing == .part(0))
+        #expect(editor.file.prep.map(\.lines) == [12..<13, 15..<16])
+        editor.type("- first")
+        await editor.flush()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.notes == "- one")
+        #expect(disk.prep.map(\.body) == ["- first", "- second"])
+    }
+
+    @Test func emptyPartsNextToAnOpenPartThatGrewAndShrankOpen() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Above\n### Open\n- x\n### Below\n## Notes\n"
+        for body in ["- x\n- y\n- z", ""] {
+            for clicked in [0, 2] {
+                let vault = try MeetingVault(text: text), gate = IdleGate()
+                let editor = makeEditor(vault, gate: gate)
+                let drawn = editor.file.prep
+                #expect(drawn.map(\.lines) == [5..<5, 6..<7, 8..<8])
+                #expect(editor.beginEdit(of: drawn[1]))
+                #expect(editor.type(body))
+                #expect(editor.beginEdit(of: drawn[clicked]), "\(clicked) after \(body.debugDescription)")
+                #expect(editor.editing == .part(clicked))
+                #expect(editor.file.prep.map(\.heading) == ["Above", "Open", "Below"])
+                #expect(editor.file.prep[1].body == body)
+                editor.type("- typed")
+                await editor.flush()
+                let disk = MeetingFile(text: vault.disk() ?? "")
+                #expect(disk.prep.map(\.heading) == ["Above", "Open", "Below"])
+                #expect(disk.prep[clicked].body == "- typed")
+                #expect(disk.prep[1].body == body)
+                #expect(disk.prep[2 - clicked].body == "")
+            }
+        }
+    }
+
+    @Test func anEmptyPartBelowAnOpenEmptyPartThatGrewOpens() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Open\n### Below\n### Last\n## Notes\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(drawn.map(\.lines) == [5..<5, 6..<6, 7..<7])
+        #expect(editor.beginEdit(of: drawn[0]))
+        #expect(editor.type("- x\n- y"))
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        editor.type("- below")
+        await editor.flush()
+        #expect(MeetingFile(text: vault.disk() ?? "").prep.map(\.body) == ["- x\n- y", "- below", ""])
+    }
+
+    /// The open box now holds a copy of the part below it, heading and all: the text has two such parts and
+    /// the lines alone do not say which one the click was on, so it is refused rather than guessed.
+    @Test func aCopyOfThePartBelowTypedAboveItRefusesTheClick() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Open\n- x\n\n### Next\n- n\n\n### Last\n- l\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(editor.beginEdit(of: drawn[0]))
+        #expect(editor.type("- x\n\n### Next\n- n"))
+        #expect(!editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == nil)
+        #expect(editor.notice == "That section changed. Try again.")
+        #expect(editor.file.prep.map(\.heading) == ["Open", "Next", "Next", "Last"])
+        #expect(editor.begin(2))
+        #expect(editor.editing == .part(2))
+        #expect(editor.notice == nil)
+    }
+
     @Test func aHeldDraftAgainstOtherBytesOfTheSameTextIsAConflict() throws {
         let nfc = MeetingFileTests.template.replacingOccurrences(of: "- Release plan", with: "- Release plan at the caf\u{E9}")
         let nfd = nfc.decomposedStringWithCanonicalMapping

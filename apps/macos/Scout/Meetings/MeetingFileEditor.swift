@@ -57,8 +57,8 @@ final class MeetingFileEditor {
     private(set) var text = ""
     /// Reparsed on load and on `endEdit`, never per keystroke (see the type's comment).
     private(set) var file = MeetingFile(text: "")
-    /// The line count of the text `file` was parsed from.
-    @ObservationIgnored private var parsedLineCount = 1
+    /// The text `file` was parsed from.
+    @ObservationIgnored private var parsedText = ""
     private(set) var status: Status = .loading
     private(set) var editing: Editing?
     /// A change the open box could not take (`refusedNotice`), or a part that could not be opened
@@ -192,12 +192,12 @@ final class MeetingFileEditor {
     // MARK: - Editing
 
     /// Opens an edit on `part`, the Prep part the page drew from `file`. While an edit is open, `file` is the
-    /// parse the edit opened on, and the new text differs from it only inside the open box's lines; so `part`
-    /// keeps its lines when it ends at or before the open box and moves by the change in the file's line count
-    /// when it starts at or after it. After ending the open edit (which reparses `file`), exactly the part with
-    /// those lines and `part`'s heading and body, byte for byte, opens. With no edit open, `part` must be one of
-    /// `file.prep`, lines included. Otherwise nothing opens and `notice` is `partChangedNotice`: a click taken
-    /// before the file changed is refused, never moved to another part.
+    /// parse the edit opened on, so `part` is mapped to the text as it is now by comparing the two texts line by
+    /// line (`linesNow`): unchanged lines above it keep it where it was, unchanged lines below it move it by the
+    /// change in the file's line count, wherever the change is (the open box, or a `## Notes` section the Notes
+    /// box created above or below Prep). After ending the open edit (which reparses `file`), exactly the part
+    /// with those lines and `part`'s heading and body, byte for byte, opens. Otherwise nothing opens and `notice`
+    /// is `partChangedNotice`: a click taken before the file changed is refused, never moved to another part.
     ///
     /// On true, the page fills the box from `file.prep[index]` (`editing`), never from its own copy of `part`.
     /// False with no notice while loading, missing or changed on disk, and for a read-only file. Asked for the
@@ -207,7 +207,7 @@ final class MeetingFileEditor {
             notice = nil
             return true
         }
-        let target = linesAfterTheEdit(of: part)
+        let target = linesNow(of: part)
         endEdit()
         guard canOpen else { return false }
         guard let target,
@@ -222,20 +222,25 @@ final class MeetingFileEditor {
         return true
     }
 
-    /// Where `part`, a part of `file`, is once the open edit's text is parsed; nil when it is not a part of
-    /// `file` or lies inside the open box.
-    private func linesAfterTheEdit(of part: MeetingFile.PrepPart) -> Range<Int>? {
+    /// Where `part`, a part of `file`, is in `text`; nil when it is not a part of `file` or cannot be placed.
+    /// The lines that are the same at the start of both texts, and those the same at their end, are unchanged.
+    /// A part among the first keeps its lines, one among the last moves by the change in the line count, and
+    /// one that is neither touches the change. A part with no text is placed by its heading, the line above it.
+    private func linesNow(of part: MeetingFile.PrepPart) -> Range<Int>? {
         guard file.prep.contains(where: { Self.identical($0, part) }) else { return nil }
-        let open: Range<Int>?
-        switch editing {
-        case nil: return part.lines
-        case .part(let index)?: open = file.prep.indices.contains(index) ? file.prep[index].lines : nil
-        case .notes?: open = file.notesLines
-        }
-        guard let open else { return part.lines }
-        if part.lines.upperBound <= open.lowerBound { return part.lines }
-        guard part.lines.lowerBound >= open.upperBound else { return nil }
-        let delta = Self.lineCount(text) - parsedLineCount
+        let old = Self.lines(parsedText), new = Self.lines(text)
+        let limit = min(old.count, new.count)
+        var top = 0, bottom = 0
+        while top < limit, old[top].elementsEqual(new[top]) { top += 1 }
+        while bottom < limit, old[old.count - 1 - bottom].elementsEqual(new[new.count - 1 - bottom]) { bottom += 1 }
+        let delta = new.count - old.count
+        let needed = part.lines.isEmpty ? max(part.lines.lowerBound - 1, 0)..<part.lines.lowerBound : part.lines
+        let kept = needed.upperBound <= top, moved = needed.lowerBound >= old.count - bottom
+        // Repeated lines can put a part in both runs. With a shift it is then one of two equal stretches of
+        // the new text and nothing here says which, so it is refused; any part in one run only has one place.
+        if kept, moved, delta != 0 { return nil }
+        if kept { return part.lines }
+        guard moved else { return nil }
         return (part.lines.lowerBound + delta)..<(part.lines.upperBound + delta)
     }
 
@@ -249,14 +254,14 @@ final class MeetingFileEditor {
         one.lines == other.lines && same(one, other)
     }
 
-    /// Lines as `MeetingFile` splits them (on "\n").
-    private static func lineCount(_ text: String) -> Int {
-        text.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
+    /// Lines as `MeetingFile` splits them (on "\n"), as bytes.
+    private static func lines(_ text: String) -> [Substring.UTF8View] {
+        text.utf8.split(separator: 10, omittingEmptySubsequences: false)
     }
 
     private func reparse() {
         file = MeetingFile(text: text)
-        parsedLineCount = Self.lineCount(text)
+        parsedText = text
     }
 
     /// Ends any open edit, then opens one on the Notes. False while loading, missing or changed on disk, and for
