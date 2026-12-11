@@ -1822,28 +1822,30 @@ def _security_words(words: list[str]) -> list[str] | None:
     return None
 
 
-# What `security` (macOS's keychain tool) may not do in a run, judged by the hooks only (hook_paths.KEYCHAINS): change
-# a keychain, its search list or its default, or print what a keychain holds. A run's `gh` reads its login itself.
-_SECURITY_WRITES = re.compile(r"(?:add|delete|set|create|remove)-.*|import|change-keychain-password|authorizationdb")
-_SECURITY_DUMPS = re.compile(r"dump-keychain|export|find-[a-z-]*password")
+# What `security` (macOS's keychain tool) may do in a run, judged by the hooks only (hook_paths.KEYCHAINS): look an
+# item up without printing its secret, list or verify. Every other subcommand, a made-up one included, is refused
+# (review of #1011, round 2): it may change a keychain, its search list or its default, sign with a key it holds
+# (`cms -S`) or print what it holds. A run's `gh` reads its login itself. Runs made no `security` call in 50 replayed
+# transcripts.
+_SECURITY_LOOKUPS = re.compile(r"find-[a-z-]*password")  # allowed without -w/-g, which print the password
+_SECURITY_READS = {"find-certificate", "find-identity", "verify-cert", "show-keychain-info", "dump-trust-settings"}
 _SECURITY_SETS = {"list-keychains", "default-keychain", "login-keychain"}  # with -s (or -d), they change the list
 
 
 def _security_form(args: list[str]) -> str | None:
-    """:data:`scout.kb.hook_paths.KEYCHAINS` when a ``security`` call with ``args`` changes a keychain or prints what
-    one holds: :data:`_SECURITY_WRITES`; ``list-keychains``/``default-keychain``/``login-keychain`` with ``-s`` or
-    ``-d``; ``dump-keychain``, ``export``, and a ``find-*-password`` with ``-w`` or ``-g`` (the password itself).
-    Also ``-i`` (commands from stdin) and a command word the shell fills in at run time or expands. Else None."""
+    """:data:`scout.kb.hook_paths.KEYCHAINS` unless a ``security`` call with ``args`` only looks up, lists or verifies:
+    a ``find-*-password`` without ``-w``/``-g`` (the password itself), :data:`_SECURITY_READS`, ``authorizationdb
+    read``, and ``list-keychains``/``default-keychain``/``login-keychain`` without ``-s`` or ``-d``; or no subcommand
+    (its usage). Refused too: ``-i`` and ``-p`` (``-p`` implies ``-i``: commands come from stdin) and a command word the
+    shell fills in at run time or expands. Else None."""
     from scout.kb import hook_paths
     from scout.kb.raw_read import fold
 
     rest = list(args)
     while rest and rest[0].startswith("-") and rest[0] != "-":
         letters = rest.pop(0).lstrip("-")
-        if "i" in letters or _gh_unread(letters):
+        if "i" in letters or "p" in letters or _gh_unread(letters):
             return hook_paths.KEYCHAINS  # interactive: its commands come from stdin
-        if letters.endswith("p") and rest:
-            rest.pop(0)  # -p's prompt
     if not rest:
         return None  # its usage
     command, options = rest[0], rest[1:]
@@ -1851,13 +1853,15 @@ def _security_form(args: list[str]) -> str | None:
         return hook_paths.KEYCHAINS
     command = fold(command)
     flags = "".join(o.lstrip("-") for o in options if o.startswith("-") and not o.startswith("--"))
-    if _SECURITY_WRITES.fullmatch(command):
-        return hook_paths.KEYCHAINS
-    if command in _SECURITY_SETS and ("s" in flags or "d" in flags):
-        return hook_paths.KEYCHAINS
-    if _SECURITY_DUMPS.fullmatch(command) and (not command.startswith("find-") or "w" in flags or "g" in flags):
-        return hook_paths.KEYCHAINS
-    return None
+    if _SECURITY_LOOKUPS.fullmatch(command):
+        return hook_paths.KEYCHAINS if "w" in flags or "g" in flags else None
+    if command in _SECURITY_SETS:
+        return hook_paths.KEYCHAINS if "s" in flags or "d" in flags else None
+    if command in _SECURITY_READS:
+        return None
+    if command == "authorizationdb" and options and fold(options[0]) == "read":
+        return None
+    return hook_paths.KEYCHAINS
 
 
 def _gh_command_words(args: list[str]) -> tuple[list[str], list[str]]:

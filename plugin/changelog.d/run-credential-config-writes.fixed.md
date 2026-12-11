@@ -17,8 +17,9 @@
 - **A scheduled run's commands, file tools and programs can't read or change `~/Library/Keychains`**
   (`engine/scout/kb/hook_paths.py`, `engine/scout/hooks/kb_read_gate.py`, `engine/scout/kb/live_run.py`,
   `hooks/prefilter.sh`). The KB read gate refuses a Bash command, a Read, Write, Edit, Grep or Glob, or an inline
-  program that names it, and a `security` command that changes a keychain (`add-*`, `delete-*`, `set-*`, `import`,
-  `list-keychains -s`, `default-keychain -s` and the like) or prints what one holds (`dump-keychain`, `export`,
-  `find-*-password -w` or `-g`). The OS sandbox leaves it alone on purpose: `gh` keeps its login in the login keychain, and
+  program that names it. A run's `security` command may only look up, list or verify (`find-*-password` without `-w`
+  or `-g`, `find-certificate`, `find-identity`, `verify-cert`, `show-keychain-info`, `dump-trust-settings`,
+  `authorizationdb read`, and `list-keychains`, `default-keychain` or `login-keychain` without `-s` or `-d`); any other
+  subcommand, and `-i` or `-p` (which read commands from stdin), is refused. The OS sandbox leaves it alone on purpose: `gh` keeps its login in the login keychain, and
   the `security` program reads and updates the keychain file in its own process, so a kernel deny would cut a run's
   `gh` off from GitHub and fail Claude Code's interactive login when it stores a refreshed token.

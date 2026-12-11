@@ -137,6 +137,28 @@ SECURITY_MUST_DENY = [
     "security add-generic-pass{word,} -s example",
     "echo x | security -i",
     "cd /tmp && security dump-keychain",
+    # Review of #1011, round 2: -p implies -i (its commands come from stdin) ...
+    "echo dump-keychain | security -p x",
+    "security -qp x",
+    "security -p x",
+    # ... a subcommand off the allowlist is refused, a made-up one too ...
+    "security trust-settings-import /tmp/t.plist",
+    "security unlock-keychain -p x login.keychain-db",
+    "security lock-keychain -a",
+    "security cms -S -N example -i /tmp/a -o /tmp/b",
+    "security execute-with-privileges /bin/sh",
+    "security export-x",
+    "security authorizationdb remove system.privilege.admin",
+    "security list-keychains -d user",
+    # ... and by any wrapper the gate reads.
+    "sh -c 'security dump-keychain'",
+    "bash -lc 'security find-generic-password -s example -w'",
+    "echo dump-keychain | xargs security",
+    "xargs security dump-keychain < /dev/null",
+    "$(which security) dump-keychain",
+    "`which security` dump-keychain",
+    "sec\\urity dump-keychain",
+    "'security' dump-keychain",
 ]
 
 
@@ -552,6 +574,10 @@ def _keychains_denied(out) -> None:
         "grep -r password ~/Library/Keychains",
         "grep -r x ~/Library",
         "grep -r x ~/*",  # takes in ~/Library
+        "cat ~/Library/Keychains/*/*",
+        "cat ~/Library/Keychains/backup/login.keychain-db",
+        "cat ~/Library/Keychains/backup/*",
+        "cat ~/**/backup/login.keychain-db",
         f"echo x > ~/{KEYCHAIN}",
         "cp /tmp/k ~/Library/Keychains/other.keychain-db",
         "rm -rf ~/Library/Keychains",
@@ -603,6 +629,16 @@ def test_every_keychain_shaped_name_is_a_keychain_read(vault: Path, home: Path, 
     assert hook_paths.secret_glob(f"{home}/**/{name}", env) == hook_paths.KEYCHAINS
 
 
+@pytest.mark.parametrize(
+    "rel", ["backup/login.keychain-db", "backup/old/System.keychain", "backup/.fl1A2B3C4D", "a/b/keychain-2.db"]
+)
+def test_a_keychain_in_a_folder_of_any_name_is_a_keychain_read(vault: Path, home: Path, rel: str) -> None:
+    """Review of #1011, round 2: every name below the folder is judged, the file's own name too."""
+    env = dict(os.environ)
+    assert hook_paths.secret_read(home / "Library" / "Keychains" / rel, env) == hook_paths.KEYCHAINS
+    _keychains_denied(_bash(vault, f"cat ~/Library/Keychains/{rel}"))
+
+
 @pytest.mark.parametrize("command", ["cat ~/**/new-key", "cat ~/**/a.md", "cat ~/Library/*/notes.txt"])
 def test_a_glob_naming_no_keychain_file_passes(vault: Path, home: Path, command: str) -> None:
     """Review of #1011, CI: `**` walks into ~/Library (no dot folder), so a glob ending in a name only reaches a
@@ -615,8 +651,12 @@ def test_a_glob_naming_no_keychain_file_passes(vault: Path, home: Path, command:
 @pytest.mark.parametrize("command", SECURITY_MUST_DENY)
 def test_security_cant_change_a_keychain_or_print_one(vault: Path, home: Path, command: str) -> None:
     """Review of #1011: `security` writes and reads the keychain in its own process, so the kernel can't tell its
-    changes from gh's lookups; the hooks refuse the ones that change a keychain or print what it holds."""
-    _keychains_denied(_bash(vault, command))
+    changes from gh's lookups; the hooks refuse the ones that change a keychain or print what it holds. A command word
+    built at run time (`$(which security)`) is refused earlier, whatever it runs."""
+    if command.startswith(("$(", "`")):
+        assert "command word built at run time" in _denied(_bash(vault, command)), command
+    else:
+        _keychains_denied(_bash(vault, command))
 
 
 @pytest.mark.parametrize(
@@ -636,6 +676,13 @@ def test_security_cant_change_a_keychain_or_print_one(vault: Path, home: Path, c
         "security",
         "security -h",
         "security verify-cert -c /tmp/x.pem",
+        # Review of #1011, round 2: the allowlist, one per form
+        "security find-generic-password -s example -a alex -l label",
+        "security find-certificate -a -c example",
+        "security find-identity -v -p codesigning",
+        "security dump-trust-settings",
+        "security authorizationdb read system.privilege.admin",
+        "security -q show-keychain-info",
         """python3 -c "print('Open Keychain Access to check the login keychain.')" """,
     ],
 )

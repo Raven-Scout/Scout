@@ -1584,12 +1584,18 @@ def _credential_roots(env: Mapping[str, str]) -> dict[str, bool]:
 
 
 # What ~/Library/Keychains holds, by name: the keychain files (`login.keychain-db`, `metadata.keychain-db`, their
-# `.sb-…` saves), the per-device `<UUID>` folders and the hidden `.fl…` lock files. A name directly below the folder
-# that is none of these names no keychain (`cat ~/**/a.md` can't read one), so it stays readable; writes there are
-# refused all the same (_build_roots).
+# `.sb-…` saves), the per-device `<UUID>` folders and the hidden `.fl…` lock files. A path below the folder none of
+# whose names is one of these names no keychain (`cat ~/**/a.md` can't read one), so it stays readable; a keychain in
+# a folder of any name (`backup/login.keychain-db`) is still one (review of #1011, round 2). Writes there are refused
+# all the same (_build_roots).
 KEYCHAIN_ENTRY = re.compile(
     r"\..*|.*keychain.*|.*\.db(?:[.-].*)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
 )
+
+
+def _no_keychain_named(rel: str) -> bool:
+    """Whether no name in ``rel``, a path below ~/Library/Keychains, is a :data:`KEYCHAIN_ENTRY`."""
+    return not any(KEYCHAIN_ENTRY.fullmatch(name) for name in rel.split("/"))
 
 
 def keychain_dirs(env: Mapping[str, str]) -> list[Path]:
@@ -1610,7 +1616,7 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
         for root, ssh in sorted(_credential_roots(env).items())
     ]
     keychains = {key for d in keychain_dirs(env) for key in (canon(d, env), spelled(d, env))}
-    out += [(root, KEYCHAINS, lambda name: KEYCHAIN_ENTRY.fullmatch(name) is None) for root in sorted(keychains)]
+    out += [(root, KEYCHAINS, _no_keychain_named) for root in sorted(keychains)]
     return out
 
 
