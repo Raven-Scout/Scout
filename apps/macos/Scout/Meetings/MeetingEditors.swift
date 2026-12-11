@@ -8,56 +8,92 @@ import Observation
 ///
 /// Keyed by the page's id on the stack (`BriefingStack.pageIDs`): a meeting moved onto its file's path keeps its
 /// id, so it keeps its editor. When the id leaves the stack (`keep(pages:)`, on each stack change) the editor's
-/// open edit is closed, its text saved, and only then is it dropped.
+/// open edit is closed and it is let go of; its text is saved, and if the save fails or meets a run's write the
+/// window says so (`problems`), the text staying as a draft. The same meeting opened again while its editor is
+/// still saving gets that editor back rather than a second one.
 @MainActor @Observable
 final class MeetingEditors {
     private var editors: [Int: MeetingFileEditor] = [:]
-    /// Saves of editors this holder let go of, for `settled()`.
-    @ObservationIgnored private var leaving: [Task<Void, Never>] = []
+    /// Editors let go of whose save has not finished, each with its save. An entry leaves when its save does,
+    /// or when the same file is opened again (`editor(for:fileURL:make:)`).
+    @ObservationIgnored private var leaving: [UUID: Leaving] = [:]
+    /// Where a save that failed as its page left is told: the window's write feedback. Set by the page.
+    @ObservationIgnored weak var problems: VaultUndoController?
+
+    private struct Leaving {
+        let editor: MeetingFileEditor
+        let save: Task<Void, Never>
+    }
 
     /// The editor the page `page` has, if any.
     func editor(for page: Int) -> MeetingFileEditor? { editors[page] }
 
-    /// The page's editor for `fileURL`: the one it has, else one from `make` (which loads it). One the page has
-    /// for another file is saved, never dropped with unsaved text, and replaced.
+    /// The page's editor for `fileURL`: the one it has; else one for that file still saving as it leaves, now
+    /// the page's; else one from `make` (which loads it). One the page has for another file is let go of (saved,
+    /// never dropped with unsaved text) and replaced.
     func editor(for page: Int, fileURL: URL, make: () -> MeetingFileEditor) -> MeetingFileEditor {
+        let url = fileURL.resolvingSymlinksInPath()
         if let kept = editors[page] {
-            if kept.fileURL == fileURL.resolvingSymlinksInPath() { return kept }
-            save(kept)
+            if kept.fileURL == url { return kept }
+            letGo(kept)
+        }
+        if let (id, back) = leaving.first(where: { $0.value.editor.fileURL == url }) {
+            // Its save runs on; it is no longer dropped, nor reported.
+            leaving[id] = nil
+            editors[page] = back.editor
+            return back.editor
         }
         let made = make()
         editors[page] = made
         return made
     }
 
-    /// After a stack change: each editor whose page is not in `pages` has its edit closed and its text saved,
-    /// then is dropped. The returned task ends when they are.
+    /// After a stack change: each editor whose page is not in `pages` has its edit closed and is let go of. The
+    /// returned task ends when their saves have.
     @discardableResult
     func keep(pages: some Sequence<Int>) -> Task<Void, Never> {
         let kept = Set(pages)
         let gone = editors.filter { !kept.contains($0.key) }
-        return Task {
-            for (page, editor) in gone {
-                await flushed(editor)
-                if editors[page] === editor { editors[page] = nil }
+        var saves: [Task<Void, Never>] = []
+        for (page, editor) in gone {
+            editors[page] = nil
+            saves.append(letGo(editor))
+        }
+        return Task { for save in saves { await save.value } }
+    }
+
+    /// Closes the edit now (a later page's edit must not be closed by a save that starts late), then saves.
+    @discardableResult
+    private func letGo(_ editor: MeetingFileEditor) -> Task<Void, Never> {
+        editor.endEdit()
+        let id = UUID()
+        let save = Task { [weak self] in
+            await editor.flush()
+            guard let self, self.leaving.removeValue(forKey: id) != nil else { return }
+            if editor.isDirty || editor.status == .changedOnDisk {
+                self.problems?.problem = Self.notSaved(editor)
             }
         }
+        leaving[id] = Leaving(editor: editor, save: save)
+        return save
     }
 
-    private func save(_ editor: MeetingFileEditor) {
-        leaving.append(Task { await flushed(editor) })
+    /// "Your changes to Platform standup were not saved. They are kept as a draft."
+    static func notSaved(_ editor: MeetingFileEditor) -> WriteProblem {
+        let title = editor.file.title ?? editor.fileURL.deletingPathExtension().lastPathComponent
+        return WriteProblem(kind: editor.status == .changedOnDisk ? .stale : .failed,
+                            title: "Your changes to \(title) were not saved",
+                            message: "They are kept as a draft. Open the meeting again to save them.",
+                            retryable: false)
     }
 
-    private func flushed(_ editor: MeetingFileEditor) async {
-        editor.endEdit()
-        await editor.flush()
-    }
-
-    /// Every editor this holder let go of has saved. For tests.
+    #if DEBUG
+    /// Every editor this holder let go of has finished saving. For tests.
     func settled() async {
-        while let task = leaving.first {
-            await task.value
-            leaving.removeFirst()
-        }
+        while let save = leaving.values.first?.save { await save.value }
     }
+
+    /// How many editors are still saving as they leave. For tests.
+    var leavingCount: Int { leaving.count }
+    #endif
 }

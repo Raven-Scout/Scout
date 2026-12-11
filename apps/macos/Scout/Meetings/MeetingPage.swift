@@ -330,6 +330,8 @@ struct MeetingPage: View {
         guard !Task.isCancelled else { return }
         lookup = found
         guard case .found(let path, _) = found else { return }
+        // A save that fails as the page leaves the stack is told in the window's write feedback.
+        editors.problems = vaultUndo
         let url = scoutDirectory.appendingPathComponent(path).resolvingSymlinksInPath()
         // The page's kept editor when it has this file; one for another file is saved before it is replaced.
         let editor = editors.editor(for: pageID, fileURL: url) {

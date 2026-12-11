@@ -2,6 +2,23 @@ import Foundation
 import Testing
 @testable import Scout
 
+/// A git whose commit waits until the test opens it: a save that has written the file but not returned.
+private actor GatedGit: GitServiceProtocol {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+    private(set) var asked = 0
+    func commitPaths(_ relPaths: [String], message: String) async throws {
+        asked += 1
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
 /// One meeting file editor per meeting page on the stack, held outside the page view (`MeetingEditors`): a page
 /// pushed over it and gone back from finds the same editor with its unsaved text; a page that leaves the stack
 /// has its text saved, then its editor dropped. Temporary vaults only.
@@ -28,10 +45,11 @@ struct MeetingEditorsTests {
     }
 
     /// The page's editor, made as the page makes it: loaded, with an idle wait no test reaches.
-    private func editor(_ editors: MeetingEditors, page: Int, _ vault: Vault) -> MeetingFileEditor {
+    private func editor(_ editors: MeetingEditors, page: Int, _ vault: Vault,
+                        git: GitServiceProtocol? = nil) -> MeetingFileEditor {
         editors.editor(for: page, fileURL: vault.url) {
             let made = MeetingFileEditor(fileURL: vault.url, label: "platform-standup/2026-12-08",
-                                         writer: KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil),
+                                         writer: KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: git),
                                          drafts: KBDraftStore(), idle: .seconds(3600))
             made.load()
             return made
@@ -39,12 +57,12 @@ struct MeetingEditorsTests {
     }
 
     /// The meeting's page on top of a stack, its editor holding "Sam needs two more days." unsaved.
-    private func typedOnTop(_ editors: MeetingEditors, _ vault: Vault) throws
+    private func typedOnTop(_ editors: MeetingEditors, _ vault: Vault, git: GitServiceProtocol? = nil) throws
         -> (BriefingStack, MeetingFileEditor, Int) {
         var stack = BriefingStack()
         stack.push(.meeting(Self.ref))
         let page = try #require(stack.topID)
-        let made = editor(editors, page: page, vault)
+        let made = editor(editors, page: page, vault, git: git)
         #expect(made.beginNotesEdit())
         #expect(made.type("Sam needs two more days."))
         #expect(made.isDirty)
@@ -99,5 +117,67 @@ struct MeetingEditorsTests {
         #expect(replaced !== typed)
         await editors.settled()
         #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
+    }
+
+    @Test func theSameMeetingOpenedAgainWhileItsEditorSavesGetsThatEditor() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors()
+        let git = GatedGit()
+        var (stack, typed, page) = try typedOnTop(editors, vault, git: git)
+        stack.back()
+        let leaving = editors.keep(pages: stack.pageIDs)
+        // The save has written the file and waits on its commit.
+        for _ in 0..<200 where await git.asked == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await git.asked == 1)
+        stack.push(.meeting(Self.ref))
+        let again = try #require(stack.topID)
+        #expect(again != page)
+        let reopened = editor(editors, page: again, vault, git: git)
+        #expect(reopened === typed, "a second editor was built for the file while the first one saved")
+        #expect(editors.leavingCount == 0)
+        await git.open()
+        await leaving.value
+        // Its save landing does not drop it from the page that has it now.
+        #expect(editors.editor(for: again) === typed)
+        #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
+    }
+
+    @Test func savesThatLandLeaveNothingBehind() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors()
+        var (stack, _, _) = try typedOnTop(editors, vault)
+        stack.back()
+        await editors.keep(pages: stack.pageIDs).value
+        #expect(editors.leavingCount == 0)
+    }
+
+    @Test func aSaveThatMeetsARunsWriteAsItsPageLeavesIsReported() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors()
+        let feedback = VaultUndoController()
+        editors.problems = feedback
+        var (stack, typed, _) = try typedOnTop(editors, vault)
+        // A run rewrites the file under the unsaved text.
+        try Data((MeetingFileTests.template + "\nA run's line.\n").utf8).write(to: vault.url)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)],
+                                              ofItemAtPath: vault.url.path)
+        stack.back()
+        await editors.keep(pages: stack.pageIDs).value
+        #expect(typed.isDirty)
+        let problem = try #require(feedback.problem)
+        #expect(problem.title.hasPrefix("Your changes to Platform standup"))
+        #expect(problem.title.hasSuffix("were not saved"))
+        #expect(problem.message.hasPrefix("They are kept as a draft."))
+    }
+
+    @Test func aSaveThatLandsAsItsPageLeavesIsNotReported() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors()
+        let feedback = VaultUndoController()
+        editors.problems = feedback
+        var (stack, _, _) = try typedOnTop(editors, vault)
+        stack.back()
+        await editors.keep(pages: stack.pageIDs).value
+        #expect(feedback.problem == nil)
     }
 }
