@@ -83,6 +83,10 @@ final class MeetingFileEditor {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// A save was asked for while one was in flight: save again when it lands.
     @ObservationIgnored private var saveWanted = false
+    /// A save wrote the file without committing it (an edit was open): the edit's end commits it.
+    @ObservationIgnored private var uncommitted = false
+    /// An edit ended, or a flush asked: the next save commits, or, with nothing to save, a commit runs alone.
+    @ObservationIgnored private var commitWanted = false
 
     /// `label` names the commit: "platform-standup/2026-12-08" commits as "app: edit platform-standup/2026-12-08"
     /// (`KnowledgeBaseFileWriter.performSave`).
@@ -107,7 +111,7 @@ final class MeetingFileEditor {
     var isReadOnly: Bool { file.isReadOnly }
 
     /// Unsaved text, or a save under way: Quit flushes the editor before it asks (`MeetingEditors.flushAll`).
-    var needsFlush: Bool { isDirty || saveTask != nil || idleTask != nil }
+    var needsFlush: Bool { isDirty || saveTask != nil || idleTask != nil || uncommitted }
 
     private var currentDraft: KBDraft {
         KBDraft(text: text, originalText: savedText, baselineContents: baseline, baselineDate: baselineDate)
@@ -131,6 +135,8 @@ final class MeetingFileEditor {
         if status != .changedOnDisk {
             await flush()
             guard !isDirty, status != .changedOnDisk else { return }
+        } else {
+            await commitWritten()
         }
         drop()
     }
@@ -316,12 +322,13 @@ final class MeetingFileEditor {
         return true
     }
 
-    /// An editor closed: reparse, then save now.
+    /// An editor closed: reparse, then save now, and commit what the edit wrote.
     func endEdit() {
         guard session != nil else { return }
         closeSession()
         reparse()
         cancelIdle()
+        commitWanted = true
         save()
     }
 
@@ -332,10 +339,12 @@ final class MeetingFileEditor {
 
     // MARK: - Saving
 
-    /// Saves now when dirty, and returns when the save is done (Back and the page going call it).
+    /// Saves now when dirty, commits what was written and not committed yet, and returns when both are done
+    /// (Back, the page or the app going, Open in Knowledge Base and Reload call it). An open edit stays open.
     func flush() async {
         cancelIdle()
         await waitForSave()
+        commitWanted = true
         save()
         await waitForSave()
     }
@@ -412,18 +421,34 @@ final class MeetingFileEditor {
 
     /// One save at a time; asked for during one, it runs after it. Nothing is saved while the file is missing
     /// or changed on disk.
+    ///
+    /// A save while an edit is open writes the file and does not commit it (`uncommitted`); the edit's end
+    /// (`endEdit`, `flush`) commits everything it wrote in one commit, with the save if there is one, or alone.
+    /// That commit is made whatever the status (a conflict mid-edit leaves the writes before it committed), but
+    /// not for a file that is gone.
     private func save() {
-        guard currentDraft.isDirty, !unreadable else { return }
-        switch status {
-        case .loading, .missing, .changedOnDisk: return
-        default: break
-        }
         guard saveTask == nil else { saveWanted = true; return }
-        performSave(baseline: baseline)
+        if currentDraft.isDirty, canSave {
+            let commit = commitWanted || session == nil
+            if commit { commitWanted = false }
+            performSave(baseline: baseline, commits: commit)
+        } else if commitWanted {
+            commitWanted = false
+            if uncommitted { performCommit() }
+        }
+    }
+
+    private var canSave: Bool {
+        guard !unreadable else { return false }
+        switch status {
+        case .loading, .missing, .changedOnDisk: return false
+        default: return true
+        }
     }
 
     /// `overwrite`: the user chose to write over what is on disk, so a file a run removed comes back.
-    private func performSave(baseline captured: String?, overwrite: Bool = false) {
+    /// `commits` false: written only, committed when the edit ends.
+    private func performSave(baseline captured: String?, overwrite: Bool = false, commits: Bool = true) {
         let contents = text
         status = .saving
         saveTask = Task { [self, writer, fileURL, label] in
@@ -431,16 +456,22 @@ final class MeetingFileEditor {
             do {
                 let change = try await writer.save(fileURL: fileURL, contents: contents,
                                                    baselineContents: captured, label: label,
-                                                   missingIsConflict: !overwrite)
+                                                   missingIsConflict: !overwrite, commits: commits)
+                uncommitted = !commits
                 markSaved(contents)
                 onSaved?(change)
             } catch KBWriterError.conflict {
                 cancelIdle()
                 saveWanted = false
                 status = .changedOnDisk
+                // What the edit wrote before is still committed when the edit ends.
+                if commits { commitWanted = true }
             } catch {
-                // A commit failure means the file itself was written.
-                if case KBWriterError.commitFailed = error { markSaved(contents) }
+                // A commit failure means the file itself was written, and is still not committed.
+                if case KBWriterError.commitFailed = error {
+                    uncommitted = true
+                    markSaved(contents)
+                }
                 failure = KBWriterError.message(for: error)
                 status = .failed(failure ?? "")
             }
@@ -453,7 +484,30 @@ final class MeetingFileEditor {
                 if newer && currentDraft.isDirty && !contents.utf8.elementsEqual(text.utf8) {
                     scheduleSave(showPending: false)
                 }
-            } else if saveWanted {
+            } else if saveWanted || (commitWanted && session == nil) {
+                saveWanted = false
+                save()
+            }
+        }
+    }
+
+    /// Commits what earlier saves wrote, in the one-save-at-a-time queue. A failure is told as a save's is; the
+    /// file stays written and `uncommitted`, so the next edit's end tries again.
+    private func performCommit() {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            // A run removed the file: nothing of ours is left to commit, and its removal is not ours to commit.
+            uncommitted = false
+            return
+        }
+        saveTask = Task { [self, writer, fileURL, label] in
+            do {
+                try await writer.commit(fileURL: fileURL, label: label)
+                uncommitted = false
+            } catch {
+                if status != .changedOnDisk { status = .failed(KBWriterError.message(for: error)) }
+            }
+            saveTask = nil
+            if saveWanted {
                 saveWanted = false
                 save()
             }
@@ -527,8 +581,18 @@ final class MeetingFileEditor {
         case .keepEditing:
             break
         case .reload:
-            await waitForSave()
+            await commitWritten()
             drop()
+        }
+    }
+
+    /// Waits for the save under way, then commits what was written and not committed (the unsaved text stays
+    /// unsaved: it is about to be dropped).
+    private func commitWritten() async {
+        await waitForSave()
+        if uncommitted {
+            performCommit()
+            await waitForSave()
         }
     }
 }

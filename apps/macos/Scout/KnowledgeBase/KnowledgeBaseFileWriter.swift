@@ -77,13 +77,18 @@ actor KnowledgeBaseFileWriter {
     ///
     /// `missingIsConflict`: a file gone from disk under a non-nil baseline is a
     /// `.conflict` (a run deleted it), not a write that brings it back.
+    ///
+    /// `commits` false: the file is written with the same checks and not
+    /// committed; the caller commits it later with `commit(fileURL:label:)`
+    /// (a meeting page writes as you type and commits once per edit).
     @discardableResult
     func save(
         fileURL: URL,
         contents: String,
         baselineContents: String?,
         label: String,
-        missingIsConflict: Bool = false
+        missingIsConflict: Bool = false,
+        commits: Bool = true
     ) async throws -> VaultChange? {
         try ensureWritable(fileURL)
         let previous = tail
@@ -92,10 +97,26 @@ actor KnowledgeBaseFileWriter {
             return try await Self.performSave(
                 fileURL: fileURL, contents: contents, baselineContents: baselineContents,
                 label: label, missingIsConflict: missingIsConflict,
-                scoutDirectory: scoutDirectory, gitService: gitService)
+                scoutDirectory: scoutDirectory, gitService: commits ? gitService : nil)
         }
         tail = Task { _ = try? await task.value }
         return try await task.value
+    }
+
+    /// Commits `fileURL` as it is on disk, scoped to that path, with the
+    /// message `save` gives it ("app: edit <label>"): what earlier saves with
+    /// `commits: false` wrote. Nothing changed since the last commit makes no
+    /// commit. A git failure throws `.commitFailed`.
+    func commit(fileURL: URL, label: String) async throws {
+        try ensureWritable(fileURL)
+        let previous = tail
+        let task = Task { [scoutDirectory, gitService] in
+            _ = await previous?.value
+            let rel = Self.relativePathInRepo(fileURL: fileURL, repo: scoutDirectory)
+            try await Self.commitOrThrow(gitService, paths: [rel], message: "app: edit \(label)")
+        }
+        tail = Task { _ = try? await task.value }
+        try await task.value
     }
 
     /// Create a new `.md` note named `name` (slug, extension optional) inside

@@ -196,6 +196,10 @@ struct MeetingFileEditorTests {
         await editor.settled()
         #expect(MeetingFile(text: vault.disk() ?? "").prep[1].body == "- Book the room")
         #expect(editor.status == .saved)
+        // Written at the pause, committed when the edit ends.
+        #expect(await git.commits.isEmpty)
+        editor.endEdit()
+        await editor.saveSettled()
         #expect(await git.commits == [commit])
     }
 
@@ -211,8 +215,10 @@ struct MeetingFileEditorTests {
         #expect(gate.waits == 2)
         #expect(gate.cancelled == 1)
         #expect(MeetingFile(text: vault.disk() ?? "").prep[1].body == "- Book the room")
-        #expect(await git.commits == [commit])
         #expect(editor.status == .saved)
+        editor.endEdit()
+        await editor.saveSettled()
+        #expect(await git.commits == [commit])
     }
 
     @Test func endEditSavesAtOnce() async throws {
@@ -534,6 +540,10 @@ struct MeetingFileEditorTests {
         #expect(disk.prep[1].body == "- Book the room")
         #expect(disk.notes == "Mine")
         #expect(editor.status == .saved)
+        // The part's edit is committed; the Notes edit, still open, when it ends.
+        #expect(await git.commits == [commit])
+        editor.endEdit()
+        await editor.saveSettled()
         #expect(await git.commits == [commit, commit])
     }
 
@@ -551,6 +561,10 @@ struct MeetingFileEditorTests {
         #expect(disk.prep[1].body == "- Book the room")
         #expect(disk.notes == "Mine")
         #expect(!editor.isDirty)
+        #expect(await git.asked == 1)
+        // The Notes edit's end commits what it wrote: tried again, and failing again.
+        editor.endEdit()
+        await editor.saveSettled()
         #expect(await git.asked == 2)
     }
 
@@ -1279,5 +1293,114 @@ struct MeetingFileEditorTests {
         await MeetingPage.saveThenOpen(editor) { diskWhenOpened = vault.disk() }
         #expect(MeetingFile(text: diskWhenOpened ?? "").notes == "Mine")
         #expect(drafts.draft(for: vault.url) == nil)
+    }
+
+    // MARK: - One commit per edit
+
+    /// `git` in `repo`, its output.
+    @discardableResult
+    private func git(_ repo: URL, _ args: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["git", "-C", repo.path] + args
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    }
+
+    /// The vault made a git repository with the meeting file committed, and a writer that commits through git.
+    private func gitVault() throws -> (MeetingVault, GitService) {
+        let vault = try MeetingVault()
+        try git(vault.root, ["init", "-q"])
+        try git(vault.root, ["config", "user.email", "test@example.com"])
+        try git(vault.root, ["config", "user.name", "Scout Test"])
+        try git(vault.root, ["add", "-A"])
+        try git(vault.root, ["commit", "-q", "-m", "start"])
+        return (vault, GitService(repoURL: vault.root, runner: SystemProcessRunner()))
+    }
+
+    /// The app's commits of the meeting file, newest first.
+    private func appCommits(_ vault: MeetingVault) throws -> [String] {
+        try git(vault.root, ["log", "--format=%s"]).split(separator: "\n").map(String.init)
+            .filter { $0.hasPrefix("app: ") }
+    }
+
+    private func committed(_ vault: MeetingVault) throws -> String {
+        try git(vault.root, ["show", "HEAD:\(MeetingVault.relativePath)"])
+    }
+
+    /// Three pauses while taking notes write the file three times; the edit's end makes one commit of it all.
+    @Test func threePausesInOneEditAreThreeWritesAndOneCommit() async throws {
+        let (vault, service) = try gitVault(), gate = IdleGate()
+        let editor = makeEditor(vault, git: service, gate: gate)
+        #expect(editor.beginNotesEdit())
+        for line in ["Sam is out.", "Sam is out. Priya covers.", "Sam is out. Priya covers. Ship Friday."] {
+            #expect(editor.type(line))
+            gate.open()
+            await editor.settled()
+            #expect(MeetingFile(text: vault.disk() ?? "").notes == line, "the pause did not write")
+        }
+        #expect(try appCommits(vault).isEmpty, "a pause committed")
+        #expect(editor.needsFlush, "written and not committed is not flushed yet")
+        editor.endEdit()
+        await editor.saveSettled()
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
+        #expect(try committed(vault) == vault.disk())
+        #expect(!editor.needsFlush)
+    }
+
+    /// Back with an edit open and its text written at a pause commits it, as the page leaves.
+    @Test func backMidEditCommitsWhatWasWritten() async throws {
+        let (vault, service) = try gitVault(), gate = IdleGate()
+        let editors = MeetingEditors()
+        var stack = BriefingStack()
+        stack.push(.meeting(MeetingRef(target: MeetingVault.relativePath, name: "Platform standup", time: nil,
+                                       status: nil)))
+        let page = try #require(stack.topID)
+        let editor = editors.editor(for: page, fileURL: vault.url) { makeEditor(vault, git: service, gate: gate) }
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Sam is out."))
+        gate.open()
+        await editor.settled()
+        #expect(try appCommits(vault).isEmpty)
+        stack.back()
+        await editors.keep(pages: stack.pageIDs).value
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
+        #expect(MeetingFile(text: try committed(vault)).notes == "Sam is out.")
+    }
+
+    /// A run writes the file in the middle of an edit, after a pause wrote it: when the edit ends, what the
+    /// pause wrote is committed; what was typed after the run's write stays unsaved.
+    @Test func aConflictMidEditLeavesTheEarlierWritesCommitted() async throws {
+        let (vault, service) = try gitVault(), gate = IdleGate()
+        let editor = makeEditor(vault, git: service, gate: gate)
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Sam is out."))
+        gate.open()
+        await editor.settled()
+        let written = try #require(vault.disk())
+        #expect(editor.type("Sam is out. Priya covers."))
+        // The run reads the file as written and adds its line under Synthesis, without committing.
+        try vault.externalWrite(written + "- Decided\n")
+        editor.checkDisk()
+        #expect(editor.status == .changedOnDisk)
+        editor.endEdit()
+        await editor.saveSettled()
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
+        #expect(MeetingFile(text: try committed(vault)).notes == "Sam is out.")
+        #expect(editor.isDirty)
+        #expect(editor.text.contains("Priya covers."))
+    }
+
+    /// The Knowledge Base page's own save still commits each save.
+    @Test func aSaveWithNoEditOpenCommits() async throws {
+        let (vault, service) = try gitVault()
+        let writer = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: service)
+        try await writer.save(fileURL: vault.url, contents: "# Changed\n", baselineContents: MeetingFileTests.template,
+                              label: "platform-standup/2026-12-08")
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
     }
 }
