@@ -34,6 +34,18 @@ struct MarkdownBodyAccessibilityTests {
         #expect(node?.value.contains("Ship it on Friday.") == false, "the text is read twice: \(all)")
     }
 
+    // Its "Done"/"Not done" value isn't asserted: the tree reads no value
+    // from a combined row of selectable text on macOS 26, before this fix
+    // as after it.
+    @Test("a task row is labelled with its text, as it shows")
+    func taskRowReadsItsText() async {
+        let all = await nodes([.tasks([MarkdownTask(checked: false, text: "Send the **draft**"),
+                                       MarkdownTask(checked: true, text: "Book the room")])])
+        #expect(all.contains { $0.label == "Send the draft" }, "\(all)")
+        #expect(all.contains { $0.label == "Book the room" }, "\(all)")
+        #expect(!all.contains { $0.label.contains("**") }, "the label carries markdown: \(all)")
+    }
+
     @Test("the label reads the text as it shows, without its markdown")
     func labelDropsMarkdown() {
         #expect(MarkdownBodyView.accessibilityLabel(kind: "tip", title: "**Do** this", text: "See [[alex]] _today_.")

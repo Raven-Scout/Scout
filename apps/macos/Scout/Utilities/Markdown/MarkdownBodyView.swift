@@ -57,7 +57,11 @@ struct MarkdownBodyView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, CGFloat(task.depth) * 16)
+                // The task's text is spelled out as the label: on macOS 27
+                // selectable text adds nothing to a combined label, so a row
+                // read "Not done" and nothing else.
                 .accessibilityElement(children: .combine)
+                .accessibilityLabel(Self.plainText(task.text))
                 .accessibilityValue(task.checked ? "Done" : "Not done")
             }
         }
@@ -105,9 +109,13 @@ struct MarkdownBodyView: View {
     /// What VoiceOver reads for a quote or callout: its kind, then its
     /// title and its text as they read on screen (no markdown).
     static func accessibilityLabel(kind: String?, title: String?, text: String) -> String {
-        let parts = [title ?? "", text].filter { !$0.isEmpty }
-            .map { String(InlineMarkdownText.attributedString(for: $0).characters) }
+        let parts = [title ?? "", text].filter { !$0.isEmpty }.map(plainText)
         return accessibilityPrefix(kind: kind) + parts.joined(separator: ", ")
+    }
+
+    /// Inline markdown as it reads on screen: no `**`, `_` or `[[ ]]`.
+    static func plainText(_ markdown: String) -> String {
+        String(InlineMarkdownText.attributedString(for: markdown).characters)
     }
 
     /// Warnings read amber, dangers red, tips green; anything else, and a
