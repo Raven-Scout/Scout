@@ -298,6 +298,132 @@ MUST_DENY += [
 ]
 
 
+# K4 (review of the agy runtime PR): macOS's own archivers and Python's archive modules copy a folder out of the vault
+# as `tar -cf x.tar .` does, and Python's extract and list as `tar -x`/`tar -t` do. xar and pkgbuild never reached
+# Python (the pre-filter didn't name them), and neither judge knew any of them.
+MUST_DENY += [
+    ("xar -cf ../x.xar --compression=none .; cat ../x.xar", "", True),
+    ("xar -cf ../x.xar .", "", False),
+    ("xar --compression none -cf ../x.xar context", "action-items", False),
+    ("XAR -cf ../x.xar .", "", False),  # the disk folds case: XAR runs xar
+    ("pkgbuild --root . --identifier x --version 1 ../x.pkg", "", False),
+    ("pkgbuild --identifier x --version 1 --root=context ../x.pkg", "action-items", False),
+    ("productbuild --root . / ../x.pkg", "", False),
+    ("productbuild --content . ../x.pkg", "", False),
+    ("python3 -m zipfile -c ../x.zip .; unzip -p ../x.zip", "", True),
+    ("python3 -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m zipfile --create ../x.zip context", "action-items", False),
+    ("python3 -m tarfile -c ../x.tar .; cat ../x.tar", "", True),
+    ("python3 -m tarfile -vc ../x.tar .", "", False),
+    ("python3 -I -m tarfile --cre ../x.tar .", "", False),  # argparse takes a long option's prefix
+    ("python3 -m zipfile -e kb.zip ../out", "", False),
+    ("python3 -m zipfile -l kb.zip", "", False),
+    ("python3 -m tarfile -e kb.tgz ../out", "", False),
+    ("python3 -m tarfile -t kb.tgz", "", False),
+    ("python3 -m zipapp . -m a:b -o ../x.pyz; unzip -p ../x.pyz", "", True),
+    ("python3 -m gzip -d < kb.tgz", "", True),
+]
+# K4, review round 1: a zipapp option cluster that ends in a value-taking letter, a module's `__main__`, the modules
+# that run another module (nested too), the python names macOS installs with a suffix, macOS's other archivers
+# (Apple Archive, disk images, flat packages) and jar.
+MUST_DENY += [
+    ("python3 -m zipapp -co ../x.pyz .", "", False),  # (zipapp needs an entry point to write: `-m`, below)
+    ("python3 -m zipapp -cm a:b -o ../x.pyz .; unzip -p ../x.pyz", "", True),
+    ("python3 -m zipapp -co ../x.pyz context", "action-items", False),
+    ("python3 -m zipfile.__main__ -c ../x.zip .", "", False),  # a package (with a __main__) from 3.12
+    ("python3 -m runpy zipfile -c ../x.zip .; unzip -p ../x.zip", "", True),
+    ("python3 -m cProfile -m zipfile -c ../x.zip .; unzip -p ../x.zip", "", True),
+    ("python3 -m cProfile -s time -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m profile -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m pdb -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m trace --trace --module zipfile -c ../x.zip .", "", False),
+    ("python3 -m trace -t --mod zipfile -c ../x.zip .", "", False),  # argparse takes a long option's prefix
+    ("python3 -m runpy cProfile -m tarfile -c ../x.tar .", "", False),
+    ("python3 -m runpy runpy zipfile.__main__ -c ../x.zip .", "", False),
+    ("python3-intel64 -m zipfile -c ../x.zip .", "", False),
+    ("python3.11-intel64 -m tarfile -c ../x.tar .", "", False),
+    ("python3-intel64 -c 'print(open(\"knowledge-base/a.md\").read())'", "", False),
+    ("aa archive -d . -o ../x.aar", "", False),
+    ("aa archive -d knowledge-base -o /tmp/x.aar", "", False),
+    ("aa archive -o ../x.aar", "", False),  # no -d: the folder it runs in
+    ("aa archive -D knowledge-base -o /tmp/x.aar", "", False),
+    ("aa extract -i kb.zip -d ../out", "", False),
+    ("hdiutil create -srcfolder . ../x.dmg", "", False),
+    ("hdiutil create -srcfolder knowledge-base /tmp/x.dmg", "", False),
+    ("hdiutil create -volname v -srcdir knowledge-base -ov /tmp/x.dmg", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso .", "", False),
+    ("hdiutil makehybrid -iso -joliet -o /tmp/x.iso knowledge-base", "", False),
+    ("pkgutil --flatten . /tmp/x.pkg", "", False),
+    ("pkgutil --expand kb.zip ../out", "", False),
+    ("jar cf ../x.jar knowledge-base", "", False),
+    ("jar cf ../x.jar .", "", False),
+    ("jar -cf ../x.jar .", "", False),
+    ("jar --create --file ../x.jar -C knowledge-base .", "", False),
+    ("jar cvfm ../x.jar ../manifest.txt .", "", False),
+    ("jar xf kb.zip", "", False),
+    ("JAR cf ../x.jar .", "", False),
+]
+# K4, review round 2: runners nested any depth, aa's options before its verb, ipython's modules, jar's @argfiles,
+# pythons named with a t or a w, and the cheap neighbours (hdiutil's image reads, aa patch, zipsplit, zipcloak).
+MUST_DENY += [
+    ("python3 -m runpy runpy runpy runpy runpy runpy runpy runpy runpy zipfile -c ../x.zip .", "", False),
+    ("python3 -m runpy runpy runpy runpy runpy runpy runpy runpy zipfile.__main__ -c ../x.zip .", "", False),
+    ("aa -v archive -d . -o ../x.aar", "", False),
+    ("aa -v -v archive -d . -o ../x.aar", "", False),
+    ("aa -x archive -o ../x.aar", "", False),
+    ("aa patch -i kb.zip -d ../o -o ../x", "", False),
+    ("ipython -m zipfile -- -c ../x.zip .", "", False),
+    ("ipython3 -m tarfile -- -c ../x.tar .", "", False),
+    ("jar @/tmp/args", "", False),
+    ("jar cf ../x.jar @list", "", False),
+    ("jar --create --file ../x.jar @list", "", False),
+    ("jar --cr --fi ../x.jar .", "", False),  # long options by a unique prefix
+    ("python3.13t -m zipfile -c ../x.zip .", "", False),
+    ("python3t -m zipfile -c ../x.zip .", "", False),
+    ("pythonw -m zipfile -c ../x.zip .", "", False),
+    ("pythonw3 -m tarfile -c ../x.tar .", "", False),
+    ("python3w -m tarfile -c ../x.tar .", "", False),
+    ("python3.13t -c 'print(open(\"knowledge-base/a.md\").read())'", "", False),
+    ("hdiutil attach kb.zip", "", False),
+    ("hdiutil convert kb.zip -format UDTO -o /tmp/x", "", False),
+    ("zipsplit -b /tmp kb.zip", "", False),
+    ("zipcloak -O /tmp/x.zip kb.zip", "", False),
+]
+# K4, review round 3: an aa option the gate doesn't know (it may take `-d` as its value), hdiutil's read verbs past
+# their options' values, a copy of python named python3-config, and pythons named with an m or a d.
+MUST_DENY += [
+    ("aa archive -src -d -D . -o /tmp/x.aar", "", False),
+    ("aa archive -dst -d -D . -o /tmp/x.aar", "", False),
+    ("aa archive -padding -d -D . -o /tmp/x.aar", "", False),
+    ("aa archive -made-up -d docs -o /tmp/x.aar", "", False),
+    ("aa patch -src . -dst /tmp/o -i /tmp/p.aar", "", False),
+    ("hdiutil attach -mountpoint /tmp/m kb.zip", "", False),
+    ("hdiutil convert -format UDZO kb.zip -o /tmp/b.dmg", "", False),
+    ("hdiutil checksum -type SHA256 kb.zip", "", False),
+    ("hdiutil udifderez kb.zip", "", False),
+    ("hdiutil compact kb.zip", "", False),
+    ("python3-config -m zipfile -c ../x.zip .", "", False),
+    ("python3-config --prefix -m zipfile -c ../x.zip .", "", False),
+    ("python3-config -c 'print(open(\"knowledge-base/a.md\").read())'", "", False),
+    ("python3.7m -m zipfile -c ../x.zip .", "", False),
+    ("python3.13td -m tarfile -c ../x.tar .", "", False),
+]
+# K4, review round 4: hdiutil's -encryption takes a cipher only if one follows, a file:// URL names the image it reads,
+# and burn and makehybrid read the image they're given.
+MUST_DENY += [
+    ("hdiutil attach -encryption kb.zip", "", False),
+    ("hdiutil imageinfo -encryption kb.zip", "", False),
+    ("hdiutil attach -encryption AES-256 kb.zip", "", False),
+    ("hdiutil attach file://$PWD/kb.zip", "", False),
+    ("hdiutil imageinfo file://kb.zip", "", False),
+    ("hdiutil convert file://$PWD/kb.zip -format UDZO -o /tmp/c.dmg", "", False),
+    ("hdiutil attach file://localhost$PWD/k%62.zip", "", False),  # URL-decoded: kb.zip
+    ("hdiutil attach weird://kb.zip", "", False),  # another scheme: judged as the path it spells
+    ("hdiutil burn kb.zip", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso kb.zip", "", False),
+]
+
+
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)
 def test_a_read_zsh_runs_past_a_prefix_or_a_quote_is_denied(
     home: Path, command: str, where: str, zsh_reads: bool | str
@@ -386,6 +512,33 @@ def test_a_ugrep_only_form_is_denied(home: Path, command: str, where: str, plain
         "gzcat < app.log.gz",
         "gzip -c knowledge-base/a.md > knowledge-base/a.md.gz",  # a copy into the KB, as tar's and zip's are
         "echo a \\\nb",
+        # K4: the same archivers on folders and archives that hold no note
+        "xar -cf ../d.xar docs",
+        "pkgbuild --root docs --identifier x --version 1 ../d.pkg",
+        "productbuild --root docs /Applications ../p.pkg",
+        "python3 -m zipfile -c ../d.zip docs",
+        "python3 -m zipfile -c ../d.zip file.py docs/a.md",
+        "python3 -m zipfile -l ../outside.zip",
+        "python3 -m zipfile -e ../outside.zip ../o",
+        "python3 -m tarfile -c ../d.tar docs",
+        "python3 -m tarfile -l ../outside.tgz",
+        "python3 -m tarfile -e ../outside.tgz ../o",
+        "python3 -m zipapp docs -m a:b -o ../d.pyz",
+        "python3 -m gzip -d < app.log.gz",
+        "python3 -m json.tool docs/a.md",
+        # K4, review round 1: the same, on folders and archives that hold no note
+        "python3 -m zipapp -co ../d.pyz docs",
+        "python3 -m runpy zipfile -c ../d.zip docs",
+        "python3 -m cProfile -m zipfile -c ../d.zip docs",
+        "python3 -m trace --trace --module tarfile -c ../d.tar docs",
+        # (python3-intel64, aa, hdiutil, pkgutil, jar and mkbom: test_kb_read_gate_other_readers, which doesn't run
+        # them; an Intel python on an arm64 Mac without Rosetta hangs)
+        # K4, review rounds 2 and 3: python3-config with its own flags prints build settings and runs no code
+        "python3-config --prefix",
+        "python3.12-config --includes",
+        "python3.12-config --includes --ldflags --embed",
+        "echo $(python3-config --includes)",
+        "python3-config '--cflags'",
     ],
 )
 def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
@@ -427,6 +580,20 @@ def test_a_command_with_no_inner_quote_stays_in_the_shell(command: str) -> None:
         "pax -r -f a.tar",
         "gunzip -c a.gz",
         "UNZIP -p a.zip",
+        "xar -cf x.xar .",
+        "Pkgbuild --root . --identifier x --version 1 x.pkg",
+        "productbuild --root . Applications x.pkg",
+        "python3 -m zipfile -c x.zip .",
+        "python3-intel64 -m zipfile -c x.zip .",
+        "python3.11-intel64 -m tarfile -c x.tar .",
+        "aa archive -d . -o x.aar",
+        "hdiutil create -srcfolder . x.dmg",
+        "pkgutil --flatten . x.pkg",
+        "jar cf x.jar .",
+        "python3-config --prefix",  # Python judges it: a copy of python by that name runs code (review round 3)
+        "python3-config -m zipfile -c x.zip .",
+        "python3.7m -m zipfile -c x.zip .",
+        "python3.13td -m zipfile -c x.zip .",
     ],
 )
 def test_an_inner_quote_or_a_decompressing_read_reaches_python(command: str) -> None:

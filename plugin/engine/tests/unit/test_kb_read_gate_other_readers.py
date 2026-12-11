@@ -179,6 +179,62 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "diff -rN . e",
         "zip -qr - .",
         "cd knowledge-base && tar cf - .",
+        # K4: macOS's archivers and Python's archive modules, as tar's forms are
+        "xar -cf ../x.xar .",
+        "pkgbuild --root . --identifier x --version 1 ../x.pkg",
+        "productbuild --root . / ../x.pkg",
+        "python3 -m zipfile -c ../x.zip .",
+        "python3 -m tarfile -c ../x.tar .",
+        "python3 -m zipapp . -o ../x.pyz",
+        "python3 -m zipfile -e kb.zip ../out",
+        "python3 -m tarfile -e kb.tgz ../out",
+        "python3 -m zipfile -c ../x.zip knowledge-base/a.md",
+        # K4, review round 1
+        "python3 -m zipapp -co ../x.pyz .",
+        "python3 -m zipapp -cm a:b -o ../x.pyz .",
+        "python3 -m zipfile.__main__ -c ../x.zip .",
+        "python3 -m runpy zipfile -c ../x.zip .",
+        "python3 -m cProfile -m zipfile -c ../x.zip .",
+        "python3 -m profile -m zipfile -c ../x.zip .",
+        "python3 -m pdb -m zipfile -c ../x.zip .",
+        "python3 -m trace --trace --module zipfile -c ../x.zip .",
+        "python3 -m runpy cProfile -m tarfile -c ../x.tar .",
+        "python3-intel64 -m zipfile -c ../x.zip .",
+        "python3.11-intel64 -m tarfile -c ../x.tar .",
+        "aa archive -d . -o /tmp/x.aar",
+        "aa archive -d knowledge-base -o /tmp/x.aar",
+        "aa archive -o /tmp/x.aar",
+        "aa extract -i kb.zip -d /tmp/out",
+        "hdiutil create -srcfolder . /tmp/x.dmg",
+        "hdiutil create -srcfolder knowledge-base /tmp/x.dmg",
+        "hdiutil makehybrid -o /tmp/x.iso .",
+        "pkgutil --flatten . /tmp/x.pkg",
+        "pkgutil --expand kb.zip /tmp/out",
+        "jar cf ../x.jar knowledge-base",
+        "jar cf ../x.jar .",
+        "jar --create --file ../x.jar -C knowledge-base .",
+        "jar xf kb.zip",
+        # K4, review round 2
+        "python3 -m runpy runpy runpy runpy runpy runpy runpy runpy runpy zipfile -c ../x.zip .",
+        "python3 -m runpy runpy runpy runpy runpy runpy runpy runpy zipfile.__main__ -c ../x.zip .",
+        "aa -v archive -d . -o /tmp/x.aar",
+        "ipython -m zipfile -- -c ../x.zip .",
+        "jar @/tmp/args",
+        "jar cf ../x.jar @list",
+        "python3.13t -m zipfile -c ../x.zip .",
+        "pythonw -m zipfile -c ../x.zip .",
+        "hdiutil attach kb.dmg",
+        "zipsplit -b /tmp kb.zip",
+        # K4, review round 3
+        "aa archive -src -d -D . -o /tmp/x.aar",
+        "hdiutil attach -mountpoint /tmp/m kb.dmg",
+        "python3-config -m zipfile -c ../x.zip .",
+        "python3.7m -m zipfile -c ../x.zip .",
+        # K4, review round 4
+        "hdiutil attach -encryption kb.dmg",
+        "hdiutil imageinfo file://kb.dmg",
+        "hdiutil attach file:///v/kb.dmg",
+        "hdiutil burn kb.dmg",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -198,6 +254,41 @@ ALLOWED = [
     "rsync -a docs/ ../x/",
     "zip -qr ../z.zip docs",
     "pax -w docs > ../p.tar",
+    "xar -cf ../x.xar docs",
+    "xar -xf ../x.xar -C ../out",
+    "pkgbuild --root docs --identifier x --version 1 ../x.pkg",
+    "aa archive -d docs -o ../x.aar",
+    "aa extract -i ../outside.zip -d ../out",
+    "hdiutil create -srcfolder docs ../x.dmg",
+    "hdiutil makehybrid -o ../x.iso docs",
+    "pkgutil --flatten docs ../x.pkg",
+    "pkgutil --pkgs",
+    "jar cf ../x.jar docs",
+    "jar --create --file ../x.jar -C docs .",
+    "jar tf ../outside.zip",
+    "mkbom . ../x.bom",  # a bill of materials: names, modes and checksums, no note's text
+    "aa -v archive -d docs -o ../x.aar",
+    "hdiutil attach ../outside.dmg",
+    "hdiutil convert ../outside.dmg -format UDTO -o ../x",
+    "zipsplit -b ../o ../outside.zip",
+    "zipcloak -O ../x.zip ../outside.zip",
+    "jar cf ../x.jar docs scripts",
+    "pkgutil --payload-files ../outside.pkg",  # names only
+    # K4, review round 3: hdiutil's option values are no images; a device URL is none either
+    "hdiutil convert -format UDZO /tmp/a.dmg -o /tmp/b.dmg",
+    "hdiutil checksum -type SHA256 /tmp/x.dmg",
+    "hdiutil attach -nomount ram://2048",
+    "hdiutil attach -mountpoint ../m ../outside.dmg",
+    # K4, review round 4
+    "hdiutil attach -encryption AES-256 ../outside.dmg",
+    "hdiutil attach -encryption ../outside.dmg",
+    "hdiutil attach file:///tmp/x.dmg",
+    "hdiutil attach https://example.com/x.dmg",
+    "hdiutil burn ../outside.dmg",
+    "hdiutil fsid ../outside.dmg",
+    "aa archive -v -a lzma -b 1m -t 4 -exclude-name .git -rename docs d -d docs -o ../x.aar",
+    "aa extract -i ../outside.aar -d ../o -afsc none -enable-holes",
+    # (python3's: test_python_archivers_on_what_holds_no_note_are_allowed, below)
     "diff -r scripts/ ../other/",
     "diff -u docs/a.md docs/d.md",
     "diff action-items/action-items-2026-11-23.md docs/a.md",
@@ -245,6 +336,23 @@ ALLOWED = [
 def test_an_ordinary_copy_compare_or_program_is_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
     assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"], command
+
+
+# Python's archive modules on folders and archives outside the KB. The fixture's PATH has no python3, so each call is
+# recorded as an unresolved program path (as `python3 -m json.tool docs/a.md` is): that record and nothing else.
+PYTHON_ALLOWED = [
+    "python3 -m zipfile -c ../z.zip docs",
+    "python3 -m tarfile -c ../t.tar docs scripts",
+    "python3 -m tarfile -l ../t.tar",
+    "python3-intel64 -m zipfile -c ../d.zip docs",
+]
+
+
+@pytest.mark.parametrize("command", PYTHON_ALLOWED)
+def test_python_archivers_on_what_holds_no_note_are_allowed(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
+    rows = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert [r["payload"]["categories"] for r in rows] in ([], [["program_path"]]), command
 
 
 # ----- a path a program builds at run time ----------------------------------------------------------------
