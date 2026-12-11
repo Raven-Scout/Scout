@@ -90,6 +90,8 @@ struct MeetingPage: View {
     @State private var pendingStep: Task<Void, Never>?
     /// The page's text areas: where a click ends an edit, and the area with the keys.
     @State private var textAreas = MeetingTextAreas()
+    /// Open in Knowledge Base waiting for its save (`openOnKnowledgeBasePage`).
+    @State private var pendingOpen: Task<Void, Never>?
     /// The editor the page last had, for `leavingEditor`.
     @State private var keptEditor: MeetingFileEditor?
 
@@ -144,8 +146,9 @@ struct MeetingPage: View {
     }
 
     /// A header value from the file as the Details column shows it: a wikilink as its text (its alias, else its
-    /// note's name), code spans without their backticks, and a leading link to an index page that only files
-    /// the value ("[[people]] Alex (accepted)": an all-lowercase, one-word link with text after it) left out.
+    /// note's name), code spans without their backticks, and a leading link to the people index that only files
+    /// the value ("[[people]] Alex (accepted)") left out. A person's own link keeps its text, slug form
+    /// included ("[[alex-work]] (accepted)" reads "alex-work (accepted)").
     nonisolated static func factText(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespaces)
         if let match = leadingIndexLink.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -169,7 +172,7 @@ struct MeetingPage: View {
 
     // Literal patterns, so the force tries cannot fail.
     private nonisolated static let wikilink = try! NSRegularExpression(pattern: #"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]"#)
-    private nonisolated static let leadingIndexLink = try! NSRegularExpression(pattern: #"^\[\[[a-z][a-z-]*\]\]\s+(?=\S)"#)
+    private nonisolated static let leadingIndexLink = try! NSRegularExpression(pattern: #"^\[\[(?i:people|attendees)\]\]\s+(?=\S)"#)
 
     /// The header's tags: "Today 09:30" or "Mon, Dec 7 09:30" (the time from the file, else the ref's), then the
     /// Status when there is one.
@@ -332,7 +335,12 @@ struct MeetingPage: View {
         }
         // Drawn again on Back, or gone for good: an open box is closed (its text saved) rather than left open
         // under a page that would draw it from a stale copy.
-        .onDisappear { closeAndSave() }
+        .onDisappear {
+            // A switch to the Knowledge Base still waiting on its save is not made once the page has gone.
+            pendingOpen?.cancel()
+            pendingOpen = nil
+            closeAndSave()
+        }
         .task(id: LookupKey(target: ref.target, run: lookupRun)) { await look() }
         .task(id: RowKey(rows: railRows, path: foundPath)) {
             guard let path = foundPath else { rowStatus = nil; return }
@@ -759,18 +767,26 @@ struct MeetingPage: View {
     /// Open in Knowledge Base: the open edit ends (one undo step) and its text is saved before the page
     /// switches, so the Knowledge Base reads the typed text as the file, not as an unsaved draft over an older
     /// disk.
+    /// One at a time: a second click while the save runs does not switch twice. Cancelled when the page leaves
+    /// (Back, a crumb, another page), so the switch is never made late over where the person went.
     private func openOnKnowledgeBasePage(_ path: String) {
         guard let editor else { openInKnowledgeBase(path); return }
+        guard pendingOpen == nil else { return }
         textAreas.commitComposition()
         editor.endEdit()
         endSession()
-        Task { await Self.saveThenOpen(editor) { openInKnowledgeBase(path) } }
+        pendingOpen = Task {
+            await Self.saveThenOpen(editor) { openInKnowledgeBase(path) }
+            pendingOpen = nil
+        }
     }
 
-    /// Saves what `editor` holds, waiting at most `limit` for it, then calls `open`.
+    /// Saves what `editor` holds, waiting at most `limit` for it, then calls `open`, unless the task was
+    /// cancelled meanwhile (the page left).
     static func saveThenOpen(_ editor: MeetingFileEditor, within limit: Duration = .seconds(3),
                              open: @MainActor () -> Void) async {
         await MeetingFileEditor.flush([editor], within: limit)
+        guard !Task.isCancelled else { return }
         open()
     }
 

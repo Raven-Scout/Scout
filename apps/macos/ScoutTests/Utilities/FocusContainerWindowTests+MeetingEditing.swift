@@ -705,4 +705,40 @@ extension FocusContainerWindowTests {
                     "the box is \(String(describing: keyedBox(setup)?.accessibilityLabel()))")
         }
     }
+
+    @Test("Open in Knowledge Base, clicked right after typing, switches only once the typed text is saved")
+    func openInKnowledgeBaseSavesFirst() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1)
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            WindowEvents.type("- Book the room", in: setup.window)
+            await setup.git.close()
+            try #require(try await clickButton("Open in Knowledge Base", in: setup.window), "no Open in Knowledge Base")
+            // The file is written, its commit held: the switch waits for the save.
+            let written = try await eventually { MeetingFile(text: setup.disk()).prep[1].body == "- Book the room" }
+            try #require(written, "the click did not save:\n\(setup.disk())")
+            #expect(setup.vault.state.pendingKBNote == nil, "the page switched before its save landed")
+            await setup.git.open()
+            let switched = try await eventually { setup.vault.state.pendingKBNote != nil }
+            #expect(switched, "the page never switched")
+        }
+    }
+
+    @Test("Open in Knowledge Base still saving when the page is left does not switch late")
+    func openInKnowledgeBaseIsDroppedWhenThePageLeaves() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1)
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            WindowEvents.type("- Book the room", in: setup.window)
+            await setup.git.close()
+            try #require(try await clickButton("Open in Knowledge Base", in: setup.window), "no Open in Knowledge Base")
+            try #require(try await clickButton("Daily Briefing", in: setup.window), "no Daily Briefing crumb")
+            await setup.git.open()
+            // Past the 3 s the switch waits for at most.
+            try await settle(3500)
+            #expect(setup.vault.state.pendingKBNote == nil, "the switch was made after the page had gone")
+        }
+    }
 }

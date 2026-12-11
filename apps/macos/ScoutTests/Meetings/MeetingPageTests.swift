@@ -124,6 +124,9 @@ struct MeetingPageTests {
         #expect(MeetingPage.factText("[[people/alex|Alex]], [[people/priya]] and Sam") == "Alex, priya and Sam")
         #expect(MeetingPage.factText("[[Alex Example]] (accepted)") == "Alex Example (accepted)")
         #expect(MeetingPage.factText("[[people]]") == "people")
+        // A person's own link in slug form is a name, not an index.
+        #expect(MeetingPage.factText("[[alex-work]] (accepted), [[sam-work]]") == "alex-work (accepted), sam-work")
+        #expect(MeetingPage.factText("[[sam]] (`needsAction`)") == "sam (needsAction)")
         #expect(MeetingPage.factText("[[people/sam.md#Role|]] joins") == "sam joins")
         #expect(MeetingPage.factText("`09:30`-`10:00` CET") == "09:30-10:00 CET")
         #expect(MeetingPage.factText("Alex, Priya") == "Alex, Priya")
