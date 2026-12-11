@@ -15,7 +15,7 @@ import platform
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
@@ -226,6 +226,9 @@ class OutcomeRow:
     sign_in_reason: str | None = None
     claude_ai_tools: int | None = None
     claude_ai_servers: int | None = None
+    # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
+    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
+    skip_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -339,8 +342,8 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         exit_code = int(obj["exit_code"])
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return None
-    outcome = obj.get("outcome")
-    if not (outcome in ("ok", "failed") or outcome in SKIP_OUTCOMES):
+    outcome = _member(obj.get("outcome"), {"ok", "failed"} | SKIP_OUTCOMES)
+    if outcome is None:
         outcome = "ok" if exit_code == 0 else "failed"
     log = obj.get("log")
     commit = obj.get("newest_commit")
@@ -362,18 +365,23 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         duration_s=_opt_nonneg(obj.get("duration_s")),
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
-        agent_runtime_fallback=obj["agent_runtime_fallback"]
-        if obj.get("agent_runtime_fallback") in _RUNTIME_FALLBACKS
-        else None,
+        agent_runtime_fallback=_member(obj.get("agent_runtime_fallback"), _RUNTIME_FALLBACKS),
         denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
-        runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
-        trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
-        sign_in=obj["sign_in"] if obj.get("sign_in") in _SIGN_INS else None,
+        runner=_member(obj.get("runner"), _RUNNERS),
+        trigger=_member(obj.get("trigger"), _TRIGGERS),
+        sign_in=_member(obj.get("sign_in"), _SIGN_INS),
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
+        skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
     )
+
+
+def _member(value: object, allowed: Collection[str]) -> str | None:
+    """*value* when it is one of the *allowed* strings, else None. A hand-edited row can hold a list
+    or an object where a string belongs: ``in`` a set would raise on it, and fail every reader."""
+    return value if isinstance(value, str) and value in allowed else None
 
 
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
@@ -383,6 +391,8 @@ _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
+# The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
+BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"})
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")

@@ -16,16 +16,14 @@ struct KBReaderPageTests {
 
     @Test("a note has one way to be shown, rendered, and still takes a comment or a small fix")
     func noteIsRead() {
-        let note = Access.reader(isLabPage: false, isMarkdown: true)
-        #expect(note.modes == [.read], "one mode: no Read / Rich / Source switch")
+        let note = Access.for(isLabPage: false, isMarkdown: true)
         #expect(note.canEdit, "a comment to Scout and a fix in place still save")
         #expect(!note.showsLabNotice)
     }
 
     @Test("a file that isn't a note is plain text, read-only")
     func otherFilesAreReadOnly() {
-        let file = Access.reader(isLabPage: false, isMarkdown: false)
-        #expect(file.modes == [.source])
+        let file = Access.for(isLabPage: false, isMarkdown: false)
         #expect(!file.canEdit)
         #expect(!file.showsLabNotice)
     }
@@ -33,13 +31,12 @@ struct KBReaderPageTests {
     @Test("a Lab page is as it was: read-only, with its notice")
     func labPagesUnchanged() {
         for isMarkdown in [true, false] {
-            #expect(Access.reader(isLabPage: true, isMarkdown: isMarkdown)
-                    == Access.for(isLabPage: true, isMarkdown: isMarkdown))
+            #expect(Access.for(isLabPage: true, isMarkdown: isMarkdown)
+                    == Access(canEdit: false, showsLabNotice: true))
         }
-        #expect(!Access.reader(isLabPage: true, isMarkdown: true).canEdit)
     }
 
-    @Test("an open note's header offers Open in Obsidian, and no Save, Reload, mode switch, Rename or Delete")
+    @Test("an open note's header offers Connections and Open in Obsidian, and no Save, Reload, mode switch, Rename or Delete")
     func headerIsForReading() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let svc = vault.state.knowledgeBaseService
@@ -49,13 +46,13 @@ struct KBReaderPageTests {
 
         let editor = KBEditorView(
             node: alex, service: svc, writer: vault.state.knowledgeBaseWriterBox.writer,
-            onDeleted: {}, onRenamed: { _ in }, onRenameProblem: { _ in }, onOverview: {},
-            linksPanelShown: false, onToggleLinksPanel: {})
+            onOverview: {}, onConnections: { _ in }, onNavigate: { _ in })
             .environmentObject(vault.state.vaultUndo)
         let tree = await LiveAccessibilityTree(editor, size: CGSize(width: 900, height: 700))
         defer { tree.close() }
         let nodes = await tree.nodes { $0.shows("Open in Obsidian") }
         #expect(nodes.shows("Open in Obsidian"))
+        #expect(nodes.shows("Connections"))
         #expect(nodes.shows("Note actions"), "Reveal in Finder is still there")
         for gone in ["Save", "Reload", "Rich", "Source", "Rename", "Delete"] {
             #expect(!nodes.shows(gone), "\(gone) is still in the header")
@@ -66,8 +63,7 @@ struct KBReaderPageTests {
 
     @Test("the page starts on what changed, and every visit starts there again")
     func startsOnWhatChanged() {
-        let svc = KnowledgeBaseService(scoutDirectory: URL(fileURLWithPath: "/vault"), fileEvents: NoopFS(),
-                                       drafts: KBDraftStore())
+        let svc = KnowledgeBaseService(scoutDirectory: URL(fileURLWithPath: "/vault"), fileEvents: NoopFS())
         #expect(svc.overviewPane == .changes)
         svc.overviewPane = .map
         svc.pageOpened()

@@ -6,39 +6,12 @@ html, body { height: 100%; overflow: hidden; user-select: none; -webkit-user-sel
 #canvas.panning { cursor: grabbing; }
 #canvas:focus { outline: none; }
 
-/* ---------- search ---------- */
+/* ---------- top bar ---------- */
 #topbar {
   position: absolute; top: 12px; left: 12px; right: 12px;
   display: flex; align-items: flex-start; gap: 10px; pointer-events: none;
 }
 #topbar > * { pointer-events: auto; }
-#search {
-  position: relative; width: min(340px, 100%);
-  display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 34px;
-}
-#search .icon { width: 14px; height: 14px; color: var(--ink-4); flex: none; }
-#q {
-  flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
-  font: inherit; font-size: calc(13px * var(--scale)); color: var(--ink-1);
-}
-#q::placeholder { color: var(--ink-4); }
-#q::-webkit-search-cancel-button { -webkit-appearance: none; }
-#q-hint {
-  border: 0.5px solid var(--rule-hard); border-radius: 4px; padding: 0 5px; line-height: 16px;
-}
-#results {
-  position: absolute; left: -0.5px; right: -0.5px; top: 38px; margin: 0; padding: 4px; list-style: none;
-  max-height: 360px; overflow-y: auto;
-}
-#results li {
-  display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px;
-  padding: 6px 8px; border-radius: 6px; font-size: calc(12.5px * var(--scale));
-}
-#results li[aria-selected="true"], #results li:hover { background: var(--accent-wash); }
-#results .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-1); }
-#results .name mark { background: none; color: var(--accent-ink); font-weight: 650; }
-#results .where { color: var(--ink-4); font-size: calc(11px * var(--scale)); white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
-#results .none { display: block; color: var(--ink-4); padding: 8px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c, var(--ink-4)); flex: none; }
 
 #scope {

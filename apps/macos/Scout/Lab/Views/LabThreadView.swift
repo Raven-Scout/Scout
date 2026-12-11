@@ -11,10 +11,17 @@ nonisolated enum LabThreadPhase: Equatable, Sendable {
 }
 
 /// One research thread's page, read through `scoutctl lab show` (`LabService.thread`).
-/// It reloads whenever the list changes (`LabService.revision`) or a file in the thread's
-/// folder does (`LabService.threadEdit`), so a research run's write shows up while the
-/// page is open, and a thread that disappears turns into the gone state rather than a
-/// page of stale actions.
+///
+/// It reads top to bottom as the owner needs it: the title with the question under it;
+/// what Scout believes now; what changed (results and timeline as one list); what is still
+/// open; experiments, when there are any; sources, five at a time; one place to talk to
+/// Scout; and a one-line history at the foot. Pause, close and reopen sit in the ⋯ menu.
+///
+/// A thread read before opens at once from `LabService`'s kept copy (`initialPhase`), and
+/// the read that follows replaces it. It reloads whenever the list changes
+/// (`LabService.revision`) or a file in the thread's folder does (`LabService.threadEdit`),
+/// so a research run's write shows up while the page is open, and a thread that disappears
+/// turns into the gone state rather than a page of stale actions.
 struct LabThreadView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
@@ -30,8 +37,9 @@ struct LabThreadView: View {
     @State private var phase: LabThreadPhase
     @State private var attempt = 0
     @State private var showsClosedQuestions = false
-    @State private var showsOlderTimeline = false
-    @State private var showsOlderLatest = false
+    @State private var showsOlderChanges = false
+    /// How many times "Show more" was pressed under Sources, from 1.
+    @State private var sourcePages = 1
     /// True while a verb's write runs: the verb buttons show disabled.
     @State private var writing = false
     /// A veto or stop waiting for the owner's yes.
@@ -39,13 +47,13 @@ struct LabThreadView: View {
     /// A stop's "the stop is pending: …" line and the list revision it arrived at. It
     /// shows until dismissed or the list next changes (the run stopped, or anything else).
     @State private var stopNote: (text: String, revision: Int)?
-    /// The `pageKey` whose load last re-read the list (`afterLoad`).
+    /// Why the last read couldn't refresh the copy on screen (`LabThreadRefresh.settle`).
+    @State private var staleNote: String?
+    /// The `pageKey` whose load last ran `afterLoad`.
     @State private var refreshedPage: String?
 
-    /// The timeline entries shown before "older".
-    static let timelineShown = 5
-
-    /// `initialPhase` lets tests render a state without running `lab show`.
+    /// `initialPhase` is the kept copy when there is one (`LabThreadRefresh.openingPhase`);
+    /// tests also use it to render a state without running `lab show`.
     init(slug: String, initialPhase: LabThreadPhase = .loading,
          onBack: @escaping () -> Void = {}, onVerb: ((LabVerb, String?) -> Void)? = nil) {
         self.slug = slug
@@ -89,8 +97,6 @@ struct LabThreadView: View {
 
     private func handle(_ verb: LabVerb, eid: String?) {
         switch verb {
-        case .edit:
-            appState.requestOpenKBNote(slug)
         case .open:
             guard case .loaded(let doc) = phase,
                   let target = doc.experiments.first(where: { $0.eid == eid })?.target else { return }
@@ -114,25 +120,12 @@ struct LabThreadView: View {
         }
     }
 
-    /// A question row's composer, or none on a rejected thread (ruling R5).
-    private func questionComment(_ q: LabQuestion, in doc: LabThreadDocument) -> ((String) async -> Bool)? {
-        guard LabThreadModel.canComment(status: doc.status) else { return nil }
-        return comment(on: .question(q.qid))
-    }
-
-    /// An experiment row's composer, or none on a rejected thread (ruling R5). A guard, not a
-    /// `? closure : nil` ternary: older Xcode (26.3) can't type an optional async closure from that.
-    private func experimentComment(_ e: LabExperiment, in doc: LabThreadDocument) -> ((String) async -> Bool)? {
-        guard LabThreadModel.canComment(status: doc.status) else { return nil }
-        return comment(on: .experiment(e.eid))
-    }
-
     /// The composer's send for a comment on `target`. It waits for an in-flight write, as
     /// the verb buttons do, and holds the others off while it runs. A send refused here
     /// returns false, so the composer keeps the text.
-    private func comment(on target: LabCommentTarget) -> (String) async -> Bool {
+    private var sendComment: (LabCommentTarget, String) async -> Bool {
         let actions = actions
-        return { [slug, undoManager] text in
+        return { [slug, undoManager] target, text in
             guard !writing else { return false }
             writing = true
             defer { writing = false }
@@ -148,9 +141,12 @@ struct LabThreadView: View {
         case .gone:
             gone
         case .failed(let message):
-            DSBanner(tone: .error, title: LabThreadCopy.failed(message),
-                     actions: [ProblemAction(LabThreadCopy.tryAgain) { phase = .loading; attempt += 1 }])
-                .padding(28)
+            DSBanner(tone: .error, accessibilityTitle: LabThreadCopy.failedTitle) {
+                DSBannerText(title: LabThreadCopy.failedTitle,
+                             actions: [ProblemAction(LabThreadCopy.tryAgain) { phase = .loading; attempt += 1 }])
+                LabTechnicalDetails(lines: [message])
+            }
+            .padding(28)
         case .loaded(let doc):
             ScrollView {
                 page(doc)
@@ -167,7 +163,9 @@ struct LabThreadView: View {
         let key = Self.pageKey(slug: slug, attempt: attempt)
         let next = await Self.read(slug, lab: lab, appState: appState)
         guard !Task.isCancelled else { return }
-        phase = next
+        let settled = LabThreadRefresh.settle(current: phase, read: next)
+        phase = settled.phase
+        staleNote = settled.staleNote
         let isNewPage = refreshedPage != key
         if case .loaded = next { refreshedPage = key }
         await Self.afterLoad(next, isNewPage: isNewPage, lab: lab)
@@ -182,12 +180,19 @@ struct LabThreadView: View {
         "\(slug)#\(revision)#\(threadEdit)#\(attempt)"
     }
 
-    /// `running_detail` lives outside the vault and fires no file event, so a page that
-    /// just opened (or was retried) re-reads the list once, for a current elapsed time and
-    /// Stop. A reload the list's own change caused doesn't, so the two can't drive each
-    /// other; `refresh` coalesces with a read already running.
+    /// `running_detail` lives outside the vault and fires no file event, so a page that just
+    /// opened (or was retried) on a thread with a running experiment re-reads the list once,
+    /// for a current elapsed time and Stop. Any other thread skips it: the list was read at
+    /// launch and is kept current by the file watcher. A reload the list's own change caused
+    /// doesn't re-read it, so the two can't drive each other; `refresh` coalesces with a read
+    /// already running.
     static func afterLoad(_ phase: LabThreadPhase, isNewPage: Bool, lab: LabService) async {
-        guard isNewPage, case .loaded = phase else { return }
+        guard isNewPage else { return }
+        let summary: LabThreadSummary? = {
+            guard case .loaded(let doc) = phase else { return nil }
+            return lab.list?.threads.first { $0.slug == doc.slug }
+        }()
+        guard LabThreadRefresh.needsListRefresh(phase, summary: summary) else { return }
         await lab.refresh()
     }
 
@@ -249,6 +254,14 @@ struct LabThreadView: View {
         let summary = lab.list?.threads.first { $0.slug == doc.slug }
         return VStack(alignment: .leading, spacing: 22) {
             header(doc, summary: summary)
+            if let staleNote {
+                DSBanner(tone: .info, accessibilityTitle: LabThreadCopy.staleTitle,
+                         onDismiss: { self.staleNote = nil }) {
+                    DSBannerText(title: LabThreadCopy.staleTitle,
+                                 actions: [ProblemAction(LabThreadCopy.tryAgain) { attempt += 1 }])
+                    LabTechnicalDetails(lines: [staleNote])
+                }
+            }
             if let stopNote, stopNote.revision == lab.revision {
                 DSBanner(tone: .info, title: LabActions.noteBanner(stopNote.text),
                          onDismiss: { self.stopNote = nil })
@@ -257,44 +270,18 @@ struct LabThreadView: View {
             if !problemLines.isEmpty {
                 problems(doc, lines: problemLines)
             }
-            standing(doc)
-            latest(doc)
-            section(LabThreadCopy.question) {
-                InlineMarkdownText(doc.question)
-                    .dsFont(.headline, .serif)
-                    .foregroundStyle(DS.Ink.p1)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !doc.understanding.isEmpty {
-                section(LabThreadCopy.understanding) {
-                    InlineMarkdownText(doc.understanding)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(DS.Ink.p2)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            }
+            believes(doc)
+            whatChanged(doc)
             questions(doc)
             experiments(doc, summary: summary)
-            timeline(doc)
-            if !doc.evidence.isEmpty {
-                section(LabThreadCopy.evidence) {
-                    ForEach(Array(doc.evidence.enumerated()), id: \.offset) { _, ev in
-                        LabEvidenceRow(evidence: ev) { appState.requestOpenKBNote(ev.target) }
-                    }
-                }
-            }
-            // A rejected thread takes no comments until it is reopened (ruling R5).
-            if LabThreadModel.canComment(status: doc.status) {
-                section(LabThreadCopy.comments) {
-                    LabCommentList(comments: doc.comments, status: doc.status)
-                    LabCommentComposer(target: .thread, writing: writing, onSubmit: comment(on: .thread))
-                }
-            } else if !doc.comments.isEmpty {
-                section(LabThreadCopy.comments) {
-                    LabCommentList(comments: doc.comments, status: doc.status)
-                }
+            sources(doc)
+            talk(doc)
+            if let history = LabThreadModel.historyLine(doc) {
+                Text(history)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
             }
         }
     }
@@ -305,82 +292,117 @@ struct LabThreadView: View {
                 .dsFont(.title, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
+            if !doc.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                InlineMarkdownText(doc.question)
+                    .dsFont(.headline, .serif)
+                    .foregroundStyle(DS.Ink.p2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            HStack(alignment: .center, spacing: 8) {
                 Text(LabThreadModel.header(doc, summary: summary))
                     .font(DS.font(.label))
                     .foregroundStyle(DS.Ink.p3)
                 if LabThreadModel.isPrivate(visibility: doc.visibility, path: doc.path) {
                     LabPrivatePill()
                 }
-            }
-            let verbs = LabThreadModel.verbs(for: doc.status)
-            if !verbs.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(verbs, id: \.title) { verb in
-                        LabVerbButton(verb: verb, accessibilityText: "\(verb.title) \(doc.title)",
-                                      action: verbHandler.map { run in { run(verb, nil) } })
-                    }
+                Spacer(minLength: 8)
+                ForEach(LabThreadModel.headerButtons(for: doc.status), id: \.title) { verb in
+                    LabVerbButton(verb: verb, accessibilityText: "\(verb.title) \(doc.title)",
+                                  prominent: verb == .approve,
+                                  action: verbHandler.map { run in { run(verb, nil) } })
                 }
-                .padding(.top, 2)
+                moreMenu(doc)
+            }
+            .padding(.top, 2)
+            if doc.status == "proposed" {
+                Text(LabThreadModel.proposalHint)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    /// Review Focus 2: the problems (and a broken list row's error) show above the
-    /// sections, and every verb stays.
+    /// Pause, resume, close and reopen: rare, so they wait behind ⋯.
+    @ViewBuilder
+    private func moreMenu(_ doc: LabThreadDocument) -> some View {
+        let verbs = LabThreadModel.menuVerbs(for: doc.status)
+        if !verbs.isEmpty {
+            let handler = verbHandler
+            Menu {
+                ForEach(verbs, id: \.title) { verb in
+                    Button(verb.title) { handler?(verb, nil) }
+                        .disabled(handler == nil)
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(DS.font(.headline))
+                    .foregroundStyle(DS.Ink.p3)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(LabThreadCopy.moreHelp)
+            .accessibilityLabel("\(LabThreadCopy.more) for \(doc.title)")
+        }
+    }
+
+    /// A thread the engine couldn't read cleanly: one plain line, the engine's numbered
+    /// list behind "Technical details". Every verb stays.
     private func problems(_ doc: LabThreadDocument, lines: [String]) -> some View {
         DSBanner(tone: .warning, accessibilityTitle: LabThreadModel.formatProblem) {
             Text(LabThreadModel.formatProblem)
                 .font(DS.font(.label, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                Text(line)
-                    .font(DS.font(.label, .mono))
-                    .foregroundStyle(DS.Ink.p2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            DSBannerActions(actions: [ProblemAction(LabThreadCopy.openInKB) { appState.requestOpenKBNote(doc.slug) }])
+            LabTechnicalDetails(lines: lines,
+                                action: ProblemAction(LabThreadCopy.openInKB) { appState.requestOpenKBNote(doc.slug) })
         }
     }
 
-    /// "Where it stands": the owner's few lines and how old they are.
+    /// "What Scout believes now": the thread's short standing, set apart, then its whole
+    /// current understanding, with lists drawn as lists.
     @ViewBuilder
-    private func standing(_ doc: LabThreadDocument) -> some View {
-        if let standing = doc.standing {
-            section(LabThreadCopy.standing) {
-                InlineMarkdownText(standing.text)
-                    .dsFont(.body, .serif)
-                    .foregroundStyle(DS.Ink.p1)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                Text(LabThreadModel.standingLine(standing, now: Date()))
-                    .font(DS.font(.caption))
-                    .foregroundStyle(DS.Ink.p3)
+    private func believes(_ doc: LabThreadDocument) -> some View {
+        let understanding = doc.understanding.trimmingCharacters(in: .whitespacesAndNewlines)
+        if doc.standing != nil || !understanding.isEmpty {
+            section(LabThreadModel.believesNow) {
+                if let standing = doc.standing {
+                    LabTextBlocksView(blocks: LabThreadModel.blocks(standing.text), emphasis: true)
+                    Text(LabThreadModel.standingLine(standing, now: Date()))
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                }
+                if !understanding.isEmpty {
+                    LabTextBlocksView(blocks: LabThreadModel.blocks(understanding))
+                        .padding(.top, doc.standing == nil ? 0 : 4)
+                }
             }
         }
     }
 
-    /// "Latest results": what is running, then the newest finished results, then "N older".
+    /// "What changed": what is running, then results and timeline as one list, newest
+    /// first, then "N older".
     @ViewBuilder
-    private func latest(_ doc: LabThreadDocument) -> some View {
-        if !doc.feed.isEmpty || !doc.inProgress.isEmpty {
-            let split = LabThreadModel.feedSplit(doc)
+    private func whatChanged(_ doc: LabThreadDocument) -> some View {
+        let lines = LabThreadModel.whatChanged(doc)
+        if !lines.isEmpty || !doc.inProgress.isEmpty {
+            let split = LabThreadModel.changesSplit(lines)
             let now = Date()
             let open: (String) -> Void = { appState.requestOpenKBNote($0) }
-            section(LabThreadCopy.latest) {
+            section(LabThreadModel.whatChangedTitle) {
                 ForEach(Array(doc.inProgress.enumerated()), id: \.offset) { _, r in
                     LabRunningRow(item: r, open: open)
                 }
-                ForEach(Array(split.shown.enumerated()), id: \.offset) { _, item in
-                    LabFeedRow(item: item, now: now, open: open)
+                ForEach(Array(split.shown.enumerated()), id: \.offset) { _, line in
+                    LabChangeRow(line: line, now: now, open: open)
                 }
                 if !split.older.isEmpty {
-                    LabDisclosure(title: "\(split.older.count) \(LabThreadCopy.older)", isOpen: $showsOlderLatest)
-                    if showsOlderLatest {
-                        ForEach(Array(split.older.enumerated()), id: \.offset) { _, item in
-                            LabFeedRow(item: item, now: now, open: open)
+                    LabDisclosure(title: "\(split.older.count) \(LabThreadCopy.older)", isOpen: $showsOlderChanges)
+                    if showsOlderChanges {
+                        ForEach(Array(split.older.enumerated()), id: \.offset) { _, line in
+                            LabChangeRow(line: line, now: now, open: open)
                         }
                     }
                 }
@@ -390,7 +412,7 @@ struct LabThreadView: View {
 
     @ViewBuilder
     private func questions(_ doc: LabThreadDocument) -> some View {
-        // A thread with no questions at all shows no section, not "(0 of 0 open)".
+        // A thread with no questions at all shows no section, not "(0)".
         if let title = LabThreadModel.openQuestionsTitle(doc) {
             questionsSection(doc, title: title)
         }
@@ -400,14 +422,14 @@ struct LabThreadView: View {
         section(title) {
             ForEach(Array(doc.open.enumerated()), id: \.offset) { _, q in
                 LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
-                               threadStatus: doc.status, writing: writing, onComment: questionComment(q, in: doc))
+                               threadStatus: doc.status)
             }
             if !doc.answered.isEmpty {
                 LabDisclosure(title: LabThreadModel.answeredTitle(doc), isOpen: $showsClosedQuestions)
                 if showsClosedQuestions {
                     ForEach(Array(doc.answered.enumerated()), id: \.offset) { _, q in
                         LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
-                                       threadStatus: doc.status, writing: writing, onComment: questionComment(q, in: doc))
+                                       threadStatus: doc.status)
                     }
                 }
             }
@@ -426,9 +448,7 @@ struct LabThreadView: View {
                         terms: LabThreadModel.experimentTerms(e),
                         actions: LabThreadModel.experimentActions(e, threadStatus: doc.status, detail: detail),
                         onAction: verbHandler.map { run in { verb in run(verb, e.eid) } },
-                        threadStatus: doc.status,
-                        writing: writing,
-                        onComment: experimentComment(e, in: doc))
+                        threadStatus: doc.status)
                 }
                 if doc.privateExperiments > 0 {
                     Text(LabThreadModel.privateExperimentsLine(doc.privateExperiments))
@@ -439,22 +459,38 @@ struct LabThreadView: View {
         }
     }
 
+    /// "Sources (n)": the notes the thread rests on, five at a time, each opening in the
+    /// Knowledge Base.
     @ViewBuilder
-    private func timeline(_ doc: LabThreadDocument) -> some View {
-        let entries = LabThreadModel.timelineNewestFirst(doc)
-        if !entries.isEmpty {
-            section(LabThreadCopy.timeline) {
-                ForEach(Array(entries.prefix(Self.timelineShown).enumerated()), id: \.offset) { _, t in
-                    LabTimelineRow(entry: t)
+    private func sources(_ doc: LabThreadDocument) -> some View {
+        if !doc.evidence.isEmpty {
+            let shown = LabThreadModel.sourcesShown(total: doc.evidence.count, pages: sourcePages)
+            section(LabThreadModel.sourcesHeading(doc.evidence.count)) {
+                ForEach(Array(doc.evidence.prefix(shown).enumerated()), id: \.offset) { _, ev in
+                    LabSourceRow(evidence: ev) { appState.requestOpenKBNote(ev.target) }
                 }
-                if entries.count > Self.timelineShown {
-                    LabDisclosure(title: LabThreadCopy.older, isOpen: $showsOlderTimeline)
-                    if showsOlderTimeline {
-                        ForEach(Array(entries.dropFirst(Self.timelineShown).enumerated()), id: \.offset) { _, t in
-                            LabTimelineRow(entry: t)
-                        }
-                    }
+                if let more = LabThreadModel.moreSourcesLabel(total: doc.evidence.count, shown: shown) {
+                    Button(more) { sourcePages += 1 }
+                        .buttonStyle(.ds(.link, size: .small))
                 }
+            }
+        }
+    }
+
+    /// The thread's own comments and the one composer: a comment on the thread, a question
+    /// or an experiment, or a new question. A rejected thread takes no comments until it is
+    /// reopened (ruling R5).
+    @ViewBuilder
+    private func talk(_ doc: LabThreadDocument) -> some View {
+        if LabThreadModel.canComment(status: doc.status) {
+            section(LabThreadCopy.talk) {
+                LabCommentList(comments: doc.comments, status: doc.status)
+                LabCommentComposer(choices: LabCommentComposer.choices(for: doc), writing: writing,
+                                   onSubmit: sendComment)
+            }
+        } else if !doc.comments.isEmpty {
+            section(LabThreadCopy.talk) {
+                LabCommentList(comments: doc.comments, status: doc.status)
             }
         }
     }
@@ -470,19 +506,16 @@ struct LabThreadView: View {
 
 /// The thread page's fixed words (the model holds the ones tests pin).
 nonisolated enum LabThreadCopy {
-    static let standing = "Where it stands"
-    static let latest = "Latest results"
     static let running = "running"
     static let undated = "undated"
-    static let question = "Question"
-    static let understanding = "Understanding"
     static let experiments = "Experiments"
-    static let timeline = "Timeline"
-    static let evidence = "Evidence"
-    static let comments = "Comments"
+    static let talk = "Talk to Scout"
     static let older = "older"
+    static let more = "More actions"
+    static let moreHelp = "Pause, resume, close or reopen this thread"
     static let backToList = "Back to the list"
     static let openInKB = "Open in Knowledge Base"
     static let tryAgain = "Try again"
-    static func failed(_ m: String) -> String { "Couldn't read this thread: \(m)" }
+    static let failedTitle = "Scout couldn't open this thread just now."
+    static let staleTitle = "Scout couldn't refresh this thread, so this is the copy from earlier."
 }

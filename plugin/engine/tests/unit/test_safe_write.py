@@ -576,6 +576,7 @@ REVIEWED: dict[str, str] = {
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,
+    "scout/scripts/release_ci.py::check::write_text": _RELEASE,  # ci-summary.md beside release.sh's release notes
     "scout/scripts/release_notes.py::main::write_text": _RELEASE,
     "scout/scripts/schedule_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/versioning.py::set_version::write_text": _RELEASE,

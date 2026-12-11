@@ -652,8 +652,8 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
 # looks. Never the account or the token.
 _RUN_HOME_TOKEN_RISK = (
     "Each {name} run gets its own copy of your {name} sign-in, because {name} needs it to work. Scout blocks the "
-    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy. That "
-    "is the risk you accepted for {name} runs"
+    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy, for "
+    "example with a program that builds the file's name from pieces. That is the risk you accepted for {name} runs"
 )
 
 

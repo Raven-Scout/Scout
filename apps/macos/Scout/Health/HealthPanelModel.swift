@@ -115,12 +115,6 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         var id: Int { group.rawValue }
     }
 
-    enum Filter: String, CaseIterable, Identifiable, Sendable {
-        case all, problems
-        var id: String { rawValue }
-        var title: String { self == .all ? "All runs" : "Needs attention" }
-    }
-
     /// The sentence at the top of the page.
     let verdict: HealthVerdict
     /// Every card, sorted by who has to act (`HealthGroup`): run findings worst first, then the
@@ -140,12 +134,12 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
     let reviewedCards: [Card]
     /// Run-health notes, then the doctor's informational notes.
     let everythingElse: [String]
-    let runs: [RunLine]
 
     /// `doctor` adds the engine's own warnings and its notes; the run findings come from the ledger.
     /// `doctorError` is why the engine's own check has no report (nil while it simply hasn't answered).
-    init(ledger: RunLedger?, doctor: DoctorReport? = nil, doctorError: String? = nil, filter: Filter = .all,
-         now: Date = Date()) {
+    /// The runs themselves are the page's run history (`RunHistory`); a run's line (`line(_:)`) is
+    /// built only when its day is opened.
+    init(ledger: RunLedger?, doctor: DoctorReport? = nil, doctorError: String? = nil, now: Date = Date()) {
         let health = ledger?.health
         let shared = HealthSummary(doctor: doctor, runHealth: .some(health))
         severity = health.map { _ in shared.severity }
@@ -161,9 +155,6 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         everythingElse = (grouped[.note] ?? []).map(RunOutcomeDisplay.noteLine) + (doctor?.notes ?? [])
         let entries = ledger?.runs ?? []
         summary = Self.summary(entries)
-        runs = entries
-            .filter { filter == .all || $0.needsAttention }
-            .map(Self.line)
 
         let engineIDs = Self.engineIDs(doctor)
         let findingCards: [Card] = groups.flatMap { group in group.findings.map { Card.finding($0) } }

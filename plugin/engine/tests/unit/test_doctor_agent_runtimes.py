@@ -233,6 +233,7 @@ def test_a_signed_in_run_home_runtime_states_the_residual_risk(tmp_path: Path, m
     assert warnings == [] and len(notes) == 2
     assert notes[0] == "Antigravity CLI signs in by per-run home (signed in (per-run home))"
     assert "own copy of your Antigravity CLI sign-in" in notes[1] and "the risk you accepted" in notes[1]
+    assert "builds the file's name from pieces" in notes[1]  # the limit of the hook layer's block, named (2C.5)
     # Plain language, and no claim that the file can't be reached (#911 review, S2).
     assert "can still get at its own copy" in notes[1]
     assert not any(word in notes[1] for word in ("HOME", "gate", "sandbox", "any path", "by any"))

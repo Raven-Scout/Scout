@@ -38,6 +38,15 @@ EXIT_PROCEED = 0
 EXIT_SKIP_OVER_BUDGET = 1
 EXIT_BACKOFF = 2
 
+# Why the check said no, as `--verbose` prints it (``[budget-check] skip_reason: <code>``). The runner records it
+# in the skip's ledger row (``skip_reason``), so the scheduler can offer the slot again after a limit that lifts by
+# itself (USAGE_LIMIT, RATE_LIMIT, RECENT_FAILURE) and never after a cap the owner set (COST_CAP; the agent
+# runtime's daily token ceiling is the runner's ``token_cap``).
+USAGE_LIMIT = "usage_limit"  # a usage limit that named its reset: backs off until then
+RATE_LIMIT = "rate_limit"  # a rate limit with no reset named: backs off for twice the failure backoff
+RECENT_FAILURE = "recent_failure"  # the last run failed: backs off for the failure backoff
+COST_CAP = "cost_cap"  # the rolling window's spend is at the skip threshold
+
 
 @dataclass(frozen=True)
 class BudgetConfig:
@@ -74,6 +83,7 @@ CONFIG_BOUNDS: dict[str, tuple[float, float]] = {
 class BudgetDecision:
     exit_code: int
     reason: str  # human-readable explanation for --verbose / event logs
+    code: str = ""  # why it said no (USAGE_LIMIT, RATE_LIMIT, RECENT_FAILURE, COST_CAP); "" when it proceeds
 
     @property
     def should_proceed(self) -> bool:
@@ -405,15 +415,25 @@ def decide(
 
     total_cost = window_cost_of_rows(in_window)
 
+    # The owner's cap comes first: a skip over it is recorded as cost_cap even while a limit or a failure also
+    # holds, so the tick never offers the slot again just to skip it on the cap (#919 review).
+    if total_cost >= config.skip_threshold_usd:
+        return BudgetDecision(
+            EXIT_SKIP_OVER_BUDGET,
+            f"window cost ${total_cost:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
+            COST_CAP,
+        )
+
     if limit_lifts_at is not None:
         lifts = limit_lifts_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         who = "Claude" if limit_runtime == DEFAULT_RUNTIME else limit_runtime
-        return BudgetDecision(EXIT_BACKOFF, f"{who} usage limit — backing off until {lifts}")
+        return BudgetDecision(EXIT_BACKOFF, f"{who} usage limit — backing off until {lifts}", USAGE_LIMIT)
 
     if saw_recent_rate_limit:
         return BudgetDecision(
             EXIT_BACKOFF,
             f"rate_limit event in last {config.failure_backoff_min * 2}m — backing off",
+            RATE_LIMIT,
         )
 
     if last_exit not in (0, None) and last_ts is not None:
@@ -422,13 +442,8 @@ def decide(
             return BudgetDecision(
                 EXIT_BACKOFF,
                 f"recent failure {minutes_since}m ago (backoff: {config.failure_backoff_min}m)",
+                RECENT_FAILURE,
             )
-
-    if total_cost >= config.skip_threshold_usd:
-        return BudgetDecision(
-            EXIT_SKIP_OVER_BUDGET,
-            f"window cost ${total_cost:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
-        )
 
     return BudgetDecision(
         EXIT_PROCEED,
@@ -478,6 +493,9 @@ def run(*, verbose: bool = False, data_dir: Path | None = None, slot: str | None
         elif source == SOURCE_DEFAULTS:
             print("[budget-check] no budget: block in the vault — running on engine defaults")
         print(f"[budget-check] {decision.reason}")
+        if decision.code:
+            # One line the runner reads back (run-scout.sh and its siblings): the skip's ledger row records it.
+            print(f"[budget-check] skip_reason: {decision.code}")
         print(
             f"[budget-check] window: {config.window_hours}h, "
             f"daily: ${config.daily_budget_usd:.2f}, "
@@ -489,6 +507,7 @@ def run(*, verbose: bool = False, data_dir: Path | None = None, slot: str | None
 
 __all__ = [
     "CONFIG_BOUNDS",
+    "COST_CAP",
     "DEFAULT_DAILY_BUDGET_USD",
     "DEFAULT_FAILURE_BACKOFF_MIN",
     "DEFAULT_RUNTIME",
@@ -497,9 +516,12 @@ __all__ = [
     "EXIT_BACKOFF",
     "EXIT_PROCEED",
     "EXIT_SKIP_OVER_BUDGET",
+    "RATE_LIMIT",
+    "RECENT_FAILURE",
     "SOURCE_DEFAULTS",
     "SOURCE_LEGACY",
     "SOURCE_VAULT",
+    "USAGE_LIMIT",
     "BudgetConfig",
     "BudgetDecision",
     "decide",

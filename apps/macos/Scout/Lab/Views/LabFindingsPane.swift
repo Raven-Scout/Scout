@@ -51,7 +51,7 @@ struct LabFindingsPane: View {
                     .foregroundStyle(DS.Ink.p3)
                     .fixedSize(horizontal: false, vertical: true)
                 if let verdict = finding.latest.verdict {
-                    DSPill(verdict, tone: LabFeedRow.tone(for: verdict))
+                    DSPill(verdict, tone: LabChangeRow.tone(for: verdict))
                 }
             }
             if !finding.question.isEmpty {

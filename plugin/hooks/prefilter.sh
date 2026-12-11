@@ -177,7 +177,9 @@ bash_pattern() {
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]'
     alt 'SCOUT_SECRETS'
     # -- The owner's credential files (hook_paths.credential_paths), spelled from ~ (`cd; cat .ssh/id_rsa`).
-    alt '\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr])'
+    alt '\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Kk][Uu][Bb][Ee]|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])'
+    alt '[Gg][Cc][Ll][Oo][Uu][Dd]' # ~/.config/gcloud (~/.config/git is sent above)
+    alt '[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]' # ~/Library/Keychains (hook_paths.keychain_dirs)
 
     # -- The delegate inbox: .scout-inbox, an agents/ folder, and the inbox subcommands that write.
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ii]'
@@ -311,6 +313,9 @@ case_pattern() {
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
     alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)'
+    # -- security (macOS's keychain tool), any call: the gate refuses one that changes a keychain or prints what
+    #    it holds (`security add-generic-password`, `security dump-keychain`), which names no path.
+    alt "$word"'security([^A-Za-z0-9_.-]|$)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
     #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.
     alt '[^ -~]'
@@ -383,7 +388,7 @@ bash_needs_python() {
     raw=$v
     # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
     v=$(printf '%s' "$raw" | "$tr" -d "'\"\\\\") || return 0
-    matches_i "knowledge[-_]base|action-items/context|\\.(ssh|aws|gnupg|netrc|docker)|$late"
+    matches_i "knowledge[-_]base|action-items/context|\\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains|$late"
     [ "$?" -ne 1 ] && return 0
     # The names a run may not set, and the builtins that set what they name, read again from the raw
     # value: JSON's \n and \t become spaces first, so a word after them still starts a word once \ is
@@ -746,7 +751,8 @@ kb-read-gate)
 
 # PreToolUse, Read. $r: a reader that is neither the owner nor `autonomous` (an agent:* or
 # delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
-# ~/.aws, ~/.gnupg, ~/.netrc, ~/.docker) or the delegate inbox. Python starts for a run when $s; for a
+# ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker, ~/.git-credentials,
+# ~/.config/git/credentials), the owner's keychains or the delegate inbox. Python starts for a run when $s; for a
 # delegate reader always (#550); for another $r reader when the payload names a KB path.
 kb-read-gate-read)
     r=
@@ -758,7 +764,8 @@ kb-read-gate-read)
     fi
     s=
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
-    case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]*) s=1 ;; esac
+    case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]* | *.[Kk][Uu][Bb][Ee]* | *.[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd]* | *[Gg][Cc][Ll][Oo][Uu][Dd]* | *[Gg][Ii][Tt]/[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]*) s=1 ;; esac
+    case "$p" in *[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
     if [ -z "$s" ]; then
