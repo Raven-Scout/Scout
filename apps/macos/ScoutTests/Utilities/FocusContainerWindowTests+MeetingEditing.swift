@@ -159,8 +159,9 @@ extension FocusContainerWindowTests {
             WindowEvents.type(" the room", in: setup.window)
             let saved = try await eventually { MeetingFile(text: setup.disk()).prep[1].body == "- Book the room" }
             try #require(saved, "the file has:\n\(setup.disk())")
+            // Two writes (the file had "- Book" and then "- Book the room"), no commit while the edit is open.
             let commits = await setup.git.messages
-            #expect(commits.count >= 2, "it saved once: \(commits)")
+            #expect(commits.isEmpty, "a pause committed: \(commits)")
             WindowEvents.press(Self.escape, in: setup.window)
             let undo = try #require(setup.window.undoManager)
             let registered = try await eventually { undo.canUndo }
@@ -170,6 +171,8 @@ extension FocusContainerWindowTests {
             let restored = try await eventually { MeetingFile(text: setup.disk()).prep[1].body.isEmpty }
             #expect(restored, "Undo did not put the text back:\n\(setup.disk())")
             #expect(!undo.canUndo, "the edit was more than one undo step")
+            let ended = await setup.git.messages
+            #expect(ended.first == "app: edit \(setup.label)", "the edit's end made no commit: \(ended)")
         }
     }
 

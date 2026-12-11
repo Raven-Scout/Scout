@@ -151,7 +151,7 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a Prep part typed into saves the file under its heading, with one commit")
+    @Test("a Prep part typed into saves the file under its heading, and its edit is one commit when it ends")
     func typingInAPartSavesTheFile() async throws {
         try await KeyWindowGate.run {
             let setup = try await openMeeting(startsEditingPart: 1)
@@ -161,7 +161,12 @@ extension FocusContainerWindowTests {
             let saved = try await eventually { MeetingFile(text: setup.disk()).prep[1].body == "- Book the room" }
             #expect(saved, "the file has:\n\(setup.disk())")
             #expect(MeetingFile(text: setup.disk()).prep[1].heading == "Open Action Items from Last Session")
-            #expect(await setup.git.messages == ["app: edit \(setup.label)"])
+            // Written as typed; committed once, when the edit ends.
+            #expect(await setup.git.messages.isEmpty)
+            WindowEvents.press(Self.escape, in: setup.window)
+            let committed = try await eventually { await setup.git.messages == ["app: edit \(setup.label)"] }
+            let messages = await setup.git.messages
+            #expect(committed, "\(messages)")
         }
     }
 
