@@ -67,6 +67,7 @@ struct HealthMachinerySections: View {
             .buttonStyle(.plainHit)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(title): \(line)")
+            .accessibilityValue(isOpen.wrappedValue ? "expanded" : "collapsed")
             .accessibilityAddTraits(.isButton)
             if isOpen.wrappedValue {
                 content()

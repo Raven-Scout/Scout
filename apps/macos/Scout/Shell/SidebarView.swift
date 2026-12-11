@@ -95,6 +95,21 @@ struct SidebarView: View {
         return parts.joined(separator: ", ")
     }
 
+    /// The Settings row's tooltip, before its shortcut: what its badge counts and which pane holds each.
+    /// With proposals waiting the row opens Engine (Agent copies has Review), so an update waiting too is
+    /// named with its own pane.
+    nonisolated static func settingsHelpTitle(updates: Int, agentProposals: Int) -> String {
+        let proposals = agentProposals == 1 ? "1 proposal from your agents is waiting for review"
+                                            : "\(agentProposals) proposals from your agents are waiting for review"
+        let update = updates == 1 ? "an update is available" : "\(updates) updates are available"
+        switch (agentProposals > 0, updates > 0) {
+        case (true, true): return "Open Settings: \(proposals) (Engine), and \(update) (Updates)"
+        case (true, false): return "Open Settings: \(proposals)"
+        case (false, true): return "Open Settings: \(update)"
+        case (false, false): return "Open Settings"
+        }
+    }
+
     /// The Settings row's badge: the agents' proposals and the updates
     /// available, together (0 = none). VoiceOver names each part.
     nonisolated static func settingsBadgeCount(updates: Int, agentProposals: Int) -> Int {
@@ -163,8 +178,8 @@ struct SidebarView: View {
         }
         .buttonStyle(.plainHit) // ds-guard: hit area — a sidebar row, drawn like its neighbours
         .badge(Self.settingsBadgeCount(updates: settingsBadge, agentProposals: agentProposals))
-        .help(agentProposals > 0 ? "Open Settings: proposals from your agents are waiting for review"
-                                 : ShortcutLabel.help("Open Settings", AppShortcut.settings))
+        .help(ShortcutLabel.help(Self.settingsHelpTitle(updates: settingsBadge, agentProposals: agentProposals),
+                                 AppShortcut.settings))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Settings")
         .accessibilityValue(Self.settingsAccessibilityValue(updates: settingsBadge, attention: settingsAttention,

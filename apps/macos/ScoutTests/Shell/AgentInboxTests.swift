@@ -225,6 +225,18 @@ struct AgentInboxTests {
                 == "can't tell whether your agents proposed anything")
     }
 
+    @Test("the Settings row's tooltip names everything its badge counts, where each is, and keeps ⌘,")
+    func settingsRowHelp() {
+        let both = SidebarView.settingsHelpTitle(updates: 1, agentProposals: 3)
+        #expect(both == "Open Settings: 3 proposals from your agents are waiting for review (Engine), and an update is available (Updates)")
+        #expect(SidebarView.settingsHelpTitle(updates: 0, agentProposals: 1)
+                == "Open Settings: 1 proposal from your agents is waiting for review")
+        #expect(SidebarView.settingsHelpTitle(updates: 2, agentProposals: 0) == "Open Settings: 2 updates are available")
+        #expect(SidebarView.settingsHelpTitle(updates: 0, agentProposals: 0) == "Open Settings")
+        let help = ShortcutLabel.help(both, AppShortcut.settings)
+        #expect(help.contains("⌘,"), "\(help)")
+    }
+
     @Test("the sidebar renders with proposals waiting and with the inbox unknown")
     func sidebarRenders() {
         for (proposals, unknown) in [(0, false), (2, false), (0, true)] {

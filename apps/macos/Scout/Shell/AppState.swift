@@ -51,7 +51,7 @@ final class AppState: ObservableObject {
     /// or a ledger re-read redraws the cards that show it, not every view
     /// holding `AppState` and every scene `ScoutApp.body` builds.
     /// `ChangesView.needsYouCount(changesService.state, consent:)`: the
-    /// Changes row's badge, the rows of the page's "Needs you".
+    /// Changes row's badge: everything in the page's "Needs you", folded rows included.
     @Published private(set) var changesNeedsYouCount: Int = 0
     /// `engineHealth.state.gatesTabs`: the window shows onboarding, and
     /// Settings ▸ Engine leaves off the sections an engine must back.

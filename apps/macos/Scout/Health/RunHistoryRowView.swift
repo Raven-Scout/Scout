@@ -49,6 +49,7 @@ struct RunHistoryRowView: View {
             .disabled(row.counts.total == 0)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(row.label): \(row.sentence)")
+            .accessibilityValue(row.counts.total == 0 ? "" : (isOpen ? "expanded" : "collapsed"))
             .accessibilityHint(row.counts.total == 0 ? "" : (isOpen ? "Hides this day's runs" : "Shows this day's runs"))
 
             if isOpen {

@@ -172,7 +172,6 @@ struct TodayNeedsYou: Equatable {
         }
     }
 
-    /// `slot.stale:<key>` → `slot.stale`.
     /// Whether a change to Scout's own code waits on the Health page: one waiting for review, or one
     /// that was stopped before it was sent. The Changes page names it, so it never says nothing needs
     /// the owner while Scout's own code does.
@@ -180,6 +179,7 @@ struct TodayNeedsYou: Equatable {
         ids.contains { ["engine.review_pending", "engine.push_refused"].contains(kind($0)) }
     }
 
+    /// `slot.stale:<key>` → `slot.stale`.
     private static func kind(_ id: String) -> String {
         id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? id
     }

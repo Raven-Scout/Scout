@@ -19,8 +19,8 @@ nonisolated enum NeedsYouItem: Equatable, Sendable, Identifiable {
 }
 
 /// What "Needs you" holds, in order: changes waiting for an OK, changes that look harmful, then the one-time
-/// question. At most `cap` rows show; the rest are one click away. The sidebar badge counts exactly the rows shown,
-/// so it never says more, or less, than the section. Pure.
+/// question. At most `cap` rows show; the rest are one click away ("Show N more"). The status line, the sidebar
+/// badge and Today's row count every item, folded ones included, so they never say fewer than are waiting. Pure.
 nonisolated enum NeedsYou {
     static let cap = 5
     static let heading = "Needs you"
@@ -62,7 +62,7 @@ nonisolated enum NeedsYou {
     static func status(snapshot: ChangesSnapshot?, consent: ConsentAnswer, anchor: Date, calendar: Calendar,
                        ownCodeWaiting: Bool = false) -> String? {
         guard let snapshot else { return nil }
-        let asks = shown(items(snapshot: snapshot, consent: consent)).count
+        let asks = items(snapshot: snapshot, consent: consent).count
         let first: String
         switch (asks, ownCodeWaiting) {
         case (0, true): first = "Nothing on this page needs you. \(ownCodeElsewhere)"
