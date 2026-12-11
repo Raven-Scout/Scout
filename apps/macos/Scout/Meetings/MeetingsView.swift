@@ -265,7 +265,7 @@ struct MeetingsView: View {
 
     private var list: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ThinScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     listContent
                 }

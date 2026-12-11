@@ -449,6 +449,12 @@ private final class GrowingTextView: NSTextView {
         var view: NSView? = hit
         while let current = view {
             if current is NSScroller || current === self { return false }
+            // A thin overlay scroller is not hit while it is hidden, but its strip is still the scroller's.
+            if let scroll = current as? NSScrollView,
+               [scroll.verticalScroller, scroll.horizontalScroller].contains(where: { bar in
+                   guard let bar, !bar.isHidden else { return false }
+                   return bar.convert(bar.bounds, to: nil).contains(event.locationInWindow)
+               }) { return false }
             view = current.superview
         }
         return true

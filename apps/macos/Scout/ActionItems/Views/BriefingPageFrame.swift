@@ -40,7 +40,7 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
             EditorialRule()
             header
             if scrollsContent {
-                ScrollView {
+                ThinScrollView {
                     content
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }

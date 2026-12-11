@@ -125,7 +125,7 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
         HStack(alignment: .top, spacing: Self.gap) {
             mainArea
                 .frame(maxWidth: Self.mainMaxWidth, maxHeight: .infinity, alignment: .topLeading)
-            ScrollView {
+            ThinScrollView {
                 side
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(.top, 22)
@@ -147,7 +147,7 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
             // `pinned` brings its own top inset when it shows something; empty, it takes no room.
             VStack(alignment: .leading, spacing: 0) {
                 pinned
-                ScrollView {
+                ThinScrollView {
                     main
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .padding(.top, 22)
@@ -155,7 +155,7 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
                 }
             }
         } else if mainScrolls {
-            ScrollView {
+            ThinScrollView {
                 main
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(.top, 22)

@@ -235,7 +235,7 @@ struct BriefingNotePage: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-            ScrollView {
+            ThinScrollView {
                 noteBox(path)
                     .frame(height: max(noteRoom, Self.minNoteHeight), alignment: .top)
             }

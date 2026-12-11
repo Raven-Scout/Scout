@@ -408,7 +408,7 @@ struct ActionItemsView: View {
                 listContent
                 if railBeside, case .loaded(let doc) = docService.state, let rail = rail(doc) {
                     EditorialRule(axis: .vertical)
-                    ScrollView {
+                    ThinScrollView {
                         rail
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("briefing-rail-beside")
@@ -602,7 +602,7 @@ struct ActionItemsView: View {
 
     @ViewBuilder
     private var scrollingList: some View {
-        ScrollView {
+        ThinScrollView {
             // Deliberately VStack, not LazyVStack (#83). A lazy stack estimates
             // content height from the items it has realized; that estimate sets
             // the scroll metrics, which set the visible rect, which decides what

@@ -54,7 +54,7 @@ struct BoardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             readOnlyBar
-            ScrollView([.horizontal, .vertical]) {
+            ThinScrollView([.horizontal, .vertical]) {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(columns) { column in
                         columnView(column)
