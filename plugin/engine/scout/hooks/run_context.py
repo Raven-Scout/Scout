@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scout import paths
+from scout import paths, safe_write
 
 # A source of "env" means a runner set SCOUT_MODE and records the run's cost itself.
 SOURCE_ENV = "env"
@@ -58,7 +58,8 @@ def mode_from_prompt(transcript_path: Path | None) -> str | None:
     if transcript_path is None:
         return None
     try:
-        with transcript_path.open("r", encoding="utf-8", errors="replace") as f:
+        # A FIFO or a device found there since the Stop looked is refused, not waited on (safe_write.open_read).
+        with safe_write.open_read(transcript_path, follow_symlinks=True, encoding="utf-8", errors="replace") as f:
             for n, raw in enumerate(f):
                 if n >= _MAX_ROWS:
                     return None

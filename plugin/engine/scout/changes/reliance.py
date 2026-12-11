@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scout import safe_write
 from scout.changes.consent import out_of_vault_answer
 from scout.changes.models import Signal
 from scout.changes.store import append_signal, atomic_write_json, is_owner_session, owner_dir, vault_key
@@ -72,7 +73,8 @@ def _scout_command(text: str) -> bool:
 
 def _rows(transcript_path: Path):
     try:
-        with transcript_path.open("r", encoding="utf-8", errors="replace") as f:
+        # A FIFO or a device found there since the Stop looked is refused, not waited on (safe_write.open_read).
+        with safe_write.open_read(transcript_path, follow_symlinks=True, encoding="utf-8", errors="replace") as f:
             for raw in f:
                 try:
                     row = json.loads(raw)

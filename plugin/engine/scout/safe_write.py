@@ -13,6 +13,7 @@ are the one way the engine writes those files:
   and never writes through it.
 - :func:`open_append` opens a log for appending, and :func:`open_lock` a lock file, with ``O_NOFOLLOW`` and
   ``O_NONBLOCK`` (a FIFO put there can't hang the open), then refuse anything but a regular file with one link.
+- :func:`open_read` is the read side: ``O_NOFOLLOW | O_NONBLOCK``, and anything but a regular file is refused.
 
 Each refusal is an :class:`UnsafeFileError`, an :class:`OSError`, so a best-effort writer that already swallows
 ``OSError`` keeps doing so, and nothing is written. A writer that must not stop (the schedule tick, the heartbeat,
@@ -48,6 +49,7 @@ __all__ = [
     "open_append",
     "open_append_at",
     "open_lock",
+    "open_read",
 ]
 
 OnUnsafe = Callable[[Path, str], None]
@@ -244,6 +246,46 @@ def open_append_at(dir_fd: int, name: str, *, mode: int = NEW_FILE_MODE, encodin
     read-write (``O_APPEND`` still puts every write at the end), so a caller can ``pread`` the tail it appends to."""
     fd = _open_once(name, os.O_RDWR | os.O_APPEND | os.O_CREAT, mode, dir_fd=dir_fd)
     return os.fdopen(fd, "a", encoding=encoding)
+
+
+def open_read(
+    path: Path | str,
+    *,
+    dir_fd: int | None = None,
+    follow_symlinks: bool = False,
+    encoding: str | None = None,
+    errors: str | None = None,
+) -> IO[Any]:
+    """Open the regular file ``path`` (in the folder ``dir_fd`` when given) to read, refusing anything else.
+
+    A read the ordinary way (``Path.read_bytes``, ``open(path)``) of a name a run can write blocks for ever on a FIFO
+    put there, and reads whatever a link put there points at: a device that never ends, another account's file. This
+    opens with ``O_NONBLOCK`` (a FIFO can't hang the open) and, unless ``follow_symlinks``, ``O_NOFOLLOW``, then
+    refuses anything that isn't a regular file (a FIFO, a socket, a device, a folder) with :class:`UnsafeFileError`.
+    A hard link is not refused: reading one writes nothing. ``follow_symlinks`` is for a path a run can't plant a link
+    at but that may itself sit behind one (a session's transcript); a FIFO or a device there is still refused.
+
+    Returns a file object, binary unless ``encoding`` is given; the caller closes it, as with ``open``.
+    """
+    flags = os.O_RDONLY | _NONBLOCK | _CLOEXEC | getattr(os, "O_NOCTTY", 0) | (0 if follow_symlinks else _NOFOLLOW)
+    try:
+        fd = os.open(path, flags, dir_fd=dir_fd)
+    except OSError as e:
+        if e.errno == errno.ELOOP and not follow_symlinks:
+            raise UnsafeFileError(path, "a symlink") from e
+        if e.errno in _NOT_A_FILE:
+            raise UnsafeFileError(path, "something that isn't a regular file") from e
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnsafeFileError(path, "something that isn't a regular file")
+        os.set_blocking(fd, True)
+        if encoding is None:
+            return os.fdopen(fd, "rb")
+        return os.fdopen(fd, "r", encoding=encoding, errors=errors)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _open_checked(path: Path | str, flags: int, mode: int, on_unsafe: OnUnsafe | None) -> int:

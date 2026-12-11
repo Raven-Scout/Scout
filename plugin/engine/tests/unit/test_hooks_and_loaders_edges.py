@@ -92,7 +92,7 @@ def test_reading_usage_turns_is_empty_for_an_unreadable_transcript(
     def boom(*_a: object, **_k: object):
         raise OSError("permission denied")
 
-    monkeypatch.setattr(Path, "open", boom)
+    monkeypatch.setattr(stok.safe_write, "open_read", boom)
     assert stok._read_usage_turns(transcript) == []
 
 

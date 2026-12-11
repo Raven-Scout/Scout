@@ -298,6 +298,9 @@ _STATE_VERSION = 1
 _STATE_DIR_SUFFIX = ".offsets"  # session-tokens.jsonl -> session-tokens.offsets/
 _STATE_SUFFIX = ".offset.json"  # never a name that means something elsewhere (safe_write's rule for .scout-logs)
 _SESSION_ID_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+# The most a saved offset may take: ~100 bytes a turn, so a session of some 300,000 API messages. A larger one is
+# not saved, and a file this size found there is not read: the next Stop reads in full.
+_STATE_MAX_BYTES = 32 * 1024 * 1024
 _HEAD_CHECK_BYTES = 4096  # as scout.kb.usage.extract and scout.sessions.transcript check a resumed file
 _TAIL_CHECK_BYTES = 256
 # A session quiet this long loses its saved offset (its next Stop reads the transcript in full), so the
@@ -335,10 +338,26 @@ def _load_state(state_path: Path) -> dict[str, Any] | None:
 
     Which file it describes is in ``dev`` and ``ino``, not a path: a session that
     moves to another transcript has another file, and ``_read_usage`` reads it in full.
+
+    Any run can write `.scout-logs`, so what is at the name may be a FIFO (a read
+    of it would block the Stop until the hook's timeout), a link (to any file, or
+    a device that never ends) or a folder. It is opened through the offsets
+    folder's descriptor (``_state_folder``) with no link followed and without
+    blocking, and only a regular file of at most ``_STATE_MAX_BYTES`` is read;
+    anything else is no offset, which costs one full read.
     """
     try:
-        doc = json.loads(state_path.read_bytes())
-    except (OSError, ValueError):
+        with (
+            _state_folder(state_path.parent) as dir_fd,
+            safe_write.open_read(state_path.name, dir_fd=dir_fd) as f,
+        ):
+            if os.fstat(f.fileno()).st_size > _STATE_MAX_BYTES:
+                return None
+            data = f.read(_STATE_MAX_BYTES + 1)
+        if len(data) > _STATE_MAX_BYTES:
+            return None
+        doc = json.loads(data)
+    except (OSError, ValueError, RecursionError):  # RecursionError: JSON nested deeper than the decoder goes
         return None
     if not isinstance(doc, dict) or doc.get("v") != _STATE_VERSION:
         return None
@@ -370,6 +389,8 @@ def _save_state(state_path: Path, st: os.stat_result, f: IO[bytes], offset: int,
         "turns": usage.entries,
     }
     data = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    if len(data) > _STATE_MAX_BYTES:
+        return  # _load_state would not read it back
     with suppress(OSError):
         state_path.parent.parent.mkdir(parents=True, exist_ok=True)
         # Through a descriptor on the folder, opened with no link followed (_state_folder): a link put there at any
@@ -477,10 +498,14 @@ def _read_usage(transcript_path: Path, state_path: Path | None) -> _Usage:
     Only whole lines move the offset. Bytes after the last newline (a row Claude
     Code is still writing, or a file that doesn't end in one) are counted for
     this Stop and read again by the next.
+
+    The transcript is a path Claude Code gave, so a link to it is followed; a
+    FIFO or a device found there after ``run`` looked is refused, not read
+    (``safe_write.open_read``).
     """
     saved = _load_state(state_path) if state_path is not None else None
     try:
-        with transcript_path.open("rb") as f:
+        with safe_write.open_read(transcript_path, follow_symlinks=True) as f:
             st = os.fstat(f.fileno())
             usage, start = _Usage(), 0
             if (
@@ -858,15 +883,19 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     ``budget_spent`` over this file. The Stop hook fires at the end of every turn with the
     session's running total, so each row carries only what is new since this session's
     earlier rows. Best-effort — never raises.
+
+    The tracker is read as the append below opens it: no link followed, no FIFO
+    waited on (``safe_write.open_read``). One that can't be read that way counts
+    as no earlier rows, and the append refuses it too.
     """
     tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
     already = 0.0
     try:
-        with tracker.open("r", encoding="utf-8") as f:
+        with safe_write.open_read(tracker, encoding="utf-8") as f:
             for raw in f:
                 try:
                     prior = json.loads(raw)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # RecursionError: a line nested deeper than the decoder goes
                     continue
                 if (
                     isinstance(prior, dict)
