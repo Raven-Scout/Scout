@@ -42,6 +42,7 @@ __all__ = [
     "OnUnsafe",
     "UnsafeFileError",
     "atomic_write_bytes",
+    "atomic_write_bytes_at",
     "atomic_write_text",
     "nofollow_dir",
     "open_append",
@@ -68,40 +69,73 @@ class UnsafeFileError(OSError):
         self.why = why
 
 
-def atomic_write_bytes(path: Path | str, data: bytes, *, mode: int | None = None, fsync: bool = True) -> None:
+def atomic_write_bytes(
+    path: Path | str,
+    data: bytes,
+    *,
+    mode: int | None = None,
+    fsync: bool = True,
+    before_rename: Callable[[], bool] | None = None,
+) -> bool:
     """Replace ``path`` with ``data``: a new temp file beside it, renamed over it. Raises OSError on failure.
 
     ``mode`` is the new file's permission bits; ``None`` keeps those of the regular file being replaced, or makes
     a new one as ``open()`` would (0666 less the umask). Nothing at ``path`` is followed: a symlink there is
     replaced, not written through. On any failure the temp file is removed and ``path`` is left as it was.
+
+    ``before_rename``, if given, is asked once the temp file is written and synced, just before the rename; when it
+    says False nothing is replaced, the temp file is removed and the call returns False. Otherwise it returns True.
     """
     path = Path(path)
     dir_fd = os.open(path.parent, os.O_RDONLY | _DIRECTORY | _CLOEXEC)
     try:
-        if mode is None:
-            mode = _kept_mode(path.name, dir_fd)
-        tmp, fd = _new_temp(path.name, dir_fd, 0o600 if mode is not None else NEW_FILE_MODE)
-        try:
-            try:
-                if mode is not None:
-                    os.fchmod(fd, mode)
-                view = memoryview(data)
-                while view:
-                    view = view[os.write(fd, view) :]
-                if fsync:
-                    os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.replace(tmp, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=dir_fd)
-            raise
-        if fsync:
-            with contextlib.suppress(OSError):  # not every filesystem syncs a folder; the file itself is synced
-                os.fsync(dir_fd)
+        return atomic_write_bytes_at(dir_fd, path.name, data, mode=mode, fsync=fsync, before_rename=before_rename)
     finally:
         os.close(dir_fd)
+
+
+def atomic_write_bytes_at(
+    dir_fd: int,
+    name: str,
+    data: bytes,
+    *,
+    mode: int | None = None,
+    fsync: bool = True,
+    before_rename: Callable[[], bool] | None = None,
+) -> bool:
+    """:func:`atomic_write_bytes` for ``name`` in the folder ``dir_fd`` (from :func:`nofollow_dir`).
+
+    The temp file and the rename both go through ``dir_fd``, so the write lands in that folder even if a link is put
+    at the folder's name after it was opened. ``name`` must be one plain file name. Raises OSError on failure.
+    """
+    if name in ("", ".", "..") or "/" in name or "\0" in name:
+        raise UnsafeFileError(name, "a name that isn't one plain file")
+    if mode is None:
+        mode = _kept_mode(name, dir_fd)
+    tmp, fd = _new_temp(name, dir_fd, 0o600 if mode is not None else NEW_FILE_MODE)
+    try:
+        try:
+            if mode is not None:
+                os.fchmod(fd, mode)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            if fsync:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        if before_rename is not None and not before_rename():
+            os.unlink(tmp, dir_fd=dir_fd)
+            return False
+        os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=dir_fd)
+        raise
+    if fsync:
+        with contextlib.suppress(OSError):  # not every filesystem syncs a folder; the file itself is synced
+            os.fsync(dir_fd)
+    return True
 
 
 def atomic_write_text(
