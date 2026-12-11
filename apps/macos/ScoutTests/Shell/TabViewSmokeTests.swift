@@ -178,6 +178,7 @@ struct TabViewSmokeTests {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let nodes = await AccessibilityTree.nodes(
             of: MeetingsView(scoutDirectory: vault.state.scoutDirectory, homeRequest: 0)
+                .environmentObject(vault.state.actionItemsDocumentService)
                 .environmentObject(vault.state.knowledgeBaseService)
                 .environmentObject(vault.state.knowledgeBaseWriterBox)
                 .environmentObject(vault.state.vaultUndo),

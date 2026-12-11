@@ -54,18 +54,10 @@ extension ActionItemsView {
                     holdKeys: { pageSlotHolder.take() })
             }
         case .note(let target):
-            notePage(target: target, crumbs: crumbs)
+            stackPages.notePage(target, crumbs: crumbs)
         case .meeting(let meeting):
-            MeetingPage(ref: meeting, pageID: stack.topID ?? 0, editors: meetingEditors,
-                        scoutDirectory: scoutDirectory, today: today, crumbs: crumbs,
-                        railRows: Self.meetingRows(sections),
-                        onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
-                        openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
-                        onFound: { path in
-                            // Its file appeared: the page moves onto the file's path, keeping its id and drafts.
-                            guard let depth = stack.path.firstIndex(of: route) else { return }
-                            stack.renormalise(meetingAt: depth, to: path)
-                        })
+            stackPages.meetingPage(meeting, route: route, today: today, crumbs: crumbs,
+                                   railRows: Self.meetingRows(sections))
         case .digest:
             // From this pass's sections, never the rail's copy, which is refreshed a turn after the document.
             let input = DigestPageInput(sections: sections)
@@ -76,17 +68,10 @@ extension ActionItemsView {
         }
     }
 
-    /// The read-only note page for `target`.
-    private func notePage(target: String, crumbs: [BriefingBreadcrumb.Crumb]) -> some View {
-        BriefingNotePage(target: target,
-                         scoutDirectory: scoutDirectory, crumbs: crumbs,
-                         onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
-                         openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
-                         onReaderEscape: { [pageSlotHolder] in
-                             // The key came before this message: WebKit hands it round again soon.
-                             pageSlotHolder.changeFollowsAnEarlierKey()
-                             stack.back()
-                         })
+    /// The meeting and note pages, drawn as on every page stack (`BriefingStackPages`).
+    private var stackPages: BriefingStackPages {
+        BriefingStackPages(stack: $stack, scoutDirectory: scoutDirectory, editors: meetingEditors,
+                           holder: pageSlotHolder, openNote: openNote, openKBNote: openKBNote)
     }
 
     /// The shown day's meeting rows (Time | Meeting | Prep | Status tables), for a meeting page's Status.
@@ -207,10 +192,7 @@ extension ActionItemsView {
     }
 
     private func crumbTapped(_ target: BriefingBreadcrumb.Crumb.Target) {
-        switch target {
-        case .list: stack.popToList()
-        case .depth(let depth): stack.back(to: depth)
-        }
+        stackPages.crumb(target)
     }
 
     private func pageTo(_ id: UUID) {
@@ -228,12 +210,9 @@ extension ActionItemsView {
     /// and the list takes the keys back. Over the Board, none of that: its cards have no cursor, and the
     /// List keeps its folds, windows and cursor for when it shows again.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
-        // A page that left the stack takes its drafts with it; one re-normalised in place keeps them.
-        drafts.follow(from: old, to: new)
-        // A meeting page that left the stack has its file saved, then its editor dropped.
-        meetingEditors.keep(pages: new.pageIDs)
-        if new.top != nil {
-            if BriefingStack.handsKeysToHolder(from: old, to: new) { pageSlotHolder.take() }
+        // Drafts, meeting editors and the holder's keys, as on every page stack.
+        if BriefingStackPages.stackChanged(from: old, to: new, drafts: drafts, editors: meetingEditors,
+                                           holder: pageSlotHolder) {
             return
         }
         guard old.top != nil, viewMode == .list else { return }

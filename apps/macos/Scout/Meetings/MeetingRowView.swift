@@ -1,0 +1,68 @@
+import SwiftUI
+
+/// One meeting on the Meetings page (the prototype's `.row` there): when it is, the series' name, its space and
+/// what its file holds, and the chevron. The whole row is one button that opens the meeting's page; the page's
+/// list takes the keys around it, so the row is not a Tab stop of its own and rings while it is the cursor row.
+struct MeetingRowView: View {
+    /// "09:30", "Today 09:30" or "Tue, Dec 1".
+    let when: String
+    let title: String
+    /// The space's key ("work").
+    let space: String
+    /// `MeetingsView.rowTags`.
+    let tags: [String]
+    /// The list's cursor row.
+    let isCursor: Bool
+    /// Rung while the list holds the keys (`KeyboardListNavigation.ringed`).
+    let isRinged: Bool
+    let identifier: String
+    let open: () -> Void
+
+    /// The row's own: hover never writes the list's state (#83).
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: 14) {
+                // The prototype's `.mwhen`: a fixed column, so the titles line up.
+                Text(when)
+                    .font(DS.font(.label, .mono, weight: .medium))
+                    .foregroundStyle(DS.Ink.p2)
+                    .lineLimit(1)
+                    .frame(width: 96, alignment: .leading)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 0) {
+                    // One step under the Daily Briefing's row title, as the prototype's 15.5 under its 17.
+                    Text(title)
+                        .dsFont(.body, .serif, weight: .medium)
+                        .foregroundStyle(DS.Ink.p1)
+                        .lineLimit(1)
+                    FlowLayout(spacing: 8, lineSpacing: 6) {
+                        SpaceChip(space: space)
+                        ForEach(tags, id: \.self) { tag in
+                            Text(tag).dsTag(.mono)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(verbatim: "›")
+                    .font(DS.font(.body))
+                    .foregroundStyle(DS.Ink.p3)
+                    .frame(width: 18, height: 22)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .background(hovered ? DS.Paper.base : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHit) // ds-guard: hit area, the whole row opens its meeting
+        .dsContainerItem()
+        .onHover { hovered = $0 }
+        .dsCursorRing(isRinged, cornerRadius: 8, outset: -2)
+        .accessibilityLabel(([title, when, MeetingsCatalog.spaceLabel(space)] + tags).joined(separator: ", "))
+        .accessibilityHint("Opens the meeting")
+        .accessibilitySelected(isCursor)
+        .accessibilityIdentifier(identifier)
+    }
+}

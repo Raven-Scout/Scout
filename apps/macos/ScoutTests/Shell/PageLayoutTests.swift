@@ -38,6 +38,7 @@ struct PageLayoutTests {
                 .environmentObject(state.displayProfileService))
         case .meetings:
             view = AnyView(MeetingsView(scoutDirectory: state.scoutDirectory, homeRequest: 0)
+                .environmentObject(state.actionItemsDocumentService)
                 .environmentObject(state.knowledgeBaseService)
                 .environmentObject(state.knowledgeBaseWriterBox))
         case .schedules:

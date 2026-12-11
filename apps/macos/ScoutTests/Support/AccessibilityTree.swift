@@ -122,6 +122,39 @@ enum AccessibilityTree {
         return out
     }
 
+    /// Presses the element with `identifier` under `host`, a view a window test already shows, as VoiceOver's
+    /// press does (no pointer event). False when no such element offers a press.
+    static func press(_ identifier: String, in host: NSView) async -> Bool {
+        await acquireGate()
+        defer { releaseGate() }
+        switchOn()
+        defer { switchOff() }
+        try? await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        func attribute(_ object: NSObject, _ method: String, _ legacy: NSAccessibility.Attribute) -> Any? {
+            if object.responds(to: NSSelectorFromString(method)), let v = object.value(forKey: method),
+               !((v as? String)?.isEmpty ?? false) {
+                return v
+            }
+            guard object.responds(to: #selector(NSObject.accessibilityAttributeValue(_:))) else { return nil }
+            return object.accessibilityAttributeValue(legacy)
+        }
+        func find(_ element: Any, depth: Int) -> NSObject? {
+            guard depth < 40, let object = element as? NSObject else { return nil }
+            if (attribute(object, "accessibilityIdentifier", .identifier) as? String) == identifier { return object }
+            let children = (attribute(object, "accessibilityChildren", .children) as? [Any]) ?? []
+            return children.lazy.compactMap { find($0, depth: depth + 1) }.first
+        }
+        guard let element = find(host, depth: 0) else { return false }
+        // SwiftUI's elements answer `accessibilityPerformPress` without declaring the protocol: call it by
+        // its selector.
+        let press = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
+        guard element.responds(to: press) else { return false }
+        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(element.method(for: press), to: Press.self)(element, press)
+    }
+
     fileprivate static func collect(_ element: Any, into out: inout [Node], depth: Int) {
         guard depth < 40, let object = element as? NSObject else { return }
         // Modern elements answer the `accessibility…` methods; AppKit's table
