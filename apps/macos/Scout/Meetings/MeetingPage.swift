@@ -232,9 +232,15 @@ struct MeetingPage: View {
         }
     }
 
-    /// Under the Notes area: "Saved as you type. No button needed." while the notes are empty, else the status.
+    /// Under the Notes area while saving is paused (a run wrote the file under unsaved text): what is typed is
+    /// kept, and not written until the banner's choice.
+    nonisolated static let notSavingLine = "Not saving: the file changed on disk"
+
+    /// Under the Notes area: `notSavingLine` while saving is paused, "Saved as you type. No button needed."
+    /// while the notes are empty, else the status.
     nonisolated static func notesLine(_ status: MeetingFileEditor.Status, notesEmpty: Bool, editedHere: Bool) -> String {
-        notesEmpty ? "Saved as you type. No button needed." : statusLine(status, editedHere: editedHere)
+        if status == .changedOnDisk { return notSavingLine }
+        return notesEmpty ? "Saved as you type. No button needed." : statusLine(status, editedHere: editedHere)
     }
 
     /// The file's parts made ready to draw, once per parse rather than on every body pass.
@@ -780,7 +786,15 @@ struct MeetingPage: View {
                 case .failed(let message) where editor.text.isEmpty:
                     problem(message)
                 default:
+                    // The changed-on-disk banner stays in view above the scrolling column: the person may be
+                    // typing far below the top of the page when a run writes the file. One structure whether it
+                    // shows or not, so its coming does not rebuild the text area being typed into.
                     BriefingPageColumns {
+                        if editor.status == .changedOnDisk {
+                            changedOnDiskBanner(path, editor: editor)
+                                .padding(.top, 22)
+                        }
+                    } main: {
                         mainColumn(path, shown: shown, editor: editor)
                     } side: {
                         sideColumn(path, file: shown.source, lastMeeting: lastMeeting)
@@ -830,13 +844,6 @@ struct MeetingPage: View {
     private func mainColumn(_ path: String, shown: Shown, editor: MeetingFileEditor) -> some View {
         VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
             fileLine(path, editor: editor)
-            if editor.status == .changedOnDisk {
-                // In line with the column: none of the inset a full-width note column gives it.
-                KBEditorView.changedOnDiskBanner(
-                    name: URL(fileURLWithPath: path).lastPathComponent, horizontalInset: 0,
-                    saveMine: { Task { await editor.resolve(.overwrite) } },
-                    reload: reloadFromDisk)
-            }
             // `.prephead` sits 10 over the box (its `margin-bottom: -10px` against the column's 20).
             VStack(alignment: .leading, spacing: 10) {
                 prepHead(path)
@@ -858,6 +865,15 @@ struct MeetingPage: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The Knowledge Base's changed-on-disk banner, in line with the column: none of the inset a full-width
+    /// note column gives it.
+    private func changedOnDiskBanner(_ path: String, editor: MeetingFileEditor) -> some View {
+        KBEditorView.changedOnDiskBanner(
+            name: URL(fileURLWithPath: path).lastPathComponent, horizontalInset: 0,
+            saveMine: { Task { await editor.resolve(.overwrite) } },
+            reload: reloadFromDisk)
     }
 
     /// `.kbfile`: the path, then the save status (`#pstat`).
@@ -993,7 +1009,7 @@ struct MeetingPage: View {
                     .background { MeetingScrollTarget(isCurrent: cursor == Self.notesStop, keyMove: cursorKeyMove) }
                 Text(Self.notesLine(editor.status, notesEmpty: text.isEmpty, editedHere: editedHere))
                     .font(DS.font(.caption))
-                    .foregroundStyle(DS.Ink.p3)
+                    .foregroundStyle(editor.status == .changedOnDisk ? DS.Status.warn : DS.Ink.p3)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

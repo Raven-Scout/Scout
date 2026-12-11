@@ -105,4 +105,12 @@ struct MeetingPageTests {
         #expect(MeetingPage.notesLine(.saved, notesEmpty: false, editedHere: true) == "Saved")
         #expect(MeetingPage.notesLine(.failed("x"), notesEmpty: false, editedHere: true) == "x")
     }
+
+    /// Saving is paused while the file changed on disk: the caption under the Notes says so, notes or none.
+    @Test func notesLineSaysSavingIsPaused() {
+        #expect(MeetingPage.notesLine(.changedOnDisk, notesEmpty: false, editedHere: true)
+                == "Not saving: the file changed on disk")
+        #expect(MeetingPage.notesLine(.changedOnDisk, notesEmpty: true, editedHere: false)
+                == "Not saving: the file changed on disk")
+    }
 }

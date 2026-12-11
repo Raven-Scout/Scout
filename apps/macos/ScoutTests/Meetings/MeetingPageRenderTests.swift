@@ -241,4 +241,69 @@ struct MeetingPageRenderTests {
         let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "\(dump)")
         #expect(window.frame.contains(NSPoint(x: back.frame.midX, y: back.frame.midY)), "\(dump)")
     }
+
+    /// Every scroll view under `view`.
+    private func scrollViews(in view: NSView) -> [NSScrollView] {
+        ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+    }
+
+    /// A run writes the file while the person types at the end of long notes: the changed-on-disk banner stays in
+    /// view with the column scrolled to its end, and the Notes caption says saving stopped.
+    @Test func theChangedOnDiskBannerStaysInViewBelowLongNotes() async throws {
+        let long = (1...160).map { "- Point \($0) from the meeting" }.joined(separator: "\n")
+        let text = MeetingFileTests.template.replacingOccurrences(
+            of: "<!-- Write your notes here during or after the meeting -->\n",
+            with: "<!-- Write your notes here during or after the meeting -->\n\(long)\n")
+        let vault = try await vault(meeting: text); defer { vault.tearDown() }
+        let size = CGSize(width: 1280, height: 700)
+        let root = view(vault, route: standup()).environment(\.meetingPageSeams, MeetingPageSeams(saveIdle: .seconds(3600)))
+        let controller = NSHostingController(rootView: root)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.setContentSize(size)
+        let host = controller.view
+        defer { window.close() }
+        func read(until condition: ([AccessibilityTree.Node]) -> Bool) async -> [AccessibilityTree.Node] {
+            var nodes: [AccessibilityTree.Node] = []
+            for _ in 0..<80 {
+                nodes = await AccessibilityTree.nodes(in: host)
+                if condition(nodes) { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return nodes
+        }
+        var nodes = await read { $0.element(MeetingPage.notesEditorID) != nil }
+        try #require(nodes.element(MeetingPage.notesEditorID) != nil, "\(dump(nodes))")
+        let url = vault.root.appendingPathComponent(path)
+        let editor = try #require(MeetingEditors.madeEditor(for: url))
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type(long + "\n- Mine"))
+        try Data((text + "\nA run's line.\n").utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 120)],
+                                              ofItemAtPath: url.path)
+        editor.checkDisk()
+        #expect(editor.status == .changedOnDisk)
+        nodes = await read { $0.shows(MeetingPage.notSavingLine) }
+        // Every scroll view to its end: the main column's ends at the Synthesis.
+        for scroll in scrollViews(in: host) {
+            guard let document = scroll.documentView else { continue }
+            let clip = scroll.contentView.bounds.height
+            let end = document.isFlipped ? max(0, document.bounds.height - clip) : 0
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        nodes = await read { nodes in
+            nodes.contains { $0.role == "AXHeading" && $0.label == "Synthesis" && window.frame.contains($0.frame) }
+        }
+        let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+        let synthesis = try #require(nodes.first { $0.role == "AXHeading" && $0.label == "Synthesis" }, "\(dump)")
+        #expect(window.frame.contains(synthesis.frame), "the column did not scroll to its end:\n\(dump)")
+        let prep = try #require(nodes.first { $0.role == "AXHeading" && $0.label == "Prep" }, "\(dump)")
+        #expect(!window.frame.intersects(prep.frame), "the column is not scrolled past its top:\n\(dump)")
+        let save = try #require(button("Save My Version", in: nodes), "no banner:\n\(dump)")
+        #expect(window.frame.contains(save.frame), "the banner scrolled away:\n\(dump)")
+        #expect(nodes.shows(MeetingPage.notSavingLine), "\(dump)")
+    }
 }

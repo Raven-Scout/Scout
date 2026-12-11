@@ -84,13 +84,24 @@ extension View {
 ///
 /// `mainScrolls` false: the main column fills the height and scrolls inside itself (the note page's reader).
 /// Use it in a `BriefingPageFrame` with `scrollsContent: false`.
+///
+/// `pinned`: drawn at the top of the main column, above its scrolling content, so it stays in view however far
+/// the column is scrolled (the meeting page's changed-on-disk banner). It sets its own top inset when it draws
+/// something, and takes no room when it draws nothing.
 struct BriefingPageColumns<Main: View, Side: View>: View {
     var mainScrolls = true
+    var pinned: AnyView?
     let main: Main
     let side: Side
 
     init(mainScrolls: Bool = true, @ViewBuilder main: () -> Main, @ViewBuilder side: () -> Side) {
         self.mainScrolls = mainScrolls
+        self.main = main()
+        self.side = side()
+    }
+
+    init(@ViewBuilder pinned: () -> some View, @ViewBuilder main: () -> Main, @ViewBuilder side: () -> Side) {
+        self.pinned = AnyView(pinned())
         self.main = main()
         self.side = side()
     }
@@ -132,7 +143,18 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
 
     @ViewBuilder
     private var mainArea: some View {
-        if mainScrolls {
+        if mainScrolls, let pinned {
+            // `pinned` brings its own top inset when it shows something; empty, it takes no room.
+            VStack(alignment: .leading, spacing: 0) {
+                pinned
+                ScrollView {
+                    main
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(.top, 22)
+                        .padding(.bottom, 28)
+                }
+            }
+        } else if mainScrolls {
             ScrollView {
                 main
                     .frame(maxWidth: .infinity, alignment: .topLeading)
