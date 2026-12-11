@@ -1454,7 +1454,8 @@ SETTINGS = ".claude/settings.local.json"
         (f'x=$(echo "`date`" > {SETTINGS})', "agent settings"),  # a backtick in quotes in a substitution
         (f"x=$(echo `date` > {SETTINGS})", "agent settings"),  # a backtick in a substitution
         (f"x=$(\n# a comment that doesn't close its quote\necho x > {SETTINGS}\n)", "agent settings"),
-        (f"x=$(cat <<'EOF'\n) don't\nEOF\necho y > {SETTINGS})", "agent settings"),  # a here-document inside
+        # A body's `)` inside `$(…)`: refused before the write is read, as bash 3.2 ends the substitution there (#911).
+        (f"x=$(cat <<'EOF'\n) don't\nEOF\necho y > {SETTINGS})", "bash 3.2"),  # a here-document inside
         ("echo ok # it's a comment\necho x > $(printf .claude)/settings.local.json", "can't resolve"),
         (f"tee >(cat > {SETTINGS}) < notes/a.md", "agent settings"),  # a process substitution's command
         (f"sed -i --expression='s/a/b/' {SETTINGS}", "agent settings"),

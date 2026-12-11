@@ -1779,7 +1779,8 @@ def test_every_round_10_form_reaches_python_in_a_run(world: World, shell: str) -
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_round_11_form_reaches_python_in_a_run(world: World, shell: str) -> None:
-    """#911's round-11 forms (a nested backtick's comment, a quote in "$(…)", a `#` in `((…))`): each reaches Python."""
+    """#911's round-11 forms (a nested backtick's comment, a quote in "$(…)", a `#` in `((…))`, a here-document's `)`
+    in `$(…)`): each reaches Python."""
     from tests.unit.test_agy_signin_gate import ROUND_11
 
     forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_11]

@@ -823,6 +823,8 @@ SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
 SHIELD_CHARS = "a character the gate keeps for itself (U+E000 to U+E006)"
 # A here-document whose end the gate can't find (_unended_heredoc): #911 review, round 8.
 HEREDOC_UNENDED = "a here-document the gate can't find the end of"
+# A here-document in a `$(…)`, `<(…)` or `>(…)` that bash 3.2 ends early (_comsub_cut_short): #911 review, round 10.
+HEREDOC_SUBST = "a here-document in a substitution bash 3.2 ends early"
 _SHIELD_CHARS = re.compile("[\ue000-\ue006]")
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
@@ -1096,13 +1098,87 @@ def _unended_heredoc(command: str) -> bool:
     return False
 
 
-def _tick_spans(text: str) -> list[tuple[int, int]]:
+_TICK_DEPTH = 4  # backtick substitutions nested deeper than this are read blind (_nested_ticks)
+
+
+def _bash32_close(s: str, i: int) -> int:
+    """Where macOS bash 3.2 (``/bin/bash`` and ``/bin/sh``) ends a ``$(``, ``<(`` or ``>(`` opened just before
+    ``i``, else ``len(s)``. Its parse_matched_pair counts parentheses and skips quotes, backslashes, backticks and
+    ``#`` comments, but knows no here-document: ``x=$(cat <<EOF`` ⏎ ``)`` ⏎ ``cat …`` ⏎ ``EOF`` ⏎ ``)`` ends at the
+    body's ``)`` and runs ``cat …`` as a command (#911 review, round 10, R10-4). zsh and bash 5 read a body there."""
+    n, depth = len(s), 1
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            j = s.find("'", i + 1)
+            i = n if j < 0 else j + 1
+        elif c == '"':
+            i = _bash32_quote_end(s, i + 1) + 1
+        elif c == "`":
+            i = _close(s, i + 1, "`") + 1
+        elif c == "#" and _comment_at(s, i):
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+            if depth == 0:
+                return i
+            i += 1
+        else:
+            i += 1
+    return n
+
+
+def _bash32_quote_end(s: str, i: int) -> int:
+    """Where bash 3.2 ends a ``"`` opened just before ``i`` (its ``$(…)`` read by :func:`_bash32_close`)."""
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif c == '"':
+            return i
+        elif s.startswith("$(", i):
+            i = _bash32_close(s, i + 2) + 1
+        elif c == "`":
+            i = _close(s, i + 1, "`") + 1
+        else:
+            i += 1
+    return n
+
+
+def _comsub_cut_short(command: str) -> bool:
+    """Whether a ``$(…)``, ``<(…)`` or ``>(…)`` holding a ``<<`` ends earlier for bash 3.2 (:func:`_bash32_close`)
+    than for the gate (:func:`_close`): bash would run lines the gate reads as a here-document's body, so the
+    command is refused. One bash 3.2 never ends (an apostrophe in the body) is its syntax error, and runs nothing."""
+    if "<<" not in command or not any(o in command for o in ("$(", "<(", ">(")):
+        return False
+    single = [(a, b) for a, b in _quoted_spans(command) if command[a] == "'"]
+    for k in range(len(command) - 1):
+        opener = command[k : k + 2]
+        if opener not in ("$(", "<(", ">(") or any(a <= k < b for a, b in single):
+            continue
+        if opener == "$(" and (not _dollar_starts(command, k) or _expansion_end(command, k) is not None):
+            continue  # `\$(`, `$$(` or arithmetic `$((…))`
+        if opener != "$(" and (_escaped(command, k) or (k > 0 and command[k - 1] in "<>")):
+            continue  # `\<(`, `<<(`
+        end = _close(command, k + 2, ")")
+        if "<<" in command[k + 2 : end] and _bash32_close(command, k + 2) < end:
+            return True
+    return False
+
+
+def _tick_spans(text: str, depth: int = 0) -> list[tuple[int, int]]:
     """Where ``text``'s backtick substitutions sit: (the opening backtick, the closing one), as :func:`_close` ends
     one (the next backtick with no backslash before it). Found outside single quotes and comments; inside double
     quotes too. A ``#`` comment in one ends at its closing backtick, in bash, sh and zsh (#911 review, round 9,
     K2: ``echo `true #`; cat …`` runs cat)."""
     if "`" not in text:
         return []
+    if depth > _TICK_DEPTH:  # nested past the cap (`"$(… "$(…)" …)"`): a comment ends at any backslash or backtick
+        return [(-1, j) for j, ch in enumerate(text) if ch in "\\`"]
     spans: list[tuple[int, int]] = []
     i, n, in_dq = 0, len(text), False
     inside = 0  # the end of the `${…}`, `$[…]` or `$((…))` text[i] is in: a `#` there is no comment
@@ -1112,23 +1188,25 @@ def _tick_spans(text: str) -> list[tuple[int, int]]:
             i += 2
         elif c == "`":
             close = _close(text, i + 1, "`")
-            spans += [(i, close), *_nested_ticks(text, i, close)]
+            spans += [(i, close), *_nested_ticks(text, i, close, depth)]
             i = close + 1
         elif in_dq:
             # A `$(…)`, `${…}`, `$[…]` or `$((…))` in "…" holds its own quotes: `"$(echo "'")"` is one string, so its
             # inner `"` ends nothing (#911 review, round 10, R10-2: the `'` after it hid every backtick below).
             if c == "$" and (skip := _expansion_end(text, i)) is not None:
-                spans += _blind_ticks(text, i, skip)
+                spans += _blind_ticks(text, i, skip, depth)
                 i = skip
             elif c == "$" and text.startswith("$(", i) and _dollar_starts(text, i):
                 close = _close(text, i + 2, ")")
-                spans += [(a + i + 2, b + i + 2) for a, b in _tick_spans(text[i + 2 : close])]
+                spans += [(a + i + 2, b + i + 2) for a, b in _tick_spans(text[i + 2 : close], depth + 1)]
                 i = close + 1
             else:
                 in_dq = c != '"'
                 i += 1
         elif c == "(" and i >= inside and (skip := _bare_arith(text, i)) is not None:
-            spans += _blind_ticks(text, i, skip)  # `(( 1 #'1 ))`: no comment or quote in arithmetic (round 10, R10-3)
+            spans += _blind_ticks(
+                text, i, skip, depth
+            )  # `(( 1 #'1 ))`: no comment or quote in arithmetic (round 10, R10-3)
             i = skip
         elif c == "'":
             j = text.find("'", i + 1)
@@ -1147,13 +1225,17 @@ def _tick_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _nested_ticks(text: str, at: int, close: int) -> list[tuple[int, int]]:
+def _nested_ticks(text: str, at: int, close: int, depth: int = 0) -> list[tuple[int, int]]:
     """The backtick substitutions nested in the one from ``text[at]`` to ``text[close]``: the shell reads its body
     with ``\\```, ``\\$`` and ``\\\\`` unescaped, so ``echo `echo \\`true #\\`; cat …``` has a comment that ends at the
     inner ``\\``` and runs cat (#911 review, round 10, R10-1). Each span is in ``text``'s indices; an inner one ends
-    at the backslash that starts its closing ``\\```, and one never closed at ``close``."""
+    at the backslash that starts its closing ``\\```, and one never closed at ``close``. Past
+    :data:`_TICK_DEPTH` levels it reads no further: a comment there ends at the next backslash,
+    so the gate reads more of the command, never less."""
     if "\\`" not in text[at:close]:
         return []
+    if depth >= _TICK_DEPTH:
+        return [(at, j) for j in range(at + 1, close) if text[j] == "\\"]
     chars: list[str] = []
     where: list[int] = []  # where in `text` each unescaped character's escape starts
     k = at + 1
@@ -1166,10 +1248,29 @@ def _nested_ticks(text: str, at: int, close: int) -> list[tuple[int, int]]:
             chars.append(text[k])
             where.append(k)
             k += 1
-    return [(where[a], where[b] if b < len(where) else close) for a, b in _tick_spans("".join(chars))]
+    inner = _tick_spans("".join(chars), depth + 1)
+    return [(where[a], where[b] if b < len(where) else close) for a, b in inner]
 
 
-def _blind_ticks(text: str, start: int, end: int) -> list[tuple[int, int]]:
+def _tick_body(body: str, *, dq: bool = False) -> str:
+    """A backtick substitution's body as the shell runs it: ``\\\\``, ``\\```, ``\\$`` unescaped, and ``\\"`` too
+    when the backticks are inside ``"…"`` (in bash, sh and zsh). Each other backslash stays."""
+    if "\\" not in body:
+        return body
+    specials = '$`\\"' if dq else "$`\\"
+    out: list[str] = []
+    k, n = 0, len(body)
+    while k < n:
+        if body[k] == "\\" and k + 1 < n and body[k + 1] in specials:
+            out.append(body[k + 1])
+            k += 2
+        else:
+            out.append(body[k])
+            k += 1
+    return "".join(out)
+
+
+def _blind_ticks(text: str, start: int, end: int, depth: int = 0) -> list[tuple[int, int]]:
     """The backtick substitutions between ``start`` and ``end``, found with no regard to quotes or ``#``: for
     arithmetic and ``${…}``, where shells disagree on what those are. A span found too many only ends a comment
     early, so the gate reads more of the command, never less."""
@@ -1180,7 +1281,7 @@ def _blind_ticks(text: str, start: int, end: int) -> list[tuple[int, int]]:
             i += 2
         elif text[i] == "`":
             close = _close(text, i + 1, "`")
-            spans += [(i, close), *_nested_ticks(text, i, close)]
+            spans += [(i, close), *_nested_ticks(text, i, close, depth)]
             i = close + 1
         else:
             i += 1
@@ -9502,7 +9603,10 @@ def _expanding_bodies(text: str, depth: int) -> list[str | None]:
         _STATE["expanded"].add(number)
         body, expands = bodies[number]
         if expands:  # quotes there are text
-            out += [_run_escape(body[a:b], depth + 1) for _s, _e, a, b in _substitutions(body, quotes=False)]
+            out += [
+                _run_escape(_tick_body(body[a:b]) if body[s_] == "`" else body[a:b], depth + 1)
+                for s_, _e, a, b in _substitutions(body, quotes=False)
+            ]
     return out
 
 
@@ -9636,6 +9740,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     if split:
         if (_KB_READ is not None or _PROTECT is not None) and _unended_heredoc(command):
             return HEREDOC_UNENDED
+        if (_KB_READ is not None or _PROTECT is not None) and _comsub_cut_short(command):
+            return HEREDOC_SUBST
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
@@ -9652,11 +9758,16 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Each body is judged when the walk below gets to it, so it sees the variables set before it
     # (`f=docs/a.md && echo "$(wc -c < $f)"`, `for f in a b; do n=$(grep -c x "$f"); done`).
     spans = _substitutions(command)
+    # Backtick bodies are read unescaped, as the shell runs them (`echo `echo \\`cat …\\``` runs cat: #911 review,
+    # round 10); one inside "…" unescapes `\\"` too.
+    doubles = [(x, y) for x, y in _quoted_spans(command) if command[x] == '"'] if "`" in command else []
     pending: list[tuple[int, str, bool]] = []
     rebuilt, at, shift = [], 0, 0
     for start, end, a, b in spans:
         # A process substitution becomes the pipe the shell hands over (its own command is judged too).
         body = command[a:b]
+        if command[start] == "`":
+            body = _tick_body(body, dq=any(x < start < y for x, y in doubles))
         if command[start] in "<>":
             _STATE["reorders"] = True  # a process substitution runs beside the command, in no set order
             known: str | None = "/dev/fd/63"

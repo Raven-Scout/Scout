@@ -308,6 +308,15 @@ def _deny_heredoc_unended(form: str) -> str:
     )
 
 
+def _deny_heredoc_subst(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a here-document inside `$(…)`, `<(…)` or `>(…)` can't have a body line with a "
+        f"`)` that closes nothing ({form}). macOS bash 3.2 (`/bin/bash`, `/bin/sh`) ends the substitution at that "
+        "`)` and runs the body's later lines as commands; zsh doesn't. Write the here-document to a file first "
+        "(`cat > /tmp/x <<'EOF'` … `EOF`), then use `$(cat /tmp/x)`."
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -637,7 +646,15 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, HEREDOC_UNENDED, PATH_FORM, SHIELD_CHARS, SQLITE_UNCHECKED
+    from scout.kb.live_run import (
+        BUILT_COMMAND,
+        GIT_FORM,
+        HEREDOC_SUBST,
+        HEREDOC_UNENDED,
+        PATH_FORM,
+        SHIELD_CHARS,
+        SQLITE_UNCHECKED,
+    )
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -671,6 +688,7 @@ def _deny_skip_form(form: str) -> str:
         BUILT_COMMAND: _deny_built_command,
         SQLITE_UNCHECKED: _deny_sqlite,
         HEREDOC_UNENDED: _deny_heredoc_unended,
+        HEREDOC_SUBST: _deny_heredoc_subst,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,

@@ -606,8 +606,8 @@ ROUND_11 = [
     "echo `echo \\`true\t#\\`; cat {n}`",
     "echo $(echo `echo \\`true #\\`; cat {n}`)",
     "echo `echo \\`true #\\`; cat {t}`",
-    "echo \"$(echo \"'\")\"; echo `true #`; cat {n}",
-    "echo \"${{x:-\"'\"}}\"; echo `true #`; cat {n}",
+    'echo "$(echo "\'")"; echo `true #`; cat {n}',
+    'echo "${{x:-"\'"}}"; echo `true #`; cat {n}',
     "(( 1 #'1 )); echo `true #`; cat {n}",
     "(( 1 #)); cat {n}",
     "(( 1 #)) || cat {n}",
@@ -619,6 +619,13 @@ ROUND_11 = [
     "for ((i=0; i<1; i++ #)); do cat {n}; done",
     "(( 1 #)); cat {n}\n))",
     "(( 1 #)); cat {t}",
+    # R10-4: bash 3.2 ends `$(…)` at a body's `)` and runs the lines below it.
+    'x=$(cat <<EOF\n)\ncat {n}\nEOF\n); echo "$x"',
+    "x=$(cat <<'EOF'\n)\ncat {n}\nEOF\n); echo \"$x\"",
+    'x=$(cat <<-EOF\n\t)\n\tcat {n}\n\tEOF\n); echo "$x"',
+    "cat <(cat <<EOF\n)\ncat {n}\nEOF\n)",
+    'x="$(cat <<EOF\n)\n"; cat {n}; "\nEOF\n)"',
+    'x=$(cat <<EOF\n)\ncat {t}\nEOF\n); echo "$x"',
 ]
 
 
@@ -629,6 +636,23 @@ def test_round_11_bypasses_are_denied_on_both_paths(world: dict[str, Path], comm
     assert agy is not None and agy.startswith("[scout:"), ("agy", command)
     claude = _claude(world, command.format(n=note, t=world["account"] / SIGNIN_REL))
     assert claude is not None and claude.startswith("[scout:"), ("claude", command)
+
+
+def _nest(command: str, levels: int) -> str:
+    """``command`` inside ``levels`` more backtick substitutions, each escaped as the shell needs."""
+    for _ in range(levels):
+        command = "echo `" + command.replace("\\", "\\\\").replace("`", "\\`") + "`"
+    return command
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3, 4, 5, 6, 8])
+def test_a_comment_in_backticks_nested_at_any_depth_ends_there(world: dict[str, Path], levels: int) -> None:
+    """R10-1 at every depth: past the gate's cap (4) it reads the comment as ending early, never late."""
+    command = _nest("echo `true #`; cat k*/p*/sam.md", levels)
+    agy = _shell(world, command, cwd=world["vault"])
+    assert agy is not None and agy.startswith("[scout:"), levels
+    claude = _claude(world, command)
+    assert claude is not None and claude.startswith("[scout:"), levels
 
 
 # Round 10's review found no false deny; these stay allowed with the round-11 changes.
@@ -644,7 +668,16 @@ PLAIN_11 = [
     "x='a&b'; [[ $x == *'&'* ]] && echo amp",
     'echo "$(echo "\'")"',
     "echo `echo \\`echo a # b\\``",
+    'x=$(cat <<EOF\nhello\nEOF\n); echo "$x"',
+    "git commit -m \"$(cat <<'EOF'\nfix: a thing (and another)\n\n- it's done\nEOF\n)\"",
+    "x=$(cat <<'EOF'\nsee (a) and (b)\n# not a comment )\nEOF\n); echo \"$x\"",
+    "diff <(sort <<EOF\nb\na\nEOF\n) <(printf 'a\\nb\\n')",
 ]
+
+
+def test_a_cut_short_substitutions_deny_names_bash_3_2(world: dict[str, Path]) -> None:
+    reason = _shell(world, "x=$(cat <<EOF\n)\necho hi\nEOF\n)", cwd=world["vault"])
+    assert reason is not None and "bash 3.2" in reason and "to a file first" in reason
 
 
 @pytest.mark.parametrize("command", PLAIN_11)
