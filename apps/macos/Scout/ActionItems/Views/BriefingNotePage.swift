@@ -115,10 +115,15 @@ struct BriefingNotePage: View {
 
     // MARK: - Header (the prototype's `.mh`)
 
+    /// The heading's accessibility identifier for `target`.
+    nonisolated static func headingIdentifier(_ target: String) -> String { "note-page " + target }
+
     private var header: some View {
         BriefingPageHeader(dot: DS.Ink.p3, ringed: pageFocused && keysByTab) {
             Text(title ?? BriefingBreadcrumb.noteName(target))
                 .foregroundStyle(DS.Ink.p1)
+                // Which target the page was opened on (a meeting's is its file's path): for tests, never read aloud.
+                .accessibilityIdentifier(Self.headingIdentifier(target))
         } meta: {
             if let path = openPath {
                 meta(path)

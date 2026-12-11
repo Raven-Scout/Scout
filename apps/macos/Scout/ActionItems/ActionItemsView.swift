@@ -97,7 +97,7 @@ struct ActionItemsView: View {
         self.now = now
         _displayedDate = State(initialValue: startingOn ?? now())
         var stack = BriefingStack()
-        if let startingRoute { stack.push(startingRoute) }
+        if let startingRoute { stack.push(startingRoute, resolveMeeting: Self.meetingResolver(scoutDirectory)) }
         _stack = State(initialValue: stack)
         _writes = State(initialValue: writes ?? ActionItemWrites(today: now))
     }

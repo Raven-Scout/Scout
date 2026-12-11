@@ -113,20 +113,23 @@ extension ActionItemsView {
         }()
         let current: ActionItemKey? = { if case .item(let key)? = stack.top { return key } else { return nil } }()
         push(BriefingLinkRoute.route(for: target, in: sections, onPageOf: current,
-                                     resolveMeeting: { [scoutDirectory] in
-                                         MeetingsCatalog.resolve($0, scoutDirectory: scoutDirectory)
-                                     }))
+                                     resolveMeeting: Self.meetingResolver(scoutDirectory)))
     }
 
     /// Opens `route` over the current page. An action item key that finds the action item on top already
     /// opens nothing; a meeting is opened under its file's path, and one already on the stack is gone back to
-    /// (`BriefingStack.push`; a few file checks, only on a click).
+    /// (`BriefingStack.push`: a few file checks for a meeting not resolved yet, only on a click).
     func push(_ route: BriefingRoute) {
         let sections: [ActionSection]? = {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
         }()
         stack.push(route, resolve: { key in sections.flatMap(key.find(in:))?.task.id },
-                   resolveMeeting: { [scoutDirectory] in MeetingsCatalog.resolve($0, scoutDirectory: scoutDirectory) })
+                   resolveMeeting: Self.meetingResolver(scoutDirectory))
+    }
+
+    /// A meeting link's vault-relative path in this vault (`MeetingsCatalog.resolve`): a few file checks.
+    nonisolated static func meetingResolver(_ scoutDirectory: URL) -> (String) -> String? {
+        { MeetingsCatalog.resolve($0, scoutDirectory: scoutDirectory) }
     }
 
     /// The page's write, through the shared write path. A Done or a Snooze that landed closes the pages, back
@@ -211,10 +214,10 @@ extension ActionItemsView {
     /// and the list takes the keys back. Over the Board, none of that: its cards have no cursor, and the
     /// List keeps its folds, windows and cursor for when it shows again.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
-        // A page that left the stack takes its drafts with it (`PageDrafts`).
-        drafts.prune(keeping: new.path)
+        // A page that left the stack takes its drafts with it; one re-normalised in place keeps them.
+        drafts.follow(from: old, to: new)
         if new.top != nil {
-            if old.top != nil, old.topID != new.topID { pageSlotHolder.take() }
+            if BriefingStack.handsKeysToHolder(from: old, to: new) { pageSlotHolder.take() }
             return
         }
         guard old.top != nil, viewMode == .list else { return }

@@ -894,6 +894,13 @@ extension FocusContainerWindowTests {
 
                 """, today: now)
             defer { vault.tearDown() }
+            // The prep link's file, where the meeting-prep phase writes it: the page opens on its path.
+            let path = "knowledge-base/work/meetings/platform-standup/\(today).md"
+            let file = vault.root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try "# Platform standup\n\nAsk Alex about PROJ-1234.\n".write(to: file, atomically: true, encoding: .utf8)
+            await vault.state.knowledgeBaseService.reparseAndWait()
             let window = try await open(pageBriefing(vault, box, route: nil, startingOn: now, now: { now }),
                                         width: 1100, height: 700)
             defer { window.close() }
@@ -912,6 +919,9 @@ extension FocusContainerWindowTests {
             let daily = try #require(onRow.firstIndex(of: "Daily Briefing"), "no root crumb:\n\(dump)")
             let meetings = try #require(onRow[daily...].firstIndex(of: "Meetings today"), "\(dump)")
             #expect(onRow[meetings...].contains("Platform standup"), "\(dump)")
+            // The rail's link was resolved to the file's path on the way in, and the page opens on that path.
+            #expect(nodes.contains { $0.identifier == BriefingNotePage.headingIdentifier(path) },
+                    "the page is not on the meeting file's resolved path:\n\(dump)")
         }
     }
 

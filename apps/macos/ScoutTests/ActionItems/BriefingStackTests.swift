@@ -233,6 +233,7 @@ struct BriefingStackTests {
         #expect(date("platform-standup/2026-1-08") == nil)
         #expect(date("platform-standup/2026-13-45") == nil, "an impossible date")
         #expect(date("platform-standup/2026-02-30") == nil, "an impossible date")
+        #expect(date("platform-standup/2027-02-29") == nil, "not a leap year")
         #expect(date("platform-standup/2028-02-29") == "2028-02-29")
     }
 
@@ -295,11 +296,17 @@ struct BriefingStackTests {
             .appendingPathComponent("briefing-stack-\(UUID().uuidString)", isDirectory: true)
         static let path = "knowledge-base/work/meetings/platform-standup/2026-12-08.md"
 
-        init() throws {
+        /// `written`: false leaves the meetings folder empty, as before a run writes the day's file.
+        init(written: Bool = true) throws {
             let file = root.appendingPathComponent(Self.path)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            try "# Platform standup\n".write(to: file, atomically: true, encoding: .utf8)
+            if written { try write() }
+        }
+
+        func write() throws {
+            try "# Platform standup\n".write(to: root.appendingPathComponent(Self.path), atomically: true,
+                                              encoding: .utf8)
         }
 
         deinit { try? FileManager.default.removeItem(at: root) }
@@ -365,6 +372,115 @@ struct BriefingStackTests {
                 #expect(ref.date == "2026-12-09")
             }
         }
+    }
+
+    /// Only a dated meeting target is stripped: any other Prep target (a heading anchor, a URL) stays as written.
+    @Test func anUndatedTargetStaysAsWritten() {
+        for target in ["notes/kickoff#Agenda", "https://example.com/doc.md", "notes/kickoff.md|prep"] {
+            let route = BriefingRoute.meeting(MeetingRef(target: target, name: "Kickoff", time: nil, status: nil))
+                .resolvingMeeting { _ in nil }
+            guard case .meeting(let ref) = route else { continue }
+            #expect(ref.target == target)
+        }
+    }
+
+    /// Links not written yet that differ only in case are one route (the catalog matches names that way).
+    @Test func unresolvedLinksDifferingInCaseAreOneRoute() {
+        let lower = BriefingRoute.meeting(MeetingRef(target: "platform-standup/2026-12-09", name: "a", time: nil,
+                                                     status: nil))
+        let upper = BriefingRoute.meeting(MeetingRef(target: "Platform-Standup/2026-12-09", name: "b", time: nil,
+                                                     status: nil))
+        #expect(lower == upper)
+        #expect(Set([lower, upper]).count == 1)
+        var stack = BriefingStack()
+        stack.push(lower)
+        stack.push(.note("people/priya"))
+        stack.push(upper)
+        #expect(stack.path == [lower])
+    }
+
+    /// A meeting opened before a run wrote its file, opened again (by the rail or by a link) once the file is
+    /// there: one page, the same id, its target now the file's path.
+    @Test func aMeetingOpenedBeforeItsFileIsTheSamePageAfter() throws {
+        let vault = try MeetingVault(written: false)
+        let row = MeetingRow(id: 0, time: "09:30", name: "Platform standup",
+                             prepNote: "platform-standup/2026-12-08", status: "upcoming")
+        let reopenings: [(String, BriefingRoute)] = [
+            ("rail", .meeting(try #require(MeetingRef(row: row)))),
+            ("link", .meeting(MeetingRef(target: "platform-standup/2026-12-08|prep", name: "x", time: nil,
+                                         status: nil))),
+        ]
+        for (way, again) in reopenings {
+            try? FileManager.default.removeItem(at: vault.root.appendingPathComponent(MeetingVault.path))
+            var stack = BriefingStack()
+            stack.push(.meeting(try #require(MeetingRef(row: row))), resolveMeeting: vault.resolve)
+            let page = stack.topID
+            guard case .meeting(let before)? = stack.top else { Issue.record("\(way): not a meeting"); continue }
+            #expect(before.target == "platform-standup/2026-12-08", "\(way)")
+            stack.push(.note("people/priya"))
+            try vault.write()
+            var asked = 0
+            let route: BriefingRoute = way == "link"
+                ? BriefingLinkRoute.route(for: "platform-standup/2026-12-08|prep", in: [],
+                                          resolveMeeting: vault.resolve)
+                : again
+            stack.push(route, resolveMeeting: { asked += 1; return vault.resolve($0) })
+            #expect(stack.path.count == 1, "\(way)")
+            #expect(stack.topID == page, "\(way)")
+            guard case .meeting(let after)? = stack.top else { Issue.record("\(way): not a meeting"); continue }
+            #expect(after.target == MeetingVault.path, "\(way)")
+            #expect(after.isResolved, "\(way)")
+            #expect(after.name == "Platform standup", "\(way): the open page keeps its name")
+            // The rail's row is resolved once, then the one unresolved entry; a link came resolved.
+            #expect(asked == (way == "link" ? 1 : 2), "\(way)")
+        }
+    }
+
+    /// The page re-normalises its own route when its file appears: the same page, the file's path.
+    @Test func aMeetingIsRenormalisedInPlace() {
+        var stack = BriefingStack()
+        stack.push(.meeting(standup))
+        stack.push(.note("people/priya"))
+        let ids = stack.pageIDs
+        stack.renormalise(meetingAt: 0, to: "knowledge-base/work/meetings/platform-standup/2026-12-08.md")
+        #expect(stack.pageIDs == ids)
+        guard case .meeting(let ref) = stack.path[0] else {
+            Issue.record("not a meeting")
+            return
+        }
+        #expect(ref.target == "knowledge-base/work/meetings/platform-standup/2026-12-08.md")
+        #expect(ref.isResolved)
+        #expect(ref.name == "Platform standup")
+        // Not a meeting, or no such depth: nothing changes.
+        let before = stack
+        stack.renormalise(meetingAt: 1, to: "x")
+        stack.renormalise(meetingAt: 5, to: "x")
+        #expect(stack == before)
+    }
+
+    /// What the page does on a stack change (`ActionItemsView.stackChanged`): a push that goes back to a
+    /// meeting drops the pages above it with their drafts, and the page slot's holder takes the keys; a page
+    /// re-normalised in place keeps its drafts and its keys.
+    @MainActor @Test func goingBackToAMeetingDropsThePagesAboveWithTheirDrafts() {
+        let drafts = PageDrafts()
+        var stack = BriefingStack()
+        stack.push(.meeting(standup))
+        drafts.set("agenda", .comment, on: .meeting(standup))
+        stack.push(.item(k))
+        drafts.set("half", .comment, on: .item(k))
+        var old = stack
+        stack.push(.meeting(standup))
+        drafts.follow(from: old, to: stack)
+        #expect(BriefingStack.handsKeysToHolder(from: old, to: stack))
+        #expect(drafts.text(.comment, on: .item(k)) == "")
+        #expect(drafts.text(.comment, on: .meeting(standup)) == "agenda")
+        old = stack
+        let path = "knowledge-base/work/meetings/platform-standup/2026-12-08.md"
+        stack.renormalise(meetingAt: 0, to: path)
+        drafts.follow(from: old, to: stack)
+        #expect(!BriefingStack.handsKeysToHolder(from: old, to: stack))
+        #expect(drafts.text(.comment, on: .meeting(MeetingRef(target: path, name: "", time: nil, status: nil)))
+                == "agenda")
     }
 
     /// Opening a meeting already on the stack goes back to its page rather than stacking it again; other

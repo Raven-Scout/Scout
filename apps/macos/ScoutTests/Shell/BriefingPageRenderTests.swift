@@ -254,10 +254,13 @@ struct BriefingPageRenderTests {
         let now = ActionItemsDay.today()
         let today = ActionItemsDay.stem(for: now)
         let vault = try await vault(today: now); defer { vault.tearDown() }
-        let folder = vault.root.appendingPathComponent("knowledge-base/platform-standup")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // A real meeting file, where the meeting-prep phase writes it: the route is resolved to its path.
+        let path = "knowledge-base/work/meetings/platform-standup/\(today).md"
+        let file = vault.root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
         try "---\ntype: meeting\nupdated: 2026-12-08\n---\nAsk Alex about PROJ-1234.\n"
-            .write(to: folder.appendingPathComponent("\(today).md"), atomically: true, encoding: .utf8)
+            .write(to: file, atomically: true, encoding: .utf8)
         await vault.state.knowledgeBaseService.reparseAndWait()
         let ref = MeetingRef(target: "platform-standup/\(today)", name: "Platform standup", time: "09:30",
                              status: "upcoming")
@@ -272,6 +275,11 @@ struct BriefingPageRenderTests {
         #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Platform standup" }, "\(dump)")
         #expect(linkRow("Open in Knowledge Base", in: nodes) != nil, "\(dump)")
         #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+        #expect(nodes.shows(path), "the meeting file's path is not shown:\n\(dump)")
+        // The route was resolved to the file's path on the way in, and the page opens on that path.
+        #expect(nodes.contains { $0.identifier == BriefingNotePage.headingIdentifier(path) },
+                "the page is not on the resolved path:\n\(dump)")
+        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
     }
 
     /// A meeting of another day: its name, then its day in the reader's locale, as the prototype's trail.

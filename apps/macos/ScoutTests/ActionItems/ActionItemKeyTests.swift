@@ -233,7 +233,9 @@ struct ActionItemKeyTests {
             Issue.record("\(route) is not a meeting")
             return
         }
-        #expect(ref.target == "platform-standup/2026-12-08")
+        // The resolved path, so the stack does not resolve it a second time.
+        #expect(ref.target == path)
+        #expect(ref.isResolved)
         #expect(ref.name == "platform-standup")
         #expect(ref.date == "2026-12-08")
         #expect(ref.time == nil && ref.status == nil)

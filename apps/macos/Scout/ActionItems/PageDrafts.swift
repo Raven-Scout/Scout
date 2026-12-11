@@ -42,6 +42,16 @@ final class PageDrafts {
         }
     }
 
+    /// After a stack change: a page that kept its id under a new route (a meeting re-normalised to its file's
+    /// path) keeps its drafts; a page that left the stack takes its drafts with it.
+    func follow(from old: BriefingStack, to new: BriefingStack) {
+        let oldRoutes = Dictionary(zip(old.pageIDs, old.path), uniquingKeysWith: { first, _ in first })
+        for (id, route) in zip(new.pageIDs, new.path) {
+            if let was = oldRoutes[id], was != route { move(from: was, to: route) }
+        }
+        prune(keeping: new.path)
+    }
+
     /// Drops every draft whose route is not in `routes`, the stack's path.
     func prune(keeping routes: some Sequence<BriefingRoute>) {
         let kept = Set(routes)

@@ -135,8 +135,9 @@ nonisolated enum BriefingLinkRoute {
     /// (`action-items/context/<TAG>`, with or without `.md`, a `|alias` or a `#heading`) is `.item` when the tag
     /// is in the day, else `.note(target)` (the note page then falls back to Obsidian: context notes are
     /// outside the knowledge-base index). A target whose last component is a date and that `resolveMeeting`
-    /// finds (`MeetingsCatalog.resolve`, a few file checks) is `.meeting`, named by its series slug until the
-    /// page reads the title; only such a target is looked up. Any other target is `.note(target)`.
+    /// finds (`MeetingsCatalog.resolve`, a few file checks, only for such a target) is `.meeting` under the
+    /// file's vault-relative path, already resolved so the stack does not look it up again, and named by its
+    /// series slug until the page reads the title. Any other target is `.note(target)`.
     ///
     /// `onPageOf`: the action item whose page the link is on. A link to its own context note (the engine writes
     /// one on the action item's line) is `.note(target)`: its page is the one showing.
@@ -149,8 +150,8 @@ nonisolated enum BriefingLinkRoute {
             }
             return .item(key)
         }
-        if let slug = MeetingRef.seriesSlug(target), resolveMeeting(target) != nil {
-            return .meeting(MeetingRef(target: target, name: slug, time: nil, status: nil))
+        if let slug = MeetingRef.seriesSlug(target), let path = resolveMeeting(target) {
+            return .meeting(MeetingRef(target: path, name: slug, time: nil, status: nil, isResolved: true))
         }
         return .note(target)
     }

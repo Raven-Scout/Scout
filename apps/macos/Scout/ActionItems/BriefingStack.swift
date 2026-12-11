@@ -43,13 +43,21 @@ nonisolated struct BriefingStack: Equatable {
     /// before a reparse differs from a fresh one for the same action item (review of Task 3).
     ///
     /// A meeting is first put under its one target (`resolveMeeting`, `MeetingsCatalog.resolve`): every way in
-    /// (a rail row, a link in any form) passes here, so one file is one route. A meeting already anywhere on
-    /// the stack is gone back to, never stacked again: one file is never two pages with two editors.
+    /// (a rail row, a link in any form, the starting route) passes here, so one file is one route. A meeting
+    /// already anywhere on the stack is gone back to, never stacked again: one file is never two pages with two
+    /// editors. That includes one opened before a run wrote its file: an entry not resolved yet is looked up
+    /// again (once per such entry, only on a click) and, when it is this file, it is gone back to and takes the
+    /// file's path in place, keeping its page id, so the page and its drafts stay (`renormalise`).
+    ///
+    /// Going back drops the pages above it with their drafts: a draft lives only while its page is on the stack
+    /// (`PageDrafts`).
     mutating func push(_ route: BriefingRoute, resolve: (ActionItemKey) -> UUID? = { _ in nil },
                        resolveMeeting: (String) -> String? = { _ in nil }) {
         let route = route.resolvingMeeting(resolveMeeting)
-        if case .meeting = route, let open = path.firstIndex(of: route) {
+        if case .meeting(let meeting) = route,
+           let open = openPage(of: meeting, resolveMeeting: resolveMeeting) {
             back(to: open)
+            if meeting.isResolved { renormalise(meetingAt: open, to: meeting.target) }
             return
         }
         guard route != top else { return }
@@ -85,6 +93,33 @@ nonisolated struct BriefingStack: Equatable {
         guard depth >= 0, depth < path.count else { return }
         path.removeSubrange((depth + 1)...)
         pageIDs.removeSubrange((depth + 1)...)
+    }
+
+    /// The meeting at `depth` under its file's vault-relative path `target` (`MeetingsCatalog.resolve`), its
+    /// page kept: for a page whose file appeared while it was open. Nothing when `depth` holds no meeting or
+    /// it has that target already. Its drafts follow it (`PageDrafts.follow`).
+    mutating func renormalise(meetingAt depth: Int, to target: String) {
+        guard path.indices.contains(depth), case .meeting(let meeting) = path[depth],
+              !(meeting.isResolved && meeting.target == target) else { return }
+        path[depth] = .meeting(meeting.retargeted(to: target))
+    }
+
+    /// Whether the page shown changed from `old` to `new` with a page still shown, so the page slot's holder
+    /// takes the keys until the new page does (`ActionItemsView.stackChanged`).
+    static func handsKeysToHolder(from old: BriefingStack, to new: BriefingStack) -> Bool {
+        old.top != nil && new.top != nil && old.topID != new.topID
+    }
+
+    /// Where `meeting` is open on the stack: an entry with its target, or one not resolved yet that resolves to
+    /// it now. Nil when it is not open.
+    private func openPage(of meeting: MeetingRef, resolveMeeting: (String) -> String?) -> Int? {
+        path.indices.first { depth in
+            guard case .meeting(let open) = path[depth] else { return false }
+            if open == meeting { return true }
+            guard meeting.isResolved, !open.isResolved, open.date != nil,
+                  let found = resolveMeeting(open.target) else { return false }
+            return found.lowercased() == meeting.target.lowercased()
+        }
     }
 
     mutating func popToList() {
