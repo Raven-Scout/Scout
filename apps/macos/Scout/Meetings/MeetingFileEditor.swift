@@ -8,7 +8,7 @@ import Observation
 /// The editor owns `text` and at most one edit session (`MeetingFile.PartEdit` or `MeetingFile.NotesEdit`) on
 /// it, so a session can never be stale: every keystroke goes through the open session to `text`. A save does not
 /// change `text`, so it leaves the session open. Only `load`, `reload`, `checkDisk` and `resolve(.reload)` replace
-/// `text` from outside, and each closes the open session first.
+/// `text` from outside, and each closes the open session first (`editing` becomes nil).
 ///
 /// While no edit is open, `file` is always `MeetingFile(text: text)`. While one is open, `file` is what it was
 /// when the edit opened: the page keeps the live box where the edit opened (`editing`) and the other parts where
@@ -27,9 +27,9 @@ final class MeetingFileEditor {
         case failed(String)
     }
 
-    /// The live box: a Prep part, by its lines when the edit opened, or the Notes.
+    /// The live box: the Prep part at this index of `file.prep` when the edit opened, or the Notes.
     enum Editing: Equatable {
-        case part(lines: Range<Int>)
+        case part(Int)
         case notes
     }
 
@@ -38,9 +38,12 @@ final class MeetingFileEditor {
         case notes(MeetingFile.NotesEdit)
     }
 
-    /// Shown when the open session refuses a change, which it should never do for the text the editor owns.
-    nonisolated static let refusedMessage = "This change can't go into the meeting file as typed. Open the box again to go on."
+    /// Why the open box was closed without taking a change. The model refuses a change for one reason that is
+    /// not a stale text: a body that would leave a `---` line first in the file, which would turn the text
+    /// below it into hidden frontmatter.
+    nonisolated static let refusedNotice = "A meeting file cannot start with a line of three dashes."
 
+    /// The file, symlinks resolved as the Knowledge Base tree's URLs are, so both pages key one draft per file.
     let fileURL: URL
     private let label: String
     private let writer: KnowledgeBaseFileWriter
@@ -53,6 +56,9 @@ final class MeetingFileEditor {
     private(set) var file = MeetingFile(text: "")
     private(set) var status: Status = .loading
     private(set) var editing: Editing?
+    /// A change the open box could not take (`refusedNotice`); cleared by the next change it takes or the next
+    /// edit that opens. Apart from `status`, so a save landing meanwhile does not wipe it.
+    private(set) var notice: String?
     /// Called with each save's change, for the page's undo (`VaultUndoController.register`).
     @ObservationIgnored var onSaved: ((VaultChange?) -> Void)?
 
@@ -60,10 +66,13 @@ final class MeetingFileEditor {
     private var savedText = ""
     /// Disk contents the writer's conflict guard compares against (nil: the file was missing at load).
     private var baseline: String?
-    /// Disk mtime at load or the last save: the cheap trigger for `checkDisk`.
+    /// Disk mtime at load: the cheap trigger for `checkDisk`. Nil after a save (a run may write between our
+    /// write and reading the mtime), so the next check compares the content.
     private var baselineDate: Date?
     /// The file exists but could not be read: nothing opens, so nothing can be saved over it.
     private var unreadable = false
+    /// The file is missing and the store holds an unsaved draft for it that this editor has not shown.
+    private var holdsUnshownDraft = false
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private var idleGeneration = 0
@@ -76,7 +85,7 @@ final class MeetingFileEditor {
     init(fileURL: URL, label: String, writer: KnowledgeBaseFileWriter, drafts: KBDraftStore,
          idle: Duration = .seconds(2),
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.fileURL = fileURL
+        self.fileURL = fileURL.resolvingSymlinksInPath()
         self.label = label
         self.writer = writer
         self.drafts = drafts
@@ -84,7 +93,8 @@ final class MeetingFileEditor {
         self.sleep = sleep
     }
 
-    var isDirty: Bool { currentDraft.isDirty }
+    /// Unsaved text: typed and not saved, or a held draft for a file that is missing.
+    var isDirty: Bool { holdsUnshownDraft || currentDraft.isDirty }
     var isReadOnly: Bool { file.isReadOnly }
 
     private var currentDraft: KBDraft {
@@ -93,14 +103,15 @@ final class MeetingFileEditor {
 
     // MARK: - Loading
 
-    /// Reads the file; a held draft for it (`KBDraftStore`) wins, with its baseline, as on the Knowledge Base page.
+    /// Reads the file; a held draft for it (`KBDraftStore`) wins, with its baseline, as on the Knowledge Base
+    /// page. A held draft typed against other text than the disk has now loads as `changedOnDisk`.
     func load() {
         replaceText(stashed: drafts.draft(for: fileURL))
     }
 
     /// Flushes, then reads the file again. With `changedOnDisk` it drops the unsaved text (the page asks first).
-    /// When the flush does not land (a failed write, or a run wrote meanwhile) the text is kept and the status
-    /// says why.
+    /// When the flush does not land (a failed write, a run wrote meanwhile, the file is missing under a held
+    /// draft) the text is kept and the status says why.
     func reload() async {
         if status != .changedOnDisk {
             await flush()
@@ -109,10 +120,11 @@ final class MeetingFileEditor {
         drop()
     }
 
-    /// Drops the unsaved text and reads the file.
+    /// Drops the unsaved text and reads the file. A draft the editor never showed stays in the store.
     private func drop() {
         cancelIdle()
         saveWanted = false
+        if holdsUnshownDraft { load(); return }
         drafts.discard(for: fileURL)
         replaceText(stashed: nil)
     }
@@ -122,13 +134,15 @@ final class MeetingFileEditor {
         closeSession()
         cancelIdle()
         unreadable = false
+        holdsUnshownDraft = false
         let exists = FileManager.default.fileExists(atPath: fileURL.path)
         let diskText = try? String(contentsOf: fileURL, encoding: .utf8)
         let diskDate = GuardedFileWrite.fsModificationDate(fileURL)
-        // A missing file is missing even under a held draft: the draft stays in the store (Quit still asks)
-        // rather than recreate a file a run removed.
+        // A missing file is missing even under a held draft: the draft stays in the store (Quit still asks, and
+        // it loads when the file is back) rather than recreate a file a run removed.
         guard exists else {
             set(KBDraft.fromDisk(nil, date: nil))
+            holdsUnshownDraft = stashed?.isDirty == true
             status = .missing
             return
         }
@@ -140,10 +154,13 @@ final class MeetingFileEditor {
         case .editing(let loaded, let restored):
             set(loaded)
             status = .saved
-            if restored {
-                // A held draft may predate a run's write: say so now, else save it.
-                checkDisk()
-                if status != .changedOnDisk { scheduleSave() }
+            guard restored else { return }
+            // A held draft may predate a run's write: compare the content, not only the mtime.
+            if diskText != loaded.baselineContents {
+                status = .changedOnDisk
+            } else {
+                baselineDate = diskDate
+                scheduleSave()
             }
         }
     }
@@ -158,22 +175,26 @@ final class MeetingFileEditor {
 
     // MARK: - Editing
 
-    /// Ends any open edit, then opens one on `part` of the current text. False (nothing opened) while loading,
-    /// missing or changed on disk, for a read-only file, or when the part is not one of the text's Prep parts.
-    func beginEdit(of part: MeetingFile.PrepPart) -> Bool {
+    /// Ends any open edit (reparsing `file`), then opens one on `file.prep[index]`. The page names a box by its
+    /// position, so it never holds a part whose lines the reparse moved. False (nothing opened) while loading,
+    /// missing or changed on disk, for a read-only file, or for an index out of range.
+    func beginEdit(ofPart index: Int) -> Bool {
         endEdit()
-        guard canOpen, let edit = MeetingFile.PartEdit(part: part, in: text) else { return false }
+        guard canOpen, file.prep.indices.contains(index),
+              let edit = MeetingFile.PartEdit(part: file.prep[index], in: text) else { return false }
         session = .part(edit)
-        editing = .part(lines: part.lines)
+        editing = .part(index)
+        notice = nil
         return true
     }
 
-    /// Ends any open edit, then opens one on the Notes. False as for `beginEdit(of:)`.
+    /// Ends any open edit, then opens one on the Notes. False as for `beginEdit(ofPart:)`.
     func beginNotesEdit() -> Bool {
         endEdit()
         guard canOpen, let edit = MeetingFile.NotesEdit.open(in: text) else { return false }
         session = .notes(edit)
         editing = .notes
+        notice = nil
         return true
     }
 
@@ -185,11 +206,12 @@ final class MeetingFileEditor {
     }
 
     /// The open box's whole body, as typed: written through the open session into `text`, mirrored into the
-    /// draft store, and the idle wait starts again. Does nothing with no open edit. When the session refuses the
-    /// body (it should not: the editor owns the text it is valid for), the edit ends, the text stays as it was,
-    /// and the status says so; the change is never put anywhere else.
-    func type(_ body: String) {
-        guard let session else { return }
+    /// draft store, and the idle wait starts again. Returns whether the text was taken. False with no open edit
+    /// (a reload closed it: `editing` is nil), and when the session refuses the body: then the edit ends, the
+    /// text stays as it was, `notice` says why, and the change is never put anywhere else.
+    @discardableResult
+    func type(_ body: String) -> Bool {
+        guard let session else { return false }
         let written: String?
         switch session {
         case .part(var edit):
@@ -202,12 +224,14 @@ final class MeetingFileEditor {
         guard let written else {
             closeSession()
             file = MeetingFile(text: text)
-            status = .failed(Self.refusedMessage)
-            return
+            notice = Self.refusedNotice
+            return false
         }
+        notice = nil
         text = written
         drafts.update(currentDraft, for: fileURL)
         if status != .changedOnDisk { scheduleSave() }
+        return true
     }
 
     /// An editor closed: reparse, then save now.
@@ -234,6 +258,7 @@ final class MeetingFileEditor {
         await waitForSave()
     }
 
+    #if DEBUG
     /// The idle wait and any save it started are done. For tests, which open the idle wait by hand.
     func settled() async {
         while idleTask != nil || saveTask != nil {
@@ -241,14 +266,16 @@ final class MeetingFileEditor {
             await waitForSave()
         }
     }
+    #endif
 
     private func waitForSave() async {
         while let task = saveTask { await task.value }
     }
 
-    private func scheduleSave() {
+    /// Starts the idle wait again. `showPending` false keeps a failure on show while a retry waits.
+    private func scheduleSave(showPending: Bool = true) {
         cancelIdle()
-        if saveTask == nil { status = .pending }
+        if showPending, saveTask == nil { status = .pending }
         idleGeneration += 1
         let generation = idleGeneration
         let sleep = sleep, idle = idle
@@ -270,7 +297,7 @@ final class MeetingFileEditor {
     /// One save at a time; asked for during one, it runs after it. Nothing is saved while the file is missing
     /// or changed on disk.
     private func save() {
-        guard isDirty, !unreadable else { return }
+        guard currentDraft.isDirty, !unreadable else { return }
         switch status {
         case .loading, .missing, .changedOnDisk: return
         default: break
@@ -283,6 +310,7 @@ final class MeetingFileEditor {
         let contents = text
         status = .saving
         saveTask = Task { [self, writer, fileURL, label] in
+            var failure: String?
             do {
                 let change = try await writer.save(fileURL: fileURL, contents: contents,
                                                    baselineContents: captured, label: label)
@@ -295,11 +323,19 @@ final class MeetingFileEditor {
             } catch {
                 // A commit failure means the file itself was written.
                 if case KBWriterError.commitFailed = error { markSaved(contents) }
-                saveWanted = false
-                status = .failed(KBWriterError.message(for: error))
+                failure = KBWriterError.message(for: error)
+                status = .failed(failure ?? "")
             }
             saveTask = nil
-            if saveWanted {
+            if failure != nil {
+                // Text typed during the failed save is still saved, after the idle time (a failure is not
+                // retried in a loop), and the failure stays on show meanwhile.
+                let newer = saveWanted || idleTask != nil
+                saveWanted = false
+                if newer && currentDraft.isDirty && !contents.utf8.elementsEqual(text.utf8) {
+                    scheduleSave(showPending: false)
+                }
+            } else if saveWanted {
                 saveWanted = false
                 save()
             }
@@ -309,21 +345,21 @@ final class MeetingFileEditor {
     private func markSaved(_ contents: String) {
         savedText = contents
         baseline = contents
-        baselineDate = GuardedFileWrite.fsModificationDate(fileURL)
+        baselineDate = nil
         drafts.update(currentDraft, for: fileURL)
-        status = isDirty ? .pending : .saved
+        status = currentDraft.isDirty ? .pending : .saved
     }
 
     // MARK: - Changes on disk
 
     /// The Knowledge Base page's check (`KBEditorView.externalChange`): the mtime moved and the text differs ->
-    /// clean: reload; dirty: `changedOnDisk`. A missing file that appeared is loaded.
+    /// clean: reload; dirty: `changedOnDisk`. A missing file that is back loads as `load()` does.
     func checkDisk() {
         guard saveTask == nil else { return }
         switch status {
         case .loading: return
         case .missing:
-            if FileManager.default.fileExists(atPath: fileURL.path) { replaceText(stashed: nil) }
+            if FileManager.default.fileExists(atPath: fileURL.path) { load() }
             return
         default: break
         }
@@ -346,14 +382,14 @@ final class MeetingFileEditor {
         }
     }
 
-    /// `.overwrite`: save against what is on disk now; `.keepEditing`: stay `changedOnDisk`; `.reload`: drop the
-    /// unsaved text and load.
+    /// `.overwrite`: save the text against what is on disk now; `.keepEditing`: stay `changedOnDisk`;
+    /// `.reload`: drop the unsaved text and load.
     func resolve(_ choice: KBEditorView.ConflictChoice) async {
         switch choice {
         case .overwrite:
+            guard status == .changedOnDisk else { return }
             cancelIdle()
             await waitForSave()
-            guard isDirty else { status = .saved; return }
             performSave(baseline: try? String(contentsOf: fileURL, encoding: .utf8))
             await waitForSave()
         case .keepEditing:

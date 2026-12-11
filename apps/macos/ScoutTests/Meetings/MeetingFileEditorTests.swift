@@ -11,39 +11,85 @@ private actor MeetingCommitLog: GitServiceProtocol {
     }
 }
 
-/// A git whose commit always fails, as when a run holds git's lock.
-private struct MeetingFailingGit: GitServiceProtocol {
+/// A git whose commit always fails, as when a run holds git's lock. Counts the commits it was asked for.
+private actor MeetingFailingGit: GitServiceProtocol {
     struct Failure: LocalizedError { var errorDescription: String? { "index.lock exists" } }
-    func commitPaths(_ relPaths: [String], message: String) async throws { throw Failure() }
+    private(set) var asked = 0
+    func commitPaths(_ relPaths: [String], message: String) async throws {
+        asked += 1
+        throw Failure()
+    }
+}
+
+/// A git during whose commit a run rewrites the file: the mtime after our write is the run's.
+private actor RunWritingGit: GitServiceProtocol {
+    let url: URL
+    let text: String
+    init(url: URL, text: String) { self.url = url; self.text = text }
+    func commitPaths(_ relPaths: [String], message: String) async throws {
+        try Data(text.utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 120)],
+                                              ofItemAtPath: url.path)
+    }
+}
+
+/// The waits whose task was cancelled, recorded by the cancellation handler, which runs on no actor.
+private final class CancelledWaits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<UUID> = []
+    var count: Int { lock.lock(); defer { lock.unlock() }; return ids.count }
+    func add(_ id: UUID) { lock.lock(); ids.insert(id); lock.unlock() }
+    func contains(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return ids.contains(id) }
 }
 
 /// The idle wait, opened by the test: no test waits on a clock. Every wait the editor starts is held until
-/// `open()`; an `open()` with nobody waiting lets the next wait through. A cancelled wait throws.
+/// `open()`, which lets the waits not cancelled through; an `open()` that lets none through lets the next wait
+/// through. `openForever()` lets every wait through. A cancelled wait throws.
 @MainActor
 private final class IdleGate {
     private var waiting: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var opens = 0
+    private var always = false
+    /// The waits the editor started, and those it cancelled.
+    private(set) var waits = 0
+    nonisolated var cancelled: Int { cancelledWaits.count }
+    private nonisolated let cancelledWaits = CancelledWaits()
 
     nonisolated var sleep: @Sendable (Duration) async throws -> Void {
         { [self] _ in try await self.wait() }
     }
 
     func open() {
-        if waiting.isEmpty { opens += 1; return }
-        let all = waiting.values
+        var released = false
+        for (id, continuation) in waiting {
+            if cancelledWaits.contains(id) {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                continuation.resume()
+                released = true
+            }
+        }
         waiting = [:]
-        for continuation in all { continuation.resume() }
+        if !released { opens += 1 }
+    }
+
+    func openForever() {
+        always = true
+        open()
     }
 
     private func wait() async throws {
+        waits += 1
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                if always { continuation.resume(); return }
                 if opens > 0 { opens -= 1; continuation.resume(); return }
                 waiting[id] = continuation
             }
-        } onCancel: {
+        } onCancel: { [cancelledWaits] in
+            cancelledWaits.add(id)
             Task { @MainActor in self.cancel(id) }
         }
     }
@@ -107,12 +153,22 @@ struct MeetingFileEditorTests {
             with: "<!-- Scout fills this after the meeting during consolidation -->\n- Decided\n")
     }
 
+    /// The template with `line` added to the Suggested Talking Points: a draft typed elsewhere.
+    private func heldText(_ line: String = "- Release plan, held") -> String {
+        MeetingFileTests.template.replacingOccurrences(of: "- Release plan", with: line)
+    }
+
+    private func holdDraft(_ text: String, in drafts: KBDraftStore, for vault: MeetingVault, baselineDate: Date? = nil) {
+        drafts.update(KBDraft(text: text, originalText: MeetingFileTests.template,
+                              baselineContents: MeetingFileTests.template, baselineDate: baselineDate), for: vault.url)
+    }
+
     @Test func typingSavesAfterTheIdleTime() async throws {
         let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
         let editor = makeEditor(vault, git: git, gate: gate)
         #expect(editor.status == .saved)
-        #expect(editor.beginEdit(of: editor.file.prep[1]))
-        editor.type("- Book the room")
+        #expect(editor.beginEdit(ofPart: 1))
+        #expect(editor.type("- Book the room"))
         #expect(editor.status == .pending)
         #expect(vault.disk() == MeetingFileTests.template)
         gate.open()
@@ -125,11 +181,14 @@ struct MeetingFileEditorTests {
     @Test func typingAgainRestartsTheWait() async throws {
         let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
         let editor = makeEditor(vault, git: git, gate: gate)
-        #expect(editor.beginEdit(of: editor.file.prep[1]))
+        #expect(editor.beginEdit(ofPart: 1))
         editor.type("- Book")
+        await Task.yield()
         editor.type("- Book the room")
         gate.open()
         await editor.settled()
+        #expect(gate.waits == 2)
+        #expect(gate.cancelled == 1)
         #expect(MeetingFile(text: vault.disk() ?? "").prep[1].body == "- Book the room")
         #expect(await git.commits == [commit])
         #expect(editor.status == .saved)
@@ -138,7 +197,7 @@ struct MeetingFileEditorTests {
     @Test func endEditSavesAtOnce() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
-        #expect(editor.beginEdit(of: editor.file.prep[1]))
+        #expect(editor.beginEdit(ofPart: 1))
         editor.type("- Book the room")
         editor.endEdit()
         #expect(editor.editing == nil)
@@ -151,7 +210,7 @@ struct MeetingFileEditorTests {
     @Test func flushSavesWhatIsPending() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
-        #expect(editor.beginEdit(of: editor.file.prep[1]))
+        #expect(editor.beginEdit(ofPart: 1))
         editor.type("- Book the room")
         #expect(editor.isDirty)
         await editor.flush()
@@ -196,6 +255,18 @@ struct MeetingFileEditorTests {
         #expect(editor.status == .saved)
     }
 
+    @Test func aCleanReloadClosesTheOpenBox() throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        #expect(editor.beginNotesEdit())
+        try vault.externalWrite(runsRewrite)
+        editor.checkDisk()
+        #expect(editor.editing == nil)
+        #expect(editor.text == runsRewrite)
+        #expect(!editor.type("Mine"))
+        #expect(editor.text == runsRewrite)
+    }
+
     @Test func aChangeOnDiskUnderAnEditIsAConflict() throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
@@ -220,6 +291,38 @@ struct MeetingFileEditorTests {
         #expect(MeetingFile(text: vault.disk() ?? "").notes == "Mine")
         #expect(editor.status == .saved)
         #expect(!editor.isDirty)
+    }
+
+    @Test func anOverwriteThatConflictsAgainKeepsMine() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        try vault.externalWrite(runsRewrite)
+        editor.checkDisk()
+        // The file can't be read now: the overwrite has no disk text to save against, and the writer refuses.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: vault.url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: vault.url.path) }
+        await editor.resolve(.overwrite)
+        #expect(editor.status == .changedOnDisk)
+        #expect(editor.text.contains("Mine"))
+        #expect(editor.isDirty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: vault.url.path)
+        #expect(vault.disk() == runsRewrite)
+    }
+
+    @Test func overwriteWithCleanTextWritesIt() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        try vault.externalWrite(runsRewrite)
+        editor.checkDisk()
+        editor.type("")   // typed back to what was loaded: clean, but the disk differs
+        #expect(!editor.isDirty)
+        await editor.resolve(.overwrite)
+        #expect(vault.disk() == editor.text)
+        #expect(editor.status == .saved)
     }
 
     @Test func reloadDropsMine() async throws {
@@ -263,30 +366,91 @@ struct MeetingFileEditorTests {
         #expect(drafts.draft(for: vault.url) == nil)
     }
 
-    @Test func aHeldDraftWinsOnLoad() throws {
+    @Test func aHeldDraftWinsOnLoad() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let drafts = KBDraftStore()
-        let held = MeetingFileTests.template.replacingOccurrences(of: "- Release plan", with: "- Release plan, held")
-        drafts.update(KBDraft(text: held, originalText: MeetingFileTests.template,
-                              baselineContents: MeetingFileTests.template,
-                              baselineDate: GuardedFileWrite.fsModificationDate(vault.url)), for: vault.url)
+        holdDraft(heldText(), in: drafts, for: vault, baselineDate: GuardedFileWrite.fsModificationDate(vault.url))
         let editor = makeEditor(vault, drafts: drafts, gate: gate)
-        #expect(editor.text == held)
+        #expect(editor.text == heldText())
         #expect(editor.file.prep[3].body == "- Release plan, held\n- On-call rota")
         #expect(editor.isDirty)
         #expect(editor.status == .pending)
+        gate.open()
+        await editor.settled()
+        #expect(vault.disk() == heldText())
+        #expect(drafts.draft(for: vault.url) == nil)
+    }
+
+    @Test func aHeldDraftTypedAgainstOtherTextIsAConflict() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let drafts = KBDraftStore()
+        holdDraft(heldText(), in: drafts, for: vault, baselineDate: GuardedFileWrite.fsModificationDate(vault.url))
+        try Data(runsRewrite.utf8).write(to: vault.url)   // the mtime may not move: the content decides
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.status == .changedOnDisk)
+        #expect(editor.text == heldText())
+        gate.openForever()
+        await editor.settled()
+        #expect(vault.disk() == runsRewrite)
+        #expect(drafts.draft(for: vault.url)?.text == heldText())
     }
 
     @Test func aMissingFileSaysSo() async throws {
         let vault = try MeetingVault(text: nil), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
         #expect(editor.status == .missing)
+        #expect(!editor.isDirty)
         #expect(!editor.beginNotesEdit())
         #expect(editor.editing == nil)
-        editor.type("Mine")
+        #expect(!editor.type("Mine"))
         #expect(editor.text == "")
         await editor.flush()
         #expect(!FileManager.default.fileExists(atPath: vault.url.path))
+    }
+
+    @Test func aHeldDraftForAMissingFileIsKeptAndAsks() async throws {
+        let vault = try MeetingVault(text: nil), gate = IdleGate()
+        let drafts = KBDraftStore()
+        holdDraft(heldText(), in: drafts, for: vault)
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.status == .missing)
+        #expect(editor.isDirty)
+        await editor.reload()
+        #expect(drafts.draft(for: vault.url)?.text == heldText())
+        #expect(editor.isDirty)
+        await editor.resolve(.reload)
+        #expect(drafts.draft(for: vault.url)?.text == heldText())
+        #expect(!FileManager.default.fileExists(atPath: vault.url.path))
+    }
+
+    @Test func aHeldDraftLoadsWhenItsFileIsBack() async throws {
+        let vault = try MeetingVault(text: nil), gate = IdleGate()
+        let drafts = KBDraftStore()
+        holdDraft(heldText(), in: drafts, for: vault)
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        try vault.externalWrite(MeetingFileTests.template)
+        editor.checkDisk()
+        #expect(editor.text == heldText())
+        #expect(editor.isDirty)
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        #expect(drafts.draft(for: vault.url)?.text.contains("- Release plan, held") == true)
+        await editor.flush()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.notes == "Mine")
+        #expect(disk.prep[3].body == "- Release plan, held\n- On-call rota")
+    }
+
+    @Test func aHeldDraftWhoseFileCameBackChangedIsAConflict() throws {
+        let vault = try MeetingVault(text: nil), gate = IdleGate()
+        let drafts = KBDraftStore()
+        holdDraft(heldText(), in: drafts, for: vault)
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        try vault.externalWrite(runsRewrite)
+        editor.checkDisk()
+        #expect(editor.status == .changedOnDisk)
+        #expect(editor.text == heldText())
+        #expect(vault.disk() == runsRewrite)
     }
 
     @Test func aFailedCommitStillCountsAsWritten() async throws {
@@ -315,14 +479,130 @@ struct MeetingFileEditorTests {
         #expect(drafts.draft(for: vault.url) != nil)
     }
 
+    @Test func reloadKeepsTheTextWhenItsSaveFails() async throws {
+        let vault = try MeetingVault(relativePath: "action-items/2026-12-08.md"), gate = IdleGate()
+        let drafts = KBDraftStore()
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        await editor.reload()
+        #expect(editor.text.contains("Mine"))
+        #expect(editor.isDirty)
+        #expect(editor.status == .failed("2026-12-08.md is outside the knowledge base."))
+        #expect(drafts.draft(for: vault.url) != nil)
+    }
+
+    // MARK: - Saves in flight
+
+    @Test func textTypedDuringASaveIsSavedNext() async throws {
+        let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
+        let editor = makeEditor(vault, git: git, gate: gate)
+        #expect(editor.beginEdit(ofPart: 1))
+        editor.type("- Book the room")
+        editor.endEdit()
+        #expect(editor.status == .saving)
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        gate.openForever()
+        await editor.settled()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.prep[1].body == "- Book the room")
+        #expect(disk.notes == "Mine")
+        #expect(editor.status == .saved)
+        #expect(await git.commits == [commit, commit])
+    }
+
+    @Test func textTypedDuringAFailedCommitIsStillSaved() async throws {
+        let vault = try MeetingVault(), git = MeetingFailingGit(), gate = IdleGate()
+        let editor = makeEditor(vault, git: git, gate: gate)
+        #expect(editor.beginEdit(ofPart: 1))
+        editor.type("- Book the room")
+        editor.endEdit()
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        gate.openForever()
+        await editor.settled()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.prep[1].body == "- Book the room")
+        #expect(disk.notes == "Mine")
+        #expect(!editor.isDirty)
+        #expect(await git.asked == 2)
+    }
+
+    @Test func aSaveWantedDuringAFailedCommitStillRuns() async throws {
+        let vault = try MeetingVault(), git = MeetingFailingGit(), gate = IdleGate()
+        let editor = makeEditor(vault, git: git, gate: gate)
+        #expect(editor.beginEdit(ofPart: 1))
+        editor.type("- Book the room")
+        editor.endEdit()
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        editor.endEdit()   // asks for a save while the first is in flight
+        gate.openForever()
+        await editor.settled()
+        #expect(MeetingFile(text: vault.disk() ?? "").notes == "Mine")
+        #expect(!editor.isDirty)
+        #expect(editor.status == .failed("The change was written, but the git commit failed: index.lock exists"))
+    }
+
+    @Test func aConflictWhileNewerTextIsPending() async throws {
+        let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
+        let drafts = KBDraftStore()
+        let editor = makeEditor(vault, git: git, drafts: drafts, gate: gate)
+        #expect(editor.beginEdit(ofPart: 1))
+        editor.type("- Book the room")
+        try vault.externalWrite(runsRewrite)
+        editor.endEdit()
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        gate.openForever()
+        await editor.settled()
+        #expect(editor.status == .changedOnDisk)
+        #expect(vault.disk() == runsRewrite)
+        #expect(editor.text.contains("Mine"))
+        #expect(drafts.draft(for: vault.url)?.text == editor.text)
+        #expect(await git.commits.isEmpty)
+    }
+
+    @Test func flushWaitsForTheSaveInFlightAndSavesAfterIt() async throws {
+        let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
+        let editor = makeEditor(vault, git: git, gate: gate)
+        #expect(editor.beginEdit(ofPart: 1))
+        editor.type("- Book the room")
+        editor.endEdit()
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        async let first: Void = editor.flush()
+        async let second: Void = editor.flush()
+        _ = await (first, second)
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.prep[1].body == "- Book the room")
+        #expect(disk.notes == "Mine")
+        #expect(!editor.isDirty)
+        #expect(editor.status == .saved)
+        #expect(await git.commits == [commit, commit])
+    }
+
+    @Test func aRunsWriteDuringOurCommitIsNotTakenAsOurs() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let git = RunWritingGit(url: vault.url, text: runsRewrite)
+        let editor = makeEditor(vault, git: git, gate: gate)
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        await editor.flush()
+        editor.endEdit()
+        #expect(vault.disk() == runsRewrite)
+        editor.checkDisk()
+        #expect(editor.text == runsRewrite)
+    }
+
     // MARK: - Edit sessions
 
     @Test func beginningANotesEditEndsThePartEdit() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
-        let part = editor.file.prep[1]
-        #expect(editor.beginEdit(of: part))
-        #expect(editor.editing == .part(lines: part.lines))
+        #expect(editor.beginEdit(ofPart: 1))
+        #expect(editor.editing == .part(1))
         editor.type("- Book the room")
         #expect(editor.file.prep[1].body == "")
         #expect(editor.beginNotesEdit())
@@ -338,11 +618,36 @@ struct MeetingFileEditorTests {
         #expect(disk.prep[3].body == "- Release plan\n- On-call rota")
     }
 
+    @Test func beginningTheNextPartByIndexEndsTheFirst() async throws {
+        let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
+        let editor = makeEditor(vault, git: git, gate: gate)
+        #expect(editor.beginEdit(ofPart: 1))
+        editor.type("- Book the room\n- Ask Priya")
+        #expect(editor.beginEdit(ofPart: 2))
+        #expect(editor.editing == .part(2))
+        #expect(editor.file.prep[2].heading == "Next Session Notes (from inbox)")
+        editor.type("- Ask Sam about the release date.\n- Ask Alex too.")
+        await editor.flush()
+        let disk = MeetingFile(text: vault.disk() ?? "")
+        #expect(disk.prep[1].body == "- Book the room\n- Ask Priya")
+        #expect(disk.prep[2].body == "- Ask Sam about the release date.\n- Ask Alex too.")
+        #expect(disk.prep[3].body == "- Release plan\n- On-call rota")
+        #expect(await git.commits == [commit, commit])
+    }
+
+    @Test func aPartIndexOutOfRangeOpensNothing() throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        #expect(!editor.beginEdit(ofPart: 4))
+        #expect(!editor.beginEdit(ofPart: -1))
+        #expect(editor.editing == nil)
+    }
+
     @Test func typingWithNoOpenEditDoesNothing() throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let drafts = KBDraftStore()
         let editor = makeEditor(vault, drafts: drafts, gate: gate)
-        editor.type("Mine")
+        #expect(!editor.type("Mine"))
         #expect(editor.text == MeetingFileTests.template)
         #expect(editor.status == .saved)
         #expect(!editor.isDirty)
@@ -354,7 +659,7 @@ struct MeetingFileEditorTests {
         let editor = makeEditor(vault, gate: gate)
         #expect(editor.isReadOnly)
         #expect(!editor.beginNotesEdit())
-        if let part = editor.file.prep.first { #expect(!editor.beginEdit(of: part)) }
+        #expect(!editor.beginEdit(ofPart: 0))
         #expect(editor.editing == nil)
     }
 
@@ -370,7 +675,7 @@ struct MeetingFileEditorTests {
         var typed = ""
         for character in notes {
             typed.append(character)
-            editor.type(typed)
+            #expect(editor.type(typed))
         }
         #expect(editor.text == once)
         await editor.flush()
@@ -380,7 +685,7 @@ struct MeetingFileEditorTests {
     @Test func aRewriteDuringAnOpenEditIsAConflictAndReloadClosesTheEdit() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
-        #expect(editor.beginEdit(of: editor.file.prep[1]))
+        #expect(editor.beginEdit(ofPart: 1))
         editor.type("- Book the room")
         try vault.externalWrite(runsRewrite)
         editor.checkDisk()
@@ -401,35 +706,38 @@ struct MeetingFileEditorTests {
         editor.type("Mine")
         try vault.externalWrite(runsRewrite)
         editor.checkDisk()
-        editor.type("Mine, and more")
+        #expect(editor.type("Mine, and more"))
         #expect(editor.text.contains("Mine, and more"))
         #expect(drafts.draft(for: vault.url)?.text == editor.text)
-        gate.open()
+        gate.openForever()
         await editor.settled()
         #expect(editor.status == .changedOnDisk)
         #expect(vault.disk() == runsRewrite)
         #expect(await git.commits.isEmpty)
     }
 
-    @Test func aChangeTheFileRefusesEndsTheEditAndKeepsTheText() async throws {
+    @Test func aChangeTheFileRefusesEndsTheEditWithANotice() async throws {
         // A file with no frontmatter whose first line is a part: a write that leaves `---` first is refused.
         let vault = try MeetingVault(text: "- Alex\n\n## Notes\n\nSome notes.\n"), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
         let part = try #require(editor.file.prep.first)
         #expect(part.lines.lowerBound == 0)
-        #expect(editor.beginEdit(of: part))
-        editor.type("- Alex, Priya")
+        #expect(editor.beginEdit(ofPart: 0))
+        #expect(editor.type("- Alex, Priya"))
         let before = editor.text
-        editor.type("---")
+        #expect(!editor.type("---"))
         #expect(editor.editing == nil)
         #expect(editor.text == before)
         #expect(editor.file.prep.first?.body == "- Alex, Priya")
-        guard case .failed = editor.status else {
-            Issue.record("expected a failed status, got \(editor.status)")
-            return
-        }
-        await editor.flush()
+        #expect(editor.notice == "A meeting file cannot start with a line of three dashes.")
+        // The pending save still runs, and does not wipe the notice.
+        gate.open()
+        await editor.settled()
         #expect(vault.disk() == before)
+        #expect(editor.status == .saved)
+        #expect(editor.notice == "A meeting file cannot start with a line of three dashes.")
+        #expect(editor.beginEdit(ofPart: 0))
+        #expect(editor.notice == nil)
     }
 
     @Test func eachSaveIsHandedToThePage() async throws {
@@ -442,5 +750,19 @@ struct MeetingFileEditorTests {
         await editor.flush()
         #expect(changes.count == 1)
         #expect(changes.first??.actionName == "Edit Note")
+    }
+
+    @Test func aSymlinkedPathKeysTheDraftAsTheKnowledgeBaseDoes() throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("meeting-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: vault.root)
+        defer { try? FileManager.default.removeItem(at: link) }
+        let drafts = KBDraftStore()
+        let editor = makeEditor(vault, drafts: drafts, gate: gate,
+                                url: link.appendingPathComponent(MeetingVault.relativePath))
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        #expect(drafts.draft(for: vault.url)?.text == editor.text)
+        #expect(drafts.draftedPaths == [vault.url.standardizedFileURL.path])
     }
 }
