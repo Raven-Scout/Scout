@@ -3,85 +3,32 @@ import Testing
 import Foundation
 @testable import Scout
 
-/// Pins the C1 KB editor fixes: unsaved edits survive navigation, Esc on the
-/// conflict alert keeps them, and an unreadable file is never edited as an
-/// empty document.
-@Suite("KB draft safety (C1)")
+/// Pins the C1 KB note fixes: Esc on the conflict alert keeps an open edit,
+/// Reload asks before discarding one, and an unreadable file is never shown
+/// as an empty document. (The draft store these once covered is gone: a fix
+/// saves itself as it is finished.)
+@Suite("KB edit safety (C1)")
 @MainActor
 struct KBDraftSafetyTests {
-    private let a = URL(fileURLWithPath: "/tmp/vault/knowledge-base/people/alex.md")
-    private let b = URL(fileURLWithPath: "/tmp/vault/knowledge-base/people/priya.md")
-
-    private func dirty(_ text: String = "edited") -> KBDraft {
-        KBDraft(text: text, originalText: "original",
-                baselineContents: "original", baselineDate: Date(timeIntervalSince1970: 1))
-    }
-
-    // MARK: - Draft store
-
-    @Test("a dirty draft is kept per file; a clean one is dropped")
-    func storeKeepsOnlyDirtyDrafts() {
-        let store = KBDraftStore()
-        store.update(dirty(), for: a)
-        #expect(store.draft(for: a) == dirty())
-        #expect(store.draft(for: b) == nil)
-        #expect(store.unsavedFileNames == ["alex.md"])
-
-        store.update(.fromDisk("original", date: nil), for: a)
-        #expect(store.draft(for: a) == nil)
-        #expect(!store.hasUnsavedDrafts)
-    }
-
-    @Test("a rename carries the draft to the new path")
-    func storeMovesDraftOnRename() {
-        let store = KBDraftStore()
-        store.update(dirty(), for: a)
-        store.move(from: a, to: b)
-        #expect(store.draft(for: a) == nil)
-        #expect(store.draft(for: b) == dirty())
-    }
-
-    @Test("keys ignore path spelling (./ and ..)")
-    func storeStandardizesPaths() {
-        let store = KBDraftStore()
-        store.update(dirty(), for: URL(fileURLWithPath: "/tmp/vault/knowledge-base/people/./alex.md"))
-        #expect(store.draft(for: a) != nil)
-        store.discard(for: URL(fileURLWithPath: "/tmp/vault/knowledge-base/x/../people/alex.md"))
-        #expect(store.draft(for: a) == nil)
-    }
-
     // MARK: - Opening a file
-
-    @Test("reopening a file restores its unsaved draft over disk, baseline included")
-    func openRestoresDraft() {
-        let result = KBEditorView.resolveLoad(
-            diskText: "changed on disk", fileExists: true, diskDate: Date(), stashed: dirty())
-        // The baseline is what the user typed against, so saving still
-        // reports the external change instead of overwriting it.
-        #expect(result == .editing(dirty(), restored: true))
-    }
-
-    @Test("a clean stash is ignored and disk wins")
-    func cleanStashIgnored() {
-        let date = Date(timeIntervalSince1970: 5)
-        let result = KBEditorView.resolveLoad(
-            diskText: "disk", fileExists: true, diskDate: date,
-            stashed: .fromDisk("old", date: nil))
-        #expect(result == .editing(.fromDisk("disk", date: date), restored: false))
-    }
 
     @Test("a file that exists but can't be read is unreadable, not an empty document")
     func unreadableIsNotEmpty() {
         #expect(KBEditorView.resolveLoad(
-            diskText: nil, fileExists: true, diskDate: nil, stashed: nil) == .unreadable)
+            diskText: nil, fileExists: true, diskDate: nil) == .unreadable)
     }
 
     @Test("a missing file opens empty, with a nil baseline")
     func missingOpensEmpty() {
         #expect(KBEditorView.resolveLoad(
-            diskText: nil, fileExists: false, diskDate: nil, stashed: nil)
-            == .editing(KBDraft(text: "", originalText: "", baselineContents: nil, baselineDate: nil),
-                        restored: false))
+            diskText: nil, fileExists: false, diskDate: nil) == .loaded(text: nil, date: nil))
+    }
+
+    @Test("a readable file opens with its text and its date on disk")
+    func readableOpens() {
+        let date = Date(timeIntervalSince1970: 5)
+        #expect(KBEditorView.resolveLoad(diskText: "disk", fileExists: true, diskDate: date)
+            == .loaded(text: "disk", date: date))
     }
 
     // MARK: - Conflict alert
@@ -122,7 +69,7 @@ struct KBDraftSafetyTests {
         #expect(KBEditorView.ReloadChoice.discardAndReload.title.contains("Discard"))
     }
 
-    // MARK: - Read mode, quitting
+    // MARK: - Inline edits, quitting
 
     @Test("the inline editor's confirm button doesn't claim to save the file")
     func inlineConfirmIsDone() {

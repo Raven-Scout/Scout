@@ -99,10 +99,4 @@ nonisolated enum KBTreeGrouping {
         if holding.isEmpty, isRecord(path) { rows.insert(recordsPath) }
         return rows
     }
-
-    /// Whether a closed row holds a note with an unsaved draft.
-    static func containsDraft(under node: KBNode, in draftPaths: Set<String>) -> Bool {
-        KBDraftStore.containsDraft(under: node.relativePath, in: draftPaths)
-            || draftPaths.contains { holds($0, in: node) }
-    }
 }

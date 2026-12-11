@@ -16,15 +16,8 @@
     <canvas id="canvas" role="img" aria-label="Knowledge map"></canvas>
   </div>
 
+  <!-- No search box of its own: the page's one search box finds notes. -->
   <div id="topbar">
-    <div id="search" class="surface">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-      <input id="q" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Find a note…" aria-label="Find a note on the map"
-             aria-controls="results" aria-expanded="false">
-      <kbd id="q-hint">/</kbd>
-      <ul id="results" role="listbox" hidden></ul>
-    </div>
     <div id="scope" class="surface" hidden>
       <span id="scope-text"></span>
       <button id="scope-clear" class="btn quiet" type="button">Show everything</button>

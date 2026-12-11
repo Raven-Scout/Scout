@@ -1,9 +1,9 @@
 import Charts
 import SwiftUI
 
-/// The engagement trend: stacked weekly bars of the owner's feedback and reliance, a noise line on
-/// the trailing axis, and a marker on the time axis for each change that landed in the range.
-/// Selecting a marker calls `onSelect` with that change's id.
+/// The engagement trend, behind "Show trend": stacked weekly bars of the owner's responses and the sessions that
+/// drew on Scout, a line for what went unanswered on the trailing axis, and a marker on the time axis for each
+/// change that landed in the range. Selecting a marker calls `onSelect` with that change's id.
 struct EngagementTrendView: View {
     let days: [EngagementDay]
     let changes: [ChangeRow]
@@ -21,9 +21,9 @@ struct EngagementTrendView: View {
         let markers = TrendModel.markers(changes, range: range, today: today, calendar: calendar)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Engagement")
-                    .dsFont(.headline, .serif, weight: .medium)
-                    .foregroundStyle(DS.Ink.p1)
+                Text("Each week")
+                    .font(DS.font(.label, weight: .semibold))
+                    .foregroundStyle(DS.Ink.p2)
                 Spacer(minLength: 12)
                 EditorialSegmentedControl(
                     selection: $range,
@@ -41,7 +41,6 @@ struct EngagementTrendView: View {
                 legend
             }
         }
-        .editorialCard(padding: 14)
     }
 
     // MARK: - Chart
@@ -56,19 +55,19 @@ struct EngagementTrendView: View {
         return Chart {
             ForEach(weeks) { week in
                 BarMark(x: .value("Week", week.start, unit: .weekOfYear), y: .value("Count", week.feedback))
-                    .foregroundStyle(by: .value("Kind", "Feedback"))
+                    .foregroundStyle(by: .value("Kind", "Responses"))
                 BarMark(x: .value("Week", week.start, unit: .weekOfYear), y: .value("Count", week.reliance))
-                    .foregroundStyle(by: .value("Kind", "Reliance"))
+                    .foregroundStyle(by: .value("Kind", "Sessions"))
             }
             ForEach(weeks) { week in
                 LineMark(x: .value("Week", week.start, unit: .weekOfYear),
-                         y: .value("Noise", Double(week.noise) * noiseScale),
-                         series: .value("Series", "Noise"))
+                         y: .value("Went unanswered", Double(week.noise) * noiseScale),
+                         series: .value("Series", "Went unanswered"))
                     .foregroundStyle(DS.Accent.ink)
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
             }
         }
-        .chartForegroundStyleScale(["Feedback": DS.Ink.p2, "Reliance": DS.Ink.p4])
+        .chartForegroundStyleScale(["Responses": DS.Ink.p2, "Sessions": DS.Ink.p4])
         .chartLegend(.hidden)
         .chartXScale(domain: domain)
         .chartYScale(domain: 0...engagementMax)
@@ -135,7 +134,7 @@ struct EngagementTrendView: View {
     }
 
     private var legend: some View {
-        Text("Bars: your feedback and reliance each week. Dashed line: noise (right axis). Dots: changes, green helped, amber testing, red hurt, grey no clear effect.")
+        Text("Bars: your responses to Scout (dark) and the sessions that drew on it (light), each week. Dashed line: what went unanswered (right axis). Dots: changes, green helped, amber on trial, red made things worse, grey no clear difference.")
             .font(DS.font(.caption))
             .foregroundStyle(DS.Ink.p3)
             .fixedSize(horizontal: false, vertical: true)

@@ -58,23 +58,27 @@ struct ChangesFixWaveTests {
         return nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    /// "Needs you" holding only these waiting changes.
+    private static func section(_ items: [NeedsOKItem], decisions: ChangesDecisions, service: ChangesService) -> NeedsYouSection {
+        NeedsYouSection(items: items.map(NeedsYouItem.waiting), vaultDirectory: nil, decisions: decisions,
+                        service: service, onOpen: { _ in })
+    }
+
     // MARK: - I3: needs-OK why and targets in plain words
 
     @Test func theStripShowsTheWhyGlossNeverTheReference() async throws {
         let (_, service, decisions) = try rig()
         let glossed = try item(#""why":"pattern-288","why_gloss":"Long wrap messages nobody reads","governance":true"#)
-        let strip = NeedsOKStrip(items: [glossed], vaultDirectory: nil, decisions: decisions, service: service)
+        let strip = Self.section([glossed], decisions: decisions, service: service)
         let shown = await text(of: strip, height: 300)
         #expect(shown.contains("Long wrap messages nobody reads"), "\(shown)")
         #expect(!shown.contains("pattern-288"), "\(shown)")
         // No gloss and a bare reference: nothing is shown rather than the reference; prose is shown as it is.
         let bare = try item(#""why":"pattern-288""#)
-        let bareShown = await text(of: NeedsOKStrip(items: [bare], vaultDirectory: nil, decisions: decisions, service: service),
-                                   height: 300)
+        let bareShown = await text(of: Self.section([bare], decisions: decisions, service: service), height: 300)
         #expect(!bareShown.contains("pattern-288"), "\(bareShown)")
         let prose = try item(#""why":"The same red item was carried for six days.""#)
-        let proseShown = await text(of: NeedsOKStrip(items: [prose], vaultDirectory: nil, decisions: decisions, service: service),
-                                    height: 300)
+        let proseShown = await text(of: Self.section([prose], decisions: decisions, service: service), height: 300)
         #expect(proseShown.contains("The same red item was carried for six days."), "\(proseShown)")
     }
 
@@ -119,16 +123,16 @@ struct ChangesFixWaveTests {
 
     @Test func everyEngineReasonHasOwnerWordsAndAnUnknownOneNeverShowsItsToken() {
         #expect(DetailModel.reasonWords(["noise-up", "recurrence-up", "named-negative"]) == [
-            "More ignored DMs or stale 🔴s while engagement didn't rise",
+            "More of what Scout raised went unanswered, and you didn't use Scout more",
             "The mistake it targeted happened more",
             "You replied negatively about it",
         ])
         #expect(DetailModel.reasonWords(["recurrence-zero", "engagement-up"]) == [
-            "The mistake it targeted stopped happening", "You used Scout more, with no more noise",
+            "The mistake it targeted stopped happening", "You used Scout more, and no more went unanswered",
         ])
         #expect(DetailModel.reasonWords(["away"]) == ["You were away for much of the test, so it can't tell"])
         let unknown = DetailModel.reasonWords(["drift-up", "", "chg-0123456789ab", "noise-up"])
-        #expect(unknown == ["Another reason the test recorded", "More ignored DMs or stale 🔴s while engagement didn't rise"])
+        #expect(unknown == ["Another reason the test recorded", "More of what Scout raised went unanswered, and you didn't use Scout more"])
         for line in unknown { #expect(!line.contains("drift") && !line.contains("chg-")) }
     }
 
