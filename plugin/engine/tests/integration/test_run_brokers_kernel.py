@@ -354,10 +354,46 @@ def test_a_commit_queued_mid_session_lands_when_the_wrapper_exits(tmp_path: Path
     assert broker.pending(w.vault) == 0
 
 
+def _freeze_watchdog_until_hook_starts(w: World, hook_pid: Path, frozen: Path) -> None:
+    """Make ``broker drain`` stop the wrapper (its parent, whose loop counts toward the watchdog) until the commit's
+    hook has started, then let it go on. The wrapper and the drain are the shipped ones; only their timing is pinned,
+    so the watchdog always meets a running hook. Otherwise, on a loaded runner, the drain may still be starting
+    Python when the test's 3 s watchdog fires, and no hook ever runs (PR #911's CI at 747cdd48)."""
+    w.scoutctl.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2" = "broker drain" ]; then\n'
+        "  wrapper=$PPID\n"
+        '  case "$(ps -o command= -p "$wrapper")" in\n'
+        "  *claude-with-retry*)\n"
+        f'    kill -STOP "$wrapper" && echo "$wrapper" > "{frozen}"\n'
+        "    (\n"
+        "      i=0\n"  # bounded: a hook that never starts fails the test below, it doesn't leave the wrapper stopped
+        f'      while [ ! -s "{hook_pid}" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n'
+        '      kill -CONT "$wrapper"\n'
+        "    ) </dev/null >/dev/null 2>&1 &\n"
+        "    ;;\n"
+        "  esac\n"
+        "fi\n"
+        f'exec "{sys.executable}" -P -m scout "$@"\n'
+    )
+
+
+def _commit_processes(w: World) -> list[str]:
+    """The broker's commit helper for this vault (it runs it by absolute path; the session's own calls are relative)."""
+    helper = str(w.vault / "scripts" / "git-safe-commit.sh")
+    out = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout
+    return [line for line in out.splitlines() if helper in line]
+
+
 def test_the_wrappers_watchdog_leaves_no_commit_running(tmp_path: Path, broker_dir: Path) -> None:
     w = World(tmp_path.resolve(), broker_dir)
+    pid_file = w.vault / ".scout-logs" / "hook.pid"
+    frozen = w.root / "wrapper-frozen"
     hook = w.vault / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\necho $$ > .scout-logs/hook.pid\nsleep 120\n")
+    hook.write_text(  # the pid lands whole: the freeze waits for a non-empty file
+        "#!/bin/sh\necho $$ > .scout-logs/hook.pid.tmp && mv .scout-logs/hook.pid.tmp .scout-logs/hook.pid\nsleep 120\n"
+    )
+    _freeze_watchdog_until_hook_starts(w, pid_file, frozen)
     claude = w.root / "bin" / "claude"
     claude.parent.mkdir(parents=True, exist_ok=True)
     claude.write_text(
@@ -367,25 +403,27 @@ def test_the_wrappers_watchdog_leaves_no_commit_running(tmp_path: Path, broker_d
     )
     claude.chmod(0o755)
     log = w.vault / ".scout-logs" / "run.log"
-    started = time.monotonic()
     res = subprocess.run(
         [str(_wrapper(w)), str(log), str(claude), "-p", "x"],
         cwd=w.vault, env={**_wrapper_env(w), "SCOUT_BROKER_DRAIN_WATCHDOG_S": "3"},
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, timeout=180,
     )  # fmt: skip
     assert res.returncode == 0, log.read_text()
-    assert time.monotonic() - started < 60  # the hook's 120 s sleep didn't hold the wrapper
+    assert frozen.exists(), log.read_text()  # the drain ran under the wrapper, and its watchdog waited for the hook
+    assert pid_file.exists(), "the commit's hook never started: " + log.read_text()
+    assert time.time() - pid_file.stat().st_mtime < 60  # the hook's 120 s sleep didn't hold the wrapper
     assert "ran past its watchdog" in log.read_text()
-    hook_pid = int((w.vault / ".scout-logs" / "hook.pid").read_text().strip())
+    hook_pid = int(pid_file.read_text().strip())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:
             os.kill(hook_pid, 0)
         except ProcessLookupError:
-            break
+            if not _commit_processes(w):
+                break
         time.sleep(0.2)
     else:
-        pytest.fail("the commit's hook outlived the wrapper")
+        pytest.fail(f"the commit outlived the wrapper: hook pid {hook_pid}, helpers {_commit_processes(w)}")
     assert broker.pending(w.vault) == 1  # the commit waits in the queue for the tick
 
 
