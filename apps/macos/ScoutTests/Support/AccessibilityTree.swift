@@ -125,8 +125,11 @@ enum AccessibilityTree {
             case let other?: return "\(other)"
             }
         }
+        // An element with no label is named by its title. On macOS 27 a
+        // SwiftUI menu button answers its title only through
+        // `accessibilityTitle`, with the attribute empty.
         var label = text(value("accessibilityLabel", .description))
-        if label.isEmpty { label = text(attribute(.title)) }
+        if label.isEmpty { label = text(value("accessibilityTitle", .title)) }
         let selected = (value("isAccessibilitySelected", .selected) as? Bool)
             ?? (value("isAccessibilitySelected", .selected) as? NSNumber)?.boolValue ?? false
         out.append(Node(role: text(value("accessibilityRole", .role)), label: label,
