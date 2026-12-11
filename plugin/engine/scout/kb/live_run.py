@@ -818,6 +818,10 @@ BUILT_COMMAND = "a command a program builds at run time"
 # A sqlite3 call in a scheduled run that takes commands the gate can't check (:func:`_sqlite_form`): from its
 # stdin, from a file, or a dot-command or SQL function that runs a program. kb_read_gate denies it.
 SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
+# A value that may hold code, expanded into the text eval or a nested shell's -c parses (found in a review of #1017,
+# 2026-12-11): the outer shell expands `$v` in `eval "echo $v"` first, so `v='$(cat <KB glob>)'` runs a `cat` the gate
+# read as quoted data. See :func:`_eval_text_sink`.
+EVAL_TEXT_FORM = "a value expanded into code the shell parses again"
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
@@ -8794,6 +8798,239 @@ def _emulate_code(args: list[str]) -> str | None:
     return None
 
 
+# The words that run the word after them, before an `eval` (`command eval`, `env eval`), each with the words it takes
+# as its own (:data:`_PREFIX_VALUE`); the keywords a simple command may start with.
+_EVAL_PREFIXES = shell_prefixes.MODIFIERS | shell_prefixes.LAUNCHERS | {"env", "nohup"}
+_PREFIX_VALUE = re.compile(r"-.*|[A-Za-z_][A-Za-z0-9_]*=.*|[0-9.]+[smhd]?")
+_HEAD_KEYWORDS = frozenset(("{", "}", "!", "do", "then", "else", "elif", "if", "while", "until", "time"))
+# What a value's literal text may run once the shell parses it again: any `$` or backtick (`$(…)` itself, or a piece
+# that joins into one with the text after it: `v='$('; eval "echo $v cat f)"`), and a process substitution.
+_HOLDS_SUBSTITUTION = re.compile(r"[$`]|[<>=]\(")
+# A plain reference in a value (`$x`, `${x}`), whose own value is judged in turn; and the parameters that are always a
+# number (`$?`, `$#`, `$$`, `$!`, `${#x}`).
+_PLAIN_REFERENCE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_NUMBER_PARAMETER = re.compile(r"\$[?#$!]|\$\{#[A-Za-z_][A-Za-z0-9_]*\}|\$\{[?#$!]\}")
+
+
+def _plain_word(raw: str) -> str | None:
+    """The shell word ``raw`` (as written) with its quotes taken off, or None when it expands anything."""
+    parts = _value_parts(_unshield(raw))
+    return parts[0] if parts is not None and len(parts) == 1 else None
+
+
+def _simple_commands(shell: str) -> list[list[str]]:
+    """The simple commands of the shell text ``shell``, each as its words as written (:func:`_shell_words`), its
+    redirections dropped (the operators, an fd number glued before them, the target): `;`, `&`, `|`, `(`, `)` and a
+    newline split them, but for the `&` of `>&2` and `&>`."""
+    words = _shell_words(shell)
+    commands: list[list[tuple[int, str]]] = [[]]
+    k = 0
+    while k < len(words):
+        at, word = words[k]
+        glued = k + 1 < len(words) and words[k + 1][0] == at + 1
+        if word in ("<", ">") or (word == "&" and glued and words[k + 1][1] in ("<", ">")):
+            current = commands[-1]
+            if current and current[-1][1].isdigit() and current[-1][0] + len(current[-1][1]) == at:
+                current.pop()  # `2>`
+            k += 1
+            while k < len(words) and words[k][1] in ("<", ">", "&") and words[k][0] == words[k - 1][0] + 1:
+                k += 1  # `>>`, `>&`, `<<<`
+            if k < len(words) and words[k][1] not in (";", "&", "|", "(", ")", "\n", "<", ">"):
+                k += 1  # the target
+            continue
+        if word in (";", "&", "|", "(", ")", "\n"):
+            commands.append([])
+        else:
+            commands[-1].append((at, word))
+        k += 1
+    return [[w for _at, w in command] for command in commands if command]
+
+
+def _code_words(command: list[str]) -> list[str]:
+    """The words of the simple command ``command`` (as written) whose text a shell parses as code once it has
+    expanded them: ``eval``'s words, behind any prefix (``command eval``, ``env eval``); a shell's ``-c`` program,
+    wherever the shell stands (``env bash -c``, ``find … -exec sh -c``, ``xargs sh -c``); ``trap``'s command; and
+    ``emulate -c``'s code."""
+    out: list[str] = []
+    i = 0
+    while i < len(command):
+        plain = _plain_word(command[i])
+        if _ASSIGN_WORD.match(command[i]) or plain in _HEAD_KEYWORDS:
+            i += 1
+        elif plain is not None and _program(plain) in _EVAL_PREFIXES:
+            i += 1
+            while i < len(command) and _PREFIX_VALUE.fullmatch(_plain_word(command[i]) or ""):
+                i += 1
+        else:
+            break
+    head = _plain_word(command[i]) if i < len(command) else None
+    name, args = (_program(head) if head else ""), command[i + 1 :]
+    if name == "eval":
+        out += args
+    elif name == "trap":
+        rest = args[1:] if args[:1] == ["--"] else args
+        if rest and not rest[0].startswith("-"):
+            out.append(rest[0])
+    elif name == "emulate":
+        at = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
+        if at is not None:
+            out += args[at + 1 :]
+    for k, word in enumerate(command):
+        plain = _plain_word(word)
+        if plain is None or _program(plain) not in _SHELLS:
+            continue
+        rest = command[k + 1 :]
+        at = _shell_script_at([_plain_word(a) or "\0" for a in rest], _program(plain))
+        if at is not None:
+            out.append(rest[at])
+    return out
+
+
+def _expanded_in(word: str) -> tuple[set[str], bool]:
+    """The variables the shell word ``word`` (as written) expands, and whether it expands something whose value the
+    gate can't read: a positional or special parameter (``$1``, ``$@``, ``$*``, ``$0``, ``$-``), ``${!v}``, ``$'…'``
+    with an escape, a command's output but for a number. Single-quoted and escaped text expands nothing; ``$?``,
+    ``$#``, ``${#v}`` and arithmetic are numbers."""
+    names: set[str] = set()
+    unreadable = False
+    i, n, quoted = 0, len(word), False
+    while i < n:
+        c, nxt = word[i], word[i + 1 : i + 2]
+        if c == "\\":
+            i += 2
+        elif c == "'" and not quoted:
+            end = word.find("'", i + 1)
+            i = n if end < 0 else end + 1
+        elif c == '"':
+            quoted = not quoted
+            i += 1
+        elif c == "`":
+            end = word.find("`", i + 1)
+            end = n if end < 0 else end
+            unreadable = unreadable or not _number_body(word[i + 1 : end])
+            i = end + 1
+        elif c != "$":
+            i += 1
+        elif nxt == "'" and not quoted:  # `$'…'`: its escapes can spell `$(`
+            j = i + 2
+            while j < n and word[j] != "'":
+                unreadable = unreadable or word[j] == "\\"
+                j += 2 if word[j] == "\\" else 1
+            i = j + 1
+        elif nxt in ("(", "["):
+            end = _closing(word, i + 1)
+            if nxt == "(" and word[i + 2 : i + 3] != "(" and not _number_body(word[i + 2 : end - 1]):
+                unreadable = True
+            i = end
+        elif nxt == "{":
+            end = _closing(word, i + 1)
+            inner = word[i + 2 : end - 1]
+            m = re.match(r"(?:\([^)]*\))?([#!]?)([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])", inner)
+            if m is None or m[1] == "!" or m[2][0].isdigit() or m[2] in ("@", "*", "-"):
+                unreadable = True
+            elif m[1] != "#" and m[2] not in ("?", "#", "$", "!"):
+                names.add(m[2])
+            if m is not None and inner[m.end() :]:  # `${v:-$w}`: the word expands too
+                more, hidden = _expanded_in(inner[m.end() :])
+                names |= more
+                unreadable = unreadable or hidden
+            i = end
+        elif m := re.match(r"[A-Za-z_][A-Za-z0-9_]*", word[i + 1 :]):
+            names.add(m[0])
+            i += 1 + m.end()
+        else:
+            unreadable = unreadable or (nxt.isdigit() or nxt in ("@", "*", "-"))
+            i += 2
+    return names, unreadable
+
+
+def _input_targets(shell: str) -> set[str]:
+    """The variables the shell text ``shell`` sets from input or a format (``read``, ``printf -v``, ``mapfile``),
+    never from an assignment's text."""
+    out: set[str] = set()
+    words = _shell_words(shell)
+    head = True
+    for k, (_at, word) in enumerate(words):
+        if head and _unshield(word) in _VALUE_READERS:
+            args = []
+            for _at2, w in words[k + 1 :]:
+                if w in _COMMAND_START or w in ("<", ">"):
+                    break
+                args.append(_unshield(w))
+            out |= {t.split("?")[0] for t in _targets(_unshield(word), args)}
+        head = word in _COMMAND_START_WORDS or (head and _ASSIGN_WORD.match(word) is not None)
+    return out
+
+
+def _value_may_hold_code(value: str, refs: set[str]) -> bool:
+    """Whether the shell word ``value`` (an assignment's value as written) may hold code once the shell parses it
+    again: a command's output but for a number, ``$'…'`` (:func:`_value_parts` can't read them), a literal ``$`` or
+    backtick, a process substitution (:data:`_HOLDS_SUBSTITUTION`), or an expansion but for a plain ``$name``, which
+    is added to ``refs`` for its own value to be judged, and a number."""
+    parts = _value_parts(value)
+    if parts is None or _HOLDS_SUBSTITUTION.search("".join(parts)):
+        return True
+    plain, _files = _line_number_subs(value)
+    refs.update(m[1] or m[2] for m in _PLAIN_REFERENCE.finditer(plain))
+    rest = _NUMBER_PARAMETER.sub("", _PLAIN_REFERENCE.sub("", plain)).replace("$((", "").replace("$[", "")
+    return re.search(r"\$(?![(\[]|$)", rest) is not None
+
+
+# A text that may hold a code word (:func:`_code_words`) once quotes and backslashes are gone: a cheap look first.
+_MAY_PARSE_AGAIN = re.compile(r"(?<![\w-])(?:eval|trap|emulate)(?![\w-])|(?:^|\s)-[A-Za-z]*c")
+_EVAL_WORD = re.compile(r"(?<![\w-])eval(?![\w-])")
+
+
+def _eval_text_sink(texts: list[str]) -> bool:
+    """Whether the command expands a value that may hold code into text the shell then parses as code
+    (:data:`EVAL_TEXT_FORM`): ``eval``'s words, a shell's ``-c`` program, ``trap``'s command, ``emulate -c``'s code
+    (:func:`_code_words`), where they expand, unquoted or in double quotes. The outer shell expands ``$v`` in
+    ``eval "echo $v"`` and ``bash -c "echo $v"`` first, so ``v='$(cat …)'`` runs the ``cat``. So it does when such
+    a word expands a command's output, a positional parameter or ``$'…'`` (:func:`_expanded_in`), or a variable
+    whose value, as written, holds a ``$``, a backtick or a process substitution, or one the gate can't read (a
+    command's output, ``read`` input, ``$'…'``: :func:`_value_may_hold_code`, :func:`_input_targets`), by name or
+    through another variable's plain ``$name``. Facts come from every text the walk read at once: a nested shell
+    reads what its parent exported, and an ``eval`` in it parses its own expansion again.
+
+    A single-quoted program or an escaped ``\\$v`` (the inner shell expands it, and never parses the value), a value
+    passed as an argument (``bash -c '…' _ "$v"``), and a value with no code (``v=docs``, ``d="$HOME/x"``, a number
+    from ``wc -l``) pass."""
+    words = []
+    for text in texts:
+        if ("$" in text or "`" in text) and _MAY_PARSE_AGAIN.search(re.sub(r"[\"'\\]", "", text)):
+            for command in _simple_commands(_split_heredocs(text)[0]):
+                words += _code_words(command)
+    if not words:
+        return False
+    # What a "number" substitution runs may be the command's own. An `eval` alone doesn't make it so here: the walk
+    # reads eval's text as a text of its own, where a function or alias it defines is named, and eval of text the gate
+    # can't read is denied before this (a command word built at run time).
+    _STATE["redefined"] = _redefined_producers([_EVAL_WORD.sub(" ", text) for text in texts])
+    reached: set[str] = set()
+    for word in words:
+        names, unreadable = _expanded_in(word)
+        if unreadable:
+            return True
+        reached |= names
+    if not reached:
+        return False
+    hidden = set(_INPUT_NAMES)  # `$REPLY`, `$_`
+    refs: dict[str, set[str]] = {}
+    for text in texts:
+        hidden |= _input_targets(_split_heredocs(text)[0])
+        for name, values in _arith_facts(text)[6].items():
+            for value in values:
+                if _value_may_hold_code(value, refs.setdefault(name, set())):
+                    hidden.add(name)
+    todo = list(reached)
+    while todo:  # `w=$v; eval "echo $w"` expands v's value too
+        for other in refs.get(todo.pop(), set()):
+            if other not in reached:
+                reached.add(other)
+                todo.append(other)
+    return bool(hidden & reached)
+
+
 def _dq_unescape(text: str) -> str:
     """A word as a double-quoted string hands it over: ``\\$``, ``\\```, ``\\\\`` and ``\\"`` lose their backslash,
     which the tokenizer keeps (``eval "\\$x kb"`` runs ``$x kb``). A single-quoted word keeps them: this
@@ -9024,6 +9261,10 @@ def run_escape(
             from scout.kb.hook_paths import TOO_MANY
 
             return TOO_MANY
+        # A value that may hold code, expanded into what eval or a nested shell parses: over every text the walk
+        # read, nested shells' too.
+        if outer and found is None and _eval_text_sink(_STATE["texts"] or [command]):
+            return EVAL_TEXT_FORM
         return found
     finally:
         if outer:

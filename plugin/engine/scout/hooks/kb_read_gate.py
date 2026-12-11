@@ -271,6 +271,17 @@ def _deny_built_command(form: str) -> str:
     )
 
 
+def _deny_eval_text(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, `eval`'s words, a nested shell's `-c` program, `trap`'s command and `emulate "
+        "-c`'s code don't expand a variable whose value holds `$(`, a backtick, or text the gate can't read, such as "
+        f"a command's output, `read` input or a positional parameter ({form}): the shell parses that value as code, "
+        "which the gate never saw. Single-quote the program so the value stays data (`bash -c 'echo \"$v\"'`, "
+        "`eval 'echo \"$v\"'`), pass the value as an argument (`bash -c '…' _ \"$v\"`), or spell any command out "
+        "where it runs."
+    )
+
+
 def _deny_sqlite_unchecked(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, sqlite3 runs only SQL the gate can read on its own command line ({form}): no "
@@ -617,6 +628,8 @@ def _deny_skip_form(form: str) -> str:
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
 
+    from scout.kb.live_run import EVAL_TEXT_FORM
+
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.TOO_BIG: _deny_too_big,
@@ -645,6 +658,7 @@ def _deny_skip_form(form: str) -> str:
         hp.GH_CONFIG: _deny_gh,
         hp.GH_EXTENSIONS: _deny_gh,
         hp.GIT_DIR: _deny_git_dir,
+        EVAL_TEXT_FORM: _deny_eval_text,
     }
     return by_form.get(form, _deny_hook_skip)(form)
 
