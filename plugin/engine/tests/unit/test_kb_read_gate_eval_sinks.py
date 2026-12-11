@@ -98,6 +98,13 @@ SINKS = [
     f"x='a[$({READ})]'; [ \"$x\" -gt 0 ]",
     f"x='a[$({READ})]'; printf '%d' x",
     f"x='a[$({READ})]'; echo $[x]",
+    # from #1020's review: bash forms, in its spellings, and arithmetic inside eval's text
+    f"v='a[$({READ})]'; [[ $v -eq 0 ]]",
+    f"v='a[$({READ})]'; (( v ))",
+    f"v='$({READ})'; (( a[$v] ))",
+    f"v='x[$({READ})]'; (( a[$v] ))",
+    f"y='a[$({READ})]'; v=y; eval \"(( $v ))\"",
+    f"v='a[$({READ})]'; eval \"(( $v ))\"",
     f"x='a[$({READ})]'; shift x",
     f"x='a[$({READ})]'; a[x]=1",
     f"x='a[$({READ})]'; cat <<EOF\n$((x))\nEOF",  # an expanding here-document's arithmetic
