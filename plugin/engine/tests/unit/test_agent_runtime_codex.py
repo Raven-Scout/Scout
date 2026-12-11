@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from scout.agent_runtimes import exec as rt_exec
-from scout.agent_runtimes import registry
+from scout.agent_runtimes import install, registry, run_home
 from scout.agent_runtimes.base import (
     HOOK_CAPABILITIES,
     AgentRuntime,
@@ -20,7 +21,7 @@ from scout.agent_runtimes.base import (
     RunRequest,
     caps_own_spend,
 )
-from scout.agent_runtimes.codex import DECLARED_CAPABILITIES, MARKER_WORDS, Codex
+from scout.agent_runtimes.codex import DECLARED_CAPABILITIES, DEFAULT_MODEL, MARKER_WORDS, Codex
 from scout.errors import ConfigError
 from scout.kb import hook_paths
 from scout.sandbox import launch
@@ -61,9 +62,29 @@ def _req(binary: Path, **kw: object) -> RunRequest:
         reader="autonomous",
         binary=binary,
         timeout_s=2700,
+        home=_RUN_HOME.get("home"),
     )
     base.update(kw)
     return RunRequest(**base)  # type: ignore[arg-type]
+
+
+# The run home every request gets unless a test passes its own: a run of codex never starts without one (#889).
+_RUN_HOME: dict[str, Path] = {}
+
+
+def _make_run_home(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A codex run home under the account's home (the per-test HOME, conftest), from a template install made."""
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    install.install("codex", binary=None)
+    return run_home.prepare("codex", owner_pid=os.getpid())
+
+
+@pytest.fixture(autouse=True)
+def _a_run_home(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    home = _make_run_home(monkeypatch)
+    _RUN_HOME["home"] = home
+    yield home
+    _RUN_HOME.clear()
 
 
 def test_who_it_is() -> None:
@@ -81,13 +102,25 @@ def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
     assert c.capabilities(Path("/v"), Path("/bin/true"), "0.172.0") == DECLARED_CAPABILITIES
 
 
-def test_it_isnt_registered_yet() -> None:
-    """It joins the registry with its gate translation and probe, not before (findings §8.3)."""
-    assert "codex" not in registry.ids()
-    with pytest.raises(KeyError):
-        registry.get("codex")
-    with pytest.raises(NotImplementedError):
-        Codex().default_model()
+def test_it_is_registered_as_preview_with_its_clis_own_default_model() -> None:
+    """Registered as preview; the default is codex's own first pick in ``codex debug models`` on 0.172.0."""
+    assert "codex" in registry.ids()
+    assert isinstance(registry.get("codex"), Codex)
+    assert "codex" not in registry.ANTHROPIC_RUNTIMES
+    assert Codex().default_model() == DEFAULT_MODEL == "gpt-6.2-sol"
+    assert Codex().validate_model(DEFAULT_MODEL, where="x") == DEFAULT_MODEL
+
+
+def test_registered_is_not_allowed_every_run_is_refused_until_a_probe_proves_its_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.agent_runtimes import check as rt_check
+
+    adapter = registry.get("codex")
+    monkeypatch.setattr(adapter, "locate", lambda binary=None: Path("/bin/true"))
+    monkeypatch.setattr(adapter, "version", lambda binary: "0.172.0")
+    report = rt_check.evaluate(tmp_path, adapter, reader="autonomous", mode=None, interactive=True)
+    assert report.refusal is not None and report.refusal.code == "tier_too_low"
 
 
 def test_golden_argv(tmp_path: Path) -> None:
@@ -114,7 +147,10 @@ def test_golden_argv(tmp_path: Path) -> None:
         "/scout:run-dreaming",
     )
     assert launch_.cwd == Path("/v/vault")
-    assert dict(launch_.env) == {} and launch_.env_unset == () and launch_.stdin is None
+    home = _RUN_HOME["home"]
+    env = {k: v for k, v in launch_.env.items() if k not in ("GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR")}
+    assert env == {"HOME": str(home), "CODEX_HOME": str(home / ".codex")}
+    assert launch_.env_unset == ("XDG_*",) and launch_.stdin is None
     assert "4.00" not in launch_.argv  # no spend flag: the cap is ignored
 
 
@@ -149,8 +185,23 @@ def test_the_runners_keys_never_reach_codex(tmp_path: Path) -> None:
         "ANTHROPIC_API_KEY": "a",
         "GH_TOKEN": "g",
     }
+    home = _RUN_HOME["home"]
     env = rt_exec.launch_env(c, c.headless_argv(_req(_fake(tmp_path, "exit 0"))), base)
-    assert env == {"PATH": "/usr/bin", "HOME": "/h", "SCOUT_MODE": "dreaming"}
+    env.pop("GIT_CONFIG_GLOBAL", None)  # the owner's git config, when the test's account home has one
+    env.pop("GH_CONFIG_DIR", None)
+    assert env == {"PATH": "/usr/bin", "HOME": str(home), "CODEX_HOME": str(home / ".codex"), "SCOUT_MODE": "dreaming"}
+
+
+def test_a_run_never_starts_with_the_owners_home(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="needs its own HOME"):
+        Codex().headless_argv(_req(_fake(tmp_path, "exit 0"), home=None))
+    with pytest.raises(ConfigError, match="needs its own HOME"):
+        Codex().headless_argv(_req(_fake(tmp_path, "exit 0"), home=tmp_path))
+
+
+def test_the_run_argv_is_the_launch_argv_without_its_home(tmp_path: Path) -> None:
+    c, req = Codex(), _req(_fake(tmp_path, "exit 0"))
+    assert c.run_argv(req) == c.headless_argv(req).argv
 
 
 @pytest.mark.parametrize("value", ["gpt-5.5", "GPT-5.3-codex", " o4-mini ", "codex-mini-latest", "gpt-5.6-terra"])
@@ -258,10 +309,41 @@ def test_version_of_a_missing_binary_is_none(tmp_path: Path) -> None:
         ("exit 3", None, "login"),
     ],
 )
-def test_auth_status_reads_codex_login_status(tmp_path: Path, body: str, signed_in: bool | None, mode: str) -> None:
+def test_login_status_reads_codex_login_status(tmp_path: Path, body: str, signed_in: bool | None, mode: str) -> None:
     log = tmp_path / "argv"
-    binary = _fake(tmp_path, f'echo "$@" > {log}\n{body}')
-    auth = Codex().auth_status(binary)
+    binary = _fake(tmp_path, f'echo "$@" > {log}\necho "$CODEX_HOME" >> {log}\n{body}')
+    home = _RUN_HOME["home"]
+    auth = Codex().login_status(binary, home)
     assert (auth.signed_in, auth.mode) == (signed_in, mode)
-    assert log.read_text().strip() == "login status"  # never a model turn
+    assert log.read_text().split("\n")[:2] == ["login status", str(home / ".codex")]  # never a model turn
     assert "sk-" not in auth.detail or "***" in auth.detail
+
+
+@pytest.mark.parametrize(
+    ("body", "signed_in"),
+    [
+        ('echo "Logged in using an API key - sk-***"', True),
+        ('echo "Not logged in" >&2; exit 1', False),
+        ("exit 3", None),
+    ],
+)
+def test_auth_status_asks_a_throwaway_clone_of_the_template(tmp_path: Path, body: str, signed_in: bool | None) -> None:
+    """Never the owner's ~/.codex: codex is asked in a clone of the template, removed after."""
+    log = tmp_path / "codex_home"
+    binary = _fake(tmp_path, f'echo "$CODEX_HOME" > {log}\n{body}')
+    run_home.remove(_RUN_HOME["home"], "codex")
+    auth = Codex().auth_status(binary)
+    assert (auth.signed_in, auth.mode) == (signed_in, "per-run home")
+    asked = Path(log.read_text().strip())
+    assert asked.name == ".codex" and asked.parent.parent == run_home.runs_dir("codex") and not asked.exists()
+    assert list(run_home.runs_dir("codex").iterdir()) == []
+
+
+def test_auth_status_without_a_template_is_signed_out(tmp_path: Path) -> None:
+    import shutil
+
+    run_home.remove(_RUN_HOME["home"], "codex")
+    shutil.rmtree(run_home.template_dir("codex"))
+    ran = tmp_path / "ran"
+    auth = Codex().auth_status(_fake(tmp_path, f"touch {ran}"))
+    assert auth.signed_in is False and "install codex" in auth.detail and not ran.exists()

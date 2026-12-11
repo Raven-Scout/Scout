@@ -107,8 +107,14 @@ def hook_command(scoutctl: Path) -> str:
     return gate_io.deny_fallback_command(entry, deny_json(FALLBACK_REASON))
 
 
+# The key Scout owns in the hooks file. Codex reads hooks only from ``hooks``, so in a run template (Scout's own
+# folder, ``agent-runtime install codex``) Scout owns that whole key; any other top-level key is kept.
+HOOK_KEY = "hooks"
+
+
 def gate_config(ctx: GateContext) -> list[GeneratedFile]:
-    """The PreToolUse hook for ``~/.codex/hooks.json``: every tool (no matcher), Scout's entry, a 30 s timeout."""
+    """The PreToolUse hook for ``<home>/.codex/hooks.json``: every tool (no matcher), Scout's entry, a 30 s timeout.
+    ``home`` is a run template's (``install``) or the probe's throwaway home, never the owner's own."""
     entry = {"hooks": [{"type": "command", "command": hook_command(ctx.scoutctl), "timeout": HOOK_TIMEOUT_S}]}
-    content = json.dumps({"hooks": {EVENT: [entry]}}, indent=2) + "\n"
-    return [GeneratedFile(path=ctx.home / ".codex" / "hooks.json", marker="scout", content=content)]
+    content = json.dumps({HOOK_KEY: {EVENT: [entry]}}, indent=2) + "\n"
+    return [GeneratedFile(path=ctx.home / ".codex" / "hooks.json", marker=HOOK_KEY, content=content)]

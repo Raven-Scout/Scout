@@ -1,6 +1,12 @@
 """``scoutctl agent-runtime install <runtime> [--check]`` (plan 2C.4): a per-run-home runtime's template, made and
 checked by the owner, outside any run.
 
+For ``codex`` and ``gemini`` (#889) it is steps 1, 3 and 4 below, with no first start: the folder, private;
+:data:`run_home.PRUNE`'s entries removed; and Scout's ``hooks`` key in the template's ``.codex/hooks.json`` or
+``.gemini/settings.json`` (``codex_gate.gate_config``, ``gemini_gate.gate_config``), every other key kept. Never the
+owner's own ``~/.codex`` or ``~/.gemini``. A run's codex finds its sign-in in the clone's ``.codex`` (``CODEX_HOME``)
+and a run's gemini in the clone's ``.gemini``: the owner signs the template in once (docs/runtimes.md).
+
 Every scheduled agy run gets a ``HOME`` cloned from ``~/.scout-agent-homes/antigravity/template``
 (:mod:`scout.agent_runtimes.run_home`). ``install`` makes that template:
 
@@ -41,8 +47,10 @@ from scout.agent_runtimes import oneshot, run_home
 from scout.agent_runtimes.base import GateContext
 
 # The runtimes `install` makes a template for: those that run in a per-run HOME.
-INSTALLABLE: tuple[str, ...] = ("antigravity",)
-# The first start, as arguments to the CLI: no model turn, no sign-in wait (2C.4 spike, agy 1.5.25).
+INSTALLABLE: tuple[str, ...] = ("antigravity", "codex", "gemini")
+# The first start, as arguments to the CLI: no model turn, no sign-in wait (2C.4 spike, agy 1.5.25). Only agy needs
+# one: Codex CLI and Gemini CLI write their state on their own first run, and a run starts with no first-start files
+# missing (#889). Their templates hold only Scout's hooks until the owner signs one in.
 FIRST_START_ARGV: Mapping[str, tuple[str, ...]] = {"antigravity": ("models",)}
 # What a first start leaves, relative to the home; a template without them makes every run fail (agy exits 1 on a
 # first start the run profile denies).
@@ -108,6 +116,14 @@ def translator(runtime_id: str) -> ModuleType:
         from scout.agent_runtimes import antigravity_gate
 
         return antigravity_gate
+    if runtime_id == "codex":
+        from scout.agent_runtimes import codex_gate
+
+        return codex_gate
+    if runtime_id == "gemini":
+        from scout.agent_runtimes import gemini_gate
+
+        return gemini_gate
     raise InstallError(f"Scout has nothing to install for the {runtime_id!r} runtime")
 
 
@@ -213,12 +229,16 @@ def links(runtime_id: str, template: Path) -> list[str]:
 
 def _missing_first_start(runtime_id: str, template: Path) -> list[str]:
     return [
-        rel for rel in FIRST_START_FILES[runtime_id] if (template / rel).is_symlink() or not (template / rel).is_file()
+        rel
+        for rel in FIRST_START_FILES.get(runtime_id, ())
+        if (template / rel).is_symlink() or not (template / rel).is_file()
     ]
 
 
 def _leftovers(runtime_id: str, template: Path) -> list[str]:
-    return [rel for rel in run_home.PRUNE[runtime_id] if (template / rel).exists() or (template / rel).is_symlink()]
+    return [
+        rel for rel in run_home.PRUNE.get(runtime_id, ()) if (template / rel).exists() or (template / rel).is_symlink()
+    ]
 
 
 def _write_hooks(runtime_id: str, template: Path, scoutctl: Path) -> list[str]:

@@ -6,9 +6,10 @@ counterpart of agy's 2A plus the parts of 2B that need no model. Gemini CLI is n
 logins moved to agy on 2026-06-18, and Gemini CLI now runs on a paid Gemini API key, Vertex AI or a Code Assist
 Standard/Enterprise licence (spec §3.2).
 
-It isn't registered (``registry._FACTORIES``), so no run can choose it. It joins the registry with its gate
-translation (a managed block in ``~/.gemini/settings.json``, owned by the same installer as agy's
-``~/.gemini/config`` block) and the fake-endpoint probe through ``GOOGLE_GEMINI_BASE_URL``.
+It is registered as preview (``registry._FACTORIES``), so a slot can name it and ``check`` judges it, with its
+CLI's own default model. Registered is not allowed: until a probe proves its hooks for a version and Scout installs
+them where its runs load them, ``capabilities`` is the declared set and every run is refused (``tier_too_low``,
+spec §8.3 rule 4), as for agy.
 
 What a run would look like, from Phase 0 (§2.2) and ``gemini --help`` on 0.71.1 (findings §8.2):
 
@@ -22,6 +23,11 @@ What a run would look like, from Phase 0 (§2.2) and ``gemini --help`` on 0.71.1
   already protected; :meth:`Gemini.sandbox_paths` protects every other ``.env`` it reads in a gemini run. The read
   gate's side of it lands with the gate translation, before registration (findings §8.3).
 - No spend flag, so its runs get the timeout and the daily token ceiling by default (spec §8.6).
+- **Each run gets a ``HOME`` of its own** (#889, :mod:`scout.agent_runtimes.run_home`), cloned from
+  ``~/.scout-agent-homes/gemini/template``: never the owner's ``~/.gemini``, its transcripts, its sign-in or its
+  settings. ``scoutctl agent-runtime install gemini`` makes the template with Scout's hooks in its
+  ``.gemini/settings.json``, and the owner signs it in once (a sign-in method in that file, and its key in the
+  template's ``.gemini/.env``, docs/runtimes.md).
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ import subprocess
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
+from scout.agent_runtimes import run_home
 from scout.agent_runtimes.base import (
     Capability,
     Failure,
@@ -98,7 +105,20 @@ _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS)
 _AUTH_RE = re.compile(AUTH_PATTERNS)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 
-_NO_DEFAULT = "the gemini adapter has no default model yet: it is chosen when the adapter is registered, never guessed"
+# Gemini CLI's own default: ``auto`` lets the CLI route each turn between its models. Read signed out: to be checked
+# with a signed-in gemini.
+DEFAULT_MODEL = "auto"
+
+# What auth_status says of a run home: the runners' check refuses a run while the recorded answer is signed out
+# (check.py, ``signed_out``).
+RUN_HOME_AUTH_MODE = "per-run home"
+RUN_HOME_NO_TEMPLATE = "no run template yet (scoutctl agent-runtime install gemini)"
+RUN_HOME_NO_METHOD = (
+    "the run template has no sign-in method (security.auth.selectedType in its .gemini/settings.json, docs/runtimes.md)"
+)
+# XDG_* would point git and gh at the owner's config folders past the home a run is given: they find it through
+# run_home.account_config_env instead, as agy's runs do.
+HOME_ENV_UNSET: tuple[str, ...] = ("XDG_*",)
 
 
 def _home(env: Mapping[str, str]) -> Path:
@@ -179,8 +199,31 @@ class Gemini:
         return m.group(0) if m else None
 
     def auth_status(self, binary: Path) -> RuntimeAuth:
-        """Unknown without starting gemini: it has no status command, and its key may be in a ``.env``."""
-        return RuntimeAuth(signed_in=None, mode="key", detail="API key, Vertex or Code Assist (not checked yet)")
+        """Whether a run's ``HOME`` can sign in, from the template's files alone: gemini has no status command.
+
+        No template is signed out, and so is one whose ``.gemini/settings.json`` names no sign-in method
+        (``security.auth.selectedType``): gemini exits 41 without one. With one, it can't tell without a model turn
+        (its key may be in a ``.env``, or expired). Never the owner's own ``~/.gemini``, which a run doesn't use."""
+        import json
+
+        template = run_home.template_dir(self.id)
+        if template.is_symlink() or not template.is_dir():
+            return RuntimeAuth(signed_in=False, mode=RUN_HOME_AUTH_MODE, detail=RUN_HOME_NO_TEMPLATE)
+        settings = template / HOME_DIR_REL / "settings.json"
+        try:
+            loaded = json.loads(settings.read_text(encoding="utf-8")) if not settings.is_symlink() else None
+        except (OSError, UnicodeDecodeError, ValueError):
+            loaded = None
+        auth = loaded.get("security", {}).get("auth", {}) if isinstance(loaded, dict) else {}
+        method = auth.get("selectedType") if isinstance(auth, dict) else None
+        if not isinstance(method, str) or not method:
+            return RuntimeAuth(signed_in=False, mode=RUN_HOME_AUTH_MODE, detail=RUN_HOME_NO_METHOD)
+        return RuntimeAuth(signed_in=None, mode=RUN_HOME_AUTH_MODE, detail=f"{method[:40]} (not checked without a run)")
+
+    def run_env(self, home: Path) -> dict[str, str]:
+        """What a run's gemini is given on top of ``exec.launch_env``'s allowlist: ``HOME`` in the run home, and the
+        owner's git and gh config (``run_home.account_config_env``)."""
+        return {"HOME": str(home), **run_home.account_config_env(self.id)}
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
         """The declared set until the fake-endpoint probe can prove the hook capabilities for a version."""
@@ -196,7 +239,7 @@ class Gemini:
         raise ConfigError(f"{where}: model {value!r} isn't a Gemini CLI model ({', '.join(ALIASES)}, or a gemini-… id)")
 
     def default_model(self) -> str:
-        raise NotImplementedError(_NO_DEFAULT)
+        return DEFAULT_MODEL
 
     def known_models(self) -> tuple[str, ...]:
         return ALIASES
@@ -205,16 +248,32 @@ class Gemini:
 
     def headless_argv(self, req: RunRequest) -> Launch:
         """``gemini --prompt=PROMPT --output-format stream-json --approval-mode yolo --skip-trust --sandbox=false
-        --model=MODEL``, run in the vault. ``budget_cap`` is ignored (no spend flag).
+        --model=MODEL``, run in the vault with ``HOME`` set to the run's own (``req.home``). ``budget_cap`` is
+        ignored (no spend flag).
 
-        The environment is ``exec.launch_env``'s allowlist: no ``GEMINI_*``, ``GOOGLE_*`` key, endpoint or
-        credential from the runner reaches gemini, so it signs in from the owner's own ``~/.gemini``."""
+        The rest of the environment is ``exec.launch_env``'s allowlist: no ``GEMINI_*``, ``GOOGLE_*`` key, endpoint
+        or credential from the runner reaches gemini, so it signs in from the run home's ``.gemini``, cloned from
+        the template. A request with no run home, or one that isn't a run home, is a ConfigError: gemini never
+        starts with the owner's ``~/.gemini``."""
+        if req.home is None:
+            raise ConfigError(
+                f"a gemini run needs its own HOME ({run_home.ENV}; `scoutctl agent-runtime home prepare`)"
+            )
+        try:
+            home = run_home.check(req.home, self.id)
+        except run_home.RunHomeError as e:
+            raise ConfigError(f"a gemini run needs its own HOME: {e}") from e
+        return Launch(argv=self.run_argv(req), env=self.run_env(home), cwd=req.vault, env_unset=HOME_ENV_UNSET)
+
+    def run_argv(self, req: RunRequest) -> tuple[str, ...]:
+        """The run's argv (see :meth:`headless_argv`) without its ``HOME`` rule. Only for the free gate probe
+        (``hook_probe``), which runs gemini against a fake model in a throwaway home of its own: a run always goes
+        through :meth:`headless_argv`."""
         binary = req.binary or self.locate(None)
         if binary is None:
             raise FileNotFoundError("gemini not found (pass --bin, or install Gemini CLI)")
         model = self.validate_model(req.model, where="the run's model")
-        argv = (str(binary), f"--prompt={req.prompt}", *RUN_FLAGS, f"--model={model}")
-        return Launch(argv=argv, cwd=req.vault)
+        return (str(binary), f"--prompt={req.prompt}", *RUN_FLAGS, f"--model={model}")
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
         """By gemini's exit code first (41 auth), then its text: transient, auth, quota, else other."""
@@ -243,9 +302,13 @@ __all__ = [
     "ALIASES",
     "AUTH_PATTERNS",
     "DECLARED_CAPABILITIES",
+    "DEFAULT_MODEL",
     "HOME_DIR_REL",
     "MARKER_WORDS",
     "RUN_FLAGS",
+    "RUN_HOME_AUTH_MODE",
+    "RUN_HOME_NO_METHOD",
+    "RUN_HOME_NO_TEMPLATE",
     "TRANSIENT_PATTERNS",
     "USAGE_LIMIT_PATTERNS",
     "Gemini",

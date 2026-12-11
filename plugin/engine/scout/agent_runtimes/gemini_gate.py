@@ -206,6 +206,14 @@ def hooks_block(scoutctl: Path) -> dict[str, Any]:
     return {EVENT: [{"matcher": "*", "hooks": [hook]}]}
 
 
+# The key Scout owns in settings.json. Gemini CLI reads hooks only from ``hooks``, so in a run template (Scout's own
+# folder, ``agent-runtime install gemini``) Scout owns that whole key; every other setting (the sign-in's
+# ``security.auth``) is the owner's and kept.
+HOOK_KEY = "hooks"
+
+
 def gate_config(ctx: GateContext) -> list[GeneratedFile]:
-    content = json.dumps({"hooks": hooks_block(ctx.scoutctl)}, indent=2) + "\n"
-    return [GeneratedFile(path=ctx.home / HOME_DIR_REL / "settings.json", marker="scout", content=content)]
+    """Scout's ``BeforeTool`` hook in ``<home>/.gemini/settings.json``. ``home`` is a run template's (``install``) or
+    the probe's throwaway home, never the owner's own."""
+    content = json.dumps({HOOK_KEY: hooks_block(ctx.scoutctl)}, indent=2) + "\n"
+    return [GeneratedFile(path=ctx.home / HOME_DIR_REL / "settings.json", marker=HOOK_KEY, content=content)]
