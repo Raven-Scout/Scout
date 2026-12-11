@@ -383,7 +383,7 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
     }
 
     /// "Release review" -> "release-review".
-    private static func slugified(_ text: String) -> String {
+    static func slugified(_ text: String) -> String {
         text.lowercased()
             .replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))

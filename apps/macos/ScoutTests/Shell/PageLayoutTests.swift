@@ -199,7 +199,7 @@ struct PageLayoutTests {
         #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
         #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
         #expect(nodes.shows("Needs your attention"), "files missing:\n\(dump)")
-        #expect(nodes.contains { $0.label == "Prep for Planning with Alex" }, "prep link missing:\n\(dump)")
+        #expect(nodes.contains { $0.label == "Planning with Alex, 09:00, open the meeting" }, "meeting row missing:\n\(dump)")
         #expect(nodes.shows("No prep file"), "row without prep missing:\n\(dump)")
         // Only in the cards: the list draws no Meetings or Scout Digest section, not even a folded header
         // line (`SectionView` draws a section's title in capitals; the card titles are not).

@@ -127,6 +127,30 @@ struct BriefingLayoutTests {
         #expect(BriefingRail.Content.empty == BriefingRail.Content(sections: []))
     }
 
+    @Test func aMeetingRowNamesItselfForVoiceOver() {
+        let row = MeetingRow(id: 0, time: "09:30", name: "**Platform** standup", prepNote: "platform-standup/2026-12-09",
+                             status: "upcoming")
+        #expect(BriefingRail.MeetingsCard.rowLabel(row) == "Platform standup, 09:30, open the meeting")
+    }
+
+    @Test func aRowOpensWhenItHasAPrepLinkOrAFileFoundByItsName() {
+        let linked = MeetingRow(id: 0, time: "09:30", name: "Platform standup", prepNote: "platform-standup/2026-12-09",
+                                status: "upcoming")
+        let bare = MeetingRow(id: 1, time: "14:00", name: "Client check-in", prepNote: nil, status: "")
+        let found = MeetingRow(id: 2, time: "15:00", name: "Design review", prepNote: nil, status: "")
+        let content = BriefingRail.Content(meetings: nil, digest: nil)
+            .withMeetingFiles(spaces: [0: "work", 2: "work"],
+                              files: [2: "knowledge-base/work/meetings/design-review/2026-12-09.md"])
+        #expect(content.meetingSpaces == [0: "work", 2: "work"])
+        #expect(content.opens(linked))
+        #expect(!content.opens(bare))
+        #expect(content.opens(found))
+        #expect(content.ref(for: bare) == nil)
+        #expect(content.ref(for: linked)?.target == "platform-standup/2026-12-09")
+        #expect(content.ref(for: found)?.target == "knowledge-base/work/meetings/design-review/2026-12-09.md")
+        #expect(content.ref(for: found)?.name == "Design review")
+    }
+
     @Test func aCardWithNothingToShowIsNotDrawn() {
         let emptyMeetings = Self.section(.meetings, title: "Meetings")
         let emptyDigest = Self.section(.digest, title: "Scout Digest — Dec 9 (14:05)")

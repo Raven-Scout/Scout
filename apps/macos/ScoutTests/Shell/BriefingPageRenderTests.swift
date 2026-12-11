@@ -288,6 +288,83 @@ struct BriefingPageRenderTests {
         #expect(!nodes.shows("No meeting file matches"), "\(dump)")
     }
 
+    // MARK: The rail's meeting rows
+
+    /// A day whose Meetings table has a row with a prep link, one with an empty Prep cell and no file, and one
+    /// with an empty Prep cell whose file the name and the day find.
+    private func meetingRowsVault(now: Date) async throws -> SmokeVault {
+        let today = ActionItemsDay.stem(for: now)
+        let vault = try await vault("""
+            # Day
+
+            ## 🔴 Urgent
+            - [ ] [#XI7391] Reply to Priya
+
+            ## 📅 Meetings
+
+            | Time | Meeting | Prep | Status |
+            |------|---------|------|--------|
+            | 09:30 | Platform standup | [[platform-standup/\(today)|prep]] | upcoming |
+            | 11:00 | Client check-in |  | tentative |
+            | 15:00 | Design review |  | confirmed |
+
+            """, today: now)
+        for slug in ["platform-standup", "design-review"] {
+            let file = vault.root.appendingPathComponent("knowledge-base/work/meetings/\(slug)/\(today).md")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try "# \(slug)\n\nAsk Alex about PROJ-1234.\n".write(to: file, atomically: true, encoding: .utf8)
+        }
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        return vault
+    }
+
+    /// The rail's rows once the files have been looked for (the space chip shows).
+    private func railNodes(_ vault: SmokeVault, now: Date) async -> [AccessibilityTree.Node] {
+        let tree = await LiveAccessibilityTree(view(vault, route: nil, startingOn: now, now: now),
+                                               size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        return await tree.nodes(until: { nodes in
+            nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Design review") && $0.value == "Work" }
+        }, timeout: .seconds(10))
+    }
+
+    @Test func aMeetingRowIsOneButton() async throws {
+        let now = ActionItemsDay.today()
+        let vault = try await meetingRowsVault(now: now); defer { vault.tearDown() }
+        let nodes = await railNodes(vault, now: now)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let label = BriefingRail.MeetingsCard.rowLabel(
+            MeetingRow(id: 0, time: "09:30", name: "Platform standup", prepNote: "x", status: "upcoming"))
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == label }, "no row button:\n\(dump)")
+        #expect(!nodes.contains { $0.label.hasPrefix("Prep for ") }, "the Prep button is still there:\n\(dump)")
+        // One element per row: the Prep text and the chip are inside the button, not buttons of their own.
+        #expect(!nodes.contains { $0.role == "AXButton" && ($0.label == "Prep" || $0.label == "Space Work") },
+                "\(dump)")
+    }
+
+    @Test func aRowWithoutPrepIsNotAButton() async throws {
+        let now = ActionItemsDay.today()
+        let vault = try await meetingRowsVault(now: now); defer { vault.tearDown() }
+        let nodes = await railNodes(vault, now: now)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("No prep file"), "\(dump)")
+        #expect(nodes.shows("Client check-in"), "\(dump)")
+        #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Client check-in") }, "\(dump)")
+        // No Prep link, but the name and the day find its file: that row opens it.
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Design review, 15:00, open the meeting" },
+                "\(dump)")
+    }
+
+    @Test func aRowShowsItsSpace() async throws {
+        let now = ActionItemsDay.today()
+        let vault = try await meetingRowsVault(now: now); defer { vault.tearDown() }
+        let nodes = await railNodes(vault, now: now)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let standup = nodes.first { $0.role == "AXButton" && $0.label.hasPrefix("Platform standup") }
+        #expect(standup?.value == "Work", "\(dump)")
+    }
+
     /// A meeting of another day: its name, then its day in the reader's locale, as the prototype's trail.
     @Test func anEarlierMeetingIsNamedByItsDay() async throws {
         let now = ActionItemsDay.today()

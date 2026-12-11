@@ -76,6 +76,8 @@ struct ActionItemsView: View {
     @State private var railBeside = false
     /// The rail's meetings and digest, rebuilt only when the document changes (`refreshRail`).
     @State var railContent = BriefingRail.Content.empty
+    /// The read of the meeting rows' files (`refreshRail`): cancelled when the document changes again.
+    @State private var railFilesTask: Task<Void, Never>?
     /// Whether the header is folded to one row: set only from the list's scroll offset, as a boolean
     /// (`BriefingHeaderModel.isCollapsed`), so scrolling redraws the page once per fold and not per pixel.
     @State private var headerCollapsed = false
@@ -151,6 +153,7 @@ struct ActionItemsView: View {
         // keeps it, and the pages share it.
         .onDisappear {
             writes.context = nil
+            railFilesTask?.cancel()
             // Its meeting pages' editors save as when their pages leave the stack (`BriefingStackPages`).
             BriefingStackPages.stackGone(editors: meetingEditors)
         }
@@ -360,18 +363,38 @@ struct ActionItemsView: View {
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         guard railContent.hasContent else { return nil }
         return BriefingRail(content: railContent, day: displayedDate, today: today(),
-                            openMeeting: { row in MeetingRef(row: row).map { push(.meeting($0)) } },
+                            openMeeting: { row in railContent.ref(for: row).map { push(.meeting($0)) } },
                             openDigestNote: openNote,
                             openDigest: { push(.digest) }, openPage: openPage)
     }
 
     /// Works out what the rail draws from the loaded document, once per document rather than per body pass.
     private func refreshRail() {
+        railFilesTask?.cancel()
+        railFilesTask = nil
         guard case .loaded(let doc) = docService.state else {
             railContent = .empty
             return
         }
-        railContent = BriefingRail.Content(sections: doc.sections)
+        var fresh = BriefingRail.Content(sections: doc.sections)
+        // What was found stays until the new read lands, when the rows are the same.
+        if fresh.meetingRows == railContent.meetingRows {
+            fresh = fresh.withMeetingFiles(spaces: railContent.meetingSpaces, files: railContent.meetingFiles)
+        }
+        railContent = fresh
+        let rows = fresh.meetingRows
+        guard !rows.isEmpty else { return }
+        // The rows' files and spaces are a few file checks each: read off the main actor, never in `body`.
+        let stem = ActionItemsDay.stem(for: displayedDate)
+        let directory = scoutDirectory
+        railFilesTask = Task { @MainActor in
+            let read = Task.detached(priority: .userInitiated) {
+                BriefingRail.Content.lookup(rows: rows, day: stem, scoutDirectory: directory)
+            }
+            let found = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+            guard !Task.isCancelled, let found, railContent.meetingRows == rows else { return }
+            railContent = railContent.withMeetingFiles(spaces: found.spaces, files: found.files)
+        }
     }
 
     @ViewBuilder

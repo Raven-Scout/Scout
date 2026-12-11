@@ -877,8 +877,8 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a meeting's Prep link on the rail opens the meeting on the stack, not in the Knowledge Base")
-    func aMeetingPrepLinkOpensOnTheStack() async throws {
+    @Test("a meeting row on the rail opens the meeting page on the stack, not in the Knowledge Base")
+    func aMeetingRowOpensTheMeetingPage() async throws {
         try await KeyWindowGate.run {
             // One clock for the file, the view and the link, so midnight cannot fall between them.
             let now = ActionItemsDay.today()
@@ -908,7 +908,8 @@ extension FocusContainerWindowTests {
             let window = try await open(pageBriefing(vault, box, route: nil, startingOn: now, now: { now }),
                                         width: 1100, height: 700)
             defer { window.close() }
-            try #require(try await clickButton("Prep for Platform standup", in: window), "no Prep link on the rail")
+            try #require(try await clickButton("Platform standup, 09:30, open the meeting", in: window),
+                         "no meeting row on the rail")
             var nodes: [AccessibilityTree.Node] = []
             for _ in 0..<10 {
                 nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
@@ -930,6 +931,72 @@ extension FocusContainerWindowTests {
             // Only the file, found and read, has this part.
             #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Suggested Talking Points" },
                     "the page did not read the meeting file:\n\(dump)")
+            for text in ["Prep", "Notes", "Synthesis"] {
+                #expect(nodes.shows(text), "\(text) missing from the meeting page:\n\(dump)")
+            }
+        }
+    }
+
+    @Test("a meeting row on an earlier day's page opens that day's meeting file, whose Notes take text")
+    func anEarlierDaysMeetingOpensThatDaysFile() async throws {
+        try await KeyWindowGate.run {
+            let now = ActionItemsDay.today()
+            let yesterday = try #require(Calendar.current.date(byAdding: .day, value: -1, to: now))
+            let day = ActionItemsDay.stem(for: yesterday)
+            let (vault, _, box) = try await pageVault("""
+                # Day
+
+                ## 🔴 Urgent
+                - [ ] [#XI7391] Reply to Priya
+
+                ## 📅 Meetings
+
+                | Time | Meeting | Prep | Status |
+                |------|---------|------|--------|
+                | 09:30 | Platform standup | [[platform-standup/\(day)|prep]] | done |
+
+                """, today: yesterday)
+            defer { vault.tearDown() }
+            let file = vault.root.appendingPathComponent("knowledge-base/work/meetings/platform-standup/\(day).md")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try "# Platform standup\n\n## Prep\n\n### Suggested Talking Points\n- Ask Alex about PROJ-1234.\n"
+                .write(to: file, atomically: true, encoding: .utf8)
+            await vault.state.knowledgeBaseService.reparseAndWait()
+            let window = try await open(pageBriefing(vault, box, route: nil, startingOn: yesterday, now: { now }),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Platform standup, 09:30, open the meeting", in: window),
+                         "no meeting row on the earlier day's rail")
+            var nodes: [AccessibilityTree.Node] = []
+            for _ in 0..<15 {
+                nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if nodes.contains(where: { $0.identifier == MeetingPage.notesEditorID }) { break }
+                try await settle(100)
+            }
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "no page:\n\(dump)")
+            let onRow = nodes.filter { abs($0.frame.midY - back.frame.midY) < 6 }
+                .map { $0.label.isEmpty ? $0.value : $0.label }
+            let daily = try #require(onRow.firstIndex(of: "Daily Briefing"), "no root crumb:\n\(dump)")
+            let name = try #require(onRow[daily...].firstIndex(of: "Platform standup"), "\(dump)")
+            #expect(onRow.count > name + 1, "the crumbs do not end in the day:\n\(dump)")
+            #expect(!onRow.contains("Meetings today"), "\(dump)")
+            // The meeting file is editable though the day is read only: the Notes area takes text.
+            func find(_ view: NSView) -> NSTextView? {
+                if let text = view as? NSTextView, text.accessibilityIdentifier() == MeetingPage.notesEditorID {
+                    return text
+                }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            let host = try #require(window.contentView)
+            let notes = try #require(find(host), "no Notes area:\n\(dump)")
+            let took = window.makeFirstResponder(notes)
+            try #require(took, "the Notes area did not take the keys")
+            try await settle(300)
+            WindowEvents.type("Sam owns the follow-up", in: window)
+            let typed = try await eventually { notes.string.contains("Sam owns the follow-up") }
+            #expect(typed, "the Notes did not take the text: \(notes.string)")
         }
     }
 
