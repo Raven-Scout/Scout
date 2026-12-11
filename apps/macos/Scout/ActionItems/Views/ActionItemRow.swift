@@ -127,6 +127,7 @@ struct ActionItemRow: View {
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     @Environment(\.actionItemsKeyboard) private var keyboard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.briefingRowFacts) private var briefingRowFacts
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
@@ -283,6 +284,12 @@ struct ActionItemRow: View {
                         .help("Workstream #\(topic)")
                 }
                 status
+                if let tag = task.shortPrefix, let change = briefingRowFacts.changes[tag] {
+                    switch change {
+                    case .new: DSPill("New today", tone: .accent)
+                    case .changed: DSPill("Changed today", tone: .accent)
+                    }
+                }
             }
             // The quick actions are drawn first and keep their width; the meta texts take what is left.
             .frame(maxWidth: .infinity, minHeight: selection == nil ? QuickActionsPicture.box.height : 0,

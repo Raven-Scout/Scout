@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Scout
 
@@ -50,4 +51,36 @@ struct ActionItemRowTests {
         #expect(ActionItemRow.tap(selecting: false) == .open)
         #expect(ActionItemRow.tap(selecting: true) == .toggleSelection)
     }
+
+    private func rowText(_ changes: [String: DayChange]) async throws -> String {
+        let text = "# Day\n## 🟡 To Do\n- [ ] [#XI7391] Review the draft"
+        let doc = try ActionItemsParser.parse(text: text,
+            sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-08.md"), sourceBytes: text.utf8.count)
+        let task = try #require(doc.sections.first?.tasks.first)
+        let nodes = await AccessibilityTree.nodes(of:
+            ActionItemRow(task: task, kind: .todo, displayedDate: SmokeFixtures.day,
+                          scoutDirectory: URL(fileURLWithPath: "/tmp"), selection: nil,
+                          onOp: { _ in }, open: {})
+                .environment(\.briefingRowFacts, BriefingRowFacts(changes: changes))
+                .environment(\.calendar, BriefingNoteWindow.calendar)
+                .environment(\.locale, Locale(identifier: "en_US")))
+        return nodes.map { $0.label + " " + $0.value }.joined(separator: "\n")
+    }
+
+    @Test func aNewRowSaysNewToday() async throws {
+        let text = try await rowText(["XI7391": .new])
+        #expect(text.contains("New today"))
+        #expect(!text.contains("Changed today"))
+        let plain = try await rowText([:])
+        #expect(plain.contains("Review the draft"))
+        #expect(!plain.contains("New today"))
+        #expect(!plain.contains("Changed today"))
+    }
+
+    @Test func aChangedRowSaysChangedToday() async throws {
+        let text = try await rowText(["XI7391": .changed])
+        #expect(text.contains("Changed today"))
+        #expect(!text.contains("New today"))
+    }
+
 }

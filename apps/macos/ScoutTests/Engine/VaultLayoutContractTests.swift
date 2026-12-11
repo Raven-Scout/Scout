@@ -44,6 +44,7 @@ struct VaultLayoutContractTests {
         #expect(p["research_queue_dir"] == VaultLayout.researchQueueDir)
         #expect(p["meetings_registry"] == VaultLayout.meetingsRegistry)
         #expect(p["action_items_dir"] == VaultLayout.actionItemsDir)
+        #expect(p["action_items_archive_dir"] == VaultLayout.actionItemsArchiveDir)
         #expect(p["context_notes_dir"] == VaultLayout.contextNotesDir)
         #expect(p["reports_dir"] == VaultLayout.reportsDir)
         #expect(p["inbox"] == VaultLayout.inbox)

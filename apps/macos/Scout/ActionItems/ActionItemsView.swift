@@ -55,6 +55,9 @@ struct ActionItemsView: View {
     @State var navigableRows: [ActionItemsKeyboardContext.Row] = []
     @State private var commentEditorFocused = false
     @State private var openRequest: ActionItemsKeyboardContext.OpenRequest?
+    /// Loaded after publication, with the previous parse retained across rewrites of today.
+    @State private var rowFacts = BriefingRowFacts.none
+    @State private var previousDayCache = DayChanges.PreviousCache()
     /// Workstream names by tag (upper-cased), from `topics.md` and `topic-names.md`: read once per reparse
     /// for the whole list, never per row.
     @State private var workstreamNames: [String: String] = [:]
@@ -211,12 +214,54 @@ struct ActionItemsView: View {
             if focused, stack.top != nil { listFocused = false }
         }
         .onChange(of: homeRequest) { _, _ in stack.popToList() }
+        // The published document is already on screen before the previous day's blocking read begins.
+        .task(id: rowFactsRequest) {
+            await loadRowFacts()
+        }
         // On each reparse, as the action item page and the Workstreams view read them.
         .task(id: docService.revision) {
             let topics = await TopicsFileLoader.loadInBackground(from: actionItemsDirectory)
             guard !Task.isCancelled else { return }
             workstreamNames = ActionItemRow.workstreamNames(topics)
         }
+    }
+
+    private func loadRowFacts() async {
+        rowFacts = .none
+        guard case .loaded(let document) = docService.state,
+              displayedDate == today(), document.date == displayedDate else { return }
+        let day: Date = displayedDate
+        let currentDay: Date = today()
+        let directory: URL = scoutDirectory
+        let cache: DayChanges.PreviousCache = previousDayCache
+        let read: Task<(BriefingRowFacts, DayChanges.PreviousCache), Never> = Task.detached(priority: .utility) {
+            var updatedCache: DayChanges.PreviousCache = cache
+            let changes: [String: DayChange] = DayChanges.load(
+                today: document, day: day, scoutDirectory: directory,
+                timeZone: .current, now: currentDay, cache: &updatedCache)
+            let facts: BriefingRowFacts = BriefingRowFacts(changes: changes)
+            return (facts, updatedCache)
+        }
+        let result: (BriefingRowFacts, DayChanges.PreviousCache) = await read.value
+        guard !Task.isCancelled else { return }
+        rowFacts = result.0
+        previousDayCache = result.1
+    }
+
+    /// Source identity and size key the read after publication. Revision also covers same-size rewrites.
+    private struct RowFactsRequest: Equatable {
+        let sourceURL: URL?
+        let sourceBytes: Int
+        let revision: Int
+        let displayed: Date
+        let today: Date
+    }
+
+    private var rowFactsRequest: RowFactsRequest {
+        let document: ActionItemsDocument?
+        if case .loaded(let loaded) = docService.state { document = loaded } else { document = nil }
+        return RowFactsRequest(sourceURL: document?.sourceURL, sourceBytes: document?.sourceBytes ?? 0,
+                               revision: docService.revision, displayed: displayedDate, today: today())
     }
 
     /// Opens the page of the action item `id` names in the shown day, archive groups included: a row's
@@ -239,6 +284,7 @@ struct ActionItemsView: View {
                 BriefingFilterStrip(filter: $filter, view: $displayProfile.currentView)
             }
             content
+                .environment(\.briefingRowFacts, displayedDate == today() ? rowFacts : .none)
                 .environment(\.actionItemsWritesEnabled,
                              Self.writesEnabled(envCheck.result, displayed: displayedDate, today: today()))
         }

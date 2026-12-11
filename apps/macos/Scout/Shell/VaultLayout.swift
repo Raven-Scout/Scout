@@ -32,6 +32,7 @@ nonisolated enum VaultLayout {
 
     // Generated and user input
     static let actionItemsDir = "action-items"
+    static let actionItemsArchiveDir = "action-items/archive"
     static let contextNotesDir = "action-items/context"
     static let reportsDir = "reports"
     static let inbox = "inbox/inbox.md"
