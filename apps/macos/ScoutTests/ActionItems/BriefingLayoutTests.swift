@@ -88,7 +88,7 @@ struct BriefingLayoutTests {
     @Test func theMeetingsTitleNamesAnotherDay() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-        let today = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 9)))
+        let today = try #require(calendar.date(from: DateComponents(year: 2024, month: 3, day: 5)))
         let yesterday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 8)))
         let locale = Locale(identifier: "en_US")
         #expect(BriefingRail.meetingsTitle(day: today, today: today, locale: locale, calendar: calendar)
@@ -192,6 +192,50 @@ struct BriefingLayoutTests {
         #expect(nextDay.ref(for: key) == nil)
         let noDay = BriefingRail.Content(meetings: meetings, digest: nil).carrying(old)
         #expect(!noDay.opens(key))
+    }
+
+    /// A lookup that lands after the page moved to another day is dropped, never applied to that day's rows.
+    @Test func aLateResultForAnotherDayIsNotApplied() {
+        let table = ActionSection.Table(headers: ["Time", "Meeting", "Prep", "Status"],
+                                        rows: [["15:00", "Design review", "", ""]])
+        let meetings = Self.section(.meetings, title: "Meetings", tables: [table])
+        let key = Key(table: 0, row: 0)
+        let found = BriefingRail.Content.Found(spaces: [key: "work"], files: [key: "knowledge-base/work/meetings/design-review/2026-12-09.md"])
+        let dayB = BriefingRail.Content(meetings: meetings, digest: nil, day: "2026-12-10")
+        let rows = dayB.meetingRows
+        #expect(!dayB.applying(found, day: "2026-12-09", rows: rows).opens(key))
+        #expect(dayB.applying(found, day: "2026-12-10", rows: rows).opens(key))
+        #expect(!dayB.applying(found, day: "2026-12-10", rows: []).opens(key))
+    }
+
+    /// The rail's day is the document's own date, not the page's clock or its picked day.
+    @Test func theRailsDayIsTheDocumentsDate() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let date = try #require(calendar.date(from: DateComponents(year: 2024, month: 3, day: 5)))
+        let table = ActionSection.Table(headers: ["Time", "Meeting", "Prep", "Status"],
+                                        rows: [["15:00", "Design review", "", ""]])
+        let doc = ActionItemsDocument(date: date, title: "Day", preamble: [],
+                                      sections: [Self.section(.meetings, title: "Meetings", tables: [table])],
+                                      sourceURL: URL(fileURLWithPath: "/tmp/day.md"), sourceBytes: 0)
+        let content = BriefingRail.Content.make(for: doc, carrying: .empty)
+        #expect(content.day == ActionItemsDay.stem(for: date))
+        #expect(content.day != ActionItemsDay.stem(for: Date()))
+        // What an earlier content found stays only for the document's own day.
+        let key = Key(table: 0, row: 0)
+        let old = BriefingRail.Content.make(for: doc, carrying: .empty)
+            .withMeetingFiles(.init(spaces: [key: "work"], files: [key: "knowledge-base/work/meetings/design-review/2026-12-09.md"]))
+        #expect(BriefingRail.Content.make(for: doc, carrying: old).opens(key))
+    }
+
+    /// Prep shows for a row that opens a file found by its name as for a linked row.
+    @Test func aRowThatOpensShowsPrep() {
+        typealias Row = BriefingRail.MeetingRailRow
+        let bare = MeetingRow(id: 0, time: "15:00", name: "Design review", prepNote: nil, status: "")
+        let linked = MeetingRow(id: 1, time: "09:00", name: "Standup", prepNote: "standup/2026-12-09", status: "")
+        #expect(Row.prepLine(bare, opens: true) == .prep)
+        #expect(Row.prepLine(bare, opens: false) == .none)
+        #expect(Row.prepLine(linked, opens: true) == .prep)
     }
 
     @Test func aRowsValueIsItsSpaceAndStatus() {

@@ -378,8 +378,7 @@ struct ActionItemsView: View {
             return
         }
         // The day the rows are of comes from the document, as the rows do.
-        let stem = ActionItemsDay.stem(for: doc.date)
-        railContent = BriefingRail.Content(sections: doc.sections, day: stem).carrying(railContent)
+        railContent = BriefingRail.Content.make(for: doc, carrying: railContent)
         readRailFiles()
     }
 
@@ -397,9 +396,8 @@ struct ActionItemsView: View {
                 BriefingRail.Content.lookup(rows: rows, day: stem, scoutDirectory: directory)
             }
             let found = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
-            guard !Task.isCancelled, let found, railContent.day == stem, railContent.meetingRows == rows
-            else { return }
-            railContent = railContent.withMeetingFiles(found)
+            guard !Task.isCancelled, let found else { return }
+            railContent = railContent.applying(found, day: stem, rows: rows)
         }
     }
 

@@ -100,6 +100,19 @@ struct BriefingRail: View {
             return withMeetingFiles(.init(spaces: old.meetingSpaces, files: old.meetingFiles))
         }
 
+        /// This content with `found`, when it was looked up for this content's day and rows; else the content
+        /// unchanged: a read that lands after the page moved to another day is dropped.
+        func applying(_ found: Found, day stem: String, rows: [KeyedRow]) -> Content {
+            guard day == stem, meetingRows == rows else { return self }
+            return withMeetingFiles(found)
+        }
+
+        /// The rail of a loaded day: its day is the document's own date, and what `old` found stays for the
+        /// same day (`carrying`).
+        static func make(for doc: ActionItemsDocument, carrying old: Content) -> Content {
+            Content(sections: doc.sections, day: ActionItemsDay.stem(for: doc.date)).carrying(old)
+        }
+
         /// The row at `key`.
         func row(at key: RowKey) -> MeetingRow? {
             meetingRows.first { $0.key == key }?.row
@@ -337,6 +350,14 @@ extension BriefingRail {
             }
         }
 
+        enum PrepLine: Equatable { case prep, none }
+
+        /// "Prep" for a row that opens a meeting file (a Prep link, or a file found by its name and day),
+        /// else "No prep file" (`none`).
+        static func prepLine(_ row: MeetingRow, opens: Bool) -> PrepLine {
+            opens ? .prep : .none
+        }
+
         /// What VoiceOver reads after the label: "Work, upcoming"; either alone; nothing when neither.
         static func value(space: String?, status: String) -> String {
             [space.map(MeetingsCatalog.spaceLabel), status.trimmingCharacters(in: .whitespaces)]
@@ -356,7 +377,7 @@ extension BriefingRail {
                             .foregroundStyle(opens && hovering ? DS.Accent.ink : DS.Ink.p1)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            if opens {
+                            if Self.prepLine(row, opens: opens) == .prep {
                                 Text("Prep")
                                     .font(DS.font(.caption))
                                     .underline()

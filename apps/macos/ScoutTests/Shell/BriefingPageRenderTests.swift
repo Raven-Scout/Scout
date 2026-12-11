@@ -395,6 +395,44 @@ struct BriefingPageRenderTests {
         #expect(nodes.shows("No prep file"), "\(dump)")
     }
 
+    /// A meeting file written after the day file: the Knowledge Base index changes and the row opens it.
+    @Test func aMeetingFileWrittenLaterOpensItsRow() async throws {
+        let now = ActionItemsDay.today()
+        let today = ActionItemsDay.stem(for: now)
+        let vault = try await vault("""
+            # Day
+
+            ## 🔴 Urgent
+            - [ ] [#XI7391] Reply to Priya
+
+            ## 📅 Meetings
+
+            | Time | Meeting | Prep | Status |
+            |------|---------|------|--------|
+            | 09:00 | Design review |  | confirmed |
+
+            """, today: now)
+        defer { vault.tearDown() }
+        let dir = vault.root.appendingPathComponent("knowledge-base/work/meetings/design-review")
+        try FileManager.default.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        let tree = await LiveAccessibilityTree(view(vault, route: nil, startingOn: now, now: now),
+                                               size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        let label = "Design review, 09:00, open the meeting"
+        let before = await tree.nodes(until: { $0.shows("No prep file") }, timeout: .seconds(10))
+        let beforeDump = before.map(\.description).joined(separator: "\n")
+        try #require(before.shows("No prep file"), "\(beforeDump)")
+        #expect(!before.contains { $0.role == "AXButton" && $0.label == label }, "\(beforeDump)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try "# Design review\n".write(to: dir.appendingPathComponent("\(today).md"), atomically: true, encoding: .utf8)
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        let after = await tree.nodes(until: { nodes in nodes.contains { $0.role == "AXButton" && $0.label == label } },
+                                     timeout: .seconds(10))
+        #expect(after.contains { $0.role == "AXButton" && $0.label == label },
+                "\(after.map(\.description).joined(separator: "\n"))")
+    }
+
     @Test func aRowShowsItsSpace() async throws {
         let now = ActionItemsDay.today()
         let vault = try await meetingRowsVault(now: now); defer { vault.tearDown() }

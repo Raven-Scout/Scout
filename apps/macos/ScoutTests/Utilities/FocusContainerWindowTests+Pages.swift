@@ -1001,67 +1001,6 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a recurring row with no Prep link does not open the day before's file on another day")
-    func aRecurringRowDoesNotCarryItsFileToAnotherDay() async throws {
-        try await KeyWindowGate.run {
-            let now = ActionItemsDay.today()
-            let yesterday = try #require(Calendar.current.date(byAdding: .day, value: -1, to: now))
-            let table = """
-                # Day
-
-                ## 📅 Meetings
-
-                | Time | Meeting | Prep | Status |
-                |------|---------|------|--------|
-                | 15:00 | Design review |  | confirmed |
-
-                """
-            let (vault, _, box) = try await pageVault(table, today: now)
-            defer { vault.tearDown() }
-            try table.write(to: vault.state.actionItemsDirectory
-                .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: yesterday)).md"),
-                            atomically: true, encoding: .utf8)
-            // Only today has the meeting's file.
-            let file = vault.root.appendingPathComponent(
-                "knowledge-base/work/meetings/design-review/\(ActionItemsDay.stem(for: now)).md")
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try "# Design review\n".write(to: file, atomically: true, encoding: .utf8)
-            await vault.state.knowledgeBaseService.reparseAndWait()
-            let window = try await open(pageBriefing(vault, box, route: nil, startingOn: now, now: { now }),
-                                        width: 1100, height: 700)
-            defer { window.close() }
-            let label = "Design review, 15:00, open the meeting"
-            func nodes() async throws -> [AccessibilityTree.Node] {
-                await AccessibilityTree.nodes(in: try #require(window.contentView))
-            }
-            func picked(_ nodes: [AccessibilityTree.Node]) -> String? {
-                nodes.first { $0.role == "AXButton" && $0.label == "Pick a day" }?.value
-            }
-            var shown: [AccessibilityTree.Node] = []
-            for _ in 0..<20 {
-                shown = try await nodes()
-                if shown.contains(where: { $0.role == "AXButton" && $0.label == label }) { break }
-                try await settle(100)
-            }
-            let todayValue = try #require(picked(shown), "no day picker")
-            try #require(shown.contains { $0.role == "AXButton" && $0.label == label }, "today's row never opened")
-            try #require(try await clickButton("Previous day", in: window), "no Previous day")
-            // Sampled from the moment the day changes, before and after the file lookup would land.
-            var onEarlierDay = 0
-            for _ in 0..<15 {
-                shown = try await nodes()
-                if let value = picked(shown), value != todayValue {
-                    onEarlierDay += 1
-                    #expect(!shown.contains { $0.role == "AXButton" && $0.label == label },
-                            "the earlier day's row opens today's file:\n\(shown.map(\.description).joined(separator: "\n"))")
-                }
-                try await settle(100)
-            }
-            #expect(onEarlierDay > 0, "the page never showed the earlier day")
-        }
-    }
-
     @Test("a link to another action item's context note opens that action item's page; Back returns")
     func aContextNoteLinkOpensTheOtherActionItem() async throws {
         try await KeyWindowGate.run {
