@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -188,8 +189,71 @@ extension ActionItemRowTests {
         // A placeholder is not in the accessibility tree; the field itself is.
         #expect(nodes.contains { $0.role == "AXTextField" })
         #expect(nodes.shows("Where to start the session"))
-        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Start" && !$0.isEnabled })
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Start" && $0.isEnabled })
         #expect(!nodes.shows("Send"))
+        #expect(!nodes.shows("↵"))
+        #expect(!nodes.shows("sparkle"))
+    }
+
+    @Test func agentLauncherDefaultsToTerminalAndKeepsStoredChoices() async throws {
+        try await KeyWindowGate.run {
+            let defaults = UserDefaults.standard
+            let key = "briefingAgentLauncher"
+            let previous = defaults.object(forKey: key)
+            defer {
+                if let previous { defaults.set(previous, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            for (stored, label) in [(nil, "Claude Code in a terminal"),
+                                    ("session", "This action item's session"),
+                                    ("chat", "Claude Desktop - new Chat"),
+                                    ("code", "Claude Desktop - new Claude Code session"),
+                                    ("cowork", "Claude Desktop - new Cowork task"),
+                                    ("cli", "Claude Code in a terminal")] as [(String?, String)] {
+                if let stored { defaults.set(stored, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+                let nodes = await AccessibilityTree.nodes(of:
+                    PromptBox(context: { "Review the draft" }, session: nil,
+                              scoutDirectory: URL(fileURLWithPath: "/tmp"), isOpen: .constant(true), tag: "XI7391"))
+                let picker = try #require(nodes.first { $0.role == "AXPopUpButton" })
+                #expect(picker.label == "Where to start the session")
+                #expect(picker.value == label)
+                #expect(defaults.string(forKey: key) == stored, "Rendering must not overwrite a saved choice")
+            }
+        }
+    }
+
+    @Test func anEmptyAgentPromptStartsWithTheActionItemContext() async throws {
+        try await KeyWindowGate.run {
+            let defaults = UserDefaults.standard
+            let key = "briefingAgentLauncher"
+            let previous = defaults.object(forKey: key)
+            defaults.set("session", forKey: key)
+            defer {
+                if let previous { defaults.set(previous, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            var sent: [String] = []
+            let host = NSHostingView(rootView:
+                PromptBox(context: { "Review the draft for #XI7391" }, session: nil,
+                          scoutDirectory: URL(fileURLWithPath: "/tmp"), isOpen: .constant(true), tag: "XI7391")
+                    .environment(\.promptSender, { prompt, _, _, _ in
+                        sent.append(prompt)
+                        return "Sent to Claude"
+                    }))
+            host.frame = CGRect(x: 0, y: 0, width: 900, height: 100)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil }
+            #expect(await AccessibilityTree.press("briefing-agent-start", in: host))
+            for _ in 0..<20 {
+                if !sent.isEmpty { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(sent == ["Review the draft for #XI7391"])
+        }
     }
 
     @Test func trailingLinkedNoteIsNotInTheRowSummary() async throws {

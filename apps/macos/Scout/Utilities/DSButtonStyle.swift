@@ -38,8 +38,9 @@ import SwiftUI
 extension DS {
 
     /// What a button is for. See the overview above.
+    /// `inkPrimary` is the dark filled action on a floating agent bar.
     nonisolated enum ButtonRole: CaseIterable, Sendable {
-        case primary, secondary, link, destructive, quiet
+        case primary, inkPrimary, secondary, link, destructive, quiet
     }
 
     /// Regular for forms and footers, small for dense rows and cards.
@@ -70,6 +71,7 @@ extension DS {
             return ButtonColors(label: P.inkP4, fill: P.paperSunk, stroke: P.ruleSoft)
         }
         switch role {
+        case .inkPrimary:  return ButtonColors(label: P.paperRaised, fill: P.inkP1, stroke: nil)
         case .primary:     return ButtonColors(label: P.accentOnFill, fill: P.accentFill, stroke: nil)
         case .secondary:   return ButtonColors(label: P.inkP1, fill: P.paperRaised, stroke: P.ruleHard)
         case .link:        return ButtonColors(label: P.accentInk, fill: nil, stroke: nil)

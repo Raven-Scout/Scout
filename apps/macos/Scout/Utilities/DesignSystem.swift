@@ -474,6 +474,31 @@ struct PaperBackdrop: View {
 
 // MARK: - Shared surfaces
 
+/// A floating agent bar, with its field's focus shown around the whole surface.
+/// Inactive leaves Board and Workstreams prompt editors unchanged.
+struct DSAgentBar: ViewModifier {
+    var active: Bool
+    var focused: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            let shape = RoundedRectangle(cornerRadius: 10)
+            content
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background {
+                    shape.fill(DS.Paper.raised)
+                        .shadow(color: DS.Neumorphic.shadow, radius: 15, x: 0, y: 10)
+                        .overlay(shape.strokeBorder(DS.Rule.hard, lineWidth: 0.5))
+                }
+                .dsFocusRing(focused, cornerRadius: 10, outset: 0)
+        } else {
+            content
+        }
+    }
+}
+
 /// The design system's card (design-system v2): raised paper with a hairline,
 /// no drop shadow (cards sit in scroll views, where shadows cost scroll
 /// performance). It draws every state itself:

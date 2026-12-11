@@ -16,7 +16,7 @@ struct PromptBox: View {
     /// A Daily Briefing row uses the compact agent bar; other callers keep their note editor.
     var tag: String? = nil
 
-    @AppStorage("briefingAgentLauncher") private var launcher = "session"
+    @AppStorage("briefingAgentLauncher") private var launcher = "cli"
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
@@ -37,7 +37,13 @@ struct PromptBox: View {
                     .foregroundStyle(DS.Ink.p3)
             } else {
                 if let tag {
-                    Text("#\(tag)").dsTag(.mono)
+                    Image(systemName: "sparkle")
+                        .font(DS.font(.headline))
+                        .foregroundStyle(DS.Accent.fill)
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                    Text("#\(tag)").dsTag(.mono, accentWash: true)
+                        .fixedSize()
                 }
                 promptField
                     .onSubmit(send)
@@ -52,27 +58,24 @@ struct PromptBox: View {
                     .onAppear { if let savedDraft, draft.isEmpty { draft = savedDraft.wrappedValue } }
                     .onChange(of: draft) { _, text in savedDraft?.wrappedValue = text }
                 if tag != nil {
-                    Picker("Where to start the session", selection: $launcher) {
-                        Text("This action item's session").tag("session")
-                        Text("Claude Desktop - new Claude Code session").tag("code")
-                        Text(LaunchClaudeMenu.cliMenuLabel(for: CLITerminal(rawValue: cliTerminal) ?? .auto)).tag("cli")
-                        Text("Claude Desktop - new Chat").tag("chat")
-                        Text("Claude Desktop - new Cowork task").tag("cowork")
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityLabel("Where to start the session")
+                    launcherPicker
                     Button(action: send) {
                         HStack(spacing: 6) {
                             Text("Start")
                             Text(ShortcutLabel.text(.defaultAction))
+                                .font(DS.font(.caption2, .mono, weight: .medium))
+                                .padding(.horizontal, 4)
+                                .overlay(RoundedRectangle(cornerRadius: 4)
+                                    .strokeBorder(DS.Paper.raised.opacity(0.4), lineWidth: 0.5))
                                 .accessibilityHidden(true)
                         }
                     }
-                    .buttonStyle(.ds(.primary, size: .small))
+                    .buttonStyle(.ds(.inkPrimary, size: .small))
+                    .fixedSize()
+                    .accessibilityIdentifier("briefing-agent-start")
                     .accessibilityLabel("Start")
                     .help(ShortcutLabel.help("Start", .defaultAction))
-                    .disabled(sending || draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(sending)
                 } else {
                     Button("Send", action: send)
                         .buttonStyle(.dsPrimary)
@@ -90,6 +93,7 @@ struct PromptBox: View {
             }
         }
         .font(DS.font(.body))
+        .modifier(DSAgentBar(active: tag != nil, focused: focused))
         .padding(.leading, leadingInset)
         .padding(.trailing, 14)
         .padding(.top, 6)
@@ -99,11 +103,49 @@ struct PromptBox: View {
         .preference(key: CommentEditorFocusedKey.self, value: focused)
     }
 
+    private var launcherLabel: String {
+        switch launcher {
+        case "session": "This action item's session"
+        case "code": "Claude Desktop - new Claude Code session"
+        case "chat": "Claude Desktop - new Chat"
+        case "cowork": "Claude Desktop - new Cowork task"
+        default: "Claude Code in a terminal"
+        }
+    }
+
+    private var launcherPicker: some View {
+        // Size the native picker by its selected label, rather than its longest menu entry.
+        Text(launcherLabel)
+            .padding(.horizontal, 18)
+            .frame(height: DS.fieldHeight)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay {
+                Picker("Where to start the session", selection: $launcher) {
+                    Text("This action item's session").tag("session")
+                    Text("Claude Desktop - new Claude Code session").tag("code")
+                    Text("Claude Code in a terminal").tag("cli")
+                    Text("Claude Desktop - new Chat").tag("chat")
+                    Text("Claude Desktop - new Cowork task").tag("cowork")
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity)
+            }
+            .font(DS.font(.label, weight: .medium))
+            .fixedSize()
+    }
+
     @ViewBuilder
     private var promptField: some View {
         if tag != nil {
             TextField("What should the agent do? Leave empty to just open the item.", text: $draft)
-                .dsField(focus: $focused)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .dsFont(.headline, .serif)
+                .foregroundStyle(DS.Ink.p1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
         } else {
             TextField("What should Claude do? Enter to send, Esc to cancel", text: $draft)
                 .textFieldStyle(.roundedBorder)
@@ -119,13 +161,13 @@ struct PromptBox: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard (tag != nil || !text.isEmpty), !sending else { return }
         let cli = CLIConfig(
             claudePathOverride: claudeCLIPath,
             terminal: CLITerminal(rawValue: cliTerminal) ?? .auto,
             customCommand: customLaunchCommand
         )
-        let prompt = BoardPromptSender.prompt(note: text, context: context())
+        let prompt = text.isEmpty ? context() : BoardPromptSender.prompt(note: text, context: context())
         sending = true
         Task {
             defer { sending = false }
