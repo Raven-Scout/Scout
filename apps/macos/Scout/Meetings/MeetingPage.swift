@@ -14,6 +14,10 @@ import SwiftUI
 /// the route's own copies (what the first opener had) are used only when neither has them.
 struct MeetingPage: View {
     let ref: MeetingRef
+    /// The page's id on the stack (`BriefingStack.pageIDs`): its editor is kept under it in `editors`, outside
+    /// this view, so a page pushed over this one and gone back from finds the same editor.
+    let pageID: Int
+    let editors: MeetingEditors
     let scoutDirectory: URL
     /// "yyyy-MM-dd": the header says "Today" for a meeting of this day.
     let today: String
@@ -38,7 +42,6 @@ struct MeetingPage: View {
     @State private var lookup: Lookup = .resolving
     /// Bumped to look for a file that was not there.
     @State private var lookupRun = 0
-    @State private var editor: MeetingFileEditor?
     @State private var shown: Shown?
     @State private var rowStatus: String?
     @State private var askingReload = false
@@ -213,8 +216,18 @@ struct MeetingPage: View {
         .environment(\.openKBNote, StableAction(owner: "meeting page") { openNote($0) })
     }
 
+    /// The page's editor, kept outside the page (`MeetingEditors`).
+    private var editor: MeetingFileEditor? { editors.editor(for: pageID) }
+
+    /// What the page shows: the lookup, or, while a page drawn again on Back looks again, the file its kept
+    /// editor has open, so it does not blink through "Finding the meeting file".
+    private var shownLookup: Lookup {
+        if lookup == .resolving, ref.isResolved, editor != nil { return .found(path: ref.target, lastMeeting: nil) }
+        return lookup
+    }
+
     private var foundPath: String? {
-        if case .found(let path, _) = lookup { return path } else { return nil }
+        if case .found(let path, _) = shownLookup { return path } else { return nil }
     }
 
     private var title: String {
@@ -241,11 +254,12 @@ struct MeetingPage: View {
         lookup = found
         guard case .found(let path, _) = found else { return }
         let url = scoutDirectory.appendingPathComponent(path).resolvingSymlinksInPath()
-        if editor?.fileURL != url {
+        // The page's kept editor when it has this file; never one replaced without saving it first.
+        _ = editors.editor(for: pageID, fileURL: url) {
             let editor = MeetingFileEditor(fileURL: url, label: Self.label(path), writer: writerBox.writer,
                                            drafts: .shared, idle: saveIdle)
             editor.load()
-            self.editor = editor
+            return editor
         }
         if !ref.isResolved { onFound(path) }
     }
@@ -308,7 +322,7 @@ struct MeetingPage: View {
 
     @ViewBuilder
     private var content: some View {
-        switch lookup {
+        switch shownLookup {
         case .resolving:
             waiting("Finding the meeting file")
         case .missing:

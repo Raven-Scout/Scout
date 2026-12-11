@@ -56,7 +56,8 @@ extension ActionItemsView {
         case .note(let target):
             notePage(target: target, crumbs: crumbs)
         case .meeting(let meeting):
-            MeetingPage(ref: meeting, scoutDirectory: scoutDirectory, today: today, crumbs: crumbs,
+            MeetingPage(ref: meeting, pageID: stack.topID ?? 0, editors: meetingEditors,
+                        scoutDirectory: scoutDirectory, today: today, crumbs: crumbs,
                         railRows: Self.meetingRows(sections),
                         onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                         openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
@@ -229,6 +230,8 @@ extension ActionItemsView {
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
         // A page that left the stack takes its drafts with it; one re-normalised in place keeps them.
         drafts.follow(from: old, to: new)
+        // A meeting page that left the stack has its file saved, then its editor dropped.
+        meetingEditors.keep(pages: new.pageIDs)
         if new.top != nil {
             if BriefingStack.handsKeysToHolder(from: old, to: new) { pageSlotHolder.take() }
             return

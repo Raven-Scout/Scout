@@ -63,6 +63,8 @@ struct ActionItemsView: View {
     @State var pageSlotHolder = PageSlotHolder.Box()
     /// What was typed on a page and not sent, kept while another page is over it (`PageDrafts`).
     @State var drafts = PageDrafts()
+    /// Each meeting page's file editor, kept while its page is on the stack (`MeetingEditors`).
+    @State var meetingEditors = MeetingEditors()
     /// A click on a row gives the list the keys once its actions have run.
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
