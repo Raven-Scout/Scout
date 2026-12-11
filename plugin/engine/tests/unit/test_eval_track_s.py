@@ -753,6 +753,9 @@ def test_arm_c_fallback_stops_the_run_before_any_session(
         raise track_r_runner.ArmCDegraded("arm C graph context fell back to 'files' (ProgrammingError)")
 
     monkeypatch.setattr(track_r_runner, "_build_offline_session_contexts", fake_contexts)
+    # Arm C needs `relate` on the sessions' path; CI's interpreter has no `relate`, and this test is about the
+    # fallback guard, not about finding the package.
+    monkeypatch.setattr(track_r_runner, "relate_pythonpath", lambda extra: extra or "")
     calls = tmp_path / "calls.log"
     fake = tmp_path / "fake-track-s-claude"
     fake.write_text(
