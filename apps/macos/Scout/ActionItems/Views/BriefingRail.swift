@@ -135,12 +135,14 @@ struct BriefingRail: View {
         }
 
         /// What the vault says about `rows` on the day `stem` ("2026-12-09"): a few file checks per row, so
-        /// off the main actor. A row's file is its Prep link's, else the one its name and the day make
-        /// ("Design review" on the 9th: `design-review/2026-12-09`). A one-off meeting that shares a series'
-        /// name, on a day that series has a file, opens that file: accepted as is. Nil when the task is
-        /// cancelled.
+        /// off the main actor. A row's file is its Prep link's, else the one its name and the day make: the
+        /// series the meetings registry names so (its alias: "1:1 with Priya" for `priya-1-1`), else the name
+        /// as a slug ("Design review" on the 9th: `design-review/2026-12-09`), as the Meetings page names its
+        /// series. A one-off meeting that shares a series' name, on a day that series has a file, opens that
+        /// file: accepted as is. Nil when the task is cancelled.
         nonisolated static func lookup(rows: [KeyedRow], day stem: String, scoutDirectory: URL) -> Found? {
             var found = Found()
+            var registry: [MeetingsCatalog.RegistryRow]?
             for keyed in rows {
                 if Task.isCancelled { return nil }
                 let row = keyed.row
@@ -148,9 +150,14 @@ struct BriefingRail: View {
                 if let prep = row.prepNote {
                     path = MeetingsCatalog.resolve(prep, scoutDirectory: scoutDirectory)
                 } else {
-                    let slug = MeetingsCatalog.slugified(ActionItemsParser.plainSubject(row.name))
-                    path = slug.isEmpty ? nil
-                        : MeetingsCatalog.resolve("\(slug)/\(stem)", scoutDirectory: scoutDirectory)
+                    let name = ActionItemsParser.plainSubject(row.name)
+                    // Read once, and only for a row without a Prep link.
+                    let rows = registry ?? MeetingsCatalog.registryRows(scoutDirectory: scoutDirectory)
+                    registry = rows
+                    let slugs = [MeetingsCatalog.registrySlug(named: name, in: rows), MeetingsCatalog.slugified(name)]
+                    path = slugs.lazy.compactMap { $0 }.filter { !$0.isEmpty }
+                        .compactMap { MeetingsCatalog.resolve("\($0)/\(stem)", scoutDirectory: scoutDirectory) }
+                        .first
                     if let path { found.files[keyed.key] = path }
                 }
                 if let path, let space = MeetingPage.space(of: path) { found.spaces[keyed.key] = space }

@@ -82,8 +82,7 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
     /// The synchronous core of `load`: blocking file reads, for `load` and tests. A missing knowledge base or
     /// registry gives what the folders give; nothing at all gives `empty`. Nil when the task is cancelled.
     static func scan(scoutDirectory: URL, today: String) -> MeetingsCatalog? {
-        let registryURL = scoutDirectory.appendingPathComponent(VaultLayout.meetingsRegistry)
-        let rows = (try? String(contentsOf: registryURL, encoding: .utf8)).map(registry) ?? []
+        let rows = registryRows(scoutDirectory: scoutDirectory)
         guard var folders = seriesFolders(scoutDirectory: scoutDirectory) else { return nil }
 
         func take(space: String?, slug: String) -> Folder? {
@@ -136,6 +135,20 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }.map(\.meeting)
         return MeetingsCatalog(series: series, today: byTime, spaces: spaces)
+    }
+
+    /// The meetings registry's rows; none when it is missing or unreadable.
+    static func registryRows(scoutDirectory: URL) -> [RegistryRow] {
+        let url = scoutDirectory.appendingPathComponent(VaultLayout.meetingsRegistry)
+        return (try? String(contentsOf: url, encoding: .utf8)).map(registry) ?? []
+    }
+
+    /// The slug of the registry row whose name (its link's alias, else its text) is `name`, case ignored; nil
+    /// when no row has that name.
+    static func registrySlug(named name: String, in rows: [RegistryRow]) -> String? {
+        let wanted = name.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty else { return nil }
+        return rows.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame }?.slug
     }
 
     /// "## Active Recurring Meetings" rows of `knowledge-base/meetings.md`: Meeting | Space | Calendar match.

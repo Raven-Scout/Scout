@@ -274,6 +274,24 @@ struct BriefingLayoutTests {
         #expect(found.spaces[Key(table: 0, row: 0)] == "work")
     }
 
+    /// A row without a Prep link named as the meetings registry names its series (the link's alias) finds that
+    /// series' file, as the Meetings page lists it under Today.
+    @Test func lookupFindsARowNamedByTheRegistrysAlias() throws {
+        let root = try Self.vault([("priya-1-1", "2026-12-09")]); defer { try? FileManager.default.removeItem(at: root) }
+        let registry = root.appendingPathComponent(VaultLayout.meetingsRegistry)
+        try FileManager.default.createDirectory(at: registry.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+            ## Active Recurring Meetings
+
+            | Meeting | Space | Calendar match |
+            |---------|-------|----------------|
+            | [[priya-1-1\\|1:1 with Priya]] | work | 1:1 Priya |
+            """.write(to: registry, atomically: true, encoding: .utf8)
+        let found = try #require(BriefingRail.Content.lookup(rows: Self.keyed(["1:1 with Priya"]),
+                                                             day: "2026-12-09", scoutDirectory: root))
+        #expect(found.files[Key(table: 0, row: 0)] == "knowledge-base/work/meetings/priya-1-1/2026-12-09.md")
+    }
+
     @Test func lookupIsForTheDayItIsAskedFor() throws {
         let root = try Self.vault([("design-review", "2026-12-08")]); defer { try? FileManager.default.removeItem(at: root) }
         let rows = Self.keyed(["Design review"])

@@ -1220,16 +1220,32 @@ struct MeetingFileEditorTests {
         #expect(editor.notice == nil)
     }
 
-    @Test func eachSaveIsHandedToThePage() async throws {
+    /// The page registers an edit's undo step only when its save wrote the file: a write whose commit failed
+    /// counts, a conflict and a failed write do not.
+    @Test func aSaveSaysHowItEnded() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
-        let editor = makeEditor(vault, gate: gate)
-        var changes: [VaultChange?] = []
-        editor.onSaved = { changes.append($0) }
-        #expect(editor.beginNotesEdit())
-        editor.type("Mine")
-        await editor.flush()
-        #expect(changes.count == 1)
-        #expect(changes.first??.actionName == "Edit Note")
+        let written = makeEditor(vault, gate: gate)
+        #expect(await written.saveSettled() == nil)
+        #expect(written.beginNotesEdit())
+        written.type("Mine")
+        written.endEdit()
+        #expect(await written.saveSettled() == .written)
+
+        let failing = try MeetingVault()
+        let uncommitted = makeEditor(failing, git: MeetingFailingGit(), gate: gate)
+        #expect(uncommitted.beginNotesEdit())
+        uncommitted.type("Mine")
+        uncommitted.endEdit()
+        #expect(await uncommitted.saveSettled() == .written)
+        #expect(uncommitted.status == .failed("The change was written, but the git commit failed: index.lock exists"))
+
+        let raced = try MeetingVault()
+        let conflicted = makeEditor(raced, gate: gate)
+        #expect(conflicted.beginNotesEdit())
+        conflicted.type("Mine")
+        try raced.externalWrite(runsRewrite)
+        conflicted.endEdit()
+        #expect(await conflicted.saveSettled() == .conflict)
     }
 
     @Test func aSymlinkedPathKeysTheDraftAsTheKnowledgeBaseDoes() async throws {

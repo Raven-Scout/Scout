@@ -316,6 +316,27 @@ extension FocusContainerWindowTests {
         }
     }
 
+    @Test("an edit ended by a crumb is one undo step, as by Back")
+    func anEditEndedByACrumbIsOneUndoStep() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1)
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            let before = setup.disk()
+            WindowEvents.type("- Book the room", in: setup.window)
+            try #require(try await clickButton("Daily Briefing", in: setup.window), "no Daily Briefing crumb")
+            let saved = try await eventually { MeetingFile(text: setup.disk()).prep[1].body == "- Book the room" }
+            try #require(saved, "the crumb did not save:\n\(setup.disk())")
+            let undo = try #require(setup.window.undoManager)
+            let registered = try await eventually { undo.canUndo }
+            try #require(registered, "the edit ended by a crumb registered no undo step")
+            #expect(undo.undoActionName == "Edit Prep")
+            undo.undo()
+            let restored = try await eventually { setup.disk() == before }
+            #expect(restored, "Undo did not put the file back:\n\(setup.disk())")
+        }
+    }
+
     /// The window's vertical scroller nearest the page's content.
     private func scroller(in window: NSWindow) -> NSScroller? {
         func find(_ view: NSView) -> NSScroller? {

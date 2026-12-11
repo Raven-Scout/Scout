@@ -65,8 +65,16 @@ final class MeetingFileEditor {
     /// (`partChangedNotice`); cleared by the next change taken, the next edit that opens, `load` and `reload`.
     /// Apart from `status`, so a save landing meanwhile does not wipe it.
     private(set) var notice: String?
-    /// Called with each save's change, for the page's undo (`VaultUndoController.register`).
-    @ObservationIgnored var onSaved: ((VaultChange?) -> Void)?
+    /// How the last save ended, for the page's undo step (`saveSettled`).
+    enum SaveOutcome: Equatable {
+        /// The file was written (its commit may have failed: a written file is a step).
+        case written
+        /// A run wrote the file first; nothing was written.
+        case conflict
+        /// The write failed.
+        case failed
+    }
+    @ObservationIgnored private(set) var lastSaveOutcome: SaveOutcome?
 
     /// The text as last loaded or saved.
     private var savedText = ""
@@ -387,10 +395,13 @@ final class MeetingFileEditor {
     }
     #endif
 
-    /// Returns when the save under way, and any already asked for behind it, is done. It starts none and does
-    /// not hurry the idle wait.
-    func saveSettled() async {
+    /// Returns when the save under way, and any already asked for behind it, is done, with how the last of
+    /// them ended (`lastSaveOutcome`; nil when the editor never saved). It starts none and does not hurry the
+    /// idle wait.
+    @discardableResult
+    func saveSettled() async -> SaveOutcome? {
         await waitForSave()
+        return lastSaveOutcome
     }
 
     private func waitForSave() async {
@@ -454,13 +465,13 @@ final class MeetingFileEditor {
         saveTask = Task { [self, writer, fileURL, label] in
             var failure: String?
             do {
-                let change = try await writer.save(fileURL: fileURL, contents: contents,
-                                                   baselineContents: captured, label: label,
-                                                   missingIsConflict: !overwrite, commits: commits)
+                try await writer.save(fileURL: fileURL, contents: contents, baselineContents: captured,
+                                       label: label, missingIsConflict: !overwrite, commits: commits)
                 uncommitted = !commits
+                lastSaveOutcome = .written
                 markSaved(contents)
-                onSaved?(change)
             } catch KBWriterError.conflict {
+                lastSaveOutcome = .conflict
                 cancelIdle()
                 saveWanted = false
                 status = .changedOnDisk
@@ -470,7 +481,10 @@ final class MeetingFileEditor {
                 // A commit failure means the file itself was written, and is still not committed.
                 if case KBWriterError.commitFailed = error {
                     uncommitted = true
+                    lastSaveOutcome = .written
                     markSaved(contents)
+                } else {
+                    lastSaveOutcome = .failed
                 }
                 failure = KBWriterError.message(for: error)
                 status = .failed(failure ?? "")

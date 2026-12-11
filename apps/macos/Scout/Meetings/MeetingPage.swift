@@ -89,6 +89,8 @@ struct MeetingPage: View {
     @State private var pendingStep: Task<Void, Never>?
     /// The page's text areas: where a click ends an edit, and the area with the keys.
     @State private var textAreas = MeetingTextAreas()
+    /// The editor the page last had, for `leavingEditor`.
+    @State private var keptEditor: MeetingFileEditor?
 
     /// One edit, from its box opening: the text before it, which its undo step puts back.
     private struct EditSession {
@@ -281,7 +283,7 @@ struct MeetingPage: View {
     // MARK: - Body
 
     var body: some View {
-        keys(BriefingPageFrame(crumbs: crumbs, pager: nil, onBack: back, onCrumb: onCrumb, onPage: { _ in },
+        keys(BriefingPageFrame(crumbs: crumbs, pager: nil, onBack: back, onCrumb: crumb, onPage: { _ in },
                                scrollsContent: false) {
             header
         } content: {
@@ -384,6 +386,10 @@ struct MeetingPage: View {
     /// The page's editor, kept outside the page (`MeetingEditors`).
     private var editor: MeetingFileEditor? { editors.editor(for: pageID) }
 
+    /// The page's editor even once the holder has let go of it: a crumb, a page switch or a home request takes
+    /// the page off the stack before the page goes, and its open edit is still one undo step.
+    private var leavingEditor: MeetingFileEditor? { editor ?? keptEditor }
+
     /// The editor's file made ready to draw: the parse last drawn while it is still the file's, else a fresh
     /// one, so a box that closes never draws a frame from the parse before its edit.
     private var shown: Shown? {
@@ -465,7 +471,7 @@ struct MeetingPage: View {
         editors.problems = vaultUndo
         let url = scoutDirectory.appendingPathComponent(path).resolvingSymlinksInPath()
         // The page's kept editor when it has this file; one for another file is saved before it is replaced.
-        _ = editors.editor(for: pageID, fileURL: url) {
+        keptEditor = editors.editor(for: pageID, fileURL: url) {
             let editor = MeetingFileEditor(fileURL: url, label: Self.label(path), writer: writerBox.writer,
                                            drafts: .shared, idle: saveIdle)
             editor.load()
@@ -571,7 +577,7 @@ struct MeetingPage: View {
     /// `VaultChange` refuses a stale step when it is undone. No toast: the step is in Edit ▸ Undo. A step is
     /// registered when its save lands, so an action made meanwhile may sit below it on the stack.
     private func endSession() {
-        guard let session, let editor else { return }
+        guard let session, let editor = leavingEditor else { return }
         self.session = nil
         let after = editor.text
         guard after != session.before else { return }
@@ -581,12 +587,11 @@ struct MeetingPage: View {
         let previous = pendingStep
         pendingStep = Task { [editor] in
             await previous?.value
-            await editor.saveSettled()
-            switch editor.status {
-            case .saved, .pending:
-                break
-            default:
-                Self.log.notice("no undo step for \(session.actionName, privacy: .public): its save did not land (\(String(describing: editor.status), privacy: .public))")
+            // Only a save that wrote the file makes a step (a written file whose commit failed included); a
+            // file changed on disk since then is no step either.
+            let outcome = await editor.saveSettled()
+            guard outcome == .written, editor.status != .changedOnDisk else {
+                Self.log.notice("no undo step for \(session.actionName, privacy: .public): its save did not land (\(String(describing: outcome), privacy: .public), \(String(describing: editor.status), privacy: .public))")
                 return
             }
             guard let change = VaultChange(actionName: session.actionName, before: [.text(url, session.before)],
@@ -703,9 +708,15 @@ struct MeetingPage: View {
         onBack()
     }
 
+    /// A crumb, as Back: the open edit ends here, so it is one undo step.
+    private func crumb(_ target: BriefingBreadcrumb.Crumb.Target) {
+        closeAndSave()
+        onCrumb(target)
+    }
+
     /// Closes the open box and saves what it holds. The holder saves too once the page leaves the stack.
     private func closeAndSave() {
-        guard let editor else { return }
+        guard let editor = leavingEditor else { return }
         textAreas.commitComposition()
         editor.endEdit()
         endSession()
