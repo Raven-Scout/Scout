@@ -663,9 +663,9 @@ CHECKPOINTS_GLOB = "knowledge-base/lab/<slug>/experiments/<slug>-<EID>-*/checkpo
 def test_the_phase_names_how_to_find_the_run_log_and_checkpoints() -> None:
     """`ls` on the experiment folder is denied, so the phase names the `kb` calls that find both."""
     text = _flat(EXPERIMENTS)
-    assert f"scripts/scoutctl kb files --glob '{RUN_LOG_GLOB}'" in text
+    assert f"scripts/scoutctl kb files --all --glob '{RUN_LOG_GLOB}'" in text
     assert "scripts/scoutctl kb read <path>" in text
-    assert f"kb files --glob '{CHECKPOINTS_GLOB}'" in text
+    assert f"kb files --all --glob '{CHECKPOINTS_GLOB}'" in text
     assert "the `checkpoints-*.txt` the script writes has their sizes and sha256s" in text
     assert "write a `checkpoints-<run>.txt` in their working directory" in text
 
