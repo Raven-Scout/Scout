@@ -8949,12 +8949,40 @@ def _simple_commands(shell: str) -> list[_Simple]:
     return [c for c in commands if c.words or c.herestrings or c.heredocs or c.stdin_subs]
 
 
+def _without_substitutions(text: str) -> str:
+    """``text`` with each command substitution (``$(…)``, a backtick) in it put as ``0``: arithmetic's operand, whose
+    command is a text the walk reads on its own."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("$(", i) and not text.startswith("$((", i):
+            i = _closing(text, i + 1)
+            out.append("0")
+        elif text[i] == "`":
+            end = text.find("`", i + 1)
+            i = len(text) if end < 0 else end + 1
+            out.append("0")
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _arithmetic_bodies(text: str) -> set[str]:
+    """What the walk reads as a subshell's text in each arithmetic expansion ``$(( … ))`` of ``text`` that is
+    arithmetic (:func:`_arithmetic_at`): ``( … )``, which the shell never runs as commands."""
+    out: set[str] = set()
+    for m in re.finditer(r"\$\(\(", text):
+        if _arithmetic_at(text, m.start() + 1):
+            out.add(text[m.start() + 2 : _closing(text, m.start() + 1) - 1])
+    return out
+
+
 def _arithmetic_at(shell: str, at: int) -> bool:
     """Whether the `((` at ``at`` in ``shell`` is an arithmetic command: it closes with a glued `))` and holds only
     what arithmetic can (:data:`_ARITHMETIC_TEXT`), with no two words side by side. Otherwise bash and zsh read it as
     nested subshells (`((eval "echo $v") )`), whose commands count."""
     end = _closing(shell, at)
-    inner = shell[at + 2 : end - 2]
+    inner = _without_substitutions(shell[at + 2 : end - 2])
     return (
         shell[end - 2 : end] == "))"
         and _ARITHMETIC_TEXT.fullmatch(inner) is not None
@@ -9377,7 +9405,9 @@ def _eval_text_sink(texts: list[str]) -> bool:
     A single-quoted program or an escaped ``\\$v`` (the inner shell expands it, and never parses the value), a value
     passed as an argument (``bash -c '…' _ "$v"``), a quoted here-document, and values like ``v=docs``,
     ``d="$HOME/x"`` or a number from ``wc -l`` pass."""
-    texts = [_without_judged_bodies(text) for text in texts]
+    # The walk reads `$(( … ))` as a substitution of a subshell; when it is arithmetic, that text is no command.
+    arithmetic = {body for text in texts for body in _arithmetic_bodies(text)}
+    texts = [_without_judged_bodies(text) for text in texts if text not in arithmetic]
     sinks: list[tuple[str, str]] = []
     for text in texts:
         if _MAY_SINK.search(text):

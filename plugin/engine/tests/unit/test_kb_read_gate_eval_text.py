@@ -204,6 +204,9 @@ SINKS = [
     "eval 'echo' docs/?.md",
     "eval echo docs/[ab].md",
     "echo echo docs/* | sh",
+    "eval echo $((1*2)) docs/*",  # the glob is outside the arithmetic
+    "eval echo $((x)) k*/p*",
+    f"v='; {READ}'; echo $((eval \"echo $v\") )",  # a `$((` that isn't arithmetic is a substitution of a subshell
     # R3: find, xargs and parallel put a file name or input line in place of `{}` (or -I's string) in a -c program
     "find docs -type f -exec sh -c 'echo {}' \\;",
     'find docs -type f -exec bash -c "echo {}" \\;',
@@ -323,6 +326,13 @@ ALLOWED = [
     "v='$(pwd)'; grep -n bash docs/a.md",
     # arithmetic, a quoted glob, `{}` passed as an argument, and a script's path (a script file is #840's)
     "((i++)); echo $i",
+    # arithmetic never globs: `*`, `?` and `[ ]` in `$(( ))` and `(( ))` are operators (replay of round 3)
+    "echo $(( $(date +%s) - 3*86400 ))",
+    "x=$((a*b))",
+    "echo $((2**10))",
+    "(( n = n*2 ))",
+    "echo $(( $(date +%s) % 60 ))",
+    "n=$(( $(git rev-list --count HEAD) * 2 ))",
     "(( n = $(wc -l < docs/a.md) + 1 ))",
     "eval 'echo docs/*'",
     "eval echo docs/\\*",
