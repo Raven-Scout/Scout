@@ -90,6 +90,13 @@ struct LabCommentComposer: View {
         }
     }
 
+    /// What VoiceOver says for the editor's Cancel and Send (or Ask): what each one applies to.
+    nonisolated static func buttonLabels(mode: LabComposerMode, about: LabCommentTarget) -> (cancel: String, send: String) {
+        if mode == .question { return ("Cancel the new question", "Ask Scout this question") }
+        let what = accessibilityLabel(for: about).replacingOccurrences(of: "Comment on ", with: "")
+        return ("Cancel the comment on \(what)", "Send the comment on \(what)")
+    }
+
     /// A question or title cut to fit a menu item.
     private nonisolated static func short(_ text: String) -> String {
         let plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,12 +161,15 @@ struct LabCommentComposer: View {
                     .accessibilityHint("Opens Settings at Your name")
                 }
                 Spacer()
+                let labels = Self.buttonLabels(mode: mode, about: about)
                 EditorialActionButton("Cancel") { state.cancel() }
+                    .accessibilityLabel(labels.cancel)
                 EditorialActionButton(
                     mode == .question ? "Ask" : "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
                     .disabled(!Self.canSend(canSubmit: state.canSubmit, writing: writing))
+                    .accessibilityLabel(labels.send)
             }
         }
     }

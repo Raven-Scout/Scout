@@ -359,12 +359,12 @@ struct ChangesView: View {
         changes.verified ? [] : [unverifiedBanner]
     }
 
-    /// The sidebar badge: exactly the rows of the page's "Needs you" section (changes waiting for the owner's OK,
-    /// changes that look harmful, and the one-time question while it is unanswered), at most five. Change rows count
-    /// only from a loaded snapshot; the question counts once the engine has said "not asked".
+    /// The sidebar badge: everything in the page's "Needs you" section (changes waiting for the owner's OK, changes
+    /// that look harmful, and the one-time question while it is unanswered), the rows behind "Show N more" included.
+    /// Change rows count only from a loaded snapshot; the question counts once the engine has said "not asked".
     static func needsYouCount(_ state: ChangesService.State, consent: ConsentAnswer = .unknown) -> Int {
         var snapshot: ChangesSnapshot?
         if case .loaded(let loaded) = state { snapshot = loaded }
-        return NeedsYou.shown(NeedsYou.items(snapshot: snapshot, consent: consent)).count
+        return NeedsYou.items(snapshot: snapshot, consent: consent).count
     }
 }

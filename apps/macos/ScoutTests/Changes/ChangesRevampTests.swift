@@ -280,7 +280,7 @@ struct ChangesRevampTests {
         return try await LoadedChangesService.make(changesJSON: json)
     }
 
-    @Test("Needs you shows at most five rows, waiting changes first, and the badge is exactly its rows")
+    @Test("Needs you shows at most five rows, waiting changes first, and the badge counts every one waiting")
     func needsYouCapAndBadge() async throws {
         let service = try await Self.serviceWaiting(6)
         let snapshot = try #require(service.snapshot)
@@ -295,14 +295,16 @@ struct ChangesRevampTests {
         let shown = NeedsYou.shown(items)
         #expect(shown.count == NeedsYou.cap && NeedsYou.cap == 5)
         #expect(NeedsYou.folded(items) == 3)
-        #expect(ChangesView.needsYouCount(service.state, consent: .notAsked) == shown.count)
+        #expect(ChangesView.needsYouCount(service.state, consent: .notAsked) == items.count)
+        #expect(NeedsYou.status(snapshot: snapshot, consent: .notAsked, anchor: Date(), calendar: Self.utc)?
+                    .hasPrefix("8 things need you.") == true)
 
         // What the section draws: five rows and the way to the other three.
         let section = NeedsYouSection(items: items, vaultDirectory: nil, decisions: LoadedChangesService.decisions(),
                                       service: service, onOpen: { _ in })
         let text = await Self.text(section, height: 1200)
         let drawn = text.components(separatedBy: "Review: ").count - 1
-        #expect(drawn == ChangesView.needsYouCount(service.state, consent: .notAsked), "\(text)")
+        #expect(drawn == shown.count, "\(text)")
         #expect(text.contains("Show 3 more"), "\(text)")
         #expect(!text.contains("Waiting change 5"), "a row past the cap drawn:\n\(text)")
     }
