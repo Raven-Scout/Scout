@@ -1147,11 +1147,9 @@ nonisolated extension ActionItemsParser {
     }
 }
 
-/// Splits a table row on `|`, except a pipe inside `[[...]]`: Obsidian writes
-/// an aliased link in a cell as `[[note|alias]]`, and cutting there would push
-/// every later cell one column to the right. A `[[` with no `]]` after it in
-/// the row is plain text, so a hand-edited row still splits on every pipe.
-/// An escaped `\|` is not special: it splits like any other pipe.
+/// Splits a table row's inner text (outer pipes already dropped) on `|`, except a pipe inside a closed
+/// `[[...]]` and an escaped `\|`, which reads as `|` in the cell (GFM and Obsidian). Cells are not trimmed.
+/// Mirrors `table_cells` in `plugin/engine/scout/action_items/render.py`.
 nonisolated func splitTableCells(_ inner: String) -> [String] {
     let chars = Array(inner)
     func closes(after index: Int) -> Bool {
@@ -1165,7 +1163,14 @@ nonisolated func splitTableCells(_ inner: String) -> [String] {
     var cells: [String] = []
     var current = ""
     var inLink = false
-    for (i, ch) in chars.enumerated() {
+    var i = 0
+    while i < chars.count {
+        let ch = chars[i]
+        if ch == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+            current.append("|")
+            i += 2
+            continue
+        }
         if !inLink, ch == "[", i > 0, chars[i - 1] == "[", closes(after: i) { inLink = true }
         if inLink, ch == "]", i > 0, chars[i - 1] == "]" { inLink = false }
         if ch == "|", !inLink {
@@ -1174,6 +1179,7 @@ nonisolated func splitTableCells(_ inner: String) -> [String] {
         } else {
             current.append(ch)
         }
+        i += 1
     }
     cells.append(current)
     return cells

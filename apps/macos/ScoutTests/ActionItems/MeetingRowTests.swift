@@ -71,6 +71,45 @@ struct MeetingRowTests {
 
     // MARK: - splitTableCells
 
+    static let sharedRows: [(String, [String])] = [
+        (" 09:30 | Platform standup | [[platform-standup/2026-12-08\\|prep]] | upcoming ",
+         ["09:30", "Platform standup", "[[platform-standup/2026-12-08|prep]]", "upcoming"]),
+        (" [[a|b]] | [[c/d|e]] | upcoming ", ["[[a|b]]", "[[c/d|e]]", "upcoming"]),
+        (" a \\| b | c ", ["a | b", "c"]),
+        (" 09:30 | Standup [[plat | upcoming ", ["09:30", "Standup [[plat", "upcoming"]),
+        (" [[work/meetings/board-call/board-call\\|Board call]] | svj | board call ",
+         ["[[work/meetings/board-call/board-call|Board call]]", "svj", "board call"]),
+        (" 09:30 |  | done ", ["09:30", "", "done"]),
+    ]
+
+    @Test(arguments: Self.sharedRows) func sharedTableRows(_ row: (String, [String])) {
+        #expect(splitTableCells(row.0).map { $0.trimmingCharacters(in: .whitespaces) } == row.1)
+    }
+
+    @Test func anEscapedPrepLinkResolves() throws {
+        let text = """
+        # Action Items
+
+        ## 📅 Meetings
+
+        | Time | Meeting | Prep | Status |
+        |------|---------|------|--------|
+        | 09:30 | Platform standup | [[platform-standup/2026-12-08\\|prep]] | upcoming |
+        """
+        let doc = try ActionItemsParser.parse(
+            text: text,
+            sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-09.md"),
+            sourceBytes: text.utf8.count
+        )
+        let meetings = try #require(doc.sections.first { $0.kind == .meetings })
+        let table = try #require(meetings.tables.first)
+        #expect(table.rows.count == 1)
+        let cells = try #require(table.rows.first)
+        #expect(cells.count == 4)
+        #expect(cells[2] == "[[platform-standup/2026-12-08|prep]]")
+        #expect(MeetingRow.rows(from: table)?.first?.prepNote == "platform-standup/2026-12-08")
+    }
+
     @Test func unclosedLinkOpenerSplitsOnEveryPipe() {
         #expect(splitTableCells(" 09:30 | Standup [[plat | upcoming ")
             == [" 09:30 ", " Standup [[plat ", " upcoming "])
@@ -85,8 +124,7 @@ struct MeetingRowTests {
         #expect(cells == [" [[a|b]] ", " [[c/d|e]] ", " upcoming "])
     }
 
-    @Test func escapedPipeStillSplits() {
-        // Pinned: an escaped pipe is not special today.
-        #expect(splitTableCells("a \\| b | c") == ["a \\", " b ", " c"])
+    @Test func anEscapedPipeIsAPipe() {
+        #expect(splitTableCells("a \\| b | c") == ["a | b ", " c"])
     }
 }

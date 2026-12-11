@@ -68,8 +68,10 @@ Include a meetings table in the action items file:
 
 | Time | Meeting | Prep | Status |
 |------|---------|------|--------|
-| HH:MM | Meeting Name | [[meeting-slug/YYYY-MM-DD|prep]] | upcoming |
+| HH:MM | Meeting Name | [[meeting-slug/YYYY-MM-DD\|prep]] | upcoming |
 ```
+
+In a table cell, write a wikilink's alias pipe as `\|`, as Obsidian does.
 
 Any preparation-specific action items must include `Context: [[meeting-slug/YYYY-MM-DD]]`.
 
