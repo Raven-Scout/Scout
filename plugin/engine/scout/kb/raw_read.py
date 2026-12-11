@@ -1507,8 +1507,8 @@ _HDIUTIL_CIPHERS = {"aes-128", "aes-256"}
 
 def _hdiutil_images(words: list[str]) -> list[str]:
     """The images an hdiutil read verb opens: every operand after the verb that is no option's value (option names
-    compare in any case, as hdiutil reads them). A ``file://`` URL is the path it names (decoded); ``ram://`` and
-    ``http(s)://`` name no file; a URL of any other scheme is judged as the path it spells."""
+    compare in any case, as hdiutil reads them). A ``file://`` URL is the path it names (decoded); ``ram://``,
+    ``http://`` and ``https://`` name no file; a URL of any other scheme is judged as the path it spells."""
     out: list[str] = []
     skip = False
     for i, w in enumerate(words[1:], 1):
