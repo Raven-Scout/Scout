@@ -270,11 +270,16 @@ struct ActionItemsView: View {
     private var header: some View {
         let today = now()
         let loaded: Bool = { if case .loaded = docService.state { return true } else { return false } }()
+        let run: RunStamp? = {
+            guard case .loaded(let document) = docService.state else { return nil }
+            return RunStamp.latest(in: document.sections)
+        }()
         return BriefingHeader(
             collapsed: headerCollapsed,
             dayTitle: BriefingHeaderModel.dayTitle(displayedDate, calendar: .current, locale: locale),
             statusLine: BriefingHeaderModel.statusLine(day: displayedDate, today: today,
                                                        fileModified: loaded ? docService.fileModified : nil,
+                                                       run: run,
                                                        calendar: .current, locale: locale),
             search: $filter.searchText,
             searchFocused: $searchFocused,

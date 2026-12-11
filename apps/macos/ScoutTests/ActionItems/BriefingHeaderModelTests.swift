@@ -132,23 +132,54 @@ struct BriefingHeaderModelTests {
 
     @Test func statusLineForToday() {
         let line = BriefingHeaderModel.statusLine(day: Self.date(8), today: Self.date(8),
-                                                  fileModified: Self.date(8, 7, 30),
+                                                  fileModified: Self.date(8, 7, 30), run: nil,
                                                   calendar: Self.calendar, locale: Self.locale)
         #expect(line == "Today · Week 50 · Q4 · updated 07:30")
     }
 
     @Test func statusLineForAnEarlierDay() {
         let line = BriefingHeaderModel.statusLine(day: Self.date(8), today: Self.date(9),
-                                                  fileModified: Self.date(8, 19, 6),
+                                                  fileModified: Self.date(8, 19, 6), run: nil,
                                                   calendar: Self.calendar, locale: Self.locale)
         #expect(line.hasPrefix("Earlier day"))
         #expect(line == "Earlier day · Week 50 · Q4 · updated 19:06")
     }
 
     @Test func statusLineWithoutAFileDropsTheUpdatedPart() {
-        let line = BriefingHeaderModel.statusLine(day: Self.date(8), today: Self.date(8), fileModified: nil,
+        let line = BriefingHeaderModel.statusLine(day: Self.date(8), today: Self.date(8), fileModified: nil, run: nil,
                                                   calendar: Self.calendar, locale: Self.locale)
         #expect(line == "Today · Week 50 · Q4")
+    }
+
+    @Test func theRunThatUpdatedToday() {
+        let run = RunStamp(day: "2026-12-07", time: "13:01", slotKey: "midday-consolidation")
+        let line = BriefingHeaderModel.statusLine(day: Self.date(7), today: Self.date(7),
+                                                  fileModified: Self.date(7, 13, 29), run: run,
+                                                  calendar: Self.calendar, locale: Self.locale)
+        #expect(line == "Today · Week 50 · Q4 · updated by the 13:01 midday consolidation")
+    }
+
+    @Test func anEarlierDaySaysLastUpdated() {
+        let run = RunStamp(day: "2026-12-06", time: "19:06", slotKey: "evening-consolidation")
+        let line = BriefingHeaderModel.statusLine(day: Self.date(6), today: Self.date(7),
+                                                  fileModified: nil, run: run,
+                                                  calendar: Self.calendar, locale: Self.locale)
+        #expect(line == "Earlier day · Week 49 · Q4 · last updated by the 19:06 evening consolidation")
+    }
+
+    @Test func aStampFromAnotherDayFallsBack() {
+        let run = RunStamp(day: "2026-12-06", time: "19:06", slotKey: "evening-consolidation")
+        let line = BriefingHeaderModel.statusLine(day: Self.date(7), today: Self.date(7),
+                                                  fileModified: Self.date(7, 13, 29), run: run,
+                                                  calendar: Self.calendar, locale: Self.locale)
+        #expect(line == "Today · Week 50 · Q4 · updated 13:29")
+    }
+
+    @Test func noStampUsesTheModificationTime() {
+        let line = BriefingHeaderModel.statusLine(day: Self.date(7), today: Self.date(7),
+                                                  fileModified: Self.date(7, 13, 29), run: nil,
+                                                  calendar: Self.calendar, locale: Self.locale)
+        #expect(line == "Today · Week 50 · Q4 · updated 13:29")
     }
 
     @Test func defaultFiltersNameNothing() {

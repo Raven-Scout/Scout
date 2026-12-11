@@ -78,8 +78,9 @@ nonisolated enum BriefingHeaderModel {
             .weekday(.wide).month(.wide).day())
     }
 
-    /// "Today · Week 50 · Q4 · updated 07:30" / "Earlier day · Week 50 · Q4 · updated 19:06"
-    static func statusLine(day: Date, today: Date, fileModified: Date?, calendar: Calendar, locale: Locale) -> String {
+    /// Names the run for this file's day, falling back to the file modification time when unavailable.
+    static func statusLine(day: Date, today: Date, fileModified: Date?, run: RunStamp?,
+                           calendar: Calendar, locale: Locale) -> String {
         let which: String
         if calendar.isDate(day, inSameDayAs: today) {
             which = "Today"
@@ -93,7 +94,10 @@ nonisolated enum BriefingHeaderModel {
         let week = iso.component(.weekOfYear, from: day)
         let quarter = (gregorian.component(.month, from: day) - 1) / 3 + 1
         var parts = [which, "Week \(week)", "Q\(quarter)"]
-        if let fileModified {
+        if let run, run.day == ActionItemsDay.stem(for: day, timeZone: calendar.timeZone) {
+            let updated = day < today && !calendar.isDate(day, inSameDayAs: today) ? "last updated" : "updated"
+            parts.append("\(updated) by the \(run.time) \(run.runName)")
+        } else if let fileModified {
             let time = Date.VerbatimFormatStyle(
                 format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
                 locale: locale, timeZone: calendar.timeZone, calendar: gregorian)
