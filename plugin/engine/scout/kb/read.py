@@ -9,8 +9,9 @@ in v1, and nothing under the vault is listed or opened for it.
   at ``.scout-cache/privacy-index.json`` (below). Machine plumbing is left out
   (ruling R13, below).
 - :func:`search` runs ``rg`` over the visible paths, in batches of
-  :data:`SEARCH_BATCH`, never over the tree; a Python scan when ``rg`` is absent.
-  ``kb search`` prints a bounded part of it (below).
+  :data:`SEARCH_BATCH`, never over the tree; a Python scan when ``rg`` is absent
+  (:func:`_search_python`: the same lines, #926). ``kb search`` prints a bounded
+  part of it (below); ``kb files`` prints at most :data:`FILES_MAX` paths.
 - :func:`read_file`, :func:`resolve`, and the graph commands over the engine's
   labelled :class:`~scout.kb.ontology.KnowledgeGraph`. The parser-compat ones
   (``entity``, ``name-lookup``, ``export``, ``stats``, ``validate``, and
@@ -56,11 +57,13 @@ file, not only ``knowledge-base/``: the phases rely on that (finding every link
 to a moved folder, wherever it is). So the scope stays and the output is
 bounded instead: at most :data:`SEARCH_MAX_PER_FILE` matching lines per file
 and :data:`SEARCH_MAX_MATCHES` in all, each cut to :data:`SEARCH_MAX_LINE`
-characters around its match. When the total cap bites, every top-level folder
-with matches keeps a share (taken in turn: a folder's files in turn, a file's
-lines in order), so a large ``action-items/`` can't crowd the knowledge base
-out. Closing lines in parentheses give the real totals, what was left out per
-top-level folder, and how to narrow or lift the caps (``--max-matches``,
+characters around its match. Files come ranked (#926): the most matching lines
+first (counted in powers of two), then the latest changed; ``--order path`` sorts
+them by path. When the total cap bites, every top-level folder with matches keeps
+a share (taken in turn: a folder's files in rank order, a file's lines in order),
+so a large ``action-items/`` can't crowd the knowledge base out. Closing lines
+in parentheses give the real totals, what was left out per top-level folder,
+and how to narrow or lift the caps (``--max-matches``,
 ``--max-per-file``, ``--max-line``, 0 = no limit; ``--all`` lifts the first
 two, for a caller that must act on every match). ``--json`` is for programs:
 it prints every match whole unless a ``--max-*`` option is given, and then the
@@ -121,6 +124,7 @@ from scout.kb.privacy import (
 )
 from scout.kb.read_log import log_event
 from scout.kb.reader import delegate_id
+from scout.kb.search_prefilter import may_match, required_literals
 from scout.plural import count
 
 INDEX_FILENAME = "privacy-index.json"
@@ -133,6 +137,9 @@ SEARCH_BATCH = 500
 SEARCH_MAX_MATCHES = 200
 SEARCH_MAX_PER_FILE = 20
 SEARCH_MAX_LINE = 400
+# What one `kb files` prints unless the caller asks for more (#926): one unscoped call once put 397 KB
+# into a run's context.
+FILES_MAX = 500
 _NOTICE_FOLDERS = 8
 ENGINE_SCHEMA = Path(__file__).with_name("schema.yaml")
 _RACY_WINDOW_NS = 2_000_000_000
@@ -666,7 +673,8 @@ def _search_rg(
     deadline: float | None = None,
 ) -> tuple[list[tuple[str, int, str]], int]:
     """``(matches, files searched)``: every file, unless ``deadline`` passes first."""
-    base = [rg, "--json", "--no-config", "--no-messages"]
+    # --crlf: `$` matches before a \r\n too, as in the Python scan; the line printed drops that \r either way.
+    base = [rg, "--json", "--no-config", "--no-messages", "--crlf"]
     if fixed:
         base.append("--fixed-strings")
     if ignore_case:
@@ -726,9 +734,19 @@ def _search_python(
 ) -> tuple[list[tuple[str, int, str]], int]:
     """``(matches, files searched)``, as :func:`_search_rg` gives them, without ``rg``.
 
-    A file is first checked whole (multi-line mode, so ``^`` and ``$`` meet each line's
-    ends); only a file that matches is split into lines. Most files don't match, and one
-    search of a file is far cheaper than one per line.
+    A line matches when ``pattern`` matches it alone (split on ``\\n``, one trailing
+    ``\\r`` dropped). Three things keep that cheap (#926):
+
+    - a file whose bytes hold none of the literals the pattern requires is skipped
+      undecoded (:mod:`scout.kb.search_prefilter`);
+    - the rest is searched whole, in multi-line mode, so ``^`` and ``$`` meet each
+      line's ends: most files don't match, and one search is far cheaper than one per line;
+    - a file that does match isn't split: each match's line is found from its offset.
+      A match that runs across a line break (``\\s``, ``[^x]``) could hide a match on
+      the next line, so such a file is checked line by line after all.
+
+    Lookarounds, inline flags and ``\\A``/``\\Z`` see past a line's ends in the whole
+    text, so a pattern with any of them is checked line by line in every file.
     """
     source = re.escape(pattern) if fixed else pattern
     flags = re.IGNORECASE if ignore_case else 0
@@ -737,6 +755,7 @@ def _search_python(
         whole = None if not fixed and _LINE_ONLY.search(pattern) else re.compile(source, flags | re.MULTILINE)
     except re.error as e:
         raise PatternError(str(e)) from e
+    literals = required_literals(pattern, fixed, ignore_case)
     found: list[tuple[str, int, str]] = []
     searched = 0
     for n_file, rel in enumerate(rels):
@@ -747,17 +766,48 @@ def _search_python(
             data = (vault / rel).read_bytes()
         except OSError:
             continue
-        if b"\x00" in data:  # binary: skipped, like rg's default
+        if not data or b"\x00" in data:  # empty: no lines; binary: skipped, like rg's default
+            continue
+        if literals is not None and not may_match(data, literals, ignore_case):
             continue
         text = data.decode("utf-8", errors="replace")
-        # The same lines the loop below sees: split on \n, one trailing \r dropped.
-        if whole is not None and not whole.search(text.replace("\r\n", "\n")):
+        # The file's lines joined by \n, as rg sees them: each line's trailing \r dropped, and
+        # no empty line after a final line break.
+        if "\r" in text:
+            text = text.replace("\r\n", "\n")
+        if text.endswith(("\n", "\r")):
+            text = text[:-1]
+        if whole is None:
+            found += [(rel, n, line) for n, line in enumerate(text.split("\n"), 1) if regex.search(line)]
             continue
-        for n, line in enumerate(text.split("\n"), 1):
-            line = line.removesuffix("\r")
-            if regex.search(line):
-                found.append((rel, n, line))
+        found += _lines_matching(rel, text, regex, whole)
     return found, searched
+
+
+def _lines_matching(rel: str, text: str, regex: re.Pattern[str], whole: re.Pattern[str]) -> list[tuple[str, int, str]]:
+    """The lines of ``text`` (``\\n``-separated) that ``regex`` matches, found with ``whole`` over all of it."""
+    out: list[tuple[str, int, str]] = []
+    line_no, line_start, scanned = 1, 0, 0
+    for m in whole.finditer(text):
+        if "\n" in m.group():  # it ran across a line break: what it passed over goes unchecked
+            return [(rel, n, line) for n, line in enumerate(text.split("\n"), 1) if regex.search(line)]
+        start = m.start()
+        if start < line_start:  # another match on a line already taken (empty matches)
+            continue
+        newlines = text.count("\n", scanned, start)
+        if newlines:
+            line_no += newlines
+            line_start = text.rindex("\n", scanned, start) + 1
+        scanned = start
+        end = text.find("\n", start)
+        line = text[line_start : end if end >= 0 else len(text)]
+        if regex.search(line):  # always so (see _search_python); checked, never assumed
+            out.append((rel, line_no, line))
+        line_start = (end + 1) if end >= 0 else len(text) + 1
+        if end >= 0:
+            line_no += 1
+            scanned = end + 1
+    return out
 
 
 @dataclass(frozen=True)
@@ -959,12 +1009,63 @@ def _labels_json(labels: Sequence[Label]) -> list[Mapping[str, Any]]:
     return [label.to_json() for label in labels]
 
 
-def cmd_files(vault: Path, reader: str, globs: Sequence[str]) -> Output:
-    rows = visible_files(vault, reader, globs)
+def _folder_under(path: str, depth: int) -> str:
+    """``path``'s folder ``depth`` segments down, with its slash; the file itself if it's shallower."""
+    parts = path.split("/")
+    return "/".join(parts[: depth + 1]) + "/" if len(parts) > depth + 1 else path
+
+
+def _common_depth(paths: Sequence[str]) -> int:
+    """How many leading folders every path shares."""
+    shared = os.path.commonpath(paths) if len(paths) > 1 else os.path.dirname(paths[0]) if paths else ""
+    if len(paths) > 1 and shared in paths:  # a file is never its own folder
+        shared = os.path.dirname(shared)
+    return len(shared.split("/")) if shared else 0
+
+
+def _files_bounded(rows: Sequence[tuple[str, Label]], max_files: int) -> tuple[list[tuple[str, Label]], list[str]]:
+    """``(rows to print, closing lines)``: at most ``max_files`` (0 = all), every folder keeping a share.
+
+    The folders are those one level below what every listed path shares (``--glob
+    'knowledge-base/**'`` gives ``knowledge-base/projects/``, ``knowledge-base/people/``
+    ...). They take turns, each giving its files in path order, and the rows print in
+    path order. The closing lines say how many were left out, per folder, and how to see them.
+    """
+    if not max_files or len(rows) <= max_files:
+        return list(rows), []
+    depth = _common_depth([rel for rel, _ in rows])
+    by_folder: dict[str, list[int]] = {}
+    for i, (rel, _) in enumerate(rows):
+        by_folder.setdefault(_folder_under(rel, depth), []).append(i)
+    turns = sorted((turn, i) for idx in by_folder.values() for turn, i in enumerate(idx))
+    keep = sorted(i for _, i in turns[:max_files])
+    shown = [rows[i] for i in keep]
+    left = Counter(_folder_under(rel, depth) for rel, _ in rows)
+    left.subtract(_folder_under(rel, depth) for rel, _ in shown)
+    folders = [(folder, n) for folder, n in sorted(left.items(), key=lambda kv: (-kv[1], kv[0])) if n]
+    more = len(folders) - _NOTICE_FOLDERS
+    notice = [
+        f"(Showing {len(shown):,} of {len(rows):,} files.)",
+        "(Left out, by folder: "
+        + ", ".join(f"{folder} {n:,}" for folder, n in folders[:_NOTICE_FOLDERS])
+        + (f", and {count(more, 'other')}" if more > 0 else "")
+        + ".)",
+        "(To see them: narrow with --glob '<folder>/**' or a more specific glob, "
+        "raise --max-files, or pass --all for every file.)",
+    ]
+    return shown, notice
+
+
+def cmd_files(vault: Path, reader: str, globs: Sequence[str], max_files: int = FILES_MAX) -> Output:
+    """The files ``reader`` may see under ``globs``, labelled: at most ``max_files`` of them (0 = all, #926)."""
+    if max_files < 0:
+        raise UsageError("--max-files takes 0 (no limit) or more")
+    rows, notice = _files_bounded(visible_files(vault, reader, globs), max_files)
     return Output(
         data=[{"path": rel, "label": label.to_json()} for rel, label in rows],
-        lines=[f"{_mark(label)}{rel}" for rel, label in rows],
+        lines=[f"{_mark(label)}{rel}" for rel, label in rows] + notice,
         labels=_labels_json([label for _, label in rows]),
+        notice=notice,
     )
 
 
@@ -973,24 +1074,58 @@ def _top_folder(path: str) -> str:
     return head + sep
 
 
-def _bounded(hits: Sequence[Match], max_matches: int, max_per_file: int) -> list[Match]:
-    """The matches to print: ``max_per_file`` a file, ``max_matches`` in all (0 = no limit), sorted.
+SEARCH_ORDERS = ("rank", "path")
+_DAY = 86_400
 
-    Over the total, top-level folders take turns, a folder's files take turns,
-    and a file gives its lines in order.
+
+def _file_ranks(vault: Path, hits: Sequence[Match], order: str) -> dict[str, int]:
+    """Each matching file's place in the output: 0 first.
+
+    ``path``: by path. ``rank`` (the default, #926): files with more matching lines
+    first, counted in powers of two (1, 2-3, 4-7 ...) so a near tie isn't decided by
+    one line; then the file changed on the latest day; then by path. A file that
+    can't be stat'ed counts as the oldest.
     """
+    paths = sorted({m.path for m in hits})
+    if order == "path":
+        return {p: i for i, p in enumerate(paths)}
+    counts = Counter(m.path for m in hits)
+    root = vault.resolve()
+
+    def day(rel: str) -> int:
+        try:
+            return int((root / rel).stat().st_mtime // _DAY)
+        except OSError:
+            return 0
+
+    days = {p: day(p) for p in paths}
+    ranked = sorted(paths, key=lambda p: (-counts[p].bit_length(), -days[p], p))
+    return {p: i for i, p in enumerate(ranked)}
+
+
+def _bounded(hits: Sequence[Match], max_matches: int, max_per_file: int, ranks: Mapping[str, int]) -> list[Match]:
+    """The matches to print: ``max_per_file`` a file, ``max_matches`` in all (0 = no limit), in ``ranks`` order.
+
+    Over the total, top-level folders take turns, a folder's files take turns (the
+    best-ranked first), and a file gives its lines in order.
+    """
+
+    def key(m: Match) -> tuple[int, int]:
+        return ranks[m.path], m.line
+
     nth: Counter[str] = Counter()
     by_folder: dict[str, list[tuple[int, Match]]] = {}
-    for m in sorted(hits):
+    for m in sorted(hits, key=key):
         if not max_per_file or nth[m.path] < max_per_file:
             by_folder.setdefault(_top_folder(m.path), []).append((nth[m.path], m))
         nth[m.path] += 1
-    turns: list[tuple[int, str, Match]] = []
-    for folder, rows in by_folder.items():
-        turns += [(turn, folder, m) for turn, (_, m) in enumerate(sorted(rows))]
+    turns: list[tuple[int, tuple[int, int], Match]] = []
+    for rows in by_folder.values():
+        rows.sort(key=lambda row: (row[0], key(row[1])))
+        turns += [(turn, key(m), m) for turn, (_, m) in enumerate(rows)]
     if max_matches and len(turns) > max_matches:
-        turns = sorted(turns)[:max_matches]
-    return sorted(m for _, _, m in turns)
+        turns = sorted(turns, key=lambda t: t[:2])[:max_matches]
+    return sorted((m for _, _, m in turns), key=key)
 
 
 def _clip(text: str, regex: re.Pattern[str] | None, width: int) -> str:
@@ -1048,11 +1183,14 @@ def cmd_search(
     max_matches: int = SEARCH_MAX_MATCHES,
     max_per_file: int = SEARCH_MAX_PER_FILE,
     max_line: int = SEARCH_MAX_LINE,
+    order: str = "rank",
 ) -> Output:
     if min(max_matches, max_per_file, max_line) < 0:
         raise UsageError("--max-matches, --max-per-file and --max-line take 0 (no limit) or more")
+    if order not in SEARCH_ORDERS:
+        raise UsageError(f"--order takes {' or '.join(SEARCH_ORDERS)}, not {order!r}")
     hits = search(vault, reader, pattern, globs, fixed=fixed, ignore_case=ignore_case)
-    shown = _bounded(hits, max_matches, max_per_file)
+    shown = _bounded(hits, max_matches, max_per_file, _file_ranks(vault, hits, order))
     try:  # only to centre a cut line on its match: rg's syntax is wider than Python's
         regex = re.compile(re.escape(pattern) if fixed else pattern, re.IGNORECASE if ignore_case else 0)
     except re.error:

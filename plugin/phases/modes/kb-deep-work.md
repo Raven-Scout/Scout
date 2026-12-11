@@ -96,7 +96,7 @@ Commit any entity file changes from this step before proceeding to file scoring.
 
 ### Step 2a: Score All KB Files
 
-Score every file in `knowledge-base/` except `knowledge-base/from-agents/`: agents' observations {{USER_NAME}} accepted, kept as written (see the privacy phase). Never pick one for any mode below, rewrite it, or fact-check it, and use one as a source for another note only when its result is marked `[from-agent: …]` and you cite it as that agent's observation. Start from the caches (`.scout-cache/kb-filter.md`, `.scout-cache/vault-freshness.md`); list the rest with `scripts/scoutctl kb files --glob 'knowledge-base/**'` (labelled) and read a file with `scripts/scoutctl kb read <path>`. Score each file on four dimensions (0-3 each). Total possible score: 12. Higher scores = higher priority for work.
+Score every file in `knowledge-base/` except `knowledge-base/from-agents/`: agents' observations {{USER_NAME}} accepted, kept as written (see the privacy phase). Never pick one for any mode below, rewrite it, or fact-check it, and use one as a source for another note only when its result is marked `[from-agent: …]` and you cite it as that agent's observation. Start from the caches (`.scout-cache/kb-filter.md`, `.scout-cache/vault-freshness.md`); list the rest a folder at a time with `scripts/scoutctl kb files --glob 'knowledge-base/<folder>/**'` (labelled; a list over 500 files is cut, and its closing lines say how many were left out, per folder) and read a file with `scripts/scoutctl kb read <path>`. Score each file on four dimensions (0-3 each). Total possible score: 12. Higher scores = higher priority for work.
 
 #### Dimension 1: Staleness (0-3)
 

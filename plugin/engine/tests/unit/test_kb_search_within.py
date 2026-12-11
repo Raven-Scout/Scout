@@ -49,11 +49,15 @@ def vault(tmp_path: Path) -> Path:
 
 
 def _per_line(vault: Path, rels: list[str], pattern: str, ignore_case: bool) -> list[tuple[str, int, str]]:
+    """The plain scan: each line alone, as rg splits them (no empty line after a final line break)."""
     regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     out = []
     for rel in rels:
         text = (vault / rel).read_bytes().decode("utf-8", errors="replace")
-        for n, line in enumerate(text.split("\n"), 1):
+        lines = text.split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        for n, line in enumerate(lines, 1):
             line = line.removesuffix("\r")
             if regex.search(line):
                 out.append((rel, n, line))
@@ -75,6 +79,14 @@ def _per_line(vault: Path, rels: list[str], pattern: str, ignore_case: bool) -> 
         "CR$",
         "\r$",
         "café",
+        # #926: a literal the byte test looks for, matches that run across a line break, empty matches
+        "needle and",
+        "(needle|nothing) (here|to)",
+        r"needle\s+\w+",
+        "[^z]+",
+        "x*",
+        "^",
+        "two",
     ],
 )
 @pytest.mark.parametrize("ignore_case", [False, True])

@@ -1345,6 +1345,38 @@ def _check_kb_interactive(*, vault: Path) -> list[str]:
     ]
 
 
+def _scheduled_path(home: Path) -> str | None:
+    """The PATH the schedule-tick plist gives scheduled runs, or None without a readable one."""
+    plist_path = home / "Library" / "LaunchAgents" / "com.scout.schedule-tick.plist"
+    try:
+        with plist_path.open("rb") as f:
+            data = plistlib.load(f)
+    except (plistlib.InvalidFileException, xml.parsers.expat.ExpatError, ValueError, OSError):
+        return None
+    env = data.get("EnvironmentVariables") if isinstance(data, dict) else None
+    path = env.get("PATH") if isinstance(env, dict) else None
+    return path if isinstance(path, str) else None
+
+
+def _check_kb_search_rg(*, home: Path) -> list[str]:
+    """``kb search`` runs ``rg`` when an ``rg`` binary is on PATH, else a slower Python scan (#926).
+
+    Looks on the PATH scheduled runs get, the schedule-tick plist's; nothing without one (a
+    shell's PATH says nothing about the runs'). Claude Code's shell function named ``rg``
+    doesn't count. A note, not a warning: the matches are the same either way.
+    """
+    import shutil
+
+    path = _scheduled_path(home)
+    if path is None or shutil.which("rg", path=path) is not None:
+        return []
+    return [
+        "kb search: no rg (ripgrep) binary on the PATH scheduled runs get, so every search reads the vault "
+        "in Python, which is slower on a large vault (Claude Code's shell function named rg doesn't count). "
+        "Install it: `brew install ripgrep`."
+    ]
+
+
 def _check_fact_check_skips(*, vault: Path, now: datetime | None) -> list[str]:
     """The dreaming fact-check pass skipped (``kb check-fact-check --skipped``) again and again:
     a connector the pass needs is probably down. A note, not a warning."""
@@ -1760,6 +1792,7 @@ def run_doctor(
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
+    notes.extend(_check_kb_search_rg(home=home))
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
     warnings.extend(delegate_warnings)
