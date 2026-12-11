@@ -521,4 +521,20 @@ struct BriefingStackTests {
         stack.push(.digest)
         #expect(!stack.showsPager)
     }
+
+    /// A meeting opened from a link is named by its slug until its page has read the file; then by the title.
+    @Test func aMeetingCrumbTakesTheFilesTitleOnceRead() {
+        let link = MeetingRef(target: "knowledge-base/work/meetings/platform-standup/2026-12-08.md",
+                              name: "platform-standup", time: nil, status: nil, isResolved: true)
+        let path: [BriefingRoute] = [.note("people/priya"), .meeting(link)]
+        let before = BriefingBreadcrumb.crumbs(path, itemTitle: { _ in nil })
+        #expect(before.last?.label == "platform-standup")
+        let after = BriefingBreadcrumb.crumbs(path, meetingTitle: { $0 == 1 ? "Platform standup" : nil },
+                                              itemTitle: { _ in nil })
+        #expect(after.map(\.label) == ["Daily Briefing", "priya", "Platform standup"])
+        // First on the stack, before its day.
+        let first = BriefingBreadcrumb.crumbs([.meeting(link)], root: .meetings, today: "2026-12-09",
+                                              meetingTitle: { _ in "Platform standup" }, itemTitle: { _ in nil })
+        #expect(first.map(\.label) == ["Meetings", "Platform standup", "2026-12-08"])
+    }
 }

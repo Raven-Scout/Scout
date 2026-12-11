@@ -163,8 +163,12 @@ nonisolated enum BriefingBreadcrumb {
     ///
     /// The section, "Meetings today" and a meeting's name before its day say where the first page came from,
     /// so only the first page adds them, and they are never links. The last crumb is never a link.
+    ///
+    /// A meeting's name is its file's title once its page has read the file (`meetingTitle`, by depth), else the
+    /// name it was opened with (a rail row's, or the slug of a link).
     static func crumbs(_ path: [BriefingRoute], root: Root = .dailyBriefing, today: String? = nil,
                        dayLabel: (String) -> String = { $0 },
+                       meetingTitle: (Int) -> String? = { _ in nil },
                        itemTitle: (ActionItemKey) -> (section: String, title: String)?) -> [Crumb] {
         var crumbs = [Crumb(label: root.label, target: .list)]
         for (depth, route) in path.enumerated() {
@@ -179,17 +183,18 @@ nonisolated enum BriefingBreadcrumb {
             case .note(let note):
                 crumbs.append(Crumb(label: noteName(note), target: target))
             case .meeting(let meeting):
+                let name = meetingTitle(depth).flatMap { $0.isEmpty ? nil : $0 } ?? meeting.name
                 guard depth == 0, let date = meeting.date else {
-                    crumbs.append(Crumb(label: meeting.name, target: target))
+                    crumbs.append(Crumb(label: name, target: target))
                     continue
                 }
                 let isToday = date == today
                 switch root {
                 case .dailyBriefing where isToday:
                     crumbs.append(Crumb(label: "Meetings today", target: nil))
-                    crumbs.append(Crumb(label: meeting.name, target: target))
+                    crumbs.append(Crumb(label: name, target: target))
                 case .dailyBriefing, .meetings:
-                    crumbs.append(Crumb(label: meeting.name, target: nil))
+                    crumbs.append(Crumb(label: name, target: nil))
                     crumbs.append(Crumb(label: isToday ? "Today" : dayLabel(date), target: target))
                 }
             case .digest:

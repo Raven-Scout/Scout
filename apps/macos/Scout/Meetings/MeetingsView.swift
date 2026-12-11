@@ -499,7 +499,8 @@ struct MeetingsView: View {
         let today = self.today
         let crumbs = BriefingBreadcrumb.crumbs(
             stack.path, root: .meetings, today: today,
-            dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) }
+            dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) },
+            meetingTitle: stackPages.meetingTitle(at:)
         ) { _ in nil }
         switch route {
         case .meeting(let meeting):

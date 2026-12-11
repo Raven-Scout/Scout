@@ -18,9 +18,11 @@ extension ActionItemsView {
         // The action item on top is looked up once, for its crumb and its page.
         let topKey: ActionItemKey? = { if case .item(let key) = route { return key } else { return nil } }()
         let topFound = topKey.flatMap { key in sections.flatMap(key.find(in:)) }
+        let stackPages = self.stackPages
         let crumbs = BriefingBreadcrumb.crumbs(
             stack.path, today: today,
-            dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) }
+            dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) },
+            meetingTitle: stackPages.meetingTitle(at:)
         ) { key in
             guard let found = key == topKey ? topFound : sections.flatMap(key.find(in:)) else { return nil }
             return (found.section.title, found.task.plainSubject)

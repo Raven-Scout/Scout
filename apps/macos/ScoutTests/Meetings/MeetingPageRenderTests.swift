@@ -306,4 +306,21 @@ struct MeetingPageRenderTests {
         #expect(window.frame.contains(save.frame), "the banner scrolled away:\n\(dump)")
         #expect(nodes.shows(MeetingPage.notSavingLine), "\(dump)")
     }
+
+    /// A meeting opened from a link carries its slug as its name; once the page has read the file, the crumb
+    /// says the file's title, as the header does.
+    @Test func aMeetingOpenedFromALinkIsNamedByItsTitleInTheCrumbs() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let link = BriefingRoute.meeting(MeetingRef(target: "platform-standup/\(today)", name: "platform-standup",
+                                                    time: nil, status: nil))
+        let nodes = await nodes(vault, route: link) { nodes in
+            nodes.shows("Suggested Talking Points") && !nodes.contains { $0.label == "platform-standup" }
+        }
+        let dump = dump(nodes)
+        let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
+            .map { $0.label.isEmpty ? $0.value : $0.label }
+        let meetings = try #require(crumbs.firstIndex(of: "Meetings today"), "\(dump)")
+        #expect(crumbs[meetings...].dropFirst().first == "Platform standup", "\(dump)")
+        #expect(!crumbs.contains("platform-standup"), "the crumb still says the slug:\n\(dump)")
+    }
 }

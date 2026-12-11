@@ -16,6 +16,13 @@ struct BriefingStackPages {
     /// The window's: opens a note on the Knowledge Base page.
     let openKBNote: StableAction<String>?
 
+    /// The title of the meeting file the page at `depth` has read, for its crumb; nil before it has read it.
+    func meetingTitle(at depth: Int) -> String? {
+        let ids = stack.wrappedValue.pageIDs
+        guard ids.indices.contains(depth) else { return nil }
+        return editors.editor(for: ids[depth])?.file.title
+    }
+
     /// A crumb was clicked: back to the list, or to the page at its depth.
     func crumb(_ target: BriefingBreadcrumb.Crumb.Target) {
         switch target {
