@@ -315,3 +315,43 @@ def test_a_textconv_the_vault_sets_never_hides_a_comment(repo):
     assert want
     assert inline_comments(repo, since=since, now=now, cache=cache) == want
     assert True in cache._data["inline"].values()  # the marked commit is kept as marked
+
+
+def test_a_binary_attribute_the_vault_sets_never_hides_a_comment(repo):
+    from datetime import UTC, datetime
+
+    since, now = datetime(2026, 11, 19, tzinfo=UTC), datetime(2026, 11, 21, tzinfo=UTC)
+    want = inline_comments(repo, since=since, now=now)
+    (repo / ".gitattributes").write_text("*.md -diff\n")  # git would print "Binary files differ"
+    cache = CommitCache.open(repo, {})
+    assert want
+    assert inline_comments(repo, since=since, now=now, cache=cache) == want
+    assert True in cache._data["inline"].values()  # the marked commit is kept as marked
+
+
+def test_a_binary_attribute_the_vault_sets_never_hides_a_closed_wish(repo):
+    (repo / "docs" / "wishlist").mkdir(parents=True)
+    wish = repo / "docs" / "wishlist" / "2026-11-11-x.md"
+    wish.write_text("# x\n\nstatus: open\n")
+    _git(repo, "add", "docs")
+    _git(repo, "commit", "-q", "-m", "dreaming [2026-11-20]: wishlist — x", date="2026-11-20T15:00:00+00:00")
+    wish.write_text("# x\n\nstatus: done\n")
+    _git(repo, "commit", "-q", "-am", "dreaming [2026-11-20]: wishlist — x done", date="2026-11-20T16:00:00+00:00")
+    done = _git(repo, "rev-parse", "HEAD")
+    assert derive(repo, [done])[done].kind == "wishlist-done"
+    (repo / ".gitattributes").write_text("*.md -diff\n")
+    assert derive(repo, [done])[done].kind == "wishlist-done"
+    assert derive(repo, [done], cache=CommitCache.open(repo, {}))[done].kind == "wishlist-done"
+
+
+def test_a_new_entry_outlives_what_a_full_read_only_looked_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(commit_cache, "MAX_ENTRIES", 3)
+    cache = CommitCache.open(tmp_path, {})
+    for key in ("a", "b", "c"):
+        cache.put("inline", key, True)
+    assert cache.save()
+    again = CommitCache.open(tmp_path, {})
+    assert [again.get("inline", k) for k in ("a", "b", "c")] == [True, True, True]
+    again.put("inline", "d", False)  # a commit this read worked out: kept, or every read works it out again
+    assert again.save()
+    assert CommitCache.open(tmp_path, {}).get("inline", "d") is False

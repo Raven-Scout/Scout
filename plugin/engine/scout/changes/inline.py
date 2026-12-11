@@ -9,7 +9,7 @@ feedback by committing marker lines under an unprefixed subject.
 Two git calls keep this cheap on a vault with thousands of run commits a year: a listing of the window's commits over
 Markdown files (no diffs), then the ``-U0`` diffs of just the interactive ones. With a commit cache
 (scout.changes.commit_cache) a commit's diff is read once: whether it adds a marker never changes, while which lane it
-is in is read from the ledger every time. Diffs are read with no textconv or external diff, so the vault's own
+is in is read from the ledger every time. Diffs are read as text with no textconv or external diff, so the vault's own
 (run-writable) ``.gitattributes`` can't change what a commit is remembered to have added. :class:`InlineSource`
 lists a vault once for several windows ending at the same time (``scoutctl changes snapshot`` asks for two). A
 timeout is said on stderr once per process ("inline comments not counted: git timed out"), never silently read as no
@@ -170,6 +170,7 @@ def _marked(
             "-p",
             "--no-ext-diff",
             "--no-textconv",
+            "--text",
             "-U0",
             *chunk,
             "--",

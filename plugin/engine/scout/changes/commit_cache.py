@@ -97,6 +97,9 @@ class CommitCache:
         return value
 
     def put(self, kind: str, key: str, value: Any) -> None:
+        """Store ``value`` for ``key``, counted as used by this read: what it just worked out outlives what it didn't
+        touch."""
+        self._used.setdefault(kind, set()).add(key)
         bucket = self._data.setdefault(kind, {})
         if bucket.get(key, MISSING) != value:
             bucket.pop(key, None)  # re-inserted last, so the size cap drops the oldest writes first

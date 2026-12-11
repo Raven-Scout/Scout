@@ -540,8 +540,9 @@ def _change_from_commit(
         return None
 
     def diff_of(path: str) -> str:
-        # The diff as git stores it: no textconv or external diff from the vault's (run-writable) .gitattributes.
-        return _git(vault, "show", "--no-ext-diff", "--no-textconv", "--format=", sha, "--", path) or ""
+        # The diff as git stores it: no textconv, external diff or binary (-diff) from the vault's (run-writable)
+        # .gitattributes.
+        return _git(vault, "show", "--no-ext-diff", "--no-textconv", "--text", "--format=", sha, "--", path) or ""
 
     trailers = parse_trailers(body)
     reverts = _rolls_back(vault, sha, trailers, body) if _may_roll_back(body) else None

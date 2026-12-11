@@ -27,6 +27,8 @@ final class ScheduleService: ObservableObject {
     private let argumentsPrefix: [String]
     private let clock: any ClockSource
     private var pollTimer: Timer?
+    /// The newest read's number: an older read that finishes late (a hung one) never overwrites a newer answer.
+    private var generation = 0
 
     /// Reads still running (#938): the timer's `tick()` skips while one runs, unless it has hung (`ReadGate`).
     /// Other callers (file events, a user action) still read at once.
@@ -88,7 +90,8 @@ final class ScheduleService: ObservableObject {
     func refresh() async {
         let readToken = readGate.begin()
         defer { readGate.end(readToken) }
-        defer { if !hasLoaded { hasLoaded = true } }
+        generation += 1
+        let mine = generation
         let output: ProcessResult
         do {
             output = try await runner.run(
@@ -101,9 +104,13 @@ final class ScheduleService: ObservableObject {
             )
         } catch {
             // Exec failed entirely (scoutctl not on path, etc.).
+            guard mine == generation else { return }
+            hasLoaded = true
             self.lastError = formatRunnerError(error)
             return
         }
+        guard mine == generation else { return }
+        hasLoaded = true
         do {
             let parsed = try JSONDecoder().decode([RawUpcomingRun].self, from: output.stdout)
             let decoded = parsed.compactMap { raw in

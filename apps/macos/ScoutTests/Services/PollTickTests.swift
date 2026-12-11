@@ -60,6 +60,49 @@ final class CountingThrowingRunner: ProcessRunner, @unchecked Sendable {
     }
 }
 
+/// A runner whose first call waits until `release()` and answers `first`; every later call answers `rest` at once.
+final class FirstCallHeldRunner: ProcessRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var held: CheckedContinuation<Void, Never>?
+    private var released = false
+    private let first: Data
+    private let rest: Data
+
+    init(first: String, rest: String) {
+        self.first = Data(first.utf8)
+        self.rest = Data(rest.utf8)
+    }
+
+    var callCount: Int { lock.withLock { count } }
+
+    func run(executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?) async throws -> ProcessResult {
+        let isFirst: Bool = lock.withLock {
+            count += 1
+            return count == 1
+        }
+        guard isFirst else { return ProcessResult(exitCode: 0, stdout: rest, stderr: Data()) }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let goNow: Bool = lock.withLock {
+                if released { return true }
+                held = continuation
+                return false
+            }
+            if goNow { continuation.resume() }
+        }
+        return ProcessResult(exitCode: 0, stdout: first, stderr: Data())
+    }
+
+    func release() {
+        let waiting: CheckedContinuation<Void, Never>? = lock.withLock {
+            released = true
+            defer { held = nil }
+            return held
+        }
+        waiting?.resume()
+    }
+}
+
 /// A clock a test moves by hand.
 @MainActor
 final class HandClock {
@@ -186,5 +229,50 @@ struct PollTickTests {
         #expect(!svc.isReading)
         await svc.tick()
         #expect(runner.callCount == 2)
+    }
+
+    /// The runner can't kill a hung `scoutctl`: ticks stop at two reads in flight, however long they have run, so a
+    /// wedged engine never piles up processes.
+    @Test func ticksStopAtTwoReadsInFlight() async throws {
+        let runner = HeldRunner(stdout: "[]")
+        let svc = ScheduleService(scoutctl: URL(fileURLWithPath: "/usr/bin/scoutctl"), runner: runner)
+        let clock = HandClock()
+        svc.readGate.now = { clock.date }
+        #expect(svc.readGate.maxInFlight == 2)
+        let hung = Task { await svc.refresh() }
+        try await runner.waitForCalls(1)
+        clock.date += 180
+        let second = Task { await svc.tick() }
+        try await runner.waitForCalls(2)
+        clock.date += 3_600
+        let third = Task { await svc.tick() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(runner.callCount == 2)
+        runner.release()
+        await hung.value
+        await second.value
+        await third.value
+        #expect(!svc.isReading)
+        await svc.tick()
+        #expect(runner.callCount == 3)
+    }
+
+    /// A hung read that answers after a newer one never puts its older schedule over the newer answer.
+    @Test func aLateReadNeverOverwritesANewerSchedule() async throws {
+        let old = #"[{"slot_key": "old-slot", "slot_type": "briefing", "scheduled_at_local": "2099-01-01T08:00:00Z", "scheduled_at_utc": "2099-01-01T08:00:00Z"}]"#
+        let new = #"[{"slot_key": "new-slot", "slot_type": "briefing", "scheduled_at_local": "2099-01-01T09:00:00Z", "scheduled_at_utc": "2099-01-01T09:00:00Z"}]"#
+        let runner = FirstCallHeldRunner(first: old, rest: new)
+        let svc = ScheduleService(scoutctl: URL(fileURLWithPath: "/usr/bin/scoutctl"), runner: runner)
+        let late = Task { await svc.refresh() }
+        for _ in 0..<1_000 where runner.callCount < 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await svc.refresh()
+        #expect(svc.upcoming.map(\.slotKey) == ["new-slot"])
+        runner.release()
+        await late.value
+        #expect(svc.upcoming.map(\.slotKey) == ["new-slot"])
+        #expect(svc.hasLoaded)
+        #expect(svc.lastError == nil)
     }
 }
