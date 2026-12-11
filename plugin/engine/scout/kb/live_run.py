@@ -4375,12 +4375,16 @@ _QUOTED_PATH_SET = re.compile(r"[\[(,:]\s*(?:PATH|path)\s*(?:\*\*|<<|>>|[-+*/%&|
 
 # A printf (or zsh's `print -f`) numeric format: zsh reads its arguments as arithmetic. The format is often quoted.
 _PRINTF_NUMERIC = re.compile(r"(?:printf|print\s(?:[^;&|\n]*\s)?-[A-Za-z]*f)[^;&|\n]*%[-+ #0-9.*]*[diouxXeEfgGaAc]")
+# `${!a[@]}`, `${!a[*]}` and `${!pre@}` after `${!`: a list of an array's indices or of names, never a value read
+# again (round 1 of #1017).
+_INDEX_LIST = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\]|[@*])\}"
 # Where the shell reads a variable's value as arithmetic, so a value such as `PATH=1` assigns it: `((`, `$((`, `$[`,
 # `let`, an array subscript, a substring's offset (`${x:n}`, not `${x:-…}`), zsh's padding flags, `[[ … -eq … ]]`,
 # an integer or float variable, the builtins that take a number, and zsh's `(e)` flag (it runs a value's
 # expansions). A printf numeric format is matched apart (:data:`_PRINTF_NUMERIC`).
 _ARITH_CONTEXT = re.compile(
-    r"\(\(|\$\[|\$\{!|[A-Za-z0-9_@*}]\[|\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lre]|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
+    rf"\(\(|\$\[|\$\{{!(?!{_INDEX_LIST})|[A-Za-z0-9_@*}}]\[|"
+    r"\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lre]|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
     r"|(?:^|[\s;&|(){}`])(?:let|integer|float)(?:\s|$)"
     r"|(?:^|[\s;&|(){}`])(?:repeat|break|continue|shift|return|exit)\s+(?![0-9]+(?:[\s;&|)]|$))[^\s;&|)]"
     r"|(?:^|[\s;&|(){}`])(?:typeset|declare|local|export|readonly)\s+(?:[-+][A-Za-z0-9]*\s+)*[-+][A-Za-z0-9]*[iEF]"
@@ -4399,7 +4403,10 @@ _INTEGER_DECLARED = re.compile(
 # A word the shell can't split, glob or read as an option: a file operand, or the value a bare `$NAME` one holds.
 _FILE_WORD = r"[A-Za-z0-9_./~@%+,:=][A-Za-z0-9_./~@%+,:=-]*"
 _LITERAL_WORD = re.compile(_FILE_WORD)
-_GREP_PATTERN = r"(?:'[^']*'|\"[^\"$`\\]*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
+# A grep pattern grep can't read as an option: after `-e` or `--` any literal word (_GREP_ANY: a double-quoted one
+# may hold escapes, `"^- \[ \]"`, but no expansion); else one that doesn't start with `-`, quoted or not (`'-H'`).
+_GREP_ANY = r"(?:'[^']*'|\"(?:[^\"$`\\]|\\.)*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
+_GREP_PATTERN = rf"(?:-e\s*{_GREP_ANY}|--\s+{_GREP_ANY}|(?!['\"]-){_GREP_ANY})"
 _GREP_INPUT = rf"(?:\s+{_FILE_WORD}|\s*<\s*{_FILE_WORD})?"
 # The last stage of a command substitution whose output is a number, so a value set from it is no code (round 5 of
 # #879): `wc` on its input (with a file argument it prints the name too), `date` with numeric conversions only
@@ -4410,7 +4417,7 @@ _NUMBER_OUTPUT = re.compile(
     r"|date(?:\s+-u)?\s+(['\"]?)\+(?:%[sYmdHMSjuwyeGVUWCgklz]|[-:/. 0-9])+\1"
     r"|seq(?:\s+-?[0-9.]+)+"
     r"|git\s+rev-list\s+--count(?:\s+(?!-)[\w./~^@{}-]+)*"
-    rf"|grep(?=(?:\s+-[civwxEFGhs]+)*?\s+-[A-Za-z]*c)(?:\s+-[civwxEFGhs]+)*(?:\s+--)?\s+{_GREP_PATTERN}{_GREP_INPUT}"
+    rf"|grep(?=(?:\s+-[civwxEFGhs]+)*?\s+-[A-Za-z]*c)(?:\s+-[civwxEFGhs]+)*\s+{_GREP_PATTERN}{_GREP_INPUT}"
     r"|nproc|id\s+-[ug])\s*"
 )
 # A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
@@ -4421,7 +4428,7 @@ _NUMBER_OUTPUT = re.compile(
 _HEAD_TAIL = r"(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?"
 _LINE_NUMBER_OUTPUT = re.compile(
     r"\s*grep((?:\s+(?:-[nivwxEFGhsob]+|-m\s*[0-9]+|--color=never))*)"
-    rf"(?:\s+-e\s*{_GREP_PATTERN}|(?:\s+--)?\s+{_GREP_PATTERN})"
+    rf"\s+{_GREP_PATTERN}"
     rf"(?:\s+(?:{_FILE_WORD}|(?P<quote>\"?)\$\{{?(?P<file>[A-Za-z_][A-Za-z0-9_]*)\}}?(?P=quote))|\s*<\s*{_FILE_WORD})?"
     rf"(?:\s*\|\s*{_HEAD_TAIL})*"
     r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"
@@ -4543,10 +4550,14 @@ _RENAMES_PROGRAMS = re.compile(
 def _redefined_producers(texts: list[str]) -> frozenset[str]:
     """The producers (:data:`_PRODUCERS`) the command defines as functions or aliases, in any text the walk read:
     all of them once it sources a file or aliases, loads or remaps any name (:data:`_RENAMES_PROGRAMS`), since a
-    ``cut() { printf 'PATH=1'; }`` prints what it likes."""
+    ``cut() { printf 'PATH=1'; }`` prints what it likes. So is grep once the command names ``GREP_OPTIONS`` (quotes
+    and ``$'…'`` taken off), which BSD grep reads its options from: ``--label=…`` and ``-H`` put words before the
+    count (round 1 of #1017). The other producers take nothing from the environment that adds words."""
     if _STATE.get("sourced") or any(_RENAMES_PROGRAMS.search(text) for text in texts):
         return _PRODUCERS
     named = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
+    if any("GREP_OPTIONS" in re.sub(r"[\\'\"]", "", _ansi_c(text)) for text in texts):
+        named.add("grep")
     for text in texts:
         for name in _PRODUCERS:
             if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text):
@@ -4686,8 +4697,8 @@ def _arith_reads(shell: str) -> str:
         i = m.start()
         if m[0] == "${":
             inner = shell[i : _closing(shell, i + 1)]
-            if re.match(r"\$\{(?:!|\([^)]*[eP])", inner):
-                out.append(inner)  # `${!x}`, `${(e)x}`, `${(P)x}`: the value is read again
+            if re.match(r"\$\{(?:!(?!" + _INDEX_LIST + r")|\([^)]*[eP%])", inner):
+                out.append(inner)  # `${!x}`, `${(e)x}`, `${(P)x}`, `${(%)x}`: the value is read again
                 continue
             flags = re.match(r"\$\{\(([^)]*)\)", inner)
             if flags is not None:
@@ -4699,6 +4710,40 @@ def _arith_reads(shell: str) -> str:
             out.append(shell[i : _closing(shell, i + (1 if m[0] == "$[" else 0))])
     out += [seg for seg in re.split(r"[;&|\n]", shell) if _ARITH_ARGUMENT.search(seg) or _PRINTF_NUMERIC.search(seg)]
     return "\n".join(out)
+
+
+# The words that make a command's arguments or assignments arithmetic (:data:`_ARITH_CONTEXT`,
+# :data:`_ARITH_ARGUMENT`, :data:`_INTEGER_DECLARED`), and the options among them (`-i`, `-eq`).
+_ARITH_WORDS = frozenset(
+    ("let", "declare", "typeset", "local", "export", "readonly", "integer", "float", "shift", "return", "exit")
+    + ("break", "continue", "repeat", "printf", "print", "test", "[", "ulimit")
+)
+_OPTION_WORD = re.compile(r"[-+][A-Za-z0-9]+")
+
+
+def _plain_words(shell: str) -> str:
+    """``shell`` with each quoted or escaped word that is one of :data:`_ARITH_WORDS` or an option written plain:
+    the shell takes the quotes off before it runs ``'let' y=x``, ``\\let``, ``$'let'`` or ``declare ''-i y``
+    (round 1 of #1017), and the patterns that find arithmetic read the word as written."""
+    if not re.search(r"[\\'\"]", shell):
+        return shell
+    out: list[str] = []
+    last = 0
+    for at, word in _shell_words(shell):
+        if not re.search(r"[\\'\"]", word):
+            continue
+        parts = _value_parts(_ansi_c(word))
+        if parts is None or len(parts) != 1:
+            continue
+        if parts[0] in _ARITH_WORDS or _OPTION_WORD.fullmatch(parts[0]):
+            out += [shell[last:at], parts[0]]
+            last = at + len(word)
+    return "".join(out) + shell[last:]
+
+
+# An element of an array assignment that sets an index (`a=([x]=1)`): bash reads an indexed array's index as
+# arithmetic (round 1 of #1017).
+_ELEMENT_INDEX = re.compile(r"\[([^\]]*)\]\+?=")
 
 
 _Facts = tuple[
@@ -4731,6 +4776,7 @@ def _arith_facts(text: str) -> _Facts:
     handed to ``python3 -``, ``-c`` or ``<<<`` is data. Values are read from the shell's words, quotes taken off
     and pieces joined (``x='PA'"TH=1"``), array elements, ``for`` items and ``${x:=…}`` too."""
     shell, bodies = _split_heredocs(text)
+    shell = _plain_words(shell)
     masked = _live_shell(shell)
     printf = any(
         _PRINTF_NUMERIC.match(shell, m.start()) for m in re.finditer(r"(?:^|(?<=[\s;&|(){}`]))print(?:f)?\b", masked)
@@ -4744,10 +4790,15 @@ def _arith_facts(text: str) -> _Facts:
     written: dict[str, list[str]] = {}
     from_input: set[str] = set()
 
+    indexes: list[str] = []
+
     def judge(name: str, raw: str) -> None:
         nonlocal risky
         elements = [w for _at, w in _shell_words(raw[1:-1])] if raw.startswith("(") else [raw]
         for element in elements:
+            if raw.startswith("(") and (index := _ELEMENT_INDEX.match(element)):
+                indexes.append(index[1])  # `a=([x]=1)`: x is read as arithmetic
+                element = element[index.end() :]
             written.setdefault(name, []).append(element)
             parts = _value_parts(element)
             plain, files = _line_number_subs(element)
@@ -4784,6 +4835,9 @@ def _arith_facts(text: str) -> _Facts:
         judge(m[1], shell[m.end() : _closing(shell, m.start() + 1) - 1])
     # Quoted text counts: `printf '%d' x` and `let 'x'` read x.
     reads = _arith_reads(shell) + "".join("\n" + _arith_reads(body) for body, expands in bodies if expands)
+    if indexes:
+        context = True
+        reads += "".join("\n" + index for index in indexes)
     direct = _arith_unreadable(reads)
     return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, from_input
 
@@ -4827,69 +4881,126 @@ def _arith_through_value(texts: list[str]) -> bool:
 
 
 # What a value's literal text may run if the shell reads it again: any `$` or backtick (`$(…)` itself, or a piece that
-# joins into one with another value's: `p='$'; x="a[${p}(…)]"`), and a process substitution (over-read: a subscript
-# may not run one, but nothing legitimate writes one there).
-_HELD_SUBSTITUTION = re.compile(r"[$`]|[<>=]\(")
+# joins into one with another value's: `p='$'; x="a[${p}(…)]"`), a process substitution (over-read: a subscript may
+# not run one, but nothing legitimate writes one there), and a zsh glob qualifier that runs code (`*(e.cmd.)`,
+# `*(+fn)`, `(#q…)`), which `${~v}` and GLOB_SUBST read (round 1 of #1017).
+_HELD_SUBSTITUTION = re.compile(r"[$`]|[<>=]\(|\((?:#q)?[^()|]*?(?:e[^\w\s()]|\+[A-Za-z_])")
 # Where the shell reads a variable's VALUE as a name or as code, beside arithmetic (:func:`_arith_reads`): zsh's
-# `${(e)v}` (runs its expansions), `${(%)v}` (prompt expansion runs `$(…)`) and `${(P)v}`; bash's `${v@P}` and
-# `${!v}`; and a `-v` or `-R` test of an expansion (`[[ -v $x ]]`), which evaluates the name's subscript.
+# `${(e)v}` (runs its expansions), `${(%)v}` (prompt expansion runs `$(…)`) and `${(P)v}`, and `${~v}` or `$~v` (the
+# value is a glob pattern, whose qualifiers run code); bash's `${v@P}` and `${!v}` (not `${!a[@]}`, a list of
+# indices); and a `-v` or `-R` test of an expansion (`[[ -v $x ]]`), which evaluates the name's subscript.
 _EVAL_FLAGS = re.compile(r"\$\{\(([^)]*)\)[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
 _EVAL_PROMPT = re.compile(r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?@P\}")
-_EVAL_INDIRECT = re.compile(r"\$\{!([A-Za-z_][A-Za-z0-9_]*)")
-_EVAL_NAME_TEST = re.compile(
-    r"(?:^|[\s;&|(){}`])(?:\[\[|\[|test)\s(?:[^;&|\n]*\s)?-[vR]\s+\"?\$\{?([A-Za-z_][A-Za-z0-9_]*)"
-)
+_EVAL_INDIRECT = re.compile(rf"\$\{{!(?!{_INDEX_LIST})([A-Za-z_][A-Za-z0-9_]*)")
+_EVAL_GLOB = re.compile(r"\$\{(?:\([^)]*\))?[#^=+]*~[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)|\$~+([A-Za-z_][A-Za-z0-9_]*)")
+_TEST_WORD = re.compile(r"(?:^|[\s(){}`])(?:\[\[|\[|test)\s")
+_NAME_TEST = re.compile(r"\s-[vR]\s+\"?\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+# Any expansion of a name: under GLOB_SUBST each one unquoted is a glob pattern.
+_EXPANSION = re.compile(r"\$\{?(?:\([^)]*\))?[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
+# zsh's `print -P`: prompt expansion, which runs `$(…)` and backticks under PROMPT_SUBST.
+_PROMPT_PRINT = re.compile(r"(?:^|[\s(){}`])print\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*P")
+# sh and ksh emulation set GLOB_SUBST and PROMPT_SUBST.
+_EMULATE_SH = re.compile(r"\bemulate\s+(?:-\w+\s+)*(?:sh|ksh)\b")
 
 
 def _eval_reads(shell: str) -> set[str]:
     """The variables whose value the live shell text ``shell`` (:func:`_live_shell`) reads again as a name or as
-    code outside arithmetic (:data:`_EVAL_FLAGS` and the rest)."""
+    code outside arithmetic (:data:`_EVAL_FLAGS` and the rest). A test is read segment by segment, so a long
+    command takes linear time."""
     names = {m[2] for m in _EVAL_FLAGS.finditer(shell) if re.search(r"[eP%]", m[1])}
     names |= {m[1] for m in _EVAL_PROMPT.finditer(shell)}
     names |= {m[1] for m in _EVAL_INDIRECT.finditer(shell)}
-    names |= {m[1] for m in _EVAL_NAME_TEST.finditer(shell)}
+    names |= {a or b for a, b in _EVAL_GLOB.findall(shell)}
+    for segment in re.split(r"[;&|\n]", shell):
+        test = _TEST_WORD.search(segment)
+        if test is not None:
+            names |= set(_NAME_TEST.findall(segment, test.end() - 1))
     return names
 
 
-def _eval_sink(texts: list[str]) -> bool:
+def _held_literal(shell: str, live: str, prompt_subst: bool) -> bool:
+    """Whether the shell text ``shell`` (``live`` is :func:`_live_shell`'s) hands a substitution, as written, to a
+    spot that evaluates it again: zsh's ``${(e):-'$(…)'}`` or ``${(%):-…}``, and, under PROMPT_SUBST, an argument of
+    ``print -P``, quoted or not."""
+    for m in re.finditer(r"\$\{\(([^)]*)\)", live):
+        if re.search(r"[e%]", m[1]) and re.search(r"\$\(|`", shell[m.end() : _closing(shell, m.start() + 1)]):
+            return True
+    return prompt_subst and any(re.search(r"\$\(|`", segment) for segment in _prompt_args(shell, live))
+
+
+def _prompt_args(shell: str, live: str) -> list[str]:
+    """The arguments of each ``print -P`` in the shell text ``shell`` (``live`` is :func:`_live_shell`'s), as
+    written: up to the end of its command."""
+    args = []
+    for m in _PROMPT_PRINT.finditer(live):
+        end = re.compile(r"[;&|\n]").search(live, m.end())
+        args.append(shell[m.end() : end.start() if end else len(shell)])
+    return args
+
+
+def _eval_sink(texts: list[str]) -> str | None:
     """Whether the command may run a command substitution the gate never saw, by having the shell evaluate a value
-    again (:data:`EVAL_SINK_FORM`). Arithmetic reads a variable's value as an expression, by name and through each
-    name in that value in turn, and bash expands an array subscript there: ``x='a[$(cat …)]'; echo $((x))`` runs the
-    ``cat`` (so do ``(( x ))``, ``let``, an integer variable, ``[[ $x -eq 0 ]]``, ``${b[x]}``, ``${s:x}``); zsh
-    evaluates ``x='$(cat …)'`` there itself, and ``${(e)v}``, ``${(%)v}``, ``${!x}``, ``${v@P}`` and ``[[ -v $x ]]``
-    read a value again outside arithmetic. So it does when one of those reads (:func:`_arith_reads`,
-    :func:`_eval_reads`) reaches a variable whose value, as written, holds a substitution
-    (:data:`_HELD_SUBSTITUTION`, quoted or escaped), or one the gate can't read at all (a command's output but for a
-    number, ``read``, ``$'…'``, another variable's value: :func:`_arith_facts`); or when arithmetic reads a command's
-    output or a positional parameter itself (``(( $(cat f) ))``, ``(( $1 ))``). Facts come from every text the walk
-    read at once, as in :func:`_arith_through_value`: a nested shell reads what its parent set.
+    again (:data:`EVAL_SINK_FORM`): ``"held"`` when a value as written holds one, or a value the gate can't read is
+    read again outside arithmetic; ``"unread"`` when arithmetic reads a value the gate can't read, which
+    :data:`PATH_FORM` may name as well; else None.
+
+    Arithmetic reads a variable's value as an expression, by name and through each name in that value in turn, and
+    bash expands an array subscript there: ``x='a[$(cat …)]'; echo $((x))`` runs the ``cat`` (so do ``(( x ))``,
+    ``let``, an integer variable, ``[[ $x -eq 0 ]]``, ``${b[x]}``, ``${s:x}``, ``a=([x]=1)``, with the builtin's name
+    or option quoted too: :func:`_plain_words`); zsh evaluates ``x='$(cat …)'`` there itself, and ``${(e)v}``,
+    ``${(%)v}``, ``${~v}``, ``${!x}``, ``${v@P}``, ``[[ -v $x ]]``, any expansion under GLOB_SUBST and ``print -P``
+    under PROMPT_SUBST read a value again outside arithmetic. So it does when one of those reads
+    (:func:`_arith_reads`, :func:`_eval_reads`) reaches a variable whose value, as written, holds a substitution or a
+    glob qualifier that runs code (:data:`_HELD_SUBSTITUTION`, quoted or escaped), or one the gate can't read at all
+    (a command's output but for a number, ``read``, another variable's value: :func:`_arith_facts`); when such a
+    spot holds a substitution as written (:func:`_held_literal`); or when arithmetic reads a command's output or a
+    positional parameter itself (``(( $(cat f) ))``, ``(( $1 ))``). Facts come from every text the walk read at once,
+    as in :func:`_arith_through_value`: a nested shell reads what its parent set. Each Bash call is a shell of its
+    own, so a variable set in one is gone in the next; a value carried over in a file comes back through ``read``,
+    ``$(<f)`` or ``$(cat f)``, which count as values the gate can't read.
 
     A value with a substitution that nothing reads again (``msg='fix `x`'; git commit -m "$msg"``) passes, and so
-    does arithmetic on literals, counters and numbers from ``wc -l``, ``date +%s`` or ``grep -c``. A name built from
-    such a value (``printf -v "$x"``, ``read "$x"``, ``declare "$x=1"``) is a target the gate can't read, denied as
-    such already (:func:`_target_form`)."""
+    does arithmetic on literals, counters, array indices and numbers from ``wc -l``, ``date +%s`` or ``grep -c``. A
+    name built from such a value (``printf -v "$x"``, ``read "$x"``, ``declare "$x=1"``) is a target the gate can't
+    read, denied as such already (:func:`_target_form`)."""
     _STATE["redefined"] = _redefined_producers(texts)
     facts = [_arith_facts(text) for text in texts]
     # What arithmetic reads counts only in a text that has arithmetic (f[0]): its reads take quoted text too, so a
     # printf's format in a quoted message alone is none.
-    if any(f[0] and f[7] for f in facts):  # `(( $(cat f) ))`, `(( $1 ))`, `(( x$v ))`
-        return True
-    reached = set().union(*(f[3] for f in facts if f[0]))
+    direct = any(f[0] and f[7] for f in facts)  # `(( $(cat f) ))`, `(( $1 ))`, `(( x$v ))`
+    arith = set().union(*(f[3] for f in facts if f[0]))
+    options = [re.sub(r"[_\\'\"]", "", _ansi_c(text)).lower() for text in texts]
+    glob_subst = any("globsubst" in o or _EMULATE_SH.search(o) for o in options)
+    prompt_subst = any("promptsubst" in o or _EMULATE_SH.search(o) for o in options)
+    again: set[str] = set()  # the names read again outside arithmetic
     for text in texts:
         shell, bodies = _split_heredocs(text)
-        reached |= _eval_reads(_live_shell(shell))
-        reached |= set().union(*(_eval_reads(body) for body, expands in bodies if expands))
-    if not reached:
-        return False
+        live = _live_shell(shell)
+        if _held_literal(shell, live, prompt_subst):
+            return "held"
+        again |= _eval_reads(live)
+        again |= set().union(*(_eval_reads(body) for body, expands in bodies if expands))
+        if glob_subst:
+            again |= set(_EXPANSION.findall(live))
+        if prompt_subst:
+            again |= {n for args in _prompt_args(shell, live) for n in _EXPANSION.findall(args)}
+    if not arith and not again:
+        return "unread" if direct else None
     hidden = set().union(*(f[8] for f in facts)) | _INPUT_NAMES  # `read x`, `printf -v x`, `$_`, `$REPLY`
+    held: set[str] = set()
     refs: dict[str, set[str]] = {}  # a value's plain `$name`: its own value is judged in turn
     written: dict[str, list[str]] = {}
+    # `${!m[@]}` lists an associative array's keys, which are words, not numbers.
+    indexes = not any(re.search(r"(?:typeset|declare|local)\s+(?:[-+]\w*\s+)*-\w*A", _plain_words(t)) for t in texts)
     for f in facts:
         for name, values in f[6].items():
             written.setdefault(name, []).extend(values)
             for value in values:
-                if _hides_code(value, refs.setdefault(name, set())):
+                kind = _hides_code(value, refs.setdefault(name, set()), indexes=indexes)
+                if kind is not None:
                     hidden.add(name)
+                if kind == "held":
+                    held.add(name)
     split = any(re.search(r"\bIFS\b", text) for text in texts)
     for f in facts:  # `L=$(grep -n x $F | cut -d: -f1)` prints numbers only when F is set once, to a literal word
         for name, files in f[5].items():
@@ -4901,34 +5012,52 @@ def _eval_sink(texts: list[str]) -> bool:
     for f in facts:
         for name, parts in f[4].items():
             assigned.setdefault(name, []).extend(parts)
-    todo = list(reached)
-    while todo:  # `y=x; (( y ))` reads x's value too, and so does `y=$x; (( y ))`
-        name = todo.pop()
-        for other in {n for part in assigned.get(name, []) for n in _IDENTIFIER.findall(part)} | refs.get(name, set()):
-            if other not in reached:
-                reached.add(other)
-                todo.append(other)
-    return bool(hidden & reached)
+
+    def reach(names: set[str]) -> set[str]:
+        """``names`` and every name their values name, in turn: ``y=x; (( y ))`` reads x's value too, and so does
+        ``y=$x; (( y ))``."""
+        reached, todo = set(names), list(names)
+        while todo:
+            name = todo.pop()
+            for other in {n for part in assigned.get(name, []) for n in _IDENTIFIER.findall(part)} | refs.get(
+                name, set()
+            ):
+                if other not in reached:
+                    reached.add(other)
+                    todo.append(other)
+        return reached
+
+    reached, reached_again = reach(arith | again), reach(again)
+    if held & reached or hidden & reached_again:
+        return "held"
+    return "unread" if direct or hidden & reached else None
 
 
-# A plain reference in a value: `$x`, `${x}`; and the ones that are always a number (`$?`, `$#`, `$$`, `$!`, `${#x}`).
+# A plain reference in a value: `$x`, `${x}`; and the ones that are always a number (`$?`, `$#`, `$$`, `$!`, `${#x}`,
+# `${#a[@]}`), with an indexed array's indices (`${!a[@]}`) unless the command declares an associative array.
 _PLAIN_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-_NUMBER_REF = re.compile(r"\$[?#$!]|\$\{#[A-Za-z_][A-Za-z0-9_]*\}|\$\{[?#$!]\}")
+_NUMBER_REF = re.compile(r"\$[?#$!]|\$\{#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?\}|\$\{[?#$!]\}")
+_INDEXES_REF = re.compile(r"\$\{![A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}")
 
 
-def _hides_code(value: str, refs: set[str]) -> bool:
+def _hides_code(value: str, refs: set[str], *, indexes: bool = True) -> str | None:
     """Whether the shell word ``value`` (an assignment's value as written) may hold code once the shell reads it
-    again (:func:`_eval_sink`): a command's output but for a number, ``$'…'`` (:func:`_value_parts` can't read
-    them), a literal ``$`` or backtick (``'a[$(…)]'``, or a piece ``x="a[${p}(…)]"`` joins into one), a process
-    substitution, or an expansion but for a plain ``$name``, which is added to ``refs`` for its own value to be
-    judged, and a number (``$?``, ``${#x}``)."""
-    parts = _value_parts(value)
-    if parts is None or _HELD_SUBSTITUTION.search("".join(parts)):
-        return True
+    again (:func:`_eval_sink`): ``"held"`` when it holds a literal ``$``, backtick or glob qualifier that runs code
+    (``'a[$(…)]'``, ``$'a[\\x24(…)]'``, a piece ``x="a[${p}(…)]"`` joins into one, a process substitution,
+    ``'*(e.…)'``); ``"unread"`` when the gate can't read it (a command's output but for a number) or it holds an
+    expansion but for a plain ``$name``, which is added to ``refs`` for its own value to be judged, and a number
+    (``$?``, ``${#x}``, and ``${!a[@]}`` when ``indexes``); else None."""
+    parts = _value_parts(_ansi_c(value))
+    if parts is None:
+        return "unread"
+    if _HELD_SUBSTITUTION.search("".join(parts)):
+        return "held"
     plain, _files = _line_number_subs(value)
     refs.update(m[1] or m[2] for m in _PLAIN_REF.finditer(plain))
     rest = _NUMBER_REF.sub("", _PLAIN_REF.sub("", plain)).replace("$((", "").replace("$[", "")
-    return re.search(r"\$(?![(\[]|$)", rest) is not None
+    if indexes:
+        rest = _INDEXES_REF.sub("", rest)
+    return "unread" if re.search(r"\$(?![(\[]|$)", rest) else None
 
 
 def _path_word_form(words: list[str]) -> str | None:
@@ -9136,9 +9265,12 @@ def run_escape(
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
         # A substitution a value hides from the walk until the shell evaluates the value again: over every text the
-        # walk read, nested shells' too. It names the cause better than PATH_FORM, which such a value also trips.
-        if outer and (found is None or found == PATH_FORM) and _eval_sink(_STATE["texts"] or [command]):
-            return EVAL_SINK_FORM
+        # walk read, nested shells' too. A value the gate can't read in arithmetic may set PATH as well: PATH_FORM
+        # keeps its reason then, unless a value holds code as written or is read again outside arithmetic.
+        if outer and (found is None or found == PATH_FORM):
+            sink = _eval_sink(_STATE["texts"] or [command])
+            if sink == "held" or (sink is not None and found is None):
+                return EVAL_SINK_FORM
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
         guessed = (_STATE["unparsed"] and kb_read is not None) or (

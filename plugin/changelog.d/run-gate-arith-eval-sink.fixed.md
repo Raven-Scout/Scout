@@ -1,10 +1,15 @@
 - **A scheduled run can't hide a KB read in a value the shell evaluates again** (`engine/scout/kb/live_run.py`,
   `engine/scout/hooks/kb_read_gate.py`). Arithmetic reads a variable's value as an expression and bash expands an
   array subscript in it, so `x='a[$(cat <glob for a KB note>)]'; echo $((x))` ran the `cat` while the gate read it as
-  quoted data; `(( x ))`, `let`, an integer variable, `[[ $x -eq 0 ]]`, `${b[x]}` and `${s:x}` did the same, zsh
-  evaluates `x='$(…)'` in arithmetic itself, and zsh's `${(e)v}` and `${(%)v}`, bash's `${!x}` and `${v@P}`, and
-  `[[ -v $x ]]` read a value again outside it. Now the gate denies a command in which arithmetic or one of those
-  expansions reads, by name or through another variable's value, a variable whose value holds a `$`, a backtick or
-  a process substitution as written, or one the gate can't read (a command's output but for a number, `read` input,
-  `$'…'`); and arithmetic on a command's output or a positional parameter. Counters (`let i=$i+1`), literal numbers
-  and numbers from `wc -l`, `grep -c` or `date +%s` stay allowed; no command in 50 recent runs changes verdict.
+  quoted data; `(( x ))`, `let`, an integer variable, `[[ $x -eq 0 ]]`, `${b[x]}`, `${s:x}` and `a=([x]=1)` did the
+  same, with the builtin's name or option quoted too (`'let'`, `declare '-i'`); zsh evaluates `x='$(…)'` in
+  arithmetic itself; and zsh's `${(e)v}`, `${(%)v}`, `${~v}`, `$v` under GLOB_SUBST (a glob qualifier `*(e.…)` runs
+  code) and `print -P` under PROMPT_SUBST, bash's `${!x}` and `${v@P}`, and `[[ -v $x ]]` read a value again outside
+  it. Now the gate denies a command in which arithmetic or one of those expansions reads, by name or through another
+  variable's value, a variable whose value holds a `$`, a backtick, a process substitution or a code-running glob
+  qualifier as written, or one the gate can't read (a command's output but for a number, `read` input); and
+  arithmetic on a command's output or a positional parameter. Variables don't outlive a Bash call, and a value
+  carried in a file comes back as one the gate can't read. grep's count is no number once the command names
+  `GREP_OPTIONS`. Counters (`let i=$i+1`), array indices (`${!a[@]}`), literal numbers and numbers from `wc -l`,
+  `grep -c` or `date +%s` stay allowed, and line numbers from a grep pattern with escapes (`"^- \[ \]"`) now pass the
+  PATH rule too; in 50 recent runs the one command that rule refused now passes, and none is newly denied.

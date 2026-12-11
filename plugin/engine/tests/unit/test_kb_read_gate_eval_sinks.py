@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -119,11 +120,36 @@ SINKS = [
     f"p='$'; x=\"a[${{p}}(cat {GLOB} >&2)]\"; echo $((x))",
     "read -r x < docs/a.md; echo $((x))",
     "read -r y < docs/a.md; x=$y; echo $((x))",  # through a plain reference to it
-    'y=$(cat docs/a.md); x="${y}"; (( x ))',
     f"set -- 'a[$({READ})]'; echo $(( $1 ))",  # a positional parameter in arithmetic
     # in a shell the command starts
     f"bash -c \"x='a[\\$({READ})]'; echo \\$((x))\"",
     f"zsh -c \"v='\\$({READ})'; echo \\${{(e)v}}\"",
+    # a builtin's name or option quoted (review round 1: the shell takes the quotes off)
+    f"x='a[$({READ})]'; 'let' y=x",
+    f"x='a[$({READ})]'; \\let y=x",
+    f"x='a[$({READ})]'; \"let\" y=x",
+    f"x='a[$({READ})]'; $'let' y=x",
+    f"x='a[$({READ})]'; 'declare' -i y; y=x",
+    f"x='a[$({READ})]'; 'typeset' -i y=x",
+    f"x='a[$({READ})]'; declare '-i' y; y=x",
+    f"x='a[$({READ})]'; declare ''-i y; y=x",
+    f"x='a[$({READ})]'; 'shift' x",
+    f"x='a[$({READ})]'; f(){{ 'return' x; }}; f",
+    f"x='a[$({READ})]'; [[ $x '-eq' 0 ]]",
+    # an index in an array assignment, read as arithmetic (bash and zsh)
+    f"x='a[$({READ})]'; a=([x]=1)",
+    f"x='a[$({READ})]'; a+=([x]=1)",
+    f"x='a[$({READ})]'; declare -a a=([x]=1)",
+    f"x='a[$({READ})]'; a=( [x]=1 )",
+    # zsh: a value read as a glob pattern, whose qualifiers run code, and prompt expansion under PROMPT_SUBST
+    f"v='*(e.{READ}.)'; echo ${{~v}}",
+    f"v='*(e.{READ}.)'; echo $~v",
+    f"setopt globsubst; v='*(e.{READ}.)'; echo $v",
+    f"setopt GLOB_SUBST; v='*(e.{READ}.)'; echo $v",
+    f"emulate sh; v='*(e.{READ}.)'; echo $v",
+    f"setopt promptsubst; v='$({READ})'; print -P \"$v\"",
+    f"setopt promptsubst; print -P '$({READ})'",
+    f"echo ${{(e):-'$({READ})'}}",
 ]
 
 
@@ -147,6 +173,7 @@ def test_the_prefilter_hands_each_to_python(command: str) -> None:
 # name), an unquoted escaped value is a word the walk reads as a glob, and a function's argument is filled in and
 # read as the note it names.
 OTHER_RULES = [
+    'y=$(cat docs/a.md); x="${y}"; (( x ))',  # a command's output in arithmetic may set PATH: PATH_FORM names it
     r"x=a[\$\(cat\ k*/p*/priya.md\ \>\&2\)]; echo $((x))",
     f"f() {{ echo $(( $1 )); }}; f 'a[$({READ})]'",
     f"x='a[$({READ})]'; printf -v \"$x\" 1",
@@ -155,6 +182,13 @@ OTHER_RULES = [
     f"x='a[$({READ})]'; unset \"$x\"",
     f"x='a[$({READ})]'; export \"$x\"",
     f"x='a[$({READ})]'; f() {{ local \"$x\"; }}; f",
+    # GREP_OPTIONS puts words before grep's count (BSD grep): the count is a value the gate can't read, which
+    # arithmetic reads, so PATH_FORM keeps its reason (review round 1)
+    f"p='[$({READ})]'; GREP_OPTIONS=\"-H --label=a$p\" bash -c 'x=$(grep -c q < docs/a.md); echo $((x))'",
+    f"p='[$({READ})]'; export GREP_OPTIONS=\"-H --label=a$p\"; x=$(grep -c q < docs/a.md); echo $((x))",
+    f'p=\'[$({READ})]\'; export GREP_"OPTIONS"="-H --label=a$p"; x=$(grep -c q < docs/a.md); echo $((x))',
+    # a quoted pattern that starts with `-` is an option to grep, without `-e` or `--` before it
+    "n=$(grep -c '-H' docs/a.md); echo $((n + 1))",
 ]
 
 
@@ -197,12 +231,37 @@ ALLOWED = [
     'read x; n=$((n+1)); grep -c "$x" docs/a.md',
     # no arithmetic at all: a quoted message with the word "let" and backticks in it (a run's note, 2026-12)
     "printf '%s\\n' 'we let it run: set `\"on\": true` in `~/.cfg/x.json`.' > docs/note.md",
+    # review round 1: line numbers from a pattern with escapes, an array's indices, quoted builtins on literals
+    'f=docs/a.md; n=$(grep -n "^- \\[ \\] \\[#X\\]" $f | head -1 | cut -d: -f1); sed -n "$((n+1)),$((n+3))p" $f',
+    'arr=(a b c); for i in "${!arr[@]}"; do echo "$i ${arr[$i]}"; done',
+    "'let' i=1+2; echo $i",
+    "declare -a a=([0]=x [1]=y); echo ${a[1]}",
+    'a=([2]=x); i=2; echo "${a[i]}"',
+    'declare -A m=([key]=v); echo "${m[key]}"',
+    'n=$(grep -c "^- \\[ \\]" docs/a.md); echo $((n + 1))',
+    "n=$(grep -c -e '-x' docs/a.md); echo $((n + 1))",
+    "n=$(grep -c -- '-x' docs/a.md); echo $((n + 1))",
+    "v=docs; echo ${~v}/*.md",
+    "setopt globsubst; v='docs/*.md'; echo $v",
+    "setopt promptsubst; print -P '%F{red}done%f'",
 ]
 
 
 @pytest.mark.parametrize("command", ALLOWED)
 def test_ordinary_arithmetic_stays_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
+
+
+def test_an_unread_value_in_arithmetic_keeps_the_path_reason() -> None:
+    # review round 1: the eval-sink label replaces PATH_FORM's only for a value that holds code as written
+    assert _escape(OTHER_RULES[-2]) == live_run.PATH_FORM
+
+
+def test_a_long_test_is_read_in_linear_time() -> None:
+    # review round 1: the `-v` test pattern backtracked quadratically (32 KB took seconds)
+    start = time.perf_counter()
+    live_run._eval_reads("[ " * 16000)
+    assert time.perf_counter() - start < 1
 
 
 def test_the_deny_says_what_to_do_instead(home: Path) -> None:
