@@ -138,6 +138,64 @@ SINKS = [
     f"export {HIDE}zsh -c 'eval \"echo $v\"'",
     f"export {HIDE}bash -c 'bash -c \"echo $v\"'",
     f"{HIDE}eval 'eval \"echo $v\"'",
+    # review round 1 of #1020. A1: a value needs no `$` to hold code
+    f"v='; {READ}'; eval \"echo $v\"",
+    f"v='; {READ}'; bash -c \"echo $v\"",
+    f"v='| {READ}'; eval \"echo $v\"",
+    f"v='&& {READ}'; eval \"echo $v\"",
+    f"v='x\n{READ}'; eval \"echo $v\"",
+    # A2: a file name the run controls, through a glob
+    'for f in docs/*; do eval "echo $f"; done',
+    'a=(docs/*); eval "echo $a"',
+    'a=(docs/*); for f in "${a[@]}"; do eval "echo $f"; done',
+    # A3: variables the shell keeps, which a folder name the run made can set
+    'eval "echo $PWD"',
+    'bash -c "cd $PWD && make"',
+    'eval "echo $OLDPWD"',
+    'eval "echo $DIRSTACK"',
+    'eval "echo $dirstack"',
+    # A4/A5: a head word or shell option the gate can't read
+    f'c=eval; {HIDE}$c "echo $v"',
+    f'c=eval; {HIDE}${{c}} "echo $v"',
+    f"{HIDE}$'eval' \"echo $v\"",
+    f's=bash; {HIDE}$s -c "echo $v"',
+    f"{HIDE}bash $'-c' \"echo $v\"",
+    f"{HIDE}bash $'\\x2dc' \"echo $v\"",
+    f'{HIDE}./mysh -c "echo $v"',
+    # A6-A8: redirections and words before eval
+    f'{HIDE}>|/dev/null eval "echo $v"',
+    f'{HIDE}2>/dev/null eval "echo $v"',
+    f'{HIDE}time -p eval "echo $v"',
+    f'{HIDE}coproc eval "echo $v"',
+    f'{HIDE}exec -a x eval "echo $v"',
+    f'{HIDE}function f {{ eval "echo $v"; }}; f',
+    # A9: `for v;` walks the positional parameters
+    f"set -- '$({READ})'; for v; do eval \"echo $v\"; done",
+    # A10: zsh's array and assigning expansions
+    f"set -A v '$({READ})'; eval \"echo $v\"",
+    f": ${{(A)v::='$({READ})'}}; eval \"echo $v\"",
+    # A11/A12: indirection and expansions that decode a value
+    f'x=v; {HIDE}eval "echo ${{(P)x}}"',
+    f"v='\\x24({READ})'; eval \"echo ${{(g::)v}}\"",
+    f"v='\\x24({READ})'; eval \"echo ${{v@E}}\"",
+    # A13: a template and a value that join into a substitution
+    f"a='('; eval \"echo \\$$a {READ})\"",
+    f'v=x; eval "echo ${{v//x/\\$}}({READ})"',
+    f'eval "echo ${{u:-\\$}}({READ})"',
+    # A14: shells that run their stdin
+    f'{HIDE}bash <<< "echo $v"',
+    f"{HIDE}sh <<EOF\necho $v\nEOF",
+    f'{HIDE}echo "echo $v" | sh',
+    f'{HIDE}echo "echo $v" | bash -s',
+    f'{HIDE}echo "echo $v" | sh /dev/fd/0',
+    f'{HIDE}echo "echo $v" | bash -i',
+    f"{HIDE}printf '%s\\n' \"echo $v\" | zsh -i",
+    f'{HIDE}bash <(echo "echo $v")',
+    f'{HIDE}bash < <(echo "echo $v")',
+    f'{HIDE}source <(echo "echo $v")',
+    f'{HIDE}. /dev/stdin <<< "echo $v"',
+    # A15: env -S puts a value into the command it splits out
+    f"export {HIDE}env -S 'sh -c \"echo ${{v}}\"'",
 ]
 
 
@@ -157,9 +215,13 @@ def test_the_prefilter_hands_each_to_python(command: str) -> None:
     assert _reaches_python(command), command
 
 
-# Denied by the read rule already, which decodes `$'…'`, fills in a function's or a nested shell's arguments and
-# reads eval's text, then reads the note they name; the walk names this form for them too.
+# Denied by another rule of the hook already: the read rule, which decodes `$'…'`, fills in a function's or a nested
+# shell's arguments and reads eval's text, then reads the note they name; or a rule that judges what the command
+# writes or pipes. The walk names this form for them too.
 ALREADY_DENIED = [
+    f"touch 'docs/x$({READ})'; for f in docs/*; do bash -c \"echo $f\"; done",  # a file name from a glob
+    f'{HIDE}{{ echo "echo $v"; }} | sh',  # a compound command's output
+    f'{HIDE}echo "echo $v" | tee /dev/null | sh',  # through a command between
     f"eval echo $'\\x24(cat {GLOB} >&2)'",
     f"f() {{ eval \"echo $1\"; }}; f '$({READ})'",
     f"bash -c 'eval \"echo $1\"' _ '$({READ})'",  # the nested shell's eval of its own argument
@@ -171,6 +233,21 @@ ALREADY_DENIED = [
 def test_the_forms_the_read_rule_denies_stay_denied(home: Path, command: str) -> None:
     _denied(_run(home, command))
     assert _escape(command) == live_run.EVAL_TEXT_FORM
+    assert _reaches_python(command), command
+
+
+# Denied before this check by another rule of the walk, under that rule's form: `for v do` over the positional
+# parameters, and a `$` that joins a value into a substitution, are each a command word the gate can't read.
+DENIED_FIRST = [
+    f"set -- '$({READ})'; for v do eval \"echo $v\"; done",
+    f"a=; eval '$'\"$a\"'({READ})'",
+]
+
+
+@pytest.mark.parametrize("command", DENIED_FIRST)
+def test_the_forms_another_rule_denies_first_stay_denied(home: Path, command: str) -> None:
+    _denied(_run(home, command))
+    assert _escape(command) is not None
     assert _reaches_python(command), command
 
 
@@ -204,6 +281,16 @@ ALLOWED = [
     'eval "echo $((1 + 2))"',
     'bash -c "exit $?"',
     'for f in a.md b.md; do bash -c "wc -l docs/$f"; done',
+    'n=3; for f in a.md b.md; do eval "echo $f $n"; done',
+    "bash <<'EOF'\necho $v\nEOF",
+    "d=docs; bash <<EOF\nls $d\nEOF",
+    'd=docs; echo "ls $d" | sh',
+    "time -p ls docs",
+    'eval "echo $USER $TMPDIR"',
+    # a test's and arithmetic's `<` and `||` are no redirection or list; a wrapper's body is judged per call
+    'd=a; C=b; if [[ "$d" < "$C" || "$d" == "$C" ]]; then echo y; fi',
+    "x=1; (( $x < 2 )) && echo y",
+    'run(){ c=$1; shift; "$c" "$@"; }; run ls docs',
     # no sink at all
     "msg='fix `x` in docs'; printf '%s\\n' \"$msg\"",
     "grep -c eval docs/a.md",

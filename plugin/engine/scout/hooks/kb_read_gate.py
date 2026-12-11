@@ -273,12 +273,14 @@ def _deny_built_command(form: str) -> str:
 
 def _deny_eval_text(form: str) -> str:
     return (
-        f"{MARK} In a scheduled run, `eval`'s words, a nested shell's `-c` program, `trap`'s command and `emulate "
-        "-c`'s code don't expand a variable whose value holds `$(`, a backtick, or text the gate can't read, such as "
-        f"a command's output, `read` input or a positional parameter ({form}): the shell parses that value as code, "
-        "which the gate never saw. Single-quote the program so the value stays data (`bash -c 'echo \"$v\"'`, "
-        "`eval 'echo \"$v\"'`), pass the value as an argument (`bash -c '…' _ \"$v\"`), or spell any command out "
-        "where it runs."
+        f"{MARK} In a scheduled run, text a shell parses again (`eval`'s words, a nested shell's `-c` program or "
+        "stdin, a here-string or unquoted here-document fed to a shell, `trap`, `emulate -c`, `env -S`) expands only "
+        "numbers, HOME, USER, TMPDIR and variables the command sets to plain literal text, with no quote, operator, "
+        f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
+        "PWD or a file name from a glob, may hold code the gate never saw. Single-quote the program so the value "
+        "stays data (`bash -c 'echo \"$v\"'`, `eval 'echo \"$v\"'`), pass the value as an argument "
+        "(`bash -c '…' _ \"$v\"`), quote the here-document's word (`<<'EOF'`), or spell any command out where it "
+        "runs."
     )
 
 
