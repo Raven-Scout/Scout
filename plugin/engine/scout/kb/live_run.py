@@ -2693,10 +2693,12 @@ def _kb_read(
             redirected=bool(reads),
             programs=programs,
         )
-        if (name in raw_read._ARCHIVERS or name in raw_read._COMPRESSORS) and not raw_read._other_models(name):
-            # What it archives or compresses, placed as a lister's root (`tar -cf - .`, `zip -r x.zip ~/link`).
+        tool = raw_read.archive_tool(name, stripped.words[1:])
+        if tool is not None and not raw_read._other_models(tool[0]):
+            # What it archives or compresses, placed as a lister's root (`tar -cf - .`, `zip -r x.zip ~/link`,
+            # `xar -cf x.xar .`, `python3 -m zipfile -c x.zip .`).
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
-            inputs, _lists = raw_read._archive_inputs(name, stripped.words[1:])
+            inputs, _lists = raw_read._archive_inputs(*tool)
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
         if name.startswith("python") and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
             targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)

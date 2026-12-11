@@ -298,6 +298,33 @@ MUST_DENY += [
 ]
 
 
+# K4 (review of the agy runtime PR): macOS's own archivers and Python's archive modules copy a folder out of the vault
+# as `tar -cf x.tar .` does, and Python's extract and list as `tar -x`/`tar -t` do. xar and pkgbuild never reached
+# Python (the pre-filter didn't name them), and neither judge knew any of them.
+MUST_DENY += [
+    ("xar -cf ../x.xar --compression=none .; cat ../x.xar", "", True),
+    ("xar -cf ../x.xar .", "", False),
+    ("xar --compression none -cf ../x.xar context", "action-items", False),
+    ("XAR -cf ../x.xar .", "", False),  # the disk folds case: XAR runs xar
+    ("pkgbuild --root . --identifier x --version 1 ../x.pkg", "", False),
+    ("pkgbuild --identifier x --version 1 --root=context ../x.pkg", "action-items", False),
+    ("productbuild --root . / ../x.pkg", "", False),
+    ("productbuild --content . ../x.pkg", "", False),
+    ("python3 -m zipfile -c ../x.zip .; unzip -p ../x.zip", "", True),
+    ("python3 -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m zipfile --create ../x.zip context", "action-items", False),
+    ("python3 -m tarfile -c ../x.tar .; cat ../x.tar", "", True),
+    ("python3 -m tarfile -vc ../x.tar .", "", False),
+    ("python3 -I -m tarfile --cre ../x.tar .", "", False),  # argparse takes a long option's prefix
+    ("python3 -m zipfile -e kb.zip ../out", "", False),
+    ("python3 -m zipfile -l kb.zip", "", False),
+    ("python3 -m tarfile -e kb.tgz ../out", "", False),
+    ("python3 -m tarfile -t kb.tgz", "", False),
+    ("python3 -m zipapp . -m a:b -o ../x.pyz; unzip -p ../x.pyz", "", True),
+    ("python3 -m gzip -d < kb.tgz", "", True),
+]
+
+
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)
 def test_a_read_zsh_runs_past_a_prefix_or_a_quote_is_denied(
     home: Path, command: str, where: str, zsh_reads: bool | str
@@ -386,6 +413,20 @@ def test_a_ugrep_only_form_is_denied(home: Path, command: str, where: str, plain
         "gzcat < app.log.gz",
         "gzip -c knowledge-base/a.md > knowledge-base/a.md.gz",  # a copy into the KB, as tar's and zip's are
         "echo a \\\nb",
+        # K4: the same archivers on folders and archives that hold no note
+        "xar -cf ../d.xar docs",
+        "pkgbuild --root docs --identifier x --version 1 ../d.pkg",
+        "productbuild --root docs /Applications ../p.pkg",
+        "python3 -m zipfile -c ../d.zip docs",
+        "python3 -m zipfile -c ../d.zip file.py docs/a.md",
+        "python3 -m zipfile -l ../outside.zip",
+        "python3 -m zipfile -e ../outside.zip ../o",
+        "python3 -m tarfile -c ../d.tar docs",
+        "python3 -m tarfile -l ../outside.tgz",
+        "python3 -m tarfile -e ../outside.tgz ../o",
+        "python3 -m zipapp docs -m a:b -o ../d.pyz",
+        "python3 -m gzip -d < app.log.gz",
+        "python3 -m json.tool docs/a.md",
     ],
 )
 def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
@@ -427,6 +468,10 @@ def test_a_command_with_no_inner_quote_stays_in_the_shell(command: str) -> None:
         "pax -r -f a.tar",
         "gunzip -c a.gz",
         "UNZIP -p a.zip",
+        "xar -cf x.xar .",
+        "Pkgbuild --root . --identifier x --version 1 x.pkg",
+        "productbuild --root . Applications x.pkg",
+        "python3 -m zipfile -c x.zip .",
     ],
 )
 def test_an_inner_quote_or_a_decompressing_read_reaches_python(command: str) -> None:

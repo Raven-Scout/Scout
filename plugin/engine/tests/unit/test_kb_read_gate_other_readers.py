@@ -179,6 +179,16 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "diff -rN . e",
         "zip -qr - .",
         "cd knowledge-base && tar cf - .",
+        # K4: macOS's archivers and Python's archive modules, as tar's forms are
+        "xar -cf ../x.xar .",
+        "pkgbuild --root . --identifier x --version 1 ../x.pkg",
+        "productbuild --root . / ../x.pkg",
+        "python3 -m zipfile -c ../x.zip .",
+        "python3 -m tarfile -c ../x.tar .",
+        "python3 -m zipapp . -o ../x.pyz",
+        "python3 -m zipfile -e kb.zip ../out",
+        "python3 -m tarfile -e kb.tgz ../out",
+        "python3 -m zipfile -c ../x.zip knowledge-base/a.md",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -198,6 +208,11 @@ ALLOWED = [
     "rsync -a docs/ ../x/",
     "zip -qr ../z.zip docs",
     "pax -w docs > ../p.tar",
+    "xar -cf ../x.xar docs",
+    "xar -xf ../x.xar -C ../out",
+    "pkgbuild --root docs --identifier x --version 1 ../x.pkg",
+    # (python3 -m zipfile/tarfile's must-pass cases are test_kb_read_gate_zsh_words'; here every `python3` call is
+    # recorded as an unresolved program path, the fixture's PATH having none.)
     "diff -r scripts/ ../other/",
     "diff -u docs/a.md docs/d.md",
     "diff action-items/action-items-2026-11-23.md docs/a.md",

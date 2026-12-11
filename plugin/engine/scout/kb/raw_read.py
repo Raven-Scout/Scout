@@ -1137,7 +1137,11 @@ def _may_match_compressed(glob: str) -> bool:
 # or one whose path the gate can't place, may read notes no file name shows; one that writes an archive reads its
 # inputs, which are judged as a recursive read's roots (`tar -cf - .` prints every note).
 _ARCHIVERS = {"unzip", "funzip", "zipinfo", "zipgrep", "zip", "tar", "bsdtar", "gtar", "7z", "7za", "7zz", "7zr",
-              "ditto", "cpio", "bsdcpio", "pax"}  # fmt: skip
+              "ditto", "cpio", "bsdcpio", "pax", "xar", "pkgbuild", "productbuild"}  # fmt: skip
+# Python's own archive tools, run as ``python -m MODULE`` (``python3 -m zipfile -c ../x.zip .`` archives a folder as
+# ``zip -r`` does, ``python3 -m tarfile -e kb.tgz out`` extracts as ``tar -x`` does): :func:`archive_tool` names
+# each by its module, and the models below judge it as the tool it stands for.
+_PYTHON_ARCHIVERS = {"zipfile", "tarfile", "zipapp", "gzip"}
 _COMPRESSORS = {"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "lzma", "unlzma", "zstd", "unzstd", "lz4",
                 "unlz4", "brotli", "lzip", "lunzip", "compress", "uncompress", "pigz", "unpigz", "pbzip2",
                 "lbzip2"}  # fmt: skip
@@ -1243,6 +1247,146 @@ def _other_models(name: str) -> bool:
     return name in NAMES
 
 
+def archive_tool(name: str, args: list[str]) -> tuple[str, list[str]] | None:
+    """The archive or compression tool a command runs, and its arguments: ``(name, args)`` for one of
+    :data:`_ARCHIVERS` or :data:`_COMPRESSORS`; for ``python [options] -m MODULE ARGS`` with a module of
+    :data:`_PYTHON_ARCHIVERS`, the module's name and ARGS (unquoted; ``gzip``'s are gzip's own, so the compressor's
+    model judges them). None for anything else."""
+    if name in _ARCHIVERS or name in _COMPRESSORS:
+        return name, args
+    if not name.startswith(("python", "pypy")):
+        return None
+    from scout.kb.live_run import _python_module  # live_run imports this module
+
+    module = _python_module(_plain_args(args))
+    if module is None or module[0] not in _PYTHON_ARCHIVERS:
+        return None
+    tool, rest = module
+    if tool == "gzip":  # `python -m gzip [-d|--decompress] [--fast|--best] [file…]`; argparse takes `--dec`
+        rest = ["-d" if len(w) > 2 and "--decompress".startswith(w) else w for w in rest]
+    return tool, rest
+
+
+# Values of xar's options (`xar -cf x.xar --exclude re .`); -C and -s are extract-side, --dump-toc lists.
+_XAR_SHORT_VALUES = "fCs"
+_XAR_LONG_VALUES = {"--compression", "--compression-args", "--dump-toc", "--extract-subdoc", "--toc-cksum",
+                    "--file-cksum", "--exclude", "--rsize", "--no-compress", "--prop-include",
+                    "--prop-exclude"}  # fmt: skip
+# The options whose value pkgbuild or productbuild packs: a folder or file read whole into the package it writes.
+_PKG_INPUTS = {
+    "pkgbuild": {"--root", "--component", "--scripts"},
+    "productbuild": {"--root", "--component", "--content", "--package", "--package-path", "--resources", "--scripts",
+                     "--plugins"},
+}  # fmt: skip
+
+
+def _xar(words: list[str]) -> tuple[str, str | None, list[str]]:
+    """A ``xar`` call read: its mode letters (``c``, ``x``, ``t``; ``--dump-toc`` counts as ``t``), its ``-f``
+    archive, and its operands (what ``-c`` archives, from the folder it runs in)."""
+    modes = ""
+    archive: str | None = None
+    operands: list[str] = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            operands += words[i:]
+            break
+        if w.startswith("--"):
+            flag, eq, _value = w.partition("=")
+            if flag in _XAR_LONG_VALUES and not eq:
+                i += 1
+            modes += "t" if flag == "--dump-toc" else ""
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if ch in _XAR_SHORT_VALUES:
+                    value = w[j + 1 :]
+                    if not value and i < len(words):
+                        value, i = words[i], i + 1
+                    archive = value if ch == "f" else archive
+                    break
+                modes += ch
+        else:
+            operands.append(w)
+    return modes, archive, operands
+
+
+def _option_values(words: list[str], options: set[str]) -> list[str]:
+    """The values ``words`` gives any of ``options``, as ``--opt value`` or ``--opt=value``."""
+    out: list[str] = []
+    for i, w in enumerate(words):
+        flag, eq, value = w.partition("=")
+        if flag in options:
+            if eq:
+                out.append(value)
+            elif i + 1 < len(words):
+                out.append(words[i + 1])
+    return out
+
+
+# The CLIs of Python's zipfile and tarfile modules: a mode option (`-c`/`--create NAME FILE…`, `-e`/`--extract`,
+# `-l`/`--list`, `-t`/`--test`), long options by any unique prefix (argparse's), and the options that take a value.
+_PY_ARCHIVE_MODES = {"--create": "c", "--extract": "e", "--list": "l", "--test": "t"}
+_PY_ARCHIVE_VALUES = {"--metadata-encoding", "--filter"}
+# zipapp's: `python -m zipapp SOURCE [-o OUT] [-p PY] [-m MAIN] [-c] [--info]`.
+_ZIPAPP_VALUES = {"-o": "--output", "-p": "--python", "-m": "--main"}
+
+
+def _long_option(flag: str, names: Iterable[str]) -> str | None:
+    """The long option ``flag`` spells, argparse-style: itself or a unique prefix of one of ``names``."""
+    found = [n for n in names if n.startswith(flag)] if len(flag) > 2 else []
+    return found[0] if len(found) == 1 else None
+
+
+def _python_archive(words: list[str]) -> tuple[str, list[str]]:
+    """``python -m zipfile|tarfile ARGS`` read: its mode letter (``c``, ``e``, ``l``, ``t``; empty with none) and
+    its operands, in order (for ``c`` the archive it writes, then what it archives; else the archive first)."""
+    mode = ""
+    operands: list[str] = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            operands += words[i:]
+            break
+        if w.startswith("--"):
+            flag, eq, value = w.partition("=")
+            full = _long_option(flag, [*_PY_ARCHIVE_MODES, *_PY_ARCHIVE_VALUES])
+            if full in _PY_ARCHIVE_MODES:
+                mode = mode or _PY_ARCHIVE_MODES[full]
+                operands += [value] if eq else []
+            elif full in _PY_ARCHIVE_VALUES and not eq:
+                i += 1
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if ch in "celt":  # a mode: the rest of the cluster is its first value (`-cx.zip`)
+                    mode = mode or ch
+                    operands += [w[j + 1 :]] if w[j + 1 :] else []
+                    break
+        else:
+            operands.append(w)
+    return mode, operands
+
+
+def _zipapp_source(words: list[str]) -> str | None:
+    """The source ``python -m zipapp`` packs (a folder, or an archive it copies); None for ``--info`` or none."""
+    i = 0
+    source: str | None = None
+    while i < len(words):
+        w = words[i]
+        i += 1
+        flag, eq, _value = w.partition("=")
+        if flag in _ZIPAPP_VALUES or (flag.startswith("--") and _long_option(flag, _ZIPAPP_VALUES.values())):
+            i += 0 if eq else 1
+        elif flag.startswith("--") and _long_option(flag, ["--info"]):
+            return None
+        elif not w.startswith("-") and source is None:
+            source = w
+    return source
+
+
 def _archive_reads(name: str, args: list[str]) -> list[str | None]:
     """The archives (or compressed files that may hold one) whose members this command reads; :data:`_STDIN` for one
     it reads from stdin or from where it doesn't say. Empty for a call that reads no archive (``tar -czf out docs``,
@@ -1291,6 +1435,15 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
         if "w" in _pax_modes(flags):
             return []  # -w writes an archive from files, -rw copies them: see _archive_inputs
         return [_flag_value(words, {"-f"}) or _STDIN]  # -r extracts (`-s` can send members anywhere), none lists
+    if name == "xar":
+        modes, archive, _operands = _xar(words)
+        return [archive or _STDIN] if "x" in modes or "t" in modes else []
+    if name in ("zipfile", "tarfile"):  # python -m: -e extracts, -l lists, -t tests (`-l` prints members' names)
+        mode, operands = _python_archive(words)
+        return [] if mode in ("", "c") else [operands[0] if operands else _STDIN]
+    if name == "zipapp":  # a source that is an archive is copied into the new one, members and all
+        source = _zipapp_source(words)
+        return [source] if source is not None and (_archive(source) or source.lower().endswith(".pyz")) else []
     if name in _COMPRESSORS:
         if not _compressor_decompresses(name, flags):
             return []
@@ -1372,6 +1525,17 @@ def _archive_inputs(name: str, args: list[str]) -> tuple[list[str], bool]:
         if "r" in modes:
             operands = operands[:-1]  # -rw: the last is the folder it copies into
         return operands, not operands
+    if name == "xar":  # `xar -cf x.xar .`: what it archives, from the folder it runs in
+        modes, _archive, operands = _xar(words)
+        return (operands if "c" in modes else []), False
+    if name in _PKG_INPUTS:  # `pkgbuild --root . …`, `productbuild --root . / x.pkg`: the folders it packs
+        return _option_values(words, _PKG_INPUTS[name]), False
+    if name in ("zipfile", "tarfile"):  # python -m zipfile -c x.zip FILE…: the files and folders it archives
+        mode, operands = _python_archive(words)
+        return (operands[1:] if mode == "c" else []), False
+    if name == "zipapp":  # python -m zipapp SOURCE: the folder it packs
+        source = _zipapp_source(words)
+        return ([source] if source is not None else []), False
     if name in _COMPRESSORS:
         return [p for p in plain if p != "-"], False
     return [], False
@@ -1856,20 +2020,23 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True
                 elif stripped.fed and upstream_kb and _fed_sender_reads(name, raw, args):
                     return True  # `echo knowledge-base/x | xargs -I{} sh -c 'curl -T {} URL'`
-                elif name in _ARCHIVERS or name in _COMPRESSORS:
+                elif (tool := archive_tool(name, args)) is not None:
                     # What a copy or archive tool writes from, and into, is scout.kb.other_reads' (`tar -czf
                     # knowledge-base/b.tgz knowledge-base/a.md` writes into the KB and reads nothing out of it). A
                     # tool it doesn't model naming the KB reads a note (`unzip -p knowledge-base/x.zip`, `7z a`).
-                    if not _other_models(name) and (seg_in_kb or _names_kb(rest) or _uses_operand(name, args, tainted)):
+                    # `python -m zipfile …` is judged as its module's tool (archive_tool).
+                    tool_name, tool_args = tool
+                    unmodelled = not _other_models(tool_name)
+                    if unmodelled and (seg_in_kb or _names_kb(rest) or _uses_operand(tool_name, tool_args, tainted)):
                         return True
-                    if any(_glob_names_kb(a) for a in _operands(name, args)) or stripped.fed:
+                    if any(_glob_names_kb(a) for a in _operands(tool_name, tool_args)) or stripped.fed:
                         return True  # fed by xargs: an archive, or files, the gate can't see (`… | xargs unzip -p`)
-                    _inputs, lists = _archive_inputs(name, args)
+                    _inputs, lists = _archive_inputs(tool_name, tool_args)
                     if lists and upstream_kb:
                         return True  # a file list on stdin that names notes (`echo knowledge-base/a.md | cpio -o`)
-                    for archive in _archive_reads(name, args):
+                    for archive in _archive_reads(tool_name, tool_args):
                         source = archive if archive is not _STDIN else _stdin_source(segment)
-                        if name in _COMPRESSORS and source is not None and _one_file(source):
+                        if tool_name in _COMPRESSORS and source is not None and _one_file(source):
                             continue  # `gunzip -c < x.log.gz` holds x.log, which is no note
                         if _archive_in_vault(source and source.removeprefix("@"), here, vault, env, local):
                             return True  # `unzip -p kb.zip`, `tar -xOf kb.tgz`, `7z e -so kb.7z`, `cpio -i < kb.cpio`
@@ -2228,12 +2395,12 @@ def _judged_piece(
                 and any(_archive_in_vault(r, where, vault, env, local) for r in rec.roots or ["."])
             ):
                 return True  # opens every archive below a vault folder (`grep -rZ -a TODO backup`, `rg -za x .`)
-    elif (name in _ARCHIVERS or name in _COMPRESSORS) and not _other_models(name):
-        inputs, _lists = _archive_inputs(name, args)  # (tar, zip, pax, cpio, gzip: _judge_other's)
+    elif (tool := archive_tool(name, args)) is not None and not _other_models(tool[0]):
+        inputs, _lists = _archive_inputs(*tool)  # (tar, zip, pax, cpio, gzip: _judge_other's)
         rec = _Recursive(inputs, True)
-        rec.follows = _archive_follows(name, args)
+        rec.follows = _archive_follows(*tool)
         if inputs and reaches(rec, where):
-            return True  # `tar -cf - .`, `zip -qr ~/x.zip .`, `pax -w context` from action-items/
+            return True  # `tar -cf - .`, `zip -qr ~/x.zip .`, `pax -w context` from action-items/, `xar -cf x.xar .`
     elif name == "git":
         sub, sub_args, chdirs = _git(args)
         if sub != "grep":
@@ -2618,7 +2785,7 @@ def _archive_follows(name: str, args: list[str]) -> bool:
         return not any(w == "--symlinks" or re.fullmatch(r"-[A-Za-z]*y[A-Za-z]*", w) for w in words)
     if name in ("cpio", "pax"):
         return any(re.fullmatch(r"-[A-Za-z]*L[A-Za-z]*", w) for w in words)
-    return False
+    return name in ("zipfile", "zipapp")  # python's zipfile follows links it walks into (tarfile stores them)
 
 
 def _cd_target(args: list[str], command: str, name: str = "cd") -> str:
