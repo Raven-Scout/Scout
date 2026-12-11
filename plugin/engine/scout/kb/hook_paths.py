@@ -1583,6 +1583,15 @@ def _credential_roots(env: Mapping[str, str]) -> dict[str, bool]:
     return {key: key in ssh for p in credential_paths(env) for key in (canon(p, env), spelled(p, env))}
 
 
+# What ~/Library/Keychains holds, by name: the keychain files (`login.keychain-db`, `metadata.keychain-db`, their
+# `.sb-…` saves), the per-device `<UUID>` folders and the hidden `.fl…` lock files. A name directly below the folder
+# that is none of these names no keychain (`cat ~/**/a.md` can't read one), so it stays readable; writes there are
+# refused all the same (_build_roots).
+KEYCHAIN_ENTRY = re.compile(
+    r"\..*|.*keychain.*|.*\.db(?:[.-].*)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+
+
 def keychain_dirs(env: Mapping[str, str]) -> list[Path]:
     """``~/Library/Keychains`` under each of :func:`homes`: a run's command, file tool or program that names one
     neither reads nor changes it (the hooks only; ``security`` and ``gh`` still reach it, see
@@ -1601,7 +1610,7 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
         for root, ssh in sorted(_credential_roots(env).items())
     ]
     keychains = {key for d in keychain_dirs(env) for key in (canon(d, env), spelled(d, env))}
-    out += [(root, KEYCHAINS, lambda _name: False) for root in sorted(keychains)]
+    out += [(root, KEYCHAINS, lambda name: KEYCHAIN_ENTRY.fullmatch(name) is None) for root in sorted(keychains)]
     return out
 
 

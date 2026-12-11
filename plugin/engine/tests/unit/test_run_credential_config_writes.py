@@ -584,6 +584,34 @@ def test_the_file_tools_cant_read_or_change_the_keychains(
     _keychains_denied(_call(vault, tool, {k: v.replace("{home}", str(home)) for k, v in tool_input.items()}))
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "login.keychain-db",
+        "metadata.keychain-db",
+        "LOGIN.KEYCHAIN-DB",
+        "login.keychain-db.sb-0a1b2c3d-AbCdEf",
+        "System.keychain",
+        "keychain-2.db",
+        ".fl1A2B3C4D",
+        "0A1B2C3D-4E5F-6A7B-8C9D-0E1F2A3B4C5D",
+    ],
+)
+def test_every_keychain_shaped_name_is_a_keychain_read(vault: Path, home: Path, name: str) -> None:
+    env = dict(os.environ)
+    assert hook_paths.secret_read(home / "Library" / "Keychains" / name, env) == hook_paths.KEYCHAINS
+    assert hook_paths.secret_glob(f"{home}/**/{name}", env) == hook_paths.KEYCHAINS
+
+
+@pytest.mark.parametrize("command", ["cat ~/**/new-key", "cat ~/**/a.md", "cat ~/Library/*/notes.txt"])
+def test_a_glob_naming_no_keychain_file_passes(vault: Path, home: Path, command: str) -> None:
+    """Review of #1011, CI: `**` walks into ~/Library (no dot folder), so a glob ending in a name only reaches a
+    keychain when that name could be one (hook_paths.KEYCHAIN_ENTRY). Writes there are refused all the same."""
+    out = _bash(vault, command)
+    assert out is None, (command, _denied(out))
+    _keychains_denied(_bash(vault, "echo x > ~/Library/Keychains/a.md"))
+
+
 @pytest.mark.parametrize("command", SECURITY_MUST_DENY)
 def test_security_cant_change_a_keychain_or_print_one(vault: Path, home: Path, command: str) -> None:
     """Review of #1011: `security` writes and reads the keychain in its own process, so the kernel can't tell its
