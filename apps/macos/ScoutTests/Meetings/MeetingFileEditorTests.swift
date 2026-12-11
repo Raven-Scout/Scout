@@ -1478,6 +1478,39 @@ struct MeetingFileEditorTests {
         #expect(try appCommits(vault).count == 1)
     }
 
+    /// A file that starts with a UTF-8 byte order mark keeps it through the edit's writes, and the edit's end
+    /// still commits them: the commit's byte check takes the mark the save put back.
+    @Test func aFileWithAByteOrderMarkIsCommittedByItsEdit() async throws {
+        let bom = Data([0xEF, 0xBB, 0xBF])
+        let (vault, service) = try gitVault(text: "\u{FEFF}" + MeetingFileTests.template), gate = IdleGate()
+        #expect(try Data(contentsOf: vault.url).starts(with: bom))
+        let editor = makeEditor(vault, git: service, gate: gate)
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Sam is out."))
+        gate.open()
+        await editor.settled()
+        #expect(try appCommits(vault).isEmpty, "a write inside the edit committed")
+        editor.endEdit()
+        await editor.flush()
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"], "the edit's end did not commit")
+        #expect(try git(vault.root, ["status", "--porcelain"]).isEmpty, "the vault is still dirty")
+        let disk = try Data(contentsOf: vault.url)
+        #expect(disk.starts(with: bom), "the save dropped the byte order mark")
+        let text = String(decoding: disk.dropFirst(bom.count), as: UTF8.self)
+        #expect(MeetingFile(text: text).notes == "Sam is out.")
+        // The committed blob, as bytes: decoding it as a `String` could drop the mark.
+        let show = Process()
+        show.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        show.arguments = ["git", "-C", vault.root.path, "show", "HEAD:\(MeetingVault.relativePath)"]
+        let out = Pipe()
+        show.standardOutput = out
+        show.standardError = Pipe()
+        try show.run()
+        let blob = out.fileHandleForReading.readDataToEndOfFile()
+        show.waitUntilExit()
+        #expect(blob == disk, "the commit does not hold the file as written")
+    }
+
     /// A file the editor finds with bytes some earlier editor wrote and never committed (a crash, a failed
     /// commit) is not committed on a guess: only what this editor writes is.
     @Test func anUncommittedFileFoundAtLoadIsLeftAlone() async throws {
