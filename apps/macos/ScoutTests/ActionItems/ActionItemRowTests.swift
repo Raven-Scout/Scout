@@ -262,4 +262,141 @@ extension ActionItemRowTests {
         #expect(!text.contains("->"))
         #expect(!text.contains("Review note"))
     }
+
+    @Test func openingTheAgentBarPreservesRowHeightsAndTheNextRowFrame() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await rowAgentWindow(log)
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            let host = try #require(window.contentView)
+            _ = await AccessibilityTree.nodes(in: host)
+            try #require(log.frames.count == 2)
+            let first = try #require(log.frames[RowAgentTestProbe.tasks[0].id])
+            let next = try #require(log.frames[RowAgentTestProbe.tasks[1].id])
+            try #require(first.height > 0 && next.height > 0)
+            log.open(RowAgentTestProbe.tasks[0].id)
+            let shown = await AccessibilityTree.nodes(in: host)
+            #expect(log.frames[RowAgentTestProbe.tasks[0].id] == first)
+            #expect(log.frames[RowAgentTestProbe.tasks[1].id] == next)
+            #expect(shown.shows("#XI7391"))
+            #expect(shown.contains { $0.role == "AXTextField" })
+            #expect(shown.contains { $0.role == "AXPopUpButton" && $0.label == "Where to start the session" })
+            #expect(shown.contains { $0.role == "AXButton" && $0.label == "Start" && $0.isEnabled })
+            let bar = try #require(shown.element("briefing-row-agent-bar"))
+            #expect(bar.frame.width > 0)
+            // The prototype places a narrow bar at the trailing actions. It overlaps the next row's
+            // trailing control, while that row's title can remain visible to the left of the bar.
+            let nextChevron = try #require(shown.first { $0.label == "Open action item: Book the room" })
+            #expect(bar.frame.intersects(nextChevron.frame))
+            log.open(nil)
+            let closed = await AccessibilityTree.nodes(in: host)
+            #expect(!closed.contains { $0.role == "AXTextField" })
+            #expect(log.frames[RowAgentTestProbe.tasks[0].id] == first)
+            #expect(log.frames[RowAgentTestProbe.tasks[1].id] == next)
+        }
+    }
+
+    @Test func theLastRowsAgentBarExtendsPastTheClippedSurfaceOverTheNextHeading() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await rowAgentWindow(log)
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            let host = try #require(window.contentView)
+            _ = await AccessibilityTree.nodes(in: host)
+            try #require(log.frames.count == 2)
+            let before = log.frames
+            log.open(RowAgentTestProbe.tasks[1].id)
+            let shown = await AccessibilityTree.nodes(in: host)
+            let bar = try #require(shown.element("briefing-row-agent-bar"))
+            let heading = try #require(shown.first { $0.label == "Watching" || $0.value == "Watching" })
+            #expect(bar.frame.intersects(heading.frame))
+            #expect(log.frames == before)
+            #expect(shown.contains { $0.role == "AXPopUpButton" })
+            #expect(shown.contains { $0.role == "AXButton" && $0.label == "Start" })
+        }
+    }
+
+    private func rowAgentWindow(_ log: RowAgentTestLog) async throws -> NSWindow {
+        let size = CGSize(width: 900, height: 420)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: RowAgentTestProbe(log: log).frame(width: size.width, height: size.height))
+        window.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(400))
+        return window
+    }
+
+}
+
+/// A real, clipped row surface in a scroll view, using the production overlay view. Geometry is
+/// recorded outside SwiftUI state, as in RowsProbe; opening the bar cannot alter the measurements.
+@MainActor
+final class RowAgentTestLog {
+    var frames: [UUID: CGRect] = [:]
+    var open: (UUID?) -> Void = { _ in }
+    var scrollToBottom: () -> Void = { }
+    var scrollToTop: () -> Void = { }
+    var openedPage: UUID?
+}
+
+struct RowAgentTestProbe: View {
+    static let tasks: [ActionTask] = {
+        let text = "# Day\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n"
+        return try! ActionItemsParser.parse(text: text,
+            sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-11.md"),
+            sourceBytes: text.utf8.count).sections.flatMap(\.tasks)
+    }()
+    let log: RowAgentTestLog
+    var scoutDirectory = URL(fileURLWithPath: "/tmp")
+    var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
+    var liveActions = true
+    @State private var activeID: UUID?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: topInset)
+                    VStack(spacing: 0) {
+                        ForEach(Self.tasks) { task in
+                            ActionItemRow(task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
+                                          scoutDirectory: scoutDirectory, selection: nil,
+                                          onOp: { _ in }, open: { log.openedPage = task.id })
+                                .environment(\.actionItemsKeyboard, ActionItemsKeyboardContext(
+                                    cursorID: liveActions ? task.id : nil))
+                                .id(task.id)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row-agent-test")) } action: {
+                                    log.frames[task.id] = $0
+                                }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .editorialCard(padding: 0, cornerRadius: 12)
+                    Text("Watching").font(DS.font(.headline)).frame(height: 32)
+                    Color.clear.frame(height: bottomInset)
+                }
+                .padding(16)
+            }
+            .environment(\.rowAgentID, $activeID)
+            .overlayPreferenceValue(RowAgentAnchorKey.self, alignment: .topLeading) { anchors in
+                RowAgentOverlay(activeID: $activeID, anchors: anchors)
+            }
+            .onAppear {
+                log.open = { activeID = $0 }
+                log.scrollToBottom = { proxy.scrollTo(Self.tasks[1].id, anchor: .bottom) }
+                log.scrollToTop = { proxy.scrollTo(Self.tasks[0].id, anchor: .top) }
+            }
+        }
+        .coordinateSpace(.named("row-agent-test"))
+        .environment(\.calendar, BriefingNoteWindow.calendar)
+        .environment(\.locale, Locale(identifier: "en_US"))
+    }
 }

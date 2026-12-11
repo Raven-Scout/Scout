@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Scout
@@ -52,5 +53,35 @@ struct ActionItemRowAgentTests {
     @Test func anItemWithNoFieldsStillSaysItsState() throws {
         let task = try row(["- [ ] [#AAAA] **Book the room**"])
         #expect(BoardPrompt.standingLines(task, state: .mine) == ["- State: Mine"])
+    }
+
+    @Test func theFloatingBarMatchesThePrototypeOffsetsAndWidth() {
+        let actions = CGRect(x: 750, y: 100, width: 124, height: 26)
+        let viewport = CGSize(width: 1000, height: 600)
+        let bar = RowAgentBarLayout.frame(actions: actions, viewport: viewport, height: 50)
+        #expect(bar.width == 582)
+        #expect(bar.minX == actions.maxX - 28 - 520)
+        #expect(bar.maxX == actions.maxX + 34)
+        #expect(bar.minY == actions.maxY + 6)
+        #expect(bar.width < viewport.width)
+    }
+
+    @Test func theFloatingBarFlipsAboveAtTheViewportBottom() {
+        let actions = CGRect(x: 750, y: 270, width: 124, height: 26)
+        let viewport = CGSize(width: 1000, height: 300)
+        let bar = RowAgentBarLayout.frame(actions: actions, viewport: viewport, height: 50)
+        #expect(bar.maxY == actions.minY - 6)
+        #expect(CGRect(origin: .zero, size: viewport).contains(bar))
+    }
+
+    @Test func theFloatingBarFitsNarrowViewportsAndFollowsItsAnchor() {
+        let viewport = CGSize(width: 500, height: 600)
+        let actions = CGRect(x: 330, y: 100, width: 124, height: 26)
+        let bar = RowAgentBarLayout.frame(actions: actions, viewport: viewport, height: 50)
+        #expect(bar.minX == 8)
+        #expect(bar.maxX == viewport.width - 8)
+        let scrolled = RowAgentBarLayout.frame(actions: actions.offsetBy(dx: 0, dy: -20),
+                                               viewport: viewport, height: 50)
+        #expect(scrolled == bar.offsetBy(dx: 0, dy: -20))
     }
 }

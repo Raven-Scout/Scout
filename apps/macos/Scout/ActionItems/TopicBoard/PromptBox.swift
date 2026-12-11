@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The inline "What should Claude do?" box under a board row or a List card. Enter sends,
-/// Escape cancels; after sending it shows where the note went, then closes.
+/// A prompt editor under a board row, or the floating Daily Briefing row agent bar. Enter sends and
+/// Escape cancels. Board editors show confirmation before closing; the row bar closes on Start.
 struct PromptBox: View {
     let context: () -> String
     let session: String?
@@ -15,6 +15,10 @@ struct PromptBox: View {
 
     /// A Daily Briefing row uses the compact agent bar; other callers keep their note editor.
     var tag: String? = nil
+    /// A floating row bar closes on Start; launch failures stay visible on that row.
+    var onFailure: ((String) -> Void)? = nil
+    /// Only the list overlay opts in; tagged standalone editors retain their original behaviour.
+    var isFloatingRowBar = false
 
     @AppStorage("briefingAgentLauncher") private var launcher = "cli"
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
@@ -29,7 +33,20 @@ struct PromptBox: View {
     @State private var sending = false
     @FocusState private var focused: Bool
 
+    @ViewBuilder
     var body: some View {
+        if isFloatingRowBar {
+            editor
+                .contentShape(Rectangle())
+                // Padding is part of the editor. A click there must leave Escape on the prompt, rather
+                // than handing it to the list's sink, whose row navigation is suspended while open.
+                .onTapGesture { if isOpen { focused = true } }
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         HStack(spacing: tag == nil ? 6 : 8) {
             if let note {
                 Text(note)
@@ -53,6 +70,7 @@ struct PromptBox: View {
                     }
                     .task {
                         try? await Task.sleep(for: .milliseconds(50))
+                        if isFloatingRowBar, Task.isCancelled { return }
                         focused = true
                     }
                     .onAppear { if let savedDraft, draft.isEmpty { draft = savedDraft.wrappedValue } }
@@ -94,13 +112,15 @@ struct PromptBox: View {
         }
         .font(DS.font(.body))
         .modifier(DSAgentBar(active: tag != nil, focused: focused))
-        .padding(.leading, leadingInset)
-        .padding(.trailing, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
+        .padding(.leading, isFloatingRowBar ? 0 : leadingInset)
+        .padding(.trailing, isFloatingRowBar ? 0 : 14)
+        .padding(.top, isFloatingRowBar ? 0 : 6)
+        .padding(.bottom, isFloatingRowBar ? 0 : 10)
         // While the field has the keys they are its own: the List must not
         // read ⌘↵ as Done on the current card, or Return as "open the card".
-        .preference(key: CommentEditorFocusedKey.self, value: focused)
+        // A floating row bar gates the list with its active ID instead. Reporting its disappearance as
+        // a comment editor closing would also reclaim list focus before focus returns to its launcher.
+        .preference(key: CommentEditorFocusedKey.self, value: !isFloatingRowBar && focused)
     }
 
     private var launcherLabel: String {
@@ -139,18 +159,26 @@ struct PromptBox: View {
     @ViewBuilder
     private var promptField: some View {
         if tag != nil {
-            TextField("What should the agent do? Leave empty to just open the item.", text: $draft)
-                .textFieldStyle(.plain)
-                .focused($focused)
-                .dsFont(.headline, .serif)
-                .foregroundStyle(DS.Ink.p1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
+            if isFloatingRowBar {
+                taggedField.accessibilityIdentifier("briefing-row-agent-prompt")
+            } else {
+                taggedField
+            }
         } else {
             TextField("What should Claude do? Enter to send, Esc to cancel", text: $draft)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
         }
+    }
+
+    private var taggedField: some View {
+        TextField("What should the agent do? Leave empty to just open the item.", text: $draft)
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .dsFont(.headline, .serif)
+            .foregroundStyle(DS.Ink.p1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
     }
 
     /// Closes the box; what was typed goes with it.
@@ -169,6 +197,7 @@ struct PromptBox: View {
         )
         let prompt = text.isEmpty ? context() : BoardPromptSender.prompt(note: text, context: context())
         sending = true
+        if isFloatingRowBar { isOpen = false }
         Task {
             defer { sending = false }
             do {
@@ -190,10 +219,13 @@ struct PromptBox: View {
                 // would never write the empty text back, so the sent prompt would open again as a draft.
                 savedDraft?.wrappedValue = ""
                 draft = ""
+                if isFloatingRowBar { return }
                 try? await Task.sleep(for: .seconds(2.5))
                 isOpen = false
             } catch {
-                failure = "Couldn't send: \(error.localizedDescription)"
+                let message = "Couldn't send: \(error.localizedDescription)"
+                failure = message
+                onFailure?(message)
             }
         }
     }

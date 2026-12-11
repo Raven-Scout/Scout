@@ -118,7 +118,12 @@ struct ActionItemRow: View {
     }
 
     @State private var hovered = false
-    @State private var asking = false
+    @Environment(\.rowAgentID) private var rowAgentID
+    @Environment(\.rowAgentCanReturnFocus) private var canReturnAgentFocus
+    @FocusState private var agentFocused: Bool
+    /// Keep a real launcher in the hierarchy until focus has returned and then left it, including when
+    /// VoiceOver opened a row that was neither hovered nor the keyboard cursor.
+    @State private var returningAgentFocus = false
     @State private var showingSnooze = false
     @State private var inlineError: String?
     @State private var didCopy = false
@@ -145,6 +150,7 @@ struct ActionItemRow: View {
     private var closed: Bool { task.done || task.snoozedUntil != nil }
     private var isCursor: Bool { keyboard.cursorID == task.id }
     private var isSelected: Bool { selection?.wrappedValue.contains(task.id) == true }
+    private var asking: Bool { rowAgentID?.wrappedValue == task.id }
 
     // MARK: - The row
 
@@ -167,17 +173,12 @@ struct ActionItemRow: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, density == .compact ? 8 : 14)
-            // The row's own line opens the page; the prompt box and the error under it are not a way in.
+            // The row's own line opens the page; the error under it is not a way in.
             .contentShape(Rectangle())
             .onTapGesture { tapped() }
             // A click on the line makes it the cursor row and gives the list the keys, beside whatever the
             // click did (a quick action still does its own thing).
             .simultaneousGesture(TapGesture().onEnded { keyboard.focusCard?(task.id) })
-            if asking {
-                PromptBox(context: { TaskActionsView.agentContext(task, kind: effectiveKind, scoutDirectory: scoutDirectory) },
-                          session: task.fields.session, scoutDirectory: scoutDirectory, isOpen: $asking,
-                          leadingInset: 40, tag: task.shortPrefix)
-            }
             if let inlineError {
                 Text(inlineError)
                     .font(DS.font(.caption))
@@ -191,6 +192,31 @@ struct ActionItemRow: View {
         .onHover { hovered = $0 }
         .dsCursorRing(keyboard.ringID == task.id, cornerRadius: 8, outset: -2)
         .contextMenu { contextMenuItems }
+        .onChange(of: asking) { wasOpen, isOpen in
+            if isOpen { returningAgentFocus = true }
+            guard wasOpen, !isOpen else { return }
+            guard rowAgentID?.wrappedValue == nil else { returningAgentFocus = false; return }
+            guard canReturnAgentFocus() else {
+                returningAgentFocus = false
+                agentFocused = false
+                return
+            }
+            // After the field leaves the hierarchy, return to its launcher. Opening another row instead
+            // leaves the keys for that row's prompt.
+            DispatchQueue.main.async {
+                if rowAgentID?.wrappedValue == nil, canReturnAgentFocus() {
+                    agentFocused = true
+                } else {
+                    returningAgentFocus = false
+                }
+            }
+        }
+        .onChange(of: agentFocused) { _, focused in
+            if !focused, !asking { returningAgentFocus = false }
+        }
+        .onDisappear {
+            if asking { rowAgentID?.wrappedValue = nil }
+        }
     }
 
     private func tapped() {
@@ -366,7 +392,7 @@ struct ActionItemRow: View {
     /// with the buttons as its accessibility representation, so VoiceOver reaches them on every row: four
     /// buttons a row cost more layout than a collapsed card did.
     private var liveActions: Bool {
-        hovered || isCursor || showingSnooze || didCopy
+        hovered || isCursor || showingSnooze || didCopy || asking || agentFocused || returningAgentFocus
     }
 
     /// One slot of fixed size, the prototype's `.meta .qa`: the picture always there, the live buttons laid
@@ -386,24 +412,35 @@ struct ActionItemRow: View {
                     // Live, the buttons over it are the ones VoiceOver reads.
                     .accessibilityHidden(liveActions)
                     .overlay(alignment: .leading) {
-                        if liveActions { quickActions(actions) }
+                        if liveActions { quickActions(actions, receivesAgentFocus: true) }
                     }
             }
         }
-        .opacity(hovered || isCursor || closed ? 1 : 0.55)
+        .opacity(hovered || isCursor || closed || agentFocused ? 1 : 0.55)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered || isCursor)
+        .background {
+            if asking {
+                Color.clear
+                    .accessibilityHidden(true)
+                    .anchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchor in
+                        [task.id: RowAgentAnchor(bounds: anchor, task: task, kind: effectiveKind,
+                                                scoutDirectory: scoutDirectory,
+                                                onFailure: { inlineError = $0 })]
+                    }
+            }
+        }
     }
 
-    private func quickActions(_ actions: [QuickAction]) -> some View {
+    private func quickActions(_ actions: [QuickAction], receivesAgentFocus: Bool = false) -> some View {
         HStack(spacing: QuickActionsPicture.spacing) {
             ForEach(actions, id: \.self) { action in
-                quickButton(action)
+                quickButton(action, receivesAgentFocus: receivesAgentFocus)
             }
         }
     }
 
     @ViewBuilder
-    private func quickButton(_ action: QuickAction) -> some View {
+    private func quickButton(_ action: QuickAction, receivesAgentFocus: Bool) -> some View {
         switch action {
         case .done:
             iconButton(action.systemImage ?? "", label: "Mark done", namesSubject: true,
@@ -426,8 +463,16 @@ struct ActionItemRow: View {
             iconButton(didCopy ? "checkmark" : action.systemImage ?? "", label: "Copy this action item",
                        help: "Copy this action item with its full context") { copy() }
         case .agent:
-            iconButton(action.systemImage ?? "", label: "Start an agent session",
-                       help: "Tell Claude what to do about this action item") { ask() }
+            let launcher = iconButton(action.systemImage ?? "", label: "Start an agent session",
+                                      help: "Tell Claude what to do about this action item") { ask() }
+                .accessibilityIdentifier("briefing-row-agent-\(task.id)")
+            // Keep the live button's identity stable across open, close and focus return. The picture's
+            // accessibility representation never registers a second binding for the same focus state.
+            if receivesAgentFocus {
+                launcher.focused($agentFocused)
+            } else {
+                launcher
+            }
         case .reopen:
             Button("Reopen") { run(TaskActionsView.reopen(task)) }
                 .buttonStyle(.ds(.secondary, size: .small))
@@ -457,7 +502,9 @@ struct ActionItemRow: View {
     /// click must not hand them to the list.
     private func ask() {
         clickFocus?.claimKeys()
-        asking = true
+        inlineError = nil
+        returningAgentFocus = true
+        rowAgentID?.wrappedValue = task.id
     }
 
     private func copy() {

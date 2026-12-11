@@ -54,6 +54,8 @@ struct ActionItemsView: View {
     @State var cursorTaskID: UUID?
     @State var navigableRows: [ActionItemsKeyboardContext.Row] = []
     @State private var commentEditorFocused = false
+    /// One floating row launcher for the whole list, including archive groups and other sections.
+    @State private var rowAgentID: UUID?
     @State private var openRequest: ActionItemsKeyboardContext.OpenRequest?
     /// Loaded after publication, with the previous parse retained across rewrites of today.
     @State private var rowFacts = BriefingRowFacts.none
@@ -166,6 +168,7 @@ struct ActionItemsView: View {
             if !envCheck.result.ok { await envCheck.recheck?() }
         }
         .onChange(of: displayedDate) { _, _ in
+            rowAgentID = nil
             endSelectionMode()
             windows = [:]
             folding = ListFolding()
@@ -173,6 +176,7 @@ struct ActionItemsView: View {
             load()
         }
         .onChange(of: viewMode) { _, newValue in
+            rowAgentID = nil
             if newValue != .list { endSelectionMode() }
             // Only the List scrolls under the header; the other views open it.
             headerCollapsed = false
@@ -207,7 +211,10 @@ struct ActionItemsView: View {
             reconcileSelection()
             reconcileCursor(lettingGoOfFolded: true)
         }
-        .onChange(of: stack) { old, new in stackChanged(from: old, to: new) }
+        .onChange(of: stack) { old, new in
+            if new.top != nil { rowAgentID = nil }
+            stackChanged(from: old, to: new)
+        }
         // The list never takes the keys under a page, even when it asked for them as the view appeared. (It
         // keeps them, when it has them, until the page takes them: `stackChanged`.)
         .onChange(of: listFocused) { _, focused in
@@ -531,12 +538,21 @@ struct ActionItemsView: View {
                 // Only when nothing holds the keys (the app just opened):
                 // arriving from the sidebar leaves them there.
                 .dsFocusOnAppear($listFocused)
+                .environment(\.rowAgentID, $rowAgentID)
+                .environment(\.rowAgentCanReturnFocus, { stack.top == nil && viewMode == .list })
+                // One trailing overlay, outside the list's existing focus and key modifiers. Its anchor
+                // reader adds nothing while closed; the list and page stack keep their original structure.
+                .overlayPreferenceValue(RowAgentAnchorKey.self, alignment: .topLeading) { anchors in
+                    RowAgentOverlay(activeID: $rowAgentID, anchors: anchors,
+                                    isListVisible: { stack.top == nil && viewMode == .list })
+                }
         }
     }
 
     /// Never under a page: the list may still hold the keys for the turn before the page takes them.
     private var listOwnsKeys: Bool {
         stack.top == nil
+            && rowAgentID == nil
             && ActionItemsKeyboardContext.listOwnsKeys(listFocused: listFocused, commentEditorFocused: commentEditorFocused)
     }
 
@@ -545,7 +561,7 @@ struct ActionItemsView: View {
             cursorID: cursorTaskID,
             ringID: KeyboardListNavigation.ringed(cursorTaskID, in: navigableRows.map(\.id)),
             // Under a page the list's cursor row keeps its Done, but not ⌘↵: that is the page's comment box's.
-            commitKeyFree: stack.top == nil && !commentEditorFocused && !searchFocused,
+            commitKeyFree: stack.top == nil && rowAgentID == nil && !commentEditorFocused && !searchFocused,
             openRequest: openRequest,
             focusCard: StableAction { id in
                 clickFocus.clicked(id, setCursor: { cursorTaskID = $0 }, focusList: { listFocused = true })

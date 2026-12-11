@@ -729,6 +729,318 @@ extension FocusContainerWindowTests {
         }
     }
 
+    /// Like the meeting-editing window helper, send through NSApp so the outside-click monitor sees it.
+    private func rowAgentAppClick(_ point: NSPoint, in window: NSWindow) {
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1,
+                               pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
+        NSApp.postEvent(up, atStart: false)
+        NSApp.sendEvent(down)
+        if let queued = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(queued)
+        }
+    }
+
+    @Test("the floating row prompt takes text focus and Escape closes it")
+    func rowAgentTakesFocusAndEscapeClosesIt() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            try #require(try await clickButton("Start an agent session", in: window))
+            let editor = try #require(window.firstResponder as? NSTextView, "opening did not focus the prompt")
+            WindowEvents.type("d", in: window)
+            try await settle()
+            #expect(editor.string == "d")
+            #expect(log.openedPage == nil)
+            WindowEvents.press(Self.escape, in: window)
+            try await settle()
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            #expect(!shown.contains { $0.role == "AXTextField" })
+            #expect(shown.element("briefing-row-agent-bar") == nil)
+        }
+    }
+
+    @Test("clicking row bar padding keeps Escape in the prompt and restores both row chevrons")
+    func rowAgentPaddingKeepsPromptFocusAndEscape() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            WindowEvents.press(WindowEvents.down, in: window)
+            try await settle(300)
+            let host = try #require(window.contentView)
+            let before = await AccessibilityTree.nodes(in: host)
+            let chevrons = before.filter {
+                $0.role == "AXButton" && $0.label.hasPrefix("Open action item: ")
+            }.map(\.label)
+            try #require(chevrons == ["Open action item: Reply to Priya", "Open action item: Book the room"])
+            // Exercise the existing failing test's gap beside the field and the bar's outer padding.
+            for besideField in [true, false] {
+                try #require(try await clickButton("Start an agent session", in: window))
+                let shown = await AccessibilityTree.nodes(in: host)
+                let field = try #require(shown.element("briefing-row-agent-prompt"))
+                let bar = try #require(shown.element("briefing-row-agent-bar"))
+                let point = CGPoint(x: besideField ? field.frame.minX - 6 : bar.frame.minX + 4,
+                                    y: field.frame.midY)
+                WindowEvents.click(window.convertPoint(fromScreen: point), in: window)
+                try await settle(300)
+                #expect(window.firstResponder is NSTextView, "bar padding gave the prompt's keys away")
+                WindowEvents.press(Self.escape, in: window)
+                try await settle(300)
+                let closed = await AccessibilityTree.nodes(in: host)
+                #expect(closed.element("briefing-row-agent-bar") == nil)
+                #expect(closed.element("briefing-row-agent-prompt") == nil)
+                #expect(!closed.shows("Previous action item"))
+                #expect(closed.filter {
+                    $0.role == "AXButton" && $0.label.hasPrefix("Open action item: ")
+                }.map(\.label) == chevrons)
+            }
+        }
+    }
+
+    @Test("Escape returns focus to the row's agent launcher, where Space opens it again",
+          .enabled(if: WindowEvents.keyboardNavigationOn, "needs Keyboard navigation on"))
+    func rowAgentReturnsFocusToItsLauncher() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log, liveActions: false), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            try #require(await AccessibilityTree.press("briefing-row-agent-\(RowAgentTestProbe.tasks[0].id)", in: host))
+            try await settle(300)
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(300)
+            WindowEvents.press((" ", UInt16(49)), in: window)
+            try await settle(300)
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            #expect(shown.shows("#XI7391"))
+            #expect(shown.filter { $0.role == "AXTextField" }.count == 1)
+            #expect(window.firstResponder is NSTextView)
+        }
+    }
+
+    @Test("opening another row's agent bar replaces the first without moving either row")
+    func anotherRowAgentReplacesTheFirst() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            let before = log.frames
+            try #require(before.count == 2)
+            try #require(try await clickButton("Start an agent session", in: window))
+            let host = try #require(window.contentView)
+            var shown = await AccessibilityTree.nodes(in: host)
+            try #require(shown.shows("#XI7391"))
+            // VoiceOver can open a row even if the floating surface covers its pointer target.
+            try #require(await AccessibilityTree.press("briefing-row-agent-\(RowAgentTestProbe.tasks[1].id)", in: host))
+            try await settle(300)
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.shows("#IOTA"))
+            #expect(!shown.shows("#XI7391"))
+            #expect(shown.filter { $0.role == "AXTextField" }.count == 1)
+            #expect(shown.filter { $0.identifier == "briefing-row-agent-bar" }.count == 1)
+            #expect(log.frames == before)
+            #expect(window.firstResponder is NSTextView)
+        }
+    }
+
+    @Test("an outside click dismisses the row bar and still activates the clicked row control")
+    func aRowAgentOutsideClickPassesThrough() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            try #require(try await clickButton("Start an agent session", in: window))
+            let host = try #require(window.contentView)
+            var shown = await AccessibilityTree.nodes(in: host)
+            let bar = try #require(shown.element("briefing-row-agent-bar"))
+            // Inside padding is part of the bar, and must neither dismiss nor open the row below.
+            rowAgentAppClick(window.convertPoint(fromScreen: NSPoint(x: bar.frame.minX + 4, y: bar.frame.midY)),
+                             in: window)
+            try await settle()
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.contains { $0.role == "AXTextField" })
+            #expect(log.openedPage == nil)
+            let chevron = try #require(shown.first {
+                $0.role == "AXButton" && $0.label == "Open action item: Reply to Priya"
+            })
+            rowAgentAppClick(window.convertPoint(fromScreen: NSPoint(x: chevron.frame.midX, y: chevron.frame.midY)),
+                             in: window)
+            try await settle(300)
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(log.openedPage == RowAgentTestProbe.tasks[0].id)
+            #expect(!shown.contains { $0.role == "AXTextField" })
+        }
+    }
+
+    @Test("Start closes the floating bar before the sender finishes and cannot close a later bar")
+    func rowAgentStartClosesImmediately() async throws {
+        try await KeyWindowGate.run {
+            let defaults = UserDefaults.standard
+            let key = "briefingAgentLauncher"
+            let previous = defaults.object(forKey: key)
+            defaults.set("session", forKey: key)
+            defer {
+                if let previous { defaults.set(previous, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            let vault = try SmokeVault()
+            defer { vault.tearDown() }
+            let log = RowAgentTestLog()
+            var sent: [String] = []
+            var finish: CheckedContinuation<String, Never>?
+            defer { finish?.resume(returning: "Sent to Claude") }
+            let window = try await open(RowAgentTestProbe(log: log, scoutDirectory: vault.root)
+                .environment(\.promptSender, { prompt, _, _, _ in
+                    sent.append(prompt)
+                    return await withCheckedContinuation { finish = $0 }
+                }), width: 900, height: 420)
+            defer { window.close() }
+            try #require(try await clickButton("Start an agent session", in: window))
+            let host = try #require(window.contentView)
+            try #require(await AccessibilityTree.press("briefing-agent-start", in: host))
+            try await settle(200)
+            var shown = await AccessibilityTree.nodes(in: host)
+            #expect(sent.count == 1)
+            #expect(sent.first?.contains("Reply to Priya") == true)
+            #expect(finish != nil, "the launch must still be pending")
+            #expect(!shown.contains { $0.role == "AXTextField" })
+            if WindowEvents.keyboardNavigationOn {
+                WindowEvents.press((" ", UInt16(49)), in: window)
+                try await settle(300)
+                shown = await AccessibilityTree.nodes(in: host)
+                #expect(shown.shows("#XI7391"), "Start did not return focus to its launcher")
+            }
+            try #require(await AccessibilityTree.press("briefing-row-agent-\(RowAgentTestProbe.tasks[1].id)", in: host))
+            try await settle(200)
+            finish?.resume(returning: "Sent to Claude")
+            finish = nil
+            try await settle(300)
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.shows("#IOTA"))
+            #expect(shown.filter { $0.role == "AXTextField" }.count == 1)
+        }
+    }
+
+    @Test("the row bar's outside-click catcher is confined to the list viewport")
+    func rowAgentIgnoresClicksOutsideTheListViewport() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            var headerClicks = 0
+            let view = VStack(spacing: 0) {
+                Button("Outside the list") { headerClicks += 1 }
+                    .buttonStyle(.dsSecondary)
+                    .frame(height: 40)
+                RowAgentTestProbe(log: log)
+            }
+            let window = try await open(view, width: 900, height: 460)
+            defer { window.close() }
+            try #require(try await clickButton("Start an agent session", in: window))
+            let host = try #require(window.contentView)
+            let shown = await AccessibilityTree.nodes(in: host)
+            let header = try #require(shown.first { $0.role == "AXButton" && $0.label == "Outside the list" })
+            rowAgentAppClick(window.convertPoint(fromScreen: CGPoint(x: header.frame.midX, y: header.frame.midY)),
+                             in: window)
+            try await settle(300)
+            let after = await AccessibilityTree.nodes(in: host)
+            #expect(headerClicks == 1)
+            #expect(after.element("briefing-row-agent-bar") != nil)
+            #expect(after.contains { $0.role == "AXTextField" })
+        }
+    }
+
+    @Test("a page pushed over an open row bar closes it and keeps its clicks and keys")
+    func aPushedPageClosesTheRowBarWithoutLosingItsKeys() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            WindowEvents.press(WindowEvents.down, in: window)
+            try await settle(300)
+            try #require(try await clickButton("Start an agent session", in: window))
+            try #require(window.firstResponder is NSTextView)
+            // This chevron sits above the bar. The page push itself must remove the bar, even when the
+            // test's window-dispatched click bypasses NSApp's outside-click monitor.
+            try #require(try await clickButton("Open action item: Reply to Priya", in: window))
+            try await settle(300)
+            let host = try #require(window.contentView)
+            var shown = await AccessibilityTree.nodes(in: host)
+            try #require(shown.contains { $0.label == "Previous action item" })
+            #expect(shown.element("briefing-row-agent-bar") == nil)
+            #expect(!shown.contains { $0.role == "AXTextField" })
+            #expect(window.firstResponder is DSFocusSinkView)
+            // A page control must still accept clicks after the row's deferred focus return has run.
+            try #require(try await clickButton("Next action item", in: window))
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.contains { $0.role == "AXHeading" && $0.label == "Book the room" })
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(400)
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(!shown.contains { $0.label == "Previous action item" })
+            #expect(shown.element("briefing-row-agent-bar") == nil)
+            #expect(window.firstResponder is DSFocusSinkView)
+            #expect(shown.contains {
+                $0.isSelected && $0.role != "AXButton" && ($0.label == "Book the room" || $0.value == "Book the room")
+            })
+        }
+    }
+
+    @Test("a row bar at the scroll viewport bottom flips above and remains fully visible")
+    func rowAgentAtTheBottomFlipsAbove() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log, topInset: 800), width: 900, height: 240)
+            defer { window.close() }
+            log.scrollToBottom()
+            try await settle(300)
+            log.open(RowAgentTestProbe.tasks[1].id)
+            try await settle(300)
+            let host = try #require(window.contentView)
+            let shown = await AccessibilityTree.nodes(in: host)
+            let bar = try #require(shown.element("briefing-row-agent-bar"))
+            let launcher = try #require(shown.last { $0.role == "AXButton" && $0.label == "Start an agent session" })
+            let viewport = window.convertToScreen(host.convert(host.bounds, to: nil))
+            #expect(bar.frame.width > 0 && bar.frame.height > 0)
+            #expect(viewport.contains(bar.frame))
+            #expect(abs(bar.frame.minY - launcher.frame.maxY - 6) < 1)
+            #expect(shown.contains { $0.role == "AXTextField" })
+            #expect(shown.contains { $0.role == "AXButton" && $0.label == "Start" })
+        }
+    }
+
+    @Test("scrolling moves the open row bar by the same distance as its quick actions")
+    func rowAgentFollowsItsRowWhileScrolling() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log, topInset: 120, bottomInset: 800),
+                                        width: 900, height: 420)
+            defer { window.close() }
+            log.open(RowAgentTestProbe.tasks[0].id)
+            try await settle(300)
+            let host = try #require(window.contentView)
+            var shown = await AccessibilityTree.nodes(in: host)
+            let before = try #require(shown.element("briefing-row-agent-bar"))
+            let beforeRow = try #require(log.frames[RowAgentTestProbe.tasks[0].id])
+            log.scrollToTop()
+            try await settle(300)
+            shown = await AccessibilityTree.nodes(in: host)
+            let after = try #require(shown.element("briefing-row-agent-bar"))
+            let afterRow = try #require(log.frames[RowAgentTestProbe.tasks[0].id])
+            let rowDelta = afterRow.minY - beforeRow.minY
+            #expect(abs(rowDelta) > 50, "the test did not scroll")
+            #expect(abs(after.frame.minY - before.frame.minY + rowDelta) < 1)
+            #expect(after.frame.minX == before.frame.minX)
+            #expect(afterRow.height == beforeRow.height)
+        }
+    }
+
     /// A synthetic click does not fire a SwiftUI tap gesture inside the list's scroll view in this harness (it
     /// lands on the clip view; Buttons still get it), so the open-on-tap is driven through the row's chevron,
     /// and the clicks that must not open are on a quick action and inside the prompt box.
@@ -753,7 +1065,7 @@ extension FocusContainerWindowTests {
             shown = try await nodes()
             dump = shown.map(\.description).joined(separator: "\n")
             #expect(!shown.shows("Previous action item"), "the quick action opened the page:\n\(dump)")
-            let field = try #require(shown.first { $0.role == "AXTextField" }, "the prompt box didn't open:\n\(dump)")
+            let field = try #require(shown.element("briefing-row-agent-prompt"), "the prompt box didn't open:\n\(dump)")
             // A click in the prompt box, left of its field: the box's own padding.
             WindowEvents.click(window.convertPoint(fromScreen: NSPoint(x: field.frame.minX - 6, y: field.frame.midY)),
                                in: window)
@@ -761,7 +1073,13 @@ extension FocusContainerWindowTests {
             shown = try await nodes()
             dump = shown.map(\.description).joined(separator: "\n")
             #expect(!shown.shows("Previous action item"), "a click in the prompt box opened the page:\n\(dump)")
-            #expect(shown.contains { $0.role == "AXTextField" }, "the prompt box closed:\n\(dump)")
+            #expect(shown.element("briefing-row-agent-prompt") != nil, "the prompt box closed:\n\(dump)")
+            // The floating bar covers part of the next row. Dismiss it before using that row's chevron.
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(300)
+            shown = try await nodes()
+            dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.element("briefing-row-agent-prompt") == nil, "Escape did not close the row bar")
             // The second row's chevron opens that row's page.
             // Each chevron names its action item for VoiceOver.
             let chevrons = shown.filter { $0.role == "AXButton" && $0.label.hasPrefix("Open action item: ") }
