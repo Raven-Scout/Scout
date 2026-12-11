@@ -1096,6 +1096,52 @@ def _unended_heredoc(command: str) -> bool:
     return False
 
 
+def _tick_spans(text: str) -> list[tuple[int, int]]:
+    """Where ``text``'s backtick substitutions sit: (the opening backtick, the closing one), as :func:`_close` ends
+    one (the next backtick with no backslash before it). Found outside single quotes and comments; inside double
+    quotes too. A ``#`` comment in one ends at its closing backtick, in bash, sh and zsh (#911 review, round 9,
+    K2: ``echo `true #`; cat …`` runs cat)."""
+    if "`" not in text:
+        return []
+    spans: list[tuple[int, int]] = []
+    i, n, in_dq = 0, len(text), False
+    inside = 0  # the end of the `${…}`, `$[…]` or `$((…))` text[i] is in: a `#` there is no comment
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "`":
+            close = _close(text, i + 1, "`")
+            spans.append((i, close))
+            i = close + 1
+        elif in_dq:
+            in_dq = c != '"'
+            i += 1
+        elif c == "'":
+            j = text.find("'", i + 1)
+            i = n if j < 0 else j + 1
+        elif c == '"':
+            in_dq = True
+            i += 1
+        else:
+            if c == "$" and i >= inside and (skip := _expansion_end(text, i)) is not None:
+                inside = skip
+            if c == "#" and i >= inside and _comment_at(text, i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+            else:
+                i += 1
+    return spans
+
+
+def _comment_end(text: str, i: int, ticks: list[tuple[int, int]]) -> int:
+    """Where a ``#`` comment that starts at ``i`` ends: its line's end, or the backtick that closes the backtick
+    substitution it is in (:func:`_tick_spans`), whichever comes first."""
+    end = text.find("\n", i)
+    end = len(text) if end < 0 else end
+    return min([end, *(close for a, close in ticks if a < i < close)])
+
+
 def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple[int, int]]:
     """Where the quoted strings of ``text`` sit, as the shell reads them (each span includes its quotes).
 
@@ -1110,13 +1156,13 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
     i, n = 0, len(text)
     dollars = 0  # how many unescaped "$" come directly before text[i]
     inside = 0  # the end of the `${…}`, `$[…]` or `$((…))` text[i] is in: a `#` there is no comment
+    ticks = _tick_spans(text)
     while i < n:
         c = text[i]
         if c == "$" and i >= inside and (skip := _expansion_end(text, i)) is not None:
             inside = skip
         if c == "#" and i >= inside and _comment_at(text, i):
-            end = text.find("\n", i)
-            i, dollars = (n if end < 0 else end), 0
+            i, dollars = _comment_end(text, i, ticks), 0
             continue
         if c not in "'\"":
             dollars = dollars + 1 if c == "$" else 0
@@ -1190,6 +1236,7 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
     """
     ops: list[tuple[int, int, bool]] = []
     cuts: dict[int, tuple[int, int, int]] = {}
+    unsure = [0]  # how deep the scan is inside a `((` that isn't arithmetic (a subshell in a subshell)
 
     def take_bodies(i: int, end: int, pending: _Pending) -> int:
         """At the line end ``command[i]``: find the pending bodies below it; where to read on."""
@@ -1277,6 +1324,15 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
             elif c == "(" and not (previous and previous in "$<>") and (skip := _arith_end(command, i)) and skip <= end:
                 scan_expansion(i + 2, skip - 2)  # `(( x = 1<<EOF ))`: arithmetic, no subshell
                 i = skip
+            elif c == "(" and command.startswith("((", i) and not (previous and previous in "$<>"):
+                # A `((` that isn't arithmetic: zsh reads two subshells, and a here-document's body below its
+                # line; bash and sh re-parse it without one and run those lines as commands (#911 review, round 9,
+                # K1). A here-document in it gets no body, so the command is refused (_unended_heredoc).
+                unsure[0] += 1
+                try:
+                    i = scan(i + 1, end, ")", pending)
+                finally:
+                    unsure[0] -= 1
             elif c == "(":
                 # A subshell's here-documents take their bodies below its line, like any command's.
                 i = scan(i + 1, end, ")", [] if previous and previous in "$<>" else pending)
@@ -1290,10 +1346,11 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 and (op := heredoc_op(command, i))
                 and op[0] <= end
             ):
-                if not _in_bracket_word(command, i):
+                if not _in_bracket_word(command, i) and not unsure[0]:
                     pending.append((len(ops), op[2], op[1]))
                 # else no body: the gate can't tell an assignment's subscript (`a[1<<EOF]=1`) from a
-                # here-document (`echo a[1<<EOF]`), and refuses it (_unended_heredoc)
+                # here-document (`echo a[1<<EOF]`), nor which shell reads a `((` subshell's, and refuses it
+                # (_unended_heredoc)
                 ops.append((i, op[0], not op[3]))
                 i = op[0]
             else:
@@ -1584,6 +1641,29 @@ def _expansion_spans(command: str) -> list[tuple[int, int]]:
     return out
 
 
+def _mask_arith(command: str) -> str:
+    """``command`` with the operator characters (``&;|<>``) inside its arithmetic blanked: ``((…))`` the shell reads
+    as arithmetic, and ``$((…))``, ``$[…]`` and ``${…}`` (:func:`_expansion_spans`). Same length."""
+    spans = _expansion_spans(command)
+    if "((" in command:
+        masked = _mask_quoted(command)
+        i = 0
+        while (i := masked.find("((", i)) >= 0:
+            if (i == 0 or masked[i - 1] not in "$<>") and (end := _arith_end(command, i)) is not None:
+                spans.append((i, end))
+                i = end
+            else:
+                i += 1
+    if not spans:
+        return command
+    out = list(command)
+    for a, b in spans:
+        for k in range(a, b):
+            if out[k] in "&;|<>":
+                out[k] = " "
+    return "".join(out)
+
+
 def _strip_comments(command: str) -> str:
     """``command`` without its comments: a ``#`` that starts a word (the rule :func:`_quoted_spans` and
     :func:`_close` use) outside quotes, to the end of its line. ``cat x # it's`` is ``cat x``; ``a#b``, ``${#x}``,
@@ -1592,13 +1672,13 @@ def _strip_comments(command: str) -> str:
         return command
     spans = _quoted_spans(command)
     inside = _expansion_spans(command)
+    ticks = _tick_spans(command)
     out: list[str] = []
     at = i = 0
     while (i := command.find("#", i)) >= 0:
         if _comment_at(command, i) and not any(x <= i < y for x, y in spans) and not any(x <= i < y for x, y in inside):
-            end = command.find("\n", i)
             out.append(command[at:i])
-            at = i = len(command) if end < 0 else end
+            at = i = _comment_end(command, i, ticks)  # `echo `true #`; cat …`: the comment ends at the backtick
         else:
             i += 1
     return "".join([*out, command[at:]])
@@ -1606,7 +1686,8 @@ def _strip_comments(command: str) -> str:
 
 # zsh's alternation (`(knowledge|x)-base/a.md`, core zsh even with NO_EXTENDED_GLOB) in a word's place: a group glued
 # to a word, or one after a command's first word. A subshell, `$(`, `<(`, `a=(`, `((` and `f()` are not.
-_RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "function", "coproc", "in"}
+# `for` takes `((…;…;…))` (#911 review, round 9: `for ((i=0;i<3;i++))` was refused as a group it can't rewrite).
+_RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "function", "coproc", "in", "for"}
 
 
 # zsh's numeric glob (`<1-5>`, `<->`, core zsh) glued to a word: no redirect (`cat ~/<->#.x/key`).
@@ -9488,7 +9569,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
-        pending.append((start - shift, body, command.startswith("$((", start)))  # `$(( … ))` is arithmetic
+        # `$(( … ))` is arithmetic when its pair closes with `))`; `$((cat x) )` is a subshell in a substitution
+        arith_body = command.startswith("$((", start) and _arith_end(command, start + 1) is not None
+        pending.append((start - shift, body, arith_body))
         shift += (end - start) - len(known or SUBST)
         at = end
     command = "".join([*rebuilt, command[at:]])
@@ -9500,7 +9583,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
 
     own = range(len(_STATE["bodies"]) - len(bodies), len(_STATE["bodies"]))  # this level's here-documents
     # Both readings of `$$'` (see _quoted_spans): a background under either one is a background.
-    detach = any(_backgrounds(_mask_quoted(command, even_dollars_escape=way)) for way in (False, True))
+    # An `&` in arithmetic or an expansion is an operator or text (`(( x & 1 ))`, `$[x & 1]`: #911 review, round 9),
+    # and a `$(( … ))`'s own body is arithmetic (its substitutions are walked on their own).
+    unarith = _mask_arith(command)
+    detach = not arith and any(_backgrounds(_mask_quoted(unarith, even_dollars_escape=way)) for way in (False, True))
     cwd = ""  # follows each `cd`, so `cd .git/hooks && rm pre-commit` reads as the path it writes
     oldpwd: str | None = None  # the folder before the last `cd` (`$OLDPWD`, `~-`): unknown until one
     # The other folders the shell may be in, after a `cd` it may have refused (see _cd_folders): each with its

@@ -553,6 +553,57 @@ def test_round_9_plain_forms_stay_allowed_on_both_paths(world: dict[str, Path], 
     assert _claude(world, command) is None, ("claude", command)
 
 
+# Round 9's hostile review (round 10 here). K1: a `((` that isn't arithmetic is two subshells to zsh, which reads a
+# here-document's body below its line, but bash and sh re-parse it without one and run those lines: refused. K2: a
+# `#` comment inside backticks ends at the closing backtick, in all three shells, so what follows is a command.
+ROUND_10 = [
+    "((true <<EOF\ncat {n}\nEOF\n) && (true))",
+    "((true <<EOF\ncat {n}\nEOF\n) | (cat))",
+    "((true <<EOF\ncat {t}\nEOF\n) && (true))",
+    "echo `true #`; cat {n}",
+    "x=`echo a #`; cat {n}",
+    "y=$(echo `true #`); cat {n}",
+    "echo `true\t#`; cat {n}",
+    "echo `true #`; cat {t}",
+    'echo `true #`; echo "x #"; cat {n}',
+]
+
+
+@pytest.mark.parametrize("command", ROUND_10)
+def test_round_10_bypasses_are_denied_on_both_paths(world: dict[str, Path], command: str) -> None:
+    note = "k*/p*/sam.md"
+    agy = _shell(world, command.format(n=note, t=world["run"] / SIGNIN_REL), cwd=world["vault"])
+    assert agy is not None and agy.startswith("[scout:"), ("agy", command)
+    claude = _claude(world, command.format(n=note, t=world["account"] / SIGNIN_REL))
+    assert claude is not None and claude.startswith("[scout:"), ("claude", command)
+
+
+# Round 9's false denies: a `for ((…;…;…))` header read as a glob group, and an `&` in arithmetic as a background.
+PLAIN_10 = [
+    "for ((i=0;i<3;i++)); do echo $i; done",
+    "for (( i = 0; i < 3; i++ )); do echo $i; done",
+    "x=3; echo $(( x & 1 ))",
+    "x=3; (( x & 1 )) && echo odd",
+    "x=4; if (( (x & 1) == 0 )); then echo even; fi",
+    "x=3; echo $[ x & 1 ]",
+    "echo a # it is `x` here",
+    "echo `date` # a note",
+]
+
+
+@pytest.mark.parametrize("command", PLAIN_10)
+def test_round_10_plain_forms_stay_allowed_on_both_paths(world: dict[str, Path], command: str) -> None:
+    assert _shell(world, command, cwd=world["vault"]) is None, ("agy", command)
+    assert _claude(world, command) is None, ("claude", command)
+
+
+@pytest.mark.parametrize("command", ["sleep 9 &", "(( x )) & sleep 9", "echo $((sleep 9 &) )"])
+def test_an_ampersand_outside_arithmetic_still_backgrounds(command: str) -> None:
+    from scout.kb.live_run import run_escape
+
+    assert run_escape(command, kb_read=lambda _p, _w: None) == "detach"
+
+
 def test_a_shield_characters_deny_names_it(world: dict[str, Path]) -> None:
     reason = _shell(world, "echo ''", cwd=world["vault"])
     assert reason is not None and "U+E003" in reason

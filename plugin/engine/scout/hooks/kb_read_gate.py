@@ -302,8 +302,9 @@ def _deny_heredoc_unended(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, every here-document needs an end line the gate can find ({form}). Write its "
         "word plainly or quote all of it (`<<EOF`, `<<'EOF'`), and end the body with a line that is that word. "
-        "A `<<` inside a word's `[…]` (`a[1<<2]=x`) is refused too: the gate can't tell it from one. A shift in "
-        "`$((…))`, `((…))` or `$[…]` is fine."
+        "A `<<` inside a word's `[…]` (`a[1<<2]=x`) is refused too: the gate can't tell it from one. So is one in "
+        "a `((` that isn't arithmetic (`((cat <<EOF …) )`): bash runs its body's lines as commands, zsh doesn't. "
+        "Write `( (` there. A shift in `$((…))`, `((…))` or `$[…]` is fine."
     )
 
 
