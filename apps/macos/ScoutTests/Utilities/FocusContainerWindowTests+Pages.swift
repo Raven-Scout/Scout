@@ -406,10 +406,11 @@ extension FocusContainerWindowTests {
     private static let replyToPriya = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
 
     /// Today's file with `text`, loaded, and a writer whose engine calls are only recorded.
-    private func pageVault(_ text: String = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n")
+    /// `today`: the day the file is written for; a test that also shows that day passes the same date as `now`.
+    private func pageVault(_ text: String = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n",
+                           today: Date = ActionItemsDay.today())
         async throws -> (SmokeVault, RecordingRunner, ActionItemsWriterBox) {
         let vault = try SmokeVault()
-        let today = ActionItemsDay.today()
         try text.write(to: vault.state.actionItemsDirectory
             .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
                        atomically: true, encoding: .utf8)
@@ -876,7 +877,9 @@ extension FocusContainerWindowTests {
     @Test("a meeting's Prep link on the rail opens the meeting on the stack, not in the Knowledge Base")
     func aMeetingPrepLinkOpensOnTheStack() async throws {
         try await KeyWindowGate.run {
-            let today = ActionItemsDay.stem(for: ActionItemsDay.today())
+            // One clock for the file, the view and the link, so midnight cannot fall between them.
+            let now = ActionItemsDay.today()
+            let today = ActionItemsDay.stem(for: now)
             let (vault, _, box) = try await pageVault("""
                 # Day
 
@@ -889,9 +892,10 @@ extension FocusContainerWindowTests {
                 |------|---------|------|--------|
                 | 09:30 | Platform standup | [[platform-standup/\(today)|prep]] | upcoming |
 
-                """)
+                """, today: now)
             defer { vault.tearDown() }
-            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            let window = try await open(pageBriefing(vault, box, route: nil, startingOn: now, now: { now }),
+                                        width: 1100, height: 700)
             defer { window.close() }
             try #require(try await clickButton("Prep for Platform standup", in: window), "no Prep link on the rail")
             var nodes: [AccessibilityTree.Node] = []

@@ -18,9 +18,10 @@ struct BriefingPageRenderTests {
     }()
     private static let replyToPriya = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
 
-    private func vault(_ text: String = day, alsoYesterday: Bool = false) async throws -> SmokeVault {
+    /// `today`: the day the file is written for; a test that also shows that day passes the same date as `now`.
+    private func vault(_ text: String = day, alsoYesterday: Bool = false,
+                       today: Date = ActionItemsDay.today()) async throws -> SmokeVault {
         let vault = try SmokeVault()
-        let today = ActionItemsDay.today()
         var days = [today]
         if alsoYesterday { days.append(Self.yesterday) }
         for day in days {
@@ -249,8 +250,10 @@ struct BriefingPageRenderTests {
 
     /// Today's meeting: its crumbs say so. The body is the note page until the meeting page lands.
     @Test func aPrepNoteShowsItsPage() async throws {
-        let vault = try await vault(); defer { vault.tearDown() }
-        let today = ActionItemsDay.stem(for: ActionItemsDay.today())
+        // One clock for the file, the view and the link, so midnight cannot fall between them.
+        let now = ActionItemsDay.today()
+        let today = ActionItemsDay.stem(for: now)
+        let vault = try await vault(today: now); defer { vault.tearDown() }
         let folder = vault.root.appendingPathComponent("knowledge-base/platform-standup")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "---\ntype: meeting\nupdated: 2026-12-08\n---\nAsk Alex about PROJ-1234.\n"
@@ -258,7 +261,7 @@ struct BriefingPageRenderTests {
         await vault.state.knowledgeBaseService.reparseAndWait()
         let ref = MeetingRef(target: "platform-standup/\(today)", name: "Platform standup", time: "09:30",
                              status: "upcoming")
-        let nodes = await nodes(vault, route: .meeting(ref))
+        let nodes = await nodes(vault, route: .meeting(ref), startingOn: now, now: now)
         let dump = nodes.map(\.description).joined(separator: "\n")
         let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
             .map { $0.label.isEmpty ? $0.value : $0.label }
@@ -273,16 +276,21 @@ struct BriefingPageRenderTests {
 
     /// A meeting of another day: its name, then its day in the reader's locale, as the prototype's trail.
     @Test func anEarlierMeetingIsNamedByItsDay() async throws {
-        let vault = try await vault(); defer { vault.tearDown() }
-        let ref = MeetingRef(target: "platform-standup/2026-12-07", name: "Platform standup", time: "09:30",
+        let now = ActionItemsDay.today()
+        let vault = try await vault(today: now); defer { vault.tearDown() }
+        let yesterday = try #require(Self.calendar.date(byAdding: .day, value: -1, to: now))
+        let day = ActionItemsDay.stem(for: yesterday)
+        let ref = MeetingRef(target: "platform-standup/\(day)", name: "Platform standup", time: "09:30",
                              status: "done")
-        let nodes = await nodes(vault, route: .meeting(ref))
+        let nodes = await nodes(vault, route: .meeting(ref), startingOn: now, now: now)
         let dump = nodes.map(\.description).joined(separator: "\n")
         let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
             .map { $0.label.isEmpty ? $0.value : $0.label }
         let daily = try #require(crumbs.firstIndex(of: "Daily Briefing"), "\(dump)")
         let name = try #require(crumbs[daily...].firstIndex(of: "Platform standup"), "\(dump)")
-        #expect(crumbs[name...].contains("Mon, Dec 7"), "\(dump)")
+        let label = BriefingBreadcrumb.meetingDay(day, calendar: Self.calendar, locale: Locale(identifier: "en_US"))
+        #expect(label != day, "the day was not formatted")
+        #expect(crumbs[name...].contains(label), "\(dump)")
         #expect(!crumbs.contains("Meetings today"), "\(dump)")
     }
 

@@ -8,6 +8,12 @@ nonisolated enum BriefingRoute: Hashable, Sendable {
     /// A meeting file: a rail row's Prep link, or a link to a dated meeting file.
     case meeting(MeetingRef)
     case digest
+
+    /// A meeting under its one target (`MeetingRef.resolved(by:)`); any other route as it is.
+    func resolvingMeeting(_ resolve: (String) -> String?) -> BriefingRoute {
+        if case .meeting(let ref) = self { return .meeting(ref.resolved(by: resolve)) }
+        return self
+    }
 }
 
 /// The pages open over the Daily Briefing list, bottom first. Empty: the list shows.
@@ -35,7 +41,17 @@ nonisolated struct BriefingStack: Equatable {
     /// order, as a browser's history does. Two action item keys are one page when `resolve` finds the same
     /// action item for both: a key compares by value, counts taken when it was made included, so a key made
     /// before a reparse differs from a fresh one for the same action item (review of Task 3).
-    mutating func push(_ route: BriefingRoute, resolve: (ActionItemKey) -> UUID? = { _ in nil }) {
+    ///
+    /// A meeting is first put under its one target (`resolveMeeting`, `MeetingsCatalog.resolve`): every way in
+    /// (a rail row, a link in any form) passes here, so one file is one route. A meeting already anywhere on
+    /// the stack is gone back to, never stacked again: one file is never two pages with two editors.
+    mutating func push(_ route: BriefingRoute, resolve: (ActionItemKey) -> UUID? = { _ in nil },
+                       resolveMeeting: (String) -> String? = { _ in nil }) {
+        let route = route.resolvingMeeting(resolveMeeting)
+        if case .meeting = route, let open = path.firstIndex(of: route) {
+            back(to: open)
+            return
+        }
         guard route != top else { return }
         if case .item(let new) = route, case .item(let current)? = top,
            let id = resolve(new), id == resolve(current) {

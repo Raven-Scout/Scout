@@ -83,14 +83,14 @@ struct BriefingStackTests {
         #expect(fresh != stale)
         var stack = BriefingStack()
         stack.push(.item(fresh))
-        stack.push(.item(stale)) { _ in id }
+        stack.push(.item(stale), resolve: { _ in id })
         #expect(stack.path == [.item(fresh)])
         // Keys that find different action items, or nothing, are different pages.
-        stack.push(.item(k2)) { $0 == k2 ? UUID() : id }
+        stack.push(.item(k2), resolve: { $0 == k2 ? UUID() : id })
         #expect(stack.path == [.item(fresh), .item(k2)])
         var unresolved = BriefingStack()
         unresolved.push(.item(fresh))
-        unresolved.push(.item(stale)) { _ in nil }
+        unresolved.push(.item(stale), resolve: { _ in nil })
         #expect(unresolved.path == [.item(fresh), .item(stale)])
     }
 
@@ -231,6 +231,9 @@ struct BriefingStackTests {
         #expect(date("platform-standup/2026-12-08.MD|prep") == "2026-12-08")
         #expect(date("platform-standup/2026-12-08#Notes") == "2026-12-08")
         #expect(date("platform-standup/2026-1-08") == nil)
+        #expect(date("platform-standup/2026-13-45") == nil, "an impossible date")
+        #expect(date("platform-standup/2026-02-30") == nil, "an impossible date")
+        #expect(date("platform-standup/2028-02-29") == "2028-02-29")
     }
 
     @Test func aRailRowWithPrepHasARef() throws {
@@ -271,6 +274,115 @@ struct BriefingStackTests {
         // Another meeting file is another page.
         stack.push(.meeting(earlierStandup))
         #expect(stack.topID != page)
+    }
+
+    /// Without a today, no meeting is today's: a dated meeting is named, then its day, from either root.
+    @Test func crumbsWithoutATodayNameTheDay() {
+        let fromBriefing = BriefingBreadcrumb.crumbs([.meeting(standup)], today: nil, dayLabel: { _ in "Tue 8 Dec" },
+                                                     itemTitle: titles)
+        #expect(fromBriefing.map(\.label) == ["Daily Briefing", "Platform standup", "Tue 8 Dec"])
+        #expect(fromBriefing.map(\.target) == [.list, nil, nil])
+        let fromMeetings = BriefingBreadcrumb.crumbs([.meeting(standup)], root: .meetings, today: nil,
+                                                     dayLabel: { _ in "Tue 8 Dec" }, itemTitle: titles)
+        #expect(fromMeetings.map(\.label) == ["Meetings", "Platform standup", "Tue 8 Dec"])
+    }
+
+    // MARK: One meeting file, one route
+
+    /// A vault with `knowledge-base/work/meetings/platform-standup/2026-12-08.md`, removed when the test ends.
+    private final class MeetingVault {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("briefing-stack-\(UUID().uuidString)", isDirectory: true)
+        static let path = "knowledge-base/work/meetings/platform-standup/2026-12-08.md"
+
+        init() throws {
+            let file = root.appendingPathComponent(Self.path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try "# Platform standup\n".write(to: file, atomically: true, encoding: .utf8)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: root) }
+
+        func resolve(_ target: String) -> String? { MeetingsCatalog.resolve(target, scoutDirectory: root) }
+    }
+
+    /// Every form of a link to one meeting file is one route, the file's vault-relative path, so one file is
+    /// never two pages (two editors, two drafts) on the stack.
+    @Test func everyFormOfALinkToAMeetingFileIsOneRoute() throws {
+        let vault = try MeetingVault()
+        let forms = ["platform-standup/2026-12-08", "platform-standup/2026-12-08|prep",
+                     "work/meetings/platform-standup/2026-12-08", MeetingVault.path]
+        let routes = forms.map {
+            BriefingRoute.meeting(MeetingRef(target: $0, name: "Platform standup", time: nil, status: nil))
+                .resolvingMeeting(vault.resolve)
+        }
+        for route in routes {
+            guard case .meeting(let ref) = route else {
+                Issue.record("\(route) is not a meeting")
+                continue
+            }
+            #expect(ref.target == MeetingVault.path)
+            #expect(ref.date == "2026-12-08")
+        }
+        #expect(Set(routes).count == 1)
+        var stack = BriefingStack()
+        for form in forms {
+            stack.push(.meeting(MeetingRef(target: form, name: "Platform standup", time: nil, status: nil)),
+                       resolveMeeting: vault.resolve)
+        }
+        #expect(stack.path.count == 1)
+    }
+
+    /// The rail's Prep link and a link inside a note to the same file open one page.
+    @Test func aRailRowAndALinkToOneFileAreOneRoute() throws {
+        let vault = try MeetingVault()
+        let row = MeetingRow(id: 0, time: "09:30", name: "Platform standup",
+                             prepNote: "platform-standup/2026-12-08", status: "upcoming")
+        let fromRail = BriefingRoute.meeting(try #require(MeetingRef(row: row))).resolvingMeeting(vault.resolve)
+        let fromLink = BriefingLinkRoute.route(for: "work/meetings/platform-standup/2026-12-08.md", in: [],
+                                               resolveMeeting: vault.resolve).resolvingMeeting(vault.resolve)
+        #expect(fromRail == fromLink)
+        var stack = BriefingStack()
+        stack.push(.meeting(try #require(MeetingRef(row: row))), resolveMeeting: vault.resolve)
+        let page = stack.topID
+        stack.push(fromLink, resolveMeeting: vault.resolve)
+        #expect(stack.path.count == 1)
+        #expect(stack.topID == page)
+    }
+
+    /// A meeting file not written yet keeps its link, without the alias, the heading and ".md".
+    @Test func aMissingMeetingFileKeepsTheStrippedLink() throws {
+        let vault = try MeetingVault()
+        for form in ["platform-standup/2026-12-09.md|prep", "platform-standup/2026-12-09#Notes",
+                     " platform-standup/2026-12-09 "] {
+            let route = BriefingRoute.meeting(MeetingRef(target: form, name: "Platform standup", time: nil,
+                                                         status: nil)).resolvingMeeting(vault.resolve)
+            #expect(route == .meeting(MeetingRef(target: "platform-standup/2026-12-09", name: "x", time: nil,
+                                                 status: nil)), "\(form)")
+            if case .meeting(let ref) = route {
+                #expect(ref.target == "platform-standup/2026-12-09", "\(form)")
+                #expect(ref.date == "2026-12-09")
+            }
+        }
+    }
+
+    /// Opening a meeting already on the stack goes back to its page rather than stacking it again; other
+    /// pages stack as before (an action item may appear twice, as a browser's history does).
+    @Test func aMeetingAlreadyOnTheStackIsGoneBackTo() {
+        var stack = BriefingStack()
+        stack.push(.meeting(standup))
+        let page = stack.topID
+        stack.push(.note("people/priya"))
+        stack.push(.item(k))
+        stack.push(.meeting(MeetingRef(target: "platform-standup/2026-12-08", name: "platform-standup",
+                                       time: nil, status: nil)))
+        #expect(stack.path == [.meeting(standup)])
+        #expect(stack.topID == page)
+        stack.push(.item(k))
+        stack.push(.item(k2))
+        stack.push(.item(k))
+        #expect(stack.path == [.meeting(standup), .item(k), .item(k2), .item(k)])
     }
 
     @Test func noteNames() {

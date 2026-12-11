@@ -119,12 +119,14 @@ extension ActionItemsView {
     }
 
     /// Opens `route` over the current page. An action item key that finds the action item on top already
-    /// opens nothing (`BriefingStack.push`).
+    /// opens nothing; a meeting is opened under its file's path, and one already on the stack is gone back to
+    /// (`BriefingStack.push`; a few file checks, only on a click).
     func push(_ route: BriefingRoute) {
         let sections: [ActionSection]? = {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
         }()
-        stack.push(route) { key in sections.flatMap(key.find(in:))?.task.id }
+        stack.push(route, resolve: { key in sections.flatMap(key.find(in:))?.task.id },
+                   resolveMeeting: { [scoutDirectory] in MeetingsCatalog.resolve($0, scoutDirectory: scoutDirectory) })
     }
 
     /// The page's write, through the shared write path. A Done or a Snooze that landed closes the pages, back
