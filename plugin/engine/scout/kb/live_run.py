@@ -4946,10 +4946,12 @@ def _bare_word(word: str) -> str | None:
 
 def _shell_modes(texts: list[str]) -> tuple[bool, bool]:
     """Whether the command may turn on zsh's GLOB_SUBST and PROMPT_SUBST, read from the arguments of ``setopt``,
-    ``unsetopt``, ``set -o``/``+o``, ``emulate``, ``zsh -o``/``--name`` and ``options[…]`` only, so a grep pattern
-    or a message that names the option is none. ``no`` before a name turns it the other way (``setopt
-    noglobsubst`` is off, ``unsetopt noglobsubst`` on), ``emulate sh`` and ``ksh`` turn both on, and an argument
-    built as the command runs (``setopt ${o}t``, ``options[$o]``) or a pattern (``setopt -m``) may turn on either."""
+    ``unsetopt``, ``set -o``/``+o``, ``emulate`` (and its ``-o``), ``zsh -o``/``--name`` and ``options[…]`` only,
+    so a grep pattern or a message that names the option is none; an assignment to the whole ``options`` array
+    (``options+=(globsubst on)``, ``set -A options``, ``${(AA)options::=…}``) may turn on either. ``no`` before a
+    name turns it the other way (``setopt noglobsubst`` is off, ``unsetopt noglobsubst`` on), ``emulate sh`` and
+    ``ksh`` turn both on, and an argument built as the command runs (``setopt ${o}t``, ``options[$o]``) or a pattern
+    (``setopt -m``) may turn on either."""
     modes = {"globsubst": False, "promptsubst": False}
 
     def turn(word: str | None, on: bool) -> None:
@@ -4964,24 +4966,31 @@ def _shell_modes(texts: list[str]) -> tuple[bool, bool]:
 
     for text in texts:
         shell = _split_heredocs(text)[0]
-        for m in re.finditer(r"(?<![\w$])options\[", _live_shell(shell)):  # `options[globsubst]=on`
+        live = _live_shell(shell)
+        for m in re.finditer(r"(?<![\w$])options\[", live):  # `options[globsubst]=on`
             turn(_bare_word(shell[m.end() : _closing(shell, m.end() - 1) - 1]), True)
+        if re.search(r"\$\{(?:\([^)]*\))?options:{1,2}=", live):  # `: ${(AA)options::=…}`
+            turn(None, True)
         words = _shell_words(shell)
         head, command, previous = True, "", ""
         for _at, word in words:
             assign = _ASSIGN_WORD.match(word)
+            if assign is not None and re.match(r"options\+?=", word):  # `options+=(globsubst on)`
+                turn(None, True)
             if head and assign is None:
                 command = _bare_word(word) or ""
             elif not head and command in _OPTION_SETTERS and word not in _COMMAND_START:
                 bare = _bare_word(word)
-                if command == "setopt" and bare != "-m":
+                if command in ("set", "zsh", "emulate") and previous in ("-o", "+o"):
+                    turn(bare, previous == "-o")  # `emulate zsh -o globsubst` (round 4 of #1017)
+                elif command == "set" and previous in ("-A", "+A") and bare in (None, "options"):
+                    turn(None, True)  # `set -A options …`
+                elif command == "setopt" and bare != "-m":
                     turn(bare, True)
                 elif command == "unsetopt":
                     turn(bare, False)
                 elif command == "emulate" and (bare is None or bare in ("sh", "ksh")):
                     modes.update(globsubst=True, promptsubst=True)
-                elif command in ("set", "zsh") and previous in ("-o", "+o"):
-                    turn(bare, previous == "-o")
                 elif command == "zsh" and bare is not None and bare.startswith("--"):
                     turn(bare[2:], True)
                 elif command in ("set", "zsh") and bare is None:
@@ -4993,13 +5002,34 @@ def _shell_modes(texts: list[str]) -> tuple[bool, bool]:
     return modes["globsubst"], modes["promptsubst"]
 
 
-def _prompt_code(value: str) -> bool:
-    """Whether a prompt variable's value (:data:`_PROMPTS`), as written, holds what prompt expansion runs: a
-    substitution or a backtick, or text the gate can't read. A plain ``${LINENO}`` or ``$x`` is expanded once."""
+def _prompt_code(value: str) -> tuple[bool, set[str]]:
+    """Whether a prompt variable's value (:data:`_PROMPTS`), as written, holds what prompt expansion runs (a
+    substitution or a backtick, or text the gate can't read), and the variables expanded as it is assigned, whose
+    text the prompt stores and runs in turn: ``PS4=$x`` and ``PS4="$x"`` keep what x holds (round 4 of #1017). A
+    plain ``${LINENO}`` or ``$x`` the value keeps literal (``PS4='+ ${LINENO}: '``) is expanded once and passes."""
     parts = _value_parts(_ansi_c(value))
     if parts is None:
-        return True
-    return bool(re.search(r"[$`]|[<>=]\(", _NUMBER_REF.sub("", _PLAIN_REF.sub("", "".join(parts)))))
+        return True, set()
+    held = bool(re.search(r"[$`]|[<>=]\(", _NUMBER_REF.sub("", _PLAIN_REF.sub("", "".join(parts)))))
+    return held, set(_EXPANSION.findall(_live_shell(value)))
+
+
+def _prompt_commands(texts: list[str]) -> list[str | None]:
+    """Each value the command gives ``PROMPT_COMMAND``, which an interactive bash runs before each prompt, like a
+    trap's command (round 4 of #1017): its text with the quotes taken off, or None when it holds an expansion or
+    comes from input, so the gate can't read it. An empty one runs nothing."""
+    codes: list[str | None] = []
+    for text in texts:
+        if "PROMPT_COMMAND" not in text:
+            continue
+        facts = _arith_facts(text)
+        if "PROMPT_COMMAND" in facts[8]:
+            codes.append(None)
+        for value in facts[6].get("PROMPT_COMMAND", []):
+            code = _bare_word(value)
+            if code is None or code.strip():
+                codes.append(code)
+    return codes
 
 
 def _eval_reads(shell: str) -> set[str]:
@@ -5073,9 +5103,16 @@ def _eval_sink(texts: list[str]) -> str | None:
     # printf's format in a quoted message alone is none.
     direct = any(f[0] and f[7] for f in facts)  # `(( $(cat f) ))`, `(( $1 ))`, `(( x$v ))`
     arith = set().union(*(f[3] for f in facts if f[0]))
+    prompt_refs: set[str] = set()  # `PS4=$x`: the prompt stores x's text, and runs it
     for f in facts:  # `PS4='$(cat …)'; set -x`: a prompt runs what its value spells
-        if any(name in f[8] or any(_prompt_code(v) for v in f[6].get(name, [])) for name in _PROMPTS):
-            return "held"
+        for name in _PROMPTS:
+            if name in f[8]:
+                return "held"
+            for value in f[6].get(name, []):
+                held_here, refs_here = _prompt_code(value)
+                if held_here:
+                    return "held"
+                prompt_refs |= refs_here
     glob_subst, prompt_subst = _shell_modes(texts)
     again: set[str] = set()  # the names read again outside arithmetic
     for text in texts:
@@ -5089,6 +5126,7 @@ def _eval_sink(texts: list[str]) -> str | None:
             again |= set(_EXPANSION.findall(live))
         if prompt_subst:
             again |= {n for args in _prompt_args(shell, live) for n in _EXPANSION.findall(args)}
+    again |= prompt_refs
     if not arith and not again:
         return "unread" if direct else None
     hidden = set().union(*(f[8] for f in facts)) | _INPUT_NAMES  # `read x`, `printf -v x`, `$_`, `$REPLY`
@@ -9372,6 +9410,13 @@ def run_escape(
                 if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
+        if found is None and outer:
+            # `PROMPT_COMMAND='cmd' bash -i`: an interactive bash runs the value before each prompt, like a trap's
+            # command, so a literal one is walked as a command and one the gate can't read is refused.
+            for code in _prompt_commands(_STATE["texts"] or [command]):
+                found = EVAL_SINK_FORM if code is None else _run_escape(code, depth + 1)
+                if found is not None:
+                    break
         # A substitution a value hides from the walk until the shell evaluates the value again: over every text the
         # walk read, nested shells' too. A value the gate can't read in arithmetic may set PATH as well: PATH_FORM
         # keeps its reason then, unless a value holds code as written or is read again outside arithmetic.

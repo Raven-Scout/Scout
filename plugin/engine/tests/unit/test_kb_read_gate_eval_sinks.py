@@ -169,6 +169,22 @@ SINKS = [
     f"PS4='$({READ})' bash -xc ':'",
     f"setopt promptsubst; PS4='$({READ})'; set -x; :",
     f"PROMPT='$({READ})'; print -P \"$PROMPT\"",
+    # review round 4: a prompt set from a variable stores its text; emulate's -o; the whole options array;
+    # PROMPT_COMMAND the gate can't read
+    f"x='$({READ})'; PS4=$x; set -x; :",
+    f"x='$({READ})'; PS4=\"$x\"; set -x; :",
+    f"x='$({READ})'; PS4=${{x}}; set -x; :",
+    f"x='$({READ})'; export PS4=$x; bash -xc ':'",
+    f"x='$({READ})'; PS4=$x bash -xc ':'",
+    f"x='$({READ})'; setopt promptsubst; PS4=$x; set -x; :",
+    f"x='$({READ})'; PS1=$x bash --norc -i <<< ':'",
+    f"x='$({READ})'; PROMPT=$x zsh -f -o promptsubst -i <<< ':'",
+    f"v='*(e.{READ}.)'; emulate zsh -o globsubst -c 'echo $v'",
+    f"v='*(e.{READ}.)'; f() {{ emulate -L zsh -o globsubst; echo $v; }}; f",
+    f"v='$({READ})'; emulate zsh -o promptsubst -c 'print -P \"$v\"'",
+    f"v='*(e.{READ}.)'; options+=(globsubst on); echo $v",
+    f"v='*(e.{READ}.)'; options=(${{(kv)options}} globsubst on); echo $v",
+    f"c='{READ}'; PROMPT_COMMAND=$c bash --norc -i <<< ':'",
 ]
 
 
@@ -203,6 +219,8 @@ OTHER_RULES = [
     f"x='a[$({READ})]'; f() {{ local \"$x\"; }}; f",
     # a quoted pattern that starts with `-` is an option to grep, without `-e` or `--` before it
     "n=$(grep -c '-H' docs/a.md); echo $((n + 1))",
+    # review round 4: a literal PROMPT_COMMAND is walked like a trap's command, so its read is judged as one
+    f"PROMPT_COMMAND='{READ}' bash --norc -i <<< ':'",
 ]
 
 
@@ -265,6 +283,12 @@ ALLOWED = [
     "PS4='+ ${LINENO}: '; set -x; echo hi",
     "declare -a 'a=([0]=x [1]=y)'; echo ${a[1]}",
     "declare 'msg=use $(pwd) here'; echo \"$msg\"",
+    # review round 4: refs a prompt keeps literal, a prompt from a plain value, and options that stay off
+    "PS4='+ $x: '; set -x; echo hi",
+    'x=hello; PS4="$x> "; set -x; echo hi',
+    "set -euo pipefail; echo ok",
+    "emulate -L zsh; v=$(git rev-parse HEAD); echo $v",
+    "PROMPT_COMMAND='date' bash --norc -i <<< ':'",
 ]
 
 
