@@ -1,5 +1,6 @@
-"""The archive models K4 added (review of the agy runtime PR): macOS's xar, pkgbuild and productbuild, and Python's
-``-m zipfile``, ``-m tarfile``, ``-m zipapp`` and ``-m gzip``, read as the archivers they are.
+"""The archive models K4 added (review of the agy runtime PR): macOS's xar, pkgbuild, productbuild, aa, hdiutil
+and pkgutil, jar, and Python's ``-m zipfile``, ``-m tarfile``, ``-m zipapp`` and ``-m gzip`` (also as a package's
+``__main__``, and behind runpy, cProfile, profile, pdb or trace), read as the archivers they are.
 
 What each archives (judged as a recursive read's roots) and which archive it reads members of; the gate-level
 must-deny and must-pass cases are in test_kb_read_gate_zsh_words.py and test_kb_read_gate_other_readers.py.
@@ -27,6 +28,29 @@ from scout.kb.raw_read import _STDIN, _archive_follows, _archive_inputs, _archiv
         ("python3", ["-c", "import zipfile"], None),
         ("python3", ["script.py", "-m", "zipfile"], None),
         ("node", ["-m", "zipfile"], None),
+        # review round 1: a package's __main__, a module run by another (nested too), a python with a suffix
+        ("python3", ["-m", "zipfile.__main__", "-c", "x.zip", "."], ("zipfile", ["-c", "x.zip", "."])),
+        ("python3", ["-m", "runpy", "zipfile", "-c", "x.zip", "."], ("zipfile", ["-c", "x.zip", "."])),
+        ("python3", ["-m", "runpy"], None),
+        ("python3", ["-m", "cProfile", "-m", "zipfile", "-l", "x.zip"], ("zipfile", ["-l", "x.zip"])),
+        ("python3", ["-m", "cProfile", "-s", "time", "-o", "p", "-m", "tarfile", "-t", "x"], ("tarfile", ["-t", "x"])),
+        ("python3", ["-m", "cProfile", "--sort=time", "-m", "tarfile"], ("tarfile", [])),
+        ("python3", ["-m", "cProfile", "-otime", "-m", "tarfile"], ("tarfile", [])),
+        ("python3", ["-m", "cProfile", "--out", "p", "-m", "tarfile"], ("tarfile", [])),
+        ("python3", ["-m", "cProfile", "x.py", "-m", "zipfile"], None),  # a script: its -m is the script's
+        ("python3", ["-m", "cProfile", "-m"], None),
+        ("python3", ["-m", "profile", "-m", "zipfile", "-c", "x.zip", "."], ("zipfile", ["-c", "x.zip", "."])),
+        ("python3", ["-m", "pdb", "-c", "continue", "-m", "zipfile", "-l", "x"], ("zipfile", ["-l", "x"])),
+        ("python3", ["-m", "trace", "--trace", "--module", "zipfile", "-l", "x"], ("zipfile", ["-l", "x"])),
+        ("python3", ["-m", "trace", "-t", "--mod", "zipfile", "-l", "x"], ("zipfile", ["-l", "x"])),
+        ("python3", ["-m", "trace", "-C", "d", "--ignore-dir=/x", "--module", "zipfile"], ("zipfile", [])),
+        ("python3", ["-m", "trace", "-m", "zipfile"], None),  # trace's -m is --missing: zipfile is a script
+        ("python3", ["-m", "runpy", "cProfile", "-m", "tarfile", "-t"], ("tarfile", ["-t"])),
+        ("python3", ["-m", "runpy", "runpy", "zipfile.__main__", "-l", "x"], ("zipfile", ["-l", "x"])),
+        ("python3-intel64", ["-m", "zipfile", "-l", "x"], ("zipfile", ["-l", "x"])),
+        ("python3.11-intel64", ["-m", "tarfile", "-l", "x"], ("tarfile", ["-l", "x"])),
+        ("aa", ["archive", "-d", "."], ("aa", ["archive", "-d", "."])),
+        ("jar", ["cf", "x.jar", "."], ("jar", ["cf", "x.jar", "."])),
     ],
 )
 def test_archive_tool_names_the_tool_a_command_runs(name: str, args: list[str], tool: object) -> None:
@@ -58,6 +82,35 @@ def test_archive_tool_names_the_tool_a_command_runs(name: str, args: list[str], 
         ("zipapp", ["--out", "x.pyz", "src"], ["src"]),
         ("zipapp", ["x.pyz", "--info"], []),
         ("zipapp", ["--inf", "x.pyz"], []),
+        # review round 1: a cluster ending in a letter that takes a value takes the next word
+        ("zipapp", ["-co", "x.pyz", "."], ["."]),
+        ("zipapp", ["-cm", "a:b", "-o", "x.pyz", "src"], ["src"]),
+        ("zipapp", ["-ox.pyz", "src"], ["src"]),
+        ("zipapp", ["-p", "/usr/bin/env python3", "-c", "src"], ["src"]),
+        ("zipapp", ["--", "-src"], ["-src"]),
+        ("aa", ["archive", "-d", ".", "-o", "x.aar"], ["."]),
+        ("aa", ["archive", "-o", "x.aar"], ["."]),  # no -d: the folder it runs in
+        ("aa", ["append", "-v", "-D", "knowledge-base", "-o", "x.aar"], ["knowledge-base"]),
+        ("aa", ["archive", "-exclude-path", "-d", "-d", "docs"], ["docs"]),
+        ("aa", ["manifest", "-d", "docs", "-o", "m"], ["docs"]),
+        ("aa", ["extract", "-i", "x.aar", "-d", "out"], []),
+        ("hdiutil", ["create", "-srcfolder", ".", "x.dmg"], ["."]),
+        ("hdiutil", ["create", "-volname", "v", "-srcdir", "a", "-SRCFOLDER", "b", "x.dmg"], ["a", "b"]),
+        ("hdiutil", ["create", "-size", "1g", "x.dmg"], []),
+        ("hdiutil", ["makehybrid", "-o", "x.iso", "."], ["."]),
+        ("hdiutil", ["makehybrid", "-iso", "-joliet", "-o", "x.iso", "src"], ["src"]),
+        ("hdiutil", ["attach", "x.dmg"], []),
+        ("pkgutil", ["--flatten", ".", "x.pkg"], ["."]),
+        ("pkgutil", ["--flatten-full", "src", "x.pkg"], ["src"]),
+        ("pkgutil", ["--expand", "x.pkg", "out"], []),
+        ("jar", ["cf", "x.jar", "."], ["."]),
+        ("jar", ["cvfm", "x.jar", "manifest.txt", "docs"], ["manifest.txt", "docs"]),
+        ("jar", ["-cf", "x.jar", "-C", "kb", ".", "docs"], ["kb/.", "docs"]),
+        ("jar", ["--create", "--file=x.jar", "--main-class", "a.B", "-C", "kb", "."], ["kb/."]),
+        ("jar", ["--update", "--file", "x.jar", "--release", "9", "src"], ["src"]),
+        ("jar", ["uf", "x.jar", "/abs"], ["/abs"]),
+        ("jar", ["xf", "x.jar"], []),
+        ("jar", ["--list", "--file", "x.jar"], []),
     ],
 )
 def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> None:
@@ -84,6 +137,16 @@ def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> No
         ("zipapp", ["kb.zip", "-o", "new.pyz"], ["kb.zip"]),
         ("zipapp", ["src", "-o", "new.pyz"], []),
         ("zipapp", ["--info", "x.pyz"], []),
+        ("aa", ["extract", "-i", "kb.aar", "-d", "out"], ["kb.aar"]),
+        ("aa", ["list"], [_STDIN]),
+        ("aa", ["archive", "-d", "."], []),
+        ("pkgutil", ["--expand", "kb.pkg", "out"], ["kb.pkg"]),
+        ("pkgutil", ["--flatten", ".", "x.pkg"], []),
+        ("jar", ["xf", "kb.jar"], ["kb.jar"]),
+        ("jar", ["tvf", "kb.jar"], ["kb.jar"]),
+        ("jar", ["--extract", "--file=kb.jar"], ["kb.jar"]),
+        ("jar", ["-x"], [_STDIN]),
+        ("jar", ["cf", "x.jar", "."], []),
     ],
 )
 def test_which_archive_each_reads(name: str, args: list[str], reads: list[str | None]) -> None:
@@ -95,3 +158,4 @@ def test_python_zipfile_follows_links_and_tarfile_stores_them() -> None:
     assert _archive_follows("zipapp", ["."])
     assert not _archive_follows("tarfile", ["-c", "x.tar", "."])
     assert not _archive_follows("xar", ["-cf", "x.xar", "."])
+    assert _archive_follows("jar", ["cf", "x.jar", "."])

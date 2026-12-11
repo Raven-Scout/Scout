@@ -323,6 +323,46 @@ MUST_DENY += [
     ("python3 -m zipapp . -m a:b -o ../x.pyz; unzip -p ../x.pyz", "", True),
     ("python3 -m gzip -d < kb.tgz", "", True),
 ]
+# K4, review round 1: a zipapp option cluster that ends in a value-taking letter, a module's `__main__`, the modules
+# that run another module (nested too), the python names macOS installs with a suffix, macOS's other archivers
+# (Apple Archive, disk images, flat packages) and jar.
+MUST_DENY += [
+    ("python3 -m zipapp -co ../x.pyz .", "", False),  # (zipapp needs an entry point to write: `-m`, below)
+    ("python3 -m zipapp -cm a:b -o ../x.pyz .; unzip -p ../x.pyz", "", True),
+    ("python3 -m zipapp -co ../x.pyz context", "action-items", False),
+    ("python3 -m zipfile.__main__ -c ../x.zip .", "", False),  # a package (with a __main__) from 3.12
+    ("python3 -m runpy zipfile -c ../x.zip .; unzip -p ../x.zip", "", True),
+    ("python3 -m cProfile -m zipfile -c ../x.zip .; unzip -p ../x.zip", "", True),
+    ("python3 -m cProfile -s time -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m profile -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m pdb -m zipfile -c ../x.zip .", "", False),
+    ("python3 -m trace --trace --module zipfile -c ../x.zip .", "", False),
+    ("python3 -m trace -t --mod zipfile -c ../x.zip .", "", False),  # argparse takes a long option's prefix
+    ("python3 -m runpy cProfile -m tarfile -c ../x.tar .", "", False),
+    ("python3 -m runpy runpy zipfile.__main__ -c ../x.zip .", "", False),
+    ("python3-intel64 -m zipfile -c ../x.zip .", "", False),
+    ("python3.11-intel64 -m tarfile -c ../x.tar .", "", False),
+    ("python3-intel64 -c 'print(open(\"knowledge-base/a.md\").read())'", "", False),
+    ("aa archive -d . -o ../x.aar", "", False),
+    ("aa archive -d knowledge-base -o /tmp/x.aar", "", False),
+    ("aa archive -o ../x.aar", "", False),  # no -d: the folder it runs in
+    ("aa archive -D knowledge-base -o /tmp/x.aar", "", False),
+    ("aa extract -i kb.zip -d ../out", "", False),
+    ("hdiutil create -srcfolder . ../x.dmg", "", False),
+    ("hdiutil create -srcfolder knowledge-base /tmp/x.dmg", "", False),
+    ("hdiutil create -volname v -srcdir knowledge-base -ov /tmp/x.dmg", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso .", "", False),
+    ("hdiutil makehybrid -iso -joliet -o /tmp/x.iso knowledge-base", "", False),
+    ("pkgutil --flatten . /tmp/x.pkg", "", False),
+    ("pkgutil --expand kb.zip ../out", "", False),
+    ("jar cf ../x.jar knowledge-base", "", False),
+    ("jar cf ../x.jar .", "", False),
+    ("jar -cf ../x.jar .", "", False),
+    ("jar --create --file ../x.jar -C knowledge-base .", "", False),
+    ("jar cvfm ../x.jar ../manifest.txt .", "", False),
+    ("jar xf kb.zip", "", False),
+    ("JAR cf ../x.jar .", "", False),
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)
@@ -427,6 +467,13 @@ def test_a_ugrep_only_form_is_denied(home: Path, command: str, where: str, plain
         "python3 -m zipapp docs -m a:b -o ../d.pyz",
         "python3 -m gzip -d < app.log.gz",
         "python3 -m json.tool docs/a.md",
+        # K4, review round 1: the same, on folders and archives that hold no note
+        "python3 -m zipapp -co ../d.pyz docs",
+        "python3 -m runpy zipfile -c ../d.zip docs",
+        "python3 -m cProfile -m zipfile -c ../d.zip docs",
+        "python3 -m trace --trace --module tarfile -c ../d.tar docs",
+        "python3-intel64 -m zipfile -c ../d.zip docs",
+        # (aa, hdiutil, pkgutil, jar and mkbom: test_kb_read_gate_other_readers, which doesn't run them)
     ],
 )
 def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
@@ -472,6 +519,12 @@ def test_a_command_with_no_inner_quote_stays_in_the_shell(command: str) -> None:
         "Pkgbuild --root . --identifier x --version 1 x.pkg",
         "productbuild --root . Applications x.pkg",
         "python3 -m zipfile -c x.zip .",
+        "python3-intel64 -m zipfile -c x.zip .",
+        "python3.11-intel64 -m tarfile -c x.tar .",
+        "aa archive -d . -o x.aar",
+        "hdiutil create -srcfolder . x.dmg",
+        "pkgutil --flatten . x.pkg",
+        "jar cf x.jar .",
     ],
 )
 def test_an_inner_quote_or_a_decompressing_read_reaches_python(command: str) -> None:

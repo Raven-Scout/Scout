@@ -2090,8 +2090,10 @@ _STATE: dict[str, Any] = {
     "procsubs": [], "fed_group": None,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
-# An interpreter given its program inline or on stdin.
-_INTERPRETER = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|perl[0-9.]*|node|nodejs|ruby|php|deno|bun)$")
+# An interpreter given its program inline or on stdin (macOS installs python3-intel64 and python3.11-intel64).
+_INTERPRETER = re.compile(
+    r"^(python[0-9.]*(-[a-z0-9]+)?|pypy[0-9.]*(-[a-z0-9]+)?|perl[0-9.]*|node|nodejs|ruby|php|deno|bun)$"
+)
 _MODULE_FLAGS = {"-m"}  # python -m module: a program from a file, not inline
 # Each quote style scanned on its own, so a single-quoted path inside a double-quoted program is still seen.
 _PATH_LITERALS = (

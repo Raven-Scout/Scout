@@ -118,7 +118,7 @@ EXPANSION_PATTERN = "|".join(EXPANSION_ALTERNATIVES)
 # recursive copy, archive or compare (`diff -rN . e`, `pax -w .`, `zip -qr - .`). cp, rsync, tar, find, sed,
 # perl and dd were matched already; every other new reader needs a KB name, a glob, a `$` or a cd to get there.
 READER_ALTERNATIVES = (
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild)([^A-Za-z0-9_.-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar)([^A-Za-z0-9_.-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
 )
 READER_PATTERN = "|".join(READER_ALTERNATIVES)
@@ -140,7 +140,8 @@ CASE_RULES = (
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
     _W + r"g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags"
     r"|shred|dd|sed|perl|curl"
-    r"|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)",
+    r"|wget|tar|python[0-9.]*(-[A-Za-z0-9]+)?|pypy[0-9.]*(-[A-Za-z0-9]+)?|node|nodejs|ruby|php|deno|bun)"
+    r"([^A-Za-z0-9_.-]|$)",
     _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
     _W + r"git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n",
@@ -154,7 +155,7 @@ CASE_RULES = (
     _W + r"(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker the write rule doesn't name (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
-    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild)([^A-Za-z0-9_.-]|$)",
+    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
@@ -345,6 +346,10 @@ GNU_REASON = (
     "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed), split and csplit write files too"
     " (copy-extract writes)"
 )
+PYTHON_SUFFIX_REASON = (
+    "macOS installs python3-intel64 and python3.11-intel64: a python's name may carry a suffix after its version"
+    " (review round 1 of the K4 archiver fix)"
+)
 TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
 CREDENTIALS_REASON = (
     "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker,"
@@ -373,10 +378,19 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         GNU_REASON,
     ),
     ("|unlink|mv|cp|", "|unlink|trash|mv|cp|", TRASH_REASON),
+    (
+        "|python[0-9.]*|pypy[0-9.]*|",
+        "|python[0-9.]*(-[A-Za-z0-9]+)?|pypy[0-9.]*(-[A-Za-z0-9]+)?|",
+        PYTHON_SUFFIX_REASON,
+    ),
     ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
 )
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
+# A command that runs a python whose name carries a suffix (python3-intel64).
+PYTHON_SUFFIX_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(python|pypy)[0-9.]*-[A-Za-z0-9]+([^A-Za-z0-9_.-]|$)")
+# Their forms: before the edit, each stayed in the shell.
+PYTHON_SUFFIX_FORMS = ("python3-intel64 -m zipfile -c x.zip .", "python3.11-intel64 -m tarfile -c x.tar .")
 # A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
 CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
@@ -966,6 +980,7 @@ NOT_READERS = (
     "join notes/a.md notes/b.md",
     "awk '{print 1}' notes/a.md",
     "echo pkgbuild-notes.md myxar xar.txt",  # the archivers' names only inside a longer word
+    "echo jarfile aaa hdiutils pkgutil.log",
     # (`unzip -l notes.zip` reaches Python since #822: listing an archive in the vault names its notes, as
     # `find knowledge-base` does.)
 )
@@ -1296,7 +1311,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     The new pattern matches what the old one did and what the expansions add, nothing else: no old match
     is lost, and nothing beyond the expansions is gained."""
     known = [form for form, _ in KNOWN_MISSED_FORMS]
-    extra = [*EXPANSION_FORMS, *NOT_EXPANSIONS, *READER_FORMS, *NOT_READERS, *INTERPRETER_FORMS]
+    extra = [*EXPANSION_FORMS, *NOT_EXPANSIONS, *READER_FORMS, *NOT_READERS, *INTERPRETER_FORMS, *PYTHON_SUFFIX_FORMS]
     corpus = list(dict.fromkeys([*DESCRIBED_FORMS, *known, *extra, *_harvested()]))
     assert len(corpus) > 1000
     values = ['"command": ' + json.dumps(c) for c in corpus]
@@ -1310,7 +1325,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     assert old < new  # the widening widened
     # The intended edits move a line only towards Python, and only for a command they are about.
     assert old <= edited, sorted(corpus[n - 1] for n in old - edited)
-    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD)
+    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD, PYTHON_SUFFIX_WORD)
     assert [corpus[n - 1] for n in edited - old if not any(w.search(values[n - 1]) for w in about)] == []
     assert edited - old  # the corpus does hold the aliases
     # The corpus exercises both answers, or the comparison above proves little.
@@ -1576,11 +1591,18 @@ def test_the_reader_alternatives_are_what_sends_the_vault_root_forms(world: Worl
     are what this change adds, and no other line of the pattern matches them."""
     root_forms = ["pax -w .", "mkdir -p e; diff -rN . e", "diff --recursive -N . e", "zip -qr - . | cat", "ditto . x",
                   "xar -cf x.xar --compression=none .", "pkgbuild --root . --identifier x --version 1 x.pkg",
-                  "productbuild --root . Applications x.pkg"]  # fmt: skip
+                  "productbuild --root . Applications x.pkg", "pkgutil --flatten . x.pkg",
+                  "hdiutil create -srcfolder . x.dmg", "aa archive -o x.aar", "jar cf x.jar ."]  # fmt: skip
     values = ['"command": ' + json.dumps(c) for c in root_forms]
     assert _matching_lines(f"{_pattern(OLD['kb-read-gate'])}|{EXPANSION_PATTERN}", values) == set()
     assert _matching_lines(READER_PATTERN, values) == set(range(1, len(root_forms) + 1))
     assert all(_judged(world, c) for c in root_forms)
+
+
+def test_a_python_with_a_suffix_now_reaches_python(world: World) -> None:
+    values = ['"command": ' + json.dumps(c) for c in PYTHON_SUFFIX_FORMS]
+    assert _matching_lines(f"{_pattern(OLD['kb-read-gate'])}|{NEW_ALTERNATIVES_PATTERN}", values) == set()
+    assert all(_judged(world, c) for c in PYTHON_SUFFIX_FORMS)
 
 
 def test_harmless_reader_neighbours_stay_in_the_shell(world: World) -> None:

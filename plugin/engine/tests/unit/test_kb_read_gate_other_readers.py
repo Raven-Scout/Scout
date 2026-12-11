@@ -189,6 +189,31 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "python3 -m zipfile -e kb.zip ../out",
         "python3 -m tarfile -e kb.tgz ../out",
         "python3 -m zipfile -c ../x.zip knowledge-base/a.md",
+        # K4, review round 1
+        "python3 -m zipapp -co ../x.pyz .",
+        "python3 -m zipapp -cm a:b -o ../x.pyz .",
+        "python3 -m zipfile.__main__ -c ../x.zip .",
+        "python3 -m runpy zipfile -c ../x.zip .",
+        "python3 -m cProfile -m zipfile -c ../x.zip .",
+        "python3 -m profile -m zipfile -c ../x.zip .",
+        "python3 -m pdb -m zipfile -c ../x.zip .",
+        "python3 -m trace --trace --module zipfile -c ../x.zip .",
+        "python3 -m runpy cProfile -m tarfile -c ../x.tar .",
+        "python3-intel64 -m zipfile -c ../x.zip .",
+        "python3.11-intel64 -m tarfile -c ../x.tar .",
+        "aa archive -d . -o /tmp/x.aar",
+        "aa archive -d knowledge-base -o /tmp/x.aar",
+        "aa archive -o /tmp/x.aar",
+        "aa extract -i kb.zip -d /tmp/out",
+        "hdiutil create -srcfolder . /tmp/x.dmg",
+        "hdiutil create -srcfolder knowledge-base /tmp/x.dmg",
+        "hdiutil makehybrid -o /tmp/x.iso .",
+        "pkgutil --flatten . /tmp/x.pkg",
+        "pkgutil --expand kb.zip /tmp/out",
+        "jar cf ../x.jar knowledge-base",
+        "jar cf ../x.jar .",
+        "jar --create --file ../x.jar -C knowledge-base .",
+        "jar xf kb.zip",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -211,8 +236,17 @@ ALLOWED = [
     "xar -cf ../x.xar docs",
     "xar -xf ../x.xar -C ../out",
     "pkgbuild --root docs --identifier x --version 1 ../x.pkg",
-    # (python3 -m zipfile/tarfile's must-pass cases are test_kb_read_gate_zsh_words'; here every `python3` call is
-    # recorded as an unresolved program path, the fixture's PATH having none.)
+    "aa archive -d docs -o ../x.aar",
+    "aa extract -i ../outside.zip -d ../out",
+    "hdiutil create -srcfolder docs ../x.dmg",
+    "hdiutil makehybrid -o ../x.iso docs",
+    "pkgutil --flatten docs ../x.pkg",
+    "pkgutil --pkgs",
+    "jar cf ../x.jar docs",
+    "jar --create --file ../x.jar -C docs .",
+    "jar tf ../outside.zip",
+    "mkbom . ../x.bom",  # a bill of materials: names, modes and checksums, no note's text
+    # (python3's: test_python_archivers_on_what_holds_no_note_are_allowed, below)
     "diff -r scripts/ ../other/",
     "diff -u docs/a.md docs/d.md",
     "diff action-items/action-items-2026-11-23.md docs/a.md",
@@ -260,6 +294,22 @@ ALLOWED = [
 def test_an_ordinary_copy_compare_or_program_is_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
     assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"], command
+
+
+# Python's archive modules on folders and archives outside the KB. The fixture's PATH has no python3, so each call is
+# recorded as an unresolved program path (as `python3 -m json.tool docs/a.md` is): that record and nothing else.
+PYTHON_ALLOWED = [
+    "python3 -m zipfile -c ../z.zip docs",
+    "python3 -m tarfile -c ../t.tar docs scripts",
+    "python3 -m tarfile -l ../t.tar",
+]
+
+
+@pytest.mark.parametrize("command", PYTHON_ALLOWED)
+def test_python_archivers_on_what_holds_no_note_are_allowed(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
+    rows = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert [r["payload"]["categories"] for r in rows] in ([], [["program_path"]]), command
 
 
 # ----- a path a program builds at run time ----------------------------------------------------------------

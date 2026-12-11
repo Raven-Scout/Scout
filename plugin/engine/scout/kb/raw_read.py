@@ -1137,11 +1137,15 @@ def _may_match_compressed(glob: str) -> bool:
 # or one whose path the gate can't place, may read notes no file name shows; one that writes an archive reads its
 # inputs, which are judged as a recursive read's roots (`tar -cf - .` prints every note).
 _ARCHIVERS = {"unzip", "funzip", "zipinfo", "zipgrep", "zip", "tar", "bsdtar", "gtar", "7z", "7za", "7zz", "7zr",
-              "ditto", "cpio", "bsdcpio", "pax", "xar", "pkgbuild", "productbuild"}  # fmt: skip
+              "ditto", "cpio", "bsdcpio", "pax", "xar", "pkgbuild", "productbuild", "aa", "hdiutil", "pkgutil",
+              "jar"}  # fmt: skip
 # Python's own archive tools, run as ``python -m MODULE`` (``python3 -m zipfile -c ../x.zip .`` archives a folder as
 # ``zip -r`` does, ``python3 -m tarfile -e kb.tgz out`` extracts as ``tar -x`` does): :func:`archive_tool` names
 # each by its module, and the models below judge it as the tool it stands for.
 _PYTHON_ARCHIVERS = {"zipfile", "tarfile", "zipapp", "gzip"}
+# Python modules that run another module (``python3 -m runpy zipfile -c …``, ``-m cProfile -m zipfile …``):
+# :func:`_runs_module` finds the one each runs, so an archiver behind one (or behind several) is judged the same.
+_PYTHON_RUNNERS = {"runpy", "cProfile", "profile", "pdb", "trace"}
 _COMPRESSORS = {"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "lzma", "unlzma", "zstd", "unzstd", "lz4",
                 "unlz4", "brotli", "lzip", "lunzip", "compress", "uncompress", "pigz", "unpigz", "pbzip2",
                 "lbzip2"}  # fmt: skip
@@ -1259,12 +1263,68 @@ def archive_tool(name: str, args: list[str]) -> tuple[str, list[str]] | None:
     from scout.kb.live_run import _python_module  # live_run imports this module
 
     module = _python_module(_plain_args(args))
+    for _depth in range(8):  # runpy running cProfile running zipfile, …
+        if module is None:
+            return None
+        # `-m zipfile.__main__` runs zipfile's CLI as `-m zipfile` does (zipfile is a package on 3.12+)
+        module = (module[0].removesuffix(".__main__"), module[1])
+        if module[0] not in _PYTHON_RUNNERS:
+            break
+        module = _runs_module(*module)
     if module is None or module[0] not in _PYTHON_ARCHIVERS:
         return None
     tool, rest = module
     if tool == "gzip":  # `python -m gzip [-d|--decompress] [--fast|--best] [file…]`; argparse takes `--dec`
         rest = ["-d" if len(w) > 2 and "--decompress".startswith(w) else w for w in rest]
     return tool, rest
+
+
+# The options of each runner that take a value, and how each names the module it runs: cProfile, profile and pdb
+# by `-m` (their first operand after it is the module), trace by `--module` (and any unique prefix of it); runpy
+# takes none, its first word is the module.
+_PY_RUNNER_VALUES = {
+    "cProfile": {"-o", "-s", "--outfile", "--sort"},
+    "profile": {"-o", "-s", "--outfile", "--sort"},
+    "pdb": {"-c", "-p", "--command", "--pid"},
+    "trace": {"-f", "-C", "--file", "--coverdir", "--ignore-module", "--ignore-dir"},
+}
+_TRACE_LONG = ["--count", "--trace", "--listfuncs", "--trackcalls", "--file", "--coverdir", "--missing", "--summary",
+               "--no-report", "--report", "--timing", "--ignore-module", "--ignore-dir", "--module", "--help",
+               "--version"]  # fmt: skip
+
+
+def _runs_module(runner: str, words: list[str]) -> tuple[str, list[str]] | None:
+    """The module a runner module runs and its arguments (``runpy zipfile -c …``, ``cProfile -s time -m zipfile
+    …``, ``trace --trace --module zipfile …``); None when it runs a script instead, or nothing."""
+    if runner == "runpy":
+        return (words[0], words[1:]) if words else None
+    values = _PY_RUNNER_VALUES[runner]
+    module = False
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            break
+        if w.startswith("--"):
+            flag, eq, _value = w.partition("=")
+            longs = _TRACE_LONG if runner == "trace" else [v for v in values if v.startswith("--")]
+            full = flag if flag in values else _long_option(flag, longs)
+            if full in values and not eq:
+                i += 1
+            module = module or (runner == "trace" and full == "--module")
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if f"-{ch}" in values:  # its value is the rest of the cluster, or the next word
+                    i += 0 if w[j + 1 :] else 1
+                    break
+                module = module or (ch == "m" and runner != "trace")  # trace's -m is --missing
+        else:
+            i -= 1
+            break
+    if not module or i >= len(words):
+        return None
+    return words[i], words[i + 1 :]
 
 
 # Values of xar's options (`xar -cf x.xar --exclude re .`); -C and -s are extract-side, --dump-toc lists.
@@ -1325,6 +1385,124 @@ def _option_values(words: list[str], options: set[str]) -> list[str]:
     return out
 
 
+# Apple Archive's `aa VERB [options]`: archive, append and manifest pack the `-d` (or `-D`) folder, the folder it
+# runs in without one; extract, list, convert, verify and check-and-fix read the `-i` archive (stdin without one).
+# Only the options known to take a value skip one: any other is a flag, so none can hide a `-d` from the gate.
+_AA_WRITES = {"archive", "append", "manifest"}
+_AA_READS = {"extract", "list", "convert", "verify", "check-and-fix"}
+_AA_VALUES = {"-d", "-D", "-i", "-o", "-subdir", "-a", "-b", "-t", "-wt", "-imanifest", "-omanifest", "-list-format",
+              "-include-path", "-exclude-path", "-include-path-list", "-exclude-path-list", "-include-regex",
+              "-exclude-regex", "-exclude-name", "-include-type", "--include-type", "-exclude-type", "-include-field",
+              "-exclude-field", "-password", "--password-value"}  # fmt: skip
+
+
+def _aa(words: list[str]) -> tuple[str, list[str], str | None]:
+    """An ``aa`` call read: its verb, its ``-d``/``-D`` folders and its ``-i`` archive (None without one)."""
+    verb = words[0] if words else ""
+    folders: list[str] = []
+    archive = None
+    i = 1
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w in _AA_VALUES and i < len(words):
+            folders += [words[i]] if w in ("-d", "-D") else []
+            archive = words[i] if w == "-i" else archive
+            i += 1
+    return verb, folders, archive
+
+
+def _hdiutil_inputs(words: list[str]) -> list[str]:
+    """What ``hdiutil create`` (its ``-srcfolder``/``-srcdir``/``-srcdevice`` values) or ``hdiutil makehybrid``
+    (every operand but the ``-o`` image: its options' values can't be told from its source, so each counts) copies
+    into the image it writes."""
+    verb, rest = (words[0].lower(), words[1:]) if words else ("", [])
+    if verb == "create":
+        return [rest[i + 1] for i, w in enumerate(rest[:-1]) if w.lower() in ("-srcfolder", "-srcdir", "-srcdevice")]
+    if verb == "makehybrid":
+        out, skip = [], False
+        for w in rest:
+            if skip:
+                skip = False
+            elif w == "-o":
+                skip = True
+            elif not w.startswith("-"):
+                out.append(w)
+        return out
+    return []
+
+
+def _pkgutil(words: list[str]) -> tuple[list[str], list[str]]:
+    """``pkgutil --flatten[-full] DIR PKG`` packs DIR; ``--expand[-full] PKG DIR`` opens PKG: (packed, opened)."""
+    packed: list[str] = []
+    opened: list[str] = []
+    for i, w in enumerate(words[:-1]):
+        if w in ("--flatten", "--flatten-full"):
+            packed.append(words[i + 1])
+        elif w in ("--expand", "--expand-full"):
+            opened.append(words[i + 1])
+    return packed, opened
+
+
+# jar's options, old style (`jar cvfm x.jar manifest dir`: keys first, their values after in order) or new
+# (`jar --create --file x.jar -C dir .`); c and u write, x, t and d (--describe-module) read.
+_JAR_KEY_VALUES = "fme"
+_JAR_LONG = {"--create": "c", "--update": "u", "--extract": "x", "--list": "t", "--describe-module": "d",
+             "--file": "f", "--manifest": "m", "--main-class": "e", "--module-version": "-", "--hash-modules": "-",
+             "--module-path": "-", "--release": "-", "--date": "-", "--dir": "-"}  # fmt: skip
+
+
+def _jar(words: list[str]) -> tuple[str, str | None, list[str]]:
+    """A ``jar`` call read: its mode letters, its ``f`` archive, and what it packs (each ``-C`` folder's file joined
+    to it, and the ``m`` manifest)."""
+    modes = ""
+    archive: str | None = None
+    inputs: list[str] = []
+    pending: list[str] = []  # the keys whose values come next, in order
+
+    def value(key: str, v: str) -> None:
+        nonlocal archive
+        if key == "f":
+            archive = v
+        elif key == "m":
+            inputs.append(v)
+
+    i = 0
+    if words and not words[0].startswith("-") and re.fullmatch(r"[A-Za-z0-9]+", words[0]):  # old style
+        modes, i = words[0], 1
+        pending = [k for k in words[0] if k in _JAR_KEY_VALUES]
+    chdir: str | None = None
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if pending:
+            value(pending.pop(0), w)
+        elif w == "-C" and i < len(words):
+            chdir, i = words[i], i + 1
+        elif w.startswith("--"):
+            flag, eq, v = w.partition("=")
+            key = _JAR_LONG.get(flag, "")
+            if key in ("f", "m", "e", "-"):
+                if not eq and i < len(words):
+                    v, i = words[i], i + 1
+                value(key, v)
+            else:
+                modes += key
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if ch in _JAR_KEY_VALUES or ch == "p":  # -p: --module-path
+                    v = w[j + 1 :]
+                    if not v and i < len(words):
+                        v, i = words[i], i + 1
+                    value(ch, v)
+                    break
+                modes += ch
+        else:
+            inputs.append(w if chdir is None or w.startswith("/") else posixpath.join(chdir, w))
+            chdir = None
+    return modes, archive, inputs
+
+
 # The CLIs of Python's zipfile and tarfile modules: a mode option (`-c`/`--create NAME FILE…`, `-e`/`--extract`,
 # `-l`/`--list`, `-t`/`--test`), long options by any unique prefix (argparse's), and the options that take a value.
 _PY_ARCHIVE_MODES = {"--create": "c", "--extract": "e", "--list": "l", "--test": "t"}
@@ -1378,11 +1556,19 @@ def _zipapp_source(words: list[str]) -> str | None:
         w = words[i]
         i += 1
         flag, eq, _value = w.partition("=")
-        if flag in _ZIPAPP_VALUES or (flag.startswith("--") and _long_option(flag, _ZIPAPP_VALUES.values())):
-            i += 0 if eq else 1
-        elif flag.startswith("--") and _long_option(flag, ["--info"]):
-            return None
-        elif not w.startswith("-") and source is None:
+        if w == "--":
+            return words[i] if source is None and i < len(words) else source
+        if flag.startswith("--"):
+            full = _long_option(flag, [*_ZIPAPP_VALUES.values(), "--compress", "--info", "--help"])
+            if full == "--info":
+                return None
+            i += 1 if full in _ZIPAPP_VALUES.values() and not eq else 0
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):  # `-co x.pyz`, `-cm a:b`, `-ox.pyz`: o, p and m take a value
+                if f"-{ch}" in _ZIPAPP_VALUES:
+                    i += 0 if w[j + 1 :] else 1
+                    break
+        elif source is None:
             source = w
     return source
 
@@ -1441,6 +1627,14 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
     if name in ("zipfile", "tarfile"):  # python -m: -e extracts, -l lists, -t tests (`-l` prints members' names)
         mode, operands = _python_archive(words)
         return [] if mode in ("", "c") else [operands[0] if operands else _STDIN]
+    if name == "aa":
+        verb, _folder, aa_archive = _aa(words)
+        return [aa_archive or _STDIN] if verb in _AA_READS else []
+    if name == "pkgutil":  # `pkgutil --expand kb.pkg out`
+        return list(_pkgutil(words)[1])
+    if name == "jar":
+        modes, jar_archive, _inputs = _jar(words)
+        return [jar_archive or _STDIN] if any(m in modes for m in "xtd") else []
     if name == "zipapp":  # a source that is an archive is copied into the new one, members and all
         source = _zipapp_source(words)
         return [source] if source is not None and (_archive(source) or source.lower().endswith(".pyz")) else []
@@ -1530,6 +1724,16 @@ def _archive_inputs(name: str, args: list[str]) -> tuple[list[str], bool]:
         return (operands if "c" in modes else []), False
     if name in _PKG_INPUTS:  # `pkgbuild --root . …`, `productbuild --root . / x.pkg`: the folders it packs
         return _option_values(words, _PKG_INPUTS[name]), False
+    if name == "aa":  # `aa archive -d . -o x.aar`: the folder it packs, the one it runs in without -d
+        verb, folders, _aa_archive = _aa(words)
+        return ((folders or ["."]) if verb in _AA_WRITES else []), False
+    if name == "hdiutil":  # `hdiutil create -srcfolder . x.dmg`, `hdiutil makehybrid -o x.iso .`
+        return _hdiutil_inputs(words), False
+    if name == "pkgutil":  # `pkgutil --flatten . x.pkg`
+        return _pkgutil(words)[0], False
+    if name == "jar":  # `jar cf x.jar .`, `jar --create --file x.jar -C knowledge-base .`
+        modes, _jar_archive, jar_inputs = _jar(words)
+        return (jar_inputs if "c" in modes or "u" in modes else []), False
     if name in ("zipfile", "tarfile"):  # python -m zipfile -c x.zip FILE…: the files and folders it archives
         mode, operands = _python_archive(words)
         return (operands[1:] if mode == "c" else []), False
@@ -2785,7 +2989,8 @@ def _archive_follows(name: str, args: list[str]) -> bool:
         return not any(w == "--symlinks" or re.fullmatch(r"-[A-Za-z]*y[A-Za-z]*", w) for w in words)
     if name in ("cpio", "pax"):
         return any(re.fullmatch(r"-[A-Za-z]*L[A-Za-z]*", w) for w in words)
-    return name in ("zipfile", "zipapp")  # python's zipfile follows links it walks into (tarfile stores them)
+    # python's zipfile follows links it walks into (tarfile stores them); so does jar
+    return name in ("zipfile", "zipapp", "jar")
 
 
 def _cd_target(args: list[str], command: str, name: str = "cd") -> str:
