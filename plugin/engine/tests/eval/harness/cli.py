@@ -788,6 +788,9 @@ def main(argv: list[str] | None = None) -> int:
     tr_run.add_argument("--claude", help=argparse.SUPPRESS)
     tr_run.add_argument("--cli-version", help=argparse.SUPPRESS)
     tr_run.set_defaults(func=_cmd_track_r_run)
+    from .vault_eval.commands import add_parsers as add_vault_eval_parsers
+
+    add_vault_eval_parsers(sub)
     args = parser.parse_args(argv)
     return int(args.func(args))
 
