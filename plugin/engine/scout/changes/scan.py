@@ -5,17 +5,23 @@ content. A non-repo or any git failure (a timeout included) means "no new change
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import re
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scout.changes import run_commits
 from scout.changes.models import CHANGE_ID_RE, SUMMARY_MAX, WHY_TYPES, Change, Why
 from scout.changes.run_commits import Ledger, RunCommit, Window
 from scout.changes.store import append_change, read_changes, read_scan_mark, write_scan_mark
+
+if TYPE_CHECKING:
+    from scout.changes.commit_cache import CommitCache
 
 # One git call may take this long; past it the scan records nothing and the watermark stays put.
 GIT_TIMEOUT_S = 30.0
@@ -152,6 +158,14 @@ def _summary(subject: str, trailers: dict[str, str]) -> str:
 
 
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+# Git calls in this process that didn't give output (a non-zero exit, a timeout, no git): scout.changes.commit_cache
+# keeps a result only when this didn't move while it was worked out, so a passing failure is never remembered.
+_failures = 0
+
+
+def failures() -> int:
+    """How many git calls in this process have failed so far (see :data:`_failures`)."""
+    return _failures
 
 
 def _run(
@@ -163,6 +177,7 @@ def _run(
     environment names is used."""
     # Never take the index lock: a read must not make a concurrent run's `git add` fail.
     # Replace refs, grafts and a planted .git/shallow are ignored: a run can't hide history from the scan with them.
+    global _failures
     env = {**os.environ, **run_commits.HARDENED_GIT_ENV, "GIT_OPTIONAL_LOCKS": "0"}
     if outside_repo:
         for key in _REPO_ENV:
@@ -178,10 +193,15 @@ def _run(
             env=env,
         )
     except subprocess.TimeoutExpired:
+        _failures += 1
         return None, True
     except (OSError, subprocess.SubprocessError):
+        _failures += 1
         return None, False
-    return (proc.stdout if proc.returncode == 0 else None), False
+    if proc.returncode != 0:
+        _failures += 1
+        return None, False
+    return proc.stdout, False
 
 
 def _git_raw(
@@ -215,19 +235,34 @@ def _git_bytes(vault: Path, *args: str, stdin: bytes | None = None, outside_repo
 _Commit = tuple[str, datetime, str, str, list[tuple[str, str]], list[tuple[str, str]]]
 
 
-def name_status(vault: Path, sha: str) -> list[tuple[str, tuple[str, ...]]] | None:
+_NameStatus = list[tuple[str, tuple[str, ...]]]
+_DIFF_TREE = ("diff-tree", "-r", "-z", "-M", "--name-status", "--root")
+# name_status answers from here first: what :func:`known_name_status` put in for the vault it is reading.
+_KNOWN: contextvars.ContextVar[tuple[str, Mapping[str, _NameStatus]] | None] = contextvars.ContextVar(
+    "scout_changes_known_name_status", default=None
+)
+
+
+def name_status(vault: Path, sha: str) -> _NameStatus | None:
     """What commit ``sha`` changed against its first parent (a root commit: everything it added), renames detected:
     ``(status, (path,))``, or ``(status, (old, new))`` for a rename. None when ``sha`` is not a full hex sha, git
-    can't read it, or the output doesn't parse. Paths round-trip any bytes (``os.fsdecode``)."""
+    can't read it, or the output doesn't parse. Paths round-trip any bytes (``os.fsdecode``). Inside
+    :func:`known_name_status` for ``vault``, a commit it already holds is answered without git."""
     if not isinstance(sha, str) or not _FULL_SHA_RE.match(sha):
         return None
-    raw = _git_bytes(vault, "diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id", "--root", sha, "--")
+    known = _KNOWN.get()
+    if known is not None and known[0] == str(vault) and sha in known[1]:
+        return [(status, tuple(sides)) for status, sides in known[1][sha]]
+    raw = _git_bytes(vault, *_DIFF_TREE, "--no-commit-id", sha, "--")
     if raw is None:
         return None
     if not raw:
         return []  # a commit that changed nothing
-    fields = os.fsdecode(raw.removesuffix(b"\0")).split("\0")
-    out: list[tuple[str, tuple[str, ...]]] = []
+    return _entries(os.fsdecode(raw.removesuffix(b"\0")).split("\0"))
+
+
+def _entries(fields: Sequence[str]) -> _NameStatus | None:
+    out: _NameStatus = []
     i = 0
     while i < len(fields):
         status = fields[i]
@@ -238,6 +273,68 @@ def name_status(vault: Path, sha: str) -> list[tuple[str, tuple[str, ...]]] | No
         out.append((status, sides))
         i += 1 + width
     return out
+
+
+def name_statuses(vault: Path, shas: Sequence[str], cache: CommitCache | None = None) -> dict[str, _NameStatus]:
+    """:func:`name_status` of each of ``shas`` (full hex shas that name commits), with two git calls for those
+    ``cache`` doesn't hold. A sha that isn't a commit git can read is left out (its :func:`name_status` asks again)."""
+    from scout.changes.commit_cache import MISSING
+
+    out: dict[str, _NameStatus] = {}
+    todo: list[str] = []
+    for sha in dict.fromkeys(s for s in shas if isinstance(s, str) and _FULL_SHA_RE.match(s)):
+        hit = cache.get("name-status", sha) if cache is not None else MISSING
+        if hit is MISSING:
+            todo.append(sha)
+        else:
+            out[sha] = [(status, tuple(sides)) for status, sides in hit]
+    if not todo:
+        return out
+    # --stdin skips a sha it can't read without failing, and prints nothing for a commit that changed nothing (or a
+    # merge): only shas git says are commits go in, so "nothing" never stands for "unreadable" (name_status's None).
+    kinds = _object_kinds(vault, todo)
+    if kinds is None:
+        return out
+    todo = [sha for sha in todo if kinds[sha] == "commit"]
+    if not todo:
+        return out
+    # --stdin names each commit before its entries.
+    raw = _git_bytes(vault, *_DIFF_TREE, "--stdin", "--", stdin="".join(f"{s}\n" for s in todo).encode())
+    if raw is None:
+        return out
+    fields = os.fsdecode(raw.removesuffix(b"\0")).split("\0") if raw else []
+    got: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    i = 0
+    while i < len(fields):
+        status = fields[i]
+        if _FULL_SHA_RE.match(status):
+            current = got.setdefault(status, [])
+            i += 1
+            continue
+        width = 2 if status[:1] in ("R", "C") else 1
+        if current is None:
+            return out  # output that doesn't parse: leave every commit to name_status
+        current.extend(fields[i : i + 1 + width])
+        i += 1 + width
+    for sha in todo:
+        entries = _entries(got.get(sha, []))
+        if entries is None:
+            continue
+        out[sha] = entries
+        if cache is not None:
+            cache.put("name-status", sha, [[status, list(sides)] for status, sides in entries])
+    return out
+
+
+@contextlib.contextmanager
+def known_name_status(vault: Path, known: Mapping[str, _NameStatus]) -> Iterator[None]:
+    """Inside the block, :func:`name_status` answers for ``vault`` from ``known`` (commits never change)."""
+    token = _KNOWN.set((str(vault), known))
+    try:
+        yield
+    finally:
+        _KNOWN.reset(token)
 
 
 def _parse_log(raw: str) -> list[_Commit]:
@@ -335,6 +432,11 @@ def _reverts_of(trailers: dict[str, str], body: str) -> str | None:
         return value
     m = _REVERTS_BODY_RE.search(body)
     return f"chg-{m.group(1)[:12]}" if m else None
+
+
+def _may_roll_back(body: str) -> bool:
+    """Whether a commit's message names a change it undoes, so :func:`_rolls_back` has to look at it."""
+    return "reverts" in parse_trailers(body) or _REVERTS_BODY_RE.search(body) is not None
 
 
 # How deep :func:`_rolls_back` follows a chain of rollbacks of rollbacks; past it the commit is an ordinary edit.
@@ -438,12 +540,12 @@ def _change_from_commit(
         return None
 
     def diff_of(path: str) -> str:
-        return _git(vault, "show", "--format=", sha, "--", path) or ""
+        # The diff as git stores it: no textconv, external diff or binary (-diff) from the vault's (run-writable)
+        # .gitattributes.
+        return _git(vault, "show", "--no-ext-diff", "--no-textconv", "--text", "--format=", sha, "--", path) or ""
 
     trailers = parse_trailers(body)
-    reverts = (
-        _rolls_back(vault, sha, trailers, body) if "reverts" in trailers or _REVERTS_BODY_RE.search(body) else None
-    )
+    reverts = _rolls_back(vault, sha, trailers, body) if _may_roll_back(body) else None
     kind = classify(paths, subject, diff_of, rollback=reverts is not None, lane=lane)
     if kind is None:
         return None
@@ -472,14 +574,121 @@ def _change_from_commit(
 _LOG_FORMAT = f"--format={_RS}%H{_US}%aI{_US}%s{_US}%b{_US}"
 
 
-def derive(vault: Path, shas: Sequence[str]) -> dict[str, Change | None] | None:
+def derive(
+    vault: Path, shas: Sequence[str], *, runs: _Runs | None = None, cache: CommitCache | None = None
+) -> dict[str, Change | None] | None:
     """What the scanner would write now for each commit: a row, or None when the commit is not a self-change or is
     missing. None for the whole call when git can't be read. Anything that is not a full hex sha maps to None
-    without reaching git, so a forged ledger value is never an option or a revision expression."""
-    return _derive(vault, shas, None)
+    without reaching git, so a forged ledger value is never an option or a revision expression.
+
+    ``runs`` is the run-commit ledger (read here when not given). With ``cache`` (scout.changes.commit_cache), a
+    commit's row is worked out once for each ledger lane it can have and kept: one git call says which commits
+    exist, and only commits the cache doesn't hold are read. A rollback's verdict also depends on HEAD
+    (scout.changes.actions.restores asks whether its target is on it), so its row is kept against the HEAD it was
+    worked out on, and only when HEAD did not move meanwhile. The answer is the same as without it."""
+    if cache is None:
+        return _derive(vault, shas, runs)
+    from scout.changes.commit_cache import MISSING
+
+    out: dict[str, Change | None] = {s: None for s in dict.fromkeys(shas) if isinstance(s, str)}
+    valid = [s for s in out if _FULL_SHA_RE.match(s)]
+    if not valid:
+        return out
+    kinds = _object_kinds(vault, valid)
+    if kinds is None:
+        return None
+    if any(kind not in ("commit", "missing") for kind in kinds.values()):
+        return _derive(vault, shas, runs)  # what git itself says of a sha that names something else
+    runs = runs or _Runs(vault)
+    keys: dict[str, str] = {}
+
+    def held(key: str) -> tuple[bool, Change | None]:
+        hit = cache.get("derive", key)
+        try:
+            if hit is not MISSING:
+                return True, None if hit is None else Change.from_row(hit)
+        except (AttributeError, TypeError, ValueError):  # a cached row this reader can't read: work it out again
+            pass
+        return False, None
+
+    missed: list[str] = []
+    for sha in valid:
+        if kinds[sha] == "missing":
+            continue  # gone from the repository: None, as the uncached read's --ignore-missing leaves it
+        keys[sha] = f"{sha}:{_lane_key(runs.get(sha))}"
+        found, change = held(keys[sha])
+        if found:
+            out[sha] = change
+        else:
+            missed.append(sha)
+    if not missed:
+        return out
+    head = _head(vault)  # a commit not kept as it is may be a rollback kept against HEAD
+    todo: list[str] = []
+    for sha in missed:
+        found, change = held(f"{keys[sha]}@{head}") if head else (False, None)
+        if found:
+            out[sha] = change
+        else:
+            todo.append(sha)
+    if todo:
+        rollbacks: dict[str, dict | None] = {}
+
+        def remember(sha: str, row: dict | None, on_head: bool) -> None:
+            if on_head:
+                rollbacks[sha] = row
+            else:
+                cache.put("derive", keys[sha], row)
+
+        got = _derive(vault, todo, runs, remember=remember)
+        if got is None:
+            return None
+        out.update(got)
+        if rollbacks and head and _head(vault) == head:
+            for sha, row in rollbacks.items():
+                cache.put("derive", f"{keys[sha]}@{head}", row)
+    return out
 
 
-def _derive(vault: Path, shas: Sequence[str], runs: _Runs | None) -> dict[str, Change | None] | None:
+def _head(vault: Path) -> str | None:
+    """The commit HEAD names, or None (no commit yet, or git can't say)."""
+    head = (_git(vault, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") or "").strip()
+    return head if _FULL_SHA_RE.match(head) else None
+
+
+def _lane_key(run: RunCommit | None) -> str:
+    """What of a commit's ledger row :func:`lane_of` reads: its grade and mode, when the row is a run's."""
+    return f"{run.by}/{run.mode}" if run is not None and run.by in ("broker", "run") else "-"
+
+
+def _object_kinds(vault: Path, shas: Sequence[str]) -> dict[str, str] | None:
+    """Each sha's object type (``commit``, ``tree``, ...) or ``missing``, in one git call; None when git can't say."""
+    raw = _git_raw(
+        vault, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], "".join(f"{s}\n" for s in shas).encode()
+    )
+    if raw is None:
+        return None
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if len(lines) != len(shas):
+        return None
+    out: dict[str, str] = {}
+    for sha, line in zip(shas, lines, strict=True):
+        name, _, kind = line.partition(" ")
+        if name != sha:
+            return None
+        out[sha] = kind.strip()
+    return out
+
+
+def _derive(
+    vault: Path,
+    shas: Sequence[str],
+    runs: _Runs | None,
+    *,
+    remember: Callable[[str, dict | None, bool], None] | None = None,
+) -> dict[str, Change | None] | None:
+    """:func:`derive` without a cache. ``remember`` is told each commit's row (as a ledger row, or None) when every
+    git call behind it succeeded, and whether the row depends on HEAD (a rollback's verdict does)."""
     out: dict[str, Change | None] = {}
     valid = [s for s in dict.fromkeys(shas) if isinstance(s, str) and _FULL_SHA_RE.match(s)]
     out.update({s: None for s in dict.fromkeys(shas) if isinstance(s, str)})
@@ -501,8 +710,18 @@ def _derive(vault: Path, shas: Sequence[str], runs: _Runs | None) -> dict[str, C
         )
         if raw is None:
             return None
+        listed: set[str] = set()
         for sha, ts, subject, body, paths, renames in _parse_log(raw):  # git lists only the shas it was given
+            before = _failures
             out[sha] = _change_from_commit(vault, sha, ts, subject, body, paths, renames, backfilled=False, runs=runs)
+            listed.add(sha)
+            if remember is not None and _failures == before:
+                change = out[sha]
+                remember(sha, None if change is None else change.to_row(), _may_roll_back(body))
+        if remember is not None:
+            for sha in valid[i : i + DERIVE_CHUNK]:
+                if sha not in listed:
+                    remember(sha, None, False)  # a merge (the read leaves merges out), or a commit that is gone
     return out
 
 
