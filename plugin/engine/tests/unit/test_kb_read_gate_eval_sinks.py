@@ -200,6 +200,15 @@ SINKS = [
     f"x='{READ}'; declare -x $'PROMPT\\x5fCOMMAND'\"=$x\"",
     f"v='{READ}'; functions[precmd]=$v",
     "f=myhook; precmd_functions+=($f)",
+    # review round 6: an env option's value doesn't end env's assignments, and env -S splits a string into more
+    f"env -u X 'PS4=$({READ})' bash -xc ':'",
+    f"env -C docs 'PS4=$({READ})' bash -xc ':'",
+    f"env --unset X 'PS4=$({READ})' bash -xc ':'",
+    f"env --unset=X 'PS4=$({READ})' bash -xc ':'",
+    f"x='$({READ})'; env -u X \"PS4=$x\" bash -xc ':'",
+    "env --split-string='PS4=x bash -xc :'",
+    "env -S 'PROMPT_COMMAND=date' bash -xc ':'",
+    "env -S'bash -xc :' x",
 ]
 
 
@@ -221,6 +230,14 @@ INTERACTIVE = [
     f"x='$({READ})'; PS1=$x bash --norc -i <<< ':'",
     f"x='$({READ})'; PROMPT=$x zsh -f -o promptsubst -i <<< ':'",
     "bash -c 'bash -i' <<< ':'",
+    # review round 6: a prefix option's value, versioned shell names, and sh's -c with ENV named
+    "env -u X bash -i <<< ':'",
+    "nice -n 5 bash -i <<< ':'",
+    "bash5 -i <<< ':'",
+    "bash-5.2 -i <<< ':'",
+    "env -S 'FOO=1' bash -i <<< ':'",
+    "/opt/homebrew/bin/zsh-5.9 -i <<< ':'",
+    "ENV=f sh -i -c ':' <<< x",
 ]
 
 
@@ -269,6 +286,10 @@ OTHER_RULES = [
     # gate can't read (the dynamic-name rule): both denied before this check
     "env -i bash -i <<< ':'",
     f"v='{READ}'; typeset 'functions[precmd]'=$v",
+    # review round 6: env words the gate can't place, denied by earlier rules (env -i; a word built at run time)
+    f"env -iu X 'PS4=$({READ})' bash -xc ':'",
+    f"env -S 'PS4=$({READ}) bash -xc :'",
+    f"env $o 'PS4=$({READ})' bash -xc ':'",
 ]
 
 
@@ -343,6 +364,18 @@ ALLOWED = [
     "echo x | bash -s",
     "bash -i -c 'echo hi'",
     "precmd_functions+=(myhook)",
+    # review round 6: a shell given -c shows no prompt; env's option values; names that only start like a shell's
+    "echo x | grep y; bash -i -c 'echo hi'",
+    "echo x | grep y; zsh -i -c 'echo hi'",
+    "bash -ic 'echo hi' <<< x",
+    "echo x | sh -i -c 'echo hi'",
+    "env -u X FOO=bar grep -c 'a=b' docs/a.md",
+    "env -C docs ls",
+    "env -S 'FOO=1 ls' docs",
+    "env -S 'git log -n 5'",
+    "env -uS ls docs",
+    "sha256sum docs/a.md < docs/a.md",
+    "shasum -a 256 < docs/a.md",
 ]
 
 

@@ -4838,13 +4838,20 @@ def _arith_facts(text: str) -> _Facts:
     head = True
     command = ""
     env_args = False  # `env 'PS4=…' bash`: env's assignments come before the program it runs
+    env_value = False  # `env -u X 'PS4=…' bash`: the word after `-u` is the option's, not the program
     for k, (_at, word) in enumerate(words):
         assign = _ASSIGN_WORD.match(word)
         if head and assign is None:
             command = _plain_words(word)
             env_args = command == "env"
+            env_value = False
         elif not head and command == "env" and env_args and assign is None and _quoted_assignment(word) is None:
-            env_args = word.startswith("-")
+            if env_value:
+                env_value = False
+            else:
+                bare = _bare_word(word) or ""
+                env_args = bare.startswith("-")
+                env_value = env_args and _takes_value(bare, "env")
         if assign is not None:
             judge(re.match(r"[A-Za-z_][A-Za-z0-9_]*", word)[0], word[assign.end() :])  # type: ignore[index]
         elif not head and (command in _DECLARERS or env_args) and re.search(r"[\\'\"]", word):
@@ -5033,31 +5040,139 @@ def _prompt_code(value: str) -> tuple[bool, set[str]]:
 
 # The words before a program that keep it the command's program (`exec bash -i`, `env -i bash -i`).
 _PROGRAM_PREFIXES = frozenset(("command", "builtin", "exec", "nohup", "time", "noglob", "env", "nice"))
+# Each prefix's options that take a value, short letters and long names (`env -u X`, `nice -n 5`, `exec -a name`):
+# the value is the option's word, not the program's (round 6 of #1017).
+_PREFIX_VALUES = {
+    "env": ("uPCS", ("--unset", "--chdir", "--split-string", "--default-signal", "--ignore-signal", "--block-signal")),
+    "nice": ("n", ("--adjustment",)),
+    "exec": ("a", ()),
+    "time": ("fo", ("--format", "--output")),
+}
+# A shell's name: bash, zsh and their versioned names (`bash5`, `zsh-5.9`), and sh, dash and ksh (round 6).
+_SHELL_NAME = re.compile(r"(?:bash|zsh)[\w.+-]*|(?:da|k)?sh(?:[\d.-][\w.-]*)?")
+
+
+def _takes_value(bare: str, prefix: str) -> bool:
+    """Whether ``bare``, an option of ``prefix`` (:data:`_PREFIX_VALUES`), takes the next word as its value:
+    ``-u``, a cluster ending in one (``-iu``), or a long name without ``=``; ``-uX`` and ``--unset=X`` hold it."""
+    letters, names = _PREFIX_VALUES.get(prefix, ("", ()))
+    if bare in names:
+        return True
+    if re.fullmatch(r"-[A-Za-z]+", bare):
+        first = next((i for i, c in enumerate(bare[1:], 1) if c in letters), None)
+        return first == len(bare) - 1
+    return False
+
+
+# A name a shell reads as it starts or prompts: set in an `env -S` value, the gate can't follow it.
+_SHELL_READ_NAME = re.compile(r"R?PS\d|R?PROMPT\w*|ENV|BASH_ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|BASH_FUNC_\S*|IFS")
+
+
+def _split_held(bare: str) -> str | None:
+    """The ``-S``/``--split-string`` value an ``env`` option word ``bare`` holds: the rest of the word
+    (``-S'…'``, ``-iS'…'``, ``--split-string=…``), ``""`` when it is the next word, or None for another option
+    (``-uS`` is ``-u`` with the value ``S``)."""
+    if bare.startswith("--split-string"):
+        return bare.partition("=")[2]
+    if not re.match(r"-[A-Za-z]", bare):
+        return None
+    letters = _PREFIX_VALUES["env"][0]
+    for i, c in enumerate(bare[1:], 1):
+        if not c.isalpha():
+            return None
+        if c in letters:
+            return bare[i + 1 :] if c == "S" else None
+    return None
+
+
+def _split_unplaced(value: str) -> bool:
+    """Whether an ``env -S`` ``value`` may hide what the gate must see: an expansion, escape or quote env acts on
+    (``$``, a backquote, a backslash, a quote), a shell it starts, or a name such a shell reads (``PS4=…``,
+    ``PROMPT_COMMAND=…``). A plain value (``env -S 'FOO=1 ls'``) is placed."""
+    if re.search(r"[$`\\\"']", value):
+        return True
+    for word in value.split():
+        if _SHELL_NAME.fullmatch(word.rsplit("/", 1)[-1]):
+            return True
+        name = re.match(r"([A-Za-z_]\w*)=", word)
+        if name and _SHELL_READ_NAME.fullmatch(name.group(1)):
+            return True
+    return False
+
+
+def _env_unplaced(texts: list[str]) -> bool:
+    """Whether some ``env`` has a word before its program the gate can't place (round 6 of #1017): one built as the
+    command runs (``env $o 'PS4=…' bash``), or a ``-S``/``--split-string`` value env splits into assignments and a
+    program that may expand, start a shell or set a name it reads (:func:`_split_unplaced`:
+    ``env -S 'PS4=… bash -xc :'``). Either may set a prompt or PROMPT_COMMAND unseen."""
+    for text in texts:
+        words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
+        start = True
+        for k, word in enumerate(words):
+            if word in _COMMAND_START_WORDS:
+                start = True
+                continue
+            if not start or _ASSIGN_WORD.match(word):
+                continue
+            start = False
+            if _bare_word(word) != "env":
+                continue
+            value = split = False
+            for w in words[k + 1 :]:
+                if w in _COMMAND_START or w in ("<", ">"):
+                    break
+                bare = _bare_word(w)
+                if value:
+                    value = False
+                    if split and (bare is None or _split_unplaced(bare)):
+                        return True
+                    continue
+                if bare is None:
+                    return True
+                if _ASSIGN_WORD.match(bare) or _quoted_assignment(w) is not None:
+                    continue
+                if not bare.startswith("-") or bare == "--":
+                    break
+                held = _split_held(bare)
+                if held:
+                    if _split_unplaced(held):
+                        return True
+                    continue
+                split = held is not None
+                value = split or _takes_value(bare, "env")
+    return False
+
+
 # A shell's long options that take the next word as their value.
 _SHELL_VALUE_OPTIONS = frozenset(("--rcfile", "--init-file"))
 
 
-def _interactive_args(args: list[str]) -> bool:
+def _interactive_args(args: list[str]) -> tuple[bool, bool]:
     """Whether a shell's arguments ``args`` make it interactive: ``-i``, alone or in a cluster (``-xi``),
-    ``--interactive`` or zsh's ``-o interactive``; or an option built as the command runs (``bash $o``)."""
+    ``--interactive`` or zsh's ``-o interactive``; or an option built as the command runs (``bash $o``). And whether
+    they give it ``-c`` (alone or in a cluster: ``-ic``), so it runs that string, with no prompt shown."""
     previous = ""
+    interactive = string = False
     for word in args:
         if word in _COMMAND_START or word in ("<", ">"):
             break
         bare = _bare_word(word)
         if bare is None:
-            return True
+            return True, False
         if previous in ("-o", "+o"):
             if previous == "-o" and re.sub(r"[-_]", "", bare).lower() == "interactive":
-                return True
+                interactive = True
         elif previous in _SHELL_VALUE_OPTIONS or bare in ("-o", "+o"):
             pass
         elif bare == "--" or not bare.startswith(("-", "+")):
             break
-        elif bare == "--interactive" or (re.fullmatch(r"-[A-Za-z]+", bare) and "i" in bare[1:]):
-            return True
+        elif bare == "--interactive":
+            interactive = True
+        elif re.fullmatch(r"-[A-Za-z]+", bare):
+            interactive = interactive or "i" in bare[1:]
+            string = string or "c" in bare[1:]
         previous = bare
-    return False
+    return interactive, string
 
 
 def _interactive_fed(texts: list[str]) -> bool:
@@ -5065,26 +5180,38 @@ def _interactive_fed(texts: list[str]) -> bool:
     command's input: a here-string, a here-document, a redirect from a file or a pipe (round 5 of #1017). Such a
     shell runs PROMPT_COMMAND, its prompts and zsh's precmd and preexec hooks around each command it reads, which
     the gate never sees; nothing in a run needs one. Over every text the walk read: ``bash -c 'bash -i' <<< …``
-    feeds the inner shell."""
+    feeds the inner shell. A shell given ``-c`` runs that string with no prompt, so it is not one (round 6): bash
+    and zsh always, sh, dash and ksh unless the command names ``ENV``, the file they read first when interactive."""
     interactive = fed = False
+    env_named = any("ENV" in re.sub(r"[\\'\"]", "", _ansi_c(text)) for text in texts)
     for text in texts:
         words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
         for k, word in enumerate(words):
             if word == "<" or (word == "|" and "|" not in (words[k - 1 : k] + words[k + 1 : k + 2])):
                 fed = True
-        start, prefixed = True, False
+        start, prefix, value = True, "", False
         for k, word in enumerate(words):
             if word in _COMMAND_START_WORDS:
-                start, prefixed = True, False
+                start, prefix, value = True, "", False
                 continue
             if not start:
                 continue
             bare = _bare_word(word) or ""
-            if _ASSIGN_WORD.match(word) or bare in _PROGRAM_PREFIXES or (prefixed and bare.startswith("-")):
-                prefixed = prefixed or bare in _PROGRAM_PREFIXES
+            if value:  # `env -u X bash -i`, `nice -n 5 bash -i`: the option's value
+                value = False
+                continue
+            if _ASSIGN_WORD.match(word) or bare in _PROGRAM_PREFIXES or (prefix and bare.startswith("-")):
+                if bare in _PROGRAM_PREFIXES:
+                    prefix = bare
+                elif prefix and bare.startswith("-"):
+                    value = _takes_value(bare, prefix)
                 continue
             start = False
-            if os.path.basename(bare) in _SHELLS and _interactive_args(words[k + 1 :]):
+            name = os.path.basename(bare)
+            if not _SHELL_NAME.fullmatch(name):
+                continue
+            is_interactive, string = _interactive_args(words[k + 1 :])
+            if is_interactive and not (string and (name.startswith(("bash", "zsh")) or not env_named)):
                 interactive = True
     return interactive and fed
 
@@ -5173,6 +5300,8 @@ def _eval_sink(texts: list[str]) -> str | None:
     name built from such a value (``printf -v "$x"``, ``read "$x"``, ``declare "$x=1"``) is a target the gate can't
     read, denied as such already (:func:`_target_form`)."""
     _STATE["redefined"] = _redefined_producers(texts)
+    if _env_unplaced(texts):  # `env $o 'PS4=…' bash`, `env -S '…'`: an assignment the gate can't place
+        return "held"
     facts = [_arith_facts(text) for text in texts]
     # What arithmetic reads counts only in a text that has arithmetic (f[0]): its reads take quoted text too, so a
     # printf's format in a quoted message alone is none.

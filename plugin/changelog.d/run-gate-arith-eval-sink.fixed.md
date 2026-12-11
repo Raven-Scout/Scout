@@ -6,10 +6,14 @@
   evaluates `x='$(…)'` in arithmetic itself; zsh's `${(e)v}`, `${(%)v}`, `${~v}` (nested too), `$v` under GLOB_SUBST
   (a glob qualifier `*(e.…)` runs code) and `print -P` under PROMPT_SUBST, bash's `${!x}` and `${v@P}`, and
   `[[ -v $x ]]` read a value again outside it; a prompt runs its value (`PS4='$(…)'; set -x`, or `PS4=$x`, which
-  stores x's text, or `PS4=$1`), under any spelling of the name (`$'PS\x34'`, `env 'PS4=…'`); an interactive bash
+  stores x's text, or `PS4=$1`), under any spelling of the name (`$'PS\x34'`, `env -u X 'PS4=…'`, and an `env`
+  word the gate can't place, such as an `env -S '…'` that starts a shell, sets a prompt or expands, counts as one;
+  `env -S 'FOO=1 ls'` passes); an interactive bash
   runs `PROMPT_COMMAND`, now walked like a trap's command; and zsh's `functions[precmd]=$v` and hook arrays built
   from values name code the gate never sees. A run can't start an interactive bash or zsh (`-i`, `-o interactive`)
-  that reads commands from a here-string, a here-document, a pipe or a file: its prompts and hooks run around them. The zsh options
+  that reads commands from a here-string, a here-document, a pipe or a file: its prompts and hooks run around them.
+  One given `-c` runs that string with no prompt and still passes (`bash -i -c '…'`). A shell by a versioned name
+  (`bash5`, `zsh-5.9`) counts as one, and the hook's shell pre-filter now sends it to Python (`hooks/prefilter.sh`). The zsh options
   count only as `setopt`, `set -o`, `emulate` (and its `-o`), `zsh -o` or `options` set them, and a name built as
   the command runs counts as on. Now the gate denies a command in which arithmetic or one of those expansions reads, by name or through another
   variable's value, a variable whose value holds a `$`, a backtick, a process substitution or a code-running glob
