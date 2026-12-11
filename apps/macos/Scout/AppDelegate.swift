@@ -55,10 +55,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Unsaved KB drafts (`KBDraftStore`) and slot-form drafts
     /// (`SlotDraftStore`) live in memory, so quitting would lose them. Ask
-    /// first.
-    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
-        let notes = KBDraftStore.shared.unsavedFileNames
-        let slots = SlotDraftStore.shared.unsavedSlotNames
+    /// first. A meeting page saves as you type: what its editors hold is
+    /// saved first (bounded), and only what is still unsaved after that (a
+    /// change on disk, a failed write) is asked about.
+    @MainActor
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard MeetingEditors.anyNeedsFlush else { return askAboutUnsaved() }
+        Task { @MainActor in
+            let (notes, slots) = await Self.unsavedAfterFlushing()
+            app.reply(toApplicationShouldTerminate: askAboutUnsaved(notes: notes, slots: slots) == .terminateNow)
+        }
+        return .terminateLater
+    }
+
+    /// The unsaved notes and schedules left once `flush` (every meeting editor's save) is done.
+    @MainActor
+    static func unsavedAfterFlushing(
+        drafts: KBDraftStore? = nil, slots: SlotDraftStore? = nil,
+        flush: () async -> Void = { await MeetingEditors.flushAll() }
+    ) async -> (notes: [String], slots: [String]) {
+        await flush()
+        return ((drafts ?? .shared).unsavedFileNames, (slots ?? .shared).unsavedSlotNames)
+    }
+
+    @MainActor
+    private func askAboutUnsaved(notes: [String]? = nil, slots: [String]? = nil) -> NSApplication.TerminateReply {
+        let notes = notes ?? KBDraftStore.shared.unsavedFileNames
+        let slots = slots ?? SlotDraftStore.shared.unsavedSlotNames
         guard !notes.isEmpty || !slots.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning

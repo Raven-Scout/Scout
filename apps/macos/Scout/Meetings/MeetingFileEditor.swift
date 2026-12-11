@@ -106,6 +106,9 @@ final class MeetingFileEditor {
     }
     var isReadOnly: Bool { file.isReadOnly }
 
+    /// Unsaved text, or a save under way: Quit flushes the editor before it asks (`MeetingEditors.flushAll`).
+    var needsFlush: Bool { isDirty || saveTask != nil || idleTask != nil }
+
     private var currentDraft: KBDraft {
         KBDraft(text: text, originalText: savedText, baselineContents: baseline, baselineDate: baselineDate)
     }
@@ -333,6 +336,34 @@ final class MeetingFileEditor {
         await waitForSave()
         save()
         await waitForSave()
+    }
+
+    /// Flushes `editors`, one after another, and returns when they are done or after `limit`, whichever is
+    /// first (the saves go on after it). For Quit and Open in Knowledge Base, which must not wait on a git that
+    /// hangs.
+    static func flush(_ editors: [MeetingFileEditor], within limit: Duration) async {
+        guard !editors.isEmpty else { return }
+        let once = Once()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            once.continuation = done
+            Task { @MainActor in
+                for editor in editors { await editor.flush() }
+                once.finish()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                once.finish()
+            }
+        }
+    }
+
+    /// Resumes a wait once, by whichever of its two ends comes first.
+    @MainActor private final class Once {
+        var continuation: CheckedContinuation<Void, Never>?
+        func finish() {
+            continuation?.resume()
+            continuation = nil
+        }
     }
 
     #if DEBUG

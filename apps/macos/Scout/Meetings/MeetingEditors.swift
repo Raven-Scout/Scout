@@ -25,6 +25,34 @@ final class MeetingEditors {
         let save: Task<Void, Never>
     }
 
+    init() {
+        Self.live.removeAll { $0.holder == nil }
+        Self.live.append(Weak(holder: self))
+    }
+
+    private struct Weak { weak var holder: MeetingEditors? }
+    /// Every holder alive: Quit saves what their editors hold first (`flushAll`).
+    private static var live: [Weak] = []
+
+    /// Every editor this holder has: its pages' and those still saving as they leave.
+    private var all: [MeetingFileEditor] { Array(editors.values) + leaving.values.map(\.editor) }
+
+    /// Some live editor holds text that is not saved yet, or a save under way.
+    static var anyNeedsFlush: Bool {
+        live.contains { $0.holder?.all.contains(where: \.needsFlush) ?? false }
+    }
+
+    /// Saves what every live holder's editors hold, open edits included, and returns when those saves are done
+    /// or after `limit`, whichever is first: Quit then asks only about what is still unsaved.
+    static func flushAll(within limit: Duration = .seconds(5)) async {
+        await flush(live.compactMap(\.holder), within: limit)
+    }
+
+    /// `flushAll` for `holders` only.
+    static func flush(_ holders: [MeetingEditors], within limit: Duration) async {
+        await MeetingFileEditor.flush(holders.flatMap(\.all), within: limit)
+    }
+
     /// The editor the page `page` has, if any.
     func editor(for page: Int) -> MeetingFileEditor? { editors[page] }
 

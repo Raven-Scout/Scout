@@ -46,23 +46,24 @@ struct MeetingEditorsTests {
 
     /// The page's editor, made as the page makes it: loaded, with an idle wait no test reaches.
     private func editor(_ editors: MeetingEditors, page: Int, _ vault: Vault,
-                        git: GitServiceProtocol? = nil) -> MeetingFileEditor {
+                        git: GitServiceProtocol? = nil, drafts: KBDraftStore? = nil) -> MeetingFileEditor {
         editors.editor(for: page, fileURL: vault.url) {
             let made = MeetingFileEditor(fileURL: vault.url, label: "platform-standup/2026-12-08",
                                          writer: KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: git),
-                                         drafts: KBDraftStore(), idle: .seconds(3600))
+                                         drafts: drafts ?? KBDraftStore(), idle: .seconds(3600))
             made.load()
             return made
         }
     }
 
     /// The meeting's page on top of a stack, its editor holding "Sam needs two more days." unsaved.
-    private func typedOnTop(_ editors: MeetingEditors, _ vault: Vault, git: GitServiceProtocol? = nil) throws
+    private func typedOnTop(_ editors: MeetingEditors, _ vault: Vault, git: GitServiceProtocol? = nil,
+                            drafts: KBDraftStore? = nil) throws
         -> (BriefingStack, MeetingFileEditor, Int) {
         var stack = BriefingStack()
         stack.push(.meeting(Self.ref))
         let page = try #require(stack.topID)
-        let made = editor(editors, page: page, vault, git: git)
+        let made = editor(editors, page: page, vault, git: git, drafts: drafts)
         #expect(made.beginNotesEdit())
         #expect(made.type("Sam needs two more days."))
         #expect(made.isDirty)
@@ -208,5 +209,49 @@ struct MeetingEditorsTests {
         #expect(typed.isDirty)
         let problem = try #require(feedback.problem, "the failed save was not told")
         #expect(problem.title.hasSuffix("were not saved"))
+    }
+
+    // MARK: - Quit
+
+    /// Quit right after typing: the meeting editors save first, so the prompt has nothing to ask about, and the
+    /// text is in the file with its edit still open.
+    @Test func quitSavesTypedTextBeforeItAsks() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors(), drafts = KBDraftStore()
+        let (_, typed, _) = try typedOnTop(editors, vault, drafts: drafts)
+        #expect(drafts.unsavedFileNames == ["2026-12-08.md"])
+        #expect(typed.needsFlush)
+        let left = await AppDelegate.unsavedAfterFlushing(drafts: drafts, slots: SlotDraftStore()) {
+            await MeetingEditors.flush([editors], within: .seconds(30))
+        }
+        #expect(left.notes.isEmpty, "Quit would still ask about \(left.notes)")
+        #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
+        #expect(!typed.needsFlush)
+    }
+
+    /// What the save cannot write (a run wrote the file under the typed text) is still asked about.
+    @Test func quitStillAsksAboutTextThatCouldNotBeSaved() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors(), drafts = KBDraftStore()
+        let (_, typed, _) = try typedOnTop(editors, vault, drafts: drafts)
+        try Data((MeetingFileTests.template + "\nA run's line.\n").utf8).write(to: vault.url)
+        let left = await AppDelegate.unsavedAfterFlushing(drafts: drafts, slots: SlotDraftStore()) {
+            await MeetingEditors.flush([editors], within: .seconds(30))
+        }
+        #expect(left.notes == ["2026-12-08.md"])
+        #expect(typed.status == .changedOnDisk)
+        #expect(vault.disk().contains("A run's line."))
+    }
+
+    /// A save that does not return (git holds its lock) does not hold Quit up past the limit.
+    @Test func quitWaitsForSavesOnlySoLong() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors(), drafts = KBDraftStore(), git = GatedGit()
+        _ = try typedOnTop(editors, vault, git: git, drafts: drafts)
+        let start = ContinuousClock.now
+        await MeetingEditors.flush([editors], within: .milliseconds(300))
+        #expect(ContinuousClock.now - start < .seconds(5))
+        await git.open()
+        await editors.settled()
     }
 }
