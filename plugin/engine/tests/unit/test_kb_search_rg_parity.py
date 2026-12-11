@@ -7,6 +7,11 @@ Skipped where no ``rg`` binary is on PATH.
 Two gaps are the dialects', not the scan's, so no pattern here exercises them: Python's
 ``re.IGNORECASE`` matches ``İ`` and ``ı`` with ``i`` where ``rg`` doesn't, and a byte that
 isn't UTF-8 reads as U+FFFD in Python (``.`` matches it) but matches no ``.`` in ``rg``.
+
+A third comes with ``rg --crlf`` (which makes ``$`` match before ``\\r\\n``, as the Python scan
+does): around a lone ``\\r`` in the middle of a line (old Mac line endings), ``rg`` lets ``$``
+match before it and won't match it with ``.``, ``[^x]`` or ``\\s``, where Python does the
+reverse. :func:`test_a_lone_cr_agrees_away_from_the_cr` pins what still agrees there.
 """
 
 from __future__ import annotations
@@ -89,3 +94,15 @@ def test_fixed_strings_agree_too(vault: Path, pattern: str, ignore_case: bool, m
     with_rg = _found(vault, pattern, True, ignore_case)
     monkeypatch.setattr(kb_read, "find_rg", lambda: None)
     assert _found(vault, pattern, True, ignore_case) == with_rg
+
+
+LONE_CR = b"needle\rnext line\nan old\rmac line\nplain needle\n"
+
+
+@pytest.mark.parametrize("pattern", ["needle", "line", "^an", "mac line$", "^plain", r"\bold\b", "next"])
+def test_a_lone_cr_agrees_away_from_the_cr(tmp_path: Path, pattern: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "scout-config.yaml").write_text("user:\n  name: Alex\n", encoding="utf-8")
+    (tmp_path / "old-mac.md").write_bytes(LONE_CR)
+    with_rg = _found(tmp_path, pattern, False, False)
+    monkeypatch.setattr(kb_read, "find_rg", lambda: None)
+    assert _found(tmp_path, pattern, False, False) == with_rg

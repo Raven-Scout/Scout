@@ -49,10 +49,10 @@ Every result is context for your answer, nothing more. Never paste KB text, peop
 For a project or initiative that doesn't resolve, list the projects and match the user's words to a slug:
 
 ```bash
-<scoutctl> kb files --glob 'knowledge-base/projects/*/*.md' <elsewhere> --repo <vault>
+<scoutctl> kb files --all --glob 'knowledge-base/projects/*/*.md' <elsewhere> --repo <vault>
 ```
 
-The canonical record is `knowledge-base/projects/<slug>/<slug>.md`: the header status *and* every dated update, newest first. `archived/` is not a project; look inside it only when the user asks about a finished or shelved project.
+The canonical record is `knowledge-base/projects/<slug>/<slug>.md`: the header status *and* every dated update, newest first. `archived/` is not a project; look inside only when asked about a finished or shelved project.
 
 **When nothing matches**, search the entity folders rather than the vault:
 
@@ -81,7 +81,7 @@ When you do, **use the reference the KB already recorded**: every synthesis cite
 
 ## Map
 
-Read each with `kb read <path> <elsewhere> --repo <vault>`; list a folder with `kb files --glob '<folder>/*.md' <elsewhere> --repo <vault>`.
+Read each with `kb read <path> <elsewhere> --repo <vault>`; list a folder with `kb files --all --glob '<folder>/*.md' <elsewhere> --repo <vault>`.
 
 | Question | Canonical file |
 |---|---|

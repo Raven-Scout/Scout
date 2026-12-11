@@ -2166,7 +2166,9 @@ def kb_vault(
 def kb_files(
     glob: list[str] | None = typer.Option(None, "--glob", help="Vault-relative glob; repeat to OR them."),
     max_files: int | None = typer.Option(None, "--max-files", help="Files printed. Default 500; 0 = no limit."),
-    everything: bool = typer.Option(False, "--all", help="Print every file: the same as --max-files 0."),
+    everything: bool = typer.Option(
+        False, "--all", help="Print every file: the same as --max-files 0. A --max-files given wins over it."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,

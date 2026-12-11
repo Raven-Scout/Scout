@@ -140,6 +140,8 @@ SEARCH_MAX_LINE = 400
 # What one `kb files` prints unless the caller asks for more (#926): one unscoped call once put 397 KB
 # into a run's context.
 FILES_MAX = 500
+# What the closing lines call the files in the vault root: a file's own name carries a label they don't print.
+TOP_LEVEL = "(top level)"
 _NOTICE_FOLDERS = 8
 ENGINE_SCHEMA = Path(__file__).with_name("schema.yaml")
 _RACY_WINDOW_NS = 2_000_000_000
@@ -785,28 +787,30 @@ def _search_python(
 
 
 def _lines_matching(rel: str, text: str, regex: re.Pattern[str], whole: re.Pattern[str]) -> list[tuple[str, int, str]]:
-    """The lines of ``text`` (``\\n``-separated) that ``regex`` matches, found with ``whole`` over all of it."""
+    """The lines of ``text`` (``\\n``-separated) that ``regex`` matches, found with ``whole`` over all of it.
+
+    One search per matching line: once a line is taken, the next search starts at the
+    next line, so a pattern that matches all over a line (``e``, ``\\w+``) costs one match
+    there, not one per hit (#926 review). A search that starts just after a ``\\n`` sees
+    what a search of that line alone sees (``^`` matches there; ``\\b`` sees a non-word
+    character before it); the lookarounds and ``\\A``/``\\Z`` that would look past it
+    never get here (:data:`_LINE_ONLY`).
+    """
     out: list[tuple[str, int, str]] = []
-    line_no, line_start, scanned = 1, 0, 0
-    for m in whole.finditer(text):
+    line_no, counted, pos = 1, 0, 0
+    while (m := whole.search(text, pos)) is not None:
         if "\n" in m.group():  # it ran across a line break: what it passed over goes unchecked
             return [(rel, n, line) for n, line in enumerate(text.split("\n"), 1) if regex.search(line)]
         start = m.start()
-        if start < line_start:  # another match on a line already taken (empty matches)
-            continue
-        newlines = text.count("\n", scanned, start)
-        if newlines:
-            line_no += newlines
-            line_start = text.rindex("\n", scanned, start) + 1
-        scanned = start
+        line_no += text.count("\n", counted, start)
+        line_start = text.rfind("\n", 0, start) + 1
         end = text.find("\n", start)
         line = text[line_start : end if end >= 0 else len(text)]
         if regex.search(line):  # always so (see _search_python); checked, never assumed
             out.append((rel, line_no, line))
-        line_start = (end + 1) if end >= 0 else len(text) + 1
-        if end >= 0:
-            line_no += 1
-            scanned = end + 1
+        if end < 0:
+            break
+        line_no, counted, pos = line_no + 1, end + 1, end + 1
     return out
 
 
@@ -1010,9 +1014,15 @@ def _labels_json(labels: Sequence[Label]) -> list[Mapping[str, Any]]:
 
 
 def _folder_under(path: str, depth: int) -> str:
-    """``path``'s folder ``depth`` segments down, with its slash; the file itself if it's shallower."""
+    """``path``'s folder ``depth`` segments down, with its slash; its own folder if it's shallower.
+
+    Always a folder, never the file: the closing lines that name these carry no label,
+    so a private file's name must never be one of them (#926 review).
+    """
     parts = path.split("/")
-    return "/".join(parts[: depth + 1]) + "/" if len(parts) > depth + 1 else path
+    if len(parts) > depth + 1:
+        return "/".join(parts[: depth + 1]) + "/"
+    return "/".join(parts[:-1]) + "/" if len(parts) > 1 else TOP_LEVEL
 
 
 def _common_depth(paths: Sequence[str]) -> int:
@@ -1050,8 +1060,8 @@ def _files_bounded(rows: Sequence[tuple[str, Label]], max_files: int) -> tuple[l
         + ", ".join(f"{folder} {n:,}" for folder, n in folders[:_NOTICE_FOLDERS])
         + (f", and {count(more, 'other')}" if more > 0 else "")
         + ".)",
-        "(To see them: narrow with --glob '<folder>/**' or a more specific glob, "
-        "raise --max-files, or pass --all for every file.)",
+        "(To see them: narrow with a more specific --glob (a subfolder, or a name prefix such as "
+        "'<folder>/<prefix>*'), raise --max-files, or pass --all for every file.)",
     ]
     return shown, notice
 
@@ -1070,8 +1080,12 @@ def cmd_files(vault: Path, reader: str, globs: Sequence[str], max_files: int = F
 
 
 def _top_folder(path: str) -> str:
+    """``path``'s top-level folder with its slash; :data:`TOP_LEVEL` for a file in the vault root.
+
+    Never the file's own name: the search notice prints these without labels (#926 review).
+    """
     head, sep, _ = path.partition("/")
-    return head + sep
+    return head + sep if sep else TOP_LEVEL
 
 
 SEARCH_ORDERS = ("rank", "path")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -164,3 +165,68 @@ def test_files_json_is_complete_unless_a_cap_is_asked_for(many_files: Path) -> N
     capped = _kb(many_files, "files", "--json", "--max-files", "5")
     assert len(json.loads(capped.stdout)) == 5
     assert "(Showing 5 of" in capped.stderr
+
+
+# ----- a flat folder over the cap, and what the closing lines may name -------------------
+
+FLAT = 503
+FLAT_PRIVATE = f"action-items/context/TAG-{FLAT - 1:04d}.md"
+
+
+@pytest.fixture(scope="module")
+def flat_folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A flat folder with more than 500 notes, the last of them private."""
+    vault = tmp_path_factory.mktemp("kb-files-flat")
+    (vault / "scout-config.yaml").write_text("user:\n  name: Alex\n", encoding="utf-8")
+    for i in range(FLAT - 1):
+        _write(vault, f"action-items/context/TAG-{i:04d}.md", "# Context\n")
+    _write(vault, FLAT_PRIVATE, "---\nvisibility: private\n---\n# Private context\n")
+    return vault
+
+
+def _no_unmarked_private(out: str, private: str) -> None:
+    named = [line for line in out.splitlines() if private.rsplit("/", 1)[-1] in line]
+    assert all(line == f"[private] {private}" for line in named), named
+
+
+def test_the_left_out_line_names_folders_never_a_file(flat_folder: Path) -> None:
+    out = _kb(flat_folder, "files", "--glob", "action-items/context/*.md").stdout
+    assert len(_paths(out)) == kb_read.FILES_MAX
+    _no_unmarked_private(out, FLAT_PRIVATE)
+    assert f"(Left out, by folder: action-items/context/ {FLAT - kb_read.FILES_MAX}.)" in out
+
+
+def test_the_listing_the_phases_give_gets_a_whole_flat_folder(flat_folder: Path) -> None:
+    out = _kb(flat_folder, "files", "--all", "--glob", "action-items/context/*.md").stdout
+    assert len(out.splitlines()) == FLAT and "(" not in out
+    assert f"[private] {FLAT_PRIVATE}" in out.splitlines()
+
+
+PLUGIN = Path(__file__).resolve().parents[3]
+_KB_FILES = re.compile(r"kb files([^`\n]*)")
+
+
+def test_every_one_folder_listing_in_the_brain_asks_for_every_file() -> None:
+    """A phase or skill that lists one folder needs all of it; ``**`` listings stay bounded on purpose."""
+    docs = [*PLUGIN.glob("phases/**/*.md"), *PLUGIN.glob("skills/*/SKILL.md")]
+    found: list[str] = []
+    for doc in docs:
+        for args in _KB_FILES.findall(doc.read_text(encoding="utf-8")):
+            globs = re.findall(r"--glob\s+'([^']*)'", args)
+            if globs and not any("**" in g for g in globs):
+                found.append(f"{doc.relative_to(PLUGIN)}: kb files{args}")
+    assert found, "no one-folder kb files listing found: the pattern is stale"
+    assert [f for f in found if "--all" not in f and "--json" not in f] == []
+
+
+def test_the_search_notice_names_no_top_level_file(tmp_path: Path) -> None:
+    """A top-level private file left out of a capped search isn't named in the closing lines."""
+    vault = tmp_path / "vault"
+    (vault / "action-items").mkdir(parents=True)
+    (vault / "scout-config.yaml").write_text("user:\n  name: Alex\n", encoding="utf-8")
+    for i in range(3):
+        _write(vault, f"action-items/day-{i}.md", "needle\n" * 4)
+    _write(vault, "secret-note.md", "---\nvisibility: private\n---\nneedle\n")
+    out = _kb(vault, "search", "needle", "--max-matches", "1").stdout
+    _no_unmarked_private(out, "secret-note.md")
+    assert "(top level) 1" in out
