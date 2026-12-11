@@ -523,7 +523,7 @@ Each item is **one line of up to 300 characters**, plus **at most one prose sub-
 
 A 🟢 Watching line says whom it waits on instead: `— waiting on <who> since <date>`. Tags and other refs go in `- Refs:` (*Clean Title, Prose Body, Refs Block*).
 
-**Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `created`, `updated` (YYYY-MM-DD). Body uses these section shapes:
+**Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `space`, `created`, `updated` (YYYY-MM-DD). `space` is the key of the space the action item belongs to, from the vault's `spaces:` (the default space unless it is personal or plainly another registered space's). Write it when you create the note; when this slice is implemented do not rewrite existing notes to add it; in later authorized authoring, change it only when the action item moves to another space. Body uses these section shapes:
 
 ```markdown
 ## Key facts
