@@ -764,6 +764,7 @@ def cli_changes(
         return
     import os
 
+    from scout.changes.commit_cache import CommitCache
     from scout.changes.report import changes_report
     from scout.changes.vault import installed_vault
     from scout.config import resolve_timezone
@@ -776,9 +777,19 @@ def cli_changes(
         except ValueError as e:  # no home directory to find the installed vault from
             typer.echo(f"scoutctl changes: {e}", err=True)
             raise typer.Exit(code=2) from None
-        return changes_report(
-            vault, now=now, since=cutoff, env=os.environ, tz=resolve_timezone(vault), limit=limit, owner_vault=owner
+        cache = CommitCache.open(vault, os.environ)
+        doc = changes_report(
+            vault,
+            now=now,
+            since=cutoff,
+            env=os.environ,
+            tz=resolve_timezone(vault),
+            limit=limit,
+            owner_vault=owner,
+            cache=cache,
         )
+        cache.save()
+        return doc
 
     _changes_document("changes", since, build)
 
@@ -796,17 +807,17 @@ def cli_engagement(
         return
     import os
 
+    from scout.changes.commit_cache import CommitCache
     from scout.changes.report import engagement_report
     from scout.config import resolve_timezone
 
-    _changes_document(
-        "engagement",
-        since,
-        lambda vault, now, cutoff: engagement_report(
-            vault, os.environ, now=now, since=cutoff, tz=resolve_timezone(vault)
-        ),
-        installed=True,
-    )
+    def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
+        cache = CommitCache.open(vault, os.environ)
+        doc = engagement_report(vault, os.environ, now=now, since=cutoff, tz=resolve_timezone(vault), cache=cache)
+        cache.save()
+        return doc
+
+    _changes_document("engagement", since, build, installed=True)
 
 
 @changes_app.command("digest")
@@ -844,13 +855,16 @@ def cli_changes_snapshot(
     limit: int = typer.Option(5000, "--limit", min=1, max=5000, help="At most this many changes, newest first."),
 ) -> None:
     """The three documents the app's Changes tab reads, built in one process: ``changes`` and ``engagement`` (as
-    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again."""
+    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again.
+
+    What each commit alone says is kept between calls (scout.changes.commit_cache), so a call works out only the commits
+    that are new since the last one."""
     del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
     import os
 
     from scout.changes.digest import build_digest
     from scout.changes.models import SCHEMA_VERSION
-    from scout.changes.report import changes_report, engagement_report
+    from scout.changes.snapshot import snapshot_reports
     from scout.changes.vault import installed_vault
     from scout.config import resolve_timezone
 
@@ -860,20 +874,17 @@ def cli_changes_snapshot(
         except ValueError as e:  # no home directory to find the installed vault from
             typer.echo(f"scoutctl changes snapshot: {e}", err=True)
             raise typer.Exit(code=2) from None
-        tz = resolve_timezone(vault)
-        changes = changes_report(vault, now=now, since=cutoff, env=os.environ, tz=tz, limit=limit, owner_vault=owner)
-        # Engagement is keyed to the installed vault, as `engagement --json` reads it (this one when there is none).
-        home = owner if owner.is_dir() else vault
-        engagement = engagement_report(home, os.environ, now=now, since=cutoff, tz=resolve_timezone(home))
+        changes, engagement = snapshot_reports(vault, os.environ, now=now, since=cutoff, limit=limit, owner_vault=owner)
         digest = build_digest(
-            vault, os.environ, now=now, tz=tz, owner_vault=owner, changes=changes, engagement=engagement
+            vault,
+            os.environ,
+            now=now,
+            tz=resolve_timezone(vault),
+            owner_vault=owner,
+            changes=changes,
+            engagement=engagement,
         )
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "changes": changes,
-            "engagement": engagement,
-            "digest": digest,
-        }
+        return {"schema_version": SCHEMA_VERSION, "changes": changes, "engagement": engagement, "digest": digest}
 
     _changes_document("changes snapshot", since, build)
 

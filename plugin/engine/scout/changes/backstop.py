@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING
 from scout.changes.models import Signal
 
 if TYPE_CHECKING:
+    from scout.changes.commit_cache import CommitCache
     from scout.changes.scan import _Runs
 
 BRAIN_FILES = ("DREAMING.md", "RESEARCH.md", "RESPOND.md", "SKILL.md")
@@ -339,17 +340,30 @@ def _undo_excused(vault: Path, signals: Sequence[Signal], runs: _Runs, change_id
     return lane is not None and lane not in _EXEMPT_LANES and not came_through_pending(vault, signals, full)
 
 
-def bypasses(vault: Path, signals: Sequence[Signal], *, since: datetime, now: datetime) -> list[Bypass] | None:
+def bypasses(
+    vault: Path,
+    signals: Sequence[Signal],
+    *,
+    since: datetime,
+    now: datetime,
+    runs: _Runs | None = None,
+    cache: CommitCache | None = None,
+) -> list[Bypass] | None:
     """Every run commit since ``since`` (merges too, newest first) that touched a governance surface outside the
     governance-pending route; see the module docstring for what is excused and how a commit is dated. None when git
-    can't be read."""
-    from scout.changes.scan import _git, _Runs, derive, lane_of
+    can't be read.
+
+    ``runs`` is the run-commit ledger (read here when not given). With ``cache`` (scout.changes.commit_cache), the
+    markers each commit hits are worked out once and kept (they depend on the commit alone), and so are the rows and
+    file lists the excuses read; who approved what is read every time. The answer is the same as without it."""
+    from scout.changes.commit_cache import MISSING
+    from scout.changes.scan import _git, _Runs, derive, known_name_status, lane_of, name_statuses
 
     raw = _git(vault, "log", *_LOG_ARGS, f"--since={since.isoformat()}", "--", *PATHS)
     if raw is None:
         return None
     records = _log_records(raw)
-    runs = _Runs(vault)
+    runs = runs or _Runs(vault)
     # A run's commit the runner recorded is judged whatever dates the run gave it.
     recorded = [sha for sha in runs.recent(since) if sha not in records]
     for k in range(0, len(recorded), 500):
@@ -370,20 +384,54 @@ def bypasses(vault: Path, signals: Sequence[Signal], *, since: datetime, now: da
         candidates.append((sha, min(ts, now), lane, subject, files))
     if not candidates:
         return []
-    specs = [f"{sha}{side}:{path}" for sha, _, _, _, files in candidates for path in files for side in ("^", "")]
+    # What each commit's change hits depends on the commit alone: kept by sha and the files it touched.
+    known: dict[str, dict[str, set[str]]] = {}
+    for sha, _, _, _, files in candidates:
+        got = cache.get("hits", _hits_key(sha, files)) if cache is not None else MISSING
+        if isinstance(got, dict) and set(got) == set(files) and all(isinstance(v, list) for v in got.values()):
+            known[sha] = {path: set(found) for path, found in got.items()}
+    specs = [
+        f"{sha}{side}:{path}"
+        for sha, _, _, _, files in candidates
+        if sha not in known
+        for path in files
+        for side in ("^", "")
+    ]
     blobs = _blobs(vault, specs)
     if blobs is None:
         return None
     hit: list[tuple[str, datetime, str, str, tuple[str, ...], dict[str, set[str]]]] = []
     for sha, ts, lane, subject, files in candidates:
-        by_path = {path: file_hits(path, blobs[f"{sha}^:{path}"], blobs[f"{sha}:{path}"]) for path in files}
+        if sha in known:
+            by_path = known[sha]
+        else:
+            by_path = {path: file_hits(path, blobs[f"{sha}^:{path}"], blobs[f"{sha}:{path}"]) for path in files}
+            if cache is not None:
+                cache.put("hits", _hits_key(sha, files), {path: sorted(found) for path, found in by_path.items()})
         if any(by_path.values()):
             hit.append((sha, ts, lane, subject, files, by_path))
     if not hit:
         return []
-    derived = derive(vault, [h[0] for h in hit])
+    derived = derive(vault, [h[0] for h in hit], runs=runs, cache=cache)
     if derived is None:
         return None
+    # The excuses read what each commit changed (scout.changes.governance): one git call for all of them.
+    with known_name_status(vault, name_statuses(vault, [h[0] for h in hit], cache)):
+        return _judged(vault, signals, runs, hit, derived)
+
+
+def _hits_key(sha: str, files: Sequence[str]) -> str:
+    return f"{sha}:{','.join(files)}"
+
+
+def _judged(
+    vault: Path,
+    signals: Sequence[Signal],
+    runs: _Runs,
+    hit: Sequence[tuple[str, datetime, str, str, tuple[str, ...], dict[str, set[str]]]],
+    derived: dict,
+) -> list[Bypass]:
+    """The commits in ``hit`` (each with the markers it hit) that nothing excuses, newest first."""
     out = []
     for sha, ts, lane, subject, files, by_path in hit:
         row = derived.get(sha)

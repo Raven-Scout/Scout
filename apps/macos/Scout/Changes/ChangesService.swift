@@ -54,6 +54,17 @@ final class ChangesService: ObservableObject {
     private var timer: Timer?
     private var generation = 0
 
+    /// Reads still running (#938): the timer's `tick()` skips while one runs, unless it has hung (`ReadGate`).
+    /// Other callers (file events, a user action) still read at once.
+    var readGate = ReadGate.forInterval(300)
+    var isReading: Bool { readGate.isReading }
+
+    /// The timer's read: skipped while an earlier read is still running and not hung.
+    func tick() async {
+        guard readGate.tickMayRead() else { return }
+        await refresh()
+    }
+
     init(scoutctl: @escaping @MainActor () -> URL?, runner: any ProcessRunner, environment: [String: String] = [:],
          logsDirectory: URL, pendingDirectory: URL, fileEvents: any FileSystemEventSource,
          clock: any ClockSource = SystemClock()) {
@@ -72,6 +83,8 @@ final class ChangesService: ObservableObject {
     }
 
     func refresh() async {
+        let readToken = readGate.begin()
+        defer { readGate.end(readToken) }
         generation += 1
         let mine = generation
         guard let exe = scoutctl() else {
@@ -198,9 +211,10 @@ final class ChangesService: ObservableObject {
                 },
             ]
         }
+        readGate.staleAfter = 3 * interval
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 
