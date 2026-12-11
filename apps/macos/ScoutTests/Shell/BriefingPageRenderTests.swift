@@ -56,6 +56,16 @@ struct BriefingPageRenderTests {
                                       size: CGSize(width: 1280, height: 860))
     }
 
+    /// The page's tree once `condition` holds: for a page that finds its note off the main actor.
+    private func nodes(_ vault: SmokeVault, route: BriefingRoute,
+                       until condition: @escaping ([AccessibilityTree.Node]) -> Bool) async
+        -> [AccessibilityTree.Node] {
+        let tree = await LiveAccessibilityTree(view(vault, route: route, startingOn: nil, now: nil),
+                                               size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        return await tree.nodes(until: condition, timeout: .seconds(10))
+    }
+
     // MARK: The action item page
 
     /// Today's file with one open action item that has a context note, and one done.
@@ -466,7 +476,9 @@ struct BriefingPageRenderTests {
     /// base's index, so the note page offers Obsidian.
     @Test func aContextNoteLinkToAnUnknownTagFallsBack() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
-        let nodes = await nodes(vault, route: .note("action-items/context/NTX"))
+        let nodes = await nodes(vault, route: .note("action-items/context/NTX")) {
+            $0.shows("This note is not in the knowledge base.")
+        }
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
         #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
@@ -479,7 +491,9 @@ struct BriefingPageRenderTests {
         if case .missing = vault.state.knowledgeBaseService.state {} else {
             Issue.record("the service is \(vault.state.knowledgeBaseService.state), not missing")
         }
-        let nodes = await nodes(vault, route: .note("people/priya"))
+        let nodes = await nodes(vault, route: .note("people/priya")) {
+            $0.shows("This note is not in the knowledge base.")
+        }
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
         #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")

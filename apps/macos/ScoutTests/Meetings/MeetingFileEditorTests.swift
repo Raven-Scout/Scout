@@ -1014,6 +1014,26 @@ struct MeetingFileEditorTests {
         #expect(editor.notice == nil)
     }
 
+    /// The mirror of the case above: the open box, below a part, now repeats that part's body and the open
+    /// heading, so the part above sits in the unchanged lines at the top and in those at the bottom, with a
+    /// shift. Two places fit; the click on it is refused rather than guessed, and the next click opens it.
+    @Test func aCopyOfThePartAboveTypedBelowItRefusesTheClick() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Above\n- a\n\n### Open\n- x\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(drawn.map(\.heading) == ["Above", "Open"])
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.type("- a\n\n### Open\n- x"))
+        #expect(!editor.beginEdit(of: drawn[0]))
+        #expect(editor.editing == nil)
+        #expect(editor.notice == "That section changed. Try again.")
+        #expect(editor.file.prep.map(\.heading) == ["Above", "Open", "Open"])
+        #expect(editor.begin(0))
+        #expect(editor.editing == .part(0))
+        #expect(editor.notice == nil)
+    }
+
     @Test func aHeldDraftAgainstOtherBytesOfTheSameTextIsAConflict() throws {
         let nfc = MeetingFileTests.template.replacingOccurrences(of: "- Release plan", with: "- Release plan at the caf\u{E9}")
         let nfd = nfc.decomposedStringWithCanonicalMapping
