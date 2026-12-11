@@ -189,6 +189,10 @@ struct ActionItemRow: View {
             }
         }
         .background(hovered ? DS.Paper.base : Color.clear)
+        // The open bar spans this row; the entry exists only while this row's bar is open.
+        .transformAnchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchors, anchor in
+            anchors[task.id]?.row = anchor
+        }
         .onHover { hovered = $0 }
         .dsCursorRing(keyboard.ringID == task.id, cornerRadius: 8, outset: -2)
         .contextMenu { contextMenuItems }

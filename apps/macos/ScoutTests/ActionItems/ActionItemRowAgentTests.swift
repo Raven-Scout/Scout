@@ -66,6 +66,21 @@ struct ActionItemRowAgentTests {
         #expect(bar.width < viewport.width)
     }
 
+    @Test func theFloatingBarSpansItsRowWhenTheRowIsKnown() {
+        let actions = CGRect(x: 750, y: 100, width: 124, height: 26)
+        let row = CGRect(x: 40, y: 20, width: 860, height: 120)
+        let viewport = CGSize(width: 1000, height: 600)
+        let bar = RowAgentBarLayout.frame(actions: actions, row: row, viewport: viewport, height: 50)
+        #expect(bar.minX == row.minX)
+        #expect(bar.maxX == row.maxX)
+        #expect(bar.minY == actions.maxY + 6)
+        // A row wider than the viewport is clamped to the margin on both sides.
+        let wide = RowAgentBarLayout.frame(actions: actions, row: CGRect(x: -20, y: 20, width: 1100, height: 120),
+                                           viewport: viewport, height: 50)
+        #expect(wide.minX == 8)
+        #expect(wide.maxX == viewport.width - 8)
+    }
+
     @Test func theFloatingBarFlipsAboveAtTheViewportBottom() {
         let actions = CGRect(x: 750, y: 270, width: 124, height: 26)
         let viewport = CGSize(width: 1000, height: 300)

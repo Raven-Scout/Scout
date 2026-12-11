@@ -12,6 +12,8 @@ extension EnvironmentValues {
 /// writing geometry into observed state or putting the bar inside any row's clipping surface.
 struct RowAgentAnchor {
     let bounds: Anchor<CGRect>
+    /// The whole row, set by the row's outer surface; the bar spans it. Nil falls back to the fixed width.
+    var row: Anchor<CGRect>?
     let task: ActionTask
     let kind: ActionSection.Kind
     let scoutDirectory: URL
@@ -39,16 +41,18 @@ struct RowAgentOverlay: View {
             GeometryReader { geometry in
                 let actions: CGRect = geometry[row.bounds]
                 let viewport: CGSize = geometry.size
+                let rowFrame: CGRect? = row.row.map { geometry[$0] }
                 if actions.intersects(CGRect(origin: .zero, size: viewport)) {
-                    RowAgentBarLayout(actions: actions) {
-                        bar(id: id, row: row, actions: actions, viewport: viewport)
+                    RowAgentBarLayout(actions: actions, row: rowFrame) {
+                        bar(id: id, row: row, actions: actions, rowFrame: rowFrame, viewport: viewport)
                     }
                 }
             }
         }
     }
 
-    private func bar(id: UUID, row: RowAgentAnchor, actions: CGRect, viewport: CGSize) -> some View {
+    private func bar(id: UUID, row: RowAgentAnchor, actions: CGRect, rowFrame: CGRect?,
+                     viewport: CGSize) -> some View {
         let open: Binding<Bool> = Binding(get: { activeID == id }, set: { open in
             if !open, activeID == id { activeID = nil }
         })
@@ -63,7 +67,7 @@ struct RowAgentOverlay: View {
             return .handled
         }
         .background {
-            RowAgentOutsideClick(actions: actions, viewport: viewport,
+            RowAgentOutsideClick(actions: actions, row: rowFrame, viewport: viewport,
                                  isActive: { activeID == id && isListVisible() }) {
                 if activeID == id { activeID = nil }
             }
@@ -78,8 +82,11 @@ struct RowAgentOverlay: View {
 /// bar's trailing edge 34 points past the 28-point button. Clamp to this viewport with an 8-point margin
 /// (the prototype's 220 left boundary is 8 past its 212-point sidebar). Below is button bottom + 6.
 /// At the viewport bottom we flip above instead of moving any list content.
+/// The owner asked for the prompt to have the row's full width: when the row's frame is known the bar
+/// spans it edge to edge (clamped to the viewport margin) and the fixed width is only the fallback.
 struct RowAgentBarLayout: Layout {
     let actions: CGRect
+    var row: CGRect?
     static let width: CGFloat = 582
     static let margin: CGFloat = 8
     static let gap: CGFloat = 6
@@ -88,9 +95,17 @@ struct RowAgentBarLayout: Layout {
         min(width, max(0, viewport.width - 2 * margin))
     }
 
-    static func frame(actions: CGRect, viewport: CGSize, height: CGFloat) -> CGRect {
+    static func span(actions: CGRect, row: CGRect?, viewport: CGSize) -> (x: CGFloat, width: CGFloat) {
+        if let row {
+            let minX = max(margin, row.minX), maxX = min(viewport.width - margin, row.maxX)
+            if maxX > minX { return (minX, maxX - minX) }
+        }
         let width = barWidth(in: viewport)
-        let x = min(max(margin, actions.maxX - 28 - 520), max(margin, viewport.width - margin - width))
+        return (min(max(margin, actions.maxX - 28 - 520), max(margin, viewport.width - margin - width)), width)
+    }
+
+    static func frame(actions: CGRect, row: CGRect? = nil, viewport: CGSize, height: CGFloat) -> CGRect {
+        let (x, width) = span(actions: actions, row: row, viewport: viewport)
         let below = actions.maxY + gap
         let y = below + height <= viewport.height - margin ? below : actions.minY - gap - height
         return CGRect(x: x, y: max(margin, y), width: width, height: height)
@@ -102,9 +117,9 @@ struct RowAgentBarLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
         guard let bar = subviews.first else { return }
-        let width = Self.barWidth(in: bounds.size)
+        let width = Self.span(actions: actions, row: row, viewport: bounds.size).width
         let size = bar.sizeThatFits(ProposedViewSize(width: width, height: nil))
-        let frame = Self.frame(actions: actions, viewport: bounds.size, height: size.height)
+        let frame = Self.frame(actions: actions, row: row, viewport: bounds.size, height: size.height)
         bar.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                   anchor: .topLeading, proposal: ProposedViewSize(width: frame.width, height: frame.height))
     }
@@ -115,6 +130,7 @@ struct RowAgentBarLayout: Layout {
 /// that behavior without a hit-testing scrim over the list. Native picker menus have a different window.
 private struct RowAgentOutsideClick: NSViewRepresentable {
     let actions: CGRect
+    let row: CGRect?
     let viewport: CGSize
     let isActive: () -> Bool
     let dismiss: () -> Void
@@ -151,7 +167,7 @@ private struct RowAgentOutsideClick: NSViewRepresentable {
         private func observedMouseDown(_ event: NSEvent) {
             guard configuration.isActive(), event.window === window else { return }
             let point: CGPoint = convert(event.locationInWindow, from: nil)
-            let bar: CGRect = RowAgentBarLayout.frame(actions: configuration.actions,
+            let bar: CGRect = RowAgentBarLayout.frame(actions: configuration.actions, row: configuration.row,
                                                       viewport: configuration.viewport, height: bounds.height)
             let inViewport = CGPoint(x: point.x - bounds.minX + bar.minX,
                                      y: point.y - bounds.minY + bar.minY)
