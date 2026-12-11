@@ -8,7 +8,9 @@
 #   scripts/release.sh rc vX.Y.Z-rc.N                     # release candidate from HEAD: a pre-release, never Latest
 #
 # finalize and rc first require CI to have passed on the exact commit they publish (#920): every workflow in
-# REQUIRED_CI must have completed with success on it. They wait while one is still queued or running (up to
+# REQUIRED_CI must have passed on it, judged by its jobs: the aggregate job named like the workflow (the check
+# the merge ruleset requires) and every other job but the advisory ones release_ci.py's ADVISORY_JOBS names,
+# such as app-ci's Xcode 27 leg. They wait while one of those is still queued or running (up to
 # SCOUT_RELEASE_CI_TIMEOUT), and refuse when one failed, never ran to the end, or GitHub can't be asked. For
 # tests that ran and failed in a way known to be flaky, add --allow-failed-ci "<reason>": the reason is
 # printed and goes into the release notes. It never covers a run still in progress, cancelled or never
@@ -45,7 +47,8 @@ DEV_VENV_CMD="(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.
 # every workflow that tests or checks the code on a push to main; a release commit changes
 # plugin/.claude-plugin/plugin.json, which all four's push `paths:` include, so its push runs every one of them.
 # They are also the checks a pull request runs, which is what an rc's commit (the release PR's head) has. Only
-# runs of the matching event count: push for a release, pull_request for an rc.
+# runs of the matching event count: push for a release, pull_request for an rc. A run is judged by its jobs, not
+# its conclusion, so a failed advisory job (ADVISORY_JOBS in scout/scripts/release_ci.py) doesn't refuse it.
 # Not here: e2e-self-update (manual, "not a gate"), workflow-lint (only on workflow changes), and the
 # rerun-unacquired / directory-branch helpers, which test nothing.
 REQUIRED_CI=(plugin-test contract plugin-lint app-ci)
