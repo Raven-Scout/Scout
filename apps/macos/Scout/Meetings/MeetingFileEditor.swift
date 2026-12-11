@@ -168,6 +168,8 @@ final class MeetingFileEditor {
         case .editing(let loaded, let restored):
             set(loaded)
             status = .saved
+            // A held draft the disk already has, byte for byte, is saved: it is let go of.
+            if !restored, stashed?.isDirty == true { drafts.update(currentDraft, for: fileURL) }
             guard restored else { return }
             // A held draft may predate a run's write: compare the content, not only the mtime.
             if !Self.sameBytes(diskText, loaded.baselineContents) {
@@ -497,10 +499,14 @@ final class MeetingFileEditor {
         let url = fileURL
         switch KBEditorView.externalChange(isDirty: isDirty, baselineDate: baselineDate,
                                            currentDate: GuardedFileWrite.fsModificationDate(url),
-                                           baselineContents: baseline,
+                                           baselineContents: baseline, draftText: text,
                                            diskText: { try? String(contentsOf: url, encoding: .utf8) }) {
         case .none: break
         case .sameContent(let date): baselineDate = date
+        case .matchesDraft(let date):
+            // Another editor of this file saved this very text: it is saved.
+            markSaved(text)
+            baselineDate = date
         case .reload: replaceText(stashed: nil)
         case .conflict:
             cancelIdle()

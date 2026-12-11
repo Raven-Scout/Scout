@@ -1234,4 +1234,50 @@ struct MeetingFileEditorTests {
         #expect(MeetingFile(text: vault.disk() ?? "").notes == "Mine")
         #expect(drafts.draft(for: vault.url) == nil)
     }
+
+    // MARK: - Another editor of the same file
+
+    /// Another editor of this file (the meeting page leaving, the Knowledge Base page) saved exactly the text
+    /// this one holds: it is saved, not changed on disk.
+    @Test func theDiskTakingExactlyMyTextIsSavedNotAConflict() throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let drafts = KBDraftStore()
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Mine"))
+        try vault.externalWrite(editor.text)
+        editor.checkDisk()
+        #expect(editor.status == .saved)
+        #expect(!editor.isDirty)
+        #expect(drafts.draft(for: vault.url) == nil)
+    }
+
+    /// The store still holds the draft a leaving editor has just written (its commit has not returned): the
+    /// next editor of the file opens it clean and lets the draft go, never as changed on disk.
+    @Test func aHeldDraftTheDiskAlreadyHasOpensClean() throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let drafts = KBDraftStore()
+        let typed = heldText()
+        holdDraft(typed, in: drafts, for: vault)
+        try vault.externalWrite(typed)
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.status == .saved)
+        #expect(!editor.isDirty)
+        #expect(editor.text == typed)
+        #expect(drafts.draft(for: vault.url) == nil)
+    }
+
+    /// Open in Knowledge Base waits for the save of what was typed, so the Knowledge Base reads it as the file.
+    @Test func openInKnowledgeBaseSavesFirst() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let drafts = KBDraftStore()
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Mine"))
+        editor.endEdit()
+        var diskWhenOpened: String?
+        await MeetingPage.saveThenOpen(editor) { diskWhenOpened = vault.disk() }
+        #expect(MeetingFile(text: diskWhenOpened ?? "").notes == "Mine")
+        #expect(drafts.draft(for: vault.url) == nil)
+    }
 }

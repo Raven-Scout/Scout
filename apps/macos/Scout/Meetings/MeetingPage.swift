@@ -706,6 +706,24 @@ struct MeetingPage: View {
         Task { await editor.flush() }
     }
 
+    /// Open in Knowledge Base: the open edit ends (one undo step) and its text is saved before the page
+    /// switches, so the Knowledge Base reads the typed text as the file, not as an unsaved draft over an older
+    /// disk.
+    private func openOnKnowledgeBasePage(_ path: String) {
+        guard let editor else { openInKnowledgeBase(path); return }
+        textAreas.commitComposition()
+        editor.endEdit()
+        endSession()
+        Task { await Self.saveThenOpen(editor) { openInKnowledgeBase(path) } }
+    }
+
+    /// Saves what `editor` holds, waiting at most `limit` for it, then calls `open`.
+    static func saveThenOpen(_ editor: MeetingFileEditor, within limit: Duration = .seconds(3),
+                             open: @MainActor () -> Void) async {
+        await MeetingFileEditor.flush([editor], within: limit)
+        open()
+    }
+
     /// Reload from disk: an open box is closed and saved first; with unsaved text left (a failed save, a run's
     /// write) it asks before throwing the text away.
     private func reloadFromDisk() {
@@ -1009,7 +1027,7 @@ struct MeetingPage: View {
             }
             PageLinkRow(title: "Open in Knowledge Base", systemImage: "doc.text",
                         sublabel: "with the file tree, links and graph", opens: .inApp, help: path) {
-                openInKnowledgeBase(path)
+                openOnKnowledgeBasePage(path)
             }
         }
     }
