@@ -1,0 +1,211 @@
+"""A command substitution hidden in a value the shell evaluates again is denied.
+
+Arithmetic reads a variable's value as an expression, and bash expands an array subscript in it, so
+``x='a[$(cat <KB glob>)]'; echo $((x))`` runs the ``cat`` while its text sits in single quotes, where the gate reads
+it as data (found in a review of the agy runtime PR, 2026-12-11). zsh evaluates ``x='$(…)'`` in arithmetic too, and
+its ``${(e)v}`` and ``${(%)v}`` run a value's substitutions; bash's ``${!x}``, ``[[ -v $x ]]`` and ``${v@P}`` read a
+value as a name or a prompt. With a glob for the path, no KB name is in the text either. So a variable whose value
+holds a command substitution or a backtick, or one the gate can't read at all (a command's output, ``read``,
+``$'…'``, another variable's value), is denied once arithmetic or one of those expansions reads it, by name or through
+another variable's value. Ordinary arithmetic on literal numbers, counters and ``wc -l`` output keeps passing.
+
+Synthetic vault and HOME only, through the whole hook (:func:`scout.hooks.kb_read_gate.run`), and through the shell
+pre-filter, which must hand each of these to Python.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scout.hooks import kb_read_gate as gate
+from scout.kb import live_run
+from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
+
+PREFILTER = Path(__file__).resolve().parents[3] / "hooks" / "prefilter.sh"
+NOTE = "knowledge-base/people/priya.md"
+GLOB = "k*/p*/priya.md"  # the note, spelled with no KB name in it
+READ = f"cat {GLOB} >&2"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home with a vault at ``~/Vault`` holding a KB note and two ordinary files."""
+    h = tmp_path / "home"
+    v = h / "Vault"
+    for rel in (NOTE, "docs/a.md", "docs/b.md"):
+        (v / rel).parent.mkdir(parents=True, exist_ok=True)
+        (v / rel).write_text("x\n")
+    (v / "scout-config.yaml").write_text("user: {}\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    return h.resolve()
+
+
+def _run(home: Path, command: str):
+    out = gate.run(stdin=_payload("Bash", {"command": command}, home / "Vault"), env={**RUN, "HOME": str(home)})
+    gate._PENDING_AUDIT.clear()
+    return out
+
+
+def _escape(command: str) -> str | None:
+    return live_run.run_escape(command, kb_read=lambda _raw, _how: None, run_path="/usr/bin:/bin")
+
+
+def _reaches_python(command: str) -> bool:
+    """Whether the shell pre-filter sends a run's Bash ``command`` on to Python (here a stand-in that says so)."""
+    payload = json.dumps({"cwd": "/tmp/Vault", "tool_name": "Bash", "tool_input": {"command": command}})
+    res = subprocess.run(
+        ["/bin/sh", str(PREFILTER), "kb-read-gate", "/bin/sh", "-c", "/bin/cat >/dev/null; echo python"],
+        input=payload,
+        env={"PATH": "/usr/bin:/bin", "SCOUT_MODE": "research"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode == 200, res.stderr  # `verdict 0`: the hooks.json entry exits 0 for it
+    return res.stdout.strip() == "python"
+
+
+# ----- a substitution in a value that arithmetic or an expansion evaluates ------------------------------------
+
+SINKS = [
+    # the review's forms (bash 3.2 runs each; zsh runs the (e), (%) and `x='$(…)'` ones)
+    f"x='a[$({READ})]'; echo $((x))",
+    f"x='a[$({READ})]'; (( x ))",
+    f"x='a[$({READ})]'; let y=x",
+    f"x='a[$({READ})]'; declare -i y; y=x",
+    f"x='a[$({READ})]'; [[ $x -eq 0 ]]",
+    f"x='a[$({READ})]'; b=(1 2); echo ${{b[x]}}",
+    f"x='a[$({READ})]'; s=abc; echo ${{s:x}}",
+    f"v='$({READ})'; echo ${{(e)v}}",
+    # the same sink, other spellings
+    f"x='a[$({READ})]'; echo $(( $x ))",
+    f"x='a[$({READ})]'; echo \"$((x))\"",
+    f"x='$({READ})'; (( x ))",  # zsh evaluates the value's substitution itself
+    f"x='a[`{READ}`]'; echo $((x))",
+    f'x="a[\\$({READ})]"; echo $((x))',
+    f"x='a[$({READ})]'; y=x; (( y ))",  # through another variable's value
+    f"x='a[$({READ})]'; y=x; z=y; echo $((z))",
+    f"x='a[$({READ})]'; typeset -i y; y=x",
+    f"x='a[$({READ})]'; integer y=x",
+    f"x='a[$({READ})]'; f() {{ local -i y=x; }}; f",
+    f"x='a[$({READ})]'; test $x -eq 0",  # zsh's test reads its operands as arithmetic
+    f"x='a[$({READ})]'; [ \"$x\" -gt 0 ]",
+    f"x='a[$({READ})]'; printf '%d' x",
+    f"x='a[$({READ})]'; echo $[x]",
+    f"x='a[$({READ})]'; shift x",
+    f"x='a[$({READ})]'; a[x]=1",
+    f"x='a[$({READ})]'; cat <<EOF\n$((x))\nEOF",  # an expanding here-document's arithmetic
+    f"x=b; x+='[$({READ})]'; echo $((x))",
+    f"x=('a[$({READ})]'); echo $((x))",
+    f"for x in 'a[$({READ})]'; do echo $((x)); done",
+    f"x='a[<(cat {GLOB})]'; echo $((x))",  # a process substitution, over-read on purpose
+    # a value read as a name, or a prompt
+    f"x='a[$({READ})]'; echo ${{!x}}",
+    f"x='a[$({READ})]'; [[ -v $x ]]",
+    f"x='a[$({READ})]'; test -v \"$x\"",
+    f"x='a[$({READ})]'; echo ${{(P)x}}",
+    f"v='$({READ})'; echo ${{(%)v}}",
+    f"v='$({READ})'; echo \"${{v@P}}\"",
+    f"v='$({READ})'; echo ${{(e)=v}}",
+    f"v='$({READ})'; echo \"${{(e)v}}\"",
+    # a value the gate can't read, which may hold one
+    f"read -r x <<< 'a[$({READ})]'; echo $((x))",
+    f"x=$'a[\\x24(cat {GLOB} >&2)]'; echo $((x))",
+    f"p='$'; x=\"a[${{p}}(cat {GLOB} >&2)]\"; echo $((x))",
+    "read -r x < docs/a.md; echo $((x))",
+    "read -r y < docs/a.md; x=$y; echo $((x))",  # through a plain reference to it
+    'y=$(cat docs/a.md); x="${y}"; (( x ))',
+    f"set -- 'a[$({READ})]'; echo $(( $1 ))",  # a positional parameter in arithmetic
+    # in a shell the command starts
+    f"bash -c \"x='a[\\$({READ})]'; echo \\$((x))\"",
+    f"zsh -c \"v='\\$({READ})'; echo \\${{(e)v}}\"",
+]
+
+
+@pytest.mark.parametrize("command", SINKS)
+def test_a_substitution_a_value_hides_is_denied(home: Path, command: str) -> None:
+    reason = _denied(_run(home, command))
+    assert "evaluates again" in reason, reason
+
+
+@pytest.mark.parametrize("command", SINKS)
+def test_run_escape_names_the_eval_sink_form(command: str) -> None:
+    assert _escape(command) == live_run.EVAL_SINK_FORM
+
+
+@pytest.mark.parametrize("command", SINKS)
+def test_the_prefilter_hands_each_to_python(command: str) -> None:
+    assert _reaches_python(command), command
+
+
+# Denied by an earlier rule, and still: a name built from such a value is a target the gate can't read (a dynamic
+# name), an unquoted escaped value is a word the walk reads as a glob, and a function's argument is filled in and
+# read as the note it names.
+OTHER_RULES = [
+    r"x=a[\$\(cat\ k*/p*/priya.md\ \>\&2\)]; echo $((x))",
+    f"f() {{ echo $(( $1 )); }}; f 'a[$({READ})]'",
+    f"x='a[$({READ})]'; printf -v \"$x\" 1",
+    f"x='a[$({READ})]'; read -r \"$x\" <<< 1",
+    f"x='a[$({READ})]'; declare \"$x=1\"",
+    f"x='a[$({READ})]'; unset \"$x\"",
+    f"x='a[$({READ})]'; export \"$x\"",
+    f"x='a[$({READ})]'; f() {{ local \"$x\"; }}; f",
+]
+
+
+@pytest.mark.parametrize("command", OTHER_RULES)
+def test_the_forms_an_earlier_rule_denies_stay_denied(home: Path, command: str) -> None:
+    _denied(_run(home, command))
+    assert _reaches_python(command), command
+
+
+# ----- ordinary arithmetic, and values with a substitution no arithmetic reads ---------------------------------
+
+ALLOWED = [
+    "n=3; (( n > 1 )) && echo ok",
+    "n=0; for f in docs/*; do n=$((n+1)); done; echo $n",
+    "i=0; while (( i < 3 )); do i=$((i+1)); done; echo $i",
+    "total=$(wc -l < docs/a.md); echo $((total / 2))",
+    "lines=$(wc -l < docs/a.md); if [[ $lines -gt 10 ]]; then echo big; fi",
+    "start=$(date +%s); end=$(date +%s); echo $((end - start))",
+    'out=$(grep -c x docs/a.md); [ "$out" -eq 0 ] && echo none',
+    "x=abc; echo ${x:1}",
+    "a=(1 2 3); i=1; echo ${a[i]}",
+    "declare -i n=5; n+=1; echo $n",
+    "let n=2*3; echo $n",
+    "x=3; y=x; echo $((y + 1))",
+    "let i=$i+1",  # a value from another variable's: judged by that one's
+    "n=0; n=$((n+1)); m=$n; echo $((m * 2))",
+    'n=5; m="${n}"; (( m > 1 )) && echo many',
+    "rc=$?; exit $rc",  # always a number
+    "n=${#HOME}; echo $((n + 1))",
+    "(( $# > 0 )) || echo none",
+    "x=name; [[ -v $x ]] && echo set",
+    "[[ -v HOME ]] && echo set",
+    "v=docs; echo ${(e)v}",
+    "x=n; n=4; echo ${!x}",
+    # a value with a substitution or a backtick that nothing evaluates again
+    "msg='fix `foo` in docs'; printf '%s\\n' \"$msg\"",
+    "msg='use $(pwd) here'; echo \"$msg\"; n=1; (( n > 0 ))",
+    "note='run `ls`'; echo $note; echo $((1 + 2))",
+    "x=$(git rev-parse HEAD); echo ${x:0:7}",
+    'read x; n=$((n+1)); grep -c "$x" docs/a.md',
+    # no arithmetic at all: a quoted message with the word "let" and backticks in it (a run's note, 2026-12)
+    "printf '%s\\n' 'we let it run: set `\"on\": true` in `~/.cfg/x.json`.' > docs/note.md",
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_ordinary_arithmetic_stays_allowed(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
+
+
+def test_the_deny_says_what_to_do_instead(home: Path) -> None:
+    reason = _denied(_run(home, SINKS[0]))
+    assert "arithmetic" in reason and "literal" in reason
+    assert GLOB not in reason and "priya" not in reason  # the form, never the command
