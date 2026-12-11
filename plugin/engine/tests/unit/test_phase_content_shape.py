@@ -130,3 +130,24 @@ def test_meetings_table_has_one_shape() -> None:
 
 def test_run_notes_name_the_slot_key() -> None:
     assert "(<slot key>)" in _text(ACTION_ITEMS) and "([mode])" not in _text(ACTION_ITEMS)
+
+
+def test_context_note_sections_and_summary() -> None:
+    text = _text(ACTION_ITEMS)
+    for shape in (
+        "## Key facts\n- **Label:** value",
+        "## Timeline\n- YYYY-MM-DD[ HH:MM] (<run>): text",
+        "2 to 6",
+        "one per line",
+        "briefing",
+        "consolidation",
+        "dreaming",
+        "research",
+        "## Carried detail",
+        "no account numbers or identifiers",
+        "no trailing arrow link",
+        "- YYYY-MM-DD (consolidation): stepped down, past due with no news",
+    ):
+        assert shape in text
+    assert "· → [[<" not in text
+    assert "The `→ [[…]]` slot" not in text

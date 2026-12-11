@@ -120,4 +120,17 @@ struct LinkedNotesTests {
         let entries = LinkedNotes.collect(task: task(subject: "Use `[[platform-auth]]`"), contextNote: nil)
         #expect(entries.map(\.target) == ["platform-auth"])
     }
+    @Test func liftedNoteAppearsOnce() {
+        let original = ActionTask(
+            id: UUID(), lineNumber: 1, done: false, subject: "Ask Priya", plainSubject: "Ask Priya",
+            body: "Ask Priya. · -> [[people/priya|Priya]]", comments: [], deepLinks: [], details: [],
+            snoozedUntil: nil, carriedInFrom: nil, shortPrefix: "IOTA")
+        #expect(ActionItemSummary.parse(original.body).lede == "Ask Priya.")
+        #expect(LinkedNotes.collect(task: original, contextNote: "[[people/priya]] [[action-items/context/IOTA]]")
+            .map(\.target) == ["people/priya"])
+        let entity = task(subject: "Ask", body: original.body, links: [.entity(path: "people/priya", label: nil)])
+        #expect(LinkedNotes.collect(task: entity, contextNote: nil).isEmpty)
+        #expect(original.body == "Ask Priya. · -> [[people/priya|Priya]]")
+    }
+
 }

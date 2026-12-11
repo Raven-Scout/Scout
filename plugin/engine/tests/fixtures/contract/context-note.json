@@ -1,0 +1,277 @@
+{
+  "canonical": {
+    "carried": [
+      "2026-12-01 (briefing): Sam linked [[people/priya]].",
+      "2026-11-30 (consolidation): stepped down, past due with no news"
+    ],
+    "keyFacts": [
+      {
+        "label": "Owner",
+        "value": "[[people/priya|Priya]]"
+      },
+      {
+        "label": "Reference",
+        "value": "PROJ-1234"
+      },
+      {
+        "label": "Due",
+        "value": "2026-12-18"
+      }
+    ],
+    "markdown": "## Key facts\n- **Owner:** [[people/priya|Priya]]\n- **Reference:** PROJ-1234\n- **Due:** 2026-12-18\n\n## Timeline\n- 2026-12-11 14:15 (research): Checked PROJ-1234.\n- 2026-12-11 (briefing): Priya replied.\n- 2026-12-10 (consolidation): stepped down, past due with no news\n- 2026-12-09 (dreaming): still waiting\n- 2026-12-08 (Alex): Please ask Sam.\n\n## Background\nUnclassified background.\n\n## Carried detail\n- 2026-12-01 (briefing): Sam linked [[people/priya]].\n- 2026-11-30 (consolidation): stepped down, past due with no news\n",
+    "prose": "## Background\nUnclassified background.",
+    "timeline": [
+      {
+        "date": "2026-12-11",
+        "run": "research",
+        "text": "Checked PROJ-1234.",
+        "time": "14:15"
+      },
+      {
+        "date": "2026-12-11",
+        "run": "briefing",
+        "text": "Priya replied.",
+        "time": null
+      },
+      {
+        "date": "2026-12-10",
+        "run": "consolidation",
+        "text": "stepped down, past due with no news",
+        "time": null
+      },
+      {
+        "date": "2026-12-09",
+        "run": "dreaming",
+        "text": "still waiting",
+        "time": null
+      },
+      {
+        "date": "2026-12-08",
+        "run": "Alex",
+        "text": "Please ask Sam.",
+        "time": null
+      }
+    ]
+  },
+  "legacy": [
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-11 (briefing): Priya replied.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-11",
+          "run": "briefing",
+          "text": "Priya replied.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-11 14:15 (research): Checked PROJ-1234.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-11",
+          "run": "research",
+          "text": "Checked PROJ-1234.",
+          "time": "14:15"
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-10 14:15 CET (consolidation): Sam confirmed.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-10",
+          "run": "consolidation",
+          "text": "Sam confirmed.",
+          "time": "14:15 CET"
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-10 18:3x CET (dreaming): Linked [[people/priya]].",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-10",
+          "run": "dreaming",
+          "text": "Linked [[people/priya]].",
+          "time": "18:3x CET"
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-09 19:1x: Alex replied.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-09",
+          "run": null,
+          "text": "Alex replied.",
+          "time": "19:1x"
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-09: Sam sent the draft.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-09",
+          "run": null,
+          "text": "Sam sent the draft.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- Dec 8: Priya reviewed.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-08",
+          "run": null,
+          "text": "Priya reviewed.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- **2026-12-08** (briefing): Found the thread.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-08",
+          "run": "briefing",
+          "text": "Found the thread.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-08 (Alex): Please ask Sam.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-08",
+          "run": "Alex",
+          "text": "Please ask Sam.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-12-08 (legacy-run): Kept for compatibility.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-08",
+          "run": "legacy-run",
+          "text": "Kept for compatibility.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "## 2026-12-07\n- Sam sent a quote.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-07",
+          "run": null,
+          "text": "Sam sent a quote.",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "## 2026-12-07\n14:15 CET (research): Checked the quote.",
+      "prose": "",
+      "timeline": [
+        {
+          "date": "2026-12-07",
+          "run": "research",
+          "text": "Checked the quote.",
+          "time": "14:15 CET"
+        }
+      ]
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- Waiting for Priya.",
+      "prose": "- Waiting for Priya.",
+      "timeline": []
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "  - 2026-12-11: Nested background.",
+      "prose": "  - 2026-12-11: Nested background.",
+      "timeline": []
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "```\n- 2026-12-11: Code only.\n```",
+      "prose": "```\n- 2026-12-11: Code only.\n```",
+      "timeline": []
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "- 2026-02-30: Invalid date.",
+      "prose": "- 2026-02-30: Invalid date.",
+      "timeline": []
+    },
+    {
+      "carried": [],
+      "keyFacts": [],
+      "markdown": "## 2026-12-07\nFirst paragraph.\n\nSecond [[people/sam|paragraph]].\n## Background\n- Waiting for Priya.",
+      "prose": "## Background\n- Waiting for Priya.",
+      "timeline": [
+        {
+          "date": "2026-12-07",
+          "run": null,
+          "text": "First paragraph.\n\nSecond [[people/sam|paragraph]].",
+          "time": null
+        }
+      ]
+    },
+    {
+      "carried": [
+        "2026-12-01 (legacy-run): Kept [[people/sam]]."
+      ],
+      "keyFacts": [],
+      "markdown": "## Carried detail\n- 2026-12-01 (legacy-run): Kept [[people/sam]].",
+      "prose": "",
+      "timeline": []
+    }
+  ]
+}

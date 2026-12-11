@@ -218,3 +218,135 @@ extension ActionItemPageTests {
         try await opensContextNote(fromHeader: false)
     }
 }
+
+extension ActionItemPageTests {
+    private func withContextPage(_ markdown: String, summary: String = "Ask Priya.",
+                                 check: @MainActor (NSWindow) async throws -> Void) async throws {
+        try await KeyWindowGate.run {
+            let vault = try SmokeVault()
+            defer { vault.tearDown() }
+            let url = try #require(TaskContextNote.url(for: "IOTA", scoutDirectory: vault.root))
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try markdown.write(to: url, atomically: true, encoding: .utf8)
+            let item = try found("## 🟡 To Do\n- [ ] [#IOTA] Reply to Priya \u{2014} \(summary)\n", subject: "Reply")
+            let window = try await BriefingNoteWindow.open(ActionItemPage(
+                task: item.task, section: item.section, displayedDate: day(12, 11), today: day(12, 11),
+                scoutDirectory: vault.root, actionItemsDirectory: vault.root.appendingPathComponent("action-items"),
+                crumbs: [], pager: nil, onOp: { _ in }, onBack: {}, onCrumb: { _ in }, onPage: { _ in },
+                openNote: { _ in }, openCrossRef: { _ in }, openOnToday: {}))
+            defer { window.close() }
+            try await check(window)
+        }
+    }
+
+    private func node(_ nodes: [AccessibilityTree.Node], _ text: String) throws -> AccessibilityTree.Node {
+        try #require(nodes.first { $0.label == text || $0.value == text })
+    }
+
+    @Test func pageShowsSummaryAsLede() async throws {
+        try await withContextPage("- 2026-12-11: Sam replied.", summary: "Ask Priya. · -> [[people/priya|Priya]]") { window in
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Sam replied.")
+            let lede = try node(nodes, "Ask Priya.")
+            let context = try node(nodes, "Context note")
+            #expect(lede.frame.minY > context.frame.maxY)
+            #expect(!nodes.shows("Ask Priya. · ->"))
+            #expect(nodes.shows("Linked notes"))
+        }
+    }
+
+    @Test func pageShowsKeyFactsAboveTimeline() async throws {
+        try await withContextPage("## Key facts\n- **Owner:** Priya\n- **Due:** Friday\n- **Reference:** PROJ-1234\n"
+                                  + "## Timeline\n- 2026-12-11: Sam replied.") { window in
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Sam replied.")
+            let labels = try ["Owner", "Due", "Reference"].map { try node(nodes, $0) }
+            let values = try ["Priya", "Friday", "PROJ-1234"].map { try node(nodes, $0) }
+            let lede = try node(nodes, "Ask Priya.")
+            let context = try node(nodes, "Context note")
+            #expect(labels.allSatisfy { $0.frame.midY < lede.frame.minY && $0.frame.midY > context.frame.maxY })
+            #expect(abs(labels[0].frame.midY - labels[2].frame.midY) < 2)
+            #expect(abs((labels[1].frame.minX - labels[0].frame.minX)
+                        - (labels[2].frame.minX - labels[1].frame.minX)) < 2)
+            for (label, value) in zip(labels, values) {
+                #expect(value.frame.maxY < label.frame.minY)
+            }
+        }
+    }
+
+    @Test func pageWithoutFactsHasNoGrid() async throws {
+        try await withContextPage("- 2026-12-11: Sam replied.") { window in
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Sam replied.")
+            #expect(!nodes.contains { $0.identifier == "context-key-facts" })
+            #expect(!nodes.shows("Key facts"))
+        }
+    }
+
+    @Test func timelineMatchesPrototype() async throws {
+        let history = (5...11).reversed().map { "- 2026-12-\(String(format: "%02d", $0)) 14:15 (briefing): Update \($0)." }
+            .joined(separator: "\n")
+        try await withContextPage(history) { window in
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Update 5.")
+            for day in 5...11 { #expect(nodes.shows("Update \(day).")) }
+            #expect(nodes.filter { $0.label == "Newest timeline entry" }.count == 1)
+            #expect(nodes.filter { $0.label == "Earlier timeline entry" }.count == 6)
+            for order in 0..<7 {
+                let when = try #require(nodes.first { $0.identifier == "timeline-when-\(order)" })
+                let kind = try #require(nodes.first { $0.identifier == "timeline-kind-\(order)" })
+                #expect(when.label.contains("14:15") || when.value.contains("14:15"))
+                #expect(kind.label == "briefing" || kind.value == "briefing")
+            }
+            let when = try #require(nodes.first { $0.identifier == "timeline-when-0" })
+            let kind = try #require(nodes.first { $0.identifier == "timeline-kind-0" })
+            let paragraph = try node(nodes, "Update 11.")
+            #expect(abs(when.frame.midY - kind.frame.midY) < 3)
+            #expect(paragraph.frame.maxY < when.frame.minY)
+            #expect(abs(paragraph.frame.minX - when.frame.minX) < 2)
+            let marker = try node(nodes, "Newest timeline entry")
+            #expect(marker.frame.maxX < paragraph.frame.minX)
+            // Check the marker's actual drawing tokens, rather than a bitmap pixel that can
+            // include the padded accessibility frame, compositing or colour-space conversion.
+            for isLatest in [true, false] {
+                let dot = ActionItemPage.TimelineMarker(isLatest: isLatest)
+                window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    #expect(NSColor(dot.fill).usingColorSpace(.sRGB)
+                            == NSColor(isLatest ? DS.Accent.fill : DS.Paper.raised).usingColorSpace(.sRGB))
+                    #expect(NSColor(dot.stroke).usingColorSpace(.sRGB)
+                            == NSColor(isLatest ? DS.Accent.fill : DS.Rule.hard).usingColorSpace(.sRGB))
+                }
+            }
+            #expect(!nodes.shows("Show earlier"))
+        }
+    }
+
+    @Test func carriedDetailStartsCollapsed() async throws {
+        try await withContextPage("## Timeline\n- 2026-12-11: Sam replied.\n## Carried detail\n"
+                                  + "- 2026-12-01 (briefing): Older [[people/sam|quote]].\n- Another older passage.") { window in
+            let summary = "Carried detail (2 older entries moved from the daily file)"
+            let closed = try await BriefingNoteWindow.nodes(window, containing: summary)
+            let control = try node(closed, summary)
+            #expect(control.value == "Collapsed")
+            #expect(!closed.shows("Another older passage."))
+            try await BriefingNoteWindow.click(summary, in: window)
+            let open = try await BriefingNoteWindow.nodes(window, containing: "Another older passage.")
+            #expect(open.shows("Another older passage."))
+            #expect(try node(open, summary).value == "Expanded")
+            #expect(open.shows("quote"))
+        }
+    }
+
+    @Test func noCarriedDetailHasNoDisclosure() async throws {
+        try await withContextPage("- 2026-12-11: Sam replied.") { window in
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Sam replied.")
+            #expect(!nodes.shows("Carried detail"))
+        }
+    }
+
+    @Test func pageKeepsUndatedProseBelowTimeline() async throws {
+        try await withContextPage("- 2026-12-11: Sam replied.\n\n## Background\nWaiting for Priya.") { window in
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Waiting for Priya.")
+            let background = try node(nodes, "Waiting for Priya.")
+            let history = try node(nodes, "Sam replied.")
+            #expect(background.frame.maxY < history.frame.minY)
+            #expect(!nodes.shows("Carried detail"))
+        }
+    }
+}

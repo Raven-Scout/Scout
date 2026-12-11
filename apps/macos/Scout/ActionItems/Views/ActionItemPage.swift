@@ -44,7 +44,10 @@ struct ActionItemPage: View {
 
     /// The context note as read in `.task`, never in `body`, with what is worked out from it there.
     @State private var note: TaskContextNote.Note?
-    @State private var noteBlocks: [MarkdownBodyBlock] = []
+    @State private var noteContent: ContextNoteContent?
+    @State private var proseBlocks: [MarkdownBodyBlock] = []
+    @State private var timelineBlocks: [[MarkdownBodyBlock]] = []
+    @State private var carriedExpanded = false
     @State private var linked: [LinkedNotes.Entry] = []
     /// Whether the read has run, so the page doesn't say "no context note yet" before it looked.
     @State private var noteRead = false
@@ -182,19 +185,27 @@ struct ActionItemPage: View {
             DispatchQueue.main.async { pageFocused = true }
         }
         // Read again on each reparse too: a run that rewrites the day file rewrites the context note with it.
-        .task(id: NoteKey(tag: task.shortPrefix, reload: reloadKey)) {
+        .task(id: NoteKey(tag: task.shortPrefix, reload: reloadKey, near: displayedDate, calendar: calendar)) {
             // Off the main actor, as the topics file: the file read and its parse.
-            let (tag, directory, zone) = (task.shortPrefix, scoutDirectory, calendar.timeZone)
-            let work = Task.detached(priority: .userInitiated) { () -> (TaskContextNote.Note?, [MarkdownBodyBlock]) in
-                let read = TaskContextNote.read(tag: tag, scoutDirectory: directory, timeZone: zone)
-                guard !Task.isCancelled else { return (nil, []) }
-                return (read, read.map { MarkdownBodyBlock.blocks(from: $0.body) } ?? [])
+            let (tag, directory, parseCalendar, near) = (task.shortPrefix, scoutDirectory, calendar, displayedDate)
+            let work = Task.detached(priority: .userInitiated) {
+                () -> (TaskContextNote.Note?, ContextNoteContent?, [MarkdownBodyBlock], [[MarkdownBodyBlock]]) in
+                let read = TaskContextNote.read(tag: tag, scoutDirectory: directory, timeZone: parseCalendar.timeZone)
+                guard !Task.isCancelled, let read else { return (nil, nil, [], []) }
+                let content = ContextNoteContent.parse(read.body, near: near, calendar: parseCalendar)
+                return (read, content, MarkdownBodyBlock.blocks(from: content.prose),
+                        content.timeline.map { MarkdownBodyBlock.blocks(from: $0.text) })
             }
-            // A detached task is not this task's child: cancel it with this one (a new reload, the page gone).
-            let (read, blocks) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            // Cancel the detached read when this page's load is cancelled or replaced.
+            let (read, content, prose, history) = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
+            if note?.path != read?.path { carriedExpanded = false }
             note = read
-            noteBlocks = blocks
+            noteContent = content
+            proseBlocks = prose
+            timelineBlocks = history
             noteRead = true
         }
         // The action item's own links follow each reparse; the note's, each read.
@@ -215,6 +226,8 @@ struct ActionItemPage: View {
     private struct NoteKey: Equatable {
         let tag: String?
         let reload: Int
+        let near: Date
+        let calendar: Calendar
     }
 
     private struct WorkstreamKey: Equatable {
@@ -361,8 +374,16 @@ struct ActionItemPage: View {
 
     private var mainColumn: some View {
         VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
-            if !task.body.isEmpty {
-                TaskBodyView(rawBody: task.body)
+            let summary = ActionItemSummary.parse(task.body)
+            if !summary.lede.isEmpty {
+                InlineMarkdownText(summary.lede)
+                    .dsReading(TaskBodyView.lede, lineHeight: TaskBodyView.ledeLineHeight)
+                    .foregroundStyle(DS.Ink.p1)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let content = noteContent, !content.keyFacts.isEmpty {
+                keyFactsGrid(content.keyFacts)
             }
             if !task.details.isEmpty {
                 TaskDetailsView(details: task.details)
@@ -408,8 +429,15 @@ struct ActionItemPage: View {
             .padding(.bottom, 10)
             .overlay(alignment: .bottom) { EditorialRule() }
             if note != nil {
-                // The prototype's `.te p`: the note reads at the size of the page's text, not a card's.
-                MarkdownBodyView(blocks: noteBlocks, reading: .page)
+                if let content = noteContent {
+                    if !content.timeline.isEmpty { contextTimeline(content) }
+                    if !proseBlocks.isEmpty {
+                        MarkdownBodyView(blocks: proseBlocks, reading: .page)
+                    }
+                    if !content.carried.isEmpty {
+                        carriedDetail(content.carried)
+                    }
+                }
             } else if noteRead {
                 Text("This action item has no context note yet.")
                     .dsFont(.headline, .serif)
@@ -419,6 +447,143 @@ struct ActionItemPage: View {
         // The prototype's `.notebox { padding: 16px 18px }`.
         .padding(.horizontal, 2)
         .editorialCard(padding: 16, cornerRadius: 12)
+    }
+
+    /// The main column's prototype `.facts`, separate from the rail's one-column Details.
+    private func keyFactsGrid(_ facts: [ContextNoteContent.KeyFact]) -> some View {
+        VStack(spacing: 1) {
+            ForEach(Array(stride(from: 0, to: facts.count, by: 3)), id: \.self) { start in
+                HStack(alignment: .top, spacing: 1) {
+                    ForEach(0..<3, id: \.self) { column in
+                        VStack(alignment: .leading, spacing: 2) {
+                            if start + column < facts.count {
+                                let fact = facts[start + column]
+                                Text(fact.label)
+                                    .font(DS.font(.caption2))
+                                    .foregroundStyle(DS.Ink.p3)
+                                InlineMarkdownText(fact.value)
+                                    .font(DS.font(.label, weight: .medium))
+                                    .foregroundStyle(DS.Ink.p1)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(DS.Paper.raised)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .background(DS.Rule.soft)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).stroke(DS.Rule.soft, lineWidth: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Key facts")
+        .accessibilityIdentifier("context-key-facts")
+    }
+
+    private static let timelineReading = MarkdownBodyView.Reading(
+        text: .body, lineHeight: 1.55, fullInk: true, heading: .headline, itemSpacing: 6)
+
+    struct TimelineMarker: View {
+        let isLatest: Bool
+
+        var fill: Color { isLatest ? DS.Accent.fill : DS.Paper.raised }
+        var stroke: Color { isLatest ? DS.Accent.fill : DS.Rule.hard }
+
+        var body: some View {
+            Circle()
+                .fill(fill)
+                .overlay { Circle().stroke(stroke, lineWidth: 2) }
+                .frame(width: 12, height: 12)
+                .padding(.top, 5)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(isLatest ? "Newest timeline entry" : "Earlier timeline entry")
+        }
+    }
+
+    /// `.tl` and `.te`: one rule, metadata above paragraphs, all entries retained.
+    private func contextTimeline(_ content: ContextNoteContent) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(content.timeline.enumerated()), id: \.element.sourceOrder) { index, entry in
+                HStack(alignment: .top, spacing: 14) {
+                    TimelineMarker(isLatest: index == 0)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(timelineWhen(entry))
+                                .font(DS.font(.caption2, .mono, weight: .medium))
+                                .foregroundStyle(DS.Ink.p2)
+                                .accessibilityIdentifier("timeline-when-\(entry.sourceOrder)")
+                            if let run = entry.run {
+                                Text(run)
+                                    .font(DS.font(.micro, weight: .medium))
+                                    .foregroundStyle(DS.Ink.p2)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(DS.Paper.sunk, in: RoundedRectangle(cornerRadius: 4))
+                                    .accessibilityIdentifier("timeline-kind-\(entry.sourceOrder)")
+                            }
+                        }
+                        if index < timelineBlocks.count {
+                            MarkdownBodyView(blocks: timelineBlocks[index], reading: Self.timelineReading)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.bottom, 16)
+            }
+        }
+        .background {
+            Rectangle().fill(DS.Rule.soft).frame(width: 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 5)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func timelineWhen(_ entry: ContextNoteContent.Entry) -> String {
+        let day = PageDates.template("dMMM", entry.date, calendar: calendar, locale: locale)
+        return entry.time.map { "\(day) \($0)" } ?? day
+    }
+
+    private func carriedDetail(_ passages: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { carriedExpanded.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: carriedExpanded ? "chevron.down" : "chevron.right")
+                        .font(DS.font(.caption2, weight: .medium))
+                        .foregroundStyle(DS.Ink.p3)
+                        .accessibilityHidden(true)
+                    Text("Carried detail (\(passages.count) older entries moved from the daily file)")
+                        .font(DS.font(.body))
+                        .foregroundStyle(DS.Ink.p2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plainHit)
+            .accessibilityValue(carriedExpanded ? "Expanded" : "Collapsed")
+            if carriedExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(passages.enumerated()), id: \.offset) { _, passage in
+                        InlineMarkdownText(passage)
+                            .dsFont(.body, .serif)
+                            .foregroundStyle(DS.Ink.p2)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+            }
+        }
+        .background(DS.Paper.base, in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).stroke(DS.Rule.soft, lineWidth: 1) }
     }
 
     private var comments: some View {

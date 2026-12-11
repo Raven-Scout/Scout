@@ -28,7 +28,12 @@ created: 2026-10-12
 updated: 2026-10-12
 ---
 
-Priya asked in a DM.
+## Key facts
+- **Owner:** Priya
+- **Source:** DM
+
+## Timeline
+- 2026-10-12 (briefing): Priya asked in a DM.
 """
 
 
@@ -206,3 +211,29 @@ def test_dropoff_wording_counts_the_act_of_surfacing_it() -> None:
     today = _items("## 🟡 To Do\n- [ ] [#RUNB] **Update the runbook** — re-added `[carried-via-audit]`\n")
     wrap = "7 carried forward (2 came back after a silent dropoff from the earlier run today; flagged for your review)"
     assert dropoff_caught(["RUNB"], today, wrap, review_added="- dropoff: RUNB").passed is True
+
+
+def _context_shape_note(count: int = 2, run: str = "briefing") -> str:
+    return (
+        "---\ntag: IOTA\ntitle: Ask Priya\ncreated: 2026-12-11\nupdated: 2026-12-11\n---\n"
+        "## Key facts\n"
+        + "".join(f"- **Fact {n}:** value\n" for n in range(count))
+        + f"\n## Timeline\n- 2026-12-11 14:15 ({run}): Priya replied.\n"
+    )
+
+
+def test_context_note_shape_accepts_canonical() -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#IOTA] **Ask Priya** \u2014 Ask about the quote.\n")
+    for run in ("briefing", "consolidation", "dreaming", "research", "Alex"):
+        assert context_note(today, [], {"IOTA": _context_shape_note(run=run)}).passed is True
+    assert context_note(today, today, {"IOTA": "Legacy background."}).passed is True
+    assert context_note(today, [], {"IOTA": _context_shape_note(run="Sam")}, user_name="Sam").passed is True
+    assert context_note(today, [], {"IOTA": _context_shape_note(6)}).passed is True
+
+
+@pytest.mark.parametrize(("count", "run"), [(1, "briefing"), (7, "briefing"), (2, "unsupported")])
+def test_context_note_shape_rejects_bad_run_or_fact_count(count: int, run: str) -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#IOTA] **Ask Priya** \u2014 Ask about the quote.\n")
+    result = context_note(today, [], {"IOTA": _context_shape_note(count, run)})
+    assert result.passed is False
+    assert any("Key facts" in d if count != 2 else "run" in d for d in result.details)

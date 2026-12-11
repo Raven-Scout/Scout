@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import date
 
 from scout.action_items import stale
 from scout.action_items.budget import Budget, measure, sub_bullet_groups
@@ -52,8 +53,46 @@ def _frontmatter_keys(text: str) -> set[str]:
     return {ln.split(":", 1)[0].strip() for ln in m.group(1).splitlines() if ":" in ln} if m else set()
 
 
+def _context_shape(text: str, user_name: str) -> list[str]:
+    """Score newly authored notes only. Legacy notes remain valid input to the readers."""
+    sections: dict[str, list[str]] = {}
+    section = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+            sections.setdefault(section, [])
+        elif line.strip():
+            sections.setdefault(section, []).append(line)
+    problems = []
+    facts = sections.get("Key facts", [])
+    if not 2 <= len(facts) <= 6 or any(not re.fullmatch(r"- \*\*[^:*]+:\*\* .+", line) for line in facts):
+        problems.append("Key facts needs 2 to 6 label/value bullets")
+    timeline = sections.get("Timeline", [])
+    if not timeline:
+        problems.append("Timeline needs dated entries")
+    allowed = {"briefing", "consolidation", "dreaming", "research", user_name}
+    for line in timeline:
+        match = re.fullmatch(r"- (\d{4}-\d{2}-\d{2})(?: ([0-2]\d:[0-5]\d))? \(([^)]+)\): .+", line)
+        if match is None:
+            problems.append("Timeline needs a date, optional real HH:MM and run")
+            continue
+        try:
+            date.fromisoformat(match[1])
+            if match[2] and int(match[2][:2]) > 23:
+                raise ValueError("hour")
+        except ValueError:
+            problems.append("Timeline has an invalid date or time")
+        if match[3] not in allowed:
+            problems.append(f"Timeline has unsupported run {match[3]}")
+    return problems
+
+
 def context_note(
-    today: Sequence[ActionItem] | None, yesterday: Sequence[ActionItem], notes: Mapping[str, str | None]
+    today: Sequence[ActionItem] | None,
+    yesterday: Sequence[ActionItem],
+    notes: Mapping[str, str | None],
+    *,
+    user_name: str = "Alex",
 ) -> CheckResult:
     if today is None:
         return CheckResult("context_note", None, ("missing_output",))
@@ -68,6 +107,8 @@ def context_note(
         missing = [k for k in NOTE_KEYS if k not in _frontmatter_keys(text)]
         if missing:
             problems.append(f"{tag}: note missing frontmatter {', '.join(missing)}")
+        else:
+            problems.extend(f"{tag}: {problem}" for problem in _context_shape(text, user_name))
     return CheckResult("context_note", not problems, tuple(problems))
 
 
