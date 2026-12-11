@@ -222,6 +222,37 @@ struct ActionItemKeyTests {
         #expect(BriefingLinkRoute.route(for: "projects/XI7391", in: day) == .note("projects/XI7391"))
     }
 
+    /// A link to a dated meeting file the vault has opens the meeting, named by its series until the page reads
+    /// the title; one the vault lacks, or one that names no date, is a note, and only a dated one is looked up.
+    @Test func aLinkToAMeetingFileOpensTheMeeting() throws {
+        let path = "knowledge-base/work/meetings/platform-standup/2026-12-08.md"
+        var asked: [String] = []
+        let route = BriefingLinkRoute.route(for: "platform-standup/2026-12-08", in: [],
+                                            resolveMeeting: { asked.append($0); return path })
+        guard case .meeting(let ref) = route else {
+            Issue.record("\(route) is not a meeting")
+            return
+        }
+        #expect(ref.target == "platform-standup/2026-12-08")
+        #expect(ref.name == "platform-standup")
+        #expect(ref.date == "2026-12-08")
+        #expect(ref.time == nil && ref.status == nil)
+        #expect(asked == ["platform-standup/2026-12-08"])
+        #expect(BriefingLinkRoute.route(for: "platform-standup/2026-12-08", in: [], resolveMeeting: { _ in nil })
+                == .note("platform-standup/2026-12-08"))
+        asked = []
+        #expect(BriefingLinkRoute.route(for: "people/priya", in: [], resolveMeeting: { asked.append($0); return path })
+                == .note("people/priya"))
+        #expect(asked.isEmpty, "an undated link was looked up")
+        // A context note stays the action item's, whatever the resolver says.
+        let day = try sections(Self.crossRefDay)
+        guard case .item = BriefingLinkRoute.route(for: "action-items/context/XI7391", in: day,
+                                                    resolveMeeting: { _ in path }) else {
+            Issue.record("a context note link became a meeting")
+            return
+        }
+    }
+
     /// A link on an action item's page to its own context note opens the note, never its own page again.
     @Test func aLinkToThePagesOwnContextNoteIsANote() throws {
         let day = try sections(Self.crossRefDay)

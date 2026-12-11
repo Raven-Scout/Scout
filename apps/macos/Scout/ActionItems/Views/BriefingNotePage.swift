@@ -14,9 +14,9 @@ import SwiftUI
 /// it names (`BriefingLinkRoute`). Esc goes back one level, from the page or from inside the rendered note
 /// (`KBReaderWebView.onEscape`).
 struct BriefingNotePage: View {
-    /// The wikilink target, as linked ("people/priya"); for a prep page, its note.
+    /// The wikilink target, as linked ("people/priya"); for a meeting, its file's target.
     let target: String
-    /// The header's title: a prep page's meeting, as its crumb names it. Nil: the note's name.
+    /// The header's title: a meeting's name, as its crumb names it. Nil: the note's name.
     var title: String? = nil
     let scoutDirectory: URL
     let crumbs: [BriefingBreadcrumb.Crumb]

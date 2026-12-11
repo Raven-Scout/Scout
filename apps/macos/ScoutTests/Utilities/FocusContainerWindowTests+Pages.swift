@@ -873,9 +873,10 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a meeting's Prep link on the rail opens its note on the stack, not in the Knowledge Base")
+    @Test("a meeting's Prep link on the rail opens the meeting on the stack, not in the Knowledge Base")
     func aMeetingPrepLinkOpensOnTheStack() async throws {
         try await KeyWindowGate.run {
+            let today = ActionItemsDay.stem(for: ActionItemsDay.today())
             let (vault, _, box) = try await pageVault("""
                 # Day
 
@@ -886,7 +887,7 @@ extension FocusContainerWindowTests {
 
                 | Time | Meeting | Prep | Status |
                 |------|---------|------|--------|
-                | 09:30 | Platform standup | [[platform-standup/2026-12-08|prep]] | upcoming |
+                | 09:30 | Platform standup | [[platform-standup/\(today)|prep]] | upcoming |
 
                 """)
             defer { vault.tearDown() }
@@ -900,7 +901,7 @@ extension FocusContainerWindowTests {
                 try await settle(100)
             }
             let dump = nodes.map(\.description).joined(separator: "\n")
-            #expect(vault.state.requestedSidebar == nil, "the prep note went to the Knowledge Base")
+            #expect(vault.state.requestedSidebar == nil, "the meeting went to the Knowledge Base")
             let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "no page:\n\(dump)")
             let onRow = nodes.filter { abs($0.frame.midY - back.frame.midY) < 6 }
                 .map { $0.label.isEmpty ? $0.value : $0.label }

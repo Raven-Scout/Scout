@@ -5,21 +5,23 @@ import SwiftUI
 /// the keys between a page and the list.
 extension ActionItemsView {
     /// The page for `route`, over the list. An action item is found again by its key on every body pass
-    /// (cheap, and it follows each reparse); a note and a prep note open as the read-only note page; the
+    /// (cheap, and it follows each reparse); a note and a meeting open as the read-only note page; the
     /// digest page draws only its frame until the day's file is read.
     @ViewBuilder
     func page(for route: BriefingRoute) -> some View {
         let sections: [ActionSection]? = {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
         }()
-        // The rail card's title, only under a prep page: no other crumb names it.
-        let meetingsTitle = stack.path.contains { $0.meeting != nil }
-            ? BriefingRail.meetingsTitle(day: displayedDate, today: now(), locale: locale, calendar: .current)
-            : ""
+        // A meeting's crumbs tell today's from another day's, by its file's date.
+        let calendar = Calendar.current
+        let today = ActionItemsDay.stem(for: now(), timeZone: calendar.timeZone)
         // The action item on top is looked up once, for its crumb and its page.
         let topKey: ActionItemKey? = { if case .item(let key) = route { return key } else { return nil } }()
         let topFound = topKey.flatMap { key in sections.flatMap(key.find(in:)) }
-        let crumbs = BriefingBreadcrumb.crumbs(stack.path, meetingsTitle: meetingsTitle) { key in
+        let crumbs = BriefingBreadcrumb.crumbs(
+            stack.path, today: today,
+            dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) }
+        ) { key in
             guard let found = key == topKey ? topFound : sections.flatMap(key.find(in:)) else { return nil }
             return (found.section.title, found.task.plainSubject)
         }
@@ -51,16 +53,11 @@ extension ActionItemsView {
                     // item out: no stack change hands the keys over, so the page slot's holder takes them here.
                     holdKeys: { pageSlotHolder.take() })
             }
-        case .note(let target), .prep(let target, _):
-            BriefingNotePage(target: target, title: route.meeting,
-                             scoutDirectory: scoutDirectory, crumbs: crumbs,
-                             onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
-                             openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
-                             onReaderEscape: { [pageSlotHolder] in
-                                 // The key came before this message: WebKit hands it round again soon.
-                                 pageSlotHolder.changeFollowsAnEarlierKey()
-                                 stack.back()
-                             })
+        case .note(let target):
+            notePage(target: target, title: nil, crumbs: crumbs)
+        case .meeting(let meeting):
+            // The note page under the meeting's name, until the meeting page lands.
+            notePage(target: meeting.target, title: meeting.name, crumbs: crumbs)
         case .digest:
             // From this pass's sections, never the rail's copy, which is refreshed a turn after the document.
             let input = DigestPageInput(sections: sections)
@@ -69,6 +66,19 @@ extension ActionItemsView {
                        onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                        openPage: openPage)
         }
+    }
+
+    /// The read-only note page for `target`, titled `title` (nil: the note's name).
+    private func notePage(target: String, title: String?, crumbs: [BriefingBreadcrumb.Crumb]) -> some View {
+        BriefingNotePage(target: target, title: title,
+                         scoutDirectory: scoutDirectory, crumbs: crumbs,
+                         onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
+                         openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
+                         onReaderEscape: { [pageSlotHolder] in
+                             // The key came before this message: WebKit hands it round again soon.
+                             pageSlotHolder.changeFollowsAnEarlierKey()
+                             stack.back()
+                         })
     }
 
     /// What a page says when its key finds no action item: on today "#XI7391 is not in today's file." (an
@@ -102,7 +112,10 @@ extension ActionItemsView {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return [] }
         }()
         let current: ActionItemKey? = { if case .item(let key)? = stack.top { return key } else { return nil } }()
-        push(BriefingLinkRoute.route(for: target, in: sections, onPageOf: current))
+        push(BriefingLinkRoute.route(for: target, in: sections, onPageOf: current,
+                                     resolveMeeting: { [scoutDirectory] in
+                                         MeetingsCatalog.resolve($0, scoutDirectory: scoutDirectory)
+                                     }))
     }
 
     /// Opens `route` over the current page. An action item key that finds the action item on top already

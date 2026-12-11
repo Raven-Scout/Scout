@@ -354,7 +354,7 @@ struct ActionItemsView: View {
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         guard railContent.hasContent else { return nil }
         return BriefingRail(content: railContent, day: displayedDate, today: today(),
-                            openPrep: { push(.prep(note: $0, meeting: $1)) },
+                            openMeeting: { row in MeetingRef(row: row).map { push(.meeting($0)) } },
                             openDigestNote: openNote,
                             openDigest: { push(.digest) }, openPage: openPage)
     }

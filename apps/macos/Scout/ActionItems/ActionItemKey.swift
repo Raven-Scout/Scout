@@ -134,18 +134,25 @@ nonisolated enum BriefingLinkRoute {
     /// Where a note link opened from the Daily Briefing goes. A link to another action item's context note
     /// (`action-items/context/<TAG>`, with or without `.md`, a `|alias` or a `#heading`) is `.item` when the tag
     /// is in the day, else `.note(target)` (the note page then falls back to Obsidian: context notes are
-    /// outside the knowledge-base index). Any other target is `.note(target)`.
+    /// outside the knowledge-base index). A target whose last component is a date and that `resolveMeeting`
+    /// finds (`MeetingsCatalog.resolve`, a few file checks) is `.meeting`, named by its series slug until the
+    /// page reads the title; only such a target is looked up. Any other target is `.note(target)`.
     ///
     /// `onPageOf`: the action item whose page the link is on. A link to its own context note (the engine writes
     /// one on the action item's line) is `.note(target)`: its page is the one showing.
-    static func route(for target: String, in sections: [ActionSection], onPageOf current: ActionItemKey? = nil)
-        -> BriefingRoute {
-        guard let tag = contextNoteTag(target),
-              current?.tag.map({ $0.caseInsensitiveCompare(tag) != .orderedSame }) ?? true,
-              let key = ActionItemKey.tagged(tag, in: sections) else {
-            return .note(target)
+    static func route(for target: String, in sections: [ActionSection], onPageOf current: ActionItemKey? = nil,
+                      resolveMeeting: (String) -> String? = { _ in nil }) -> BriefingRoute {
+        if let tag = contextNoteTag(target) {
+            guard current?.tag.map({ $0.caseInsensitiveCompare(tag) != .orderedSame }) ?? true,
+                  let key = ActionItemKey.tagged(tag, in: sections) else {
+                return .note(target)
+            }
+            return .item(key)
         }
-        return .item(key)
+        if let slug = MeetingRef.seriesSlug(target), resolveMeeting(target) != nil {
+            return .meeting(MeetingRef(target: target, name: slug, time: nil, status: nil))
+        }
+        return .note(target)
     }
 
     /// "action-items/context/XI7391.md|why" -> "XI7391"; nil for any other target.

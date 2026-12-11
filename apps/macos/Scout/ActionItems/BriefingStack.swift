@@ -5,15 +5,9 @@ nonisolated enum BriefingRoute: Hashable, Sendable {
     case item(ActionItemKey)
     /// A wikilink target or a vault-relative path, resolved by the note page.
     case note(String)
-    /// A rail meeting row's prep note, drawn by the note page.
-    case prep(note: String, meeting: String)
+    /// A meeting file: a rail row's Prep link, or a link to a dated meeting file.
+    case meeting(MeetingRef)
     case digest
-
-    /// A prep note's meeting, which its page is titled with.
-    var meeting: String? {
-        if case .prep(_, let meeting) = self { return meeting }
-        return nil
-    }
 }
 
 /// The pages open over the Daily Briefing list, bottom first. Empty: the list shows.
@@ -97,14 +91,31 @@ nonisolated enum BriefingBreadcrumb {
         let target: Target?
     }
 
-    /// "Daily Briefing", then per route: an item adds its section title, then its title; a note its name;
-    /// a prep note `meetingsTitle` (the rail card's title, "Meetings today" or "Meetings on 8 Dec"; not a
-    /// link), then the meeting's name; the digest "Scout Digest".
-    /// The section and "Meetings today" say where the first page came from, so only the first page adds
-    /// them, as the prototype's trail does. The last crumb is never a link.
-    static func crumbs(_ path: [BriefingRoute], meetingsTitle: String = "Meetings today",
+    /// Where the pages were opened from: the first crumb, a link back to it.
+    enum Root: Equatable {
+        case dailyBriefing, meetings
+
+        var label: String {
+            switch self {
+            case .dailyBriefing: "Daily Briefing"
+            case .meetings: "Meetings"
+            }
+        }
+    }
+
+    /// The root, then per route: an item adds its section title, then its title; a note its name; the digest
+    /// "Scout Digest"; a meeting, as the prototype's `crumbs()`:
+    /// - first on the stack, from the Daily Briefing: a meeting of `today` adds "Meetings today", then its name;
+    ///   a meeting of another day its name, then `dayLabel(date)`;
+    /// - first on the stack, from Meetings: its name, then "Today" or `dayLabel(date)`;
+    /// - deeper (opened from a link on another page), or a meeting whose target names no date: its name.
+    ///
+    /// The section, "Meetings today" and a meeting's name before its day say where the first page came from,
+    /// so only the first page adds them, and they are never links. The last crumb is never a link.
+    static func crumbs(_ path: [BriefingRoute], root: Root = .dailyBriefing, today: String? = nil,
+                       dayLabel: (String) -> String = { $0 },
                        itemTitle: (ActionItemKey) -> (section: String, title: String)?) -> [Crumb] {
-        var crumbs = [Crumb(label: "Daily Briefing", target: .list)]
+        var crumbs = [Crumb(label: root.label, target: .list)]
         for (depth, route) in path.enumerated() {
             let target: Crumb.Target? = depth == path.count - 1 ? nil : .depth(depth)
             switch route {
@@ -116,14 +127,33 @@ nonisolated enum BriefingBreadcrumb {
                 crumbs.append(Crumb(label: titled?.title ?? key.subject, target: target))
             case .note(let note):
                 crumbs.append(Crumb(label: noteName(note), target: target))
-            case .prep(_, let meeting):
-                if depth == 0 { crumbs.append(Crumb(label: meetingsTitle, target: nil)) }
-                crumbs.append(Crumb(label: meeting, target: target))
+            case .meeting(let meeting):
+                guard depth == 0, let date = meeting.date else {
+                    crumbs.append(Crumb(label: meeting.name, target: target))
+                    continue
+                }
+                let isToday = date == today
+                switch root {
+                case .dailyBriefing where isToday:
+                    crumbs.append(Crumb(label: "Meetings today", target: nil))
+                    crumbs.append(Crumb(label: meeting.name, target: target))
+                case .dailyBriefing, .meetings:
+                    crumbs.append(Crumb(label: meeting.name, target: nil))
+                    crumbs.append(Crumb(label: isToday ? "Today" : dayLabel(date), target: target))
+                }
             case .digest:
                 crumbs.append(Crumb(label: "Scout Digest", target: target))
             }
         }
         return crumbs
+    }
+
+    /// A meeting's day for its crumb: "Mon, Dec 7" for en_US ("EEEMMMd", in the reader's locale). A string that
+    /// is not a `yyyy-MM-dd` day comes back as it is.
+    @MainActor
+    static func meetingDay(_ date: String, calendar: Calendar, locale: Locale) -> String {
+        guard let day = ActionItemsDay.date(fromStem: date, timeZone: calendar.timeZone) else { return date }
+        return PageDates.template("EEEMMMd", day, calendar: calendar, locale: locale)
     }
 
     /// "people/priya#Role" -> "priya"; "Platform auth.md" -> "Platform auth".

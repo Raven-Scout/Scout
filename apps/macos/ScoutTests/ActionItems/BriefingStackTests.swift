@@ -147,19 +147,130 @@ struct BriefingStackTests {
         #expect(crumbs.map(\.target) == [.list, nil])
     }
 
-    @Test func prepCrumbs() {
-        let crumbs = BriefingBreadcrumb.crumbs(
-            [.prep(note: "platform-standup/2026-12-08", meeting: "Platform standup")], itemTitle: titles)
+    // MARK: A meeting's crumbs: the prototype's `crumbs()`
+
+    private let standup = MeetingRef(target: "platform-standup/2026-12-08", name: "Platform standup",
+                                     time: "09:30", status: "upcoming")
+    private let earlierStandup = MeetingRef(target: "platform-standup/2026-12-07", name: "Platform standup",
+                                            time: "09:30", status: "done")
+
+    private func meetingCrumbs(_ path: [BriefingRoute],
+                               root: BriefingBreadcrumb.Root = .dailyBriefing) -> [BriefingBreadcrumb.Crumb] {
+        BriefingBreadcrumb.crumbs(path, root: root, today: "2026-12-08", dayLabel: { _ in "Mon 7 Dec" },
+                                  itemTitle: titles)
+    }
+
+    @Test func meetingFromTheBriefingToday() {
+        let crumbs = meetingCrumbs([.meeting(standup)])
         #expect(crumbs.map(\.label) == ["Daily Briefing", "Meetings today", "Platform standup"])
         #expect(crumbs.map(\.target) == [.list, nil, nil])
     }
 
-    /// On an earlier day the crumb names the meetings as the rail's card does.
-    @Test func prepCrumbsOnAnEarlierDayFollowTheRail() {
-        let crumbs = BriefingBreadcrumb.crumbs(
-            [.prep(note: "platform-standup/2026-12-08", meeting: "Platform standup")],
-            meetingsTitle: "Meetings on 8 Dec", itemTitle: titles)
-        #expect(crumbs.map(\.label) == ["Daily Briefing", "Meetings on 8 Dec", "Platform standup"])
+    @Test func meetingFromTheBriefingOnAnEarlierDay() {
+        let crumbs = meetingCrumbs([.meeting(earlierStandup)])
+        #expect(crumbs.map(\.label) == ["Daily Briefing", "Platform standup", "Mon 7 Dec"])
+        #expect(crumbs.map(\.target) == [.list, nil, nil])
+    }
+
+    @Test func meetingFromTheMeetingsPageToday() {
+        let crumbs = meetingCrumbs([.meeting(standup)], root: .meetings)
+        #expect(crumbs.map(\.label) == ["Meetings", "Platform standup", "Today"])
+        #expect(crumbs.map(\.target) == [.list, nil, nil])
+    }
+
+    @Test func meetingFromTheMeetingsPageOnAnEarlierDay() {
+        let crumbs = meetingCrumbs([.meeting(earlierStandup)], root: .meetings)
+        #expect(crumbs.map(\.label) == ["Meetings", "Platform standup", "Mon 7 Dec"])
+        #expect(crumbs.map(\.target) == [.list, nil, nil])
+    }
+
+    @Test func noteOverAMeeting() {
+        let crumbs = meetingCrumbs([.meeting(standup), .note("people/priya")], root: .meetings)
+        #expect(crumbs.map(\.label) == ["Meetings", "Platform standup", "Today", "priya"])
+        #expect(crumbs.map(\.target) == [.list, nil, .depth(0), nil])
+    }
+
+    /// A meeting opened from a link on another page adds only its name, a link while a page is over it.
+    @Test func aMeetingOverANoteAddsItsName() {
+        let crumbs = meetingCrumbs([.note("people/priya"), .meeting(earlierStandup), .note("people/sam")])
+        #expect(crumbs.map(\.label) == ["Daily Briefing", "priya", "Platform standup", "sam"])
+        #expect(crumbs.map(\.target) == [.list, .depth(0), .depth(1), nil])
+    }
+
+    /// A prep link that names no dated file has no day: its crumb is its name, as a note's is.
+    @Test func anUndatedMeetingIsNamedOnly() {
+        let undated = MeetingRef(target: "notes/kickoff", name: "Kickoff", time: nil, status: nil)
+        #expect(meetingCrumbs([.meeting(undated)]).map(\.label) == ["Daily Briefing", "Kickoff"])
+        #expect(meetingCrumbs([.meeting(undated)], root: .meetings).map(\.label) == ["Meetings", "Kickoff"])
+    }
+
+    @Test func theRootsAreNamed() {
+        #expect(BriefingBreadcrumb.Root.dailyBriefing.label == "Daily Briefing")
+        #expect(BriefingBreadcrumb.Root.meetings.label == "Meetings")
+    }
+
+    /// The day follows the reader's locale; the calendar's zone, not the machine's, names the day.
+    @MainActor @Test func aMeetingDayIsShortAndLocal() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Prague"))
+        #expect(BriefingBreadcrumb.meetingDay("2026-12-07", calendar: calendar, locale: Locale(identifier: "en_US"))
+                == "Mon, Dec 7")
+        #expect(BriefingBreadcrumb.meetingDay("2026-12-07", calendar: calendar, locale: Locale(identifier: "en_GB"))
+                == "Mon 7 Dec")
+        #expect(BriefingBreadcrumb.meetingDay("not-a-day", calendar: calendar, locale: Locale(identifier: "en_US"))
+                == "not-a-day")
+    }
+
+    @Test func aMeetingRefReadsItsDate() {
+        func date(_ target: String) -> String? {
+            MeetingRef(target: target, name: "x", time: nil, status: nil).date
+        }
+        #expect(date("platform-standup/2026-12-08") == "2026-12-08")
+        #expect(date("notes/kickoff") == nil)
+        #expect(date("knowledge-base/work/meetings/platform-standup/2026-12-08.md") == "2026-12-08")
+        #expect(date("platform-standup/2026-12-08.MD|prep") == "2026-12-08")
+        #expect(date("platform-standup/2026-12-08#Notes") == "2026-12-08")
+        #expect(date("platform-standup/2026-1-08") == nil)
+    }
+
+    @Test func aRailRowWithPrepHasARef() throws {
+        let row = MeetingRow(id: 0, time: "09:30", name: "**Platform** standup",
+                             prepNote: "platform-standup/2026-12-08", status: "upcoming")
+        let ref = try #require(MeetingRef(row: row))
+        #expect(ref.target == "platform-standup/2026-12-08")
+        #expect(ref.name == "Platform standup")
+        #expect(ref.time == "09:30")
+        #expect(ref.status == "upcoming")
+        #expect(ref.date == "2026-12-08")
+    }
+
+    @Test func aRowWithoutPrepHasNoRef() {
+        let row = MeetingRow(id: 0, time: "09:30", name: "Platform standup", prepNote: nil, status: "upcoming")
+        #expect(MeetingRef(row: row) == nil)
+    }
+
+    /// A run that rewrites the day's file while a meeting page is open changes the rail row's Status (and
+    /// maybe its time); the page stays the same page, with its drafts.
+    @MainActor @Test func aRailRowWhoseStatusChangesKeepsTheOpenMeetingPage() throws {
+        let before = MeetingRow(id: 0, time: "09:30", name: "Platform standup",
+                                prepNote: "platform-standup/2026-12-08", status: "upcoming")
+        let after = MeetingRow(id: 0, time: "09:45", name: "Platform standup",
+                               prepNote: "platform-standup/2026-12-08", status: "done")
+        let open = BriefingRoute.meeting(try #require(MeetingRef(row: before)))
+        let rewritten = BriefingRoute.meeting(try #require(MeetingRef(row: after)))
+        var stack = BriefingStack()
+        stack.push(open)
+        let page = stack.topID
+        stack.push(rewritten)
+        #expect(stack.topID == page)
+        #expect(stack.path.count == 1)
+        let drafts = PageDrafts()
+        drafts.set("half", .comment, on: open)
+        drafts.prune(keeping: stack.path)
+        #expect(drafts.text(.comment, on: rewritten) == "half")
+        // Another meeting file is another page.
+        stack.push(.meeting(earlierStandup))
+        #expect(stack.topID != page)
     }
 
     @Test func noteNames() {

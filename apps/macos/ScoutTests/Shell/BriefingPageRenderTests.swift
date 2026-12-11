@@ -247,14 +247,18 @@ struct BriefingPageRenderTests {
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
     }
 
+    /// Today's meeting: its crumbs say so. The body is the note page until the meeting page lands.
     @Test func aPrepNoteShowsItsPage() async throws {
         let vault = try await vault(); defer { vault.tearDown() }
+        let today = ActionItemsDay.stem(for: ActionItemsDay.today())
         let folder = vault.root.appendingPathComponent("knowledge-base/platform-standup")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "---\ntype: meeting\nupdated: 2026-12-08\n---\nAsk Alex about PROJ-1234.\n"
-            .write(to: folder.appendingPathComponent("2026-12-08.md"), atomically: true, encoding: .utf8)
+            .write(to: folder.appendingPathComponent("\(today).md"), atomically: true, encoding: .utf8)
         await vault.state.knowledgeBaseService.reparseAndWait()
-        let nodes = await nodes(vault, route: .prep(note: "platform-standup/2026-12-08", meeting: "Platform standup"))
+        let ref = MeetingRef(target: "platform-standup/\(today)", name: "Platform standup", time: "09:30",
+                             status: "upcoming")
+        let nodes = await nodes(vault, route: .meeting(ref))
         let dump = nodes.map(\.description).joined(separator: "\n")
         let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
             .map { $0.label.isEmpty ? $0.value : $0.label }
@@ -265,6 +269,21 @@ struct BriefingPageRenderTests {
         #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Platform standup" }, "\(dump)")
         #expect(linkRow("Open in Knowledge Base", in: nodes) != nil, "\(dump)")
         #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+    }
+
+    /// A meeting of another day: its name, then its day in the reader's locale, as the prototype's trail.
+    @Test func anEarlierMeetingIsNamedByItsDay() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let ref = MeetingRef(target: "platform-standup/2026-12-07", name: "Platform standup", time: "09:30",
+                             status: "done")
+        let nodes = await nodes(vault, route: .meeting(ref))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
+            .map { $0.label.isEmpty ? $0.value : $0.label }
+        let daily = try #require(crumbs.firstIndex(of: "Daily Briefing"), "\(dump)")
+        let name = try #require(crumbs[daily...].firstIndex(of: "Platform standup"), "\(dump)")
+        #expect(crumbs[name...].contains("Mon, Dec 7"), "\(dump)")
+        #expect(!crumbs.contains("Meetings today"), "\(dump)")
     }
 
     /// A link to the context note of an action item the day lacks: context notes are outside the knowledge

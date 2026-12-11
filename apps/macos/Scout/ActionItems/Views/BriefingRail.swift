@@ -52,8 +52,8 @@ struct BriefingRail: View {
     /// The day on screen and today, for the meetings card's title.
     var day: Date = Date()
     var today: Date = Date()
-    /// A meeting's prep note, with the meeting's name: opens on the Daily Briefing's page stack.
-    let openPrep: (_ note: String, _ meeting: String) -> Void
+    /// A meeting row with a Prep link: opens the meeting on the Daily Briefing's page stack.
+    let openMeeting: (MeetingRow) -> Void
     /// A digest row's note: opens on the Daily Briefing's page stack.
     let openDigestNote: (String) -> Void
     /// The digest page.
@@ -64,23 +64,23 @@ struct BriefingRail: View {
     @Environment(\.locale) private var locale
 
     init(content: Content, day: Date = Date(), today: Date = Date(),
-         openPrep: @escaping (_ note: String, _ meeting: String) -> Void,
+         openMeeting: @escaping (MeetingRow) -> Void,
          openDigestNote: @escaping (String) -> Void, openDigest: @escaping () -> Void,
          openPage: @escaping (SidebarItem) -> Void = { _ in }) {
         self.content = content
         self.day = day
         self.today = today
-        self.openPrep = openPrep
+        self.openMeeting = openMeeting
         self.openDigestNote = openDigestNote
         self.openDigest = openDigest
         self.openPage = openPage
     }
 
     init(meetings: ActionSection?, digest: ActionSection?, day: Date = Date(), today: Date = Date(),
-         openPrep: @escaping (_ note: String, _ meeting: String) -> Void, openDigestNote: @escaping (String) -> Void,
+         openMeeting: @escaping (MeetingRow) -> Void, openDigestNote: @escaping (String) -> Void,
          openDigest: @escaping () -> Void) {
-        self.init(content: Content(meetings: meetings, digest: digest), day: day, today: today, openPrep: openPrep,
-                  openDigestNote: openDigestNote, openDigest: openDigest)
+        self.init(content: Content(meetings: meetings, digest: digest), day: day, today: today,
+                  openMeeting: openMeeting, openDigestNote: openDigestNote, openDigest: openDigest)
     }
 
     var body: some View {
@@ -90,7 +90,7 @@ struct BriefingRail: View {
                     section: meetings,
                     tables: content.meetingTables,
                     title: Self.meetingsTitle(day: day, today: today, locale: locale, calendar: .current),
-                    openPrep: openPrep)
+                    openMeeting: openMeeting)
             }
             if let digest = content.digest, let digestContent = content.digestContent,
                Self.showsDigest(digest, content: digestContent) {
@@ -173,7 +173,8 @@ extension BriefingRail {
         /// `section.tables`, each read as meeting rows once (`Content`).
         let tables: [Content.MeetingTable]
         let title: String
-        let openPrep: (_ note: String, _ meeting: String) -> Void
+        /// A row with a Prep link: opens the meeting.
+        let openMeeting: (MeetingRow) -> Void
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -215,8 +216,8 @@ extension BriefingRail {
                         .foregroundStyle(DS.Ink.p1)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        if let note = row.prepNote {
-                            Button("Prep") { openPrep(note, ActionItemsParser.plainSubject(row.name)) }
+                        if row.prepNote != nil {
+                            Button("Prep") { openMeeting(row) }
                                 .buttonStyle(.ds(.link, size: .small))
                                 .help("Open the prep note")
                                 .accessibilityLabel("Prep for \(ActionItemsParser.plainSubject(row.name))")

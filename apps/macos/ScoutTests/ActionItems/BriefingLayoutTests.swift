@@ -102,7 +102,7 @@ struct BriefingLayoutTests {
     }
 
     private static func rail(meetings: ActionSection?, digest: ActionSection?) -> BriefingRail {
-        BriefingRail(meetings: meetings, digest: digest, openPrep: { _, _ in }, openDigestNote: { _ in },
+        BriefingRail(meetings: meetings, digest: digest, openMeeting: { _ in }, openDigestNote: { _ in },
                      openDigest: {})
     }
 
