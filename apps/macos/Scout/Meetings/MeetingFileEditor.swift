@@ -53,6 +53,9 @@ final class MeetingFileEditor {
     private let drafts: KBDraftStore
     private let idle: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
+    /// How long nothing is typed before what an open edit wrote is committed (`commitIdle`).
+    private let commitIdle: Duration
+    private let commitSleep: @Sendable (Duration) async throws -> Void
 
     private(set) var text = ""
     /// Reparsed on load and on `endEdit`, never per keystroke (see the type's comment).
@@ -93,21 +96,37 @@ final class MeetingFileEditor {
     @ObservationIgnored private var saveWanted = false
     /// A save wrote the file without committing it (an edit was open): the edit's end commits it.
     @ObservationIgnored private var uncommitted = false
+    /// The bytes the last uncommitted write put in the file: the commit is made only while the file still holds
+    /// exactly these (`KnowledgeBaseFileWriter.commit(fileURL:label:written:)`).
+    @ObservationIgnored private var written: String?
+    /// Commits what an open edit wrote once nothing has been typed for `commitIdle`.
+    @ObservationIgnored private var commitTask: Task<Void, Never>?
+    /// The last commit of what this editor wrote failed; cleared by the next commit that lands or is skipped.
+    @ObservationIgnored private(set) var commitFailed = false
     /// An edit ended, or a flush asked: the next save commits, or, with nothing to save, a commit runs alone.
     @ObservationIgnored private var commitWanted = false
 
     /// `label` names the commit: "platform-standup/2026-12-08" commits as "app: edit platform-standup/2026-12-08"
     /// (`KnowledgeBaseFileWriter.performSave`).
+    /// `commitIdle`: while an edit stays open, what it wrote is committed once nothing has been typed for this
+    /// long, so a burst of note-taking is one commit and the vault is not left dirty for a whole meeting.
     init(fileURL: URL, label: String, writer: KnowledgeBaseFileWriter, drafts: KBDraftStore,
          idle: Duration = .seconds(2),
-         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         commitIdle: Duration = .seconds(30),
+         commitSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.fileURL = fileURL.resolvingSymlinksInPath()
         self.label = label
         self.writer = writer
         self.drafts = drafts
         self.idle = idle
         self.sleep = sleep
+        self.commitIdle = commitIdle
+        self.commitSleep = commitSleep
     }
+
+    /// Written text whose commit is still to be made (or failed): Quit says it is saved, not lost.
+    var hasUncommittedWrite: Bool { uncommitted }
 
     /// Unsaved text: typed and not saved, or a held draft for a file that is missing.
     var isDirty: Bool { holdsUnshownDraft || currentDraft.isDirty }
@@ -318,15 +337,20 @@ final class MeetingFileEditor {
             self.session = .notes(edit)
         }
         guard let written else {
+            // The edit ends here: what it wrote is committed, as at any other end.
             closeSession()
             reparse()
             notice = Self.refusedNotice
+            cancelIdle()
+            commitWanted = true
+            save()
             return false
         }
         notice = nil
         text = written
         drafts.update(currentDraft, for: fileURL)
         if status != .changedOnDisk { scheduleSave() }
+        scheduleCommit()
         return true
     }
 
@@ -393,6 +417,12 @@ final class MeetingFileEditor {
             await waitForSave()
         }
     }
+
+    /// The commit wait has run and the commit it started is done. For tests, which open the wait by hand.
+    func commitWaitSettled() async {
+        await commitTask?.value
+        await waitForSave()
+    }
     #endif
 
     /// Returns when the save under way, and any already asked for behind it, is done, with how the last of
@@ -428,6 +458,21 @@ final class MeetingFileEditor {
         idleTask?.cancel()
         idleTask = nil
         idleGeneration += 1
+    }
+
+    /// Starts the commit wait again: typing restarts it, so it runs once nothing has been typed for `commitIdle`.
+    /// When it runs with written text uncommitted, that text is committed (with a save first if any is due).
+    private func scheduleCommit() {
+        commitTask?.cancel()
+        let commitSleep = commitSleep, commitIdle = commitIdle
+        commitTask = Task { [weak self] in
+            do { try await commitSleep(commitIdle) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.commitTask = nil
+            guard self.uncommitted || self.currentDraft.isDirty else { return }
+            self.commitWanted = true
+            self.save()
+        }
     }
 
     /// One save at a time; asked for during one, it runs after it. Nothing is saved while the file is missing
@@ -468,6 +513,10 @@ final class MeetingFileEditor {
                 try await writer.save(fileURL: fileURL, contents: contents, baselineContents: captured,
                                        label: label, missingIsConflict: !overwrite, commits: commits)
                 uncommitted = !commits
+                written = commits ? nil : contents
+                if commits { commitFailed = false }
+                // A write made while nothing is typed any more (the commit wait already ran) still gets its commit.
+                if !commits, commitTask == nil { scheduleCommit() }
                 lastSaveOutcome = .written
                 markSaved(contents)
             } catch KBWriterError.conflict {
@@ -481,6 +530,8 @@ final class MeetingFileEditor {
                 // A commit failure means the file itself was written, and is still not committed.
                 if case KBWriterError.commitFailed = error {
                     uncommitted = true
+                    written = contents
+                    commitFailed = true
                     lastSaveOutcome = .written
                     markSaved(contents)
                 } else {
@@ -505,19 +556,26 @@ final class MeetingFileEditor {
         }
     }
 
-    /// Commits what earlier saves wrote, in the one-save-at-a-time queue. A failure is told as a save's is; the
-    /// file stays written and `uncommitted`, so the next edit's end tries again.
+    /// Commits what earlier saves wrote, in the one-save-at-a-time queue, only while the file still holds
+    /// exactly the bytes of the last of them. When someone else wrote the file since (a run, Obsidian; a
+    /// conflict or a reload of their change), no commit is made: the file is theirs to commit, and what this
+    /// editor wrote before rides with their commit. A failure is told as a save's is; the file stays written
+    /// and `uncommitted`, so the next end, the commit wait or a flush tries again.
     private func performCommit() {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        guard let bytes = written, FileManager.default.fileExists(atPath: fileURL.path) else {
             // A run removed the file: nothing of ours is left to commit, and its removal is not ours to commit.
             uncommitted = false
+            written = nil
             return
         }
         saveTask = Task { [self, writer, fileURL, label] in
             do {
-                try await writer.commit(fileURL: fileURL, label: label)
+                try await writer.commit(fileURL: fileURL, label: label, written: bytes)
                 uncommitted = false
+                written = nil
+                commitFailed = false
             } catch {
+                commitFailed = true
                 if status != .changedOnDisk { status = .failed(KBWriterError.message(for: error)) }
             }
             saveTask = nil

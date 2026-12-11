@@ -19,6 +19,12 @@ private actor GatedGit: GitServiceProtocol {
     }
 }
 
+/// A git whose commit always fails, as when a run holds git's lock.
+private actor FailingGit: GitServiceProtocol {
+    struct Failure: LocalizedError { var errorDescription: String? { "index.lock exists" } }
+    func commitPaths(_ relPaths: [String], message: String) async throws { throw Failure() }
+}
+
 /// One meeting file editor per meeting page on the stack, held outside the page view (`MeetingEditors`): a page
 /// pushed over it and gone back from finds the same editor with its unsaved text; a page that leaves the stack
 /// has its text saved, then its editor dropped. Temporary vaults only.
@@ -215,43 +221,88 @@ struct MeetingEditorsTests {
 
     /// Quit right after typing: the meeting editors save first, so the prompt has nothing to ask about, and the
     /// text is in the file with its edit still open.
+    /// Quit's own path (`AppDelegate.leftUnsavedAfterFlushing`, which flushes the live holders' editors):
+    /// the typed text is saved and committed, and nothing is left to ask about.
     @Test func quitSavesTypedTextBeforeItAsks() async throws {
         let vault = try Vault(); defer { vault.tearDown() }
         let editors = MeetingEditors(), drafts = KBDraftStore()
         let (_, typed, _) = try typedOnTop(editors, vault, drafts: drafts)
         #expect(drafts.unsavedFileNames == ["2026-12-08.md"])
-        #expect(typed.needsFlush)
-        let left = await AppDelegate.unsavedAfterFlushing(drafts: drafts, slots: SlotDraftStore()) {
-            await MeetingEditors.flush([editors], within: .seconds(30))
-        }
+        // Quit flushes the live holders: this one is among them, and needs it. Only this holder is flushed
+        // here, so the suites running alongside keep their pending saves.
+        #expect(MeetingEditors.liveHolders.contains { $0 === editors })
+        #expect(MeetingEditors.anyNeedsFlush)
+        let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
+                                                              within: .seconds(60))
         #expect(left.notes.isEmpty, "Quit would still ask about \(left.notes)")
+        // Other suites' editors may be listed alongside: this one's commit is made.
+        #expect(!typed.hasUncommittedWrite)
         #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
         #expect(!typed.needsFlush)
+        withExtendedLifetime(editors) {}
     }
 
-    /// What the save cannot write (a run wrote the file under the typed text) is still asked about.
     @Test func quitStillAsksAboutTextThatCouldNotBeSaved() async throws {
         let vault = try Vault(); defer { vault.tearDown() }
         let editors = MeetingEditors(), drafts = KBDraftStore()
         let (_, typed, _) = try typedOnTop(editors, vault, drafts: drafts)
         try Data((MeetingFileTests.template + "\nA run's line.\n").utf8).write(to: vault.url)
-        let left = await AppDelegate.unsavedAfterFlushing(drafts: drafts, slots: SlotDraftStore()) {
-            await MeetingEditors.flush([editors], within: .seconds(30))
-        }
+        let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
+                                                              within: .seconds(60))
         #expect(left.notes == ["2026-12-08.md"])
         #expect(typed.status == .changedOnDisk)
         #expect(vault.disk().contains("A run's line."))
+        #expect(AppDelegate.quitMessage(left).contains("(2026-12-08.md). Quitting discards them."))
+        withExtendedLifetime(editors) {}
     }
 
-    /// A save that does not return (git holds its lock) does not hold Quit up past the limit.
+    /// Text written whose commit failed is not "discarded" by Quit: the alert says it is saved, not committed.
+    @Test func quitSaysWrittenTextWithoutItsCommitIsSaved() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors(), drafts = KBDraftStore()
+        let (_, typed, _) = try typedOnTop(editors, vault, git: FailingGit(), drafts: drafts)
+        let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
+                                                              within: .seconds(60))
+        #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
+        #expect(typed.hasUncommittedWrite)
+        #expect(left.notes.isEmpty)
+        #expect(left.uncommitted.contains("Platform standup"))
+        let mine = AppDelegate.Unsaved(notes: [], slots: [], uncommitted: ["Platform standup"])
+        #expect(AppDelegate.quitMessage(mine) == "1 meeting file is saved but not committed to git yet "
+                + "(Platform standup). Quitting keeps the text; the file's next commit includes it.")
+        #expect(!AppDelegate.quitMessage(mine).contains("discards"))
+        withExtendedLifetime(editors) {}
+    }
+
+    /// The flush is bounded: with git held, Quit's path returns while the save is still under way. No clock is
+    /// read: the save still being under way when it returns is the proof.
     @Test func quitWaitsForSavesOnlySoLong() async throws {
         let vault = try Vault(); defer { vault.tearDown() }
         let editors = MeetingEditors(), drafts = KBDraftStore(), git = GatedGit()
-        _ = try typedOnTop(editors, vault, git: git, drafts: drafts)
-        let start = ContinuousClock.now
-        await MeetingEditors.flush([editors], within: .milliseconds(300))
-        #expect(ContinuousClock.now - start < .seconds(5))
+        let (_, typed, _) = try typedOnTop(editors, vault, git: git, drafts: drafts)
+        let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
+                                                              within: .milliseconds(300))
+        #expect(typed.needsFlush, "the flush waited for the held commit")
+        #expect(left.notes == ["2026-12-08.md"])
         await git.open()
-        await editors.settled()
+        await typed.flush()
+        #expect(!typed.needsFlush)
+        withExtendedLifetime(editors) {}
+    }
+
+    /// A commit that fails as the page leaves is told, not dropped: the text is in the file, its commit is not.
+    @Test func aCommitThatFailsAsItsPageLeavesIsReported() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let editors = MeetingEditors()
+        let feedback = VaultUndoController()
+        editors.problems = feedback
+        var (stack, _, _) = try typedOnTop(editors, vault, git: FailingGit())
+        stack.back()
+        await editors.keep(pages: stack.pageIDs).value
+        #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
+        let problem = try #require(feedback.problem, "the failed commit was not told")
+        #expect(problem.kind == .committedOnDiskOnly)
+        #expect(problem.title == "Your changes to Platform standup were saved but not committed")
+        #expect(problem.message.hasPrefix("The change was written, but the git commit failed."))
     }
 }

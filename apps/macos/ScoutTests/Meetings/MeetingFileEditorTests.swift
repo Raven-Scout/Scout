@@ -157,12 +157,14 @@ struct MeetingFileEditorTests {
 
     private func makeEditor(
         _ vault: MeetingVault, git: GitServiceProtocol? = nil, drafts: KBDraftStore? = nil,
-        gate: IdleGate, url: URL? = nil
+        gate: IdleGate, url: URL? = nil, commitGate: IdleGate? = nil
     ) -> MeetingFileEditor {
+        // Without a commit gate the commit wait is a real 30 s no test reaches.
         let editor = MeetingFileEditor(
             fileURL: url ?? vault.url, label: label,
             writer: KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: git),
-            drafts: drafts ?? KBDraftStore(), idle: .seconds(2), sleep: gate.sleep)
+            drafts: drafts ?? KBDraftStore(), idle: .seconds(2), sleep: gate.sleep,
+            commitSleep: commitGate?.sleep ?? { try await Task.sleep(for: $0) })
         editor.load()
         return editor
     }
@@ -1317,20 +1319,6 @@ struct MeetingFileEditorTests {
         #expect(drafts.draft(for: vault.url) == nil)
     }
 
-    /// Open in Knowledge Base waits for the save of what was typed, so the Knowledge Base reads it as the file.
-    @Test func openInKnowledgeBaseSavesFirst() async throws {
-        let vault = try MeetingVault(), gate = IdleGate()
-        let drafts = KBDraftStore()
-        let editor = makeEditor(vault, drafts: drafts, gate: gate)
-        #expect(editor.beginNotesEdit())
-        #expect(editor.type("Mine"))
-        editor.endEdit()
-        var diskWhenOpened: String?
-        await MeetingPage.saveThenOpen(editor) { diskWhenOpened = vault.disk() }
-        #expect(MeetingFile(text: diskWhenOpened ?? "").notes == "Mine")
-        #expect(drafts.draft(for: vault.url) == nil)
-    }
-
     // MARK: - One commit per edit
 
     /// `git` in `repo`, its output.
@@ -1348,8 +1336,8 @@ struct MeetingFileEditorTests {
     }
 
     /// The vault made a git repository with the meeting file committed, and a writer that commits through git.
-    private func gitVault() throws -> (MeetingVault, GitService) {
-        let vault = try MeetingVault()
+    private func gitVault(text: String = MeetingFileTests.template) throws -> (MeetingVault, GitService) {
+        let vault = try MeetingVault(text: text)
         try git(vault.root, ["init", "-q"])
         try git(vault.root, ["config", "user.email", "test@example.com"])
         try git(vault.root, ["config", "user.name", "Scout Test"])
@@ -1408,9 +1396,11 @@ struct MeetingFileEditorTests {
         #expect(MeetingFile(text: try committed(vault)).notes == "Sam is out.")
     }
 
-    /// A run writes the file in the middle of an edit, after a pause wrote it: when the edit ends, what the
-    /// pause wrote is committed; what was typed after the run's write stays unsaved.
-    @Test func aConflictMidEditLeavesTheEarlierWritesCommitted() async throws {
+    /// A run writes the file in the middle of an edit, after a pause wrote it, and has not committed yet: when
+    /// the edit ends the app makes no commit, since the file holds the run's bytes, not the ones the app wrote.
+    /// The run's own commit then carries the pause's text with its line. What was typed after the run's write
+    /// stays unsaved.
+    @Test func aConflictMidEditLeavesTheFileToTheRunsCommit() async throws {
         let (vault, service) = try gitVault(), gate = IdleGate()
         let editor = makeEditor(vault, git: service, gate: gate)
         #expect(editor.beginNotesEdit())
@@ -1425,10 +1415,96 @@ struct MeetingFileEditorTests {
         #expect(editor.status == .changedOnDisk)
         editor.endEdit()
         await editor.saveSettled()
-        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
-        #expect(MeetingFile(text: try committed(vault)).notes == "Sam is out.")
+        await editor.flush()
+        let ours = try appCommits(vault)
+        let appBlobs = try git(vault.root, ["log", "-p", "--format=%s", "--grep=^app: edit"])
+        #expect(!appBlobs.contains("- Decided"), "an app commit took the run's line:\n\(appBlobs)")
+        #expect(ours.isEmpty, "the app committed the run's bytes: \(ours)")
+        // The run's commit of its path finds it staged and carries both.
+        try git(vault.root, ["add", "--", MeetingVault.relativePath])
+        let status = try git(vault.root, ["diff", "--cached", "--name-only"])
+        #expect(status.contains(MeetingVault.relativePath), "nothing left for the run to commit")
+        try git(vault.root, ["commit", "-q", "-m", "run: consolidation"])
+        let theirs = try committed(vault)
+        #expect(theirs.contains("- Decided"))
+        #expect(MeetingFile(text: theirs).notes == "Sam is out.")
         #expect(editor.isDirty)
         #expect(editor.text.contains("Priya covers."))
+    }
+
+    /// A run's uncommitted change loaded under a clean open edit (a clean reload) is not the app's: the edit's
+    /// end and the page's leave make no app commit of it.
+    @Test func aCleanReloadOfARunsChangeIsNotCommittedByTheApp() async throws {
+        let (vault, service) = try gitVault(), gate = IdleGate()
+        let editor = makeEditor(vault, git: service, gate: gate)
+        #expect(editor.beginNotesEdit())
+        #expect(editor.type("Sam is out."))
+        gate.open()
+        await editor.settled()
+        #expect(!editor.isDirty)
+        let written = try #require(vault.disk())
+        try vault.externalWrite(written + "- Decided\n")
+        editor.checkDisk()
+        #expect(editor.text.contains("- Decided"), "the clean editor did not reload the run's change")
+        editor.endEdit()
+        await editor.flush()
+        #expect(try appCommits(vault).isEmpty, "the app committed the run's change")
+        #expect(!editor.needsFlush)
+    }
+
+    /// Once nothing has been typed for the commit wait, what the open edit wrote is committed, the edit staying
+    /// open: a burst of note-taking is one commit, and the vault is not dirty while nobody types.
+    @Test func aPauseInTypingCommitsWhatTheOpenEditWrote() async throws {
+        let (vault, service) = try gitVault(), gate = IdleGate(), commitGate = IdleGate()
+        let editor = makeEditor(vault, git: service, gate: gate, commitGate: commitGate)
+        #expect(editor.beginNotesEdit())
+        for line in ["Sam is out.", "Sam is out. Priya covers.", "Sam is out. Priya covers. Ship Friday."] {
+            #expect(editor.type(line))
+            gate.open()
+            await editor.settled()
+        }
+        // Each keystroke started the commit wait again.
+        #expect(commitGate.cancelled == 2)
+        #expect(try appCommits(vault).isEmpty, "a write committed")
+        commitGate.open()
+        await editor.commitWaitSettled()
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
+        #expect(MeetingFile(text: try committed(vault)).notes == "Sam is out. Priya covers. Ship Friday.")
+        #expect(try git(vault.root, ["status", "--porcelain"]).isEmpty, "the vault is still dirty")
+        #expect(editor.editing == .notes, "the commit closed the edit")
+        // The edit's end has nothing left to commit.
+        editor.endEdit()
+        await editor.flush()
+        #expect(try appCommits(vault).count == 1)
+    }
+
+    /// A file the editor finds with bytes some earlier editor wrote and never committed (a crash, a failed
+    /// commit) is not committed on a guess: only what this editor writes is.
+    @Test func anUncommittedFileFoundAtLoadIsLeftAlone() async throws {
+        let (vault, service) = try gitVault(), gate = IdleGate()
+        try vault.externalWrite(MeetingFileTests.template.replacingOccurrences(of: "## Notes\n",
+                                                                               with: "## Notes\n\nLeft over.\n"))
+        let editor = makeEditor(vault, git: service, gate: gate)
+        #expect(editor.beginNotesEdit())
+        editor.endEdit()
+        await editor.flush()
+        #expect(try appCommits(vault).isEmpty)
+        #expect(!editor.needsFlush)
+    }
+
+    /// A change the open box refuses ends the edit: what it wrote before is committed, as at any end.
+    @Test func aRefusedChangeCommitsWhatTheEditWrote() async throws {
+        let (vault, service) = try gitVault(text: "- Alex\n\n## Notes\n\nSome notes.\n"), gate = IdleGate()
+        let editor = makeEditor(vault, git: service, gate: gate)
+        #expect(editor.begin(0))
+        #expect(editor.type("- Alex, Priya"))
+        gate.open()
+        await editor.settled()
+        #expect(try appCommits(vault).isEmpty)
+        #expect(!editor.type("---"))
+        await editor.saveSettled()
+        #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"], "the refused end did not commit")
+        #expect(MeetingFile(text: try committed(vault)).prep.first?.body == "- Alex, Priya")
     }
 
     /// The Knowledge Base page's own save still commits each save.

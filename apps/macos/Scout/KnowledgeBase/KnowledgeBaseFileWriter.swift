@@ -103,20 +103,26 @@ actor KnowledgeBaseFileWriter {
         return try await task.value
     }
 
-    /// Commits `fileURL` as it is on disk, scoped to that path, with the
-    /// message `save` gives it ("app: edit <label>"): what earlier saves with
-    /// `commits: false` wrote. Nothing changed since the last commit makes no
-    /// commit. A git failure throws `.commitFailed`.
-    func commit(fileURL: URL, label: String) async throws {
+    /// Commits `fileURL`, scoped to that path, with the message `save` gives
+    /// it ("app: edit <label>"): what earlier saves with `commits: false`
+    /// wrote. Only when the file still holds exactly `written`, byte for byte,
+    /// checked on the writer's queue just before the commit: a file someone
+    /// else wrote since (a run, Obsidian) is theirs to commit, so it is left
+    /// as it is and the answer is false. Nothing changed since the last commit
+    /// makes no commit. A git failure throws `.commitFailed`.
+    @discardableResult
+    func commit(fileURL: URL, label: String, written: String) async throws -> Bool {
         try ensureWritable(fileURL)
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
+            guard let disk = try? Data(contentsOf: fileURL), disk == Data(written.utf8) else { return false }
             let rel = Self.relativePathInRepo(fileURL: fileURL, repo: scoutDirectory)
             try await Self.commitOrThrow(gitService, paths: [rel], message: "app: edit \(label)")
+            return true
         }
         tail = Task { _ = try? await task.value }
-        try await task.value
+        return try await task.value
     }
 
     /// Create a new `.md` note named `name` (slug, extension optional) inside

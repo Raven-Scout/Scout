@@ -42,11 +42,20 @@ final class MeetingEditors {
         live.contains { $0.holder?.all.contains(where: \.needsFlush) ?? false }
     }
 
+    /// The meeting files every live holder's editors wrote and have not committed yet, by title.
+    static var uncommittedNames: [String] {
+        liveHolders.flatMap(\.all).filter(\.hasUncommittedWrite)
+            .map { $0.file.title ?? $0.fileURL.lastPathComponent }
+    }
+
     /// Saves what every live holder's editors hold, open edits included, and returns when those saves are done
     /// or after `limit`, whichever is first: Quit then asks only about what is still unsaved.
     static func flushAll(within limit: Duration = .seconds(5)) async {
-        await flush(live.compactMap(\.holder), within: limit)
+        await flush(liveHolders, within: limit)
     }
+
+    /// Every holder alive.
+    static var liveHolders: [MeetingEditors] { live.compactMap(\.holder) }
 
     /// `flushAll` for `holders` only.
     static func flush(_ holders: [MeetingEditors], within limit: Duration) async {
@@ -106,6 +115,8 @@ final class MeetingEditors {
             guard self.leaving.removeValue(forKey: id) != nil else { return }
             if editor.isDirty || editor.status == .changedOnDisk {
                 self.problems?.problem = Self.notSaved(editor)
+            } else if editor.commitFailed, editor.hasUncommittedWrite {
+                self.problems?.problem = Self.notCommitted(editor)
             }
         }
         leaving[id] = Leaving(editor: editor, save: save)
@@ -119,6 +130,18 @@ final class MeetingEditors {
                             title: "Your changes to \(title) were not saved",
                             message: "They are kept as a draft. Open the meeting again to save them.",
                             retryable: false)
+    }
+
+    /// "The change was written, but the git commit failed": the text is in the file, only its commit is missing.
+    static func notCommitted(_ editor: MeetingFileEditor) -> WriteProblem {
+        let title = editor.file.title ?? editor.fileURL.deletingPathExtension().lastPathComponent
+        var details: String?
+        if case .failed(let message) = editor.status { details = message }
+        return WriteProblem(kind: .committedOnDiskOnly,
+                            title: "Your changes to \(title) were saved but not committed",
+                            message: "The change was written, but the git commit failed. The file's next commit "
+                                + "will include it.",
+                            details: details, retryable: false)
     }
 
     #if DEBUG
