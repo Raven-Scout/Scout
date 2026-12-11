@@ -1,44 +1,28 @@
 import SwiftUI
 
-/// One change in the list: what it did, why when the engine recorded a reason, and a pill only when its test
-/// has something to say. Pressing it opens the change's detail; a change whose detail would say no more than the
-/// card (`onOpen` nil) is plain text, not a button.
+/// One change as a line: what it did, why when the engine recorded a reason, the day, where its trial stands while
+/// it is on one, and a mark only when there is something to say (helped, looks harmful, undone, changed a rule
+/// without asking). Pressing it opens the change's detail; a change whose detail would say no more than the line
+/// (`onOpen` nil) is plain text, not a button.
 struct ChangeCard: View {
     let row: ChangeRow
     let onOpen: (() -> Void)?
+    /// For the trial line's day.
+    var now: Date = Date()
+    var calendar: Calendar = .current
 
     /// Newest first; ties keep the engine's order.
-    static func newestFirst(_ rows: [ChangeRow]) -> [ChangeRow] {
-        rows.enumerated().sorted { a, b in
-            a.element.ts != b.element.ts ? a.element.ts > b.element.ts : a.offset < b.offset
-        }.map(\.element)
-    }
-
-    /// The icon for a kind of change; anything unknown gets a plain pencil.
-    static func symbol(forKind kind: String) -> String {
-        switch kind {
-        case "brain-edit": return "brain"
-        case "driver": return "gearshape"
-        case "kb-structure": return "folder"
-        case "phase": return "list.bullet.rectangle"
-        case "rollback": return "arrow.uturn.backward"
-        case "upgrade": return "arrow.up.circle"
-        case "wishlist-done": return "checkmark.seal"
-        default: return "square.and.pencil"
-        }
-    }
+    static func newestFirst(_ rows: [ChangeRow]) -> [ChangeRow] { ChangeWeeks.newestFirst(rows) }
 
     var body: some View {
         if let onOpen {
             Button(action: onOpen) { content.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .editorialCard()
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(Self.spokenLabel(row))
                 .accessibilityHint("Opens the details")
         } else {
             content
-                .editorialCard()
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(Self.spokenLabel(row))
         }
@@ -46,13 +30,9 @@ struct ChangeCard: View {
 
     private var content: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: Self.symbol(forKind: row.kind))
-                .foregroundStyle(DS.Ink.p3)
-                .frame(width: 20)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: row.summary)
-                    .font(DS.font(.label, weight: .semibold))
+                    .font(DS.font(.label))
                     .foregroundStyle(DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
                 if let reason = DetailModel.gloss(row.why) {
@@ -61,7 +41,7 @@ struct ChangeCard: View {
                         .foregroundStyle(DS.Ink.p3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(row.ts.formatted(.dateTime.month(.abbreviated).day()))
+                Text(verbatim: Self.dayLine(row, now: now, calendar: calendar))
                     .font(DS.font(.caption2))
                     .foregroundStyle(DS.Ink.p4)
             }
@@ -73,11 +53,20 @@ struct ChangeCard: View {
                 }
             }
         }
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The pill on a change the engine flagged as changing a rule without asking.
     static let bypassPill = "Without asking"
+
+    /// "Nov 14", then "On trial until Nov 28." while the change is on trial.
+    static func dayLine(_ row: ChangeRow, now: Date, calendar: Calendar = .current) -> String {
+        let day = FlaggedEdits.day(row.ts, now: now, calendar: calendar)
+        guard row.test.state == "testing", row.test.rolledBackBy == nil,
+              let trial = ChangeDescription.trialLine(row, now: now, calendar: calendar) else { return day }
+        return "\(day) · \(trial)"
+    }
 
     /// What a screen reader says: the summary, then the reason, the verdict and the flag, each only when there
     /// is one. Never an id.

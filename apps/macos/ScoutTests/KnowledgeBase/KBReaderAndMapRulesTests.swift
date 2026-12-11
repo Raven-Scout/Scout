@@ -5,9 +5,9 @@ import SwiftUI
 import Testing
 @testable import Scout
 
-/// UI audit T1: the note reader's header at narrow widths, the Links panel
-/// collapsing, drafts shown and marked, the conflict check on a file change,
-/// and the knowledge map's panels and layout cache.
+/// UI audit T1: the note reader's header at narrow widths, the conflict
+/// check on a file change, and the knowledge map's panels, layout cache and
+/// what it opens with.
 @MainActor
 @Suite("KB reader and map rules", .serialized)
 struct KBReaderAndMapRulesTests {
@@ -54,8 +54,7 @@ struct KBReaderAndMapRulesTests {
         let node = try #require(svc.tree.flatMap(\.allFiles).first)
         let editor = KBEditorView(
             node: node, service: svc, writer: vault.state.knowledgeBaseWriterBox.writer,
-            onDeleted: {}, onRenamed: { _ in }, onRenameProblem: { _ in }, onOverview: {},
-            linksPanelShown: true, onToggleLinksPanel: {})
+            onOverview: {}, onConnections: { _ in }, onNavigate: { _ in })
             .environmentObject(vault.state.vaultUndo)
         let proposal = CGSize(width: width, height: 600)
         let natural = LayoutHarness.size(of: editor.fixedSize(horizontal: false, vertical: true), proposing: proposal)
@@ -64,40 +63,7 @@ struct KBReaderAndMapRulesTests {
         #expect(size.width <= width + 0.5, "the editor asked for \(size.width) pt at \(width) pt wide")
     }
 
-    // MARK: - Links panel
-
-    @Test("the Links panel follows the page width until the user picks")
-    func linksPanelByWidth() {
-        typealias V = KnowledgeBaseView
-        // 1280 pt window: 1059 pt page, too narrow for tree + reader + panel.
-        #expect(!V.linksPanelShown(choice: .auto, pageWidth: 1059))
-        #expect(V.linksPanelShown(choice: .auto, pageWidth: 1379))
-        #expect(V.linksPanelShown(choice: .auto, pageWidth: nil))
-        #expect(V.linksPanelShown(choice: .shown, pageWidth: 800))
-        #expect(!V.linksPanelShown(choice: .hidden, pageWidth: 2000))
-        #expect(V.toggledLinksPanel(shown: true) == .hidden)
-        #expect(V.toggledLinksPanel(shown: false) == .shown)
-    }
-
-    // MARK: - Drafts
-
-    @Test("leaving a note for the overview asks only when it has an unsaved draft")
-    func leaveStep() {
-        #expect(KnowledgeBaseView.leaveStep(hasUnsavedDraft: false) == .leave)
-        #expect(KnowledgeBaseView.leaveStep(hasUnsavedDraft: true) == .confirm)
-        // Esc stays; only Discard is destructive.
-        #expect(KnowledgeBaseView.LeaveChoice.stay.role == .cancel)
-        #expect(KnowledgeBaseView.LeaveChoice.discard.role == .destructive)
-        #expect(KnowledgeBaseView.LeaveChoice.keepDraft.role == nil)
-    }
-
-    @Test("a restored draft gets the Unsaved draft banner until saved, discarded or dismissed")
-    func draftBanner() {
-        #expect(KBEditorView.showsDraftBanner(restored: true, isDirty: true, dismissed: false))
-        #expect(!KBEditorView.showsDraftBanner(restored: true, isDirty: false, dismissed: false))
-        #expect(!KBEditorView.showsDraftBanner(restored: true, isDirty: true, dismissed: true))
-        #expect(!KBEditorView.showsDraftBanner(restored: false, isDirty: true, dismissed: false))
-    }
+    // MARK: - Banners
 
     /// A banner above the note jumped the whole window's content up under
     /// the title bar (hand check of #750). The split view measures the detail
@@ -107,15 +73,11 @@ struct KBReaderAndMapRulesTests {
     /// centred, pushing the content up by half of it. The note column caps
     /// its height at the one offered.
     @Test("a reader banner never makes the note column ask for more height than offered",
-          arguments: ["draft", "disk"])
+          arguments: ["disk"])
     func bannerDoesNotGrowTheWindow(kind: String) {
         @ViewBuilder func banner() -> some View {
-            if kind == "draft" {
-                KBEditorView.draftBanner(save: {}, discard: {}, dismiss: {})
-            } else {
-                KBEditorView.changedOnDiskBanner(name: "a-long-note-name-about-the-quarterly-plan",
-                                                 saveMine: {}, reload: {})
-            }
+            KBEditorView.changedOnDiskBanner(name: "a-long-note-name-about-the-\(kind)-plan",
+                                             saveMine: {}, reload: {})
         }
         func stack() -> some View {
             VStack(spacing: 0) {
@@ -147,8 +109,7 @@ struct KBReaderAndMapRulesTests {
         let node = try #require(svc.tree.flatMap(\.allFiles).first)
         let editor = KBEditorView(
             node: node, service: svc, writer: vault.state.knowledgeBaseWriterBox.writer,
-            onDeleted: {}, onRenamed: { _ in }, onRenameProblem: { _ in }, onOverview: {},
-            linksPanelShown: true, onToggleLinksPanel: {})
+            onOverview: {}, onConnections: { _ in }, onNavigate: { _ in })
             .environmentObject(vault.state.vaultUndo)
         // Without the cap the header alone answers the zero-size probe with its height.
         #expect(LayoutHarness.size(of: editor, proposing: .zero).height == 0)
@@ -156,9 +117,9 @@ struct KBReaderAndMapRulesTests {
 
     /// The bug as the window showed it: a split view whose detail column is
     /// the note column with a banner, in a 1081 × 800 window. Uncapped, the
-    /// header was laid out at y = -304 (draft) and -720 (disk).
+    /// header was laid out at y = -720 (the changed-on-disk banner).
     @Test("with a banner in the detail column, the header and sidebar stay in the window",
-          arguments: ["draft", "disk"])
+          arguments: ["disk"])
     func bannerKeepsTheWindowInPlace(kind: String) async {
         final class Tops: ObservableObject { var header = CGFloat.nan; var sidebar = CGFloat.nan }
         struct Page: View {
@@ -178,12 +139,8 @@ struct KBReaderAndMapRulesTests {
                             VStack(spacing: 0) {
                                 Text("The note header").lineLimit(1).padding(12)
                                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { tops.header = $0 }
-                                if kind == "draft" {
-                                    KBEditorView.draftBanner(save: {}, discard: {}, dismiss: {})
-                                } else {
-                                    KBEditorView.changedOnDiskBanner(name: "a-long-note-name-about-the-quarterly-plan",
-                                                                     saveMine: {}, reload: {})
-                                }
+                                KBEditorView.changedOnDiskBanner(name: "a-long-note-name-about-the-\(kind)-plan",
+                                                                 saveMine: {}, reload: {})
                                 Color.clear
                             }
                         }
@@ -262,28 +219,6 @@ struct KBReaderAndMapRulesTests {
                 "at \(size.title) the folders crumb's floor can't hold an ellipsis and a letter either side")
     }
 
-    @Test("the draft store publishes when a file gains or loses a draft, not on every keystroke")
-    func draftStorePublishes() {
-        let store = KBDraftStore()
-        let scout = URL(fileURLWithPath: "/tmp/vault")
-        let url = scout.appendingPathComponent("knowledge-base/people/alex.md")
-        var changes = 0
-        let sub = store.objectWillChange.sink { changes += 1 }
-        defer { sub.cancel() }
-
-        store.update(KBDraft(text: "a", originalText: "", baselineContents: "", baselineDate: nil), for: url)
-        store.update(KBDraft(text: "ab", originalText: "", baselineContents: "", baselineDate: nil), for: url)
-        store.update(KBDraft(text: "abc", originalText: "", baselineContents: "", baselineDate: nil), for: url)
-        #expect(changes == 1)
-        #expect(store.relativePaths(in: scout) == ["knowledge-base/people/alex.md"])
-        #expect(KBDraftStore.containsDraft(under: "knowledge-base/people", in: store.relativePaths(in: scout)))
-        #expect(!KBDraftStore.containsDraft(under: "knowledge-base/peo", in: store.relativePaths(in: scout)))
-
-        store.discard(for: url)
-        #expect(changes == 2)
-        #expect(store.relativePaths(in: scout).isEmpty)
-    }
-
     // MARK: - Changes on disk
 
     @Test("a change on disk under unsaved edits is a conflict at once; without edits it reloads")
@@ -300,7 +235,7 @@ struct KBReaderAndMapRulesTests {
                                  baselineContents: "a", diskText: { "b" }) == .conflict)
         #expect(E.externalChange(isDirty: false, baselineDate: t0, currentDate: t1,
                                  baselineContents: "a", diskText: { "b" }) == .reload)
-        // A restored draft can predate the file's mtime being known.
+        // An edit opened before the file's date was known.
         #expect(E.externalChange(isDirty: true, baselineDate: nil, currentDate: t1,
                                  baselineContents: "a", diskText: { "b" }) == .conflict)
     }
@@ -505,15 +440,34 @@ struct KBReaderAndMapRulesTests {
         #expect(B.messagesOnReady(queue: [("focus", "F")], latest: ["load": "L1"]) == ["L1", "F"])
     }
 
-    @Test("folder dots follow the tree: a draft whose note left it marks nothing")
-    func draftMarksFollowTree() throws {
-        func node(_ kind: KBNode.Kind, _ rel: String, _ children: [KBNode] = []) -> KBNode {
-            KBNode(kind: kind, url: URL(fileURLWithPath: "/tmp/vault/\(rel)"), relativePath: rel,
-                   name: (rel as NSString).lastPathComponent, ext: kind == .file ? "md" : "", children: children)
-        }
-        let folder = node(.directory, "knowledge-base/people", [node(.file, "knowledge-base/people/alex.md")])
-        let drafted: Set<String> = ["knowledge-base/people/alex.md", "knowledge-base/people/priya.md"]
-        #expect(KBDraftStore.shownDraftPaths(drafted, tree: [folder]) == ["knowledge-base/people/alex.md"])
-        #expect(KBDraftStore.shownDraftPaths(drafted, tree: []).isEmpty)
+    // MARK: - What the map opens with
+
+    @Test("the map opens with Scout's records switched off, and the owner's own groups on")
+    func mapOpensWithRecordsOff() {
+        let all = KBEntityGroup.allCases.map(\.rawValue)
+        let hidden = Set(KBMapWebView.hiddenAtOpen(groups: all))
+        let own = Set(KBTreeGrouping.knowledgeOrder.map(\.rawValue))
+        #expect(hidden == Set(all).subtracting(own))
+        #expect(hidden.isDisjoint(with: own))
+        #expect(hidden.contains("logs") && hidden.contains("audits"))
+        // Only groups the map has are named.
+        #expect(KBMapWebView.hiddenAtOpen(groups: ["people", "logs"]) == ["logs"])
+        // A vault of records only would open empty: nothing is switched off.
+        #expect(KBMapWebView.hiddenAtOpen(groups: ["logs", "other"]).isEmpty)
+    }
+
+    @Test("the map's load message carries the groups to switch off and a Connections request")
+    func mapLoadMessage() throws {
+        let load = KBMapLoad(mode: "full", focus: "knowledge-base/people/alex.md", connections: true,
+                             hidden: ["logs"], payload: .empty)
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(load)) as? [String: Any])
+        #expect(json["hidden"] as? [String] == ["logs"])
+        #expect(json["connections"] as? Bool == true)
+        #expect(json["focus"] as? String == "knowledge-base/people/alex.md")
+        // Without a Connections request the page shows the whole map.
+        let plain = try #require(try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(KBMapLoad(mode: "full", focus: nil, payload: .empty))) as? [String: Any])
+        #expect(plain["connections"] as? Bool == false)
+        #expect(plain["hidden"] as? [String] == [])
     }
 }

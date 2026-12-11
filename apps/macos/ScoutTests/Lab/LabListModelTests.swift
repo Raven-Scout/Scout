@@ -438,8 +438,13 @@ struct LabListModelTests {
         let unknown = try #require(LabWalkthrough.steps(experimentsOn: nil).last)
         #expect(on.body != off.body)
         #expect(unknown == off)
-        #expect(on.body.contains("⚗"))
-        #expect(off.body.contains("run-broker"))
+        // Marks are words, and the off step names no engine setting.
+        #expect(on.body.contains("*Experiment*"))
+        #expect(off.body.contains("off"))
+        #expect(!off.body.contains("run-broker"))
+        for step in LabWalkthrough.steps(experimentsOn: true) + LabWalkthrough.steps(experimentsOn: false) {
+            #expect(!step.body.contains("⚗") && !step.body.contains("💬"), "\(step.title)")
+        }
         // The first four steps don't depend on the switch.
         #expect(Array(LabWalkthrough.steps(experimentsOn: true).prefix(4))
                 == Array(LabWalkthrough.steps(experimentsOn: false).prefix(4)))

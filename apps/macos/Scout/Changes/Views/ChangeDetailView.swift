@@ -74,11 +74,11 @@ nonisolated enum DetailModel {
     /// dreaming wrap words them.
     static let reasonPhrases: [String: String] = [
         "away": "You were away for much of the test, so it can't tell",
-        "noise-up": "More ignored DMs or stale 🔴s while engagement didn't rise",
+        "noise-up": "More of what Scout raised went unanswered, and you didn't use Scout more",
         "recurrence-up": "The mistake it targeted happened more",
         "named-negative": "You replied negatively about it",
         "recurrence-zero": "The mistake it targeted stopped happening",
-        "engagement-up": "You used Scout more, with no more noise",
+        "engagement-up": "You used Scout more, and no more went unanswered",
     ]
     /// A reason this build doesn't know (a newer engine's): said once, never as the engine's token.
     static let otherReason = "Another reason the test recorded"
@@ -95,14 +95,14 @@ nonisolated enum DetailModel {
 
     // MARK: Small multiples
 
-    /// Engagement per day, noise per day, then each target's recurrences, baseline against after.
+    /// Engagement per day, what went unanswered per day, then each target's recurrences, baseline against after.
     /// Empty until the engine has measured a baseline.
     static func multiples(_ row: ChangeRow) -> [DetailMultiple] {
         guard let baseline = row.test.baseline else { return [] }
         let after = row.test.after
         var rows = [
             DetailMultiple(title: "Your engagement per day", before: baseline.engagement, after: after?.engagement),
-            DetailMultiple(title: "Noise per day", before: baseline.noise, after: after?.noise),
+            DetailMultiple(title: "Went unanswered per day", before: baseline.noise, after: after?.noise),
         ]
         var unnamed = 0
         for key in baseline.recurrences.keys.sorted() {

@@ -5,6 +5,116 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.33] - 2026-12-11
+
+### Changed
+- **The check that keeps the window's top out from under the title bar now covers every page**
+  (`ScoutTests/Shell/MainWindowFitsWindowTests.swift`). It opens the real window with "Scout X is ready"
+  above each page: Health, Changes and Knowledge Base joined Today, Sessions, Action Items, Schedules and
+  Lab. It also checks that a full-height line in the sidebar can't push the window's top up, which is why
+  only the page column needs the guard from 0.18.31.
+- **The Changes page reads in plain sentences and asks you only what needs you** (`Scout/Changes/`).
+  - One "Needs you" section at the top holds every question the page asks: a change waiting for your OK, a
+    change whose trial says it made things worse, and the one-time question about counting sessions. It shows
+    at most five rows (the rest one click away), and the sidebar badge is exactly its number of rows. When a
+    change to Scout's own code is waiting on the Health page, the line under the title says so, with "Open
+    Health", instead of "Nothing needs you".
+  - "This week" lists what Scout changed about how it works for you, counts the rest on one line ("1 fix to its
+    own scripts and checks · 2 updates of Scout") with the rows one click away, and lists the changes still on
+    trial without repeating one already shown. When Scout changed one of its own rules without asking this
+    week, it says so in one line with "See them"; older ones are one grey line at the foot of the history.
+  - "You and Scout this week" replaces the engagement and noise numbers with two sentences that say what was
+    counted: how often you responded and where (edits in this app, replies to its messages), how many days your
+    Claude sessions drew on Scout, and what went unanswered. "Noise" is called "went unanswered" everywhere it
+    is shown. The weekly chart is behind "Show trend".
+  - "Did it help?" replaces "What it learned" with one paragraph built from the trials: how many finished and
+    how they came out, how many changes share each trial (so no result belongs to one change), and whether the
+    mistakes they were aimed at came back.
+  - The long list of change cards is now the history as weeks, collapsed, each with its count by kind; a run of
+    weeks with nothing in it is one line. The page says nothing about these numbers before it has read them.
+- **Proposals from your own agents now show up where you look.** Scout reads your agents' inbox when it
+  starts and whenever a new pull lands, not only while Settings is open. Today's "Needs you" says how many
+  proposals are waiting, with a Review button that opens the review right over the main window, and the
+  Settings row in the sidebar carries the count too. If the latest check didn't work, Scout keeps the last
+  count it knew and says so, or says it can't tell; it never claims nothing is waiting when it doesn't know.
+  Settings ▸ Engine ▸ Agent copies also keeps the count beside a refused pull instead of hiding it.
+- **The sidebar is in a new order.** Today, Action Items, Sessions, Knowledge Base and Lab come first; Health,
+  Schedules and Changes follow under "Scout itself", and Settings sits on its own at the foot. The "Scout"
+  and "App" headings are gone. The Go menu's ⌘1 to ⌘8 follow the new order.
+- **Less clutter in the frame.** The status bar no longer shows today's run cost or the name of the page
+  you're on, the menu-bar panel drops its "Quick control" caption, and Settings ▸ Updates ▸ About no longer
+  shows the bundle identifier. The menu-bar panel's urgent count is now a link to Action Items.
+- **Health shows the last two weeks a day at a time, and takes over the run machinery from Today.**
+  Each day is its own row with a small bar (a mark per run, filled for a run that finished) and one
+  line on what happened; only the empty days before the first run on record fold into one. A day
+  on which no run got through, including a day with no run at all, says so. Click a day to see its
+  runs, each with its time only (the row names the day); "Show every run" opens the full, searchable
+  run list with the activity calendar and each run's details, which used to sit on Today.
+  Connectors and usage are one line each at the foot of the page. A run's "Show log" now checks for
+  the file when clicked, the page is worked out once per change instead of on every redraw, and the
+  "All runs / Needs attention" switch and the advice under past runs are gone (a fix belongs to a
+  current problem, shown above).
+- **The day rows read cleanly**: the bar never runs into the line beside it (a long day ends in
+  "+N"), sits level with the date, and a long line wraps between its parts, never inside a bracket.
+  "Fix with Claude" is outlined like the card's other buttons, and a usage limit's reset names the
+  day only when it isn't the run's own.
+- **Today gets a Runs card**, under "Needs you": the next run in large type with its time, how long
+  until it and the Run now menu (while a usage limit holds, the first run after it, with the
+  pause noted), the runs after it, and the latest five runs with how they ended. "See runs on
+  Health" opens the full history. A notification about a run now opens it on Health.
+- **One search box for the Knowledge Base.** Notes whose name matches come first, then notes that
+  only mention your words, each with the first lines of the note so you can tell them apart. Scout's
+  own records (logs, audits, queues) always come last, under their own heading. Every match is
+  listed, not just the first thirty, and the map no longer has a search box of its own. When only
+  Scout's records match, the page says so instead of looking empty.
+- **An open note says how far to trust it.** A line under its name shows a lock when the note is
+  private, when it was last verified, and who last changed it and why, each only when known.
+  Comments you left for Scout in the note are listed under that line until Scout answers them.
+- **"Linked from" sits at the foot of the note.** The Links and Graph panel beside the note is gone;
+  the notes that link here are one click away under the note itself.
+- **"Connections" opens the map on a note.** The button in a note's header opens the map centred on
+  that note and its neighbours. The map itself now opens with Scout's records switched off, so it
+  shows your own notes first; the legend turns them back on. The moving dots along the links are gone.
+- **The reader is only a reader.** Editing happens in Obsidian, so the leftover Rich and Source
+  modes, New note, Rename, Delete and the unsaved-draft store are removed from the app.
+- **Answer a proposal right in the Lab's list.** Each suggested thread under "Needs you" is now a
+  card with its whole question and two buttons, Approve and Decline, plus "Read first" to open it.
+  The card stays until Scout has taken your answer; if Scout can't, the card says so in plain words,
+  keeps the details one click away, and lets you try again. "Edit" is gone: to change a proposal,
+  comment on it, and Scout reads your comment before it starts.
+- **A thread's page reads top to bottom.** The question sits under the title. "What Scout believes
+  now" comes first, with lists drawn as lists. "Latest results" and "Timeline" are one list, "What
+  changed", newest first and each thing once; approvals move to a one-line history at the foot.
+  Then "Still open", experiments when there are any, and sources five at a time under readable
+  names. One box at the foot takes a comment on the thread, a question or an experiment, and an
+  "Ask a new question" button asks a new one. Pause, resume, close and reopen wait in a ⋯ menu.
+- **Marks are words.** "Experiment" and "Scout replied" replace the flask and speech-bubble marks,
+  comments are signed with a name, and a thread Scout couldn't fully read says "May be incomplete".
+- **Reopening a thread is instant.** A thread you have read shows at once and refreshes behind the
+  scenes; if that refresh fails, the page keeps the copy you were reading and says so. Opening a
+  thread no longer re-reads the whole Lab unless one of its experiments is running.
+- **Problems are said plainly.** When the Lab or a thread can't be read, or Scout isn't ready yet,
+  the message says what happened in everyday words, and Scout's own words wait behind "Technical
+  details".
+
+### Fixed
+- **Changes counts everything waiting for you.** With more than five things in "Needs you", the
+  line under the page title, the sidebar badge and Today's row now give the full number, not five,
+  so they agree with the section's "Show N more".
+- **The Settings row's tooltip names everything its badge counts.** With proposals from your agents
+  and an update both waiting, it says so, says which part of Settings holds each, and still shows ⌘,.
+- **Agent copies checks once at a time.** Two folder changes arriving together start one background
+  status check, not two.
+- **VoiceOver:** Health's expandable rows say whether they are open, and the Lab's Cancel and Send
+  say what they apply to.
+
+### Performance
+- **A poller never stacks a second engine read behind a slow one** (#938). The Changes tab, engine health, run
+  ledger and schedule readers skip a timer tick while their previous `scoutctl` call is still running; a file
+  change or an action of yours still reads at once. A read still running after three of its poller's intervals
+  counts as hung, so the next tick reads again instead of waiting for it forever, up to two reads at once; a hung
+  read that answers late never replaces a newer schedule.
+
 ## [0.18.32] - 2026-12-10
 
 ### Changed

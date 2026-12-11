@@ -343,6 +343,9 @@ struct HealthClaudeButton: View {
 
     @State private var supported = false
 
+    /// A secondary button's fill and outline.
+    static let chrome = DS.buttonColors(.secondary, enabled: true)
+
     var body: some View {
         Group {
             if supported {
@@ -353,6 +356,17 @@ struct HealthClaudeButton: View {
                     scoutDirectory: service.scoutDirectory,
                     launchError: $launchError
                 )
+                // Outlined like the card's other buttons ("Mark reviewed"); bare, it read as text.
+                .background {
+                    if let fill = Self.chrome.fill {
+                        RoundedRectangle(cornerRadius: DS.buttonCornerRadius).fill(fill.color)  // ds-guard: not a card — a button's chrome
+                    }
+                }
+                .overlay {
+                    if let stroke = Self.chrome.stroke {
+                        RoundedRectangle(cornerRadius: DS.buttonCornerRadius).strokeBorder(stroke.color, lineWidth: 0.5)  // ds-guard: not a card — a button's chrome
+                    }
+                }
             } else {
                 Color.clear.frame(width: 0, height: 0)
             }

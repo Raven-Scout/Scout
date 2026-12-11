@@ -300,7 +300,6 @@ struct SettingsView: View {
             SettingsCard(padding: 14) {
                 VStack(alignment: .leading, spacing: 0) {
                     aboutKV("Version", value: appVersion)
-                    aboutKV("Bundle",  value: bundleId)
                 }
             }
         }
@@ -436,10 +435,6 @@ struct SettingsView: View {
         return fmt.string(from: date)
     }
     #endif
-
-    private var bundleId: String {
-        Bundle.main.bundleIdentifier ?? "com.scout.Scout"
-    }
 }
 
 /// Settings ▸ General ▸ Text size. macOS has no system text size for apps

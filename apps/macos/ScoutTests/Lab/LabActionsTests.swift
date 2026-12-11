@@ -107,7 +107,7 @@ struct LabActionsTests {
         // An experiment verb without its experiment has nothing to act on.
         #expect(LabActions.op(for: .veto, slug: slug, eid: nil) == nil)
         #expect(LabActions.op(for: .stop, slug: slug, eid: nil) == nil)
-        for verb in [LabVerb.edit, .open, .comment] {
+        for verb in [LabVerb.open, .comment] {
             #expect(LabActions.op(for: verb, slug: slug, eid: "E2") == nil)
         }
     }
@@ -193,12 +193,137 @@ struct LabActionsTests {
                 == "The stop is pending: the supervisor will stop at its next check")
     }
 
-    @Test func composerPlaceholders() {
-        #expect(LabCommentComposer.placeholder(for: .thread) == "Comment, or start with Q: to ask a new question")
-        #expect(LabCommentComposer.placeholder(for: .question("Q3")) == nil)
-        #expect(LabCommentComposer.placeholder(for: .experiment("E2")) == nil)
+    /// The one composer: a comment goes on what it is about; a new question goes on the thread
+    /// the way the engine reads one, without the owner typing the prefix.
+    @Test func composerSendsCommentsAndQuestions() throws {
+        #expect(LabCommentComposer.placeholder(for: .comment) != LabCommentComposer.placeholder(for: .question))
+        #expect(!LabCommentComposer.placeholder(for: .comment).contains("Q:"))
         #expect(LabCommentComposer.accessibilityLabel(for: .thread) == "Comment on this thread")
         #expect(LabCommentComposer.accessibilityLabel(for: .question("Q3")) == "Comment on Q3")
         #expect(LabCommentComposer.accessibilityLabel(for: .experiment("E2")) == "Comment on E2")
+        // Cancel and Send say what they apply to.
+        let onQ3 = LabCommentComposer.buttonLabels(mode: .comment, about: .question("Q3"))
+        #expect(onQ3.cancel == "Cancel the comment on Q3" && onQ3.send == "Send the comment on Q3")
+        #expect(LabCommentComposer.buttonLabels(mode: .comment, about: .thread).send == "Send the comment on this thread")
+        let ask = LabCommentComposer.buttonLabels(mode: .question, about: .thread)
+        #expect(ask.cancel == "Cancel the new question" && ask.send == "Ask Scout this question")
+
+        let comment = LabCommentComposer.outgoing(mode: .comment, about: .question("Q3"), text: "try real pages")
+        #expect(comment.target == .question("Q3"))
+        #expect(comment.text == "try real pages")
+        let question = LabCommentComposer.outgoing(mode: .question, about: .question("Q3"), text: " Does it hold? ")
+        #expect(question.target == .thread)
+        #expect(question.text == "Q: Does it hold?")
+        #expect(LabCommentComposer.outgoing(mode: .question, about: .thread, text: "Q: already asked").text
+                == "Q: already asked")
+
+        // The whole thread first, then each open question, then each planned or running experiment.
+        let doc = try LabDecode.thread(Self.fixture("lab-thread"))
+        #expect(LabCommentComposer.choices(for: doc).map(\.target) == [.thread, .question("Q3"), .question("Q5"), .experiment("E2")])
+        #expect(LabCommentComposer.choices(for: doc).first?.label == "The whole thread")
     }
+
+    // MARK: - Answering a proposal on its card
+    // These pass no undo manager: undo is tested above, and registering one outside a group would throw.
+
+    /// A failed write in the card's own words: no window banner, the engine's words kept for
+    /// "Technical details", and the list re-read so the card shows what's on disk.
+    @Test func attemptCanLeaveTheProblemToTheCaller() async throws {
+        let h = try Harness(verb: { _ in { _ in .labFailed(1, "Error: cannot approve an active thread\n") } })
+        let outcome = await h.actions.attempt(.approve(slug: slug), undoManager: nil, reportProblem: false)
+        guard case .refused(let problem) = outcome else {
+            Issue.record("expected a refusal, got \(outcome)")
+            return
+        }
+        #expect(problem.message.contains("cannot approve an active thread"))
+        #expect(h.undo.problem == nil)
+        #expect(await h.listCalls() == 1)
+    }
+
+    /// The card stays while the engine works, and a second click then sends nothing.
+    /// It leaves only once the engine took the answer and the list no longer says proposed.
+    @Test func aCardLeavesOnlyAfterTheEngineAnswers() async throws {
+        var list = try LabDecode.list(Self.fixture("lab-list"))
+        list.threads[0].status = "proposed"
+        let card = list.threads[0].slug
+        #expect(LabProposalAnswers.cardSlugs(list) == [card])
+        #expect(LabProposalAnswers.cardSlugs(nil).isEmpty)
+
+        let answers = LabProposalAnswers()
+        let gate = OutcomeGate()
+        let sent = Task {
+            await answers.answer(card, .approve) { op in
+                gate.ops.append(op)
+                return await withCheckedContinuation { gate.continuation = $0 }
+            }
+        }
+        while gate.continuation == nil { await Task.yield() }
+        #expect(answers.state(card) == .sending(.approve))
+        #expect(!LabProposalAnswers.canAnswer(answers.state(card)))
+        #expect(LabProposalAnswers.message(answers.state(card)) == "Approving…")
+        // The engine hasn't answered: the list still has the card.
+        #expect(LabProposalAnswers.cardSlugs(list) == [card])
+
+        await answers.answer(card, .decline) { _ in
+            Issue.record("a second click went through while the first was waiting")
+            return .done
+        }
+        #expect(gate.ops == [.approve(slug: card)])
+
+        gate.continuation?.resume(returning: .done)
+        await sent.value
+        #expect(answers.state(card) == nil)
+        list.threads[0].status = "active"
+        #expect(LabProposalAnswers.cardSlugs(list).isEmpty)
+    }
+
+    /// A refusal keeps the card, says so in plain words, keeps the engine's words for
+    /// "Technical details", and the card can be answered again.
+    @Test func aRefusedAnswerKeepsTheCard() async throws {
+        let h = try Harness(verb: { _ in { _ in .labFailed(1, "Error: cannot decline an active thread\n") } })
+        let answers = LabProposalAnswers()
+        await answers.answer(slug, .decline) { op in
+            #expect(op == .reject(slug: slug, reason: nil))
+            return await h.actions.attempt(op, undoManager: nil, reportProblem: false)
+        }
+        let state = try #require(answers.state(slug))
+        guard case .refused(let answer, let details) = state else {
+            Issue.record("expected a refusal, got \(state)")
+            return
+        }
+        #expect(answer == .decline)
+        #expect(details.contains { $0.contains("cannot decline an active thread") })
+        let message = try #require(LabProposalAnswers.message(state))
+        #expect(message.contains("couldn't decline"))
+        #expect(!message.contains("Error") && !message.contains("active thread") && !message.contains("exit"))
+        #expect(LabProposalAnswers.canAnswer(state))
+        #expect(h.undo.problem == nil)
+
+        answers.dismiss(slug)
+        #expect(answers.state(slug) == nil)
+    }
+
+    /// A taken answer clears the card's state; the list is re-read so the card can go.
+    @Test func anAcceptedAnswerReReadsTheList() async throws {
+        let h = try Harness()
+        let answers = LabProposalAnswers()
+        await answers.answer(slug, .approve) { op in
+            await h.actions.attempt(op, undoManager: nil, reportProblem: false)
+        }
+        #expect(answers.state(slug) == nil)
+        #expect(await h.listCalls() == 1)
+        #expect(LabProposalAnswers.cardSlugs(h.service.list).isEmpty)
+    }
+
+    private static func fixture(_ name: String) throws -> Data {
+        let url = try #require(Bundle(for: FixtureAnchor.self).url(forResource: name, withExtension: "json"))
+        return try Data(contentsOf: url)
+    }
+}
+
+/// Holds a proposal answer's write until the test lets it finish.
+@MainActor
+private final class OutcomeGate {
+    var ops: [LabOp] = []
+    var continuation: CheckedContinuation<LabWriteOutcome, Never>?
 }

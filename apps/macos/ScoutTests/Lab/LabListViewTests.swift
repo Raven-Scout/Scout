@@ -18,11 +18,22 @@ struct LabListViewTests {
     @Test func copyIsPlain() {
         #expect(LabListCopy.subtitle == "Scout's research")
         #expect(LabListCopy.empty == "No research threads yet. Scout proposes some in its next research run.")
-        #expect(LabListCopy.engineTooOld == "The Lab needs a newer Scout engine. Update Scout to see research threads.")
-        #expect(LabListCopy.engineUnavailable == "The Lab appears once the Scout engine is ready.")
-        #expect(LabListCopy.failed("lab lock busy") == "Couldn't read the lab: lab lock busy")
-        // The engine's stderr line starts "Error: "; the banner already says it couldn't read.
-        #expect(LabListCopy.failed("Error: lab lock busy") == "Couldn't read the lab: lab lock busy")
+        #expect(LabListCopy.engineTooOld == "The Lab needs a newer version of Scout. Update Scout to see your research.")
+        #expect(LabListCopy.engineUnavailable == "Scout is getting ready. The Lab will be here in a moment.")
+        // A failed read says so in plain words; the engine's words wait behind "Technical details",
+        // without its "Error: " prefix.
+        #expect(LabListCopy.failedTitle == "Scout couldn't read the Lab just now.")
+        #expect(LabListCopy.failedDetails("lab lock busy") == "lab lock busy")
+        #expect(LabListCopy.failedDetails("Error: lab lock busy") == "lab lock busy")
+        #expect(LabTechnicalDetails.title == "Technical details")
+        // Marks are words.
+        #expect(LabListCopy.broken == "May be incomplete")
+        #expect(LabListCopy.experiment == "Experiment")
+        #expect(LabListCopy.scoutReplied(1) == "Scout replied")
+        #expect(LabListCopy.scoutReplied(3) == "Scout replied 3 times")
+        for line in [LabListCopy.engineTooOld, LabListCopy.engineUnavailable, LabListCopy.failedTitle, LabListCopy.broken] {
+            #expect(!line.contains("engine") && !line.contains("format"), "\(line)")
+        }
     }
 
     @Test func walkthroughCopyIsPlain() {
@@ -110,8 +121,27 @@ struct LabListViewTests {
         var withProblem = doc
         withProblem.problems = [LabProblem(line: 12, message: "missing status")]
         withProblem.privateExperiments = 2
+        // A proposal (Approve and Decline in the header), with a belief written as lists, no
+        // standing, many sources and many changes.
+        var proposal = doc
+        proposal.status = "proposed"
+        proposal.standing = nil
+        proposal.understanding = "What holds so far:\n\n- the length rule fails\n- hashing is untested\n\n1. sample pages\n2. compare"
+        proposal.evidence = Array(repeating: doc.evidence[0], count: 12)
+        proposal.feed = Array(repeating: doc.feed[0], count: 3) + doc.feed
+        var empty = doc
+        empty.understanding = ""
+        empty.standing = nil
+        empty.feed = []
+        empty.timeline = []
+        empty.inProgress = []
+        empty.evidence = []
+        empty.experiments = []
+        empty.comments = []
+        empty.status = "rejected"
         doc.timeline = Array(repeating: doc.timeline[0], count: 7)
-        let phases: [LabThreadPhase] = [.loading, .loaded(doc), .loaded(withProblem), .gone, .failed("lab lock busy")]
+        let phases: [LabThreadPhase] = [.loading, .loaded(doc), .loaded(withProblem), .loaded(proposal), .loaded(empty),
+                                        .gone, .failed("lab lock busy")]
         for phase in phases {
             for onVerb in [nil, { (_: LabVerb, _: String?) in }] as [((LabVerb, String?) -> Void)?] {
                 ViewHost.render(
@@ -128,19 +158,22 @@ struct LabListViewTests {
         #expect(LabThreadView.phase(for: LabServiceError.engineTooOld) == .failed(LabListCopy.engineTooOld))
         // The engine's own "Error: " prefix is dropped, so the banner doesn't say it twice.
         #expect(LabThreadView.phase(for: LabServiceError.failed("Error: lab lock busy")) == .failed("lab lock busy"))
-        #expect(LabThreadCopy.failed("lab lock busy") == "Couldn't read this thread: lab lock busy")
+        // The banner's line is plain; the engine's words sit behind "Technical details".
+        #expect(LabThreadCopy.failedTitle == "Scout couldn't open this thread just now.")
     }
 
-    /// Scout's mark follows `LabComment.isScout`, the rule the ink, the waiting
-    /// note and the reply count use, not Action Items' looser author match.
-    @Test func scoutMarkIsExactlyScout() {
+    /// A byline is a name, never a mark. "Scout" follows `LabComment.isScout`, the rule the
+    /// ink, the waiting note and the reply count use, not Action Items' looser author match.
+    @Test func scoutsNameIsExactlyScout() {
         let scout = LabComment(author: "scout", text: "ok", stamp: "2026-11-21 01:11", line: 1, replies: [])
-        #expect(LabCommentList.markGlyph(for: scout) == ">")
+        #expect(LabCommentList.authorName(for: scout) == "Scout")
         for author in ["scout-briefing", "dreaming", "Scout"] {
             let other = LabComment(author: author, text: "ok", stamp: nil, line: 2, replies: [])
             #expect(other.isScout == false)
-            #expect(LabCommentList.markGlyph(for: other) != ">", "\(author)")
+            #expect(LabCommentList.authorName(for: other) == author, "\(author)")
         }
+        #expect(LabCommentList.authorName(for: LabComment(author: "alex", text: "hi", stamp: nil, line: 3, replies: []))
+                == "alex")
     }
 
     /// A page that loads marks its replies seen; a gone or failed one doesn't.
@@ -181,10 +214,11 @@ struct LabListViewTests {
         #expect(state.labBadge == 0)
     }
 
-    /// `running_detail` lives outside the vault and fires no file event, so a page that
-    /// opens re-reads the list once. Only a new page does: a reload the list's own change
-    /// caused doesn't, so the two can't drive each other.
-    @Test func openingAThreadRefreshesTheListOnce() async throws {
+    /// `running_detail` lives outside the vault and fires no file event, so a page that opens
+    /// on a running experiment re-reads the list once. Any other thread skips it, and only a
+    /// new page does it: a reload the list's own change caused doesn't, so the two can't
+    /// drive each other.
+    @Test func openingAThreadReReadsTheListOnlyForARunningExperiment() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lab-open-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -202,13 +236,22 @@ struct LabListViewTests {
         let before = listReads()
         let revision = state.labService.revision
 
+        // The fixture's experiment is only planned: opening it reads no list.
         let loaded = await LabThreadView.read("summary-drift", lab: state.labService, appState: state)
         await LabThreadView.afterLoad(loaded, isNewPage: true, lab: state.labService)
+        #expect(listReads() == before)
+
+        guard case .loaded(var running) = loaded else {
+            Issue.record("expected the fixture thread, got \(loaded)")
+            return
+        }
+        running.experiments[0].status = "running"
+        await LabThreadView.afterLoad(.loaded(running), isNewPage: true, lab: state.labService)
         #expect(listReads() == before + 1)
         // The same list again: no new revision, so the page doesn't reload.
         #expect(state.labService.revision == revision)
 
-        await LabThreadView.afterLoad(loaded, isNewPage: false, lab: state.labService)
+        await LabThreadView.afterLoad(.loaded(running), isNewPage: false, lab: state.labService)
         await LabThreadView.afterLoad(.gone, isNewPage: true, lab: state.labService)
         await LabThreadView.afterLoad(.failed("lab lock busy"), isNewPage: true, lab: state.labService)
         #expect(listReads() == before + 1)
@@ -223,9 +266,40 @@ struct LabListViewTests {
         #expect(LabCommentComposer.canSend(canSubmit: true, writing: false))
         #expect(!LabCommentComposer.canSend(canSubmit: true, writing: true))
         #expect(!LabCommentComposer.canSend(canSubmit: false, writing: false))
+        let doc = try? LabDecode.thread(labFixture("lab-thread"))
+        let choices = doc.map(LabCommentComposer.choices(for:)) ?? []
+        #expect(choices.count == 4)
         for writing in [false, true] {
-            ViewHost.render(LabCommentComposer(target: .thread, writing: writing, onSubmit: { _ in true }))
+            ViewHost.render(LabCommentComposer(choices: choices, writing: writing, onSubmit: { _, _ in true }))
         }
+    }
+
+    /// A proposal is drawn as a card with Approve, Decline and "Read first", and its foot in
+    /// each state: waiting for a click, waiting for the engine, refused.
+    @Test func rendersAProposalCard() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        var list = try #require(JSONSerialization.jsonObject(with: labFixture("lab-list")) as? [String: Any])
+        var threads = try #require(list["threads"] as? [[String: Any]])
+        threads[0]["status"] = "proposed"
+        list["threads"] = threads
+        let data = try JSONSerialization.data(withJSONObject: list)
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: StubRunner(result: ProcessResult(exitCode: 0, stdout: data, stderr: Data())),
+                             vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(LabProposalAnswers.cardSlugs(lab.list) == ["summary-drift"])
+        ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
+            .environmentObject(vault.state.vaultUndo))
+
+        let states: [LabAnswerState?] = [nil, .sending(.approve), .sending(.decline),
+                                         .refused(.approve, details: ["cannot approve an active thread"])]
+        for state in states {
+            ViewHost.render(LabProposalAnswerBar(title: "A proposal", state: state,
+                                                 onAnswer: { _ in }, onRead: {}, onDismiss: {}))
+        }
+        #expect(LabListView.isProposalCard(Self.row("p", "P", proposalLine: "Proposed Nov 20")))
+        #expect(!LabListView.isProposalCard(Self.row("a", "A")))
+        ViewHost.render(LabTechnicalDetails(lines: ["exit 1", "cannot approve an active thread"]))
     }
 
     /// A rejected thread's old unanswered comment renders with no waiting line.
