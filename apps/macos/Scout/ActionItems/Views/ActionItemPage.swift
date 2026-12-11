@@ -79,12 +79,16 @@ struct ActionItemPage: View {
     // MARK: - What the page says
 
     /// Priority (the section title), Workstream (its name from `topics.md`, else its tag, "#BBBB", when set),
-    /// Tag ("#XI7391"), Note created / Note updated (when the frontmatter has them), in that order.
+    /// Due (when the body has a readable date), Tag ("#XI7391"), then Note created / Note updated
+    /// (when the frontmatter has them).
     static func facts(task: ActionTask, section: ActionSection, note: TaskContextNote.Note?,
-                      workstreamName: String? = nil, calendar: Calendar, locale: Locale) -> [Fact] {
+                      workstreamName: String? = nil, day: Date? = nil, calendar: Calendar, locale: Locale) -> [Fact] {
         var facts = [Fact(label: "Priority", value: section.title)]
         if let topic = task.fields.topic, !topic.isEmpty {
             facts.append(Fact(label: "Workstream", value: workstreamName ?? "#\(topic)"))
+        }
+        if let day, let due = DueDate.parse(task.body, near: day, calendar: calendar) {
+            facts.append(Fact(label: "Due", value: DueDate.label(due: due, day: day, calendar: calendar, locale: locale).text))
         }
         if let tag = task.shortPrefix { facts.append(Fact(label: "Tag", value: "#\(tag)")) }
         if let created = note?.frontmatter.created {
@@ -469,7 +473,7 @@ struct ActionItemPage: View {
 
     private var sideColumn: some View {
         let facts = Self.facts(task: task, section: section, note: note, workstreamName: workstreamName,
-                               calendar: calendar, locale: locale)
+                               day: displayedDate, calendar: calendar, locale: locale)
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 PageSectionLabel("Details")

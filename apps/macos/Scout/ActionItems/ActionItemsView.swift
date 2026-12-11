@@ -284,7 +284,8 @@ struct ActionItemsView: View {
                 BriefingFilterStrip(filter: $filter, view: $displayProfile.currentView)
             }
             content
-                .environment(\.briefingRowFacts, displayedDate == today() ? rowFacts : .none)
+                .environment(\.briefingRowFacts, BriefingRowFacts(
+                    changes: displayedDate == today() ? rowFacts.changes : [:], day: displayedDate))
                 .environment(\.actionItemsWritesEnabled,
                              Self.writesEnabled(envCheck.result, displayed: displayedDate, today: today()))
         }

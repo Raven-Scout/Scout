@@ -34,6 +34,7 @@ Parser API note (discovered during M3.2):
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -43,6 +44,7 @@ import pytest
 from scout.action_items import render
 from scout.action_items._common import list_comment_lines
 from scout.action_items.parser import parse_file
+from scout.action_items.past_due import body_of, parse_due
 from scout.action_items.plan_marks import plan_mark_line_numbers, read_plan_marks
 
 CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "contract" / "parser-corpus.json"
@@ -153,3 +155,18 @@ def test_indexed_comments(entry: dict, tmp_path: Path) -> None:
         if line_number not in marker_lines
     ]
     assert indexed == entry["expected"]["indexed_comments"], f"{entry['name']}: indexed_comments"
+
+
+DUE_DAY = _dt.date(2026, 6, 4)
+
+
+def _iso(day: _dt.date | None) -> str | None:
+    return day.isoformat() if day else None
+
+
+@pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: e["name"])
+def test_due(entry: dict, tmp_path: Path) -> None:
+    expected = entry["expected"].get("due")
+    by_line = parse_due(body_of(entry["line"]), DUE_DAY)
+    by_task = parse_due(_top_task(_write(tmp_path, entry)).body, DUE_DAY)
+    assert (_iso(by_line), _iso(by_task)) == (expected, expected)

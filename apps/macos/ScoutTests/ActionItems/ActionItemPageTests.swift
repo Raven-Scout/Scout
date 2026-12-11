@@ -65,6 +65,21 @@ struct ActionItemPageTests {
         #expect(got == facts([("Priority", "To Do"), ("Workstream", "Billing cleanup"), ("Tag", "#XI7391")]))
     }
 
+    @Test func factsCarryTheDue() throws {
+        let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya \u{2014} due 2026-12-18\n  - Topic: #IOTA\n", subject: "Reply")
+        let got = ActionItemPage.facts(task: item.task, section: item.section, note: nil,
+                                      day: day(12, 11), calendar: Self.utc, locale: Self.locale)
+        #expect(got == facts([("Priority", "To Do"), ("Workstream", "#IOTA"),
+                              ("Due", "Fri 18 Dec"), ("Tag", "#XI7391")]))
+    }
+
+    @Test func noDueNoFact() throws {
+        let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Due diligence pack for Alex \u{2014} send by Friday\n", subject: "Due diligence")
+        let got = ActionItemPage.facts(task: item.task, section: item.section, note: nil,
+                                      day: day(12, 11), calendar: Self.utc, locale: Self.locale)
+        #expect(got == facts([("Priority", "To Do"), ("Tag", "#XI7391")]))
+    }
+
     /// The card's rule with the profile's fields, less a plain "Done": the bar's stamp says that.
     @Test func theStatusChipFollowsTheCardAndTheProfile() throws {
         let open = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya\n  - estimate: 45m\n", subject: "Reply")

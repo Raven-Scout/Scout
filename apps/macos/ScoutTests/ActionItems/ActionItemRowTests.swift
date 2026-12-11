@@ -52,8 +52,8 @@ struct ActionItemRowTests {
         #expect(ActionItemRow.tap(selecting: true) == .toggleSelection)
     }
 
-    private func rowText(_ changes: [String: DayChange]) async throws -> String {
-        let text = "# Day\n## 🟡 To Do\n- [ ] [#XI7391] Review the draft"
+    private func rowText(_ changes: [String: DayChange], body: String = "", day: Date? = nil) async throws -> String {
+        let text = "# Day\n## 🟡 To Do\n- [ ] [#XI7391] Review the draft" + body
         let doc = try ActionItemsParser.parse(text: text,
             sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-08.md"), sourceBytes: text.utf8.count)
         let task = try #require(doc.sections.first?.tasks.first)
@@ -61,10 +61,18 @@ struct ActionItemRowTests {
             ActionItemRow(task: task, kind: .todo, displayedDate: SmokeFixtures.day,
                           scoutDirectory: URL(fileURLWithPath: "/tmp"), selection: nil,
                           onOp: { _ in }, open: {})
-                .environment(\.briefingRowFacts, BriefingRowFacts(changes: changes))
+                .environment(\.briefingRowFacts, BriefingRowFacts(changes: changes, day: day))
                 .environment(\.calendar, BriefingNoteWindow.calendar)
                 .environment(\.locale, Locale(identifier: "en_US")))
         return nodes.map { $0.label + " " + $0.value }.joined(separator: "\n")
+    }
+
+    @Test func aRowShowsItsDueLabel() async throws {
+        let day = BriefingNoteWindow.calendar.date(from: DateComponents(year: 2026, month: 12, day: 11))!
+        let text = try await rowText([:], body: " \u{2014} due 2026-12-18", day: day)
+        #expect(text.contains("Due Fri 18 Dec"))
+        let outsideBriefing = try await rowText([:], body: " \u{2014} due 2026-12-18")
+        #expect(!outsideBriefing.contains("Due Fri 18 Dec"))
     }
 
     @Test func aNewRowSaysNewToday() async throws {

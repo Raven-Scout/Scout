@@ -274,7 +274,12 @@ struct ActionItemRow: View {
     /// The tag, the workstream and the status wrap onto more lines when the row is narrow, as the
     /// prototype's `flex-wrap` does; the quick actions stay at the first line's trailing edge.
     private var meta: some View {
-        HStack(alignment: .top, spacing: 8) {
+        let dueLabel = briefingRowFacts.day.flatMap { day in
+            DueDate.parse(task.body, near: day, calendar: calendar).map {
+                DueDate.label(due: $0, day: day, calendar: calendar, locale: locale)
+            }
+        }
+        return HStack(alignment: .top, spacing: 8) {
             FlowLayout(spacing: 8, lineSpacing: 4) {
                 if let tag = task.shortPrefix {
                     metaTag("#\(tag)")
@@ -282,6 +287,12 @@ struct ActionItemRow: View {
                 if let topic = task.fields.topic, !topic.isEmpty {
                     metaTag(workstreamName ?? "#\(topic)")
                         .help("Workstream #\(topic)")
+                }
+                if let dueLabel {
+                    Text(dueLabel.text)
+                        .font(DS.font(.caption2))
+                        .foregroundStyle(dueLabel.urgency == .later ? DS.Ink.p3 : DS.Status.warn)
+                        .accessibilityLabel("Due \(dueLabel.text)")
                 }
                 status
                 if let tag = task.shortPrefix, let change = briefingRowFacts.changes[tag] {

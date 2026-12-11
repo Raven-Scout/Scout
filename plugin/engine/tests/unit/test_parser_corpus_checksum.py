@@ -19,7 +19,7 @@ from pathlib import Path
 
 CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "contract" / "parser-corpus.json"
 
-EXPECTED_SHA256 = "17c3b75c31d182b2d321a79d05d6230c7ce7afc42f1a8f64e8d970d7dec199fe"
+EXPECTED_SHA256 = "cc465a7d666a44f8e3ce0167f4ae0dd0871938168e14f1db6f8e156c95e2a2a7"
 
 
 def test_corpus_matches_canonical_checksum() -> None:
