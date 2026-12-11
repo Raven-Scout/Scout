@@ -32,6 +32,7 @@ from scout.kb.relate_backend import (
     _import_relate,
     _read_pointer,
     ensure_telemetry_disabled,
+    fulltext_terms,
     reader_slot,
     vault_fingerprint,
 )
@@ -330,7 +331,7 @@ class _FakeConnection:
                     continue
                 pr = n["props"]
                 hay = f"{pr.get('title', '')}\n{pr.get('body', '')}".lower()
-                if term in hay:
+                if any(t in hay for t in term.split()):  # space-separated terms are ORed
                     hits.append(
                         {"path": pr["path"], "layer": pr.get("layer", ""), "score": 1.5, "lj": pr.get("_label_json")}
                     )
@@ -618,6 +619,10 @@ def test_relate_backend_queries_ranked_search_raw_cypher_and_agent_denial(sample
     assert any(r["path"].endswith("arch.md") for r in global_ft)
     scoped_ft = b.ranked_search("architecture", project="Widgets", limit=5)
     assert [r["path"] for r in scoped_ft] == ["knowledge-base/projects/widgets/knowledge/arch.md"]
+    # Prose with query syntax in it (a field prefix, +, parentheses) is searched as plain terms.
+    prose_hits = b.ranked_search("Morning: (architecture)", limit=5)
+    assert prose_hits and prose_hits == b.ranked_search("morning architecture", limit=5)
+    assert b.ranked_search("(+) [:]", limit=5) == []
 
     # resolve, name_lookup, stats, validate
     assert b.resolve("Alex Rivera")
@@ -695,3 +700,12 @@ def test_via_matches_the_files_backend_through_each_hop_query(tmp_path: Path) ->
     res = nobody.via(cases[0][0], **cases[0][1])
     assert res["members"] == [] and res["hubs"]["open_projects"] == 0
     assert nobody_driver.write_opens == 0 and nobody_driver.ro_opens == 0
+
+
+def test_fulltext_terms_strips_query_syntax_from_prose() -> None:
+    prose = "# Action Items: Thursday (Nov 19)\n+ call **Vaško** [2026] re: TEAG-402, Senneca"
+    assert fulltext_terms(prose) == "action items thursday nov 19 call vaško 2026 re teag 402 senneca"
+    assert fulltext_terms("Senneca senneca SENNECA") == "senneca"
+    assert fulltext_terms("AND OR NOT") == "and or not"
+    assert fulltext_terms("(+) [:] __") == ""
+    assert len(fulltext_terms(" ".join(f"t{i}" for i in range(200))).split()) == 64
