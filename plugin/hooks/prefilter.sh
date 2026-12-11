@@ -165,7 +165,7 @@ bash_pattern() {
     alt '\.(zsh|bash|profile|mcp)'
 
     # -- Programs that write, move or delete files, fetch, or run an inline program (#637).
-    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
 
     # -- More protected paths: the user's git config, agent settings and plugin store, other agent CLIs.
     alt '\.[Gg][Ii][Tt][Cc][Oo][Nn][Ff][Ii][Gg]'
@@ -176,6 +176,8 @@ bash_pattern() {
     # -- Scout's secrets.
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]'
     alt 'SCOUT_SECRETS'
+    # -- The owner's credential files (hook_paths.credential_paths), spelled from ~ (`cd; cat .ssh/id_rsa`).
+    alt '\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr])'
 
     # -- The delegate inbox: .scout-inbox, an agents/ folder, and the inbox subcommands that write.
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ii]'
@@ -292,7 +294,7 @@ case_pattern() {
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
     alt "$word"'ls[^;&|]* -[A-Za-z]*R'
     alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
     alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
@@ -381,7 +383,7 @@ bash_needs_python() {
     raw=$v
     # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
     v=$(printf '%s' "$raw" | "$tr" -d "'\"\\\\") || return 0
-    matches_i "knowledge[-_]base|action-items/context|$late"
+    matches_i "knowledge[-_]base|action-items/context|\\.(ssh|aws|gnupg|netrc|docker)|$late"
     [ "$?" -ne 1 ] && return 0
     # The names a run may not set, and the builtins that set what they name, read again from the raw
     # value: JSON's \n and \t become spaces first, so a word after them still starts a word once \ is
@@ -743,9 +745,9 @@ kb-read-gate)
     ;;
 
 # PreToolUse, Read. $r: a reader that is neither the owner nor `autonomous` (an agent:* or
-# delegate:<id> reader). $s: the payload names Scout's secrets or the delegate inbox. Python starts
-# for a run when $s; for a delegate reader always (#550); for another $r reader when the payload
-# names a KB path.
+# delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
+# ~/.aws, ~/.gnupg, ~/.netrc, ~/.docker) or the delegate inbox. Python starts for a run when $s; for a
+# delegate reader always (#550); for another $r reader when the payload names a KB path.
 kb-read-gate-read)
     r=
     [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ] && [ "$SCOUT_READER" != autonomous ] && r=1
@@ -756,6 +758,7 @@ kb-read-gate-read)
     fi
     s=
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
+    case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
     if [ -z "$s" ]; then

@@ -123,7 +123,7 @@ _READ_VALUE_FLAGS = {
 # (`kb read` prints a note's labelled text: reading that through a pipe or a variable is fine.)
 _KB_SOURCE = re.compile(
     r"(?:knowledge-base|knowledge_base|action-items/context)"
-    r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|backlinks|link-gaps|stat)\b"
+    r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|via|backlinks|link-gaps|stat)\b"
     r"|\b(?i:scoutctl)\s+query\s+(?:search|related)\b"
 )
 # knowledge-base/ontology/schema.yaml and parser.py are tooling, not notes: reading them is fine.
@@ -1677,6 +1677,15 @@ def _raw_kb_read(command: str, in_kb: bool, cwd: str | None, vault: str | None, 
 _COMMENT_STARTS = ("", " ", "\t", "\n", ";", "&", "|", "(")  # what may come before a `#` that starts a word
 
 
+def _comment_after(chunks: list[str]) -> bool:
+    """Whether a ``#`` after ``chunks`` (what the word or line holds so far) starts a comment: nothing yet, or one of
+    :data:`_COMMENT_STARTS` no backslash escapes (``echo \\ #x; cat …`` has none: #911 review, round 8, B2)."""
+    if not chunks:
+        return True
+    last = chunks[-1]
+    return last[-1:] in _COMMENT_STARTS and not (len(last) == 2 and last[0] == "\\")
+
+
 def join_continuations(command: str) -> str:
     """``command`` with each backslash-newline outside single quotes (and ``$'…'``) removed, as zsh reads a line
     continuation: ``gr\\<NL>ep`` is ``grep``. A ``#`` comment is left as written up to its raw newline (a backslash
@@ -1705,7 +1714,7 @@ def join_continuations(command: str) -> str:
                 out.append(command[i : i + 2])
             i += 2  # `\<newline>`: both go, in double quotes too
         else:
-            if quote is None and c == "#" and (not out or out[-1][-1:] in _COMMENT_STARTS):
+            if quote is None and c == "#" and _comment_after(out):
                 # A comment ends at the next raw newline, a backslash before it and all: zsh's lexer cuts it
                 # before any continuation, so `true # \<NL>cat x` runs cat.
                 end = command.find("\n", i)
@@ -2020,7 +2029,7 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
                 buf.append(command[i : i + 2])
             i += 2
             continue
-        if quote is None and c == "#" and (not buf or buf[-1][-1:] in _COMMENT_STARTS):
+        if quote is None and c == "#" and _comment_after(buf):
             end = command.find("\n", i)  # a comment, to the raw newline: a backslash in it continues nothing
             i = n if end < 0 else end
             continue

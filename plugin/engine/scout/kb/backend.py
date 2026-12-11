@@ -23,11 +23,20 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from scout.errors import ConfigError
+from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import HEADING_RE, PropertyGraph, build_property_graph, layer_of
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import EntityResolution, resolve_entity_name
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import normalize_rel, reads_any
+from scout.kb.ranked_walk import (
+    DEFAULT_LIMIT,
+    WalkGraph,
+    kb_prefix,
+    resolve_seeds,
+    seed_notes,
+    walk_inputs_from_property_graph,
+)
 from scout.kb.read import Match, load_graph, query_rows, resolve, search, visible_files
 
 BACKEND_ENV = "SCOUT_KB_BACKEND"
@@ -112,6 +121,26 @@ class KBBackend(Protocol):
         limit: int | None = None,
     ) -> list[dict[str, Any]]: ...
 
+    def ranked_neighbors(
+        self,
+        names: str | Sequence[str],
+        *,
+        limit: int = DEFAULT_LIMIT,
+        layers: Collection[str] | None = None,
+        typed_walk: bool = False,
+        all_notes: bool = False,
+    ) -> list[dict[str, Any]]:
+        """The top ``limit`` notes around ``names`` (#969); see :mod:`scout.kb.ranked_walk`.
+
+        Only notes under the KB root come back unless ``all_notes``; ``typed_walk`` drops body links.
+        Each name seeds its entity's note through :meth:`resolve_entity`, else a note by path or slug.
+        """
+        ...
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        """The note keys each of ``names`` seeds in :meth:`ranked_neighbors` (empty: none)."""
+        ...
+
     def paths(
         self,
         source: str,
@@ -152,6 +181,19 @@ class KBBackend(Protocol):
         Every name-taking graph verb resolves its argument through this first (#968); see
         :mod:`scout.kb.name_resolution`. Only the reader's own entities are candidates or suggestions.
         """
+        ...
+
+    def via(
+        self,
+        chains: Sequence[Chain],
+        *,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        exclude_hubs: int | bool | None = None,
+        statuses: Collection[str] | None = None,
+        types: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """The entities at the end of typed relationship chains, intersected, with evidence (:mod:`scout.kb.chain`)."""
         ...
 
     def name_lookup(
@@ -219,6 +261,8 @@ class FilesBackend:
         self._schema = schema
         self._graph: KnowledgeGraph | None = graph
         self._prop_graph: PropertyGraph | None = None
+        # The ranked walk's adjacency per ``typed_walk``, with the property graph it was built from.
+        self._walks: dict[bool, tuple[PropertyGraph, WalkGraph]] = {}
 
     @property
     def kind(self) -> str:
@@ -352,6 +396,37 @@ class FilesBackend:
                 if limit is not None and len(out) >= limit:
                     return out
         return out
+
+    def ranked_neighbors(
+        self,
+        names: str | Sequence[str],
+        *,
+        limit: int = DEFAULT_LIMIT,
+        layers: Collection[str] | None = None,
+        typed_walk: bool = False,
+        all_notes: bool = False,
+    ) -> list[dict[str, Any]]:
+        if limit <= 0 or not reads_any(self._reader):
+            return []
+        walk = self._walk_graph(typed_walk)
+        wanted = [names] if isinstance(names, str) else list(names)
+        seeds = resolve_seeds(self.resolve_entity, self.resolve, wanted, walk)
+        root = kb_prefix(self._vault, self._kb_root)
+        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        if not reads_any(self._reader):
+            return {name: [] for name in names}
+        return seed_notes(self.resolve_entity, self.resolve, names, self._walk_graph(False))
+
+    def _walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency, kept until the property graph is rebuilt."""
+        pg = self._ensure_property_graph()
+        cached = self._walks.get(typed_walk)
+        if cached is None or cached[0] is not pg:
+            nodes, edges = walk_inputs_from_property_graph(pg)
+            cached = self._walks[typed_walk] = (pg, WalkGraph(nodes, edges, typed_walk=typed_walk))
+        return cached[1]
 
     def paths(
         self,
@@ -601,6 +676,27 @@ class FilesBackend:
     def resolve_entity(self, name: str) -> EntityResolution:
         return resolve_entity_name(self._ensure_graph(), name)
 
+    def via(
+        self,
+        chains: Sequence[Chain],
+        *,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        exclude_hubs: int | bool | None = None,
+        statuses: Collection[str] | None = None,
+        types: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """:func:`~scout.kb.chain.run_chains` over :attr:`KnowledgeGraph.relationships` (inverses included)."""
+        return run_chains(
+            _FilesChainGraph(self._ensure_graph()),
+            chains,
+            max_depth=max_depth,
+            exclude_hubs=exclude_hubs,
+            statuses=statuses,
+            types=types,
+            limit=limit,
+        )
+
     def name_lookup(
         self,
         token: str,
@@ -631,6 +727,38 @@ class FilesBackend:
         g = self._ensure_graph()
         errors = g.validate()
         return errors, list(g.known_gaps)
+
+
+def _entity_facts(ent: Mapping[str, Any]) -> NodeInfo:
+    """An entity's type, status and label as both backends report them (:func:`~scout.kb.chain.status_text`)."""
+    label = ent.get("_label")
+    return NodeInfo(
+        type=str(ent.get("type", "")).strip(),
+        status=status_text(ent.get("status")),
+        label=label if isinstance(label, Mapping) else None,
+    )
+
+
+class _FilesChainGraph:
+    """:class:`~scout.kb.chain.ChainGraph` over one reader's :class:`KnowledgeGraph`."""
+
+    def __init__(self, graph: KnowledgeGraph) -> None:
+        self._g = graph
+
+    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
+        adj = self._g._adjacency()
+        return {n: [(t, d) for t, d in adj.get(n, ()) if rels is None or t in rels] for n in nodes}
+
+    def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
+        ents = self._g.entities
+        return {n: _entity_facts(ents[n]) for n in names if n in ents}
+
+    def projects(self) -> dict[str, NodeInfo]:
+        facts = {n: _entity_facts(e) for n, e in self._g.entities.items()}
+        return {n: f for n, f in facts.items() if f.type.lower() == "project"}
+
+    def rel_types(self) -> set[str]:
+        return {r["type"] for r in self._g.relationships}
 
 
 def resolve_backend_kind(

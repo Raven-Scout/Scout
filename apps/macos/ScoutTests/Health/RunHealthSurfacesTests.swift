@@ -9,9 +9,9 @@ enum RunHealthSamples {
     static let now = try! Date("2026-11-17T12:00:00Z", strategy: .iso8601)
 
     static func finding(_ id: String, _ severity: String = "yellow", since: String? = nil,
-                        summary: String = "engine words") -> RunHealth.Finding {
+                        summary: String = "engine words", cause: String? = nil) -> RunHealth.Finding {
         RunHealth.Finding(id: id, severity: severity, since: since, summary: summary,
-                          fix: "Open Settings ▸ Engine.", source: "schedule")
+                          fix: "Open Settings ▸ Engine.", source: "schedule", cause: cause)
     }
 
     static func health(_ severity: DoctorReport.Severity, _ findings: [RunHealth.Finding]) -> RunHealth {
@@ -30,6 +30,10 @@ enum RunHealthSamples {
         summary: "The scheduler has not completed a tick since 2026-11-17T09:00:00Z.",
         fix: "Reinstall the scheduler job: scoutctl schedule install-plist --force (macOS)", source: "events")
     static let unknownKind = finding("slot.too_slow:morning-briefing", "red", summary: "morning-briefing ran long.")
+    /// A Skip schedule's run the engine dropped because the Mac was asleep (`health._asleep_skip_finding`).
+    static let asleep = finding("slot.asleep_skipped:dreaming-evening", "note", since: "2026-11-17T08:00:00Z",
+                                summary: "dreaming-evening did not run at 2026-11-17T07:00:00Z: the Mac was asleep or off then, and the schedule is set to Skip.",
+                                cause: "asleep_skip")
 
     /// Every graced id first seen `minutes` before `now`.
     static func seen(_ ids: [String], minutesAgo minutes: Double) -> [String: Date] {
@@ -84,6 +88,28 @@ struct SlotFindingTests {
         #expect(warnings["morning-briefing"]?.first?.text == "Hasn't run for 3 days")
         #expect(warnings["my-own-slot"]?.map(\.text) == ["Hasn't run yet"])
         #expect(RunOutcomeDisplay.slotWarnings(nil).isEmpty)
+    }
+
+    /// A Skip schedule's dropped run is the one note a Schedules row shows: as
+    /// information, in plain words, never as a warning.
+    @Test func aSkipScheduleRunTheMacSleptThroughIsInformationOnItsRow() {
+        #expect(RunOutcomeDisplay.slotLine(S.asleep, now: S.now) == "Skipped its last run: the Mac was asleep or off then")
+        let warnings = RunOutcomeDisplay.slotWarnings(S.health(.green, [S.asleep, S.note]), now: S.now)
+        #expect(Set(warnings.keys) == ["dreaming-evening"])  // other notes stay on the Health page
+        #expect(warnings["dreaming-evening"]?.map(\.severity) == [.info])
+        // Beside a real warning about the same schedule, the warning leads.
+        let both = RunOutcomeDisplay.slotWarnings(
+            S.health(.yellow, [S.asleep, S.finding("slot.stale:dreaming-evening", since: "2026-11-14T12:00:00Z")]),
+            now: S.now)
+        #expect(both["dreaming-evening"]?.map(\.severity) == [.warning, .info])
+    }
+
+    @Test func notesOnTheHealthPageSpeakPlainlyAboutASkippedRun() {
+        #expect(RunOutcomeDisplay.noteLine(S.asleep)
+                == "Evening dreaming skipped a run: the Mac was asleep or off at its time, and it's set to Skip.")
+        #expect(RunOutcomeDisplay.noteLine(S.note) == S.note.summary)
+        let ledger = RunLedger(runs: [], health: S.health(.green, [S.asleep]))
+        #expect(HealthPanelModel(ledger: ledger).everythingElse == [RunOutcomeDisplay.noteLine(S.asleep)])
     }
 
     /// The Schedules views look warnings up by `Slot.key`: the key in a

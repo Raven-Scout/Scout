@@ -17,7 +17,10 @@ Protected (each with the form name a deny and the audit row use):
 - ``.git`` (forms ``.git/hooks``, ``.git/config``, ``.git``): the vault's git dir, all of
   it, a worktree's real and common git dir and its ``gitdir:`` file, and git's own hooks
   dir (``git rev-parse --git-path hooks``, which honours ``core.hooksPath``); the vault's
-  ``.gitattributes`` and ``.gitmodules``;
+  ``.gitattributes`` and ``.gitmodules``; the git dir a ``.git`` file names, and its common dir, for the engine's
+  checkout and each folder in ``~/.scout-worktrees`` (:func:`linked_git_dirs`: a linked worktree's git dir is a
+  bare repository's or ``<main>/.git/worktrees/<name>``, with no ``.git`` in its path); and, for the hooks only,
+  any folder that looks like a git dir (:func:`looks_like_git_dir`), wherever it is;
 - ``git config``: ``~/.gitconfig``, ``$GIT_CONFIG_GLOBAL``, ``$XDG_CONFIG_HOME/git/``;
 - ``agent settings``: ``settings.json`` / ``settings.local.json``, ``.claude.json`` and the
   plugin store under ``~/.claude`` and ``$CLAUDE_CONFIG_DIR``; the vault's
@@ -52,6 +55,10 @@ Protected (each with the form name a deny and the audit row use):
   (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
   Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
   broker;
+- ``the owner's credential files`` (:func:`credential_paths`) aren't a protected spec (writes are left as they were,
+  ``~/.ssh``'s above excepted) but are read-gated as Scout's secrets are, and the OS sandbox denies their reads too:
+  ``~/.ssh`` but its config, known hosts and public keys (:data:`SSH_READABLE`), ``~/.aws``, ``~/.gnupg``, ``~/.netrc``
+  and ``~/.docker/config.json``. A run has network access, so a key it could read it could send;
 - ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
   :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
   supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
@@ -89,7 +96,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -169,6 +176,8 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
 NO_ACCOUNT_HOME = Path("/var/empty")
 SECRETS = "Scout's secrets"
+# The owner's credential files (:func:`credential_paths`): read-gated in runs as Scout's secrets are.
+CREDENTIALS = "the owner's credential files"
 # The Lab's model-weights cache (scout.lab.weights.cache_root), relative to a home: written only by the detached
 # experiments' supervisor, unsandboxed, as the owner. Here so both sandboxes and the weights module share one path.
 LAB_WEIGHTS = "the Lab's weights cache"
@@ -193,6 +202,8 @@ AGENT_NOTES = "agents' accepted notes"
 AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
+# A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
+TOO_BIG = "a folder too big to look through"
 UNRESOLVED = "a path the gate can't resolve"
 # `ditto -x` after a step of the same command that may have made a folder link in its target (follows_links_protected).
 LINKS_UNSEEN = "an extract that follows folder links an earlier step may have made"
@@ -309,6 +320,94 @@ def git_dirs(vault: Path) -> list[Path]:
     if common:
         dirs.append(Path(common) if Path(common).is_absolute() else gitdir / common)
     return dirs
+
+
+# The engine-change flow's clones and the owner's own worktrees (scout.kb.git_allow.WORKTREES), under each home.
+WORKTREES_DIRNAME = ".scout-worktrees"
+
+
+def _engine_checkout_top() -> Path | None:
+    """The checkout the running engine is in: the plugin folder or up to two above it (``plugin/`` sits one below
+    the monorepo's top), the first with a ``.git``; None for an install that is no checkout."""
+    import scout
+
+    plugin = Path(scout.__file__).resolve().parents[2]
+    for folder in (plugin, *list(plugin.parents)[:2]):
+        if os.path.lexists(folder / ".git"):
+            return folder
+    return None
+
+
+def checkout_tops(env: Mapping[str, str]) -> list[Path]:
+    """The checkouts, besides the vault, whose git dirs no run writes: the one the running engine is in (the
+    plugin folder or up to two above it: ``plugin/`` sits one below the monorepo's top) and each folder in
+    ``~/.scout-worktrees`` under each of :func:`homes`, the first :data:`MAX_TREE_ENTRIES` of them."""
+    engine = _engine_checkout_top()
+    tops: list[Path] = [engine] if engine is not None else []
+    for home in homes(env):
+        try:
+            with os.scandir(home / WORKTREES_DIRNAME) as entries:
+                tops += sorted(Path(e.path) for n, e in enumerate(entries) if n < MAX_TREE_ENTRIES)
+        except OSError:
+            continue
+    return tops
+
+
+def linked_git_dirs(env: Mapping[str, str], vault: Path | None = None) -> list[Path]:
+    """The git dir each of :func:`checkout_tops`' ``.git`` *files* names, and that git dir's common dir.
+
+    A linked worktree's ``.git`` is a file (``gitdir: <path>``) naming a git dir somewhere else: a bare
+    repository, or ``<main>/.git/worktrees/<name>`` whose ``commondir`` names ``<main>/.git``. A write there
+    plants a hook or a config for the checkout as surely as one in a ``.git`` folder, and nothing in the path
+    need say ``.git`` (security review of #842, round 3). A checkout with its own ``.git`` folder adds nothing
+    here: the engine-change flow's clones are those, and git itself writes in them.
+
+    Each one is a whole protected tree for both layers, so a stale or hand-made ``.git`` file must not name a
+    broad folder (review of #985, item 3): a target counts only when it :func:`looks_like_git_dir`, and never
+    when it is the vault, a home, or a folder holding either. Each is listed once, by its resolved path (a
+    ``commondir`` of ``../..`` spells the same folder many ways: review of #985, item 6)."""
+    avoid = [os.path.realpath(p) for p in [*homes(env), *([vault] if vault is not None else [])]]
+    out: list[Path] = []
+    seen: set[str] = set()
+    for top in checkout_tops(env):
+        if (top / ".git").is_dir():
+            continue
+        for gitdir in git_dirs(top):
+            real = os.path.realpath(gitdir)
+            if real in seen or not looks_like_git_dir(real):
+                continue
+            if any(a == real or a.startswith(real.rstrip("/") + "/") for a in avoid):
+                continue
+            seen.add(real)
+            out.append(Path(os.path.normpath(os.path.abspath(gitdir))))
+    return out
+
+
+def looks_like_git_dir(folder: str | Path) -> bool:
+    """Whether ``folder`` has a git dir's shape: a ``HEAD`` beside ``objects`` and ``refs`` (a bare repository,
+    or any checkout's ``.git``), or beside a ``commondir`` file (a linked worktree's git dir)."""
+    folder = str(folder)
+    if not os.path.lexists(os.path.join(folder, "HEAD")):
+        return False
+    if os.path.isfile(os.path.join(folder, "commondir")):
+        return True
+    return os.path.isdir(os.path.join(folder, "objects")) and os.path.isdir(os.path.join(folder, "refs"))
+
+
+def _git_dir_write(target: str | Path, env: Mapping[str, str]) -> str | None:
+    """The form of a write to a folder that looks like a git dir, or to anything below one, by the resolved and
+    the normalised path: ``bare.git/hooks/pre-commit``, ``bare.git/HEAD``, ``bare.git`` itself. Else None."""
+    expanded = _expand(target, env)
+    for path in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        folder = path
+        while True:
+            if looks_like_git_dir(folder):
+                return _git_form(_norm(path[len(folder) :].lstrip("/")))
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return None
 
 
 def _remaining(deadline: float | None, cap: float) -> float:
@@ -701,6 +800,9 @@ def protected_specs(
         engine = _precommit_engine(vault, hooks)
         if engine is not None:
             add(engine, ENGINE, tree=True)
+    # A linked worktree's git dir is somewhere else (linked_git_dirs): the engine checkout's, ~/.scout-worktrees'.
+    for gitdir in linked_git_dirs(env, vault):
+        add(gitdir, GIT_DIR, tree=True)
     # Each per-user path under every home (homes): $HOME's, and the account's when a run starts with another HOME.
     user_homes = homes(env)
     for home in user_homes:
@@ -985,6 +1087,8 @@ def protected_write(
         found = STARTUP
     if found is None:
         found = _engine_git_write(target, env)
+    if found is None:
+        found = _git_dir_write(target, env)
     if found is None and file_tool:
         try:
             st = os.stat(_expand(target, env))
@@ -995,8 +1099,12 @@ def protected_write(
     return found
 
 
-def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
-    """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it."""
+def removes_protected(
+    target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None, *, walk: bool = True
+) -> str | None:
+    """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it, or a
+    git dir up to :data:`BARE_REPO_DEPTH` levels down (:func:`holds_bare_repository`). ``walk=False`` leaves that
+    walk out (the broker's commit check: a commit moves nothing away, review of #985, round 3, F4)."""
     env = os.environ if env is None else env
     direct = protected_write(target, vault, env)
     if direct is not None:
@@ -1005,7 +1113,143 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     for root in protected_roots(vault, env):
         if any(_under(root.key, k) and root.key != k for k in keys):
             return root.form
+    return _walk_for_git_dirs(target, env) if walk else None
+
+
+def holds_bare_repository(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """The form when ``target`` is or is in a git dir, or holds one up to :data:`BARE_REPO_DEPTH` levels down: how a
+    path an inline program names is judged when the program removes or moves something and the gate can't tell
+    what (review of #985, round 3, F2). Unlike :func:`removes_protected` it never asks whether the path holds a
+    protected root, so a program that names the vault's top and removes a file in it passes."""
+    env = os.environ if env is None else env
+    return removes_git_dir(target, env) or _git_dir_write(target, env) or _walk_for_git_dirs(target, env)
+
+
+def names_linked_git_dir(
+    target: str | Path, env: Mapping[str, str] | None = None, vault: Path | None = None
+) -> str | None:
+    """:data:`GIT_DIR` (or its hooks' or config's form) when ``target`` is or is in a git dir, or holds one that a
+    worktree's ``.git`` file names (:func:`linked_git_dirs`); else None. No walk: how a string a removing program
+    names is judged when it isn't what a removing call takes, only a join base or a ``dir=`` (``/tmp``, whose
+    tools' scratch folders may be shaped like git dirs: review of #985, round 4). A bare repository no checkout
+    links to, named only so, is a known gap."""
+    env = os.environ if env is None else env
+    found = removes_git_dir(target, env) or _git_dir_write(target, env)
+    if found is not None:
+        return found
+    # Compared canonical (resolved or as spelled, case-folded): the disk may ignore case, so `par/CODE` names
+    # `par/code` (review of #985, round 4, 4a; the same class as #818).
+    linked: dict[str, list[str]] = _this_calls_walks()["linked"]
+    key = str(vault)
+    if key not in linked:
+        linked[key] = list(
+            dict.fromkeys(k for p in linked_git_dirs(env, vault) for k in (canon(p, env), spelled(p, env)))
+        )
+    for folder in dict.fromkeys([canon(target, env), spelled(target, env)]):
+        if any(_under(d, folder) for d in linked[key]):
+            return GIT_DIR
     return None
+
+
+def _walk_for_git_dirs(target: str | Path, env: Mapping[str, str]) -> str | None:
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        found = _holds_a_bare_repository(folder)
+        if found is not None:
+            return found
+    return None
+
+
+# How many folder levels below a removed or moved folder are looked through for a git dir (_holds_a_bare_repository):
+# children, grandchildren and their children (review of #985, round 2, item 3).
+BARE_REPO_DEPTH = 3
+# What those walks may cost in one hook call, all paths together: entries read (files too: a folder of a million
+# files costs its reading whether or not they count) and seconds. Past either the removal is refused as too big to
+# look through (TOO_BIG), well inside the hook's timeout, which would allow the call (review of #985, round 3,
+# F1). A vault reads ~6,000 entries in 25 ms; a folder of 5,000 notes passes.
+MAX_REMOVAL_ENTRIES = 50_000
+REMOVAL_WALK_SECONDS = 2.0
+# One hook call's walks: when it began, entries read and seconds spent walking so far (the walks' own time only:
+# a call slow for other reasons, a loaded machine, is no reason to refuse a removal: #985's round-3 CI), and each
+# folder's answer (a path's spellings and repeats cost one walk). begin_removal_walks() starts a call; a caller
+# that never does (a direct call) gets a fresh budget once the last one is older than a hook call can be.
+_WALKS: dict[str, Any] = {"start": None, "entries": 0, "spent": 0.0, "cache": {}, "linked": {}}
+_WALK_CALL_SECONDS = 15.0
+
+
+def begin_removal_walks() -> None:
+    """Start one hook call's budget and cache for :func:`_holds_a_bare_repository`."""
+    _WALKS.update(start=time.monotonic(), entries=0, spent=0.0, cache={}, linked={})
+
+
+def _this_calls_walks() -> dict[str, Any]:
+    """:data:`_WALKS`, started afresh for a caller that never called :func:`begin_removal_walks` (a direct call)
+    once the last call is older than a hook call can be."""
+    if _WALKS["start"] is None or time.monotonic() - _WALKS["start"] > _WALK_CALL_SECONDS:
+        begin_removal_walks()
+    return _WALKS
+
+
+def _holds_a_bare_repository(folder: str) -> str | None:
+    """:data:`GIT_DIR` when a folder up to :data:`BARE_REPO_DEPTH` levels below ``folder`` looks like a git dir and
+    isn't named ``.git``; :data:`TOO_BIG` past the call's budget (:data:`MAX_REMOVAL_ENTRIES`,
+    :data:`REMOVAL_WALK_SECONDS`); else None.
+
+    Moving such a folder away and making it again with only some of the repository copied back plants a hook in
+    a working repository whose path says nothing of git (``mv C /tmp/x``, ``mkdir -p C/bare.git/hooks``, a hook,
+    then the rest copied back: review of #985, item 1; ``G/proj/bare.git`` the same way through ``mv G``: round 2,
+    item 3). A folder named ``.git`` is neither entered nor looked at: removing a whole checkout stays allowed
+    (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. Links aren't followed. A git dir
+    deeper than :data:`BARE_REPO_DEPTH` levels is not looked for: a known gap."""
+    cache: dict[str, str | None] = _this_calls_walks()["cache"]
+    if folder in cache:
+        return cache[folder]
+    began = time.monotonic()
+    try:
+        found = _walk_levels(folder, began + REMOVAL_WALK_SECONDS - _WALKS["spent"])
+    finally:
+        _WALKS["spent"] += time.monotonic() - began
+    cache[folder] = found
+    return found
+
+
+def _walk_levels(folder: str, deadline: float) -> str | None:
+    found: str | None = None
+    level = [folder]
+    for _ in range(BARE_REPO_DEPTH):
+        below: list[str] = []
+        for parent in level:
+            if time.monotonic() > deadline:  # per folder too: many empty ones read no entries (round 4, item 3)
+                return TOO_BIG
+            try:
+                with os.scandir(parent) as entries:
+                    for entry in entries:
+                        _WALKS["entries"] += 1
+                        if _WALKS["entries"] > MAX_REMOVAL_ENTRIES or (
+                            _WALKS["entries"] % 256 == 0 and time.monotonic() > deadline
+                        ):
+                            return TOO_BIG
+                        if _norm(entry.name) == ".git":
+                            continue
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if looks_like_git_dir(entry.path):
+                            found = GIT_DIR
+                            break
+                        below.append(entry.path)
+            except OSError:
+                continue  # not a folder, or gone: nothing below it to judge
+            if found is not None:
+                break
+        if found is not None:
+            break
+        level = below
+    if time.monotonic() > deadline:
+        found = found or TOO_BIG
+    return found
 
 
 def removes_git_dir(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
@@ -1067,7 +1311,8 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
 
 
 def _holds_a_repository(folder: str) -> str | None:
-    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git``, :data:`TOO_MANY` past
+    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git`` or a direct child looks like a git
+    dir (a bare repository), :data:`TOO_MANY` past
     :data:`MAX_TREE_ENTRIES` entries, else None (a folder not made yet holds nothing)."""
     if os.path.lexists(os.path.join(folder, ".git")):
         return GIT_DIR
@@ -1076,7 +1321,7 @@ def _holds_a_repository(folder: str) -> str | None:
             for n, entry in enumerate(entries):
                 if n >= MAX_TREE_ENTRIES:
                     return TOO_MANY
-                if os.path.lexists(os.path.join(entry.path, ".git")):
+                if os.path.lexists(os.path.join(entry.path, ".git")) or looks_like_git_dir(entry.path):
                     return GIT_DIR
     except OSError:
         pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
@@ -1272,20 +1517,57 @@ def _secret_roots(env: Mapping[str, str]) -> set[str]:
     return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 
+# The owner's credential stores, under each of :func:`homes`: a run reads none of them. Its pushes and clones go
+# through the run broker, outside the sandbox (scout.sandbox.engine_push, engine_clone), so it needs no key; the Lab's
+# sandbox denies the same folders (scout.lab.sandbox.CREDENTIAL_DIRS). ~/.config/gh stays readable: every `gh` call
+# reads hosts.yml.
+CREDENTIAL_TREES: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+CREDENTIAL_FILES: tuple[str, ...] = (".netrc", ".docker/config.json")
+# What ssh itself reads in ~/.ssh besides the private keys: its config, the host keys it knows (known_hosts,
+# known_hosts.old, known_hosts2) and the public halves. A name directly in the folder, matched whole, case-folded.
+SSH_READABLE = re.compile(r"config|known_hosts[^/]*|[^/]+\.pub")
+
+
+def credential_paths(env: Mapping[str, str]) -> list[Path]:
+    """The owner's credential folders and files (:data:`CREDENTIAL_TREES`, :data:`CREDENTIAL_FILES`) under each of
+    :func:`homes`: never read in a run, but for :data:`SSH_READABLE` in ``~/.ssh``."""
+    return [home / rel for home in homes(env) for rel in (*CREDENTIAL_TREES, *CREDENTIAL_FILES)]
+
+
+def _credential_roots(env: Mapping[str, str]) -> dict[str, bool]:
+    """Each of :func:`credential_paths`, both spellings, and whether it is a ``~/.ssh`` (where
+    :data:`SSH_READABLE` stays readable)."""
+    ssh = {key for d in ssh_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    return {key: key in ssh for p in credential_paths(env) for key in (canon(p, env), spelled(p, env))}
+
+
+def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], bool]]]:
+    """Every root a run doesn't read, with its label and which name directly below it stays readable."""
+    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
+    out: list[tuple[str, str, Callable[[str], bool]]] = [
+        (root, SECRETS, lambda name: name in readable) for root in sorted(_secret_roots(env))
+    ]
+    out += [
+        (root, CREDENTIALS, (lambda name: SSH_READABLE.fullmatch(name) is not None) if ssh else (lambda _name: False))
+        for root, ssh in sorted(_credential_roots(env).items())
+    ]
+    return out
+
+
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
-    """:data:`SECRETS` when reading ``target`` reads one of Scout's secrets, else None.
+    """:data:`SECRETS` when reading ``target`` reads one of Scout's secrets, :data:`CREDENTIALS` when it reads one of
+    the owner's credential files (:func:`credential_paths`; :data:`SSH_READABLE` excepted), else None.
 
     The Telegram token and chat id are a run's to read, unless the run's send-only broker runs (``SCOUT_RUN_BROKER``
     in the environment Claude Code hands its hooks, which a run can't change). Both spellings are judged, so a link
     named like one of them that points at another secret is still a secret.
     """
     env = os.environ if env is None else env
-    roots = _secret_roots(env)
-    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
+    roots = _read_roots(env)
     for key in (canon(target, env), spelled(target, env)):
-        for root in roots:
-            if _under(key, root) and key[len(root) :].lstrip("/") not in readable:
-                return SECRETS
+        for root, label, readable in roots:
+            if _under(key, root) and not readable(key[len(root) :].lstrip("/")):
+                return label
     return None
 
 
@@ -1416,10 +1698,11 @@ class _OverBudget(Exception):
 def secret_glob(
     pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
 ) -> str | None:
-    """:data:`SECRETS` when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash keeps the next
-    character literal) could name one of Scout's secrets, matched as a pattern against every secrets path rather than
-    against the disk, else None. The disk misses a secret that isn't there yet (``~/.scout-secr*/new-key``), and
-    Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads "not x" (security re-check of #831).
+    """:data:`SECRETS` (:data:`CREDENTIALS`) when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash
+    keeps the next character literal) could name one of Scout's secrets (the owner's credential files), matched as a
+    pattern against every secrets path rather than against the disk, else None. The disk misses a secret that isn't
+    there yet (``~/.scout-secr*/new-key``), and Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads
+    "not x" (security re-check of #831).
 
     Each component is matched as zsh would: ``*``, ``?``, brackets with ``^``/``!`` and POSIX classes, case ignored
     (as the disk does), with no backtracking; ``**`` is any run of folders. A wildcard doesn't match a name's leading
@@ -1430,11 +1713,10 @@ def secret_glob(
     (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read. A match that
     takes longer than :data:`SECRET_GLOB_BUDGET_S` counts as a secret read. With ``covers`` (the read takes in every
     file below what the pattern names: ``grep -r``, the Grep tool), a pattern that names a folder above one counts too
-    (:func:`holds_secrets`)."""
+    (:func:`held_secrets`)."""
     env = os.environ if env is None else env
     if not _MAYBE_GLOB.search(pattern):
         return None
-    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
     spelled_ = os.path.normpath(_expand(pattern, env))
     parts = spelled_.split("/")
 
@@ -1446,9 +1728,9 @@ def secret_glob(
 
     first = next((i for i, p in enumerate(parts) if wild(p)), None)
     if first is None:  # no wildcard left (`x*/..` is gone): the literal spelling is what's left to judge
-        return SECRETS if covers and holds_secrets(spelled_, env) else None
+        return held_secrets(spelled_, env) if covers else None
     resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
-    roots = [r.split("/") for r in _secret_roots(env)]
+    roots = [(r.split("/"), label, ok) for r, label, ok in _read_roots(env)]
     deadline = time.thread_time() + SECRET_GLOB_BUDGET_S
 
     def matches(toks: list[_Token] | None, name: str) -> bool:
@@ -1460,7 +1742,7 @@ def secret_glob(
             return False
         return _fits(toks, name)
 
-    def reaches(p: list[str], r: list[str]) -> bool:
+    def reaches(p: list[str], r: list[str], readable: Callable[[str], bool]) -> bool:
         toks = [tokens(part) for part in p]
         memo: dict[tuple[int, int], bool] = {}
 
@@ -1469,7 +1751,8 @@ def secret_glob(
             if (i, j) in memo:
                 return memo[i, j]
             if j == len(r):  # the secrets path itself, or below it
-                found = not (i == len(p) - 1 and _literal(toks[i]) in readable)
+                name = _literal(toks[i]) if i == len(p) - 1 else None
+                found = not (name is not None and readable(name))
             elif i == len(p):
                 found = covers  # stops above it: names a folder holding the secrets, which only a recursive read reads
             elif p[i] in ("**", "***"):  # any run of folders, dot folders only with the options
@@ -1489,8 +1772,9 @@ def secret_glob(
     try:
         for form in dict.fromkeys([spelled_, resolved]):
             p = _norm(form).split("/")
-            if any(reaches(p, r) for r in roots):
-                return SECRETS
+            for r, label, ok in roots:
+                if reaches(p, r, ok):
+                    return label
     except _OverBudget:
         return SECRETS  # fail closed: a hook that times out allows the call
     return None
@@ -1501,16 +1785,14 @@ def secret_pattern(
 ) -> str | None:
     """:data:`SECRETS` when ``pattern`` (absolute, ``~`` expanded or not; a glob or a plain path, a backslash keeping
     the next character literal) can name one of Scout's secrets: :func:`secret_read` for a plain path, and with
-    ``covers`` :func:`holds_secrets` too; :func:`secret_glob` for a glob."""
+    ``covers`` :func:`held_secrets` too; :func:`secret_glob` for a glob."""
     env = os.environ if env is None else env
     if pattern.startswith("~"):
         pattern = _expand(pattern, env)  # a leading `~` is no wildcard
     if _literal(_glob_tokens(pattern, options)) is None:
         return secret_glob(pattern, env, options=options, covers=covers)
     path = re.sub(r"\\(.)", r"\1", pattern)
-    if secret_read(path, env) is not None or (covers and holds_secrets(path, env)):
-        return SECRETS
-    return None
+    return secret_read(path, env) or (held_secrets(path, env) if covers else None)
 
 
 _GLOB_SPECIAL = re.compile(r"([*?\[\]()|^#~<>{}\\])")
@@ -1781,11 +2063,15 @@ def holds_agent_text(target: str | Path, vault: Path, env: Mapping[str, str] | N
     return any(_under(root, key) for root in _agent_text_roots(vault, env) for key in keys)
 
 
-def holds_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> bool:
-    """Whether a folder searched from ``target`` takes in one of Scout's secrets folders (``~`` does)."""
+def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """:data:`SECRETS` or :data:`CREDENTIALS` when a folder searched from ``target`` takes in one of them (Scout's
+    secrets first: ``~`` holds both), else None."""
     env = os.environ if env is None else env
     keys = {canon(target, env), spelled(target, env)}
-    return any(_under(root, key) for root in _secret_roots(env) for key in keys)
+    for root, label, _readable in _read_roots(env):
+        if any(_under(root, key) for key in keys):
+            return label
+    return None
 
 
 # Names only the protected files carry (no generic word like ``config`` or ``hooks``). A program that writes files

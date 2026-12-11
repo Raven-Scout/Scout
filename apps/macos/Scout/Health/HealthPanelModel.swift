@@ -158,7 +158,7 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         }
         engineIssues = shared.issues.filter { $0.source == .install && $0.severity != .note }
         reviewedIssues = shared.reviewed
-        everythingElse = (grouped[.note] ?? []).map(\.summary) + (doctor?.notes ?? [])
+        everythingElse = (grouped[.note] ?? []).map(RunOutcomeDisplay.noteLine) + (doctor?.notes ?? [])
         let entries = ledger?.runs ?? []
         summary = Self.summary(entries)
         runs = entries

@@ -110,6 +110,7 @@ class OtherReads:
     # it runs what its stdin holds (a `<` script is one the gate can't read).
     sqlite_refused: bool = False
     sqlite_stdin: bool = False
+    sqlite_no_stdin: bool = False  # it never reads its stdin (SqliteCall.no_stdin)
 
     @property
     def writes_something(self) -> bool:
@@ -1640,6 +1641,7 @@ class SqliteCall:
     writes: list[str] = field(default_factory=list)  # files it writes: .output/.once, writefile, VACUUM INTO, …
     refused: bool = False  # something the gate can't check (see _deny text: kb_read_gate._deny_sqlite)
     stdin: bool = False  # it runs what its stdin holds (no SQL operand, not archive mode)
+    no_stdin: bool = False  # it never reads its stdin: a SQL operand, or `-version`/`-help`, which exit first
     readonly: bool = False  # -readonly: the databases it opens aren't written
     text: str = ""  # all its SQL and dot commands, for the KB-name check
 
@@ -2117,10 +2119,11 @@ def _sqlite_dot(line: str, out: SqliteCall, db: str | None) -> None:
 
 def _sqlite_operand(text: str, out: SqliteCall, db: str | None) -> None:
     """An SQL operand or ``-cmd``'s value, as shell.c runs it: one starting with ``.`` is one dot command (its
-    newlines are spaces), any other is SQL. One starting with what the shell fills in may be a dot command: refused."""
+    newlines are spaces), any other is SQL. One starting with what the shell fills in may be a dot command: refused,
+    and so is SQL with a line starting with ``.`` (3.41 stops at it with a syntax error; #1001 refused it first)."""
     if text.startswith("."):
         _sqlite_dot(text[1:].replace("\n", " "), out, db)
-    elif text[:1] in ("$", "`"):
+    elif text[:1] in ("$", "`") or re.search(r"\n[ \t]*\.", text):
         out.refused = True
     else:
         _sqlite_sql(text, out)
@@ -2190,7 +2193,8 @@ def sqlite_call(args: list[str], stdin: Sequence[str] | None = ()) -> SqliteCall
         return out
     for operand in plain[1:]:
         _sqlite_operand(operand, out, db)
-    if plain[1:] or stdin is None:
+    out.no_stdin = bool(plain[1:]) or any(name in ("-version", "-help") for name, _ in opts)
+    if out.no_stdin or stdin is None:
         return out
     out.stdin = True
     if not stdin:
@@ -2224,6 +2228,7 @@ def _sqlite(args: list[str], stdin: Sequence[str]) -> OtherReads:
     out = OtherReads(reads=list(dict.fromkeys(call.reads)))
     out.sqlite_refused = call.refused
     out.sqlite_stdin = call.stdin
+    out.sqlite_no_stdin = call.no_stdin
     named = " ".join(w for w, _ in call.reads)
     kb = r"knowledge[-_]base|action-items/context"
     out.unaccounted = bool(re.search(kb, call.text)) and not re.search(kb, named)

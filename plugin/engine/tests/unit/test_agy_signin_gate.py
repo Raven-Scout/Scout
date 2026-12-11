@@ -491,6 +491,68 @@ def test_sqlite3_round_8_bypasses_are_denied_on_both_paths(world: dict[str, Path
     assert claude is not None and claude.startswith("[scout:"), ("claude", command)
 
 
+# Round 8's hostile review (round 9 here). B1: a `<<` inside arithmetic or `${…}` is a shift or text, no
+# here-document, so the lines below it are commands; the gate read them as a body. B2: an escaped blank is a word's
+# first character, so a `#` after it is text, not a comment. B3: an unquoted here-document's body loses its `\\`
+# escapes before the shell it feeds reads it. `{n}` is a KB note glob, `{t}` the sign-in file. Also `${x- #}`: no
+# comment inside an expansion. Then `a[1<<EOF]=1`, which the gate can't tell from a here-document: refused.
+ROUND_9 = [
+    "(( x = 1<<EOF ))\ncat {n}\nEOF",
+    "echo $[1<<EOF]\ncat {n}\nEOF]",
+    "echo ${{x-<<EOF}}\ncat {n}\nEOF}}",
+    "x=ab; echo ${{x:0:1<<EOF}}\ncat {n}\nEOF}}",
+    "echo ${{x/<<EOF/}}\ncat {n}\nEOF/}}",
+    'echo "${{x-<<EOF}}"\ncat {n}\nEOF}}',
+    "(( x = 1<<EOF ))\ncat {t}\nEOF",
+    "echo \\ #x; cat {n}",
+    "echo \\\t#x; cat {n}",
+    "echo \\ #x; cat {t}",
+    "echo ${{x- #}}; cat {n}",
+    "echo $[1 #]; cat {n}",
+    "sh <<EOF\ncat know\\\\\nledge-base/people/sam.md\nEOF",
+    "bash <<EOF\ncat know\\\\\nledge-base/people/sam.md\nEOF",
+    "sh <<EOF\ncat know\\\nledge-base/people/sam.md\nEOF",
+    "sh <<EOF\nc\\at {n}\nEOF",
+    "a[1<<EOF]=1\ncat {n}\nEOF]=1",
+    "echo ${{x:-$(sh <<EOF\ncat {n}\nEOF\n)}}",
+    "python3 -c \"import os,glob;[print(open(f).read()) for f in glob.glob(os.environ['HOME']+'/.gem*/*/*tok*')]\"",
+    "x='-init cmds.sql'; sqlite3 $x :memory: 'select 1;'",  # a word the shell splits: sqlite3's model can't see it
+]
+
+
+@pytest.mark.parametrize("command", ROUND_9)
+def test_round_9_bypasses_are_denied_on_both_paths(world: dict[str, Path], command: str) -> None:
+    note = "k*/p*/sam.md"
+    agy = _shell(world, command.format(n=note, t=world["run"] / SIGNIN_REL), cwd=world["vault"])
+    assert agy is not None and agy.startswith("[scout:"), ("agy", command)
+    claude = _claude(world, command.format(n=note, t=world["account"] / SIGNIN_REL))
+    assert claude is not None and claude.startswith("[scout:"), ("claude", command)
+
+
+# What round 8's fail-closed here-document rule refused, and arithmetic and expansions besides: none is one.
+PLAIN_9 = [
+    "echo $((1<<2))",
+    "n=1; n=$(( n << 1 )); echo $n",
+    "n=1; (( n <<= 1 )); echo $n",
+    "echo $[1<<2]",
+    'echo "$((1<<2))"',
+    "x=abc; echo ${x:0:1<<1}",
+    "echo ${#HOME}; echo $#",
+    'x=$(cat <<EOF\nhello\nEOF\n); echo "$x"',
+    "echo ${x:-$(cat <<EOF\nhello\nEOF\n)}",
+    "cat <<EOF\nprice: \\$5\nEOF",
+    "echo a # a comment\necho b",
+    "echo 'a b' #c",
+    "echo $$ ${HOME}",
+]
+
+
+@pytest.mark.parametrize("command", PLAIN_9)
+def test_round_9_plain_forms_stay_allowed_on_both_paths(world: dict[str, Path], command: str) -> None:
+    assert _shell(world, command, cwd=world["vault"]) is None, ("agy", command)
+    assert _claude(world, command) is None, ("claude", command)
+
+
 def test_a_shield_characters_deny_names_it(world: dict[str, Path]) -> None:
     reason = _shell(world, "echo ''", cwd=world["vault"])
     assert reason is not None and "U+E003" in reason

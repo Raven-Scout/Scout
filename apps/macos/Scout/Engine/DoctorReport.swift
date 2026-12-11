@@ -166,11 +166,15 @@ nonisolated struct RunHealth: Equatable, Sendable, Decodable {
         let log: String?
         /// When a `runs.paused` usage limit lifts, ISO-8601 UTC.
         let until: String?
+        /// A stable code for why, where the app words a finding by its cause rather than its kind
+        /// (`health.Finding.cause`): `asleep_skip` for a Skip schedule's runs dropped because the Mac was
+        /// asleep. nil for most findings, and from engines before it.
+        let cause: String?
 
         init(id: String, severity: String, since: String?, summary: String, fix: String, source: String,
-             detail: String? = nil, log: String? = nil, until: String? = nil) {
+             detail: String? = nil, log: String? = nil, until: String? = nil, cause: String? = nil) {
             self.id = id; self.severity = severity; self.since = since; self.summary = summary; self.fix = fix
-            self.source = source; self.detail = detail; self.log = log; self.until = until
+            self.source = source; self.detail = detail; self.log = log; self.until = until; self.cause = cause
         }
     }
     nonisolated struct SlotStatus: Equatable, Sendable, Decodable {

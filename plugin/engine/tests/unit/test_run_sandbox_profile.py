@@ -814,7 +814,7 @@ def test_an_agent_clis_sign_in_is_unreadable_except_the_run_homes_own(world, acc
         assert sbx.decide(claude, str(path), "read") == "deny", path
     for path in (run / rel, other / rel):
         assert hook_paths.secret_read(path, owner_env) == hook_paths.SECRETS, path
-    assert hook_paths.holds_secrets(agy / "runs", owner_env)
+    assert hook_paths.held_secrets(agy / "runs", owner_env) == hook_paths.SECRETS
 
 
 def test_hf_home_and_the_token_path_from_the_environment_are_secrets(world) -> None:

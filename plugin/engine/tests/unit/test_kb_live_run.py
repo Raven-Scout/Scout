@@ -1828,7 +1828,7 @@ def test_no_heredoc_word_no_heredoc(op: str) -> None:
         "cat <<EOF\nnever ended",
         "cat <<E'O'F\nbody\nE",
         "echo $(cat <<EOF)",
-        "echo $((1 << 3))",  # an arithmetic shift reads as one too: bash runs `$((cat <<EOF …) )` as a command
+        "echo $((cat <<EOF) )",  # `$((` opening a subshell, not arithmetic: bash runs `cat <<EOF` in it
         "echo $$'a\\' <<X b'\nX\nls",  # one reading of `$$'` finds a here-document, the other a string
     ],
 )
@@ -1837,3 +1837,8 @@ def test_a_heredoc_with_no_end_line_is_refused(command: str) -> None:
 
     assert run_escape(command, kb_read=lambda _p, _w: None) == HEREDOC_UNENDED
     assert run_escape(command) is None  # only a run's gate refuses it
+
+
+@pytest.mark.parametrize("command", ["echo $((1 << 3))", "(( n <<= 1 ))", "echo $[1<<2]", "echo ${x:0:1<<1}"])
+def test_a_shift_is_no_heredoc(command: str) -> None:
+    assert run_escape(command, kb_read=lambda _p, _w: None) is None  # arithmetic or an expansion: no body follows
