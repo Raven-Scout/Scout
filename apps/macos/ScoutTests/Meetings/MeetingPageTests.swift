@@ -84,4 +84,25 @@ struct MeetingPageTests {
         // An empty Status cell says nothing: the ref's stands.
         #expect(MeetingPage.status(row: " ", ref: ref) == "upcoming")
     }
+
+    @Test func statusLines() {
+        #expect(MeetingPage.statusLine(.pending, editedHere: true) == "Saving\u{2026}")
+        #expect(MeetingPage.statusLine(.pending, editedHere: false) == "Saving\u{2026}")
+        #expect(MeetingPage.statusLine(.saving, editedHere: true) == "Saving\u{2026}")
+        #expect(MeetingPage.statusLine(.saved, editedHere: true) == "Saved")
+        #expect(MeetingPage.statusLine(.saved, editedHere: false) == "")
+        #expect(MeetingPage.statusLine(.changedOnDisk, editedHere: false) == "Changed on disk")
+        #expect(MeetingPage.statusLine(.failed("x"), editedHere: true) == "x")
+        #expect(MeetingPage.statusLine(.loading, editedHere: false) == "")
+    }
+
+    @Test func notesLineInvitesWhenEmpty() {
+        #expect(MeetingPage.notesLine(.saved, notesEmpty: true, editedHere: false)
+                == "Saved as you type. No button needed.")
+        #expect(MeetingPage.notesLine(.saved, notesEmpty: true, editedHere: true)
+                == "Saved as you type. No button needed.")
+        #expect(MeetingPage.notesLine(.pending, notesEmpty: false, editedHere: true) == "Saving\u{2026}")
+        #expect(MeetingPage.notesLine(.saved, notesEmpty: false, editedHere: true) == "Saved")
+        #expect(MeetingPage.notesLine(.failed("x"), notesEmpty: false, editedHere: true) == "x")
+    }
 }

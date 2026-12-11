@@ -179,7 +179,66 @@ struct MeetingPageRenderTests {
         let vault = try await vault(); defer { vault.tearDown() }
         let nodes = await nodes(vault, route: standup(status: nil)) { $0.shows("Suggested Talking Points") }
         let dump = dump(nodes)
-        #expect(!nodes.contains { $0.label.hasPrefix("Status") }, "\(dump)")
+        #expect(!nodes.shows("Status"), "\(dump)")
         #expect(nodes.shows("Attendees"), "\(dump)")
+    }
+
+    /// A file that starts with a lone `---` line opens no edit: no text area, and the hint says why.
+    @Test func aReadOnlyFileOffersNoEditing() async throws {
+        let text = "---\n# Platform standup\n\n## Prep\n\n### Agenda\n- Release plan\n\n## Notes\n\nSam is out.\n"
+        let vault = try await vault(meeting: text); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: standup()) { $0.shows("Release plan") }
+        let dump = dump(nodes)
+        #expect(nodes.shows("Read only: this file starts with a line of three dashes."), "\(dump)")
+        #expect(!nodes.shows("Double-click a section to edit it."), "\(dump)")
+        #expect(!nodes.contains { $0.role == "AXTextArea" }, "\(dump)")
+        #expect(nodes.shows("Sam is out."), "\(dump)")
+    }
+
+    /// The Notes are a text area holding the file's notes, with the line that says how they save.
+    @Test func theNotesAreATextArea() async throws {
+        let text = MeetingFileTests.template.replacingOccurrences(
+            of: "<!-- Write your notes here during or after the meeting -->\n",
+            with: "<!-- Write your notes here during or after the meeting -->\nSam is out on Friday.\n")
+        let vault = try await vault(meeting: text); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: standup()) { $0.element(MeetingPage.notesEditorID) != nil }
+        let dump = dump(nodes)
+        let area = try #require(nodes.element(MeetingPage.notesEditorID), "\(dump)")
+        #expect(area.role == "AXTextArea", "\(dump)")
+        #expect(area.value == "Sam is out on Friday.", "\(dump)")
+        #expect(!nodes.shows("Saved as you type. No button needed."), "\(dump)")
+    }
+
+    /// At the narrowest page and the window's minimum height the meeting page keeps its two columns, and it asks
+    /// for no height of its own: its main column scrolls.
+    @Test func aMeetingPageFitsTheMinimumWindow() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let size = CGSize(width: MainWindowSize.minWidth - 240, height: MainWindowSize.minHeight)
+        let controller = NSHostingController(rootView: view(vault, route: standup()))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.setContentSize(size)
+        let host = controller.view
+        defer { window.close() }
+        var nodes: [AccessibilityTree.Node] = []
+        for _ in 0..<50 {
+            nodes = await AccessibilityTree.nodes(in: host)
+            if nodes.shows("Suggested Talking Points") { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+        try #require(nodes.shows("Suggested Talking Points"), "the page never showed:\n\(dump)")
+        // Offered no height at the narrowest page, the loaded page asks for none of its own: Prep, Notes and
+        // Synthesis scroll in the main column.
+        let minimum = controller.sizeThatFits(in: CGSize(width: size.width, height: 0)).height
+        #expect(minimum <= MainWindowSize.minHeight / 2, "the page asks for \(minimum) pt")
+        let prep = try #require(nodes.first { $0.role == "AXHeading" && $0.label == "Prep" }, "\(dump)")
+        let details = try #require(nodes.first { $0.role == "AXHeading" && $0.label == "Details" }, "\(dump)")
+        #expect(details.frame.minX - prep.frame.minX >= 440, "the main column is narrower than 440:\n\(dump)")
+        #expect(abs(details.frame.minY - prep.frame.minY) < 120, "the columns do not sit side by side:\n\(dump)")
+        let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "\(dump)")
+        #expect(window.frame.contains(NSPoint(x: back.frame.midX, y: back.frame.midY)), "\(dump)")
     }
 }

@@ -19,6 +19,8 @@ struct FocusContainerGuardTests {
         "ActionItems/Views/ActionItemPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
         // `readOnlyPageKeys`, the note page's and the digest page's container.
         "ActionItems/Views/BriefingPageComponents.swift": "ActionItems/Views/BriefingPageComponents.swift",
+        // The meeting page: its header (`BriefingPageHeader`) draws the ring.
+        "Meetings/MeetingPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
         "Schedules/SchedulesList.swift": "Schedules/SchedulesList.swift",
         "Sessions/Views/SessionsSectionsView.swift": "Sessions/Views/SessionsSectionsView.swift",
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",

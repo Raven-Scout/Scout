@@ -74,7 +74,7 @@ private struct SchedulesProbe: View {
 /// one, and a click that opens the detail pane and narrows the list keeps the
 /// focus on the list. Real clicks and keys into one in-process window.
 extension FocusContainerWindowTests {
-    fileprivate func open<V: View>(_ view: V, width: CGFloat, height: CGFloat = 520) async throws -> NSWindow {
+    func open<V: View>(_ view: V, width: CGFloat, height: CGFloat = 520) async throws -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: view.frame(width: width, height: height))
@@ -83,7 +83,7 @@ extension FocusContainerWindowTests {
         return window
     }
 
-    fileprivate func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+    func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
     /// The schedule after `key` in the order the arrow keys walk.
     private func after(_ key: String?) -> String? {
@@ -401,13 +401,13 @@ extension FocusContainerWindowTests {
 // MARK: - The action item page's keys
 
 extension FocusContainerWindowTests {
-    private static let escape = ("\u{1b}", UInt16(53))
+    static let escape = ("\u{1b}", UInt16(53))
     private static let d = ("d", UInt16(2))
     private static let replyToPriya = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
 
     /// Today's file with `text`, loaded, and a writer whose engine calls are only recorded.
     /// `today`: the day the file is written for; a test that also shows that day passes the same date as `now`.
-    private func pageVault(_ text: String = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n",
+    func pageVault(_ text: String = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n",
                            today: Date = ActionItemsDay.today())
         async throws -> (SmokeVault, RecordingRunner, ActionItemsWriterBox) {
         let vault = try SmokeVault()
@@ -459,12 +459,12 @@ extension FocusContainerWindowTests {
 
     /// Clicks the middle of the first button whose name starts with `name`, found in the window's
     /// accessibility tree. False when there is none.
-    private func clickButton(_ name: String, in window: NSWindow) async throws -> Bool {
+    func clickButton(_ name: String, in window: NSWindow) async throws -> Bool {
         try await clickNode(in: window) { $0.role == "AXButton" && $0.label.hasPrefix(name) }
     }
 
     /// Clicks the first node `matches` picks, `x` points in from its left edge (its middle when nil).
-    private func clickNode(in window: NSWindow, x: CGFloat? = nil,
+    func clickNode(in window: NSWindow, x: CGFloat? = nil,
                            _ matches: (AccessibilityTree.Node) -> Bool) async throws -> Bool {
         let host = try #require(window.contentView)
         let nodes = await AccessibilityTree.nodes(in: host)
@@ -863,7 +863,8 @@ extension FocusContainerWindowTests {
             var nodes: [AccessibilityTree.Node] = []
             for _ in 0..<10 {
                 nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
-                if nodes.contains(where: { $0.role == "AXButton" && $0.label == "Back" }) { break }
+                if nodes.contains(where: { $0.role == "AXButton" && $0.label == "Back" }),
+                   nodes.shows("Suggested Talking Points") { break }
                 try await settle(100)
             }
             let dump = nodes.map(\.description).joined(separator: "\n")
@@ -901,7 +902,8 @@ extension FocusContainerWindowTests {
             let file = vault.root.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            try "# Platform standup\n\nAsk Alex about PROJ-1234.\n".write(to: file, atomically: true, encoding: .utf8)
+            try "# Platform standup\n\n## Prep\n\n### Suggested Talking Points\n- Ask Alex about PROJ-1234.\n"
+                .write(to: file, atomically: true, encoding: .utf8)
             await vault.state.knowledgeBaseService.reparseAndWait()
             let window = try await open(pageBriefing(vault, box, route: nil, startingOn: now, now: { now }),
                                         width: 1100, height: 700)
@@ -910,7 +912,8 @@ extension FocusContainerWindowTests {
             var nodes: [AccessibilityTree.Node] = []
             for _ in 0..<10 {
                 nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
-                if nodes.contains(where: { $0.role == "AXButton" && $0.label == "Back" }) { break }
+                if nodes.contains(where: { $0.role == "AXButton" && $0.label == "Back" }),
+                   nodes.shows("Suggested Talking Points") { break }
                 try await settle(100)
             }
             let dump = nodes.map(\.description).joined(separator: "\n")
@@ -924,6 +927,9 @@ extension FocusContainerWindowTests {
             // The rail's link was resolved to the file's path on the way in, and the page opens on that path.
             #expect(nodes.contains { $0.identifier == MeetingPage.headingIdentifier(path) },
                     "the page is not on the meeting file's resolved path:\n\(dump)")
+            // Only the file, found and read, has this part.
+            #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Suggested Talking Points" },
+                    "the page did not read the meeting file:\n\(dump)")
         }
     }
 

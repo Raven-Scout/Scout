@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// A note opened from the Daily Briefing (a linked note, a note reference, a digest row or a meeting's prep
-/// note), read only, on the Daily Briefing's page stack: the prototype's `openMeeting` for a note. A header
-/// with the note's name, kind and updated day; a main column with its path and the rendered note; a side
-/// column with Details and the ways out to the Knowledge Base and Obsidian.
+/// A note opened from the Daily Briefing (a linked note, a note reference or a digest row), read only, on the
+/// Daily Briefing's page stack: the prototype's `openMeeting` for a note. A header with the note's name, kind
+/// and updated day; a main column with its path and the rendered note; a side column with Details and the ways
+/// out to the Knowledge Base and Obsidian.
 ///
 /// The note is found through the Knowledge Base's index, which the page asks for on appear
 /// (`KnowledgeBaseService.load()`, a no-op once it is loaded and watched). Until the index is built the page
@@ -14,10 +14,8 @@ import SwiftUI
 /// it names (`BriefingLinkRoute`). Esc goes back one level, from the page or from inside the rendered note
 /// (`KBReaderWebView.onEscape`).
 struct BriefingNotePage: View {
-    /// The wikilink target, as linked ("people/priya"); for a meeting, its file's target.
+    /// The wikilink target, as linked ("people/priya").
     let target: String
-    /// The header's title: a meeting's name, as its crumb names it. Nil: the note's name.
-    var title: String? = nil
     let scoutDirectory: URL
     let crumbs: [BriefingBreadcrumb.Crumb]
     let onBack: () -> Void
@@ -120,9 +118,9 @@ struct BriefingNotePage: View {
 
     private var header: some View {
         BriefingPageHeader(dot: DS.Ink.p3, ringed: pageFocused && keysByTab) {
-            Text(title ?? BriefingBreadcrumb.noteName(target))
+            Text(BriefingBreadcrumb.noteName(target))
                 .foregroundStyle(DS.Ink.p1)
-                // Which target the page was opened on (a meeting's is its file's path): for tests, never read aloud.
+                // Which target the page was opened on: for tests, never read aloud.
                 .accessibilityIdentifier(Self.headingIdentifier(target))
         } meta: {
             if let path = openPath {
