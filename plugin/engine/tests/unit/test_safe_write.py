@@ -580,7 +580,6 @@ REVIEWED: dict[str, str] = {
     "scout/scripts/release_notes.py::main::write_text": _RELEASE,
     "scout/scripts/schedule_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/versioning.py::set_version::write_text": _RELEASE,
-    "scout/scripts/versioning.py::_promote::write_text": _RELEASE,
 }
 
 
