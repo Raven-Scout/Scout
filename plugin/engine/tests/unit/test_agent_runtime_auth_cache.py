@@ -190,7 +190,8 @@ def test_the_check_refuses_a_run_the_record_says_is_signed_out(tmp_path: Path, m
     r = refusal()
     assert r is not None and (r.code, r.exit_code) == ("signed_out", rt_check.EXIT_REFUSE)
     assert r.reason == (
-        "Dummy CLI isn't signed in for scheduled runs (not signed in (per-run home)); see scoutctl doctor"
+        "Dummy CLI isn't signed in for scheduled runs (not signed in (per-run home)); "
+        f"run scoutctl agent-runtime signin {RID}"
     )
     assert "signed_out" in rt_check.REFUSAL_CODES
     auth_cache.record(RID, OUT, now=time.time() - 30 * auth_cache.TTL_S)

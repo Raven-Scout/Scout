@@ -152,6 +152,13 @@ MORE_FORMS = [
     "cd action-items; sdiff con*/x.md ../docs/a.md",
     "cd action-items; zless con*/x.md",
     "cd action-items; pandoc -t plain con*/x.md",
+    # macOS's archivers (#911 review, B1): every file below the folder goes into the archive or image
+    "aa archive -d knowledge-base -o out.aar",
+    "aa archive -o out.aar -d .",
+    "cd action-items; aa archive -d context -o ../out.aar",
+    "hdiutil create -srcfolder knowledge-base out.dmg",
+    "hdiutil create out.dmg -srcfolder .",
+    "hdiutil makehybrid -o out.iso knowledge-base",
 ]
 
 
@@ -223,6 +230,8 @@ ALLOWED = [
     "dd if=docs/a.md of=/dev/null",
     "gzip -c docs/a.md",
     "join docs/a.md docs/d.md",
+    "aa archive -d docs -o out.aar",
+    "hdiutil create -srcfolder docs out.dmg",
     "source scripts/a.md",
     "scripts/scoutctl kb read projects/a/a.md",
     # a copy inside the KB writes there, and reads nothing out of it (the write gates judge the write)
@@ -360,6 +369,35 @@ def test_a_quoted_heredoc_body_runs_nothing(home: Path) -> None:
         (["gzip", "-r", "d"], [("d", COVERS)], [], []),
         (["diff", "-x", "*.o", "-r", "a", "b"], [("a", COVERS), ("b", COVERS)], [], []),
         (["dd", "if=f", "of=g", "bs=1"], [("f", FILE)], [], []),
+        (["aa", "archive", "-d", "d", "-o", "x.aar"], [("d", COVERS)], [], []),
+        (["aa", "archive", "-o", "x.aar"], [(".", COVERS)], [], []),
+        (["aa", "append", "-d", "d", "-i", "f", "-o", "x.aar"], [("d", COVERS), ("f", FILE)], [], []),
+        (["aa", "extract", "-i", "x.aar", "-d", "out"], [("x.aar", FILE)], [], []),
+        (["hdiutil", "create", "-srcfolder", "d", "x.dmg"], [("d", COVERS)], [], []),
+        (["hdiutil", "makehybrid", "-o", "x.iso", "d"], [("d", COVERS)], [], []),
+        (["hdiutil", "makehybrid", "-iso", "-o", "x.iso", "-hfs", "d"], [("d", COVERS)], [], []),
+        # #911 review, round 2: hdiutil in any letter case and its operands, aa -D and manifest, sqlite3's syntax
+        (["hdiutil", "create", "-SrcDir", "d", "x.dmg"], [("d", COVERS)], [], []),
+        (["hdiutil", "MakeHybrid", "d", "-o", "x.iso"], [("d", COVERS)], [], []),
+        (["aa", "archive", "-D", "d", "-o", "x.aar"], [("d", COVERS)], [], []),
+        (["aa", "manifest", "-d", "d", "-o", "x.manifest"], [("d", COVERS)], [], []),
+        (["sqlite3", "-cmd", ".import f t", ":memory:"], [("f", FILE)], [], []),
+        (["sqlite3", "--cmd", ".import f t", "db"], [("db", FILE), ("f", FILE)], [], []),
+        (["sqlite3", "db", ".import --csv --skip 1 f t"], [("db", FILE), ("f", FILE)], [], []),
+        (["sqlite3", "db", 'select readfile("f")'], [("db", FILE), ("f", FILE)], [], []),
+        (["sqlite3", "x.sqlar", "-Ac", "d"], [("x.sqlar", FILE), ("d", COVERS)], [], []),
+        (["sqlite3", "db", ".archive -cf x.sqlar d"], [("db", FILE), ("d", COVERS), ("x.sqlar", FILE)], [], []),
+        # #911 review, round 3: comments and quotes around a function's name, fsdir, ATTACH, -C as the base
+        (["sqlite3", "db", "select \"readfile\"/**/('f')"], [("db", FILE), ("f", FILE)], [], []),
+        (["sqlite3", "db", "select name from fsdir('d')"], [("db", FILE), ("d", COVERS)], [], []),
+        (["sqlite3", "db", "ATTACH DATABASE 'f' AS a"], [("db", FILE), ("f", FILE)], [], []),
+        (["sqlite3", "x.sqlar", ".ar -c -C /h -f x.sqlar g"], [("x.sqlar", FILE), ("/h/g", COVERS)], [], []),
+        (["sqlite3", "x.sqlar", ".ar --create --directory=/h g"], [("x.sqlar", FILE), ("/h/g", COVERS)], [], []),
+        (["sqlite3", "x.sqlar", "-A", "--dir", "/h", "-c", "d"], [("x.sqlar", FILE), ("/h/d", COVERS)], [], []),
+        (["sqlite3", "db", ".op f"], [("db", FILE), ("f", FILE)], [], []),  # .open or .output
+        (["aa", "patch", "-src", "d", "-dst", "e", "-i", "p"], [("d", COVERS), ("p", FILE)], [], []),
+        (["aa", "verify", "-d", "d", "-i", "m"], [("d", COVERS), ("m", FILE)], [], []),
+        (["aa", "extract", "-i", "x.aar", "-password", "k"], [("x.aar", FILE), ("k", FILE)], [], []),
         (["sed", "-n", "/x/{r f1\n}", "g"], [], ["f1"], []),
         (["sed", "-e", "s|a|b|g", "-e", "2r f2", "g"], [], ["f2"], []),
         (["sed", "y/ab/cd/;3r f3", "g"], [], ["f3"], []),
@@ -375,9 +413,363 @@ def test_other_reads_finds_what_a_command_reads(
     assert (found.reads, found.literal, found.dests) == (reads, literal, dests)
 
 
+# #911 review, round 3: sqlite3 is an allowlist. What runs a program or a script the gate can't read, an abbreviated
+# or unknown dot command, a file function whose path SQL builds, and SQL from another command are refused.
+SQLITE_REFUSED = [
+    ([":memory:", ".shell cat f"], ()),
+    ([":memory:", ".system cat f"], ()),
+    ([":memory:", ".sh cat f"], ()),
+    ([":memory:", ".sys cat f"], ()),
+    ([":memory:", ". sh cat f"], ()),
+    ([":memory:", '."shell" cat f'], ()),
+    ([":memory:", ".read f"], ()),
+    ([":memory:", ".rea f"], ()),
+    ([":memory:", ".read |cat f"], ()),
+    (["db", ".imp f t"], ()),  # .import or .imposter
+    (["db", ".import |cat f t"], ()),
+    (["db", ".restore f"], ()),
+    (["db", ".res f"], ()),
+    (["db", ".load f"], ()),
+    (["db", ".cd /"], ()),
+    (["db", ".once -e"], ()),
+    (["db", ".output |cat"], ()),
+    (["db", ".nosuchcommand"], ()),
+    (["db", ".ar -x"], ()),
+    ([":memory:", "select readfile('a' || 'b')"], ()),
+    ([":memory:", "select readfile(name) from t"], ()),
+    ([":memory:", "select readfile(x'2f')"], ()),
+    ([":memory:", "select edit('', 'cat f >&2; true')"], ()),
+    ([":memory:", "select load_extension('x')"], ()),
+    ([":memory:", "select sha3_query('select 1')"], ()),
+    ([":memory:", "select writefile(name, 'x') from t"], ()),
+    ([":memory:", "select * from fsdir('f', 'd')"], ()),
+    ([":memory:", "ATTACH name AS a"], ()),
+    ([":memory:", "$Q"], ()),  # a dot command the shell may fill in
+    (["-init", "f", ":memory:", "select 1"], ()),
+    ([":memory:"], (".read f\n",)),
+    ([":memory:"], ("select 1;\n.shell cat f\n",)),
+    ([":memory:"], ("echo '.read f'",)),
+    ([":memory:"], ("printf '%s\\n' '.shell cat f'",)),
+    ([":memory:"], ("echo -e 'select 1;\\n.sh cat f'",)),
+    ([":memory:"], ('echo "select readfile(name) from t;"',)),
+    ([":memory:"], ("$(printf .sh) cat f\n",)),
+    ([":memory:"], (".output /tmp/x\nselect 1;\n",)),  # a write the write gate can't see
+    # round 4: what the shell or printf may change (B4, B5), a lone dot, a database opened from stdin
+    ([":memory:"], ("printf '\\056shell cat f\\n'",)),
+    ([":memory:"], ("printf '\\x2eshell cat f'",)),
+    ([":memory:"], ("printf '%s%s\\n' . 'shell cat f'",)),
+    ([":memory:"], ("echo -e 'select 1;\\0012.shell cat f'",)),
+    ([":memory:"], ('echo "select 1;$X"',)),
+    ([":memory:"], ("select 1;$(printf '\\n.shell cat f')\n",)),
+    ([":memory:"], ("select 2;`printf x`\n",)),
+    ([":memory:"], ("select 2;\ue005X\n",)),
+    ([":memory:"], (".\n",)),
+    ([":memory:"], ("attach 'a.db' as a;\n",)),
+    # round 5: a `\` in a double-quoted dot-command argument (shell.c decodes `\057`), an option it doesn't list,
+    # and stdin it reads that the gate found no text for (a group's here-document, an earlier `exec 0<`)
+    (["db", '.import "\\057x" t'], ()),
+    (["-cmd", '.output "a\\tb"', "db", "select 1"], ()),
+    (["db"], ('.open "\\057x"\n',)),
+    (["-unsafe-testing", ":memory:", "select 1"], ()),
+    (["-key", "k", "db", "select 1"], ()),
+    (["--nosuch", "db", "select 1"], ()),
+    (["db"], ()),
+    # round 6: a `#` line hides nothing (F1), any `…_query()` (F2), a `.` line in pending SQL is SQL, a variable that
+    # swallows a quote, `go` ending SQL, bash's echo leaving `\n` as it is, and macOS's dot commands
+    ([":memory:"], ("# it's\nselect edit('', 'x');\n",)),
+    ([":memory:", "select sha1_query('select 1')"], ()),
+    ([":memory:", "select SHA1_Query('select 1')"], ()),
+    ([":memory:", "select md5_query('select 1')"], ()),
+    ([":memory:"], ("select 'a\n.tables ', edit('', 'x');\n",)),
+    ([":memory:", "select @x('), edit('', 'x')"], ()),
+    ([":memory:", "select $x::y('), edit('', 'x')"], ()),
+    ([":memory:"], ("select 1\ngo\n.shell cat f\n",)),
+    ([":memory:"], ("select 1\n /\n.shell cat f\n",)),
+    ([":memory:"], ("echo \"select 1;\\n# it's\\nx';\n.shell cat f\"",)),
+    (["db", ".he x"], ()),  # .headers, .help or macOS's .hex-rekey
+    (["db", ".crlf on"], ()),
+    (["db", ".rekey a b c"], ()),
+]
+
+
+@pytest.mark.parametrize(("args", "stdin"), SQLITE_REFUSED)
+def test_sqlite3_refuses_what_the_gate_cant_check(args: list[str], stdin: tuple[str, ...]) -> None:
+    found = other_reads("sqlite3", args, list(stdin))
+    assert found is not None and found.sqlite_refused, (args, stdin)
+
+
+def test_sqlite3_refuses_sql_another_command_pipes_in() -> None:
+    from scout.kb.program_reads import PIPED
+
+    found = other_reads("sqlite3", ["db"], [PIPED + "cat x.sql | sqlite3 db"])
+    assert found is not None and found.sqlite_refused
+
+
+SQLITE_ALLOWED = [
+    (["db", "select 1"], ()),
+    (["db", ".tables"], ()),
+    (["db", ".schema t"], ()),
+    (["db", ".dump"], ()),
+    (["db", ".headers on", ".mode box", "select 1"], ()),
+    (["-cmd", ".mode box", "db", "select 1"], ()),
+    (["-json", "db", "select 1"], ()),
+    (["-lookaside", "100", "500", "db", "select 1"], ()),
+    (["db", ".import /tmp/data.csv t"], ()),
+    (["db", ".import --csv --skip 1 /tmp/data.csv t"], ()),
+    (["db", ".output /tmp/out.txt", "select 1"], ()),
+    (["db", ".open /tmp/other.db"], ()),
+    (["db", "select * from t where d > '$SINCE'"], ()),
+    (["db", "insert into edit(a) values (1)"], ()),  # a table named edit
+    (["db", "select readfile('/tmp/x')"], ()),
+    (["db"], ("select 1;\n",)),
+    (["db"], ("echo 'select 1;'",)),
+    (["db"], ("printf 'select 1;\\n'",)),
+    (["-readonly", "db"], ("attach 'a.db' as a;\n",)),
+    (["db"], (".tables\n.schema\nselect count(*) from t;\n",)),
+    (["-json", "-header", "-readonly", "db", "select 1"], ()),
+    (["--", "-db", "select 1"], ()),  # `--` ends its options
+    # round 6: a `#` comment line, named parameters, `go`, one echo line, sha3(), a quote in pending SQL
+    (["db"], ("# it's a note\nselect 1;\n",)),
+    (["db", "select :a, @b, $c, #d, ?1"], ()),
+    (["db"], ("select 1\ngo\n.tables\n",)),
+    (["db"], ("echo 'select 1;' '.tables'",)),
+    (["db", "select sha3('x'), sha3_agg(a) from t"], ()),
+    (["db"], ("select 'a\n.b';\n.tables\n",)),
+]
+
+
+@pytest.mark.parametrize(("args", "stdin"), SQLITE_ALLOWED)
+def test_sqlite3_allows_what_the_gate_can_check(args: list[str], stdin: tuple[str, ...]) -> None:
+    found = other_reads("sqlite3", args, list(stdin))
+    assert found is not None and not found.sqlite_refused, (args, stdin)
+
+
+@pytest.mark.parametrize(
+    ("args", "reads", "writes", "refused"),
+    [
+        # SQL: a `--` comment, a doubled quote, zipfile, ATTACH of a memory database, VACUUM INTO. The database it
+        # opens is written unless read-only (round 4, N3).
+        (["db", "select 1 -- readfile\nfrom t"], [("db", FILE)], ["db"], False),
+        (["db", "select readfile('it''s')"], [("db", FILE), ("it's", FILE)], ["db"], False),
+        (["db", "select * from zipfile('z.zip')"], [("db", FILE), ("z.zip", FILE)], ["db", "z.zip"], False),
+        (["db", "ATTACH ':memory:' AS m"], [("db", FILE)], ["db"], False),
+        (["db", "VACUUM main INTO 'o.db'"], [("db", FILE)], ["db", "o.db"], False),
+        (["db", "VACUUM INTO name"], [("db", FILE)], ["db"], True),
+        (["db", "VACUUM"], [("db", FILE)], ["db"], False),
+        # .archive: a value in the bundle, list only, remove, an option or letter it doesn't have
+        (["db", ".ar -cfx.sqlar d"], [("db", FILE), ("d", COVERS), ("x.sqlar", FILE)], ["db", "x.sqlar"], False),
+        (["db", ".ar -tf x.sqlar"], [("db", FILE), ("x.sqlar", FILE)], ["db"], False),
+        (["db", ".ar -r m"], [("db", FILE)], ["db"], False),
+        (["db", ".ar --nosuch d"], [("db", FILE)], ["db"], True),
+        (["db", ".ar -cQ d"], [("db", FILE)], ["db"], True),
+        (["db", ".ar -cf"], [("db", FILE)], ["db"], True),  # -f's value missing
+        # dot commands: unbalanced quotes, a lone dot, a harmless one with words
+        (["db", '.import "f t'], [("db", FILE)], ["db"], True),
+        (["db", "."], [("db", FILE)], ["db"], True),
+        (["db", ".mode csv"], [("db", FILE)], ["db"], False),
+        (["db", ".output"], [("db", FILE)], ["db"], False),
+        # round 4: read-only databases, file: URIs, ATTACH and .open as writes, -C's join, .parameter, fsdir as a
+        # table, .import's single-dash options anywhere
+        (["-readonly", "db", "select 1"], [("db", FILE)], [], False),
+        (["-readonly", "db", "attach 'a.db' as a"], [("db", FILE), ("a.db", FILE)], [], False),
+        (
+            ["-readonly", "db", ".open b.db", "attach 'a.db' as a"],
+            [("db", FILE), ("b.db", FILE), ("a.db", FILE)],
+            ["b.db", "a.db"],
+            False,
+        ),  # fmt: skip
+        (["db", ".open --readonly b.db"], [("db", FILE), ("b.db", FILE)], ["db"], False),
+        (["file:d%20b?mode=ro", "select 1"], [("d b", FILE)], [], False),
+        (["file:///x/db#f", "select 1"], [("/x/db", FILE)], ["/x/db"], False),
+        (["file://localhost/x/db?immutable=1", "select 1"], [("/x/db", FILE)], [], False),
+        (["file::memory:", "select 1"], [], [], False),
+        (["db", "attach 'file:a.db?mode=ro' as a"], [("db", FILE), ("a.db", FILE)], ["db"], False),
+        (["db", "attach 'a.db' as a"], [("db", FILE), ("a.db", FILE)], ["db", "a.db"], False),
+        (["db", "vacuum into 'file:o.db'"], [("db", FILE)], ["db", "o.db"], False),
+        (["db", ".ar -C /d -c /n"], [("db", FILE), ("/d//n", COVERS)], ["db"], False),
+        (["db", ".param set @x 1"], [("db", FILE)], ["db"], True),
+        (["db", ".param list"], [("db", FILE)], ["db"], False),
+        (["db", "select * from fsdir"], [("db", FILE)], ["db"], True),
+        (["db", "select * from 'fsdir'('f')"], [("db", FILE), ("f", COVERS)], ["db"], False),
+        (["db", "create virtual table z using zipfile"], [("db", FILE)], ["db"], True),
+        (["db", ".import -csv -skip 1 f.csv t"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
+        (["db", ".import f.csv t --schema s"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
+        (["db", ".import f.csv t -x"], [("db", FILE)], ["db"], True),
+        # round 5: shell.c's words (a quoted word ends at its quote), an option's value isn't the database
+        (["db", ".import 'f.csv'x t"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
+        (["db", '.output a"b c"'], [("db", FILE)], ["db", 'a"b', 'c"'], False),
+        (["-sorterref", "1", "db", "select 1"], [("db", FILE)], ["db"], False),
+        (["-lookaside", "1", "2", "db", "select 1"], [("db", FILE)], ["db"], False),
+        (["file:x\ue001mode=ro", "select 1"], [("x", FILE)], [], False),  # a quoted `?`, which the gate shields
+        # round 6: a variable swallows the quote that follows it, up to `)` or a space
+        (["db", "select @x('), readfile('f')"], [("db", FILE), ("f", FILE)], ["db"], False),
+        (["db", "select @x( '), readfile('f')"], [("db", FILE)], ["db"], False),
+        (["db", "select :x::y('), writefile('w', 1)"], [("db", FILE)], ["db", "w"], False),
+    ],
+)
+def test_sqlite_call_reads_writes_and_refusals(
+    args: list[str], reads: list[tuple[str, str]], writes: list[str], refused: bool
+) -> None:
+    from scout.kb.other_reads import sqlite_call
+
+    call = sqlite_call(args, ())
+    assert (list(dict.fromkeys(call.reads)), list(dict.fromkeys(call.writes)), call.refused) == (reads, writes, refused)
+
+
+@pytest.mark.parametrize(
+    ("stdin", "read"),
+    [
+        ("# it's\nselect readfile('f');\n", "f"),
+        ("select 'a\n.tables ', readfile('f');\n", "f"),
+        ("select #x('), readfile('f');\n", "f"),
+        ("printf \"select 'a\\n.tables ', readfile('f');\\n\"", "f"),
+        ("create trigger t after insert on x begin select 1;\n.print readfile('f');\nend;\n", "f"),
+    ],
+)
+def test_sqlite3_reads_stdin_line_by_line_as_shell_c_does(stdin: str, read: str) -> None:
+    """#911 review, round 6: a `#` or `.` line is a comment or a dot command only while no SQL is pending."""
+    from scout.kb.other_reads import sqlite_call
+
+    assert (read, FILE) in sqlite_call([":memory:"], (stdin,)).reads
+
+
+@pytest.mark.parametrize(
+    ("lines", "parts"),
+    [
+        (["# it's", "select 1;"], [(False, "select 1;")]),
+        (["  .tables", "select 1;"], [(False, ".tables\nselect 1;")]),
+        (["select 'a", ".x '", "  ;"], [(False, "select 'a\n.x '\n  ;")]),
+        (["select 1", "GO -- done", ".tables"], [(False, "select 1\n;"), (True, "tables")]),
+        (["select 1", "/", "#x", ".schema"], [(False, "select 1\n;"), (True, "schema")]),
+        (["/* it's", "*/", ".tables"], [(True, "tables")]),
+        (["-- c", "", "   ", ".tables"], [(True, "tables")]),
+        (["select 1; -- c", ".tables"], [(False, "select 1; -- c"), (True, "tables")]),
+        (["select 'x;'", ".tables"], [(False, "select 'x;'\n.tables")]),
+        (["select 'it''s", "x';", ".tables"], [(False, "select 'it''s\nx';"), (True, "tables")]),
+        (["select [a;]", "];"], [(False, "select [a;]\n];")]),
+        (["create trigger t after insert on x begin select 1;", ".x", "end;"],
+         [(False, "create trigger t after insert on x begin select 1;\n.x\nend;")]),
+    ],
+)  # fmt: skip
+def test_sqlite3s_input_is_read_as_process_input_reads_it(lines: list[str], parts: list[tuple[bool, str]]) -> None:
+    from scout.kb.other_reads import _sqlite_input
+
+    assert _sqlite_input(lines) == parts
+
+
+@pytest.mark.parametrize(
+    ("sql", "complete"),
+    [
+        ("select 1;", True), ("select 1", False), ("", False), (";", True), ("select 'a;'", False),
+        ("select 'a';", True), ('select "a;";', True), ("select [a;]", False), ("select `a;`;", True),
+        ("select 1; -- c", True), ("select 1 -- c;", False), ("select 1; /* c", False), ("select 1; /* c */", True),
+        ("select 1 /* ; */", False), ("create trigger t after insert on x begin select 1;", False),
+        ("create trigger t after insert on x begin select 1; end;", True),
+        ("create temp trigger t after insert on x begin select 1; end;", True),
+        ("create temporary trigger t after insert on x begin select 1; end", False),
+        ("explain create trigger t after insert on x begin select 1; end;", True),
+        ("explain create trigger t after insert on x begin select 1;", False),
+        ("create table t(a); select 1;", True), ("CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END;", True),
+        (" end; -- x", True), ("select é;", True), ("select 1; -- x\n", True), ("select 'a;", False),
+        ("create trigger t after insert on x begin select 'end;'; end;", True),
+        ("create trigger t begin select 1; end; -- c", True), ("explain select 1;", True),
+        ("create temp table t(a);", True), ("end trigger;", True),
+    ],
+)  # fmt: skip
+def test_sqlite3_complete_is_sqlites(sql: str, complete: bool) -> None:
+    """The port of complete.c answers as sqlite3_complete() does in sqlite3 3.51.0 and 3.53.4, measured through the
+    shell (`SQL` then `.print`: shell.c runs the line, and then the dot command, only when it is complete). Not
+    against Python's sqlite3.complete_statement: CI's Python links another SQLite build, which answers differently
+    (`end; -- x`), so the shells are the reference."""
+    from scout.kb.other_reads import _sqlite_complete
+
+    assert _sqlite_complete(sql) is complete
+
+
+@pytest.mark.parametrize(
+    ("sql", "end"),
+    [("@x(')", 5), ("@x( ')", 3), ("$a::b(c) d", 8), (":x", 2), ("#", 1), ("@ x", 1), ("$x(y", 4), ("#9ab", 4)],
+)
+def test_a_sqlite_variable_ends_where_sqlites_tokenizer_ends_it(sql: str, end: int) -> None:
+    from scout.kb.other_reads import _sqlite_variable
+
+    assert _sqlite_variable(sql, 0) == end
+
+
+@pytest.mark.parametrize(
+    ("fed", "outputs"),
+    [
+        ("echo 'select 1;' '.tables'", [["select 1; .tables"]]),
+        ("echo -n -e 'a\\nb'", [["a", "b"], ["a\\nb"]]),
+        ("echo - '.x'", [["- .x"], [".x"]]),
+        ("printf 'a\\n' b", [["a", ""], ["a\\n"], ["b"], ["a", " b"], ["a\\n b"]]),
+    ],
+)
+def test_what_an_echo_or_printf_writes(fed: str, outputs: list[list[str]]) -> None:
+    """#911 review, round 6: echo's words make one line; `\\n` is a newline in zsh's echo, as written in bash's."""
+    from scout.kb.other_reads import _sqlite_lines
+
+    assert _sqlite_lines(fed, True) == outputs
+
+
+def test_sqlite3_reads_an_echo_it_cant_split_word_by_word() -> None:
+    found = other_reads("sqlite3", ["db"], ["echo 'select 1; .sh cat f"])  # an unbalanced quote
+    assert found is not None and found.sqlite_refused
+
+
+@pytest.mark.parametrize(
+    ("fed", "alone"),
+    [
+        ('echo "select 1; select 2"', True),
+        ("printf 'a|b&c'", True),
+        ('echo "a\\"b"', True),
+        ("echo a; cat f", False),
+        ("echo a | tee f", False),
+        ('echo "$(cat f)"', False),
+        ("echo `cat f`", False),
+        ("echo 'unbalanced", False),
+        ("cat f", False),
+    ],
+)
+def test_an_echo_alone_is_one_echo_or_printf(fed: str, alone: bool) -> None:
+    from scout.kb.live_run import _echo_alone
+
+    assert _echo_alone(fed) is alone
+
+
+def test_sqlite3s_writes_are_the_write_gates() -> None:
+    """`.output F`, `.once F`, writefile, VACUUM INTO and the database itself write a file: the write gate judges it
+    (copy_writes)."""
+    from scout.kb.other_reads import copy_writes
+
+    for sql, written in (
+        (".output /tmp/o", "/tmp/o"),
+        (".once /tmp/o", "/tmp/o"),
+        ("select writefile('/tmp/o', 'x')", "/tmp/o"),
+        ("VACUUM INTO '/tmp/o'", "/tmp/o"),
+        # A quoted `*[{~` arrives marked (live_run's _SHIELD): judged as sqlite3 writes it (round 7, nit).
+        (".once '/tmp/o\ue000\ue002x]\ue003\ue004'", "/tmp/o*[x]{~"),
+    ):
+        found = copy_writes("sqlite3", ["-readonly", "db", sql])
+        assert found is not None and found.files == [written], sql
+    assert copy_writes("sqlite3", ["-readonly", "db", "select 1"]) is None
+    found = copy_writes("sqlite3", ["db", "select 1"])  # opening it may make it (round 4, N3)
+    assert found is not None and found.files == ["db"]
+
+
 @pytest.mark.parametrize(
     "words",
-    [["diff", "a", "b"], ["dd", "of=x"], ["cat", "x"], ["perl", "-v"], ["sed", "--help"], ["source"]],
+    [
+        ["diff", "a", "b"],
+        ["dd", "of=x"],
+        ["cat", "x"],
+        ["perl", "-v"],
+        ["sed", "--help"],
+        ["source"],
+        ["aa"],
+        ["hdiutil", "attach", "x.dmg"],
+        ["hdiutil", "info"],
+    ],
 )
 def test_other_reads_finds_nothing_more_for_these(words: list[str]) -> None:
     assert other_reads(words[0], words[1:]) is None

@@ -211,8 +211,32 @@ def test_a_run_home_runtime_isnt_told_to_sign_in_its_own_cli(tmp_path: Path, mon
     monkeypatch.setattr(Antigravity, "locate", lambda self, _hint: agy)
     warnings, notes = doc._check_runtime_auth(runtime="antigravity", slots=["research"])
     assert notes == [] and len(warnings) == 1
-    assert "a HOME of its own" in warnings[0] and "doesn't change that" in warnings[0]
+    assert "a HOME of its own" in warnings[0] and "doesn't reach it" in warnings[0]
+    assert warnings[0].endswith("Fix: scoutctl agent-runtime signin antigravity")
     assert "Sign in to" not in warnings[0]
+
+
+def test_a_signed_in_run_home_runtime_states_the_residual_risk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan 2C.5: the owner accepted that each agy run carries the sign-in agy itself reads; the doctor says so."""
+    from scout.agent_runtimes import auth_cache
+    from scout.agent_runtimes.antigravity import Antigravity
+    from scout.agent_runtimes.base import RuntimeAuth
+
+    agy = tmp_path / "bin" / "agy"
+    agy.parent.mkdir()
+    agy.write_text("#!/bin/sh\nexit 0\n")
+    agy.chmod(0o755)
+    monkeypatch.setattr(Antigravity, "locate", lambda self, _hint: agy)
+    auth = RuntimeAuth(signed_in=True, mode="per-run home", detail="signed in (per-run home)")
+    monkeypatch.setattr(auth_cache, "status", lambda *a, **k: auth)
+    warnings, notes = doc._check_runtime_auth(runtime="antigravity", slots=["research"])
+    assert warnings == [] and len(notes) == 2
+    assert notes[0] == "Antigravity CLI signs in by per-run home (signed in (per-run home))"
+    assert "own copy of your Antigravity CLI sign-in" in notes[1] and "the risk you accepted" in notes[1]
+    assert "builds the file's name from pieces" in notes[1]  # the limit of the hook layer's block, named (2C.5)
+    # Plain language, and no claim that the file can't be reached (#911 review, S2).
+    assert "can still get at its own copy" in notes[1]
+    assert not any(word in notes[1] for word in ("HOME", "gate", "sandbox", "any path", "by any"))
 
 
 def test_runtime_auth_without_a_binary_says_nothing(dummy: DummyRuntime) -> None:

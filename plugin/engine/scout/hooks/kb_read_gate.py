@@ -271,12 +271,49 @@ def _deny_built_command(form: str) -> str:
     )
 
 
-def _deny_sqlite_unchecked(form: str) -> str:
+def _deny_sqlite(form: str) -> str:
     return (
-        f"{MARK} In a scheduled run, sqlite3 runs only SQL the gate can read on its own command line ({form}): no "
-        "commands piped into it, from a here-document, a here-string or a `<` file, `-init` or `.read`, and no "
-        "`.shell`, `.system`, `edit()` or other dot-command or function that runs a program. Give the database and "
-        "each statement as plain arguments (`sqlite3 db.sqlite 'select …;'`)."
+        f"{MARK} In a scheduled run, sqlite3 runs only what the gate can check ({form}): SQL and these dot "
+        "commands on its command line, in -cmd, a here-document or text echo/printf pipes in: .tables .schema .dump "
+        ".mode .headers .separator .nullvalue .width .indexes .databases .show .print .timer .changes .bail .eqp "
+        ".explain .limit .timeout .dbinfo .parameter init/list/clear/unset, .import FILE TABLE, .open FILE, "
+        ".output/.once FILE, and .archive -c/-t. A command that runs a program or reads a script (.shell, .system, "
+        ".read, .load, -init, a `<` script, SQL piped from another command), an abbreviated or unknown dot command, "
+        ".parameter set, a \\ in a double-quoted dot-command argument, edit(), load_extension(), any …_query() "
+        "(sha3_query, sha1_query), fsdir or zipfile as a table, a readfile/writefile/fsdir path SQL builds, an option "
+        "it doesn't list (-unsafe-testing, -key, …), XDG_CONFIG_HOME set for it, stdin the gate can't see (a group's "
+        "or a subshell's here-document, an earlier exec 0<), and text on stdin with a $, a backquote, a printf format "
+        "or a \\ other than \\n (even in a quoted here-document: 'C:\\path') are refused, and so are a $ or backquote "
+        "in any of its words, stdin handed to it with a SQL operand or -version (it would ignore it), and a SQL "
+        "operand with a line starting with a dot. Spell the SQL and the paths "
+        "out on the command line. The database it opens is a write the write gate judges, unless you pass -readonly."
+    )
+
+
+def _deny_shield_chars(form: str) -> str:
+    what, _, char = form.partition(": ")
+    return (
+        f"{MARK} In a scheduled run, a command can't hold {char or 'it'}, {what}: the gate marks quoted text with "
+        "U+E000 to U+E006, so it can't read one as written. Some icon fonts use them; write it another way."
+    )
+
+
+def _deny_heredoc_unended(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, every here-document needs an end line the gate can find ({form}). Write its "
+        "word plainly or quote all of it (`<<EOF`, `<<'EOF'`), and end the body with a line that is that word. "
+        "A `<<` inside a word's `[…]` (`a[1<<2]=x`) is refused too: the gate can't tell it from one. So is one in "
+        "a `((` that isn't arithmetic (`((cat <<EOF …) )`): bash runs its body's lines as commands, zsh doesn't. "
+        "Write `( (` there. A shift in `$((…))`, `((…))` or `$[…]` is fine."
+    )
+
+
+def _deny_heredoc_subst(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a here-document inside `$(…)`, `<(…)` or `>(…)` can't have a body line with a "
+        f"`)` that closes nothing ({form}). macOS bash 3.2 (`/bin/bash`, `/bin/sh`) ends the substitution at that "
+        "`)` and runs the body's later lines as commands; zsh doesn't. Write the here-document to a file first "
+        "(`cat > /tmp/x <<'EOF'` … `EOF`), then use `$(cat /tmp/x)`."
     )
 
 
@@ -467,7 +504,8 @@ def _deny_anywhere(form: str) -> str:
 
 def _deny_secrets(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login): "
+        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login, "
+        "an agent CLI's sign-in file such as the Antigravity CLI's in ~/.gemini/antigravity-cli, in any copy): "
         "API keys and tokens. The "
         "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception. A "
         "search, archive or recursive read of a folder that holds them (~, /) reads them too: search a narrower "
@@ -608,10 +646,20 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
+    from scout.kb.live_run import (
+        BUILT_COMMAND,
+        GIT_FORM,
+        HEREDOC_SUBST,
+        HEREDOC_UNENDED,
+        PATH_FORM,
+        SHIELD_CHARS,
+        SQLITE_UNCHECKED,
+    )
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form.startswith(SHIELD_CHARS):
+        return _deny_shield_chars(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
     if form.startswith(hp.UNPACKED):
@@ -638,7 +686,9 @@ def _deny_skip_form(form: str) -> str:
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
         BUILT_COMMAND: _deny_built_command,
-        SQLITE_UNCHECKED: _deny_sqlite_unchecked,
+        SQLITE_UNCHECKED: _deny_sqlite,
+        HEREDOC_UNENDED: _deny_heredoc_unended,
+        HEREDOC_SUBST: _deny_heredoc_subst,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,

@@ -2141,9 +2141,9 @@ def runtime_auth_findings(vault: Path) -> list[Finding]:
                     "doesn't reach it."
                 ),
                 fix=(
-                    f"Scout can't sign that home in yet. Until it can, set {which} back to claude-code "
-                    "(`agent_runtime:` in .scout-state/schedule.yaml, or agent_runtimes.default in "
-                    "scout-config.yaml)."
+                    f"In a terminal, run `scoutctl agent-runtime signin {rid}`, sign in in the browser, then quit "
+                    f"{name}. Or set {which} back to claude-code (`agent_runtime:` in .scout-state/schedule.yaml, or "
+                    "agent_runtimes.default in scout-config.yaml)."
                 ),
                 source="config",
             )

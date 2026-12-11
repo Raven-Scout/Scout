@@ -161,7 +161,8 @@ def evaluate(
                 version,
                 tier,
                 "signed_out",
-                f"{runtime.display_name} isn't signed in for scheduled runs ({auth.detail}); see scoutctl doctor",
+                f"{runtime.display_name} isn't signed in for scheduled runs ({auth.detail}); "
+                f"run scoutctl agent-runtime signin {runtime.id}",
             )
 
         if not caps & {Capability.PRE_TOOL_BLOCK, Capability.MCP_TOOL_ALLOWLIST} and _uses_restrict_tools(vault):

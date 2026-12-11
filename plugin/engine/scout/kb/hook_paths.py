@@ -236,6 +236,13 @@ AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
+# Files another program runs as its first commands: sqlite3's (`.sqliterc`; `~/.config/sqlite3/sqliterc` in newer
+# ones) may hold `.shell` or `.read`, which the gate refuses on its command line (#911 review, round 3).
+TOOL_STARTUP = (".sqliterc",)
+TOOL_STARTUP_DIRS = ((".config", "sqlite3"),)
+# Where those files sit under a folder a run may point the tool at (sqlite3 reads `$XDG_CONFIG_HOME/sqlite3/sqliterc`):
+# a write to a path ending in one is a startup-file write wherever it is (#911 review, round 5).
+TOOL_STARTUP_TAILS = (("sqlite3", "sqliterc"),)
 
 # The vault files bootstrap installs and the runners execute (scout.scripts.bootstrap: _CAT1_TEMPLATES but the
 # .gitignore, _CAT1B_RUNNERS, and the scripts in _CAT1_FILES_FROM_PLUGIN). Copied so the hook needn't import
@@ -697,6 +704,55 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
     return [p for i, p in enumerate(out) if p not in out[:i]]
 
 
+# An agent CLI's sign-in, kept as a file in its home, by runtime (plan 2C.5): agy's refresh token, cloud-platform
+# scope, written by `scoutctl agent-runtime signin` into the run template and carried into each run's clone. One of
+# Scout's secrets to the hook layer everywhere (:func:`secret_read`), in every run, every copy of it (the account's,
+# the template's, each run home's): the gate refuses the usual ways a run's tools could read, copy or write it
+# (AGENT_HOMES denies the writes). The kernel denies reads and writes of every copy but the run home's own (other
+# run homes as a whole, to every run): agy itself must read that one, and writes it when it refreshes, and the
+# kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
+# copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
+# says so.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+
+
+# How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
+MAX_LISTED_RUN_HOMES = 64
+
+
+def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[Path]:
+    """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes`, in each runtime's run template under each
+    of them (``<home>/.scout-agent-homes/<runtime>/template``), and in every run home there now
+    (``…/<runtime>/runs/<id>``): another run's clone, an overlapping run's or one a killed run left until the next
+    prepare reaps it, is a secret to every run's tools (#911 review, round 2, B1). This list is the hook's second
+    line only: the real control for other runs' copies is the kernel's deny of every run home's files to a run that
+    isn't its own (``sandbox.profile.run_home_read_rules``). With the run sandbox off, a run home made after the call
+    is judged, and every one past the first :data:`MAX_LISTED_RUN_HOMES` (sorted by name), is not listed here
+    (#911 review, round 3). Without ``own_home``, for the kernel: neither ``$HOME``'s when
+    ``$HOME`` isn't the account's nor any run home's (a run home's own copy is the one its agy must read; the others
+    are denied there as a whole folder)."""
+    env_home = Path(env.get("HOME") or Path.home())
+    every = homes(env)
+    folders = [home for home in every if own_home or home != env_home or len(every) == 1]
+    out: list[Path] = []
+    for runtime_id, rels in AGENT_TOKEN_FILES.items():
+        # The template is under the account's home (run_home.root); named under each home, as every per-user path
+        # is, so a $HOME spelled another way than the account's adds no rule of its own.
+        bases = [*folders, *(home / AGENT_HOMES_DIR / runtime_id / "template" for home in every)]
+        if own_home:
+            bases += [run for home in every for run in _run_homes(home / AGENT_HOMES_DIR / runtime_id / "runs")]
+        out += [base / rel for base in bases for rel in rels]
+    return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+def _run_homes(runs: Path) -> list[Path]:
+    try:
+        names = sorted(os.listdir(runs))
+    except OSError:
+        return []  # none yet, or not this account's to list
+    return [runs / name for name in names[:MAX_LISTED_RUN_HOMES]]
+
+
 def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
     """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
     owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
@@ -775,6 +831,7 @@ def protected_specs(
         add(env["GIT_CONFIG_GLOBAL"], USER_GIT_CONFIG, tree=False)
     if env.get("XDG_CONFIG_HOME"):
         add(Path(env["XDG_CONFIG_HOME"]) / "git", USER_GIT_CONFIG, tree=True)
+        add(Path(env["XDG_CONFIG_HOME"]) / "sqlite3", STARTUP, tree=True)
     for home in user_homes:
         add(home / ".config" / "git", USER_GIT_CONFIG, tree=True)
     for base in claude_dirs(env):
@@ -794,8 +851,10 @@ def protected_specs(
     for folder in owner_state_folders(env):
         add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
-        for name in SHELL_STARTUP:
+        for name in (*SHELL_STARTUP, *TOOL_STARTUP):
             add(home / name, STARTUP, tree=False)
+        for parts in TOOL_STARTUP_DIRS:
+            add(home.joinpath(*parts), STARTUP, tree=True)
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
         add(home / "Library" / "Python", PYTHON_STARTUP, tree=True)  # macOS: ~/Library/Python/X.Y/lib/python/…
         add(home / ".local" / "lib", PYTHON_STARTUP, tree=True)  # elsewhere: ~/.local/lib/pythonX.Y/site-packages
@@ -1044,7 +1103,10 @@ def protected_write(
     ``file_tool``: also refuse a regular file with more than one hard link (another name may be a protected file).
     """
     env = os.environ if env is None else env
-    found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
+    keys = {canon(target, env), spelled(target, env)}
+    found = _match(keys, protected_roots(vault, env))
+    if found is None and any(tuple(Path(k).parts[-2:]) in TOOL_STARTUP_TAILS for k in keys):
+        found = STARTUP
     if found is None:
         found = _engine_git_write(target, env)
     if found is None:
@@ -1471,8 +1533,10 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
-    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
+    sign-in files (:func:`agent_token_files`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 
 # The owner's credential stores, under each of :func:`homes`: a run reads none of them. Its pushes and clones go
@@ -2173,6 +2237,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     "LaunchAgents",
     *AGENT_DIRS,
     *SHELL_STARTUP,
+    *TOOL_STARTUP,
     *sorted(
         {r.rsplit("/", 1)[-1] for r in RUNNER_FILES} - {"scoutctl", "git-safe-commit.sh"},
     ),

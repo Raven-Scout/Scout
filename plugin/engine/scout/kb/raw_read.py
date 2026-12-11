@@ -1677,6 +1677,15 @@ def _raw_kb_read(command: str, in_kb: bool, cwd: str | None, vault: str | None, 
 _COMMENT_STARTS = ("", " ", "\t", "\n", ";", "&", "|", "(")  # what may come before a `#` that starts a word
 
 
+def _comment_after(chunks: list[str]) -> bool:
+    """Whether a ``#`` after ``chunks`` (what the word or line holds so far) starts a comment: nothing yet, or one of
+    :data:`_COMMENT_STARTS` no backslash escapes (``echo \\ #x; cat …`` has none: #911 review, round 8, B2)."""
+    if not chunks:
+        return True
+    last = chunks[-1]
+    return last[-1:] in _COMMENT_STARTS and not (len(last) == 2 and last[0] == "\\")
+
+
 def join_continuations(command: str) -> str:
     """``command`` with each backslash-newline outside single quotes (and ``$'…'``) removed, as zsh reads a line
     continuation: ``gr\\<NL>ep`` is ``grep``. A ``#`` comment is left as written up to its raw newline (a backslash
@@ -1705,7 +1714,7 @@ def join_continuations(command: str) -> str:
                 out.append(command[i : i + 2])
             i += 2  # `\<newline>`: both go, in double quotes too
         else:
-            if quote is None and c == "#" and (not out or out[-1][-1:] in _COMMENT_STARTS):
+            if quote is None and c == "#" and _comment_after(out):
                 # A comment ends at the next raw newline, a backslash before it and all: zsh's lexer cuts it
                 # before any continuation, so `true # \<NL>cat x` runs cat.
                 end = command.find("\n", i)
@@ -2020,7 +2029,7 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
                 buf.append(command[i : i + 2])
             i += 2
             continue
-        if quote is None and c == "#" and (not buf or buf[-1][-1:] in _COMMENT_STARTS):
+        if quote is None and c == "#" and _comment_after(buf):
             end = command.find("\n", i)  # a comment, to the raw newline: a backslash in it continues nothing
             i = n if end < 0 else end
             continue
@@ -2545,7 +2554,7 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     arithmetic, its delimiter the whole word after it, the delimiter line found, and both readings of `$$'`
     agreeing (live_run's reader); otherwise the command stays whole, every line walked as a command. A data body
     under an unquoted delimiter keeps its substitutions, which the shell runs, each as a statement."""
-    from scout.kb.live_run import _heredocs
+    from scout.kb.live_run import _heredocs, heredoc_text
 
     docs = _heredocs(command, even_dollars_escape=False)
     if "$" in command and "'" in command:
@@ -2573,10 +2582,10 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     quiet = _runs_nothing(outer, message_takers=all(c in _MESSAGE_TAKERS for c in consumers))
     run_bodies: list[str] = []
     text, kept = "", 0
-    for (_at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
+    for (at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
         text += command[kept:body]
         kept = after
-        content = command[body:body_end]
+        content = heredoc_text(command, at, body, body_end)
         if not quiet or consumer not in _HEREDOC_DATA:
             run_bodies.append(content)
         elif expands:

@@ -256,9 +256,11 @@ bash_pattern() {
     alt '\\\\\\n'
 
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
-    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`. (cp, rsync, tar, find,
+    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`, macOS's `aa archive -d .`
+    #    and `hdiutil create -srcfolder .`; and every sqlite3, whose dot commands and SQL read files and run
+    #    commands no file name shows (#911 review, round 3). (cp, rsync, tar, find,
     #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|aa|hdiutil|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
 
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
@@ -304,16 +306,13 @@ case_pattern() {
     # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
     alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|aa|hdiutil|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
     #    login`, `gh extension install`): they spell no path, so only Python's command rules see them. Any
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
     alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)'
-    # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
-    #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
-    alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
     # -- security (macOS's keychain tool), any call: the gate refuses one that changes a keychain or prints what
     #    it holds (`security add-generic-password`, `security dump-keychain`), which names no path.
     alt "$word"'security([^A-Za-z0-9_.-]|$)'

@@ -299,15 +299,22 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
 
 
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
-    """For a per-run-home runtime: no reads in any other run's home, its own excepted, and none in the account's own
-    agent folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the
-    CLI's and the IDE's). Empty for every other runtime."""
+    """No reads in any per-run-home runtime's run homes (each holds a clone of that CLI's sign-in: #911 review, round
+    2, B1), for every run. For a per-run-home runtime: its own home excepted, and none in the account's own agent
+    folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the CLI's
+    and the IDE's)."""
     from scout.agent_runtimes import run_home
 
     account = hook_paths.account_home()
-    if not runtime_id or not run_home.uses_run_home(runtime_id) or account == hook_paths.NO_ACCOUNT_HOME:
+    if account == hook_paths.NO_ACCOUNT_HOME:
         return []  # with no account home there is no run home either, so the carve-out check refuses the profile
-    rules = [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
+    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    rules = [
+        Rule("deny", "file-read-data", "subpath", f) for rt in every for f in _forms(str(run_home.runs_dir(rt)), env)
+    ]
+    if not runtime_id or not run_home.uses_run_home(runtime_id):
+        return rules
+    rules += [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
     own = _run_home(runtime_id, env)
     if own is not None:
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
@@ -411,6 +418,11 @@ def build_rules(
     for token in hook_paths.hf_token_files(env):
         # The owner's Hugging Face login (review of #831): the Lab's weights fetch reads it outside every run.
         # Writes are denied above (a protected spec); this adds the kernel's read deny.
+        for form in _forms(str(token), env):
+            secrets.append(Rule("deny", "file-read-data", "literal", form))
+    for token in hook_paths.agent_token_files(env, own_home=False):
+        # An agent CLI's sign-in (plan 2C.5): the template's and the account's copies, which no run's agy reads.
+        # A run home's own copy stays readable: agy reads it there (the hook layer denies it to the run's tools).
         for form in _forms(str(token), env):
             secrets.append(Rule("deny", "file-read-data", "literal", form))
     # The owner's credential files (hook_paths.credential_paths): no reads. A run has network access, so a key it

@@ -894,6 +894,30 @@ def test_agy_run_cant_read_the_owners_agy_data(world: World, monkeypatch: pytest
     assert world.sh(f'cat "{own}"').stdout == "mine\n"
 
 
+def test_agy_run_cant_read_the_templates_sign_in_but_its_own_clone_can(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plan 2C.5: the template's sign-in can't be read in an agy run, by any path; the run home's own copy, cloned
+    from the template, can (agy reads it there; the hook layer keeps it from the run's tools)."""
+    from scout.agent_runtimes import run_home
+
+    rel = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
+    monkeypatch.setattr(hook_paths, "account_home", lambda: world.home)
+    template = run_home.template_dir("antigravity")
+    (template / rel).parent.mkdir(parents=True, exist_ok=True)
+    (template / rel).write_text("synthetic-sign-in\n")
+    rules = _agy_profile(world, monkeypatch)
+    own = world.run_home / rel  # type: ignore[attr-defined]
+    assert own.read_text() == "synthetic-sign-in\n"  # the clone carried it
+    for spelled in (str(template / rel), f"{world.home}/.scout-agent-homes/antigravity/template/{rel}"):
+        res = world.sh(f'cat "{spelled}"')
+        assert res.returncode != 0 and res.stdout == "", (spelled, res.stdout)
+    listing = world.sh(f'cat "{template}"/.gemini/antigravity-cli/*')
+    assert "synthetic-sign-in" not in listing.stdout
+    assert sbx.decide(rules, str(template / rel), "read") == "deny"
+    assert world.sh(f'cat "{own}"').stdout == "synthetic-sign-in\n"
+
+
 def test_agy_run_cant_read_any_of_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """#900 review, N1: all of the account's ~/.gemini is unreadable in an agy run (the IDE's conversations under
     antigravity/, its settings, its memory file), in any case; the run home's own ~/.gemini stays readable."""

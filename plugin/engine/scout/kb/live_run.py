@@ -457,7 +457,6 @@ _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=",
 _SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 _DETACH = {
     "nohup", "setsid", "disown", "launchctl", "osascript", "open", "tmux", "screen", "script", "at", "batch",
@@ -815,9 +814,18 @@ PLANTED = "planted"
 # A process a program starts from an argument list it builds at run time (`subprocess.run([x, "push"])`), when the
 # command names git, a KB path or a protected file: a form of its own (kb_read_gate denies it); else it's recorded.
 BUILT_COMMAND = "a command a program builds at run time"
-# A sqlite3 call in a scheduled run that takes commands the gate can't check (:func:`_sqlite_form`): from its
-# stdin, from a file, or a dot-command or SQL function that runs a program. kb_read_gate denies it.
+# A sqlite3 command with something in it the gate can't check (scout.kb.other_reads.sqlite_call: a dot command that
+# runs a program or reads a script, a file function whose path SQL builds, `-init`, a `<` script, SQL another
+# command pipes in): a form of its own, so the run is told why (#911 review, round 3).
 SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
+# The characters the gate marks quoted text with (_SHIELD, UNSHIELD): one written in a command would read as a quote
+# mark that isn't there (`select 1 as \ue002, readfile(…)` hid the call in a bracketed name: #911 review, round 7).
+SHIELD_CHARS = "a character the gate keeps for itself (U+E000 to U+E006)"
+# A here-document whose end the gate can't find (_unended_heredoc): #911 review, round 8.
+HEREDOC_UNENDED = "a here-document the gate can't find the end of"
+# A here-document in a `$(…)`, `<(…)` or `>(…)` that bash 3.2 ends early (_comsub_cut_short): #911 review, round 10.
+HEREDOC_SUBST = "a here-document in a substitution bash 3.2 ends early"
+_SHIELD_CHARS = re.compile("[\ue000-\ue006]")
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
@@ -919,7 +927,414 @@ def _one_name_output(body: str) -> str | None:
     return ANY_NAME if iso and not formats else None
 
 
-_HEREDOC_AT = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+_WORD_END = " \t\n;&|()<>"
+
+
+def heredoc_op(s: str, i: int) -> tuple[int, bool, str | None, bool] | None:
+    """The here-document operator ``<<`` or ``<<-`` at ``s[i]`` and its word, as the shell reads them: where the
+    word ends, whether tabs are stripped, the delimiter (None where the gate can't be sure of it), and whether any of
+    the word is quoted (then the body doesn't expand). None when no word follows.
+
+    The delimiter is the whole word with its quotes taken off, every piece joined, as bash and zsh read it
+    (measured): ``E'O'F``, ``"E"OF``, ``E\\OF``, ``$'EOF'`` and ``EOF''`` are all ``EOF``, and ``E$X`` is itself.
+    Reading only the first piece (``E``) found no end line, so the body's lines were read as commands and the
+    command it feeds got none (#911 review, round 8, D1). The shells disagree on ``$"…"`` (bash drops the ``$``),
+    and a backslash in ``$'…'``, a backquote or an unclosed quote is past what the gate reads: no delimiter."""
+    n, j = len(s), i + 2
+    strip = s.startswith("-", j)
+    j += strip
+    while j < n and s[j] in " \t":
+        j += 1
+    start, out, quoted, sure = j, [], False, True
+    while j < n and s[j] not in _WORD_END:
+        c = s[j]
+        if c == "'" or s.startswith("$'", j) or c == '"' or s.startswith('$"', j):
+            ansi, q = c == "$", s[j + 1] if c == "$" else c
+            k = j + 1 + ansi
+            while k < n and s[k] != q:
+                k += 2 if s[k] == "\\" and (q == '"' or ansi) else 1
+            if k >= n:
+                return None
+            inner = s[j + 1 + ansi : k]
+            if q == '"':
+                sure = sure and not ansi and "$" not in inner and "`" not in inner
+                inner = re.sub(r'\\([\\"$`])', r"\1", inner).replace("\\\n", "")
+            elif ansi and "\\" in inner:
+                sure = False
+            out.append(inner)
+            quoted, j = True, k + 1
+        elif c == "\\":
+            out.append(s[j + 1 : j + 2].replace("\n", ""))
+            quoted, j = True, j + 2
+        else:
+            sure = sure and c != "`"
+            out.append(c)
+            j += 1
+    if j == start:
+        return None
+    sure = sure and "$$" not in s[start:j]  # `$$'…'`: the shells split its quotes differently (_quoted_spans)
+    return j, strip, "".join(out) if sure else None, quoted
+
+
+def _escaped(s: str, i: int) -> bool:
+    """Whether ``s[i]`` has an odd run of backslashes directly before it (so a backslash escapes it)."""
+    k = i
+    while k > 0 and s[k - 1] == "\\":
+        k -= 1
+    return (i - k) % 2 == 1
+
+
+def _comment_at(s: str, i: int, starts: str = " \t\n;&|(") -> bool:
+    """Whether the ``#`` at ``s[i]`` (outside quotes) starts a comment: it starts a word, at the start of ``s`` or
+    after one of ``starts`` that no backslash escapes. ``echo \\ #x; cat …`` has no comment: the escaped blank is a
+    word's first character, so ``#x;`` is text and ``cat`` runs (#911 review, round 8, B2). A ``\\<newline>`` is
+    gone before words are read, so ``echo \\<NL>#x`` is ``echo #x``."""
+    j = i
+    while j >= 2 and s[j - 1] == "\n" and s[j - 2] == "\\" and _escaped(s, j - 1):
+        j -= 2
+    if j == 0:
+        return True
+    return s[j - 1] in starts and not _escaped(s, j - 1)
+
+
+def _dollar_starts(s: str, i: int) -> bool:
+    """Whether the ``$`` at ``s[i]`` starts an expansion: it isn't escaped, nor the second of a ``$$`` (the process
+    id, after which ``{``, ``[`` and ``(`` are other text)."""
+    k = i
+    while k > 0 and s[k - 1] == "$":
+        k -= 1
+    run = i - k  # the `$` directly before this one
+    if k < i and _escaped(s, k):
+        run -= 1  # `\$$`: the first is text
+    elif k == i and _escaped(s, i):
+        return False
+    return run % 2 == 0
+
+
+def _matched(s: str, i: int, open_: str, close: str) -> int:
+    """The index of the ``close`` that ends an ``open_`` opened just before ``i`` (nested ones counted), else
+    ``len(s)``: what bash's parse_matched_pair reads for ``${…}``, ``$[…]`` and ``((…))``. Quotes, backslashes and
+    the substitutions inside are skipped; a ``<<`` or ``#`` inside is text, no here-document or comment."""
+    n, depth = len(s), 1
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            j = s.find("'", i + 1)
+            i = n if j < 0 else j + 1
+        elif c == '"':
+            i = _close(s, i + 1, '"') + 1
+        elif c == "`":
+            i = _close(s, i + 1, "`") + 1
+        elif c == "$" and (skip := _expansion_end(s, i)) is not None:
+            i = skip
+        elif c == "$" and s.startswith("$(", i) and _dollar_starts(s, i):
+            i = _close(s, i + 2, ")") + 1
+        elif c == open_:
+            depth, i = depth + 1, i + 1
+        elif c == close:
+            depth -= 1
+            if depth == 0:
+                return i
+            i += 1
+        else:
+            i += 1
+    return n
+
+
+def _arith_end(s: str, i: int) -> int | None:
+    """Where ``((…))`` at ``s[i]`` ends (the index after its ``))``) when the shell reads it as arithmetic: the
+    pair the second ``(`` opens closes right before another ``)``. Else None: ``((cat x) )`` and ``$((cat x) | wc)``
+    are subshells, as bash and zsh read them."""
+    k = _matched(s, i + 2, "(", ")")
+    return k + 2 if k + 1 < len(s) and s[k + 1] == ")" else None
+
+
+def _expansion_end(s: str, i: int) -> int | None:
+    """Where an expansion that is no command starts at the ``$`` at ``s[i]`` ends (the index after it):
+    ``$((…))``, ``$[…]`` or ``${…}``. Inside one, ``<<`` is a shift or text and ``#`` no comment (#911 review,
+    round 8, B1: ``echo ${x-<<EOF}`` and ``(( x = 1<<EOF ))`` hid the lines below them as a body). None for any
+    other ``$``, or one that never closes."""
+    if not _dollar_starts(s, i):
+        return None
+    if s.startswith("$((", i):
+        return _arith_end(s, i + 1)
+    for opener, open_, close in (("$[", "[", "]"), ("${", "{", "}")):
+        if s.startswith(opener, i):
+            k = _matched(s, i + 2, open_, close)
+            return k + 1 if k < len(s) else None
+    return None
+
+
+def _in_bracket_word(s: str, i: int) -> bool:
+    """Whether ``s[i]`` sits after an unclosed ``[`` in its word: in ``a[1<<EOF]=1`` bash reads the subscript of an
+    assignment as one word, no here-document, while in ``echo a[1<<EOF]`` it reads one. The gate can't tell them
+    apart, so a ``<<`` there is refused (:func:`_unended_heredoc`)."""
+    k = i
+    while k > 0 and (s[k - 1] not in " \t\n;&|()<>" or _escaped(s, k - 1)):
+        k -= 1
+    word = s[k:i]
+    return word.count("[") > word.count("]")
+
+
+def _unended_heredoc(command: str) -> bool:
+    """Whether a here-document in ``command`` has no delimiter line the gate can find, in either reading of
+    ``$$'`` (or the two readings find different ones). The shell would read its body to the end of the input, but
+    the gate would read those lines as commands and give the command it feeds no input, so it is refused (#911
+    review, round 8). A marker left where a body was cut out already is not one."""
+    if "<<" not in command:
+        return False
+    readings = [_heredocs(command, even_dollars_escape=False)]
+    if "$" in command and "'" in command:
+        readings.append(_heredocs(command, even_dollars_escape=True))
+        if set(readings[0]) != set(readings[1]):
+            return True
+    for docs in readings:
+        for at, _end, _expands, body, _body_end, _after in docs:
+            op = heredoc_op(command, at)
+            if body < 0 and not (op and op[2] and _HD_MARK.fullmatch(op[2])):
+                return True
+    return False
+
+
+_TICK_DEPTH = 4  # backtick substitutions nested deeper than this are read blind (_nested_ticks)
+
+
+def _bash32_close(s: str, i: int) -> int:
+    """Where macOS bash 3.2 (``/bin/bash`` and ``/bin/sh``) ends a ``$(``, ``<(`` or ``>(`` opened just before
+    ``i``, else ``len(s)``. Its parse_matched_pair counts parentheses and skips quotes, backslashes, backticks and
+    ``#`` comments, but knows no here-document: ``x=$(cat <<EOF`` ⏎ ``)`` ⏎ ``cat …`` ⏎ ``EOF`` ⏎ ``)`` ends at the
+    body's ``)`` and runs ``cat …`` as a command (#911 review, round 10, R10-4). zsh and bash 5 read a body there."""
+    n, depth = len(s), 1
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            j = s.find("'", i + 1)
+            i = n if j < 0 else j + 1
+        elif c == '"':
+            i = _bash32_quote_end(s, i + 1) + 1
+        elif c == "`":
+            i = _close(s, i + 1, "`") + 1
+        elif c == "#" and _comment_at(s, i):
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+            if depth == 0:
+                return i
+            i += 1
+        else:
+            i += 1
+    return n
+
+
+def _bash32_quote_end(s: str, i: int) -> int:
+    """Where bash 3.2 ends a ``"`` opened just before ``i`` (its ``$(…)`` read by :func:`_bash32_close`)."""
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif c == '"':
+            return i
+        elif s.startswith("$(", i):
+            i = _bash32_close(s, i + 2) + 1
+        elif c == "`":
+            i = _close(s, i + 1, "`") + 1
+        else:
+            i += 1
+    return n
+
+
+def _comsub_cut_short(command: str) -> bool:
+    """Whether a ``$(…)``, ``<(…)`` or ``>(…)`` holding a ``<<`` ends earlier for bash 3.2 (:func:`_bash32_close`)
+    than for the gate (:func:`_close`): bash would run lines the gate reads as a here-document's body, so the
+    command is refused. One bash 3.2 never ends (an apostrophe in the body) is its syntax error, and runs nothing."""
+    if "<<" not in command or not any(o in command for o in ("$(", "<(", ">(")):
+        return False
+    single = [(a, b) for a, b in _quoted_spans(command) if command[a] == "'"]
+    for k in range(len(command) - 1):
+        opener = command[k : k + 2]
+        if opener not in ("$(", "<(", ">(") or any(a <= k < b for a, b in single):
+            continue
+        if opener == "$(" and (not _dollar_starts(command, k) or _expansion_end(command, k) is not None):
+            continue  # `\$(`, `$$(` or arithmetic `$((…))`
+        if opener != "$(" and (_escaped(command, k) or (k > 0 and command[k - 1] in "<>")):
+            continue  # `\<(`, `<<(`
+        end = _close(command, k + 2, ")")
+        if "<<" in command[k + 2 : end] and _bash32_close(command, k + 2) < end:
+            return True
+    return False
+
+
+def _tick_spans(text: str, depth: int = 0) -> list[tuple[int, int]]:
+    """Where ``text``'s backtick substitutions sit: (the opening backtick, the closing one), as :func:`_close` ends
+    one (the next backtick with no backslash before it). Found outside single quotes and comments; inside double
+    quotes too. A ``#`` comment in one ends at its closing backtick, in bash, sh and zsh (#911 review, round 9,
+    K2: ``echo `true #`; cat …`` runs cat)."""
+    if "`" not in text:
+        return []
+    if depth > _TICK_DEPTH:  # nested past the cap (`"$(… "$(…)" …)"`): a comment ends at any backslash or backtick
+        return [(-1, j) for j, ch in enumerate(text) if ch in "\\`"]
+    spans: list[tuple[int, int]] = []
+    i, n, in_dq = 0, len(text), False
+    inside = 0  # the end of the `${…}`, `$[…]` or `$((…))` text[i] is in: a `#` there is no comment
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "`":
+            close = _close(text, i + 1, "`")
+            spans += [(i, close), *_nested_ticks(text, i, close, depth)]
+            i = close + 1
+        elif in_dq:
+            # A `$(…)`, `${…}`, `$[…]` or `$((…))` in "…" holds its own quotes: `"$(echo "'")"` is one string, so its
+            # inner `"` ends nothing (#911 review, round 10, R10-2: the `'` after it hid every backtick below).
+            if c == "$" and (skip := _expansion_end(text, i)) is not None:
+                spans += _blind_ticks(text, i, skip, depth)
+                i = skip
+            elif c == "$" and text.startswith("$(", i) and _dollar_starts(text, i):
+                close = _close(text, i + 2, ")")
+                spans += [(a + i + 2, b + i + 2) for a, b in _tick_spans(text[i + 2 : close], depth + 1)]
+                i = close + 1
+            else:
+                in_dq = c != '"'
+                i += 1
+        elif c == "(" and i >= inside and (skip := _bare_arith(text, i)) is not None:
+            spans += _blind_ticks(
+                text, i, skip, depth
+            )  # `(( 1 #'1 ))`: no comment or quote in arithmetic (round 10, R10-3)
+            i = skip
+        elif c == "'":
+            j = text.find("'", i + 1)
+            i = i + 1 if j < 0 else j + 1  # one never closed opens nothing: the backticks after it are still found
+        elif c == '"':
+            in_dq = True
+            i += 1
+        else:
+            if c == "$" and i >= inside and (skip := _expansion_end(text, i)) is not None:
+                inside = skip
+            if c == "#" and i >= inside and _comment_at(text, i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+            else:
+                i += 1
+    return spans
+
+
+def _nested_ticks(text: str, at: int, close: int, depth: int = 0) -> list[tuple[int, int]]:
+    """The backtick substitutions nested in the one from ``text[at]`` to ``text[close]``: the shell reads its body
+    with ``\\```, ``\\$`` and ``\\\\`` unescaped, so ``echo `echo \\`true #\\`; cat …``` has a comment that ends at the
+    inner ``\\``` and runs cat (#911 review, round 10, R10-1). Each span is in ``text``'s indices; an inner one ends
+    at the backslash that starts its closing ``\\```, and one never closed at ``close``. Past
+    :data:`_TICK_DEPTH` levels it reads no further: a comment there ends at the next backslash,
+    so the gate reads more of the command, never less."""
+    if "\\`" not in text[at:close]:
+        return []
+    if depth >= _TICK_DEPTH:
+        return [(at, j) for j in range(at + 1, close) if text[j] == "\\"]
+    chars: list[str] = []
+    where: list[int] = []  # where in `text` each unescaped character's escape starts
+    k = at + 1
+    while k < close:
+        if text[k] == "\\" and k + 1 < close and text[k + 1] in "$`\\":
+            chars.append(text[k + 1])
+            where.append(k)
+            k += 2
+        else:
+            chars.append(text[k])
+            where.append(k)
+            k += 1
+    inner = _tick_spans("".join(chars), depth + 1)
+    return [(where[a], where[b] if b < len(where) else close) for a, b in inner]
+
+
+def _tick_body(body: str, *, dq: bool = False) -> str:
+    """A backtick substitution's body as the shell runs it: ``\\\\``, ``\\```, ``\\$`` unescaped, and ``\\"`` too
+    when the backticks are inside ``"…"`` (in bash, sh and zsh). Each other backslash stays."""
+    if "\\" not in body:
+        return body
+    specials = '$`\\"' if dq else "$`\\"
+    out: list[str] = []
+    k, n = 0, len(body)
+    while k < n:
+        if body[k] == "\\" and k + 1 < n and body[k + 1] in specials:
+            out.append(body[k + 1])
+            k += 2
+        else:
+            out.append(body[k])
+            k += 1
+    return "".join(out)
+
+
+def _blind_ticks(text: str, start: int, end: int, depth: int = 0) -> list[tuple[int, int]]:
+    """The backtick substitutions between ``start`` and ``end``, found with no regard to quotes or ``#``: for
+    arithmetic and ``${…}``, where shells disagree on what those are. A span found too many only ends a comment
+    early, so the gate reads more of the command, never less."""
+    spans: list[tuple[int, int]] = []
+    i = start
+    while i < end:
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            close = _close(text, i + 1, "`")
+            spans += [(i, close), *_nested_ticks(text, i, close, depth)]
+            i = close + 1
+        else:
+            i += 1
+    return spans
+
+
+def _blind_arith_end(s: str, i: int) -> int | None:
+    """Where ``((…))`` at ``s[i]`` ends with its quotes not read as quotes, as zsh reads ``(( 1 #'1 ))`` (``#'1`` is
+    a character's code), else None."""
+    depth, k, n = 1, i + 2, len(s)
+    while k < n:
+        if s[k] == "\\":
+            k += 2
+            continue
+        depth += {"(": 1, ")": -1}.get(s[k], 0)
+        if depth == 0:
+            return k + 2 if k + 1 < n and s[k + 1] == ")" else None
+        k += 1
+    return None
+
+
+def _bare_arith(s: str, i: int) -> int | None:
+    """Where a bare ``((…))`` at ``s[i]`` (no ``$``, ``<`` or ``>`` before it) ends when a shell reads it as
+    arithmetic, the furthest of :func:`_arith_end` and :func:`_blind_arith_end`, else None. A ``#`` in one is text,
+    no comment: ``(( 1 #)); cat …`` only fails the arithmetic and runs cat (#911 review, round 10, R10-3)."""
+    if not s.startswith("((", i) or (i > 0 and s[i - 1] in "$<>" and not _escaped(s, i - 1)):
+        return None
+    ends = [end for end in (_arith_end(s, i), _blind_arith_end(s, i)) if end is not None]
+    return max(ends) if ends else None
+
+
+def _arith_spans(command: str) -> list[tuple[int, int]]:
+    """Where the bare ``((…))`` arithmetic of ``command`` sits, outside quotes (:func:`_bare_arith`)."""
+    if "((" not in command:
+        return []
+    masked = _mask_quoted(command)
+    out: list[tuple[int, int]] = []
+    i = 0
+    while (i := masked.find("((", i)) >= 0:
+        if (end := _bare_arith(command, i)) is not None:
+            out.append((i, end))
+            i = end
+        else:
+            i += 1
+    return out
+
+
+def _comment_end(text: str, i: int, ticks: list[tuple[int, int]]) -> int:
+    """Where a ``#`` comment that starts at ``i`` ends: its line's end, or the backtick that closes the backtick
+    substitution it is in (:func:`_tick_spans`), whichever comes first."""
+    end = text.find("\n", i)
+    end = len(text) if end < 0 else end
+    return min([end, *(close for a, close in ticks if a < i < close)])
 
 
 def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple[int, int]]:
@@ -935,11 +1350,16 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
     spans: list[tuple[int, int]] = []
     i, n = 0, len(text)
     dollars = 0  # how many unescaped "$" come directly before text[i]
+    inside = 0  # the end of the `${…}`, `$[…]` or `$((…))` text[i] is in: a `#` there is no comment
+    ticks = _tick_spans(text)
     while i < n:
         c = text[i]
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
-            end = text.find("\n", i)
-            i, dollars = (n if end < 0 else end), 0
+        if c == "$" and i >= inside and (skip := _expansion_end(text, i)) is not None:
+            inside = skip
+        elif c == "(" and i >= inside and (skip := _bare_arith(text, i)) is not None:
+            inside = skip  # `(( 1 #)); cat …`: the `#` is text (#911 review, round 10, R10-3)
+        if c == "#" and i >= inside and _comment_at(text, i):
+            i, dollars = _comment_end(text, i, ticks), 0
             continue
         if c not in "'\"":
             dollars = dollars + 1 if c == "$" else 0
@@ -968,7 +1388,7 @@ def _mask_quoted(text: str, *, even_dollars_escape: bool = False) -> str:
     return "".join(out)
 
 
-_Pending = list[tuple[int, str, bool]]  # here-document operators waiting for their line to end
+_Pending = list[tuple[int, str | None, bool]]  # here-document operators waiting for their line to end
 # A here-document: its operator's start and end, whether its body expands, and the body's start, its end and
 # the index after its delimiter line (all -1 when it has no body).
 _HereDoc = tuple[int, int, bool, int, int, int]
@@ -990,7 +1410,7 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
     bodies: list[tuple[str, bool]] = []
     for number, (at, end, expands, body, body_end, after) in enumerate(docs):
         edits.append((at, end, f"<<__scout_hd_{start + number}__"))
-        bodies.append((command[body:body_end] if body >= 0 else "", expands))
+        bodies.append((heredoc_text(command, at, body, body_end) if body >= 0 else "", expands))
         if body >= 0:
             edits.append((body, after, ""))
     text, kept = "", 0
@@ -1013,6 +1433,7 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
     """
     ops: list[tuple[int, int, bool]] = []
     cuts: dict[int, tuple[int, int, int]] = {}
+    unsure = [0]  # how deep the scan is inside a `((` that isn't arithmetic (a subshell in a subshell)
 
     def take_bodies(i: int, end: int, pending: _Pending) -> int:
         """At the line end ``command[i]``: find the pending bodies below it; where to read on."""
@@ -1024,6 +1445,32 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 j = body[1]
         pending.clear()
         return j
+
+    def scan_expansion(i: int, end: int) -> None:
+        """Read ``command[i:end]``, the inside of an arithmetic or parameter expansion: no here-document or comment
+        of its own, but the substitutions in it are commands, with here-documents of their own."""
+        while i < end:
+            c = command[i]
+            if c == "\\":
+                i += 2
+            elif c == "'":
+                j = command.find("'", i + 1, end)
+                i = end if j < 0 else j + 1
+            elif c == '"':
+                close = min(_close(command, i + 1, '"'), end)
+                scan(i + 1, close, '"', [])
+                i = close + 1
+            elif c == "`":
+                close = min(_close(command, i + 1, "`"), end)
+                scan(i + 1, close, "", [])
+                i = close + 1
+            elif c == "$" and (skip := _expansion_end(command, i)) is not None and skip <= end:
+                scan_expansion(i + 1, skip)
+                i = skip
+            elif command.startswith("$(", i):
+                i = scan(i + 2, end, ")", [])
+            else:
+                i += 1
 
     def scan(i: int, end: int, kind: str, pending: _Pending) -> int:
         """Read ``command[i:end]`` as commands (``kind`` "" or ")") or as a double-quoted string (``kind`` '"');
@@ -1044,7 +1491,11 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
             elif kind == '"':
                 if c == '"':
                     return i + 1
-                i = scan(i + 2, end, ")", []) if command.startswith("$(", i) else i + 1
+                if c == "$" and (skip := _expansion_end(command, i)) is not None and skip <= end:
+                    scan_expansion(i + 1, skip)
+                    i = skip
+                else:
+                    i = scan(i + 2, end, ")", []) if command.startswith("$(", i) else i + 1
             elif c == kind:
                 return i + 1
             elif c == "\n" and pending:
@@ -1062,16 +1513,43 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                     i = close + 1
                 else:
                     i += 1  # never closed: no string
+            elif c == "$" and (skip := _expansion_end(command, i)) is not None and skip <= end:
+                # `${x-<<EOF}`, `$[1<<EOF]`, `$((1<<EOF))`: a shift or text, no here-document (#911 review, round 8,
+                # B1); a `$(…)` inside is a command all the same.
+                scan_expansion(i + 1, skip)
+                i = skip
+            elif c == "(" and not (previous and previous in "$<>") and (skip := _arith_end(command, i)) and skip <= end:
+                scan_expansion(i + 2, skip - 2)  # `(( x = 1<<EOF ))`: arithmetic, no subshell
+                i = skip
+            elif c == "(" and command.startswith("((", i) and not (previous and previous in "$<>"):
+                # A `((` that isn't arithmetic: zsh reads two subshells, and a here-document's body below its
+                # line; bash and sh re-parse it without one and run those lines as commands (#911 review, round 9,
+                # K1). A here-document in it gets no body, so the command is refused (_unended_heredoc).
+                unsure[0] += 1
+                try:
+                    i = scan(i + 1, end, ")", pending)
+                finally:
+                    unsure[0] -= 1
             elif c == "(":
                 # A subshell's here-documents take their bodies below its line, like any command's.
                 i = scan(i + 1, end, ")", [] if previous and previous in "$<>" else pending)
-            elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            elif c == "#" and _comment_at(command, i):
                 j = command.find("\n", i, end)
                 i = end if j < 0 else j
-            elif c == "<" and (m := _HEREDOC.match(command, i)) and m.end() <= end:
-                pending.append((len(ops), m[2] or m[3] or m[4], bool(m[1])))
-                ops.append((i, m.end(), m[4] is not None and "\\" + m[4] not in m[0]))
-                i = m.end()
+            elif (
+                command.startswith("<<", i)
+                and not command.startswith("<<<", i)
+                and (i == 0 or command[i - 1] != "<")
+                and (op := heredoc_op(command, i))
+                and op[0] <= end
+            ):
+                if not _in_bracket_word(command, i) and not unsure[0]:
+                    pending.append((len(ops), op[2], op[1]))
+                # else no body: the gate can't tell an assignment's subscript (`a[1<<EOF]=1`) from a
+                # here-document (`echo a[1<<EOF]`), nor which shell reads a `((` subshell's, and refuses it
+                # (_unended_heredoc)
+                ops.append((i, op[0], not op[3]))
+                i = op[0]
             else:
                 dollars = before + 1 if c == "$" else 0
                 last = c
@@ -1082,7 +1560,16 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
     return [(*op, *cuts.get(number, (-1, -1, -1))) for number, op in enumerate(ops)]
 
 
-def _heredoc_body(s: str, i: int, end: int, word: str, strip_tabs: bool) -> tuple[int, int] | None:
+def heredoc_text(command: str, at: int, body: int, body_end: int) -> str:
+    """A here-document's body as the shell hands it to its command: a ``<<-`` one (its operator at ``at``) with
+    each line's leading tabs stripped, so ``\t.read F`` is a line that starts with ``.`` (#911 review, round 7)."""
+    text = command[body:body_end]
+    if command.startswith("<<-", at):
+        text = "\n".join(line.lstrip("\t") for line in text.split("\n"))
+    return text
+
+
+def _heredoc_body(s: str, i: int, end: int, word: str | None, strip_tabs: bool) -> tuple[int, int] | None:
     """Where the here-document body that starts at ``i`` ends, and the index after its delimiter line; None
     when no line before ``end`` is the delimiter."""
     at = i
@@ -1107,7 +1594,7 @@ def _close(s: str, i: int, kind: str) -> int:
         while i < n and s[i] != "`":
             i += 2 if s[i] == "\\" else 1
         return min(i, n)
-    pending: list[tuple[str, bool]] = []
+    pending: list[tuple[str | None, bool]] = []
     while i < n:
         c = s[i]
         if c == "\\":
@@ -1116,7 +1603,9 @@ def _close(s: str, i: int, kind: str) -> int:
         if kind == '"':
             if c == '"':
                 return i
-            if s.startswith("$(", i):
+            if c == "$" and (skip := _expansion_end(s, i)) is not None:
+                i = skip  # `"$((1<<EOF))"`, `"${x-<<EOF}"`: no here-document in it
+            elif s.startswith("$(", i):
                 i = _close(s, i + 2, ")") + 1
             elif c == "`":
                 i = _close(s, i + 1, "`") + 1
@@ -1132,15 +1621,19 @@ def _close(s: str, i: int, kind: str) -> int:
             i = _close(s, i + 1, '"') + 1
         elif c == "`":
             i = _close(s, i + 1, "`") + 1
+        elif c == "$" and (skip := _expansion_end(s, i)) is not None:
+            i = skip  # `$((1<<EOF))`, `${x-<<EOF}`, `$[1<<EOF]`: a shift or text (#911 review, round 8, B1)
+        elif c == "(" and s.startswith("((", i) and not s.startswith("$", i - 1) and (skip := _arith_end(s, i)):
+            i = skip  # `(( x = 1<<EOF ))`: arithmetic
         elif c == "(":
             i = _close(s, i + 1, ")") + 1
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|("):
+        elif c == "#" and _comment_at(s, i):
             j = s.find("\n", i)
             i = n if j < 0 else j
-        elif s.startswith("<<", i) and not s.startswith("<<<", i) and (m := _HEREDOC_AT.match(s, i)):
-            if not _HD_MARK.fullmatch(m[4] or ""):  # a marker's body is cut out already: no lines to skip
-                pending.append((m[2] or m[3] or m[4], bool(m[1])))
-            i = m.end()
+        elif s.startswith("<<", i) and not s.startswith("<<<", i) and (op := heredoc_op(s, i)):
+            if not _HD_MARK.fullmatch(op[2] or ""):  # a marker's body is cut out already: no lines to skip
+                pending.append((op[2], op[1]))
+            i = op[0]
         elif c == "\n" and pending:
             i = _skip_bodies(s, i + 1, pending)
             pending = []
@@ -1149,7 +1642,7 @@ def _close(s: str, i: int, kind: str) -> int:
     return n
 
 
-def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
+def _skip_bodies(s: str, i: int, pending: list[tuple[str | None, bool]]) -> int:
     for word, strip_tabs in pending:
         while i < len(s):
             end = s.find("\n", i)
@@ -1168,6 +1661,7 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
     """
     spans: list[tuple[int, int, int, int]] = []
     n, i, in_dq = len(s), 0, False
+    inside = 0  # the end of the `${…}` or `$[…]` s[i] is in
     while i < n:
         c = s[i]
         if c == "\\":
@@ -1188,9 +1682,13 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             in_dq = True
             i += 1
             continue
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()"):
+        elif c == "#" and i >= inside and _comment_at(s, i, " \t\n;&|()"):
             j = s.find("\n", i)
             i = n if j < 0 else j
+            continue
+        if c == "$" and i >= inside and not s.startswith("$(", i) and (skip := _expansion_end(s, i)) is not None:
+            inside = skip  # `${x- #}`: no comment in it; its `$(…)` are found as they come
+            i += 1
             continue
         if s.startswith("$(", i):
             end = _close(s, i + 2, ")")
@@ -1323,6 +1821,46 @@ def _shield_double(inner: str) -> str:
     return "".join(out)
 
 
+def _expansion_spans(command: str) -> list[tuple[int, int]]:
+    """Where the ``${…}``, ``$[…]`` and ``$((…))`` of ``command`` sit, outside single quotes: a ``#`` in one is no
+    comment (``echo ${x- #}; cat …`` runs cat)."""
+    if "$" not in command:
+        return []
+    out: list[tuple[int, int]] = []
+    single = [span for span in _quoted_spans(command) if command[span[0]] == "'"]
+    i = 0
+    while (i := command.find("$", i)) >= 0:
+        if not any(x <= i < y for x, y in single) and (skip := _expansion_end(command, i)) is not None:
+            out.append((i, skip))
+            i = skip
+        else:
+            i += 1
+    return out
+
+
+def _mask_arith(command: str) -> str:
+    """``command`` with the operator characters (``&;|<>``) inside its arithmetic blanked: ``((…))`` the shell reads
+    as arithmetic, and ``$((…))``, ``$[…]`` and ``${…}`` (:func:`_expansion_spans`). Same length."""
+    spans = _expansion_spans(command)
+    if "((" in command:
+        masked = _mask_quoted(command)
+        i = 0
+        while (i := masked.find("((", i)) >= 0:
+            if (i == 0 or masked[i - 1] not in "$<>") and (end := _arith_end(command, i)) is not None:
+                spans.append((i, end))
+                i = end
+            else:
+                i += 1
+    if not spans:
+        return command
+    out = list(command)
+    for a, b in spans:
+        for k in range(a, b):
+            if out[k] in "&;|<>":
+                out[k] = " "
+    return "".join(out)
+
+
 def _strip_comments(command: str) -> str:
     """``command`` without its comments: a ``#`` that starts a word (the rule :func:`_quoted_spans` and
     :func:`_close` use) outside quotes, to the end of its line. ``cat x # it's`` is ``cat x``; ``a#b``, ``${#x}``,
@@ -1330,13 +1868,14 @@ def _strip_comments(command: str) -> str:
     if "#" not in command:
         return command
     spans = _quoted_spans(command)
+    inside = _expansion_spans(command) + _arith_spans(command)  # `(( 1 #)); cat …` runs cat (round 10, R10-3)
+    ticks = _tick_spans(command)
     out: list[str] = []
     at = i = 0
     while (i := command.find("#", i)) >= 0:
-        if (i == 0 or command[i - 1] in " \t\n;&|(") and not any(x <= i < y for x, y in spans):
-            end = command.find("\n", i)
+        if _comment_at(command, i) and not any(x <= i < y for x, y in spans) and not any(x <= i < y for x, y in inside):
             out.append(command[at:i])
-            at = i = len(command) if end < 0 else end
+            at = i = _comment_end(command, i, ticks)  # `echo `true #`; cat …`: the comment ends at the backtick
         else:
             i += 1
     return "".join([*out, command[at:]])
@@ -1344,7 +1883,8 @@ def _strip_comments(command: str) -> str:
 
 # zsh's alternation (`(knowledge|x)-base/a.md`, core zsh even with NO_EXTENDED_GLOB) in a word's place: a group glued
 # to a word, or one after a command's first word. A subshell, `$(`, `<(`, `a=(`, `((` and `f()` are not.
-_RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "function", "coproc", "in"}
+# `for` takes `((…;…;…))` (#911 review, round 9: `for ((i=0;i<3;i++))` was refused as a group it can't rewrite).
+_RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "function", "coproc", "in", "for"}
 
 
 # zsh's numeric glob (`<1-5>`, `<->`, core zsh) glued to a word: no redirect (`cat ~/<->#.x/key`).
@@ -2154,10 +2694,43 @@ _WRITE_TARGET_CALL = re.compile(
 _INVOKED = {"scoutctl", "git-safe-commit.sh"}
 # 'a' + 'b', 'a' 'b' -> 'ab': a protected name split across literals is still that name.
 _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
-# And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files), as an inline program would spell it.
+# And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files) and an agent CLI's sign-in file
+# (hook_paths.AGENT_TOKEN_FILES, plan 2C.5), as an inline program would spell them, and the folder that holds
+# that file: a program can glob or list its way to it without its name (#911 review, S1). `antigravity-cli` as a
+# whole word only (not `antigravity-client`: round 2).
 _SECRET_WORDS = re.compile(
-    r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH", re.IGNORECASE
+    r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH"
+    r"|antigravity-oauth-token|(?<![\w-])antigravity-cli(?![\w-])",
+    re.IGNORECASE,
 )
+# And `.gemini`, the folder above it, as a folder name (`~/.gemini`, `'.gemini'`; not the model's name in prose
+# or `x.gemini`), in a program that names a home folder too, or run from a folder whose `.gemini` holds a secret
+# (a run home): a relative `.gemini/…` under the vault, or a URL's path, isn't the sign-in's folder (#911 review,
+# round 2).
+_GEMINI_FOLDER = re.compile(r"(?<![\w.-])\.gemini(?![\w.-])", re.IGNORECASE)
+_HOME_REFERENCE = re.compile(
+    r"~|\bHOME\b|home(?:dir)?\s*\(|expanduser|getpwuid|pw_dir|USERPROFILE|/Users/|/home/|/var/root\b",
+    re.IGNORECASE,
+)
+# A glob part in a program that matches the sign-in's folder or file without spelling either (`'/.gem*/*/*tok*'`:
+# #911 review, round 8): one with a letter or digit outside its brackets, so `*` or a regex's `[a-z]*` is none.
+_TOKEN_GLOB_PART = re.compile(r"[^\s/\\'\"`,;()+{}=]*[*?\[][^\s/\\'\"`,;()+{}=]*")
+_TOKEN_NAMES = (".gemini", "antigravity-cli", "antigravity-oauth-token")
+
+
+def _globs_to_token(program: str) -> bool:
+    """Whether a glob part in ``program`` matches a name on the agent sign-in's path (:data:`_TOKEN_NAMES`)."""
+    import fnmatch
+
+    for m in _TOKEN_GLOB_PART.finditer(program):
+        part = m[0].lower()
+        if re.search(r"[a-z0-9]", re.sub(r"\[[^\]]*\]", "", part)) and any(
+            fnmatch.fnmatchcase(name, part) for name in _TOKEN_NAMES
+        ):
+            return True
+    return False
+
+
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
 # The owner's credential files (scout.kb.hook_paths.credential_paths), as an inline program would spell them. Only
 # ~/.ssh's config, known hosts and public keys, spelled whole right after `.ssh/` and ending the path, stay readable
@@ -2390,6 +2963,30 @@ def _stdin_for_reads(segment: str, herestrings: list[str], fed: str | None, comm
     return [PIPED + command]
 
 
+def _echo_alone(fed: str) -> bool:
+    """Whether the segment piped in is one ``echo`` or ``printf`` and nothing more: no ``;``, ``|`` or ``&``
+    outside quotes, and no ``$(…)`` or backquote outside single quotes."""
+    if not re.match(r"\s*(?:echo|printf)\s", fed):
+        return False
+    quote, i = "", 0
+    while i < len(fed):
+        c = fed[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 1
+        elif c == "`" or fed.startswith("$(", i):
+            return False
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c in ";|&":
+            return False
+        i += 1
+    return quote == ""
+
+
 def _stdin_programs(segment: str, herestrings: list[str], fed: str | None) -> list[str]:
     """What a program reading its program from stdin gets: this segment's here-documents and here-strings, else
     the segment piped into it (``fed``: its text, and its own here-documents)."""
@@ -2402,8 +2999,25 @@ def _stdin_programs(segment: str, herestrings: list[str], fed: str | None) -> li
 
 
 def _segment_bodies(segment: str) -> list[str]:
+    """The here-document bodies this segment's command reads on its stdin, as it gets them: an unquoted
+    delimiter's body has its ``\\``, ``\\$`` and ``\\``` unescaped and each ``\\<newline>`` gone. Judged as written,
+    ``sh <<EOF`` with ``cat know\\\\`` and ``ledge-base/…`` on two lines read as two harmless commands, while sh
+    got ``cat know\\<newline>ledge-base/…``, one (#911 review, round 8, B3). Its ``$`` stay as written."""
     bodies: list[tuple[str, bool]] = _STATE["bodies"]
-    return [bodies[int(m[1])][0] for m in _HD_MARK.finditer(segment) if int(m[1]) < len(bodies)]
+    return [
+        _heredoc_expanded(bodies[int(m[1])][0]) if bodies[int(m[1])][1] else bodies[int(m[1])][0]
+        for m in _HD_MARK.finditer(segment)
+        if int(m[1]) < len(bodies)
+    ]
+
+
+_BODY_ESCAPE = re.compile(r"\\([\\$`\n])")
+
+
+def _heredoc_expanded(body: str) -> str:
+    """An unquoted here-document's body with its backslashes as the shell reads them: ``\\`` before ``\\``, ``$``,
+    a backquote or a newline is removed (the newline with it), any other stays (bash, zsh, sh)."""
+    return _BODY_ESCAPE.sub(lambda m: "" if m[1] == "\n" else m[1], body)
 
 
 def _program_writes(program: str) -> bool:
@@ -2451,6 +3065,10 @@ def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] 
         for m in _SECRET_WORDS.finditer(joined):
             if not _TELEGRAM_AFTER.match(joined[m.end() : m.end() + 64]):
                 return hook_paths.SECRETS
+        if (_GEMINI_FOLDER.search(joined) or _globs_to_token(joined)) and (
+            _HOME_REFERENCE.search(joined) or _SECRET(cwd + ".gemini", True) is not None  # from a home: relative
+        ):
+            return hook_paths.SECRETS
         for m in _CREDENTIAL_WORDS.finditer(joined):
             if not (m[0].casefold() == ".ssh" and _SSH_READABLE_AFTER.match(joined[m.end() : m.end() + 256])):
                 return hook_paths.CREDENTIALS
@@ -2711,8 +3329,8 @@ def _kb_read(
     for word, where, how in [*targets, *roots]:
         if how == "deny":
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)
-        if how == BUILT_COMMAND:
-            return BUILT_COMMAND
+        if how in (BUILT_COMMAND, SQLITE_UNCHECKED):
+            return how
         if how == "kb_edit":
             found = _KB_READ(word, "kb_edit")
         else:
@@ -2775,6 +3393,8 @@ def _other_targets(
     # What it reads on stdin: an interpreter's program (piped text it can't read marked PIPED), or the texts jq's
     # `-f /dev/stdin` gets.
     texts = (programs or []) if raw_read.program_name(name) == "jq" else stdin
+    if raw_read.program_name(name) in ("sqlite3", "sqlite") and fed is not None and _echo_alone(fed):
+        texts = [fed]  # SQL has its `;` in quotes: still one echo or printf (#911 review, round 3)
     other = other_reads(name, args, texts)  # the words as quoted: a quoted `*` in a copy's source is no glob
     # A program's text as the shell passes it. For an interpreter it is the program: the quoted parse blanks its
     # `[*?{}` (`f"{open(x).read()}"`, `s.split("/")[-1]`), so it may find nothing, or a program that doesn't parse.
@@ -2827,6 +3447,18 @@ def _other_targets(
         if verdict is not None:
             return [(script, where, how)]  # denied (DENY_UNRESOLVED_READS): _kb_read hands that on
     out: list[tuple[str, str, str]] = []
+    sqlite = raw_read.program_name(name) in ("sqlite3", "sqlite")
+    # sqlite3 runs `$XDG_CONFIG_HOME/sqlite3/sqliterc` first: one the command or an earlier one sets is a folder the
+    # gate doesn't protect (#911 review, round 5).
+    xdg = sqlite and ("XDG_CONFIG_HOME" in _prefix_assignments(stripped) or "XDG_CONFIG_HOME" in _STATE["vars"])
+    # Kept from #1001's stopgap, which shipped first: stdin handed to a sqlite3 that never reads it (a SQL operand,
+    # `-version`) is refused all the same, and so is a word the shell fills in or splits at run time (`IFS=,;
+    # x=':memory:,.shell …'; sqlite3 $x`, or `$x` holding `-init F`): the model reads the words as written.
+    handed = fed is not None or redirected or bool(stdin) or _HD_MARK.search(segment) is not None
+    filled = sqlite and any(c in w for w in [*stripped.words, *(words or [])] for c in "$`")
+    unchecked = other.sqlite_refused or (other.sqlite_stdin and redirected) or (other.sqlite_no_stdin and handed)
+    if unchecked or filled or xdg:
+        out.append(("", where, SQLITE_UNCHECKED))  # judged first: its own deny text says why
     if any(n.startswith("PYTHON") for n, _v in stripped.assignments):  # PYTHONSTARTUP, PYTHONPATH…: code not here
         out.append((PROGRAM_PATH, where, "file"))
     built_run = program.runs_built  # the program as the shell passes it decides (the quoted parse blanks `{[`)
@@ -3383,7 +4015,7 @@ def _edit_alone(
         if _judge_read(dst, where, "dest", oldpwd) == KB_READ
     }
     for word, base, how in out:
-        if how in ("deny", BUILT_COMMAND):
+        if how in ("deny", BUILT_COMMAND, SQLITE_UNCHECKED):
             return False
         if _judge_read(word, base, how, oldpwd) == KB_READ and not _written_back(at(_unshield(word), base), written):
             return False  # a KB file it reads and doesn't write back: what it read may go anywhere
@@ -3578,86 +4210,6 @@ def _sender_stdin_read(
     return None
 
 
-_SQLITE_NAMES = ("sqlite3", "sqlite")
-# sqlite3's options that take values, and how many words each takes (its shell.c). `--x` is `-x`.
-_SQLITE_TAKES = {"-init": 1, "-cmd": 1, "-separator": 1, "-newline": 1, "-nullvalue": 1, "-vfs": 1, "-mmap": 1,
-                 "-heap": 1, "-maxsize": 1, "-nonce": 1, "-escape": 1, "-pagecache": 2, "-lookaside": 2}  # fmt: skip
-_SQLITE_EXITS = ("-version", "-help")  # it prints and exits before it would read its stdin
-# Dot-commands that run a program (`.shell`, `.system`, `.excel`), read commands from a file (`.read`) or load code
-# (`.load`). sqlite3 takes any unique prefix (`.sh` runs `.shell`), so a dot-command whose name starts one of these
-# is one.
-_SQLITE_RUNS = ("shell", "system", "read", "load", "excel")
-# `.once`, `.output`, `.import`, `.trace` and `.log` run a program when their file starts with `|`; `.once -e` and
-# `-x` open one. Only `.separator`, `.mode` and `.nullvalue` take a `|` that is text.
-_SQLITE_PIPE_TEXT = ("se", "mo", "nu")
-_SQLITE_CALLS = re.compile(r"\b(?:edit|load_extension)\b", re.I)  # SQL functions that run a program or load code
-
-
-def _sqlite_runs(text: str, *, sql: bool = True) -> bool:
-    """Whether sqlite3 text (an operand, a ``-cmd`` value) may run a program or read commands from a file: a
-    dot-command line in :data:`_SQLITE_RUNS`, a ``|`` or ``-e``/``-x`` in another, or (``sql``: not the database's
-    own name) ``edit()``/``load_extension()``. Read loosely, failing closed: any line, any letter case, a
-    dot-command name with a quote or backslash."""
-    if sql and _SQLITE_CALLS.search(text):
-        return True
-    for line in re.split(r"[\r\n]", text):
-        rest = line.lstrip()
-        if not rest.startswith("."):
-            continue
-        words = rest[1:].split(None, 1)  # sqlite3 skips blanks after the dot: `. shell x` is `.shell x`
-        token = words[0] if words else ""
-        if re.search(r"[\"'\\]", token):
-            return True  # `."sh" x`: sqlite3 takes quotes off a dot-command's name too
-        name = token.casefold()
-        if name and any(full.startswith(name) for full in _SQLITE_RUNS):
-            return True
-        if "|" in rest and not name.startswith(_SQLITE_PIPE_TEXT):
-            return True
-        if name.startswith("o") and re.search(r"(?:^|\s)--?[ex](?:\s|$)", rest[1 + len(token) :]):
-            return True
-    return False
-
-
-def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list[str], fed: str | None) -> str | None:
-    """:data:`SQLITE_UNCHECKED` for a sqlite3 call in a scheduled run that takes commands the gate can't check: on its
-    stdin (no SQL operand, so it reads whatever it is handed; a pipe, a here-document, a here-string or an input
-    redirect), from a file (``-init``, ``.read``), in text the shell fills in (a ``$`` or backtick), or one that
-    runs a program (:func:`_sqlite_runs`). Its plain SQL operands are judged as before (other_reads' ``_sqlite``).
-    A stopgap that fails closed: no SQL parser."""
-    from scout.kb import raw_read
-
-    stripped = raw_read._strip(words)
-    if not stripped.words or raw_read._command_name(stripped.words[0]) not in _SQLITE_NAMES:
-        return None
-    if any(c in w for w in stripped.words[1:] for c in "$`"):
-        return SQLITE_UNCHECKED  # a word the shell fills in (or splits) at run time
-    args = [_unshield(w) for w in stripped.words[1:]]
-    plain: list[str] = []
-    texts: list[str] = []
-    exits = False
-    i = 0
-    while i < len(args):
-        a = args[i]
-        i += 1
-        if not a.startswith("-"):
-            plain.append(a)
-            continue
-        flag = a[1:] if a.startswith("--") else a
-        if flag == "-init":
-            return SQLITE_UNCHECKED  # its commands are in a file
-        if flag == "-cmd":
-            texts += args[i : i + 1]
-        exits = exits or flag in _SQLITE_EXITS
-        i += _SQLITE_TAKES.get(flag, 0)
-    # The database's name is judged too: an option sqlite3 reads otherwise may make it an operand.
-    if any(_sqlite_runs(t) for t in [*plain[1:], *texts]) or any(_sqlite_runs(t, sql=False) for t in plain[:1]):
-        return SQLITE_UNCHECKED
-    handed = fed is not None or bool(strings) or bool(reads) or _HD_MARK.search(segment) is not None
-    if not exits and (len(plain) < 2 or handed):
-        return SQLITE_UNCHECKED  # it reads commands from its stdin
-    return None
-
-
 _PROCESS_FD = "/dev/fd/63"  # what a `<(…)` becomes in the words (see the walk's substitutions)
 
 
@@ -3792,6 +4344,12 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, w
                 # doesn't spell as a word of its own: a sender's (`curl -F f=@~/.ssh/id_rsa`, `gh api -F f=@x`,
                 # `curl --data-urlencode k@x`), a copy's source, an interpreter's open().
                 found = _SECRET(path, how in _SECRET_COVERS)
+                if found is not None:
+                    return found
+            elif how == "file" and _SECRET is not None:
+                # A file a reader's model finds inside a word (`curl -F f=@F`, `dd if=F`, sqlite3's
+                # `readfile('F')`): _secret_read only sees whole words (#911 review, B1).
+                found = _SECRET(path, False)
                 if found is not None:
                     return found
     return None
@@ -8976,6 +9534,8 @@ def run_escape(
         )
         RESOLVED.clear()
     try:
+        if outer and (kb_read is not None or protect is not None) and (m := _SHIELD_CHARS.search(command)):
+            return f"{SHIELD_CHARS}: U+{ord(m[0]):04X}"  # before any reader runs: none can tell one from its marks
         found = _run_escape(command, depth)
         if found is None and outer:
             # zsh joins `\<newline>` (`ca\<NL>t …` is cat): judge the joined command too. The written one stays
@@ -9043,7 +9603,10 @@ def _expanding_bodies(text: str, depth: int) -> list[str | None]:
         _STATE["expanded"].add(number)
         body, expands = bodies[number]
         if expands:  # quotes there are text
-            out += [_run_escape(body[a:b], depth + 1) for _s, _e, a, b in _substitutions(body, quotes=False)]
+            out += [
+                _run_escape(_tick_body(body[a:b]) if body[s_] == "`" else body[a:b], depth + 1)
+                for s_, _e, a, b in _substitutions(body, quotes=False)
+            ]
     return out
 
 
@@ -9175,6 +9738,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         return TOO_MANY if _PROTECT is not None else None
     bodies: list[tuple[str, bool]] = []
     if split:
+        if (_KB_READ is not None or _PROTECT is not None) and _unended_heredoc(command):
+            return HEREDOC_UNENDED
+        if (_KB_READ is not None or _PROTECT is not None) and _comsub_cut_short(command):
+            return HEREDOC_SUBST
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
@@ -9191,11 +9758,16 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Each body is judged when the walk below gets to it, so it sees the variables set before it
     # (`f=docs/a.md && echo "$(wc -c < $f)"`, `for f in a b; do n=$(grep -c x "$f"); done`).
     spans = _substitutions(command)
+    # Backtick bodies are read unescaped, as the shell runs them (`echo `echo \\`cat …\\``` runs cat: #911 review,
+    # round 10); one inside "…" unescapes `\\"` too.
+    doubles = [(x, y) for x, y in _quoted_spans(command) if command[x] == '"'] if "`" in command else []
     pending: list[tuple[int, str, bool]] = []
     rebuilt, at, shift = [], 0, 0
     for start, end, a, b in spans:
         # A process substitution becomes the pipe the shell hands over (its own command is judged too).
         body = command[a:b]
+        if command[start] == "`":
+            body = _tick_body(body, dq=any(x < start < y for x, y in doubles))
         if command[start] in "<>":
             _STATE["reorders"] = True  # a process substitution runs beside the command, in no set order
             known: str | None = "/dev/fd/63"
@@ -9204,7 +9776,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
-        pending.append((start - shift, body, command.startswith("$((", start)))  # `$(( … ))` is arithmetic
+        # `$(( … ))` is arithmetic when its pair closes with `))`; `$((cat x) )` is a subshell in a substitution
+        arith_body = command.startswith("$((", start) and _arith_end(command, start + 1) is not None
+        pending.append((start - shift, body, arith_body))
         shift += (end - start) - len(known or SUBST)
         at = end
     command = "".join([*rebuilt, command[at:]])
@@ -9216,7 +9790,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
 
     own = range(len(_STATE["bodies"]) - len(bodies), len(_STATE["bodies"]))  # this level's here-documents
     # Both readings of `$$'` (see _quoted_spans): a background under either one is a background.
-    detach = any(_backgrounds(_mask_quoted(command, even_dollars_escape=way)) for way in (False, True))
+    # An `&` in arithmetic or an expansion is an operator or text (`(( x & 1 ))`, `$[x & 1]`: #911 review, round 9),
+    # and a `$(( … ))`'s own body is arithmetic (its substitutions are walked on their own).
+    unarith = _mask_arith(command)
+    detach = not arith and any(_backgrounds(_mask_quoted(unarith, even_dollars_escape=way)) for way in (False, True))
     cwd = ""  # follows each `cd`, so `cd .git/hooks && rm pre-commit` reads as the path it writes
     oldpwd: str | None = None  # the folder before the last `cd` (`$OLDPWD`, `~-`): unknown until one
     # The other folders the shell may be in, after a `cd` it may have refused (see _cd_folders): each with its
@@ -9701,8 +10278,6 @@ def _segment_escape(
             )
         if found is None and _KB_READ is not None:
             found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
-        if found is None and _KB_READ is not None:
-            found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_read(literal_words, cwd, oldpwd)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
@@ -9801,4 +10376,9 @@ def _shell_stdin_escape(
             from scout.kb.hook_paths import UNRESOLVED
 
             return UNRESOLVED
+    from scout.kb import raw_read
+
+    # The shell joins `\<newline>` in what it reads, as the outer walk does for the command line: an unquoted
+    # body's `know\\` gives it `know\` and a newline, one word with the next line (#911 review, round 8, B3).
+    programs += [joined for p in programs if (joined := raw_read.join_continuations(p)) != p]
     return _merge([_run_escape(_bind_script(program, args or []), depth + 1) for program in programs])

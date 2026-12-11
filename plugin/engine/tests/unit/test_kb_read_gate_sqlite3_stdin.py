@@ -5,7 +5,8 @@ sqlite3 runs dot-commands, and ``.shell``/``.system`` run any program: ``echo '.
 what it reads on its stdin. So in a run sqlite3 takes SQL only as operands: no commands on its stdin (a pipe, a
 here-document, a here-string, a ``<`` file, or nothing at all, when it has no SQL operand), none from a file
 (``-init``, ``.read``), no text the shell fills in, and no dot-command or SQL function that runs a program or
-loads code. A stopgap that fails closed, with no SQL parser.
+loads code. These forms came with the first, fail-closed rule; scout.kb.other_reads' sqlite3 model (which reads
+stdin as sqlite3's shell.c does) now judges them, and they must stay denied (or allowed) under it.
 
 Every form was measured on sqlite3 3.41 (macOS): ``.sh`` runs ``.shell``, ``. shell`` and ``."sh"`` do too,
 ``.import '|…'`` and ``.once '|…'`` run their command, ``edit('x', PROG)`` runs PROG, and with a SQL operand
@@ -20,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from scout.hooks import kb_read_gate as gate
-from scout.kb.live_run import SQLITE_UNCHECKED, _sqlite_runs
+from scout.kb.live_run import SQLITE_UNCHECKED
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
 
 NOTE = "knowledge-base/people/sam.md"
@@ -129,37 +130,8 @@ def test_sqlite3_with_sql_operands_only_is_allowed(vault: Path, command: str) ->
 
 def test_the_deny_says_how_to_run_it(vault: Path) -> None:
     reason = _denied(_run(vault, "sqlite3 db.sqlite"))
-    assert SQLITE_UNCHECKED in reason and "plain arguments" in reason
+    assert SQLITE_UNCHECKED in reason and "Spell the SQL" in reason
 
 
 def test_outside_a_scheduled_run_sqlite3_is_not_judged(vault: Path) -> None:
     assert _run(vault, MUST_DENY[0], env={}) is None
-
-
-@pytest.mark.parametrize(
-    ("text", "runs"),
-    [
-        (".sh x", True),
-        (".s", True),
-        (".shellx", False),  # no dot-command: sqlite3 says so and runs nothing
-        (".schema", False),
-        (".separator |", False),
-        (".mode list", False),
-        (".nullvalue |", False),
-        (".output out.txt", False),
-        (".once -x", True),
-        (".once --bom out.csv", False),
-        (".import data.csv t", False),
-        ("  .read x", True),
-        ("select 1 || 2;", False),
-        ("select * from t where credit > 0;", False),
-        ("select edit('x');", True),
-    ],
-)
-def test_what_sqlite3_text_runs(text: str, runs: bool) -> None:
-    assert _sqlite_runs(text) is runs
-
-
-def test_the_database_name_is_no_sql() -> None:
-    assert _sqlite_runs("edit.db", sql=False) is False
-    assert _sqlite_runs(".shell", sql=False) is True
