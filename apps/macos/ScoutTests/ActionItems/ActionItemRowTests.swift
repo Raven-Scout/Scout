@@ -204,7 +204,7 @@ extension ActionItemRowTests {
                 if let previous { defaults.set(previous, forKey: key) }
                 else { defaults.removeObject(forKey: key) }
             }
-            for (stored, label) in [(nil, "Claude Code in a terminal"),
+            for (stored, label) in [(nil, "Claude Desktop - new Claude Code session"),
                                     ("session", "This action item's session"),
                                     ("chat", "Claude Desktop - new Chat"),
                                     ("code", "Claude Desktop - new Claude Code session"),

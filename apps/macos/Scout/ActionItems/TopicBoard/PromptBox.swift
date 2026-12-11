@@ -20,7 +20,8 @@ struct PromptBox: View {
     /// Only the list overlay opts in; tagged standalone editors retain their original behaviour.
     var isFloatingRowBar = false
 
-    @AppStorage("briefingAgentLauncher") private var launcher = "cli"
+    /// The original app's primary launch: a new Claude Code session in Claude Desktop.
+    @AppStorage("briefingAgentLauncher") private var launcher = "code"
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
@@ -126,10 +127,10 @@ struct PromptBox: View {
     private var launcherLabel: String {
         switch launcher {
         case "session": "This action item's session"
-        case "code": "Claude Desktop - new Claude Code session"
+        case "cli": "Claude Code in a terminal"
         case "chat": "Claude Desktop - new Chat"
         case "cowork": "Claude Desktop - new Cowork task"
-        default: "Claude Code in a terminal"
+        default: "Claude Desktop - new Claude Code session"
         }
     }
 
@@ -142,8 +143,8 @@ struct PromptBox: View {
             .accessibilityHidden(true)
             .overlay {
                 Picker("Where to start the session", selection: $launcher) {
-                    Text("This action item's session").tag("session")
                     Text("Claude Desktop - new Claude Code session").tag("code")
+                    Text("This action item's session").tag("session")
                     Text("Claude Code in a terminal").tag("cli")
                     Text("Claude Desktop - new Chat").tag("chat")
                     Text("Claude Desktop - new Cowork task").tag("cowork")
