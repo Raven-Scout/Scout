@@ -116,7 +116,8 @@ actor KnowledgeBaseFileWriter {
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
-            guard let disk = try? Data(contentsOf: fileURL), disk == Data(written.utf8) else { return false }
+            // `bytes(_:match:)` also takes a file that keeps its byte order mark, which a save puts back.
+            guard let disk = try? Data(contentsOf: fileURL), Self.bytes(disk, match: written) else { return false }
             let rel = Self.relativePathInRepo(fileURL: fileURL, repo: scoutDirectory)
             try await Self.commitOrThrow(gitService, paths: [rel], message: "app: edit \(label)")
             return true
