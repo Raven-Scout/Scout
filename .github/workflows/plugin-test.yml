@@ -50,7 +50,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/rerun_unacquired\.py$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -143,8 +143,39 @@ jobs:
           rg --version
       # The JUnit XML keeps every test's duration, so a slow leg can be
       # broken down by file afterwards, not only by the 30 slowest tests.
+      #
+      # On a pull request the macOS leg runs only the tests that can come out
+      # differently on a Mac (about a tenth of them, a fifth of the time);
+      # .github/scripts/macos_pr_tests.py says which and why. Both Ubuntu legs
+      # run everything on every pull request, and the push to main after the
+      # merge runs everything on macOS too. The whole suite held one of
+      # GitHub's scarce macOS runners for 20-44 minutes per pull request, and
+      # a macOS job left waiting too long for one is cancelled by GitHub ("not
+      # acquired by Runner"), which turned the required check red with no
+      # test run: 58 such jobs in the 200 runs to 2026-12-11 (#921, #933).
+      # The plugin is copied into the venv, not put on PYTHONPATH: the
+      # suite's subprocesses would inherit that, and the read gate judges
+      # Python commands by it.
       - name: Pytest (parallel)
-        run: .venv/bin/pytest tests/ -n ${{ matrix.workers }} -m "not perf" --durations=30 --junitxml="$RUNNER_TEMP/junit/parallel.xml" ${{ matrix.coverage && '--cov --cov-report= --cov-fail-under=0' || '' }}
+        env:
+          MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' }}
+        run: |
+          set --
+          if [ "$MACOS_PR" = true ]; then
+            cp ../../.github/scripts/macos_pr_tests.py "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/"
+            set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt"
+          fi
+          .venv/bin/pytest tests/ "$@" -n ${{ matrix.workers }} -m "not perf" --durations=30 --junitxml="$RUNNER_TEMP/junit/parallel.xml" ${{ matrix.coverage && '--cov --cov-report= --cov-fail-under=0' || '' }}
+      - name: Say what the macOS leg left to Ubuntu
+        if: ${{ !cancelled() && runner.os == 'macOS' && github.event_name == 'pull_request' }}
+        run: |
+          read -r kept collected < "$RUNNER_TEMP/macos-pr-tests.txt" || { kept='?'; collected='?'; }
+          {
+            echo "### macOS on a pull request"
+            echo
+            echo "Ran $kept of $collected tests: the ones that can come out differently on a Mac (\`.github/scripts/macos_pr_tests.py\`)."
+            echo "The others ran on both Ubuntu legs of this run, and run on macOS in the push to main after the merge."
+          } >> "$GITHUB_STEP_SUMMARY"
       # `--basetemp`: without it this session ends by deleting the parallel
       # step's temp tree. pytest keeps only the three newest pytest-N folders
       # under the system temp dir and removes older ones when a session ends;
