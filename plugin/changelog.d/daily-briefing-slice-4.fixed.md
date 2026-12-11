@@ -1,0 +1,1 @@
+- `scoutctl action-items render` reads a table cell's `\|` as a pipe and keeps `[[note|alias]]` in one cell, so a Meetings row's Prep link renders as one link.

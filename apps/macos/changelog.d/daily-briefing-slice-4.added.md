@@ -1,0 +1,6 @@
+- Vault Markdown notes open read only even outside the Knowledge Base index.
+- Action item pages show a summary lede, Key facts and a dated timeline with all entries visible and separate carried detail initially collapsed.
+- The Daily Briefing header says which run last updated the day and when.
+- Rows say "New today" or "Changed today" against the previous daily file.
+- Rows and the action item page show a due label from the action item's `due <date>`.
+- Rows and the action item page show an explicit context-note space when present, and a space filter narrows the page to one space when the day has more than one.

@@ -1,0 +1,2 @@
+- A Prep link written with an escaped pipe opens its meeting, and older Meetings tables (a time zone in the Time header, an RSVP column, no Prep column, status marks such as a check mark) are read.
+- Daily Briefing rows and the agent bar follow the prototype's layout.
