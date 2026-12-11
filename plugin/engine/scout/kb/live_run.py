@@ -8832,7 +8832,10 @@ _FIND_RUNNERS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
 _ANY_TEXT = "\0any"
 # A text :func:`_eval_text_sink` takes apart: one that may expand something into code, an expansion, a glob, or a
 # program find, xargs or parallel puts text in.
-_MAY_SINK = re.compile(r"[$`*?\[]|\{\}|xargs|parallel", re.I)
+_MAY_SINK = re.compile(r"[$`*?\[]|\{\}|xargs|parallel|coproc", re.I)
+# Programs a coprocess may be that run what is written to it as code (:func:`_coproc_runs_code`): a shell, an
+# interpreter (:data:`_INTERPRETER`), and these.
+_CODE_READERS = frozenset(("osascript", "awk", "gawk", "mawk", "nawk", "lua", "tclsh", "expect", "Rscript"))
 # A process substitution kept as one word by :func:`_simple_commands`: this mark, then its command.
 _PROCSUB = "\0procsub:"
 
@@ -9337,6 +9340,30 @@ def _without_judged_bodies(text: str) -> str:
     return text
 
 
+def _coproc_runs_code(commands: list[_Simple]) -> bool:
+    """Whether a ``coproc`` among ``commands`` runs a shell or an interpreter (or a word the gate can't read): what
+    the command then writes to it (zsh's ``print -p``, bash's ``>&"${COPROC[1]}"``) is code the gate never sees as
+    a command. Its program is the words after ``coproc`` (``coproc bash``, ``coproc NAME { bash; }``), or the next
+    command when only a name or ``{`` follows (``coproc (bash)``)."""
+    pending = False
+    for command in commands:
+        plains = [_plain_word(w) for w in command.words]
+        if pending:
+            rest, pending = plains, False
+        elif "coproc" in plains:
+            rest = plains[plains.index("coproc") + 1 :]
+        else:
+            continue
+        for plain in rest:
+            if plain is None:
+                return True
+            name = _program(plain)
+            if name in _SHELLS or name in _CODE_READERS or _INTERPRETER.match(name):
+                return True
+        pending = all(p is not None and (p == "{" or _IDENTIFIER.fullmatch(p)) for p in rest)
+    return False
+
+
 def _eval_text_sink(texts: list[str]) -> bool:
     """Whether the command expands a value the gate doesn't know to be safe into text the shell then parses as code
     (:data:`EVAL_TEXT_FORM`). That text is ``eval``'s words, a shell's ``-c`` program, ``trap``'s and ``emulate
@@ -9355,8 +9382,11 @@ def _eval_text_sink(texts: list[str]) -> bool:
     for text in texts:
         if _MAY_SINK.search(text):
             shell, bodies = _split_heredocs(text)
-            for command in _simple_commands(shell):
+            commands = _simple_commands(shell)
+            for command in commands:
                 sinks += _code_words(command, bodies)
+            if _coproc_runs_code(commands):
+                sinks.append(("", "deny"))
     if not sinks:
         return False
     # What a "number" substitution runs may be the command's own. An `eval` alone doesn't make it so here: the walk

@@ -209,6 +209,10 @@ SINKS = [
     'find docs -type f -exec bash -c "echo {}" \\;',
     "find docs -execdir sh -c 'cat {}' +",
     "parallel sh -c 'echo {}' ::: docs/a.md",
+    # a coprocess that is a shell or an interpreter runs what the command writes to it (review of #1017)
+    f"coproc bash; print -p '{READ}'",
+    "coproc (sh)",
+    "coproc python3",
     # a shell's operand that may split into `-c` and a program, or a quoted one that may be `-c`
     "f=$(ls docs | head -1); bash $f",
     f'v=\'{READ}\'; f=-c; bash "$f" "$v"',
@@ -235,6 +239,8 @@ def test_the_prefilter_hands_each_to_python(command: str) -> None:
 # shell's arguments and reads eval's text, then reads the note they name; or a rule that judges what the command
 # writes or pipes. The walk names this form for them too.
 ALREADY_DENIED = [
+    f"coproc bash; echo '{READ}' >&\"${{COPROC[1]}}\"",  # a coprocess shell; the write rule denies its fd first
+    f"coproc NAME {{ bash; }}; echo '{READ}' >&\"${{NAME[1]}}\"",
     "echo 'docs/x$(cat k*/p*/priya.md >&2)' | xargs -I{} sh -c 'echo {}'",  # R3: xargs input that isn't literal
     "git ls-files | xargs -I{} sh -c 'echo {}'",  # R3: xargs' -I string in the program; the write rule denies first
     "ls docs | xargs -I % sh -c 'echo %'",
@@ -324,6 +330,7 @@ ALLOWED = [
     "find docs -name '*.md' -exec wc -l {} \\;",
     "ls docs | xargs -I{} wc -l {}",
     "echo docs/a.md | xargs -I{} sh -c 'wc -l {}'",  # xargs' input is literal text the gate reads
+    "coproc { sleep 1; }",  # a coprocess that runs no code it is given
     's=build; f=$(ls docs/$s.* | head -1); case $f in *.md) bash "$f";; esac',
     'f=$(ls docs/*.md | head -1); bash "$f"',
     'for f in docs/*.sh; do bash "$f"; done',

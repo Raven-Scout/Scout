@@ -274,7 +274,8 @@ def _deny_built_command(form: str) -> str:
 def _deny_eval_text(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, text a shell parses again (`eval`'s words, a nested shell's `-c` program or "
-        "stdin, a here-string or unquoted here-document fed to a shell, `trap`, `emulate -c`, `env -S`) expands only "
+        "stdin, a here-string or unquoted here-document fed to a shell, `trap`, `emulate -c`, `env -S`; a `coproc` "
+        "can't be a shell or an interpreter) expands only "
         "numbers, HOME, USER, TMPDIR and variables the command sets to plain literal text, with no quote, operator, "
         f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
         "PWD or a file name from a glob, may hold code the gate never saw. Single-quote the program so the value "
