@@ -113,4 +113,25 @@ struct MeetingPageTests {
         #expect(MeetingPage.notesLine(.changedOnDisk, notesEmpty: true, editedHere: false)
                 == "Not saving: the file changed on disk")
     }
+
+    /// Values from the file's header lines are shown as text: links by their text, no backticks, no index link
+    /// in front.
+    @Test func factTextReadsLikeText() {
+        #expect(MeetingPage.factText("[[people]] Alex Example (accepted), Priya Example (`needsAction`)")
+                == "Alex Example (accepted), Priya Example (needsAction)")
+        #expect(MeetingPage.factText("[[people/alex|Alex]], [[people/priya]] and Sam") == "Alex, priya and Sam")
+        #expect(MeetingPage.factText("[[Alex Example]] (accepted)") == "Alex Example (accepted)")
+        #expect(MeetingPage.factText("[[people]]") == "people")
+        #expect(MeetingPage.factText("[[people/sam.md#Role|]] joins") == "sam joins")
+        #expect(MeetingPage.factText("`09:30`-`10:00` CET") == "09:30-10:00 CET")
+        #expect(MeetingPage.factText("Alex, Priya") == "Alex, Priya")
+    }
+
+    @Test func theDetailsShowCleanedValues() {
+        let file = MeetingFile(text: "# Standup\n\n**Time:** `09:30`\n**Attendees:** [[people]] Alex (`accepted`)\n")
+        let ref = MeetingRef(target: "standup/2026-12-08", name: "Standup", time: nil, status: nil)
+        let facts = MeetingPage.facts(file: file, ref: ref, status: nil, space: nil, lastMeeting: nil,
+                                      dayLabel: { $0 })
+        #expect(facts.map(\.value) == ["09:30", "Alex (accepted)"])
+    }
 }

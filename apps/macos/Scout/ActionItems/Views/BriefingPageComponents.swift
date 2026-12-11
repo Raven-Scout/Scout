@@ -206,10 +206,12 @@ struct PageFactList: View {
                     Text(fact.label)
                         .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p3)
+                    // Wraps: a long time or attendee list is read whole, never cut short.
                     Text(fact.value)
                         .font(DS.font(.body, weight: .medium))
                         .foregroundStyle(DS.Ink.p1)
                         .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

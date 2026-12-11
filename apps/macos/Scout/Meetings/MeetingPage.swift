@@ -134,13 +134,41 @@ struct MeetingPage: View {
             guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return }
             facts.append(.init(label: label, value: value))
         }
-        add("Time", file.time ?? ref.time)
-        add("Attendees", file.attendees)
+        add("Time", (file.time ?? ref.time).map(factText))
+        add("Attendees", file.attendees.map(factText))
         add("Space", space.map(MeetingsCatalog.spaceLabel))
         add("Last meeting", lastMeeting.map(dayLabel))
         add("Status", status)
         return facts
     }
+
+    /// A header value from the file as the Details column shows it: a wikilink as its text (its alias, else its
+    /// note's name), code spans without their backticks, and a leading link to an index page that only files
+    /// the value ("[[people]] Alex (accepted)": an all-lowercase, one-word link with text after it) left out.
+    nonisolated static func factText(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespaces)
+        if let match = leadingIndexLink.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range, in: text) {
+            text = String(text[range.upperBound...])
+        }
+        var out = ""
+        var cursor = text.startIndex
+        for match in wikilink.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let whole = Range(match.range, in: text), let target = Range(match.range(at: 1), in: text)
+            else { continue }
+            out += text[cursor..<whole.lowerBound]
+            let alias = Range(match.range(at: 2), in: text).map { String(text[$0]) }
+            out += alias.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+                ?? BriefingBreadcrumb.noteName(String(text[target]))
+            cursor = whole.upperBound
+        }
+        out += text[cursor...]
+        return out.replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespaces)
+    }
+
+    // Literal patterns, so the force tries cannot fail.
+    private nonisolated static let wikilink = try! NSRegularExpression(pattern: #"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]"#)
+    private nonisolated static let leadingIndexLink = try! NSRegularExpression(pattern: #"^\[\[[a-z][a-z-]*\]\]\s+(?=\S)"#)
 
     /// The header's tags: "Today 09:30" or "Mon, Dec 7 09:30" (the time from the file, else the ref's), then the
     /// Status when there is one.
