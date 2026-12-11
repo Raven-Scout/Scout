@@ -165,9 +165,10 @@ bash_pattern() {
     alt '\.(zsh|bash|profile|mcp)'
 
     # -- Programs that write, move or delete files, fetch, or run an inline program (#637). A python's name may
-    #    end in t or w (python3.13t, pythonw) and a build suffix (python3-intel64, as macOS installs it), never
-    #    -config (python3-config is no interpreter); ipython runs modules too (`ipython -m zipfile -- -c …`).
-    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    #    end in d, m, t or w (python3.13t, python3.7m, pythonw) and a build suffix (python3-intel64, as macOS
+    #    installs it); python3-config too, which Python lets through with its own flags only (a copy of python
+    #    under that name runs code); ipython runs modules too (`ipython -m zipfile -- -c …`).
+    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
 
     # -- More protected paths: the user's git config, agent settings and plugin store, other agent CLIs.
     alt '\.[Gg][Ii][Tt][Cc][Oo][Nn][Ff][Ii][Gg]'
@@ -298,7 +299,7 @@ case_pattern() {
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
     alt "$word"'ls[^;&|]* -[A-Za-z]*R'
     alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
     alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'

@@ -141,7 +141,8 @@ CASE_RULES = (
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
     _W + r"g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags"
     r"|shred|dd|sed|perl|curl"
-    r"|wget|tar|python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|ipython[0-9.]*"
+    r"|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?"
+    r"|ipython[0-9.]*"
     r"|node|nodejs|ruby|php|deno|bun)"
     r"([^A-Za-z0-9_.-]|$)",
     _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
@@ -384,17 +385,19 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     ("|unlink|mv|cp|", "|unlink|trash|mv|cp|", TRASH_REASON),
     (
         "|python[0-9.]*|pypy[0-9.]*|",
-        "|python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|ipython[0-9.]*|",
+        "|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?"
+        "|ipython[0-9.]*|",
         PYTHON_SUFFIX_REASON,
     ),
     ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
 )
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
-# A command that runs a python whose name has a t, a w or a build suffix (python3-intel64, python3.13t), or ipython.
+# A command that runs a python whose name has a d, m, t or w or a build suffix (python3-intel64, python3.13t), one
+# named python3-config, or ipython.
 PYTHON_SUFFIX_WORD = re.compile(
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])((python|pypy)[0-9.]*([tw][0-9.]*)?-(intel64|arm64|dbg)|python[0-9.]*[tw][0-9.]*"
-    r"|ipython[0-9.]*)([^A-Za-z0-9_.-]|$)"
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])((python|pypy)[0-9.]*([dmtw]+[0-9.]*)?-(intel64|arm64|dbg|config)"
+    r"|python[0-9.]*[dmtw]+[0-9.]*|ipython[0-9.]*)([^A-Za-z0-9_.-]|$)"
 )
 # Their forms: before the edit, each stayed in the shell.
 PYTHON_SUFFIX_FORMS = (
@@ -403,9 +406,15 @@ PYTHON_SUFFIX_FORMS = (
     "python3.13t -m zipfile -c x.zip .",
     "pythonw -m zipfile -c x.zip .",
     "ipython -m zipfile -- -c x.zip .",
+    "python3.7m -m zipfile -c x.zip .",
+    "python3.13td -m zipfile -c x.zip .",
+    # python3-config: Python lets its own flags through, and judges a copy of python by that name as python
+    "python3-config -m zipfile -c x.zip .",
+    "python3-config --prefix",
+    "python3.12-config --includes",
 )
-# A python's tools that are no interpreter: they stay in the shell, as before.
-NOT_PYTHON_FORMS = ("python3-config --prefix", "python3.12-config --includes", "echo pythonic python3-x")
+# Words that only hold a python's name: they stay in the shell.
+NOT_PYTHON_FORMS = ("echo pythonic python3-x python3-configure",)
 # A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
 CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
@@ -1628,7 +1637,7 @@ def test_a_python_with_a_suffix_now_reaches_python(world: World) -> None:
     assert all(_judged(world, c) for c in PYTHON_SUFFIX_FORMS)
 
 
-def test_a_pythons_build_tools_stay_in_the_shell(world: World) -> None:
+def test_words_that_only_hold_a_pythons_name_stay_in_the_shell(world: World) -> None:
     assert [c for c in NOT_PYTHON_FORMS if _judged(world, c)] == []
 
 

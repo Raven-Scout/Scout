@@ -225,6 +225,11 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "pythonw -m zipfile -c ../x.zip .",
         "hdiutil attach kb.dmg",
         "zipsplit -b /tmp kb.zip",
+        # K4, review round 3
+        "aa archive -src -d -D . -o /tmp/x.aar",
+        "hdiutil attach -mountpoint /tmp/m kb.dmg",
+        "python3-config -m zipfile -c ../x.zip .",
+        "python3.7m -m zipfile -c ../x.zip .",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -264,6 +269,13 @@ ALLOWED = [
     "zipcloak -O ../x.zip ../outside.zip",
     "jar cf ../x.jar docs scripts",
     "pkgutil --payload-files ../outside.pkg",  # names only
+    # K4, review round 3: hdiutil's option values are no images; a device URL is none either
+    "hdiutil convert -format UDZO /tmp/a.dmg -o /tmp/b.dmg",
+    "hdiutil checksum -type SHA256 /tmp/x.dmg",
+    "hdiutil attach -nomount ram://2048",
+    "hdiutil attach -mountpoint ../m ../outside.dmg",
+    "aa archive -v -a lzma -b 1m -t 4 -exclude-name .git -rename docs d -d docs -o ../x.aar",
+    "aa extract -i ../outside.aar -d ../o -afsc none -enable-holes",
     # (python3's: test_python_archivers_on_what_holds_no_note_are_allowed, below)
     "diff -r scripts/ ../other/",
     "diff -u docs/a.md docs/d.md",

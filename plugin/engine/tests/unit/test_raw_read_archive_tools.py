@@ -126,6 +126,9 @@ def test_archive_tool_names_the_tool_a_command_runs(name: str, args: list[str], 
         ("jar", ["--cr", "--fi", "x.jar", "src"], ["src"]),
         ("aa", ["-v", "archive", "-d", "docs"], ["docs"]),
         ("aa", ["-v", "-v", "archive", "-o", "x.aar"], ["."]),
+        ("aa", ["archive", "-src", "-d", "-D", "kb", "-o", "x"], ["kb"]),  # -src takes "-d"
+        ("aa", ["archive", "-rename", "a", "b", "-d", "docs"], ["docs"]),
+        ("aa", ["patch", "-src", "kb", "-dst", "o", "-i", "p.aar"], ["kb"]),
     ],
 )
 def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> None:
@@ -166,7 +169,13 @@ def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> No
         ("aa", ["-v", "extract", "-i", "kb.aar"], ["kb.aar"]),
         ("aa", ["patch", "-i", "kb.aar", "-d", "o"], ["kb.aar"]),
         ("hdiutil", ["attach", "kb.dmg", "-mountpoint", "/m"], ["kb.dmg"]),
+        ("hdiutil", ["attach", "-mountpoint", "/m", "kb.dmg"], ["kb.dmg"]),
         ("hdiutil", ["convert", "-quiet", "kb.dmg", "-format", "UDTO", "-o", "x"], ["kb.dmg"]),
+        ("hdiutil", ["convert", "-format", "UDZO", "a.dmg", "-o", "b.dmg"], ["a.dmg"]),
+        ("hdiutil", ["checksum", "-Type", "SHA256", "x.dmg"], ["x.dmg"]),
+        ("hdiutil", ["attach", "-nomount", "ram://2048"], []),
+        ("hdiutil", ["attach", "-unknown", "v", "kb.dmg"], ["v", "kb.dmg"]),  # an unknown value over-reads
+        ("hdiutil", ["udifderez", "kb.dmg"], ["kb.dmg"]),
         ("hdiutil", ["create", "-srcfolder", ".", "x.dmg"], []),
         ("zipsplit", ["-n", "1000", "-b", "out", "kb.zip"], ["kb.zip"]),
         ("zipcloak", ["-O", "out.zip", "kb.zip"], ["kb.zip"]),

@@ -1403,33 +1403,55 @@ def _option_values(words: list[str], options: set[str]) -> list[str]:
 
 
 # Apple Archive's `aa VERB [options]`: archive, append and manifest pack the `-d` (or `-D`) folder, the folder it
-# runs in without one; extract, list, convert, verify and check-and-fix read the `-i` archive (stdin without one).
-# Only the options known to take a value skip one: any other is a flag, so none can hide a `-d` from the gate.
-_AA_WRITES = {"archive", "append", "manifest"}
+# runs in without one, and patch its `-src` folder; extract, list, convert, verify, check-and-fix and patch read the
+# `-i` archive (stdin without one). Its options, all of them, as `aa -h` lists them: one the gate doesn't know may
+# take a value (`aa archive -src -d -D . -o x.aar` archives `-D .`), so any other option denies (aa_unknown_option).
+_AA_WRITES = {"archive", "append", "manifest", "patch"}
 _AA_READS = {"extract", "list", "convert", "verify", "check-and-fix", "patch"}
 _AA_VALUES = {"-d", "-D", "-i", "-o", "-subdir", "-a", "-b", "-t", "-wt", "-imanifest", "-omanifest", "-list-format",
-              "-include-path", "-exclude-path", "-include-path-list", "-exclude-path-list", "-include-regex",
-              "-exclude-regex", "-exclude-name", "-include-type", "--include-type", "-exclude-type", "-include-field",
-              "-exclude-field", "-password", "--password-value"}  # fmt: skip
+              "-afsc", "-src", "-dst", "-password", "-password-value", "-key", "-key-value", "-recipient-pub",
+              "-recipient-pub-value", "-recipient-priv", "-recipient-priv-value", "-sign-pub", "-sign-pub-value",
+              "-sign-pub-auth-key", "-sign-priv", "-sign-priv-value", "-padding", "-checksum", "-include-path",
+              "-exclude-path", "-include-path-list", "-exclude-path-list", "-include-regex", "-exclude-regex",
+              "-exclude-name", "-include-field", "-exclude-field", "-include-type", "-exclude-type",
+              "--include-type", "--password-value"}  # fmt: skip
+_AA_TWO_VALUES = {"-rename"}  # `-rename from to`
+_AA_FLAGS = {"-v", "-h", "-p", "-x", "-enable-dedup", "-no-enable-dedup", "-enable-holes", "-no-enable-holes",
+             "-ignore-eperm", "-no-ignore-eperm", "-ignore-cpio-hlc", "-no-ignore-cpio-hlc", "-manifest", "-afsc-none",
+             "-afsc-all", "-keychain", "-password-gen", "-key-gen"}  # fmt: skip
 
 
-def _aa(words: list[str]) -> tuple[str, list[str], str | None]:
+def _aa(words: list[str]) -> tuple[str, list[str], str | None, bool]:
     """An ``aa`` call read: its verb (its first word that is neither an option nor an option's value: `aa -v
-    archive …`), its ``-d``/``-D`` folders and its ``-i`` archive (None without one)."""
+    archive …`), its ``-d``/``-D``/``-src`` folders, its ``-i`` archive (None without one), and whether it gives
+    an option ``aa -h`` doesn't list."""
     verb = ""
     folders: list[str] = []
+    sources: list[str] = []  # -src: what patch reads its input variant from
     archive = None
+    unknown = False
     i = 0
     while i < len(words):
         w = words[i]
         i += 1
-        if w in _AA_VALUES and i < len(words):
-            folders += [words[i]] if w in ("-d", "-D") else []
-            archive = words[i] if w == "-i" else archive
+        if w in _AA_VALUES:
+            if i < len(words):
+                folders += [words[i]] if w in ("-d", "-D") else []
+                sources += [words[i]] if w == "-src" else []
+                archive = words[i] if w == "-i" else archive
             i += 1
-        elif not w.startswith("-") and not verb:
+        elif w in _AA_TWO_VALUES:
+            i += 2
+        elif w.startswith("-") and w != "-":
+            unknown = unknown or w not in _AA_FLAGS
+        elif not verb:
             verb = w
-    return verb, folders, archive
+    return verb, folders + (sources if verb == "patch" else []), archive, unknown
+
+
+def aa_unknown_option(words: list[str]) -> bool:
+    """``aa`` given an option it may take a value with that the gate doesn't know: what it packs can't be told."""
+    return _aa(words)[3]
 
 
 def _hdiutil_inputs(words: list[str]) -> list[str]:
@@ -1464,8 +1486,33 @@ def _pkgutil(words: list[str]) -> tuple[list[str], list[str]]:
     return packed, opened
 
 
-# hdiutil's verbs that read an image's contents (mount it, copy it into another, or read its blocks).
-_HDIUTIL_READS = {"attach", "mount", "convert", "imageinfo", "segment", "verify", "checksum"}
+# hdiutil's verbs that read an image's contents (mount it, copy it into another, read or rewrite its blocks), and the
+# options of theirs that take a value. Every other operand counts as an image (one an unknown option's value
+# would be is over-read, never missed), but a device URL (`ram://2048`).
+_HDIUTIL_READS = {"attach", "mount", "convert", "imageinfo", "segment", "verify", "checksum", "compact", "resize",
+                  "udifderez"}  # fmt: skip
+_HDIUTIL_VALUES = {"-mountpoint", "-mountroot", "-mountrandom", "-format", "-type", "-o", "-size", "-sectors",
+                   "-imagekey", "-shadow", "-segmentsize", "-segmentcount", "-segmentname", "-encryption", "-volname",
+                   "-fs", "-srcimagekey", "-tgtimagekey", "-drivekey", "-section", "-cacert", "-certificate",
+                   "-pubkey", "-recover", "-align", "-layout", "-partitiontype", "-uid", "-gid", "-mode",
+                   "-fsargs", "-owners"}  # fmt: skip
+
+
+def _hdiutil_images(words: list[str]) -> list[str]:
+    """The images an hdiutil read verb opens: every operand after the verb that is no option's value (option names
+    compare in any case, as hdiutil reads them) and no device URL."""
+    out: list[str] = []
+    skip = False
+    for w in words[1:]:
+        if skip:
+            skip = False
+        elif w.startswith("-"):
+            skip = w.lower() in _HDIUTIL_VALUES
+        elif "://" not in w:
+            out.append(w)
+    return out
+
+
 # zipsplit and zipcloak, which write a zip's members into new zips: their options that take a value.
 _ZIP_TOOL_VALUES = {"zipsplit": {"-n", "-b"}, "zipcloak": {"-O", "--output-file", "-b", "--temp-path"}}
 
@@ -1668,14 +1715,13 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
         mode, operands = _python_archive(words)
         return [] if mode in ("", "c") else [operands[0] if operands else _STDIN]
     if name == "aa":
-        verb, _folder, aa_archive = _aa(words)
+        verb, _folders, aa_archive, _unknown = _aa(words)
         return [aa_archive or _STDIN] if verb in _AA_READS else []
     if name == "pkgutil":  # `pkgutil --expand kb.pkg out`
         return list(_pkgutil(words)[1])
-    if name == "hdiutil":  # `hdiutil attach|convert|… IMAGE …`: the image, its first operand
-        verb, operands = (words[0].lower(), [w for w in words[1:] if not w.startswith("-")]) if words else ("", [])
-        image: list[str | None] = list(operands[:1])
-        return image if verb in _HDIUTIL_READS else []
+    if name == "hdiutil":  # `hdiutil attach|convert|… IMAGE …`: its images
+        images: list[str | None] = list(_hdiutil_images(words))
+        return images if words and words[0].lower() in _HDIUTIL_READS else []
     if name in _ZIP_TOOL_VALUES:  # `zipsplit -b out kb.zip`, `zipcloak -O out.zip kb.zip`: copies its members
         zip_operands: list[str | None] = list(_skip_values(words, _ZIP_TOOL_VALUES[name]))
         return zip_operands[:1] or [_STDIN]
@@ -1772,7 +1818,7 @@ def _archive_inputs(name: str, args: list[str]) -> tuple[list[str], bool]:
     if name in _PKG_INPUTS:  # `pkgbuild --root . …`, `productbuild --root . / x.pkg`: the folders it packs
         return _option_values(words, _PKG_INPUTS[name]), False
     if name == "aa":  # `aa archive -d . -o x.aar`: the folder it packs, the one it runs in without -d
-        verb, folders, _aa_archive = _aa(words)
+        verb, folders, _aa_archive, _unknown = _aa(words)
         return ((folders or ["."]) if verb in _AA_WRITES else []), False
     if name == "hdiutil":  # `hdiutil create -srcfolder . x.dmg`, `hdiutil makehybrid -o x.iso .`
         return _hdiutil_inputs(words), False
@@ -2284,6 +2330,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True  # fed by xargs: an archive, or files, the gate can't see (`… | xargs unzip -p`)
                     if tool_name == "jar" and any(w.startswith("@") for w in _plain_args(tool_args)):
                         return True  # `jar @args`, `jar cf x.jar @list`: options and files in a file the gate can't see
+                    if tool_name == "aa" and aa_unknown_option(_plain_args(tool_args)):
+                        return True  # `aa archive -src -d -D . …`: an option it may take a value with, unknown here
                     _inputs, lists = _archive_inputs(tool_name, tool_args)
                     if lists and upstream_kb:
                         return True  # a file list on stdin that names notes (`echo knowledge-base/a.md | cpio -o`)

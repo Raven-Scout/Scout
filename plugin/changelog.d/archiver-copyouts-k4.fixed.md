@@ -5,13 +5,14 @@
   `aa archive -d . -o x.aar`, `hdiutil create -srcfolder . x.dmg`, `hdiutil makehybrid -o x.iso .`,
   `pkgutil --flatten . x.pkg`, `jar cf x.jar .` (and `jar @argfile`, whose contents the gate can't see),
   `python3 -m zipfile -c x.zip .`, `python3 -m tarfile -c x.tar .` and `python3 -m zipapp . -o x.pyz`, and an
-  extract or listing of an archive in the vault as `aa extract`, `hdiutil attach|convert`, `pkgutil --expand`,
+  extract or listing of an archive in the vault as `aa extract`, `hdiutil attach|convert|udifderez`, `pkgutil --expand`,
   `jar xf|tf`, `zipsplit`, `zipcloak`, `python3 -m zipfile -e|-l` or `python3 -m tarfile -e|-l|-t` (and
   `python3 -m gzip -d`). Python's modules count however they are started: as a package's `__main__`
   (`-m zipfile.__main__`), behind a module that runs another (`-m runpy`, `-m cProfile -m`, `-m profile -m`,
   `-m pdb -m`, `-m trace --module`, nested to any depth), from `ipython -m`, or by the other names a python goes by
-  (`python3-intel64` and `python3.11-intel64` as macOS installs them, `python3.13t`, `pythonw`); `python3-config`
-  is no interpreter and stays allowed. Most of these never reached the Python gate: the shell pre-filter now sends
+  (`python3-intel64` and `python3.11-intel64` as macOS installs them, `python3.13t`, `python3.7m`, `pythonw`, and a
+  copy of python named `python3-config`); `python3-config` given only its own flags (`--prefix`, `--includes`, …)
+  stays allowed. An `aa` option the gate doesn't know denies, since it may take the folder as its value. Most of these never reached the Python gate: the shell pre-filter now sends
   xar, pkgbuild, productbuild, aa, hdiutil, pkgutil, jar, zipsplit, zipcloak, ipython and those pythons there, and
   the gate judges what each packs (the folders and files it archives) as tar's, and each archive it extracts or
   lists as `tar -x` and `tar -t`'s. The same archivers on folders and archives outside the KB are still allowed,

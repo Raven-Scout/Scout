@@ -389,6 +389,25 @@ MUST_DENY += [
     ("zipsplit -b /tmp kb.zip", "", False),
     ("zipcloak -O /tmp/x.zip kb.zip", "", False),
 ]
+# K4, review round 3: an aa option the gate doesn't know (it may take `-d` as its value), hdiutil's read verbs past
+# their options' values, a copy of python named python3-config, and pythons named with an m or a d.
+MUST_DENY += [
+    ("aa archive -src -d -D . -o /tmp/x.aar", "", False),
+    ("aa archive -dst -d -D . -o /tmp/x.aar", "", False),
+    ("aa archive -padding -d -D . -o /tmp/x.aar", "", False),
+    ("aa archive -made-up -d docs -o /tmp/x.aar", "", False),
+    ("aa patch -src . -dst /tmp/o -i /tmp/p.aar", "", False),
+    ("hdiutil attach -mountpoint /tmp/m kb.zip", "", False),
+    ("hdiutil convert -format UDZO kb.zip -o /tmp/b.dmg", "", False),
+    ("hdiutil checksum -type SHA256 kb.zip", "", False),
+    ("hdiutil udifderez kb.zip", "", False),
+    ("hdiutil compact kb.zip", "", False),
+    ("python3-config -m zipfile -c ../x.zip .", "", False),
+    ("python3-config --prefix -m zipfile -c ../x.zip .", "", False),
+    ("python3-config -c 'print(open(\"knowledge-base/a.md\").read())'", "", False),
+    ("python3.7m -m zipfile -c ../x.zip .", "", False),
+    ("python3.13td -m tarfile -c ../x.tar .", "", False),
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)
@@ -500,9 +519,12 @@ def test_a_ugrep_only_form_is_denied(home: Path, command: str, where: str, plain
         "python3 -m trace --trace --module tarfile -c ../d.tar docs",
         "python3-intel64 -m zipfile -c ../d.zip docs",
         # (aa, hdiutil, pkgutil, jar and mkbom: test_kb_read_gate_other_readers, which doesn't run them)
-        # K4, review round 2: a python's build tools are no interpreter
+        # K4, review rounds 2 and 3: python3-config with its own flags prints build settings and runs no code
         "python3-config --prefix",
         "python3.12-config --includes",
+        "python3.12-config --includes --ldflags --embed",
+        "echo $(python3-config --includes)",
+        "python3-config '--cflags'",
     ],
 )
 def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
@@ -519,8 +541,6 @@ def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
         "ls docs",
         "cat 'docs/a.md'",
         "ls docs\nls\tplugin",  # JSON's \n and \t are no backslash in the command
-        "python3-config --prefix",  # no interpreter: it stays in the shell, as before (review round 2 of K4)
-        "python3.12-config --includes",
     ],
 )
 def test_a_command_with_no_inner_quote_stays_in_the_shell(command: str) -> None:
@@ -556,6 +576,10 @@ def test_a_command_with_no_inner_quote_stays_in_the_shell(command: str) -> None:
         "hdiutil create -srcfolder . x.dmg",
         "pkgutil --flatten . x.pkg",
         "jar cf x.jar .",
+        "python3-config --prefix",  # Python judges it: a copy of python by that name runs code (review round 3)
+        "python3-config -m zipfile -c x.zip .",
+        "python3.7m -m zipfile -c x.zip .",
+        "python3.13td -m zipfile -c x.zip .",
     ],
 )
 def test_an_inner_quote_or_a_decompressing_read_reaches_python(command: str) -> None:

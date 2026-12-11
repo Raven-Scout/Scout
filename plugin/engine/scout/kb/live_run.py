@@ -2090,12 +2090,16 @@ _STATE: dict[str, Any] = {
     "procsubs": [], "fed_group": None,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
-# An interpreter given its program inline or on stdin: a python may end in t or w (python3.13t, pythonw) and a build
-# suffix (python3-intel64, as macOS installs it), never -config (python3-config is no interpreter).
+# An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
+# pythonw) and a build suffix (python3-intel64, as macOS installs it). python3-config counts as well: a copy of
+# python by that name runs code, and the real one, given only its own flags, is let through (_PYTHON_CONFIG_FLAGS).
 _INTERPRETER = re.compile(
-    r"^(python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|perl[0-9.]*|node|nodejs"
-    r"|ruby|php|deno|bun)$"
+    r"^(python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|perl[0-9.]*"
+    r"|node|nodejs|ruby|php|deno|bun)$"
 )
+# What python3-config itself takes: a call giving these and nothing else prints build settings, and runs no code.
+_PYTHON_CONFIG_FLAGS = {"--prefix", "--exec-prefix", "--includes", "--libs", "--cflags", "--ldflags",
+                        "--extension-suffix", "--abiflags", "--configdir", "--embed", "--help"}  # fmt: skip
 _MODULE_FLAGS = {"-m"}  # python -m module: a program from a file, not inline
 # Each quote style scanned on its own, so a single-quoted path inside a double-quoted program is still seen.
 _PATH_LITERALS = (
@@ -2704,8 +2708,8 @@ def _kb_read(
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             inputs, _lists = raw_read._archive_inputs(*tool)
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
-        python = name.startswith("python") and not name.endswith("-config")  # python3-config is no interpreter
-        if python and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
+        config = name.endswith("-config") and all(_unquoted(w) in _PYTHON_CONFIG_FLAGS for w in stripped.words[1:])
+        if name.startswith("python") and not config and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
             targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)
         scoutctl = _scoutctl_args(name, stripped.words[1:])
         loads = _python_scout_reads(name, stripped.words[1:], programs or [])
