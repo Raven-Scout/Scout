@@ -82,6 +82,11 @@ struct MeetingPage: View {
     @State private var partFocusRequest = 0
     /// Bumped to call off a box's close that waits out a double-click's interval.
     @State private var closeToken = 0
+    /// Bumped each time an arrow key moves the cursor: only then does its stop scroll into view.
+    @State private var cursorKeyMove = 0
+    /// The latest edit's undo step on its way: the next one waits for it, so steps go on the stack in the
+    /// order their edits ended.
+    @State private var pendingStep: Task<Void, Never>?
     /// The page's text areas: where a click ends an edit, and the area with the keys.
     @State private var textAreas = MeetingTextAreas()
 
@@ -359,6 +364,7 @@ struct MeetingPage: View {
                     guard !stops.isEmpty else { return .ignored }
                     cursor = KeyboardListNavigation.target(from: cursor, in: stops,
                                                            move: action == .next ? .next : .previous)
+                    cursorKeyMove += 1
                 case .open:
                     guard let cursor, stops.contains(cursor) else { return .ignored }
                     open(cursor)
@@ -394,9 +400,16 @@ struct MeetingPage: View {
         } else if let part = shown.prep.first(where: { Self.partStop($0.id) == stop }),
                   editor.file.prep.indices.contains(part.index) {
             if editor.editing == .part(part.index) {
-                // Open, and its box lost the keys: they go back, and its close waiting to happen is off.
+                // Open, and its box lost the keys: they go back, and its close waiting to happen is off. If the
+                // box still has no keys once it has had the chance, the close is armed again, so no box stays
+                // open without the keys and without a close to come.
                 closeToken += 1
                 partFocusRequest += 1
+                let index = part.index
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    guard editor.editing == .part(index), !textAreas.hasKeys(Self.partEditorID) else { return }
+                    partEnded(index, .keysLeft)
+                }
             } else {
                 beginPart(editor.file.prep[part.index])
             }
@@ -502,14 +515,11 @@ struct MeetingPage: View {
         textAreas.commitComposition()
         let (was, before) = (editor.editing, editor.text)
         if editor.beginEdit(of: part), case .part(let index)? = editor.editing, editor.file.prep.indices.contains(index) {
-            // A close waiting out a double-click's interval is off: this is the box open now.
-            closeToken += 1
+            // `beginEdit` returns true for the part already open, but only Return reaches an open part, and
+            // `open` handles that itself.
             if editor.editing != was {
                 boxText = editor.file.prep[index].body
                 startSession(before: before, actionName: "Edit Prep")
-            } else {
-                // Already open (the pencil or a double-click on it): its box takes the keys again.
-                partFocusRequest += 1
             }
             if let shownPart = shown?.prep.first(where: { $0.index == index }) { cursor = Self.partStop(shownPart.id) }
         }
@@ -545,27 +555,49 @@ struct MeetingPage: View {
 
     private static let log = Logger(subsystem: "com.scout.Scout", category: "MeetingPage")
 
-    /// The edit has ended: once the save it ended with has landed and the file holds what it left, it is one
-    /// step of the window's Undo, which puts the text from before it back. No toast: the step is in Edit ▸ Undo.
-    /// The step is registered when the save lands, so an action made meanwhile may sit below it on the stack.
+    /// The edit has ended: it is one step of the window's Undo, from the text when it opened to the text when it
+    /// ended, once the save that wrote at least that text has landed. Ending the edit asked for that save (or
+    /// queued it behind the one under way); this starts and hurries none, so text typed in the next box meanwhile
+    /// is saved on its own time and its own edit is the step above. The file need not still equal the end text:
+    /// `VaultChange` refuses a stale step when it is undone. No toast: the step is in Edit ▸ Undo. A step is
+    /// registered when its save lands, so an action made meanwhile may sit below it on the stack.
     private func endSession() {
         guard let session, let editor else { return }
         self.session = nil
         let after = editor.text
         guard after != session.before else { return }
         let (url, writer, vaultUndo, undoManager) = (editor.fileURL, writerBox.writer, vaultUndo, undoManager)
-        // Holds the editor until its save is done: the page and the holder may both have let go of it (Back).
-        Task { [editor] in
-            await editor.flush()
-            let disk = await Self.offMain { try? String(contentsOf: url, encoding: .utf8) }
-            guard disk == after else {
-                Self.log.notice("no undo step for \(session.actionName, privacy: .public): the file does not hold the edit (\(String(describing: editor.status), privacy: .public))")
+        // Holds the editor until its saves under way are done (the page and the holder may both have let go of
+        // it on Back). Bounded: `saveSettled` waits for saves already started or asked for, not the idle wait.
+        let previous = pendingStep
+        pendingStep = Task { [editor] in
+            await previous?.value
+            await editor.saveSettled()
+            switch editor.status {
+            case .saved, .pending:
+                break
+            default:
+                Self.log.notice("no undo step for \(session.actionName, privacy: .public): its save did not land (\(String(describing: editor.status), privacy: .public))")
                 return
             }
             guard let change = VaultChange(actionName: session.actionName, before: [.text(url, session.before)],
                                            after: [.text(url, after)]) else { return }
+            // A group of its own, closed at once. Outside an event the undo manager's automatic group stays open
+            // until the next event, so two steps registered meanwhile (two edits whose saves land together)
+            // would undo as one; an explicit group at level 0 opens that automatic group too. So automatic
+            // grouping is off while this group is made, and only when no group is open (inside an event's
+            // group the step goes in it, as any action's would).
+            let ownGroup = undoManager.map { $0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+            if ownGroup, let undoManager {
+                undoManager.groupsByEvent = false
+                undoManager.beginUndoGrouping()
+            }
             vaultUndo.register(.restoring(change) { change, direction in try await writer.restore(change, direction) },
                                with: undoManager, offersToast: false) { [weak editor] in editor?.checkDisk() }
+            if ownGroup, let undoManager {
+                undoManager.endUndoGrouping()
+                undoManager.groupsByEvent = true
+            }
         }
     }
 
@@ -872,7 +904,7 @@ struct MeetingPage: View {
                 PrepPartView(heading: part.heading, pieces: part.pieces, index: part.index,
                              editable: !editor.isReadOnly, editing: editor.editing == .part(part.index),
                              isCurrent: cursor == Self.partStop(part.id), focusRequest: partFocusRequest,
-                             areas: textAreas, boxText: boxText,
+                             areas: textAreas, keyMove: cursorKeyMove, boxText: boxText,
                              current: {
                                  editor.file.prep.indices.contains(part.index)
                                      ? editor.file.prep[part.index].body : boxText
@@ -936,7 +968,7 @@ struct MeetingPage: View {
                                   onEdit: typedInNotes, onFocus: notesFocused,
                                   onEscape: notesEnded, onClickAway: notesEnded)
                     .dsCursorRing(cursor == Self.notesStop, cornerRadius: 10, outset: 1)
-                    .background { MeetingScrollTarget(isCurrent: cursor == Self.notesStop) }
+                    .background { MeetingScrollTarget(isCurrent: cursor == Self.notesStop, keyMove: cursorKeyMove) }
                 Text(Self.notesLine(editor.status, notesEmpty: text.isEmpty, editedHere: editedHere))
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p3)

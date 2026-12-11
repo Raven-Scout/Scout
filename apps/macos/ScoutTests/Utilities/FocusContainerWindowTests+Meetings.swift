@@ -1,12 +1,31 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import Testing
 @testable import Scout
 
 /// The commits a meeting page's writer asks for.
 actor MeetingPageGit: GitServiceProtocol {
     private(set) var messages: [String] = []
-    func commitPaths(_ relPaths: [String], message: String) async throws { messages.append(message) }
+    /// Commits asked for, held or not.
+    private(set) var asked = 0
+    private var closed = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func commitPaths(_ relPaths: [String], message: String) async throws {
+        asked += 1
+        if closed { await withCheckedContinuation { held.append($0) } }
+        messages.append(message)
+    }
+
+    /// Holds every commit (the file is written, its save waits) until `open`.
+    func close() { closed = true }
+
+    func open() {
+        closed = false
+        held.forEach { $0.resume() }
+        held = []
+    }
 }
 
 /// Editing on the meeting page, with real keys into one in-process window: a Prep part and the Notes save as
@@ -29,7 +48,8 @@ extension FocusContainerWindowTests {
     func openMeeting(_ text: String = MeetingFileTests.template, idle: Duration = .milliseconds(50),
                              startsEditingPart: Int? = nil, height: CGFloat = 700,
                              shows: String = "Suggested Talking Points",
-                             quietKnowledgeBase: Bool = false) async throws -> MeetingSetup {
+                             quietKnowledgeBase: Bool = false,
+                             sidebarWidth: CGFloat? = nil) async throws -> MeetingSetup {
         let now = ActionItemsDay.today()
         let today = ActionItemsDay.stem(for: now)
         let (vault, _, box) = try await pageVault(today: now)
@@ -63,7 +83,17 @@ extension FocusContainerWindowTests {
             .environmentObject(knowledgeBase)
             .environmentObject(writer)
             .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
-        let window = try await open(view, width: 1100, height: height)
+        // In a split view, as the app shows it: the sidebar is a column with its own hosting view.
+        let hosted = sidebarWidth.map { width in
+            AnyView(NavigationSplitView {
+                Text("Sidebar")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationSplitViewColumnWidth(min: width, ideal: width, max: width)
+            } detail: {
+                view
+            })
+        } ?? AnyView(view)
+        let window = try await open(hosted, width: 1100, height: height)
         let setup = MeetingSetup(vault: vault, git: git, window: window, url: url.resolvingSymlinksInPath(),
                                  label: "platform-standup/\(today)")
         // The file is found and read off the main actor.
@@ -285,12 +315,16 @@ extension FocusContainerWindowTests {
 
 /// File events that never come: the stream stays open (so its knowledge base counts as watching) and is silent.
 struct SilentFileEvents: FileSystemEventSource {
-    private final class Held: @unchecked Sendable {
-        var continuations: [AsyncStream<FileSystemEvent>.Continuation] = []
+    /// The streams' continuations, kept so the streams do not finish.
+    private final class Held: Sendable {
+        private let continuations = Mutex<[AsyncStream<FileSystemEvent>.Continuation]>([])
+        func keep(_ continuation: AsyncStream<FileSystemEvent>.Continuation) {
+            continuations.withLock { $0.append(continuation) }
+        }
     }
     private let held = Held()
 
     func events(for url: URL) -> AsyncStream<FileSystemEvent> {
-        AsyncStream { held.continuations.append($0) }
+        AsyncStream { held.keep($0) }
     }
 }

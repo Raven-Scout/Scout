@@ -7,9 +7,9 @@ import SwiftUI
 ///
 /// Four ways open the box: a double-click anywhere on the part but its pencil, seen by an AppKit event monitor
 /// before any view gets the click (`DoubleClickWatcher`), so the selectable Markdown under the pointer cannot
-/// take it; the
-/// pencil button that shows in the heading row under the pointer and while the part is the page's keyboard
-/// cursor; Return on that cursor (the page's keys); and the accessibility action "Edit" on the part's element.
+/// take it; the pencil button that shows in the heading row under the pointer and while the part is the page's
+/// keyboard cursor; Return on that cursor (the page's keys); and the accessibility action "Edit" on the part's
+/// element.
 struct PrepPartView: View {
     let heading: String?
     let pieces: [MeetingPage.Piece]
@@ -25,6 +25,8 @@ struct PrepPartView: View {
     let focusRequest: Int
     /// The page's text areas.
     let areas: MeetingTextAreas
+    /// Bumped each time an arrow key moves the page's cursor: the part scrolls into view when it is current.
+    let keyMove: Int
     /// The box's text, as the meeting file editor last took it.
     let boxText: String
     /// The part's body as the editor has it now, for a box that must show it again.
@@ -43,7 +45,7 @@ struct PrepPartView: View {
 
     var body: some View {
         parts
-            .background { MeetingScrollTarget(isCurrent: isCurrent) }
+            .background { MeetingScrollTarget(isCurrent: isCurrent, keyMove: keyMove) }
             // A part that opens drops the wash and the pencil it had under the pointer.
             .onChange(of: editing) { _, now in if now { hovered = false } }
     }
@@ -143,7 +145,7 @@ struct PrepPartView: View {
 }
 
 /// A control inside a part (its pencil): a double-click on it is not the part's.
-private struct DoubleClickQuietZone: NSViewRepresentable {
+struct DoubleClickQuietZone: NSViewRepresentable {
     func makeNSView(context: Context) -> QuietView { QuietView() }
     func updateNSView(_ view: QuietView, context: Context) {}
 
@@ -164,25 +166,29 @@ private struct DoubleClickQuietZone: NSViewRepresentable {
     }
 }
 
-/// Scrolls its part into view when the page's keyboard cursor comes onto it.
+/// Scrolls its stop into view when the page's keyboard cursor moves onto it by a key (`keyMove` changed and
+/// the stop is current). A pointer that gives a stop the cursor (a click into the Notes) scrolls nothing.
 struct MeetingScrollTarget: NSViewRepresentable {
     let isCurrent: Bool
+    /// Bumped by the page each time an arrow key moves the cursor.
+    let keyMove: Int
 
     func makeNSView(context: Context) -> NSView { Target() }
     func updateNSView(_ view: NSView, context: Context) {
-        guard isCurrent, !context.coordinator.wasCurrent else {
-            context.coordinator.wasCurrent = isCurrent
-            return
-        }
-        context.coordinator.wasCurrent = true
+        let moved = context.coordinator.keyMove != keyMove
+        context.coordinator.keyMove = keyMove
+        guard isCurrent, moved else { return }
         DispatchQueue.main.async { [weak view] in
             guard let view else { return }
             view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -24))
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var wasCurrent = false }
+    func makeCoordinator() -> Coordinator { Coordinator(keyMove: keyMove) }
+    final class Coordinator {
+        var keyMove: Int
+        init(keyMove: Int) { self.keyMove = keyMove }
+    }
 
     private final class Target: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

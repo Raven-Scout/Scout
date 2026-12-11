@@ -415,4 +415,171 @@ extension FocusContainerWindowTests {
                     "the Notes are off the window: \(notes.frame) in \(setup.window.frame)")
         }
     }
+
+    // MARK: - Fix round 3
+
+    @Test("a part's edit whose save is held while the Notes are typed into is its own undo step, under the Notes'")
+    func twoEditsOneSaveApartAreTwoUndoSteps() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1)
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            let original = setup.disk()
+            WindowEvents.type("- Book the room", in: setup.window)
+            await setup.git.close()
+            // The Notes take the keys: the part's edit ends, and its save writes the file and waits on its commit.
+            let notes = try #require(try await focusTextArea(MeetingPage.notesEditorID, in: setup), "no Notes area")
+            let held = try await eventually { await setup.git.asked == 1 }
+            try #require(held, "the part's save never reached its commit")
+            let afterPart = setup.disk()
+            #expect(MeetingFile(text: afterPart).prep[1].body == "- Book the room")
+            WindowEvents.type("Sam", in: setup.window)
+            WindowEvents.press(Self.escape, in: setup.window)
+            try await settle(200)
+            #expect(setup.window.firstResponder !== notes)
+            await setup.git.open()
+            let saved = try await eventually { MeetingFile(text: setup.disk()).notes == "Sam" }
+            try #require(saved, "the Notes were not saved:\n\(setup.disk())")
+            let undo = try #require(setup.window.undoManager)
+            let both = try await eventually { undo.canUndo && undo.undoActionName == "Edit Notes" }
+            try #require(both, "the Notes' edit is not the top step: \(undo.undoActionName)")
+            undo.undo()
+            let first = try await eventually { setup.disk() == afterPart }
+            try #require(first, "undoing the Notes did not leave the part's edit:\n\(setup.disk())")
+            let partStep = try await eventually { undo.canUndo && undo.undoActionName == "Edit Prep" }
+            try #require(partStep, "the part's edit has no step: \(undo.canUndo) \(undo.undoActionName)")
+            undo.undo()
+            let restored = try await eventually { setup.disk() == original }
+            #expect(restored, "undoing both did not put the file back:\n\(setup.disk())")
+        }
+    }
+
+    @Test("an edit whose save meets a run's write is no undo step")
+    func anEditWhoseSaveConflictsIsNoUndoStep() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1, quietKnowledgeBase: true)
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            WindowEvents.type("- Book the room", in: setup.window)
+            try runWritesWhileAway(setup)
+            WindowEvents.press(Self.escape, in: setup.window)
+            let banner = try await nodes(setup) { $0.contains { $0.role == "AXButton" && $0.label == "Save My Version" } }
+            try #require(banner.contains { $0.role == "AXButton" && $0.label == "Save My Version" },
+                         "the save did not meet the run's write:\n\(dump(banner))")
+            try await settle(500)
+            let undo = try #require(setup.window.undoManager)
+            #expect(!undo.canUndo, "a step was registered: \(undo.undoActionName)")
+        }
+    }
+
+    @Test("in a split view a click in the sidebar or on the scroller keeps the Notes edit; one at the page's right ends it")
+    func inASplitViewOnlyTheMeetingPageEndsAnEdit() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(height: 420, sidebarWidth: 220)
+            defer { setup.close() }
+            let box = try #require(try await focusTextArea(MeetingPage.notesEditorID, in: setup), "no Notes area")
+            let wait = Int(NSEvent.doubleClickInterval * 1000) + 300
+            let content = try #require(setup.window.contentView)
+            let tree = try await nodes(setup)
+            let sidebar = try #require(tree.first { $0.value == "Sidebar" || $0.label == "Sidebar" }, "\(dump(tree))")
+            let left = setup.window.convertPoint(fromScreen: sidebar.frame.origin).x
+            try #require(left < 100 && setup.window.convertPoint(fromScreen: NSPoint(x: sidebar.frame.maxX, y: 0)).x > 100,
+                         "no sidebar under x = 100: \(sidebar.frame)")
+            // The sidebar: 100 points in, half way down.
+            appClick(NSPoint(x: 100, y: content.bounds.midY), in: setup.window)
+            try await settle(wait)
+            #expect(setup.window.firstResponder === box, "a click in the sidebar took the keys")
+            let bar = try #require(scroller(in: setup.window), "no scroller")
+            appClick(bar.convert(NSPoint(x: bar.bounds.midX, y: bar.bounds.midY), to: nil), in: setup.window)
+            try await settle(wait)
+            #expect(setup.window.firstResponder === box, "a click on the scroller took the keys")
+            // The page's far right, low in the window, on no control.
+            appClick(NSPoint(x: content.bounds.maxX - 24, y: 40), in: setup.window)
+            let moved = try await eventually { setup.window.firstResponder !== box }
+            #expect(moved, "a click at the page's right kept the Notes edit")
+        }
+    }
+
+    /// The page's scroll position: the top of the visible part of the scroll view holding the Notes.
+    private func scrollTop(of view: NSView) -> CGFloat? { view.enclosingScrollView?.contentView.bounds.origin.y }
+
+    @Test("giving the Notes the keys by pointer does not scroll the page")
+    func aPointerEditDoesNotScrollThePage() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(height: 420)
+            defer { setup.close() }
+            let tree = try await nodes(setup) { $0.element(MeetingPage.notesEditorID) != nil }
+            try #require(tree.element(MeetingPage.notesEditorID) != nil, "no Notes area")
+            func find(_ view: NSView) -> NSTextView? {
+                if let text = view as? NSTextView, text.accessibilityIdentifier() == MeetingPage.notesEditorID {
+                    return text
+                }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            let area = try #require(setup.window.contentView.flatMap(find))
+            let before = try #require(scrollTop(of: area))
+            _ = try #require(try await focusTextArea(MeetingPage.notesEditorID, in: setup))
+            try await settle(400)
+            #expect(scrollTop(of: area) == before, "the page scrolled from \(before) to \(String(describing: scrollTop(of: area)))")
+        }
+    }
+
+    @Test("a composition open as Esc ends the Notes edit is saved")
+    func aCompositionIsCommittedAtEsc() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting()
+            defer { setup.close() }
+            let box = try #require(try await focusTextArea(MeetingPage.notesEditorID, in: setup), "no Notes area")
+            box.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0),
+                              replacementRange: NSRange(location: NSNotFound, length: 0))
+            WindowEvents.press(Self.escape, in: setup.window)
+            let saved = try await eventually { MeetingFile(text: setup.disk()).notes == "\u{304B}" }
+            #expect(saved, "the composition was dropped:\n\(setup.disk())")
+        }
+    }
+
+    @Test("a composition open as Back is clicked is saved")
+    func aCompositionIsCommittedAtBack() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600))
+            defer { setup.close() }
+            let box = try #require(try await focusTextArea(MeetingPage.notesEditorID, in: setup), "no Notes area")
+            box.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0),
+                              replacementRange: NSRange(location: NSNotFound, length: 0))
+            try #require(try await clickButton("Back", in: setup.window), "no Back")
+            let saved = try await eventually { MeetingFile(text: setup.disk()).notes == "\u{304B}" }
+            #expect(saved, "the composition was dropped:\n\(setup.disk())")
+        }
+    }
+
+    @Test("the pencil is a quiet zone for the part's double-click; the part's body is not")
+    func thePencilIsADoubleClickQuietZone() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting()
+            defer { setup.close() }
+            let keys = try await eventually { setup.window.firstResponder is DSFocusSinkView }
+            try #require(keys, "the page never took the keys")
+            for _ in 0..<4 { WindowEvents.press(WindowEvents.down, in: setup.window) }
+            let tree = try await nodes(setup) { $0.element(MeetingPage.partEditButtonID(3)) != nil }
+            let pencil = try #require(tree.element(MeetingPage.partEditButtonID(3)), "no pencil:\n\(dump(tree))")
+            let body = try #require(tree.first { $0.label == "Release plan" || $0.value == "Release plan" },
+                                    "no body:\n\(dump(tree))")
+            #expect(DoubleClickQuietZone.QuietView.covers(point(of: pencil, in: setup.window), in: setup.window))
+            #expect(!DoubleClickQuietZone.QuietView.covers(point(of: body, in: setup.window), in: setup.window))
+        }
+    }
+
+    @Test("a part with no heading is one element for VoiceOver, its links elements of their own")
+    func aHeadinglessPartKeepsItsLinks() async throws {
+        try await KeyWindowGate.run {
+            let text = MeetingFileTests.template.replacingOccurrences(
+                of: "## Prep\n\n", with: "## Prep\n\nAsk [[people/priya]] about the release.\n\n")
+            let setup = try await openMeeting(text, shows: "about the release")
+            defer { setup.close() }
+            let tree = try await nodes(setup)
+            let part = try #require(tree.element(MeetingPage.partIdentifier(0)), "no element for the part:\n\(dump(tree))")
+            let link = tree.first { $0.role == "AXLink" && part.frame.insetBy(dx: -1, dy: -1).contains($0.frame) }
+            #expect(link != nil, "the part's link is not an element:\n\(dump(tree))")
+        }
+    }
 }

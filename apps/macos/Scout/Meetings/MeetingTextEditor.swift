@@ -178,8 +178,10 @@ private struct MeetingTextView: NSViewRepresentable {
                 window.makeFirstResponder(view)
             }
         }
-        // Only a text from elsewhere (a reload, a change the editor did not take) replaces what is shown.
-        if view.string != text, !view.hasMarkedText() {
+        // Only a text from elsewhere (a reload, a change the editor did not take) replaces what is shown, and
+        // only when it is the editor's text now: SwiftUI can deliver an update drawn before the latest keys
+        // (`text` "S" after "Sam" was typed), and putting that back moved the caret into the word.
+        if view.string != text, text == current(), !view.hasMarkedText() {
             context.coordinator.replace(view, with: text)
         }
     }
@@ -252,15 +254,15 @@ private struct MeetingTextView: NSViewRepresentable {
     }
 }
 
-/// A text view that reports when it takes and lets go of the keys, can take them as it appears, and measures
-/// its height for a width.
-/// A meeting page's text areas, owned by the page: the page's content, where a click ends an edit (`pageFrame`,
-/// set by `meetingClickArea`), and the area that has the keys, whose composition the page commits before it
-/// ends an edit.
+/// A meeting page's text areas, owned by the page: the page's content (`pages`, the views `meetingClickArea`
+/// puts behind it), where a click ends an edit, and the area that has the keys, whose composition the page
+/// commits before it ends an edit.
 @MainActor
 final class MeetingTextAreas {
-    /// The page's content in the window's content view, top-left origin (SwiftUI's global space).
-    fileprivate var pageFrame: CGRect = .null
+    /// Every view `meetingClickArea` made, held strongly: SwiftUI may make more than one (the last one made or
+    /// updated is not always the one in the window), and a weak hold lost the live one. The one in the event's
+    /// window is used; the ones in no window are dropped then, so the list stays as long as SwiftUI's copies.
+    fileprivate var pages: [NSView] = []
     fileprivate weak var keyed: GrowingTextView?
 
     /// Commits what an input method is composing in the area with the keys, as typed text (it reaches the
@@ -272,22 +274,47 @@ final class MeetingTextAreas {
         guard let keyed, keyed.window?.firstResponder === keyed else { return false }
         return keyed.accessibilityIdentifier() == identifier
     }
+
+    fileprivate func add(_ page: NSView) {
+        if !pages.contains(where: { $0 === page }) { pages.append(page) }
+    }
+
+    /// The page's content in `window`'s coordinates, when it is in that window.
+    fileprivate func pageFrame(in window: NSWindow) -> NSRect? {
+        pages.removeAll { $0.window == nil }
+        guard let page = pages.last(where: { $0.window === window }) else { return nil }
+        return page.convert(page.bounds, to: nil)
+    }
 }
 
 extension View {
     /// Marks this view as the meeting page's content for `areas`: a click that lands in it ends an open edit.
     func meetingClickArea(_ areas: MeetingTextAreas) -> some View {
-        background {
-            GeometryReader { geometry in
-                let frame = geometry.frame(in: .global)
-                Color.clear
-                    .onAppear { areas.pageFrame = frame }
-                    .onChange(of: frame) { _, now in areas.pageFrame = now }
-            }
-        }
+        background { MeetingClickArea(areas: areas) }
     }
 }
 
+/// The AppKit view behind the meeting page's content: its frame in the window is where a click ends an edit,
+/// in whichever hosting view the page sits (a split view's column has its own).
+private struct MeetingClickArea: NSViewRepresentable {
+    let areas: MeetingTextAreas
+
+    func makeNSView(context: Context) -> NSView {
+        let view = Marker()
+        areas.add(view)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { areas.add(view) }
+
+    private final class Marker: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+    }
+}
+
+/// A text view that reports when it takes and lets go of the keys, can take them as it appears, and measures
+/// its height for a width.
 private final class GrowingTextView: NSTextView {
     var focusOnAppear = false
     var onFocus: (Bool) -> Void = { _ in }
@@ -369,13 +396,11 @@ private final class GrowingTextView: NSTextView {
 
     private func isClickAway(_ event: NSEvent) -> Bool {
         guard let window, event.window === window, window.firstResponder === self,
-              let areas, let content = window.contentView else { return false }
+              let page = areas?.pageFrame(in: window) else { return false }
         // The box's padding (12) and ring are the box's too.
         if bounds.insetBy(dx: -16, dy: -14).contains(convert(event.locationInWindow, from: nil)) { return false }
-        let inContent = content.convert(event.locationInWindow, from: nil)
-        let topLeft = content.isFlipped ? inContent : NSPoint(x: inContent.x, y: content.bounds.height - inContent.y)
-        guard areas.pageFrame.contains(topLeft),
-              let frame = content.superview ?? window.contentView,
+        guard page.contains(event.locationInWindow),
+              let frame = window.contentView?.superview ?? window.contentView,
               let hit = frame.hitTest(event.locationInWindow) else { return false }
         var view: NSView? = hit
         while let current = view {

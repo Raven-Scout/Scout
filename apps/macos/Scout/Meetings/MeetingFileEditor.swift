@@ -345,6 +345,12 @@ final class MeetingFileEditor {
     }
     #endif
 
+    /// Returns when the save under way, and any already asked for behind it, is done. It starts none and does
+    /// not hurry the idle wait.
+    func saveSettled() async {
+        await waitForSave()
+    }
+
     private func waitForSave() async {
         while let task = saveTask { await task.value }
     }
