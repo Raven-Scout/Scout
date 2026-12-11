@@ -201,6 +201,12 @@ struct LabActionsTests {
         #expect(LabCommentComposer.accessibilityLabel(for: .thread) == "Comment on this thread")
         #expect(LabCommentComposer.accessibilityLabel(for: .question("Q3")) == "Comment on Q3")
         #expect(LabCommentComposer.accessibilityLabel(for: .experiment("E2")) == "Comment on E2")
+        // Cancel and Send say what they apply to.
+        let onQ3 = LabCommentComposer.buttonLabels(mode: .comment, about: .question("Q3"))
+        #expect(onQ3.cancel == "Cancel the comment on Q3" && onQ3.send == "Send the comment on Q3")
+        #expect(LabCommentComposer.buttonLabels(mode: .comment, about: .thread).send == "Send the comment on this thread")
+        let ask = LabCommentComposer.buttonLabels(mode: .question, about: .thread)
+        #expect(ask.cancel == "Cancel the new question" && ask.send == "Ask Scout this question")
 
         let comment = LabCommentComposer.outgoing(mode: .comment, about: .question("Q3"), text: "try real pages")
         #expect(comment.target == .question("Q3"))

@@ -1,7 +1,8 @@
 - **The Changes page reads in plain sentences and asks you only what needs you** (`Scout/Changes/`).
   - One "Needs you" section at the top holds every question the page asks: a change waiting for your OK, a
     change whose trial says it made things worse, and the one-time question about counting sessions. It shows
-    at most five rows (the rest one click away), and the sidebar badge is exactly its number of rows. When a
+    at most five rows (the rest one click away); the line under the title, the sidebar badge and Today count
+    every one waiting, the folded ones included. When a
     change to Scout's own code is waiting on the Health page, the line under the title says so, with "Open
     Health", instead of "Nothing needs you".
   - "This week" lists what Scout changed about how it works for you, counts the rest on one line ("1 fix to its

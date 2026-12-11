@@ -11,5 +11,3 @@
 - **"Connections" opens the map on a note.** The button in a note's header opens the map centred on
   that note and its neighbours. The map itself now opens with Scout's records switched off, so it
   shows your own notes first; the legend turns them back on. The moving dots along the links are gone.
-- **The reader is only a reader.** Editing happens in Obsidian, so the leftover Rich and Source
-  modes, New note, Rename, Delete and the unsaved-draft store are removed from the app.
