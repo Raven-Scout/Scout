@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from scout.scripts import release_notes, versioning
-from tests.unit.release_harness import REAL_REPO, REQUIRED_CI, ci_runs, make_repo
+from tests.unit.release_harness import REAL_REPO, REQUIRED_CI, ci_runs, make_repo, write_ci
 
 _DEV_VENV = "(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.[dev]')"
 
@@ -986,8 +986,8 @@ def _ci(r, tmp_path, *results, **env):
     runs = tmp_path / f"ci-runs-{len(list(tmp_path.glob('ci-runs-*')))}"
     runs.mkdir()
     for i, result in enumerate(results, start=1):
-        (runs / f"{i}.json").write_text(json.dumps(result), encoding="utf-8")
-    (runs / "last.json").write_text(json.dumps(results[-1]), encoding="utf-8")
+        write_ci(runs, str(i), result)
+    write_ci(runs, "last", results[-1])
     return {"FAKE_RUNS_DIR": str(runs), "SCOUT_RELEASE_CI_INTERVAL": "0", **env}
 
 
@@ -1020,6 +1020,20 @@ def test_finalize_refuses_a_release_commit_whose_tests_failed(tmp_path):
     assert 'scripts/release.sh finalize v0.15.0 --allow-failed-ci "<reason>"' in done.stderr
     assert _built_or_published(r) == []
     assert _stable(r) == _git(r.root, "rev-parse", "plugin/v0.14.0^{commit}")
+
+
+def test_finalize_publishes_when_only_the_advisory_xcode_27_job_failed(tmp_path):
+    """v0.18.33: the release commit's app-ci push run ended `failure` only because its non-blocking Xcode 27
+    leg failed. The required app-ci check passed, so finalize publishes without --allow-failed-ci."""
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    done = r.run("finalize", "v0.15.0", extra_env=_ci(r, tmp_path, ci_runs(xcode_27="failure")))
+    assert done.returncode == 0, done.stderr
+    assert "every required workflow passed" in done.stdout
+    assert "not a release gate: ScoutTests (Xcode 27, non-blocking) failure" in done.stdout
+    assert any(c.startswith("gh run view 1004 --repo Raven-Scout/Scout --json jobs") for c in r.calls())
+    assert "## CI override" not in (tmp_path / "calls.log.notes").read_text(encoding="utf-8")
+    assert sum(c.startswith("gh release create") for c in r.calls()) == 1
 
 
 def test_allow_failed_ci_publishes_and_records_the_reason(tmp_path):
@@ -1103,6 +1117,7 @@ def test_a_run_that_never_ran_to_the_end_refuses_even_with_the_override(tmp_path
     assert done.returncode != 0 and f"app-ci ({conclusion})" in done.stderr
     assert "gh run rerun 1004 --repo Raven-Scout/Scout" in done.stderr
     assert "CI did not run to the end" in done.stderr and "--allow-failed-ci does not cover that" in done.stderr
+    assert "Re-run a cancelled run on that commit" in done.stderr
     assert _built_or_published(r) == []
 
 
@@ -1263,6 +1278,43 @@ def test_the_required_workflows_exist_and_run_on_every_release_commit():
         push = triggers["push"]
         assert "main" in push["branches"], name
         assert _push_starts_it(push, _RELEASE_PATH), name
+
+
+def test_each_required_workflow_gates_on_its_aggregate_job_and_only_declared_advisory_jobs_stay_outside():
+    """release_ci judges a run by its aggregate job (named like the workflow: the check the merge ruleset
+    requires) and every other job but ADVISORY_JOBS. That is only the merge gate if the aggregate needs every
+    job but the advisory ones and fails on anything but success or skipped, and if each advisory job really
+    sits outside it. A new non-blocking job must be declared in ADVISORY_JOBS, or releases refuse it."""
+    from scout.scripts import release_ci
+
+    workflows = _workflows()
+    assert set(release_ci.ADVISORY_JOBS) <= set(REQUIRED_CI)
+    for name in REQUIRED_CI:
+        jobs = workflows[name]["jobs"]
+        # The YAML `name:`, not what gh reports: a `${{ }}` or a matrix in an advisory job's name would make
+        # gh report another name (`… (macos-26)`) and still pass here. That fails closed: release_ci counts
+        # the reported name as an undeclared job, which refuses the release until ADVISORY_JOBS matches it.
+        names = {job_id: job.get("name", job_id) for job_id, job in jobs.items()}
+        assert len(set(names.values())) == len(names), name  # a job name picks out one job
+        (aggregate_id,) = [job_id for job_id, job_name in names.items() if job_name == name]
+        aggregate = jobs[aggregate_id]
+        needs = aggregate["needs"] if isinstance(aggregate["needs"], list) else [aggregate["needs"]]
+        outside = {names[job_id] for job_id in jobs if job_id != aggregate_id and job_id not in needs}
+        assert outside == release_ci.ADVISORY_JOBS.get(name, frozenset()), name
+        assert all("non-blocking" in job_name for job_name in outside), name
+        assert aggregate["if"] == "${{ !cancelled() }}", name
+        script = "\n".join(step.get("run", "") for step in aggregate["steps"])
+        assert "needs.*.result" in script and "success|skipped) ;;" in script and "exit 1" in script, name
+
+
+def test_the_xcode_27_leg_is_the_advisory_job_and_runs_on_pushes_only():
+    """The case v0.18.33 hit: the leg PR CI never runs, so only this test sees it before a release does."""
+    from scout.scripts import release_ci
+
+    jobs = _workflows()["app-ci"]["jobs"]
+    assert release_ci.ADVISORY_JOBS["app-ci"] == {jobs["xcode-27"]["name"]}
+    assert "github.event_name != 'pull_request'" in jobs["xcode-27"]["if"]
+    assert "xcode-27" not in jobs["app-ci"]["needs"]
 
 
 def _gate_script(tmp_path: Path, script: str, *args: str) -> str:
