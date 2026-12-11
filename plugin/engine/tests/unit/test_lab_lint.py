@@ -13,7 +13,15 @@ from scout.kb import lint_config
 from scout.kb.lint import enforced, lint_staged, run_hook
 from scout.kb.lint_config import load_lint_config
 from scout.lab import writer
-from scout.lab.lint import PREREG_STALE_DAYS, STUDY_CHECK, lab_findings, study_findings
+from scout.lab.lint import (
+    FOUND_MIN_WORDS,
+    PREREG_STALE_DAYS,
+    STUDY_CHECK,
+    WRITING_CHECK,
+    lab_findings,
+    study_findings,
+    writing_findings,
+)
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 LAB = "knowledge-base/lab"
@@ -633,3 +641,110 @@ def test_old_prereg_whose_study_exists_is_not_stale(studies_vault: Path) -> None
     note = studies_vault / T3
     note.write_text(note.read_text().replace("id: T3", "id: T2"))  # T2 is a running study (ruling R4)
     assert study_findings(studies_vault, NOW + dt.timedelta(days=60)) == []
+
+
+# --- the newest Found line (lab-writing) ---------------------------------------------------
+
+FIXTURE_FOUND = (
+    "- **Found:** the length rule disagrees with a manual check on most rewrites; the section-hash check is untested."
+)
+PLAIN_FOUND = (
+    "No cheap check tried so far reliably notices when a stored summary no longer matches its page. "
+    "So the thread's question stays open."
+)
+
+
+def _set_found(vault: Path, found: str) -> None:
+    timeline = vault / TIMELINE
+    lines = timeline.read_text(encoding="utf-8").split("\n")
+    at = next(i for i, line in enumerate(lines) if line.startswith("- **Found:**"))
+    lines[at] = f"- **Found:** {found}"
+    timeline.write_text("\n".join(lines), encoding="utf-8")
+
+
+def test_a_found_line_that_reads_alone_has_no_writing_warning(vault: Path) -> None:
+    assert writing_findings(vault) == []  # the fixture's own entry
+    _set_found(vault, PLAIN_FOUND)
+    assert writing_findings(vault) == []
+    assert writing_findings(vault / "empty") == []
+
+
+@pytest.mark.parametrize(
+    ("found", "why"),
+    [
+        ("None do.", "opens with 'None', which answers a question the reader was never given"),
+        ("None found: no study measures how often a cached summary goes stale.", "opens with 'None'"),
+        ("**none** of the three checks tried caught every changed page.", "opens with 'None'"),
+        ("Still unclear.", "is 2 words long"),
+        ("Untested.", "is 1 word long"),
+    ],
+)
+def test_a_thin_newest_found_line_is_a_warning(vault: Path, found: str, why: str) -> None:
+    _set_found(vault, found)
+    [f] = writing_findings(vault)
+    assert f.check == WRITING_CHECK == "lab-writing" and f.blocking is False
+    assert f.path == TIMELINE and f.line == 5
+    assert f.message.startswith(f"the newest Found line {why}")
+    assert f.message.endswith(
+        "say in full sentences what was asked, then what was found and what it means for the thread's question"
+    )
+
+
+def test_a_found_line_at_the_word_limit_is_not_thin(vault: Path) -> None:
+    assert FOUND_MIN_WORDS == 6
+    _set_found(vault, "Nonetheless the length rule still fails.")  # six words; "Nonetheless" is not "None"
+    assert writing_findings(vault) == []
+    _set_found(vault, "The length rule still fails.")
+    assert len(writing_findings(vault)) == 1
+
+
+def test_a_first_sentence_the_page_would_cut_is_a_warning(vault: Path) -> None:
+    from scout.lab.studies import HEADLINE_MAX
+
+    words = "The fingerprint check caught most changed pages in the export and missed a few of them"
+    long_first = (words + " again" * 40)[: HEADLINE_MAX + 1].rstrip() + "."
+    _set_found(vault, f"{long_first} So the question stays open.")
+    [f] = writing_findings(vault)
+    assert f.check == WRITING_CHECK and f.blocking is False and f.line == 5
+    assert f.message == (
+        f"the newest Found line's first sentence is {len(long_first)} characters, and the Lab page cuts its "
+        f"headline at {HEADLINE_MAX}; put the main finding in a shorter first sentence"
+    )
+    # At the limit the page shows it whole, and a long line of short sentences is fine.
+    at_limit = long_first[: HEADLINE_MAX - 1].rstrip() + "."
+    _set_found(vault, f"{at_limit} So the question stays open.")
+    assert len(at_limit) <= HEADLINE_MAX and writing_findings(vault) == []
+    _set_found(vault, " ".join([PLAIN_FOUND] * 3))
+    assert writing_findings(vault) == []
+
+
+def test_only_the_newest_run_or_experiment_entry_is_judged(vault: Path) -> None:
+    timeline = vault / TIMELINE
+    old = timeline.read_text(encoding="utf-8").replace(FIXTURE_FOUND, "- **Found:** None do.")
+    head, entries = old.split("\n\n", 1)
+    newer = (
+        "### 2026-11-22 09:00 · owner\n- Paused the thread.\n\n"
+        f"### 2026-11-21 14:00 · experiment\n- **Did:** ran the section-hash check.\n- **Found:** {PLAIN_FOUND}\n"
+        "- **Questions:** Q3 still open\n\n"
+    )
+    timeline.write_text(f"{head}\n\n{newer}{entries}", encoding="utf-8")
+    assert writing_findings(vault) == []  # the older "None do." is history; the owner entry is skipped
+    timeline.write_text(f"{head}\n\n{newer.replace(PLAIN_FOUND, 'None do.')}{entries}", encoding="utf-8")
+    [f] = writing_findings(vault)
+    assert f.line == 8
+
+
+def test_writing_warnings_are_for_active_threads_only(vault: Path) -> None:
+    _set_found(vault, "None do.")
+    front = vault / FRONT
+    front.write_text(front.read_text().replace("status: active", "status: paused", 1))
+    assert writing_findings(vault) == []
+
+
+def test_cli_lint_prints_the_writing_warning_and_exits_zero(vault: Path) -> None:
+    _clean_standing(vault)
+    _set_found(vault, "None do.")
+    result = _run(vault)
+    assert result.exit_code == 0, result.output
+    assert result.output.strip().startswith(f"{TIMELINE}:5: lab-writing: the newest Found line opens with 'None'")
+    assert "lab-writing" not in _run(vault, TIMELINE).output  # like lab-studies, only the whole-lab lint reports it

@@ -48,7 +48,7 @@ For each one:
   - A cap refusal from `lab experiment call` (exit 3) means a partial result.
   - A sandbox denial (a refused write or connection) is a finding, never retried another way.
   - A negative or inconclusive result is a result, scoped by method and date.
-- **Timeline:** `lab timeline add <slug> --tag experiment --did "…" --found "…" --questions "…"`.
+- **Timeline:** `lab timeline add <slug> --tag experiment --did "…" --found "…" --questions "…"`. Write `--found`, and `--one-line` above, by **Plain findings** (PHASE 3, Step 3d).
 - **Commit** the note and the experiment folder's outputs by explicit path, never `checkpoints/`. The commit refuses any file over 10 MiB under `knowledge-base/lab/`.
 
 Never call `scripts/scoutctl lab experiment stop`: stopping a running experiment is the owner's.
