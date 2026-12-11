@@ -1252,6 +1252,7 @@ _NO_CONTENT = frozenset({
     "readlink", "pwd", "date", "sleep", "wait", "kill", "pkill", "pgrep", "ps", "which", "whence", "where", "type",
     "hash", "command", "printenv", "env", "id", "whoami", "hostname", "uname", "sw_vers", "seq", "yes", "expr",
     "tput", "clear", "mktemp", "umask", "ulimit", "pathchk", "getconf", "nproc", "uptime", "tee",
+    "tr",  # reads only stdin: its operands are character sets, and a here-document it gets is data, not a program
 })  # fmt: skip
 # The programs live_run judges by name on top of raw_read's readers and scout.kb.other_reads' models.
 _JUDGED_ELSEWHERE = frozenset({"git", "scoutctl", "security", "ssh", "mosh", "xargs", "find", "bfs", "sqlite3",

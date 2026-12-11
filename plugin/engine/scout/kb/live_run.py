@@ -885,6 +885,18 @@ def _expanded_spawn(name: str, args: list[str]) -> bool:
     return any(_live_expansion(w) and any(p.search(_unshield(w)) for p in spawns) for w in args)
 
 
+def _kb_text_handed(args: list[str], bodies: list[str]) -> bool:
+    """Whether a program the gate can't name (unmodelled, or a script run by its path) is handed text that names
+    the KB: an operand that reads as text, not a path (it holds a space, a quote, a bracket or a `;`), or a
+    here-document. Such a program may be an interpreter under another name (`./mypython -c 'open(…)'`,
+    `python3-config - <<X`), whose program the gate can't read: denied, as a program piped into one is
+    (program_reads.PIPED). A path alone is judged as one (UNMODELLED, SCRIPT_OPERAND)."""
+    from scout.kb.program_reads import _KB_NAME
+
+    texts = [p for p in (_unshield(w) for w in args) if re.search(r"[\s;(){}'\"`]", p)]
+    return any(_KB_NAME.search(t) for t in [*texts, *bodies])
+
+
 def _script_word(word: str) -> bool:
     """Whether a command word runs a file by its path (`./scripts/x.sh`, `/tmp/y.py`) rather than a program by
     name: a script, whose operands follow the script policy (SCRIPT_OPERAND), not UNMODELLED's."""
@@ -2426,6 +2438,11 @@ def _program_flags(interpreter: str, args: list[str]) -> tuple[list[str], bool]:
             continue
         if a == "-":
             return programs, True
+        if python and (a == "-mtimeit" or (a in _MODULE_FLAGS and args[i + 1 : i + 2] == ["timeit"])):
+            from scout.kb.program_reads import timeit_programs
+
+            rest = args[i + (1 if a == "-mtimeit" else 2) :]
+            return programs + timeit_programs(rest), False  # `-m timeit -s 'stmt' 'stmt'`: inline Python
         if a in _MODULE_FLAGS or not a.startswith("-"):
             return programs, False  # a module or a script file: its program isn't in the command
         i += 1
@@ -2758,12 +2775,12 @@ def _kb_read(
             targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)
         if _expanded_spawn(name, stripped.words[1:]):
             targets.append(("", cwd, BUILT_COMMAND))  # `python3 -c "os.system('echo $v')"`: the shell fills it in
-        if (
-            not _STATE["no_program"]  # `$((i * 2))`: arithmetic, a pattern or a test, not a program's name
-            and stripped.words[0] not in _STATE["functions"]  # `f(){ …; }; f x`: its body is judged on its own
-            and raw_read.unmodelled_program(name)
-            and not _script_word(stripped.words[0])
-        ):
+        # A program the gate can't name: `$((i * 2))` (arithmetic, a pattern or a test) names none, and a function's
+        # body is judged on its own (`f(){ …; }; f x`).
+        named = not _STATE["no_program"] and stripped.words[0] not in _STATE["functions"]
+        unmodelled = named and raw_read.unmodelled_program(name)
+        script = named and _script_word(stripped.words[0])
+        if unmodelled and not script:
             # A program no read model covers may read any operand it is given (`aa archive -d knowledge-base`):
             # each word, and the value of each `--opt=value`, is judged as a path it may read (UNMODELLED).
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
@@ -2772,6 +2789,12 @@ def _kb_read(
                 for part in (word, value):
                     if part and not part.startswith("-"):
                         targets.append((part, where, UNMODELLED))
+        if (
+            (unmodelled or script)
+            and name not in raw_read._JUDGED_ELSEWHERE
+            and _kb_text_handed(stripped.words[1:], [*(stdin or []), *_segment_bodies(segment)])
+        ):
+            targets.append(("", cwd, "deny"))  # `./mypython -c 'open("knowledge-base/a.md")'`: text it may run
         scoutctl = _scoutctl_args(name, stripped.words[1:])
         loads = _python_scout_reads(name, stripped.words[1:], programs or [])
         if scoutctl is not None or loads is not None:  # `scoutctl lab standing set t --file knowledge-base/x.md`

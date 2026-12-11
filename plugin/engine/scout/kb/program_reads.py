@@ -317,6 +317,8 @@ def _call(name: str, args: list[str], stdin: Sequence[str]) -> _Call | None:  # 
             module, rest = (a[2:], args[i:]) if a[2:] else (args[i] if i < len(args) else "", args[i + 1 :])
             if module.split(".")[0] == "scout":
                 return None  # Scout's own engine, as scoutctl: the gate judges its commands elsewhere
+            if module == "timeit":  # `-m timeit -s SETUP STMT…`: Python it runs as written, like a -c program
+                return _Call(lexer, timeit_programs(rest), [], files=files)
             return _Call(lexer, [], rest, files=files, operands_read=True)
         if lang == "js" and a in ("--eval", "--print"):
             programs += args[i : i + 1]
@@ -429,6 +431,36 @@ def _writes_a_file(scan: _Scan, m: re.Match[str]) -> bool:
         return False
     named = any(re.match(r"\s*(?:con|file)\s*=", scan.masked[a:b]) for a, b in args)
     return named or (m[0].startswith("writeLines") and len(args) >= 2)
+
+
+def timeit_programs(args: list[str]) -> list[str]:
+    """``python -m timeit``'s inline Python: each ``-s``/``--setup`` value and every statement after the options
+    (getopt: ``-n``/``-r``/``-u`` take a value, ``-sX`` is ``-s X``, ``--`` ends them). Python run as written, like
+    a ``-c`` program."""
+    programs: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return programs + args[i + 1 :]
+        if not a.startswith("-") or a == "-":
+            return programs + args[i:]
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            takes = any(o.startswith(name) for o in ("--setup", "--number", "--repeat", "--unit"))
+            if name != "--" and "--setup".startswith(name) and len(name) > 2:
+                programs.append(value if eq else (args[i + 1] if i + 1 < len(args) else ""))
+            i += 1 if eq or not takes else 2
+            continue
+        for j, letter in enumerate(a[1:], 1):
+            if letter in "snru":
+                value = a[j + 1 :] or (args[i + 1] if i + 1 < len(args) else "")
+                if letter == "s":
+                    programs.append(value)
+                i += 0 if a[j + 1 :] else 1
+                break
+        i += 1
+    return programs
 
 
 def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> ProgramReads | None:
@@ -1562,6 +1594,19 @@ class _Scan:
                 if re.search(r"\brecursive\s*=\s*False\b", self.masked[m.end() : _close(self.masked, m.end() - 1)]):
                     continue  # the name only: a folder's entry, none of what it holds
                 trees += self._given(args, 0, "name") or [_BUILT]
+        # `zipfile.main(["-c", "x.zip", "."])`, `tarfile.main([...])`: `python -m zipfile -c` run from a program
+        for _start, end in self._heads(r"\b(?:zipfile|tarfile)\.main"):
+            args = self._call_args(end)
+            if not args or not self.masked[args[0][0] : args[0][1]].strip().startswith("["):
+                trees.append(_BUILT)  # its argv from elsewhere (sys.argv when none): what it packs isn't here
+                continue
+            inner = args[0][0] + self.masked[args[0][0] : args[0][1]].index("[")
+            items = [
+                self.values(x, y) for x, y in _split_top(self.masked, inner + 1, _close(self.masked, inner) - 1, ",")
+            ]
+            words = [v.text for vs in items for v in vs if v.kind == "lit"]
+            if any(w in ("-c", "--create") for w in words):
+                trees += [v for vs in items for v in vs if not (v.kind == "lit" and v.text.startswith("-"))]
         return trees
 
     def _path_args(self, args: list[tuple[int, int]], index: int) -> list[_Value]:

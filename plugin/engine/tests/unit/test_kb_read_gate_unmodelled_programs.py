@@ -53,6 +53,8 @@ MUST_DENY = [
     "echo ok | someprog knowledge-base",
     "someprog knowledge-base/{people,ontology}",
     'f(){ someprog "$1"; }; f knowledge-base/people.md',  # a function's body, its arguments filled in
+    "compression_tool -encode -i knowledge-base/people.md -o /tmp/x",  # review of #1018, round 2
+    "say -f knowledge-base/people.md -o /tmp/x.aiff",
     "echo $(( $(someprog knowledge-base) + 1 ))",  # a command inside arithmetic still runs
 ]
 
@@ -126,6 +128,14 @@ PY_MUST_DENY = [
     'cd docs && python3 -c \'import shutil; shutil.make_archive("/tmp/x", "zip", "..")\'',
     'python3 -c \'import shutil; shutil.copytree(".", "/tmp/v")\'',
     'python3 -c \'import zipfile; zipfile.ZipFile("/tmp/x.zip", "w").write("knowledge-base/people.md")\'',
+    # `python -m zipfile -c` / `-m tarfile -c` run from a program (review of #1018, round 2)
+    'python3 -c \'import zipfile; zipfile.main(["-c", "../x.zip", "."])\'',
+    'python3 -c \'import tarfile; tarfile.main(["--create", "/tmp/x.tar", "action-items"])\'',
+    # `python -m timeit`'s setup and statements are Python run as written, like a -c program
+    'python3 -m timeit -s \'import zipfile; zipfile.main(["-c", "../x.zip", "."])\' pass',
+    'python3 -m timeit -s \'import shutil\' \'shutil.make_archive("../x", "zip", ".")\'',
+    "python3 -m timeit --setup='import shutil' -n 1 'shutil.copytree(\".\", \"/tmp/v\")'",
+    "python3 -mtimeit 'open(\"knowledge-base/people.md\").read()'",
 ]
 
 PY_MUST_PASS = [
@@ -138,6 +148,11 @@ PY_MUST_PASS = [
     'python3 -c \'import zipfile; z = zipfile.ZipFile("/tmp/x.zip", "w"); z.write(".")\'',  # the folder's entry
     "python3 -c 's = set(); s.add(\"x\"); print(s)'",  # no tarfile: .add is no archive
     'python3 -c \'import shutil; shutil.copytree("docs", "/tmp/d")\'',
+    'python3 -c \'import zipfile; zipfile.main(["-c", "/tmp/x.zip", "docs"])\'',
+    'python3 -c \'import zipfile; zipfile.main(["-l", "/tmp/x.zip"])\'',
+    "python3 -m timeit -n 1000 'sum(range(10))'",
+    "python3 -m timeit -s 'import json' 'json.dumps({})'",
+    "python3 -m timeit -h",
 ]
 
 
@@ -222,8 +237,46 @@ def test_program_without_expanded_shell_text_is_allowed(vault: Path, command: st
         ("cd", False),
         ("xargs", False),
         ("timeout", False),
+        ("tr", False),
         ("", False),
     ],
 )
 def test_unmodelled_program_names(name: str, unmodelled: bool) -> None:
     assert raw_read.unmodelled_program(name) is unmodelled
+
+
+@pytest.mark.xfail(strict=True, reason="pyenv exec isn't stripped as a wrapper: the python under it isn't judged")
+def test_a_version_manager_wrapper_hides_a_python_archiver(vault: Path) -> None:  # noqa: F811
+    assert (
+        _decide(vault, 'pyenv exec python3 -c \'import shutil; shutil.make_archive("../x", "zip", ".")\'') is not None
+    )
+
+
+# A program the gate can't name may be an interpreter under another name (review of #1018, round 3): text it is
+# handed that names the KB, as an operand that reads as text or a here-document, is a program the gate can't read.
+TEXT_MUST_DENY = [
+    "./mypython -c 'print(open(\"knowledge-base/people.md\").read())'",
+    "/tmp/python3-config -c 'print(open(\"knowledge-base/people.md\").read())'",
+    "python3-config -c 'print(open(\"knowledge-base/people.md\").read())'",
+    "python3-config - <<'X'\nprint(open(\"knowledge-base/people.md\").read())\nX",
+    "someprog --eval 'read(\"action-items/context/a.md\")'",
+]
+
+TEXT_MUST_PASS = [
+    "someprog 'a b' knowledge-base/new-note.md",  # a path alone is judged as one (UNMODELLED)
+    "tools/x.sh 'hello world'",
+    "scripts/git-safe-commit.sh -m 'update knowledge-base/people'",  # judged elsewhere
+    "cat > /tmp/n.md <<'X'\nknowledge-base/people.md\nX",  # cat: a modelled reader
+    "someprog -c 'print(1)'",
+    "tr a-z A-Z <<'X'\nknowledge-base/people.md\nX",  # tr: data on stdin, never a program (replay: 10 calls)
+]
+
+
+@pytest.mark.parametrize("command", TEXT_MUST_DENY)
+def test_kb_text_handed_to_an_unnamed_program_is_denied(vault: Path, command: str) -> None:  # noqa: F811
+    assert _decide(vault, command) is not None
+
+
+@pytest.mark.parametrize("command", TEXT_MUST_PASS)
+def test_other_text_handed_to_an_unnamed_program_is_allowed(vault: Path, command: str) -> None:  # noqa: F811
+    assert _decide(vault, command) is None
