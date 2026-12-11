@@ -96,4 +96,12 @@ struct MeetingsViewTests {
         #expect(ref.status == nil)
         #expect(ref.date == "2026-12-01")
     }
+
+    /// The space switch's pick survives a reload while the vault has it among two spaces or more; else it is All.
+    @Test func aSpaceGoneFromTheVaultFallsBackToAll() {
+        #expect(MeetingsView.keptSpace("svj", in: ["work", "svj"]) == "svj")
+        #expect(MeetingsView.keptSpace("svj", in: ["work", "personal"]) == nil)
+        #expect(MeetingsView.keptSpace("work", in: ["work"]) == nil)
+        #expect(MeetingsView.keptSpace(nil, in: ["work", "svj"]) == nil)
+    }
 }

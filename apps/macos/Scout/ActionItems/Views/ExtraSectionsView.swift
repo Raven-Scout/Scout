@@ -32,12 +32,9 @@ struct ExtraSectionsView: View {
                     withMotion(.easeInOut(duration: 0.15)) { isOpen.toggle() }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(Self.title(day: day, today: today))
-                            .font(DS.font(.label, weight: .medium))
-                            .foregroundStyle(DS.Ink.p2)
-                        Text(sections.count == 1 ? "1 section" : "\(sections.count) sections")
-                            .font(DS.font(.caption, .mono, weight: .medium))
-                            .foregroundStyle(DS.Ink.p4)
+                        SectionHeading(title: Self.title(day: day, today: today),
+                                       count: sections.count == 1 ? "1 section" : "\(sections.count) sections",
+                                       style: .plain)
                         Spacer(minLength: 0)
                         Text(Self.caption)
                             .font(DS.font(.caption))

@@ -32,7 +32,9 @@ struct MeetingRowView: View {
                     .frame(width: 96, alignment: .leading)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 0) {
-                    // One step under the Daily Briefing's row title, as the prototype's 15.5 under its 17.
+                    // The prototype's 15.5 under its series name's 17 (0.91): `.body` under the series'
+                    // `.headline` (13:15, 0.87) is the nearest pair the scale has; `.headline` under `.title`
+                    // (15:18) is 0.83, and the scale has no size between 13 and 15.
                     Text(title)
                         .dsFont(.body, .serif, weight: .medium)
                         .foregroundStyle(DS.Ink.p1)

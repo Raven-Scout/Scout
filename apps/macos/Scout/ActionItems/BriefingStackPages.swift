@@ -52,6 +52,14 @@ struct BriefingStackPages {
                          })
     }
 
+    /// The view holding the stack went for good (a sidebar switch): every meeting page's editor is let go of as
+    /// when its page leaves the stack, its text saved and a save that fails told (`MeetingEditors.keep`). The
+    /// returned task ends when the saves have.
+    @discardableResult
+    static func stackGone(editors: MeetingEditors) -> Task<Void, Never> {
+        editors.keep(pages: [])
+    }
+
     /// After a stack change: a page that left the stack takes its drafts with it (one re-normalised in place
     /// keeps them), a meeting page that left has its file saved and its editor dropped, and a page that
     /// replaced another has the page slot's holder take the keys until it does. True while a page shows.

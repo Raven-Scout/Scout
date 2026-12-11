@@ -7,8 +7,9 @@ import SwiftUI
 /// page opens over it on the same stack.
 ///
 /// The catalog is read off the main actor (`MeetingsCatalog.load`) when the page appears, whenever the Knowledge
-/// Base's watcher scans and when the app comes back to the front, the meeting page's own signals. The list
-/// stays as it is while it reloads, and the space and "Show all" stay as picked.
+/// Base's watcher scans (while the list shows; once on coming back to it from a page), when the app comes back to
+/// the front and when the day changes (`DayTick`). The list stays as it is while it reloads, and the space and
+/// "Show all" stay as picked.
 struct MeetingsView: View {
     let scoutDirectory: URL
     /// Bumped when something asks for Meetings, so it closes the pages open over its list.
@@ -22,7 +23,8 @@ struct MeetingsView: View {
     static let noFilesLine = "No meeting files in this series yet."
 
     @EnvironmentObject private var knowledgeBase: KnowledgeBaseService
-    @EnvironmentObject private var docService: ActionItemsDocumentService
+    /// The day changes at midnight: "Today" and the reload follow it.
+    @ObservedObject private var dayTick: DayTick
     /// The window's: opens a note on the Knowledge Base page.
     @Environment(\.openKBNote) private var openKBNote
     @Environment(\.calendar) private var calendar
@@ -36,8 +38,12 @@ struct MeetingsView: View {
     @State private var space: String?
     /// Series (`Series.id`) showing every meeting, not only the newest ten.
     @State private var showingAll: Set<String> = []
-    /// Series opened or shut by hand; the others are open when they have a meeting today.
-    @State private var folded: [String: Bool] = [:]
+    /// Whether a series was opened (true) or shut (false) by hand, by `Series.id`; one not in here is open when
+    /// it has a meeting today.
+    @State private var openByHand: [String: Bool] = [:]
+    /// The index generation the list last read at, held while a page is on top: the list under a page is not
+    /// read again on every scan, only once when it shows again. Nil: the list shows and follows the index.
+    @State private var heldGeneration: Int?
     @State private var stack: BriefingStack
     @State private var drafts = PageDrafts()
     @State private var editors = MeetingEditors()
@@ -47,10 +53,11 @@ struct MeetingsView: View {
     @State private var cursor: String?
 
     init(scoutDirectory: URL, startingRoute: BriefingRoute? = nil, homeRequest: Int,
-         now: @escaping () -> Date = { ActionItemsDay.today() }) {
+         now: @escaping () -> Date = { ActionItemsDay.today() }, dayTick: DayTick = .shared) {
         self.scoutDirectory = scoutDirectory
         self.homeRequest = homeRequest
         self.now = now
+        _dayTick = ObservedObject(wrappedValue: dayTick)
         var stack = BriefingStack()
         if let startingRoute {
             stack.push(startingRoute, resolveMeeting: ActionItemsView.meetingResolver(scoutDirectory))
@@ -98,6 +105,13 @@ struct MeetingsView: View {
         MeetingRef(target: meeting.path, name: series.name, time: meeting.summary?.time, status: nil)
     }
 
+    /// The space switch's pick after a reload: kept while the vault still has it among two spaces or more, else
+    /// All (nil).
+    nonisolated static func keptSpace(_ space: String?, in spaces: [String]) -> String? {
+        guard let space, spaces.count >= 2, spaces.contains(space) else { return nil }
+        return space
+    }
+
     nonisolated enum RowPlace: Sendable { case today, series }
 
     /// A row's identity in the list (and for tests): a meeting of today shows twice, under Today and its series.
@@ -124,11 +138,22 @@ struct MeetingsView: View {
         }
         // The page slot's key holder, outside the page's `.id`: Esc between one page and the next goes Back.
         .background { PageSlotHolder(holder: pageSlotHolder) { if stack.top != nil { stack.back() } } }
-        .onAppear { knowledgeBase.load() }
-        .task(id: LoadKey(generation: knowledgeBase.indexGeneration, activation: activations, today: today)) {
+        .onAppear {
+            // Opened with a page on top: the list under it holds this generation (`stackChanged`).
+            if stack.top != nil { heldGeneration = knowledgeBase.indexGeneration }
+            knowledgeBase.load()
+        }
+        // The holder's editors are let go of when the page goes for good (a sidebar switch), as when their pages
+        // leave the stack: saved, and a failed save is told.
+        .onDisappear { BriefingStackPages.stackGone(editors: editors) }
+        .task(id: LoadKey(generation: heldGeneration ?? knowledgeBase.indexGeneration, activation: activations,
+                          today: today)) {
             // A cancelled read gives nil: the list keeps what it shows.
             guard let read = await MeetingsCatalog.load(scoutDirectory: scoutDirectory, today: today) else { return }
-            catalog = read
+            if read != catalog { catalog = read }
+        }
+        .onChange(of: catalog?.spaces) { _, spaces in
+            if let spaces { space = Self.keptSpace(space, in: spaces) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             activations += 1
@@ -182,19 +207,19 @@ struct MeetingsView: View {
 
     /// The space the list shows: the one picked while the vault still has it and two spaces or more.
     private func shownSpace(_ catalog: MeetingsCatalog) -> String? {
-        guard let space, catalog.spaces.count >= 2, catalog.spaces.contains(space) else { return nil }
-        return space
+        Self.keptSpace(space, in: catalog.spaces)
     }
 
     private func isOpen(_ series: MeetingsCatalog.Series) -> Bool {
-        folded[series.id] ?? series.meetings.contains { $0.date == today }
+        openByHand[series.id] ?? series.meetings.contains { $0.date == today }
     }
 
-    /// One drawn row: where it sits, its meeting and its series.
+    /// One drawn row: where it sits, its meeting and its series, and its when column.
     private struct Row {
         let id: String
         let meeting: MeetingsCatalog.Meeting
         let series: MeetingsCatalog.Series
+        let when: String
     }
 
     /// The series of each meeting of today, by its space and slug.
@@ -205,14 +230,15 @@ struct MeetingsView: View {
     private func todayRows(_ catalog: MeetingsCatalog, space: String?) -> [Row] {
         Self.filtered(catalog, space: space).today.compactMap { meeting in
             seriesOf(meeting, in: catalog).map {
-                Row(id: Self.rowIdentifier(.today, path: meeting.path), meeting: meeting, series: $0)
+                Row(id: Self.rowIdentifier(.today, path: meeting.path), meeting: meeting, series: $0,
+                    when: meeting.summary?.time ?? "Today")
             }
         }
     }
 
     private func seriesRows(_ series: MeetingsCatalog.Series) -> [Row] {
         Self.shown(series, showAll: showingAll.contains(series.id)).map {
-            Row(id: Self.rowIdentifier(.series, path: $0.path), meeting: $0, series: series)
+            Row(id: Self.rowIdentifier(.series, path: $0.path), meeting: $0, series: series, when: when($0))
         }
     }
 
@@ -240,7 +266,7 @@ struct MeetingsView: View {
                 when: listOwnsKeys,
                 ids: { navigableRows.map(\.id) },
                 selection: $cursor,
-                announce: { id in navigableRows.first { $0.id == id }?.series.name }
+                announce: { id in navigableRows.first { $0.id == id }.map { "\($0.series.name), \($0.when)" } }
             ) { id in
                 proxy.scrollTo(id)
             }
@@ -295,17 +321,8 @@ struct MeetingsView: View {
 
     /// The prototype's `h2.sh`: an uppercase label with its count.
     private func sectionHeader(_ title: String, count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Text(title.uppercased())
-                .font(DS.font(.label, weight: .semibold))
-                .tracking(0.06 * 12)
-                .foregroundStyle(DS.Ink.p2)
-                .accessibilityAddTraits(.isHeader)
-            Text("\(count)")
-                .font(DS.font(.caption, .mono, weight: .medium))
-                .foregroundStyle(DS.Ink.p4)
-        }
-        .padding(.bottom, 8)
+        SectionHeading(title: title, count: "\(count)", isHeader: true)
+            .padding(.bottom, 8)
     }
 
     /// The prototype's `.empty`.
@@ -325,7 +342,7 @@ struct MeetingsView: View {
             if rows.isEmpty {
                 emptyLine(Self.noneTodayLine)
             } else {
-                rowList(rows, ringed: ringed) { $0.meeting.summary?.time ?? "Today" }
+                rowList(rows, ringed: ringed)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .editorialCard(padding: 0, cornerRadius: 12)
             }
@@ -349,7 +366,7 @@ struct MeetingsView: View {
         let rows = open ? seriesRows(series) : []
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                withMotion(.easeInOut(duration: 0.15)) { folded[series.id] = !open }
+                withMotion(.easeInOut(duration: 0.15)) { openByHand[series.id] = !open }
             } label: {
                 seriesHead(series, open: open)
             }
@@ -361,7 +378,7 @@ struct MeetingsView: View {
                     if rows.isEmpty {
                         emptyLine(Self.noFilesLine)
                     } else {
-                        rowList(rows, ringed: ringed) { when($0.meeting) }
+                        rowList(rows, ringed: ringed)
                     }
                     if series.meetings.count > rows.count {
                         Button("Show all \(series.meetings.count)") {
@@ -370,8 +387,9 @@ struct MeetingsView: View {
                         .buttonStyle(.ds(.quiet, size: .small))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .overlay(alignment: .top) { EditorialRule() }
+                        // Across the card, as the rules between rows.
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .top) { EditorialRule() }
                     }
                 }
                 .overlay(alignment: .top) { EditorialRule() }
@@ -423,15 +441,15 @@ struct MeetingsView: View {
     }
 
     /// Rows on one surface, a hairline between two (the prototype's `.list`).
-    private func rowList(_ rows: [Row], ringed: String?, when: @escaping (Row) -> String) -> some View {
+    private func rowList(_ rows: [Row], ringed: String?) -> some View {
         let first = rows.first?.id
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(rows, id: \.id) { row in
-                MeetingRowView(when: when(row), title: row.series.name, space: row.meeting.space,
+                MeetingRowView(when: row.when, title: row.series.name, space: row.meeting.space,
                                tags: Self.rowTags(row.meeting, today: today),
                                isCursor: cursor == row.id, isRinged: ringed == row.id, identifier: row.id) {
+                    // The cursor row on Back; the list takes the keys back then (`stackChanged`).
                     cursor = row.id
-                    listFocused = true
                     open(row)
                 }
                 .id(row.id)
@@ -473,8 +491,8 @@ struct MeetingsView: View {
         ) { _ in nil }
         switch route {
         case .meeting(let meeting):
-            stackPages.meetingPage(meeting, route: route, today: today, crumbs: crumbs,
-                                   railRows: ActionItemsView.meetingRows(railSections))
+            // No Status: it shows only on a page opened from the Daily Briefing's rail row (Decision 14).
+            stackPages.meetingPage(meeting, route: route, today: today, crumbs: crumbs, railRows: [])
         case .note(let target):
             stackPages.notePage(target, crumbs: crumbs)
         case .item, .digest:
@@ -483,14 +501,16 @@ struct MeetingsView: View {
         }
     }
 
-    /// The day the Daily Briefing has read, for a meeting page's Status from its row.
-    private var railSections: [ActionSection]? {
-        if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
-    }
-
     /// The pages' drafts, editors and keys, as on every page stack; the last page closed puts the keys back on
     /// the list, its cursor on the row it was opened from.
     private func stackChanged(from old: BriefingStack, to new: BriefingStack) {
+        // The list under a page holds the generation it read at; shown again, it follows (and reads once if
+        // the index moved meanwhile).
+        if new.top == nil {
+            heldGeneration = nil
+        } else if heldGeneration == nil {
+            heldGeneration = knowledgeBase.indexGeneration
+        }
         if BriefingStackPages.stackChanged(from: old, to: new, drafts: drafts, editors: editors,
                                            holder: pageSlotHolder) {
             return

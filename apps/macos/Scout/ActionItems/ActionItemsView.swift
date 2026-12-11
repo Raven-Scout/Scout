@@ -149,7 +149,11 @@ struct ActionItemsView: View {
         // The context's closures read this view's state, so they hold the `@State` box that holds `writes`:
         // a cycle until the context goes. Only the whole view going clears it; a page pushed over the list
         // keeps it, and the pages share it.
-        .onDisappear { writes.context = nil }
+        .onDisappear {
+            writes.context = nil
+            // Its meeting pages' editors save as when their pages leave the stack (`BriefingStackPages`).
+            BriefingStackPages.stackGone(editors: meetingEditors)
+        }
         // Opening the page with the check failed tries it once more.
         .task {
             if !envCheck.result.ok { await envCheck.recheck?() }

@@ -61,12 +61,12 @@ struct MeetingsPageRenderTests {
         return vault
     }
 
-    private func view(_ vault: SmokeVault, route: BriefingRoute? = nil) -> some View {
+    private func view(_ vault: SmokeVault, route: BriefingRoute? = nil, now: @escaping () -> Date = { Self.now },
+                      dayTick: DayTick = .shared) -> some View {
         MeetingsView(scoutDirectory: vault.state.scoutDirectory, startingRoute: route, homeRequest: 0,
-                     now: { Self.now })
+                     now: now, dayTick: dayTick)
             .environment(\.locale, Locale(identifier: "en_US"))
             .environment(\.calendar, Self.calendar)
-            .environmentObject(vault.state.actionItemsDocumentService)
             .environmentObject(vault.state.vaultUndo)
             .environmentObject(vault.state.knowledgeBaseService)
             .environmentObject(vault.state.knowledgeBaseWriterBox)
@@ -79,6 +79,9 @@ struct MeetingsPageRenderTests {
         defer { tree.close() }
         return await tree.nodes(until: condition, timeout: .seconds(10))
     }
+
+    /// The clock a test moves: `now` reads it.
+    private final class Clock { var date = MeetingsPageRenderTests.now }
 
     private func dump(_ nodes: [AccessibilityTree.Node]) -> String { nodes.map(\.description).joined(separator: "\n") }
 
@@ -138,6 +141,53 @@ struct MeetingsPageRenderTests {
         let nodes = await nodes(vault) { $0.shows("No tracked meetings in this space today.") }
         #expect(nodes.shows("No tracked meetings in this space today."), "\(dump(nodes))")
         #expect(nodes.shows("SERIES"), "\(dump(nodes))")
+    }
+
+    /// Status is the rail row's (Decision 14): a meeting page opened here shows none, even while the window's
+    /// Daily Briefing holds today's file with a Meetings row whose Prep link opens this meeting.
+    @Test func aMeetingPageFromMeetingsShowsNoStatus() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let day = "# Day\n\n## 📅 Meetings\n\n| Time | Meeting | Prep | Status |\n|------|---------|------|--------|\n"
+            + "| 09:30 | Platform standup | [[platform-standup/2026-12-08|prep]] | in progress |\n"
+        try day.write(to: vault.state.actionItemsDirectory.appendingPathComponent("action-items-2026-12-08.md"),
+                      atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: Self.now)
+        guard case .loaded(let doc) = vault.state.actionItemsDocumentService.state else {
+            Issue.record("the day did not load"); return
+        }
+        #expect(!ActionItemsView.meetingRows(doc.sections).isEmpty, "the day has no Meetings row")
+        let path = "knowledge-base/work/meetings/platform-standup/2026-12-08.md"
+        let ref = MeetingRef(target: path, name: "Platform standup", time: "09:30", status: nil)
+        // As in the window: the Daily Briefing's document is in the environment.
+        let tree = await LiveAccessibilityTree(
+            view(vault, route: .meeting(ref)).environmentObject(vault.state.actionItemsDocumentService),
+            size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        let nodes = await tree.nodes(until: { $0.shows("Suggested Talking Points") }, timeout: .seconds(10))
+        let dump = dump(nodes)
+        #expect(nodes.shows("Suggested Talking Points"), "\(dump)")
+        #expect(!nodes.shows("in progress"), "the rail row's Status leaked:\n\(dump)")
+        #expect(!nodes.shows("Status"), "\(dump)")
+    }
+
+    /// At midnight (`DayTick`) today moves: yesterday's meetings leave Today (and their series, with no meeting
+    /// today any more, shut).
+    @Test func todayFollowsTheDay() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let clock = Clock()
+        let center = NotificationCenter()
+        let tree = await LiveAccessibilityTree(view(vault, now: { clock.date }, dayTick: DayTick(center: center)),
+                                               size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        let before = await tree.nodes(until: { $0.shows("Today 09:30") }, timeout: .seconds(10))
+        #expect(before.shows("Today 09:30"), "\(dump(before))")
+        clock.date = Self.now.addingTimeInterval(24 * 3600)
+        center.post(name: .NSCalendarDayChanged, object: nil)
+        let after = await tree.nodes(until: { $0.shows(MeetingsView.noneTodayLine) }, timeout: .seconds(10))
+        let dump = dump(after)
+        #expect(after.shows(MeetingsView.noneTodayLine), "\(dump)")
+        #expect(!after.shows("Today 09:30"), "\(dump)")
+        #expect(!after.shows("Today 11:00"), "\(dump)")
     }
 
     @Test func aMeetingPageFromMeetingsHasItsOwnCrumbs() async throws {

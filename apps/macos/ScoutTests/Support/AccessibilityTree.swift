@@ -151,8 +151,9 @@ enum AccessibilityTree {
         // its selector.
         let press = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
         guard element.responds(to: press) else { return false }
-        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
-        return unsafeBitCast(element.method(for: press), to: Press.self)(element, press)
+        // `- (BOOL)accessibilityPerformPress`: an Objective-C BOOL comes back.
+        typealias Press = @convention(c) (AnyObject, Selector) -> ObjCBool
+        return unsafeBitCast(element.method(for: press), to: Press.self)(element, press).boolValue
     }
 
     fileprivate static func collect(_ element: Any, into out: inout [Node], depth: Int) {

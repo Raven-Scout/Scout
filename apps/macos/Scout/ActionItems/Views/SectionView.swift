@@ -226,16 +226,8 @@ struct SectionView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             marker
                 .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4 }
-            Text(section.title.uppercased())
-                .font(DS.font(.label, weight: .semibold))
-                .tracking(0.06 * 12)   // the prototype's `h2.sh`: letter-spacing 0.06em
-                .foregroundStyle(DS.Ink.p2)
-                .glossaryHelp(ifAny: Self.glossaryTerm(for: section))
-            if let count = ListFolding.count(in: section) {
-                Text("\(count)")
-                    .font(DS.font(.caption, .mono, weight: .medium))
-                    .foregroundStyle(DS.Ink.p4)
-            }
+            SectionHeading(title: section.title, count: ListFolding.count(in: section).map { "\($0)" },
+                           help: Self.glossaryTerm(for: section))
             Spacer(minLength: 0)
             if let hint {
                 Text(hint)
