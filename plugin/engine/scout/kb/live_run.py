@@ -836,6 +836,62 @@ RUN_SCRIPT_RUN = "run_script_run"
 # records every time (DENY_UNRESOLVED_READS denies it).
 VAULT_SCRIPT_RUN = "vault_script_run"
 SCRIPT_AFTER = "script_after"
+# An operand of a program no read model covers (raw_read.unmodelled_program): it may read it, so the gate denies
+# one that is a path in the KB that is there (a folder or a note); a path it can't work out is left alone.
+UNMODELLED = "unmodelled"
+# Where the system's own programs are: a command word in one of them is that program, judged by its name.
+_SYSTEM_BIN = re.compile(r"^/(?:usr/(?:local/)?)?s?bin/[^/]+$|^/opt/homebrew/s?bin/[^/]+$|^/usr/libexec/[^/]+$")
+
+
+# A call in an interpreter's program text that hands a string to a shell (or runs code): Python's os.system/popen,
+# subprocess, exec; perl's system/exec/qx; Ruby's system/spawn/%x/IO.popen/Open3; node's child_process; PHP's
+# shell_exec/passthru/proc_open; Lua's os.execute/io.popen; R's system/shell/pipe; awk's system(). One pattern for
+# every language, matched wide: it only ever counts together with a shell expansion in the same word
+# (_expanded_spawn). awk's pipes (`"cmd" | getline`, `print | "cmd"`, `|&`) count for awk only: a `|` after
+# Python's print is a set union or a bitwise or.
+_SPAWNS = re.compile(
+    r"(?<![\w$])(?:system2?|exec\w*|spawn\w*|popen\w*|shell_exec|passthru|proc_open|getoutput|getstatusoutput"
+    r"|check_output|check_call|Popen|execute|shell|pipe|qx|eval)\b|\bsubprocess\b|\bchild_process\b|\bOpen3\b|%x"
+    r"|\\`"
+)
+_AWK_SPAWNS = re.compile(r"\|\s*getline|\|&|\bprintf?\b[^;}]*\|")
+# What the shell expands inside double quotes: `$NAME`, `${…}`, `$(…)`, `$1`, `$@`…, and a backtick.
+_LIVE_EXPANSION = re.compile(r"\$[A-Za-z_{(0-9@*#?!$-]|`")
+
+
+def _live_expansion(word: str) -> bool:
+    """Whether a shielded word (_shield_quoted) holds an expansion the shell fills in: one no backslash escapes."""
+    for m in _LIVE_EXPANSION.finditer(word):
+        slashes = len(word[: m.start()]) - len(word[: m.start()].rstrip("\\"))
+        if slashes % 2 == 0:
+            return True
+    return False
+
+
+def _expanded_spawn(name: str, args: list[str]) -> bool:
+    """Whether an interpreter's program (python, perl, ruby, node, php, lua, R, awk…) hands the shell, or runs as
+    code, text the shell filled in first: a word that holds both a live expansion (`$v`, `$(…)`, a backtick, in
+    double quotes or none) and a call that spawns a shell (_SPAWNS). `v='; cat note'; python3 -c "import os;
+    os.system('echo $v')"` runs `cat note`, and the gate never sees that command: denied as BUILT_COMMAND. In single
+    quotes the program gets `$v` as written, and the shell it starts expands it without running what it holds."""
+    from scout.kb import raw_read
+    from scout.kb.program_reads import INTERPRETER
+
+    program = raw_read.program_name(name)
+    awk = re.fullmatch(r"g?awk|mawk|nawk", program) is not None
+    if not (awk or INTERPRETER.fullmatch(program) or re.fullmatch(r"perl[0-9.]*", program)):
+        return False
+    spawns = [_SPAWNS, _AWK_SPAWNS] if awk else [_SPAWNS]
+    return any(_live_expansion(w) and any(p.search(_unshield(w)) for p in spawns) for w in args)
+
+
+def _script_word(word: str) -> bool:
+    """Whether a command word runs a file by its path (`./scripts/x.sh`, `/tmp/y.py`) rather than a program by
+    name: a script, whose operands follow the script policy (SCRIPT_OPERAND), not UNMODELLED's."""
+    plain = _unshield(word)
+    return "/" in plain and _SYSTEM_BIN.match(plain) is None
+
+
 # What a lister prints (`$(find .)`, `rg --files | while read f`): paths under the folders it lists, so a reader
 # handed one reads below them. `$__scout_list_N__` names entry N of _STATE["lists"] (those folders); anything but
 # a reader's judge (a write, a secret check) sees an unknown variable, as for SUBST.
@@ -2087,7 +2143,7 @@ _STATE: dict[str, Any] = {
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
-    "procsubs": [], "fed_group": None,
+    "procsubs": [], "fed_group": None, "no_program": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin.
@@ -2700,6 +2756,22 @@ def _kb_read(
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
         if name.startswith("python") and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
             targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)
+        if _expanded_spawn(name, stripped.words[1:]):
+            targets.append(("", cwd, BUILT_COMMAND))  # `python3 -c "os.system('echo $v')"`: the shell fills it in
+        if (
+            not _STATE["no_program"]  # `$((i * 2))`: arithmetic, a pattern or a test, not a program's name
+            and stripped.words[0] not in _STATE["functions"]  # `f(){ …; }; f x`: its body is judged on its own
+            and raw_read.unmodelled_program(name)
+            and not _script_word(stripped.words[0])
+        ):
+            # A program no read model covers may read any operand it is given (`aa archive -d knowledge-base`):
+            # each word, and the value of each `--opt=value`, is judged as a path it may read (UNMODELLED).
+            where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+            for word in stripped.words[1:]:
+                value = word.split("=", 1)[1] if "=" in word else None
+                for part in (word, value):
+                    if part and not part.startswith("-"):
+                        targets.append((part, where, UNMODELLED))
         scoutctl = _scoutctl_args(name, stripped.words[1:])
         loads = _python_scout_reads(name, stripped.words[1:], programs or [])
         if scoutctl is not None or loads is not None:  # `scoutctl lab standing set t --file knowledge-base/x.md`
@@ -8904,6 +8976,7 @@ def run_escape(
         )  # fmt: skip
         _STATE.update(
             checked=0,
+            no_program=False,
             secrets=0,
             reads=0,
             literal=0,
@@ -9344,9 +9417,11 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         for words_, literal_ in [] if isinstance(variants, str) else variants:
             if _KB_READ is not None:
                 _record_listed_reads(words_, fed)
+            _STATE["no_program"] = skip  # its first word names no program: no UNMODELLED operands (_kb_read)
             found = _segment_escape(
                 words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
             )
+            _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
                 found = _path_word_form(words_)
             if resolved is words and words_ is not words:

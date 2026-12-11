@@ -361,7 +361,9 @@ def _deny_unresolved(form: str) -> str:
 # command the gate can't follow) may be a KB note. True denies it, as a write of one is (#637 round 3). Off for
 # now: in a replay of real runs every such read was a false deny (most read the engine checkout), so each is
 # allowed and recorded as a `kb_read_gate.unresolved_read` event with its categories (UNRESOLVED_CATEGORIES)
-# until there's data to decide on. The KB reads the gate can work out are denied either way.
+# until there's data to decide on. The KB reads the gate can work out are denied either way, the operands of a
+# program it has no read model for included (live_run.UNMODELLED: in a replay of 50 runs, turning this switch on
+# denied 266 calls in 43 runs; judging those operands denied none).
 DENY_UNRESOLVED_READS = False
 # A run's interpreter program (python, ruby, node, php, perl…) that reads a KB note and writes only into the KB: an
 # edit in place (read the note, change it, write it back; `ruby -i -pe`, `perl -pi -e`). True denies it as the read
@@ -802,6 +804,7 @@ def _decide_bash(
         SCRIPT_PLAIN,
         SCRIPT_TEXT,
         TRUSTED_SCRIPT,
+        UNMODELLED,
         UNRESOLVED_READ,
         VAULT_SCRIPT_RUN,
         denied_word,
@@ -1091,6 +1094,8 @@ def _decide_bash(
                 return KB_READ
             unresolved.add(SCRIPT_KB_OPERAND)
             return None
+        if how == UNMODELLED:  # an operand of a program no read model covers (live_run.UNMODELLED)
+            return _unmodelled_operand(target)
         if how == SCRIPT_TEXT:  # a run script's text, to judge as the program it is (live_run.SCRIPT_TEXT)
             return _script_text(target)
         if how == MODULE:  # a module a Python program imports, in a folder Python looks in (live_run.MODULE)
@@ -1124,6 +1129,22 @@ def _decide_bash(
                 if how != "file" or not os.path.isdir(here):
                     return KB_READ
             elif how == "covers" and (rel == "." or any(d.startswith(rel + "/") for d in KB_DIRS)):
+                return KB_READ
+        return None
+
+    def _unmodelled_operand(target: str | None) -> str | None:
+        """KB_READ when an operand of a program no read model covers is a KB folder or note that is there (after
+        its glob): the program may read it (`aa archive -d knowledge-base`, `hdiutil create -srcfolder …`). A path
+        that isn't there yet is one it may make, and one the gate can't work out is left alone: both allowed."""
+        if target is None:
+            return None
+        targets = globs(target)
+        if targets is None:
+            return hook_paths.TOO_MANY
+        for one in targets:
+            here = paths.resolve_path(one)
+            rel = _vault_rel(vault, here)
+            if rel is not None and rel != "." and is_kb_path(rel) and os.path.lexists(here):
                 return KB_READ
         return None
 

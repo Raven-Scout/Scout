@@ -1524,6 +1524,46 @@ class _Scan:
             return False
         return all(("r" not in v.text and not ("a" in v.text and "+" in v.text)) for v in values)
 
+    def _given(self, args: list[tuple[int, int]], index: int, keyword: str) -> list[_Value] | None:
+        """What a call's argument ``keyword=``, else its positional ``index``, can spell as a path; None when the
+        call doesn't give it (the callee's default)."""
+        for x, y in args:
+            m = re.match(rf"\s*{keyword}\s*=(?!=)\s*", self.masked[x:y])
+            if m is not None:
+                return self.values(x + m.end(), y)
+        positional = [(x, y) for x, y in args if not re.match(r"\s*\*{0,2}\w+\s*=(?!=)", self.masked[x:y])]
+        if any(self.masked[x:y].lstrip().startswith("*") for x, y in args):
+            return [_BUILT]  # `make_archive(*a)`, `**kw`: arguments it builds
+        return self.values(*positional[index]) if index < len(positional) else None
+
+    def _archived_trees(self) -> list[_Value]:
+        """The folders a Python program archives whole, each read as a copy's source is (all of it): the tree
+        ``shutil.make_archive(base, fmt, root_dir, base_dir)`` packs (``root_dir/base_dir``; both default to the
+        folder it runs in), and what a ``tarfile`` archive's ``.add(name)`` adds (recursive unless
+        ``recursive=False``). A file named in the KB is judged either way; this is for a folder that holds it
+        (``"."``, ``".."``, ``action-items``), as ``tar -czf x .`` and ``shutil.copytree(".", …)`` are."""
+        trees: list[_Value] = []
+        for _start, end in self._heads(r"\bshutil\.make_archive|(?<![\w.])make_archive"):
+            args = self._call_args(end)
+            if args is None:
+                trees.append(_BUILT)
+                continue
+            roots = self._given(args, 2, "root_dir") or [_Value("lit", ".")]
+            bases = self._given(args, 3, "base_dir") or [_Value("lit", ".")]
+            for root in roots:
+                for base in bases:
+                    if base.kind == "lit" and base.text.startswith("/"):
+                        trees.append(base)  # an absolute base_dir: os.path.join drops root_dir
+                    else:
+                        trees.append(_join([root, base], "/") if base.text not in ("", ".") else root)
+        if re.search(r"\btarfile\b", self.masked):
+            for m in re.finditer(r"\.add\s*\(", self.masked):
+                args = self.args(m.end() - 1)
+                if re.search(r"\brecursive\s*=\s*False\b", self.masked[m.end() : _close(self.masked, m.end() - 1)]):
+                    continue  # the name only: a folder's entry, none of what it holds
+                trees += self._given(args, 0, "name") or [_BUILT]
+        return trees
+
     def _path_args(self, args: list[tuple[int, int]], index: int) -> list[_Value]:
         positional = [(x, y) for x, y in args if not re.match(r"\s*:?\w+\s*(?:=(?!=)|:(?!:))", self.masked[x:y])]
         if index >= len(positional):
@@ -1640,6 +1680,8 @@ class _Scan:
                 sources = self._path_args(args, src)
                 copied += sources
                 out.copies += [(s.text, d.text) for s in sources for d in landed if s.kind == d.kind == "lit"]
+        if self.lang == "python":
+            copied += self._archived_trees()  # an archive of a folder reads all of it, as a copy of it does
         for head, target, link in _SYMLINKS[self.lang]:
             for _start, end in self._heads(head):
                 args = self._call_args(end)
