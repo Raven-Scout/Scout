@@ -196,6 +196,22 @@ SINKS = [
     f'{HIDE}. /dev/stdin <<< "echo $v"',
     # A15: env -S puts a value into the command it splits out
     f"export {HIDE}env -S 'sh -c \"echo ${{v}}\"'",
+    # R1 (review round 2): `((` that doesn't close as arithmetic is nested subshells, whose commands run
+    f"v='; {READ}'; ((eval \"echo $v\") )",
+    f"v='; {READ}'; if ((eval \"echo $v\") ); then :; fi",
+    # R2: an unquoted glob in a word the shell parses again puts in file names a run may have made
+    "eval echo docs/*",
+    "eval 'echo' docs/?.md",
+    "eval echo docs/[ab].md",
+    "echo echo docs/* | sh",
+    # R3: find, xargs and parallel put a file name or input line in place of `{}` (or -I's string) in a -c program
+    "find docs -type f -exec sh -c 'echo {}' \\;",
+    'find docs -type f -exec bash -c "echo {}" \\;',
+    "find docs -execdir sh -c 'cat {}' +",
+    "parallel sh -c 'echo {}' ::: docs/a.md",
+    # a shell's operand that may split into `-c` and a program, or a quoted one that may be `-c`
+    "f=$(ls docs | head -1); bash $f",
+    f'v=\'{READ}\'; f=-c; bash "$f" "$v"',
 ]
 
 
@@ -219,6 +235,10 @@ def test_the_prefilter_hands_each_to_python(command: str) -> None:
 # shell's arguments and reads eval's text, then reads the note they name; or a rule that judges what the command
 # writes or pipes. The walk names this form for them too.
 ALREADY_DENIED = [
+    "echo 'docs/x$(cat k*/p*/priya.md >&2)' | xargs -I{} sh -c 'echo {}'",  # R3: xargs input that isn't literal
+    "git ls-files | xargs -I{} sh -c 'echo {}'",  # R3: xargs' -I string in the program; the write rule denies first
+    "ls docs | xargs -I % sh -c 'echo %'",
+    "ls docs | xargs --replace=@@ bash -c 'echo @@'",
     f"touch 'docs/x$({READ})'; for f in docs/*; do bash -c \"echo $f\"; done",  # a file name from a glob
     f'{HIDE}{{ echo "echo $v"; }} | sh',  # a compound command's output
     f'{HIDE}echo "echo $v" | tee /dev/null | sh',  # through a command between
@@ -295,6 +315,20 @@ ALLOWED = [
     "msg='fix `x` in docs'; printf '%s\\n' \"$msg\"",
     "grep -c eval docs/a.md",
     "v='$(pwd)'; grep -n bash docs/a.md",
+    # arithmetic, a quoted glob, `{}` passed as an argument, and a script's path (a script file is #840's)
+    "((i++)); echo $i",
+    "(( n = $(wc -l < docs/a.md) + 1 ))",
+    "eval 'echo docs/*'",
+    "eval echo docs/\\*",
+    "find docs -type f -exec sh -c 'wc -l \"$1\"' _ {} \\;",
+    "find docs -name '*.md' -exec wc -l {} \\;",
+    "ls docs | xargs -I{} wc -l {}",
+    "echo docs/a.md | xargs -I{} sh -c 'wc -l {}'",  # xargs' input is literal text the gate reads
+    's=build; f=$(ls docs/$s.* | head -1); case $f in *.md) bash "$f";; esac',
+    'f=$(ls docs/*.md | head -1); bash "$f"',
+    'for f in docs/*.sh; do bash "$f"; done',
+    's=a; bash "docs/$s.sh"',
+    "s=a; bash docs/$s.sh",
 ]
 
 

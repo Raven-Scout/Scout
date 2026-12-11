@@ -279,8 +279,9 @@ def _deny_eval_text(form: str) -> str:
         f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
         "PWD or a file name from a glob, may hold code the gate never saw. Single-quote the program so the value "
         "stays data (`bash -c 'echo \"$v\"'`, `eval 'echo \"$v\"'`), pass the value as an argument "
-        "(`bash -c '…' _ \"$v\"`), quote the here-document's word (`<<'EOF'`), or spell any command out where it "
-        "runs."
+        "(`bash -c '…' _ \"$v\"`; behind find or xargs, `sh -c '…\"$1\"' _ {}`, never `{}` in the program), quote "
+        "a glob in `eval`'s words, quote a script's path (`bash \"$f\"`: unquoted, `$f` may split into `-c` and a "
+        "program), quote the here-document's word (`<<'EOF'`), or spell any command out where it runs."
     )
 
 

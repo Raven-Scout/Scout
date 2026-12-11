@@ -8819,6 +8819,20 @@ _EVAL_WORD = re.compile(r"(?<![\w-])eval(?![\w-])")
 # A head word that is a positional parameter (`"$@"`, `$1`, `${@[1]}`, `"$@[1]"`): a call's argument, which the
 # command-word rule judges (a top-level one is denied there; a function body's is filled in from its calls).
 _POSITIONAL_HEAD = re.compile(r'"?\$\{?[@*0-9]')
+# What an arithmetic command `(( … ))` may hold (:func:`_arithmetic_at`): no quote, `;`, backtick or backslash.
+_ARITHMETIC_TEXT = re.compile(r"[\w\s$+\-*/%<>=!&|^~?:,.\[\]#(){}]*")
+# A shell's first operand that can only be a script's path, never an option (`scripts/$s.sh`, `"docs/$f"`, `~/x`):
+# its first character is literal and no `-`. A script file is #840's.
+_SCRIPT_PATH_OPERAND = re.compile(r'"?[A-Za-z0-9_./~]')
+# A shell's first operand that is one quoted expansion (`"$f"`, `"${1}"`): one word, the script's path or an option
+# such as `-c`, so the words after it may be a program.
+_ONE_EXPANSION = re.compile(r'"\$(?:\{[A-Za-z_0-9]\w*\}|[A-Za-z_]\w*|[0-9])"')
+# What find, xargs and parallel put a file name or input line in place of in the words of the command they run.
+_FIND_RUNNERS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
+_ANY_TEXT = "\0any"
+# A text :func:`_eval_text_sink` takes apart: one that may expand something into code, an expansion, a glob, or a
+# program find, xargs or parallel puts text in.
+_MAY_SINK = re.compile(r"[$`*?\[]|\{\}|xargs|parallel", re.I)
 # A process substitution kept as one word by :func:`_simple_commands`: this mark, then its command.
 _PROCSUB = "\0procsub:"
 
@@ -8880,7 +8894,7 @@ def _simple_commands(shell: str) -> list[_Simple]:
                 k += 1
             k += 1
             continue
-        if at_head and word == "(" and glued(k, k + 1) and words[k + 1][1] == "(":
+        if at_head and word == "(" and glued(k, k + 1) and words[k + 1][1] == "(" and _arithmetic_at(shell, at):
             end = _closing(shell, at)  # `(( … ))`: arithmetic, #1017's
             while k < len(words) and words[k][0] < end:
                 k += 1
@@ -8930,6 +8944,19 @@ def _simple_commands(shell: str) -> list[_Simple]:
         last_word = _plain_word(word) or word
         k += 1
     return [c for c in commands if c.words or c.herestrings or c.heredocs or c.stdin_subs]
+
+
+def _arithmetic_at(shell: str, at: int) -> bool:
+    """Whether the `((` at ``at`` in ``shell`` is an arithmetic command: it closes with a glued `))` and holds only
+    what arithmetic can (:data:`_ARITHMETIC_TEXT`), with no two words side by side. Otherwise bash and zsh read it as
+    nested subshells (`((eval "echo $v") )`), whose commands count."""
+    end = _closing(shell, at)
+    inner = shell[at + 2 : end - 2]
+    return (
+        shell[end - 2 : end] == "))"
+        and _ARITHMETIC_TEXT.fullmatch(inner) is not None
+        and not re.search(r"[\w\]}]\s+[\w$]", inner)
+    )
 
 
 def _stdin_sinks(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[str, str]]:
@@ -9056,27 +9083,84 @@ def _code_words(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[
         at = _shell_script_at([p if p is not None else "\0" for p in plains], shell)
         if at is not None:
             out.append((rest[at], "word"))
+            replaced = _replace_strings(words[:k])
+            if any(r == _ANY_TEXT or r in rest[at] for r in replaced) and not _literal_input(command, words[:k]):
+                out.append(("", "deny"))  # `find … -exec sh -c 'echo {}' \;`: a file name put into the program
             continue
         if _program(plain) not in _SHELLS or k != i:
             continue  # a program by its path reads its stdin as it likes; a shell named later is an argument
         first = next((j for j, p in enumerate(plains) if p is None or not p.startswith(("-", "+"))), None)
         if first is not None and rest[first].startswith(_PROCSUB):
             out += _procsub_sinks(rest[first][len(_PROCSUB) :]) + _stdin_sinks(command, bodies)
-        elif first is not None and plains[first] is None or any(p is None for p in plains[: first or 0]):
-            out += [(w, "word") for w in rest] + _stdin_sinks(command, bodies)  # `bash $'-c' …`, `bash "$s"`
+        elif any(p is None for p in plains[: first or 0]):
+            out += [(w, "word") for w in rest] + _stdin_sinks(command, bodies)  # `bash $'-c' …`
+        elif first is not None and plains[first] is None:
+            operand = rest[first]
+            if _ONE_EXPANSION.fullmatch(operand):  # `bash "$f" …`: a script, or `-c` and a program after it
+                out += [(w, "word") for w in rest[first + 1 :]] + _stdin_sinks(command, bodies)
+            elif not _SCRIPT_PATH_OPERAND.match(operand):  # `bash $f`: may split into `-c` and a program
+                out += [(w, "word") for w in rest] + _stdin_sinks(command, bodies)
         elif _stdin_args_at([p or "" for p in plains], shell) is not None:
             out += _stdin_sinks(command, bodies)
     return out
 
 
-def _sink_expansions(text: str, *, body: bool = False) -> tuple[set[str], bool]:
+def _literal_input(command: _Simple, words: list[str]) -> bool:
+    """Whether what xargs (among ``words``, the words before a shell in ``command``) puts in place of its replacement
+    string is known: no find or parallel there, and the pipe into the command starts with an ``echo`` or ``printf``
+    of plain literal words (:data:`_SAFE_PIECE`), nothing else feeding it (``echo docs/a.md | xargs -I{} sh -c
+    '… {}'``)."""
+    plains = [_plain_word(w) for w in words]
+    if any(p in _FIND_RUNNERS or (p is not None and _program(p) == "parallel") for p in plains):
+        return False
+    feeder = command.feeder
+    if feeder is None or command.fed_by_compound or feeder.feeder is not None or feeder.fed_by_compound:
+        return False
+    if feeder.herestrings or feeder.heredocs or feeder.stdin_subs or command.herestrings or command.stdin_subs:
+        return False
+    fed = [_plain_word(w) for w in feeder.words]
+    return (
+        bool(fed) and fed[0] in ("echo", "printf") and all(w is not None and _SAFE_PIECE.fullmatch(w) for w in fed[1:])
+    )
+
+
+def _replace_strings(words: list[str]) -> set[str]:
+    """What the words before a shell (``words``, as written) put a file name or an input line in place of in its
+    program: ``{}`` behind find's ``-exec``/``-execdir``/``-ok``/``-okdir`` and GNU parallel, and xargs' ``-I``/``-J``
+    string (``{}`` for ``-i``/``--replace``; :data:`_ANY_TEXT` for one the gate can't read)."""
+    out: set[str] = set()
+    plains = [_plain_word(w) for w in words]
+    for k, plain in enumerate(plains):
+        if plain in _FIND_RUNNERS or (plain is not None and _program(plain) == "parallel"):
+            out.add("{}")
+        if plain is None or _program(plain) != "xargs":
+            continue
+        for j in range(k + 1, len(plains)):
+            option = plains[j]
+            if option is None or not option.startswith("-"):
+                break
+            if option in ("-I", "-J"):
+                given = plains[j + 1] if j + 1 < len(plains) else "{}"
+                out.add(given if given is not None else _ANY_TEXT)  # `-I "$r"`: any text may be it
+            elif option.startswith(("-I", "-J")):
+                out.add(option[2:])
+            elif option in ("-i", "--replace"):
+                out.add("{}")
+            elif option.startswith(("-i", "--replace=")):
+                out.add(option.split("=", 1)[1] if option.startswith("--") else option[2:])
+    return {r for r in out if r}
+
+
+def _sink_expansions(text: str, *, body: bool = False, glob: bool = False) -> tuple[set[str], bool]:
     """The variables the text ``text`` expands where the shell then parses the result as code (:func:`_code_words`),
     and whether it expands anything the gate can't call safe there: a positional or special parameter (``$1``,
     ``$@``, ``$*``, ``$0``, ``$-``), a ``${…}`` with anything but a name (an operator, a flag, a subscript,
     indirection: ``${v:-x}``, ``${(P)v}``, ``${v@E}``), ``$'…'`` with an escape, a command's output but for a
     number; or an expansion that joins with the text beside it into one (a ``$``, backtick or backslash before it,
     a ``(`` or backtick after it: ``eval "echo \\$$a …"``). ``text`` is a shell word as written, or (``body``) an
-    expanding here-document's body, where quotes are plain text. Single-quoted and escaped text expands nothing;
+    expanding here-document's body, where quotes are plain text. With ``glob`` (a shell word the outer shell
+    expands), an unquoted ``*``, ``?`` or ``[…]`` is unsafe too: it puts in file names, which the shell then parses
+    (``eval echo docs/*`` once a run made ``docs/x$(…)``). Single-quoted and escaped text expands nothing;
     ``$?``, ``$#``, ``${#v}`` and arithmetic are numbers."""
     names: set[str] = set()
     unsafe = False
@@ -9105,6 +9189,10 @@ def _sink_expansions(text: str, *, body: bool = False) -> tuple[set[str], bool]:
             unsafe = unsafe or not _number_body(text[i + 1 : end])
             seq.append(None)
             i = end + 1
+        elif glob and not quoted and (c in "*?" or (c == "[" and "]" in text[i + 1 :])):
+            unsafe = True  # `eval echo docs/*`: a file name the outer shell puts in, parsed again
+            seq.append(c)
+            i += 1
         elif c != "$":
             seq.append(c)
             i += 1
@@ -9265,7 +9353,7 @@ def _eval_text_sink(texts: list[str]) -> bool:
     texts = [_without_judged_bodies(text) for text in texts]
     sinks: list[tuple[str, str]] = []
     for text in texts:
-        if "$" in text or "`" in text:
+        if _MAY_SINK.search(text):
             shell, bodies = _split_heredocs(text)
             for command in _simple_commands(shell):
                 sinks += _code_words(command, bodies)
@@ -9282,7 +9370,7 @@ def _eval_text_sink(texts: list[str]) -> bool:
         for text, how in sinks:
             if how == "deny":
                 return True
-            names, unsafe = _sink_expansions(text, body=how == "body")
+            names, unsafe = _sink_expansions(text, body=how == "body", glob=how == "word")
             if how == "env":  # env -S puts `${NAME}` in itself, quoted or not
                 names |= set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", text))
             if unsafe:
