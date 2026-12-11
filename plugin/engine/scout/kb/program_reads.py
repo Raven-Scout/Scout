@@ -182,9 +182,10 @@ _FILE_VALUES = {"ruby": {"-r"}, "js": {"-r", "--require", "--import", "--loader"
 _PHP_FILE_SETTINGS = re.compile(r"\s*(?:auto_prepend_file|auto_append_file|error_log|include_path)\s*=\s*(.*)")
 
 # Matched against a name raw_read.program_name has folded: `PYTHON3`, `Rscript` and `ｒｕｂｙ` run them too, and so
-# do the suffixed pythons macOS installs (`python3-intel64`, `python3.11-intel64`).
+# do the pythons whose names end in t or w (`python3.13t`, `pythonw`) or a build suffix (`python3-intel64`, as
+# macOS installs it; never `python3-config`, which is no interpreter).
 INTERPRETER = re.compile(
-    r"(?:python[0-9.]*(?:-[a-z0-9]+)?|pypy[0-9.]*(?:-[a-z0-9]+)?|ipython[0-9.]*|ruby[0-9.]*|node|nodejs|bun|deno|php[0-9.]*|lua[0-9.]*|luajit"
+    r"(?:python[0-9.]*[tw]?[0-9.]*(?:-(?:intel64|arm64|dbg))?|pypy[0-9.]*(?:-(?:intel64|arm64|dbg))?|ipython[0-9.]*|ruby[0-9.]*|node|nodejs|bun|deno|php[0-9.]*|lua[0-9.]*|luajit"
     r"|rscript|r|tclsh[0-9.]*|wish|expect|jshell|groovy|swift)"
 )
 # What a piped-in program came from when it wasn't `echo`/`printf` (live_run marks it): the gate can't read it.

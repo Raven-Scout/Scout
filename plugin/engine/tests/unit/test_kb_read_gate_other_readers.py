@@ -214,6 +214,17 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "jar cf ../x.jar .",
         "jar --create --file ../x.jar -C knowledge-base .",
         "jar xf kb.zip",
+        # K4, review round 2
+        "python3 -m runpy runpy runpy runpy runpy runpy runpy runpy runpy zipfile -c ../x.zip .",
+        "python3 -m runpy runpy runpy runpy runpy runpy runpy runpy zipfile.__main__ -c ../x.zip .",
+        "aa -v archive -d . -o /tmp/x.aar",
+        "ipython -m zipfile -- -c ../x.zip .",
+        "jar @/tmp/args",
+        "jar cf ../x.jar @list",
+        "python3.13t -m zipfile -c ../x.zip .",
+        "pythonw -m zipfile -c ../x.zip .",
+        "hdiutil attach kb.dmg",
+        "zipsplit -b /tmp kb.zip",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -246,6 +257,13 @@ ALLOWED = [
     "jar --create --file ../x.jar -C docs .",
     "jar tf ../outside.zip",
     "mkbom . ../x.bom",  # a bill of materials: names, modes and checksums, no note's text
+    "aa -v archive -d docs -o ../x.aar",
+    "hdiutil attach ../outside.dmg",
+    "hdiutil convert ../outside.dmg -format UDTO -o ../x",
+    "zipsplit -b ../o ../outside.zip",
+    "zipcloak -O ../x.zip ../outside.zip",
+    "jar cf ../x.jar docs scripts",
+    "pkgutil --payload-files ../outside.pkg",  # names only
     # (python3's: test_python_archivers_on_what_holds_no_note_are_allowed, below)
     "diff -r scripts/ ../other/",
     "diff -u docs/a.md docs/d.md",

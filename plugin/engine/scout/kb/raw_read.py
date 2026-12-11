@@ -1138,7 +1138,7 @@ def _may_match_compressed(glob: str) -> bool:
 # inputs, which are judged as a recursive read's roots (`tar -cf - .` prints every note).
 _ARCHIVERS = {"unzip", "funzip", "zipinfo", "zipgrep", "zip", "tar", "bsdtar", "gtar", "7z", "7za", "7zz", "7zr",
               "ditto", "cpio", "bsdcpio", "pax", "xar", "pkgbuild", "productbuild", "aa", "hdiutil", "pkgutil",
-              "jar"}  # fmt: skip
+              "jar", "zipsplit", "zipcloak"}  # fmt: skip
 # Python's own archive tools, run as ``python -m MODULE`` (``python3 -m zipfile -c ../x.zip .`` archives a folder as
 # ``zip -r`` does, ``python3 -m tarfile -e kb.tgz out`` extracts as ``tar -x`` does): :func:`archive_tool` names
 # each by its module, and the models below judge it as the tool it stands for.
@@ -1255,17 +1255,19 @@ def archive_tool(name: str, args: list[str]) -> tuple[str, list[str]] | None:
     """The archive or compression tool a command runs, and its arguments: ``(name, args)`` for one of
     :data:`_ARCHIVERS` or :data:`_COMPRESSORS`; for ``python [options] -m MODULE ARGS`` with a module of
     :data:`_PYTHON_ARCHIVERS`, the module's name and ARGS (unquoted; ``gzip``'s are gzip's own, so the compressor's
-    model judges them). None for anything else."""
+    model judges them), ``ipython -m MODULE -- ARGS`` too. None for anything else."""
     if name in _ARCHIVERS or name in _COMPRESSORS:
         return name, args
-    if not name.startswith(("python", "pypy")):
-        return None
-    from scout.kb.live_run import _python_module  # live_run imports this module
+    if re.fullmatch(r"ipython[0-9.]*", name):
+        module = _ipython_module(_plain_args(args))
+    elif name.startswith(("python", "pypy")):
+        from scout.kb.live_run import _python_module  # live_run imports this module
 
-    module = _python_module(_plain_args(args))
-    for _depth in range(8):  # runpy running cProfile running zipfile, …
-        if module is None:
-            return None
+        module = _python_module(_plain_args(args))
+    else:
+        return None
+    # runpy running cProfile running zipfile, nested any depth: each runner takes at least one word, so this ends.
+    while module is not None:
         # `-m zipfile.__main__` runs zipfile's CLI as `-m zipfile` does (zipfile is a package on 3.12+)
         module = (module[0].removesuffix(".__main__"), module[1])
         if module[0] not in _PYTHON_RUNNERS:
@@ -1291,6 +1293,21 @@ _PY_RUNNER_VALUES = {
 _TRACE_LONG = ["--count", "--trace", "--listfuncs", "--trackcalls", "--file", "--coverdir", "--missing", "--summary",
                "--no-report", "--report", "--timing", "--ignore-module", "--ignore-dir", "--module", "--help",
                "--version"]  # fmt: skip
+
+
+def _ipython_module(words: list[str]) -> tuple[str, list[str]] | None:
+    """The module ``ipython [options] -m MODULE [-- ARGS]`` runs, and the arguments it gets: the words after ``--``
+    (ipython takes the others as its own), or, with no ``--``, every word after the module."""
+    for i, w in enumerate(words):
+        if w == "--":
+            return None
+        flag, eq, value = w.partition("=")
+        if flag in ("-m", "--m"):
+            module = value if eq else (words[i + 1] if i + 1 < len(words) else "")
+            after = words[i + (1 if eq else 2) :]
+            rest = after[after.index("--") + 1 :] if "--" in after else after
+            return (module, rest) if module else None
+    return None
 
 
 def _runs_module(runner: str, words: list[str]) -> tuple[str, list[str]] | None:
@@ -1389,7 +1406,7 @@ def _option_values(words: list[str], options: set[str]) -> list[str]:
 # runs in without one; extract, list, convert, verify and check-and-fix read the `-i` archive (stdin without one).
 # Only the options known to take a value skip one: any other is a flag, so none can hide a `-d` from the gate.
 _AA_WRITES = {"archive", "append", "manifest"}
-_AA_READS = {"extract", "list", "convert", "verify", "check-and-fix"}
+_AA_READS = {"extract", "list", "convert", "verify", "check-and-fix", "patch"}
 _AA_VALUES = {"-d", "-D", "-i", "-o", "-subdir", "-a", "-b", "-t", "-wt", "-imanifest", "-omanifest", "-list-format",
               "-include-path", "-exclude-path", "-include-path-list", "-exclude-path-list", "-include-regex",
               "-exclude-regex", "-exclude-name", "-include-type", "--include-type", "-exclude-type", "-include-field",
@@ -1397,11 +1414,12 @@ _AA_VALUES = {"-d", "-D", "-i", "-o", "-subdir", "-a", "-b", "-t", "-wt", "-iman
 
 
 def _aa(words: list[str]) -> tuple[str, list[str], str | None]:
-    """An ``aa`` call read: its verb, its ``-d``/``-D`` folders and its ``-i`` archive (None without one)."""
-    verb = words[0] if words else ""
+    """An ``aa`` call read: its verb (its first word that is neither an option nor an option's value: `aa -v
+    archive …`), its ``-d``/``-D`` folders and its ``-i`` archive (None without one)."""
+    verb = ""
     folders: list[str] = []
     archive = None
-    i = 1
+    i = 0
     while i < len(words):
         w = words[i]
         i += 1
@@ -1409,6 +1427,8 @@ def _aa(words: list[str]) -> tuple[str, list[str], str | None]:
             folders += [words[i]] if w in ("-d", "-D") else []
             archive = words[i] if w == "-i" else archive
             i += 1
+        elif not w.startswith("-") and not verb:
+            verb = w
     return verb, folders, archive
 
 
@@ -1442,6 +1462,26 @@ def _pkgutil(words: list[str]) -> tuple[list[str], list[str]]:
         elif w in ("--expand", "--expand-full"):
             opened.append(words[i + 1])
     return packed, opened
+
+
+# hdiutil's verbs that read an image's contents (mount it, copy it into another, or read its blocks).
+_HDIUTIL_READS = {"attach", "mount", "convert", "imageinfo", "segment", "verify", "checksum"}
+# zipsplit and zipcloak, which write a zip's members into new zips: their options that take a value.
+_ZIP_TOOL_VALUES = {"zipsplit": {"-n", "-b"}, "zipcloak": {"-O", "--output-file", "-b", "--temp-path"}}
+
+
+def _skip_values(words: list[str], values: set[str]) -> list[str]:
+    """``words``' operands: every word that is no option and no option's value."""
+    out: list[str] = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in values:
+            skip = True
+        elif not w.startswith("-"):
+            out.append(w)
+    return out
 
 
 # jar's options, old style (`jar cvfm x.jar manifest dir`: keys first, their values after in order) or new
@@ -1481,7 +1521,7 @@ def _jar(words: list[str]) -> tuple[str, str | None, list[str]]:
             chdir, i = words[i], i + 1
         elif w.startswith("--"):
             flag, eq, v = w.partition("=")
-            key = _JAR_LONG.get(flag, "")
+            key = _JAR_LONG.get(flag if flag in _JAR_LONG else (_long_option(flag, _JAR_LONG) or ""), "")
             if key in ("f", "m", "e", "-"):
                 if not eq and i < len(words):
                     v, i = words[i], i + 1
@@ -1632,6 +1672,13 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
         return [aa_archive or _STDIN] if verb in _AA_READS else []
     if name == "pkgutil":  # `pkgutil --expand kb.pkg out`
         return list(_pkgutil(words)[1])
+    if name == "hdiutil":  # `hdiutil attach|convert|… IMAGE …`: the image, its first operand
+        verb, operands = (words[0].lower(), [w for w in words[1:] if not w.startswith("-")]) if words else ("", [])
+        image: list[str | None] = list(operands[:1])
+        return image if verb in _HDIUTIL_READS else []
+    if name in _ZIP_TOOL_VALUES:  # `zipsplit -b out kb.zip`, `zipcloak -O out.zip kb.zip`: copies its members
+        zip_operands: list[str | None] = list(_skip_values(words, _ZIP_TOOL_VALUES[name]))
+        return zip_operands[:1] or [_STDIN]
     if name == "jar":
         modes, jar_archive, _inputs = _jar(words)
         return [jar_archive or _STDIN] if any(m in modes for m in "xtd") else []
@@ -2235,6 +2282,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True
                     if any(_glob_names_kb(a) for a in _operands(tool_name, tool_args)) or stripped.fed:
                         return True  # fed by xargs: an archive, or files, the gate can't see (`… | xargs unzip -p`)
+                    if tool_name == "jar" and any(w.startswith("@") for w in _plain_args(tool_args)):
+                        return True  # `jar @args`, `jar cf x.jar @list`: options and files in a file the gate can't see
                     _inputs, lists = _archive_inputs(tool_name, tool_args)
                     if lists and upstream_kb:
                         return True  # a file list on stdin that names notes (`echo knowledge-base/a.md | cpio -o`)

@@ -363,6 +363,32 @@ MUST_DENY += [
     ("jar xf kb.zip", "", False),
     ("JAR cf ../x.jar .", "", False),
 ]
+# K4, review round 2: runners nested any depth, aa's options before its verb, ipython's modules, jar's @argfiles,
+# pythons named with a t or a w, and the cheap neighbours (hdiutil's image reads, aa patch, zipsplit, zipcloak).
+MUST_DENY += [
+    ("python3 -m runpy runpy runpy runpy runpy runpy runpy runpy runpy zipfile -c ../x.zip .", "", False),
+    ("python3 -m runpy runpy runpy runpy runpy runpy runpy runpy zipfile.__main__ -c ../x.zip .", "", False),
+    ("aa -v archive -d . -o ../x.aar", "", False),
+    ("aa -v -v archive -d . -o ../x.aar", "", False),
+    ("aa -x archive -o ../x.aar", "", False),
+    ("aa patch -i kb.zip -d ../o -o ../x", "", False),
+    ("ipython -m zipfile -- -c ../x.zip .", "", False),
+    ("ipython3 -m tarfile -- -c ../x.tar .", "", False),
+    ("jar @/tmp/args", "", False),
+    ("jar cf ../x.jar @list", "", False),
+    ("jar --create --file ../x.jar @list", "", False),
+    ("jar --cr --fi ../x.jar .", "", False),  # long options by a unique prefix
+    ("python3.13t -m zipfile -c ../x.zip .", "", False),
+    ("python3t -m zipfile -c ../x.zip .", "", False),
+    ("pythonw -m zipfile -c ../x.zip .", "", False),
+    ("pythonw3 -m tarfile -c ../x.tar .", "", False),
+    ("python3w -m tarfile -c ../x.tar .", "", False),
+    ("python3.13t -c 'print(open(\"knowledge-base/a.md\").read())'", "", False),
+    ("hdiutil attach kb.zip", "", False),
+    ("hdiutil convert kb.zip -format UDTO -o /tmp/x", "", False),
+    ("zipsplit -b /tmp kb.zip", "", False),
+    ("zipcloak -O /tmp/x.zip kb.zip", "", False),
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)
@@ -474,6 +500,9 @@ def test_a_ugrep_only_form_is_denied(home: Path, command: str, where: str, plain
         "python3 -m trace --trace --module tarfile -c ../d.tar docs",
         "python3-intel64 -m zipfile -c ../d.zip docs",
         # (aa, hdiutil, pkgutil, jar and mkbom: test_kb_read_gate_other_readers, which doesn't run them)
+        # K4, review round 2: a python's build tools are no interpreter
+        "python3-config --prefix",
+        "python3.12-config --includes",
     ],
 )
 def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
@@ -490,6 +519,8 @@ def test_an_ordinary_command_is_still_allowed(home: Path, command: str) -> None:
         "ls docs",
         "cat 'docs/a.md'",
         "ls docs\nls\tplugin",  # JSON's \n and \t are no backslash in the command
+        "python3-config --prefix",  # no interpreter: it stays in the shell, as before (review round 2 of K4)
+        "python3.12-config --includes",
     ],
 )
 def test_a_command_with_no_inner_quote_stays_in_the_shell(command: str) -> None:

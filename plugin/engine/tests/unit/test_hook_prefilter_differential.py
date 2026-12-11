@@ -118,7 +118,8 @@ EXPANSION_PATTERN = "|".join(EXPANSION_ALTERNATIVES)
 # recursive copy, archive or compare (`diff -rN . e`, `pax -w .`, `zip -qr - .`). cp, rsync, tar, find, sed,
 # perl and dd were matched already; every other new reader needs a KB name, a glob, a `$` or a cd to get there.
 READER_ALTERNATIVES = (
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar)([^A-Za-z0-9_.-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar"
+    r"|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
 )
 READER_PATTERN = "|".join(READER_ALTERNATIVES)
@@ -140,7 +141,8 @@ CASE_RULES = (
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
     _W + r"g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags"
     r"|shred|dd|sed|perl|curl"
-    r"|wget|tar|python[0-9.]*(-[A-Za-z0-9]+)?|pypy[0-9.]*(-[A-Za-z0-9]+)?|node|nodejs|ruby|php|deno|bun)"
+    r"|wget|tar|python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|ipython[0-9.]*"
+    r"|node|nodejs|ruby|php|deno|bun)"
     r"([^A-Za-z0-9_.-]|$)",
     _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
@@ -155,7 +157,8 @@ CASE_RULES = (
     _W + r"(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker the write rule doesn't name (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
-    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar)([^A-Za-z0-9_.-]|$)",
+    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)"
+    r"([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
@@ -347,8 +350,9 @@ GNU_REASON = (
     " (copy-extract writes)"
 )
 PYTHON_SUFFIX_REASON = (
-    "macOS installs python3-intel64 and python3.11-intel64: a python's name may carry a suffix after its version"
-    " (review round 1 of the K4 archiver fix)"
+    "macOS installs python3-intel64 and python3.11-intel64, free-threaded builds are python3.13t, Windows-style"
+    " ones pythonw: a python's name may end in t or w and a build suffix (never -config), and ipython runs modules"
+    " too (review rounds 1 and 2 of the K4 archiver fix)"
 )
 TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
 CREDENTIALS_REASON = (
@@ -380,17 +384,28 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     ("|unlink|mv|cp|", "|unlink|trash|mv|cp|", TRASH_REASON),
     (
         "|python[0-9.]*|pypy[0-9.]*|",
-        "|python[0-9.]*(-[A-Za-z0-9]+)?|pypy[0-9.]*(-[A-Za-z0-9]+)?|",
+        "|python[0-9.]*[tw]?[0-9.]*(-(intel64|arm64|dbg))?|pypy[0-9.]*(-(intel64|arm64|dbg))?|ipython[0-9.]*|",
         PYTHON_SUFFIX_REASON,
     ),
     ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
 )
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
-# A command that runs a python whose name carries a suffix (python3-intel64).
-PYTHON_SUFFIX_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(python|pypy)[0-9.]*-[A-Za-z0-9]+([^A-Za-z0-9_.-]|$)")
+# A command that runs a python whose name has a t, a w or a build suffix (python3-intel64, python3.13t), or ipython.
+PYTHON_SUFFIX_WORD = re.compile(
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])((python|pypy)[0-9.]*([tw][0-9.]*)?-(intel64|arm64|dbg)|python[0-9.]*[tw][0-9.]*"
+    r"|ipython[0-9.]*)([^A-Za-z0-9_.-]|$)"
+)
 # Their forms: before the edit, each stayed in the shell.
-PYTHON_SUFFIX_FORMS = ("python3-intel64 -m zipfile -c x.zip .", "python3.11-intel64 -m tarfile -c x.tar .")
+PYTHON_SUFFIX_FORMS = (
+    "python3-intel64 -m zipfile -c x.zip .",
+    "python3.11-intel64 -m tarfile -c x.tar .",
+    "python3.13t -m zipfile -c x.zip .",
+    "pythonw -m zipfile -c x.zip .",
+    "ipython -m zipfile -- -c x.zip .",
+)
+# A python's tools that are no interpreter: they stay in the shell, as before.
+NOT_PYTHON_FORMS = ("python3-config --prefix", "python3.12-config --includes", "echo pythonic python3-x")
 # A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
 CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
@@ -1311,7 +1326,15 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     The new pattern matches what the old one did and what the expansions add, nothing else: no old match
     is lost, and nothing beyond the expansions is gained."""
     known = [form for form, _ in KNOWN_MISSED_FORMS]
-    extra = [*EXPANSION_FORMS, *NOT_EXPANSIONS, *READER_FORMS, *NOT_READERS, *INTERPRETER_FORMS, *PYTHON_SUFFIX_FORMS]
+    extra = [
+        *EXPANSION_FORMS,
+        *NOT_EXPANSIONS,
+        *READER_FORMS,
+        *NOT_READERS,
+        *INTERPRETER_FORMS,
+        *PYTHON_SUFFIX_FORMS,
+        *NOT_PYTHON_FORMS,
+    ]
     corpus = list(dict.fromkeys([*DESCRIBED_FORMS, *known, *extra, *_harvested()]))
     assert len(corpus) > 1000
     values = ['"command": ' + json.dumps(c) for c in corpus]
@@ -1603,6 +1626,10 @@ def test_a_python_with_a_suffix_now_reaches_python(world: World) -> None:
     values = ['"command": ' + json.dumps(c) for c in PYTHON_SUFFIX_FORMS]
     assert _matching_lines(f"{_pattern(OLD['kb-read-gate'])}|{NEW_ALTERNATIVES_PATTERN}", values) == set()
     assert all(_judged(world, c) for c in PYTHON_SUFFIX_FORMS)
+
+
+def test_a_pythons_build_tools_stay_in_the_shell(world: World) -> None:
+    assert [c for c in NOT_PYTHON_FORMS if _judged(world, c)] == []
 
 
 def test_harmless_reader_neighbours_stay_in_the_shell(world: World) -> None:
