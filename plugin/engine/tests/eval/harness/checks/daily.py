@@ -93,6 +93,7 @@ def context_note(
     notes: Mapping[str, str | None],
     *,
     user_name: str = "Alex",
+    spaces: Mapping[str, str] | None = None,
 ) -> CheckResult:
     if today is None:
         return CheckResult("context_note", None, ("missing_output",))
@@ -104,7 +105,8 @@ def context_note(
         if text is None:
             problems.append(f"{tag}: no context note")
             continue
-        missing = [k for k in NOTE_KEYS if k not in _frontmatter_keys(text)]
+        required = (*NOTE_KEYS, "space") if spaces and tag in spaces else NOTE_KEYS
+        missing = [k for k in required if k not in _frontmatter_keys(text)]
         if missing:
             problems.append(f"{tag}: note missing frontmatter {', '.join(missing)}")
         else:

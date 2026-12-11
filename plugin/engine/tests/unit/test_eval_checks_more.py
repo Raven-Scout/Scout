@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+
 import pytest
 
 from scout.action_items.parser import parse_lines
@@ -23,6 +27,7 @@ TODAY = """## 🟡 To Do
 
 NOTE = """---
 tag: NEW
+space: work
 title: Answer the quota question
 created: 2026-10-12
 updated: 2026-10-12
@@ -237,3 +242,32 @@ def test_context_note_shape_rejects_bad_run_or_fact_count(count: int, run: str) 
     result = context_note(today, [], {"IOTA": _context_shape_note(count, run)})
     assert result.passed is False
     assert any("Key facts" in d if count != 2 else "run" in d for d in result.details)
+
+
+def test_new_context_note_requires_known_registered_space() -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n")
+    note = NOTE.replace("space: work\n", "")
+    result = context_note(today, [], {"XI7391": note}, spaces={"XI7391": "work"})
+    assert result.passed is False
+    assert result.details == ("XI7391: note missing frontmatter space",)
+    assert context_note(today, [], {"XI7391": NOTE}, spaces={"XI7391": "work"}).passed is True
+    assert context_note(today, [], {"XI7391": note}).passed is True
+
+
+def test_scenario_scoring_threads_its_registered_space(tmp_path: Path) -> None:
+    from tests.eval.harness.runner import _score
+    from tests.eval.harness.scenario import load_scenario
+
+    scenario = replace(load_scenario("busy-weekday"), checks=("context_note",))
+    (tmp_path / "scout-config.yaml").write_text("spaces:\n  - key: work\n    default: true\n", encoding="utf-8")
+    context = tmp_path / "action-items/context"
+    context.mkdir(parents=True)
+    (context.parent / "action-items-2026-10-12.md").write_text(
+        "## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n", encoding="utf-8"
+    )
+    (context / "XI7391.md").write_text(NOTE.replace("space: work\n", ""), encoding="utf-8")
+    result = _score(scenario, tmp_path, date(2026, 10, 12), [], tmp_path / "calls.jsonl")
+    assert len(result) == 1
+    assert result[0].details == ("XI7391: note missing frontmatter space",)
+    (tmp_path / "scout-config.yaml").unlink()
+    assert _score(scenario, tmp_path, date(2026, 10, 12), [], tmp_path / "calls.jsonl")[0].passed is True

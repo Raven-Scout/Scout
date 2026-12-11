@@ -1,20 +1,25 @@
 import Foundation
 
-/// The dates a note's frontmatter carries. Anything else in it is ignored.
+/// The dates and explicit space a context note's frontmatter carries.
 nonisolated struct NoteFrontmatter: Equatable, Sendable {
     let created: Date?
     let updated: Date?
+    /// A valid explicit space key, lowercased; never inferred from a section.
+    let space: String?
 
     /// `created:` / `updated:` as `yyyy-MM-dd` or an ISO 8601 date-time, read in `timeZone`; nil otherwise.
     init(text: String, timeZone: TimeZone = .current) {
         var created: Date?
         var updated: Date?
+        var space: String?
         for line in TaskContextNote.splitFrontmatter(text).frontmatter {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
             let value = line[line.index(after: colon)...]
                 .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
             switch key {
+            case "space":
+                space = Self.spaceKey(value)
             case "created": created = Self.date(value, timeZone: timeZone)
             case "updated": updated = Self.date(value, timeZone: timeZone)
             default: break
@@ -22,6 +27,14 @@ nonisolated struct NoteFrontmatter: Equatable, Sendable {
         }
         self.created = created
         self.updated = updated
+        self.space = space
+    }
+
+    static func spaceKey(_ value: String) -> String? {
+        let key = value.lowercased()
+        guard let range = key.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression),
+              range.lowerBound == key.startIndex, range.upperBound == key.endIndex else { return nil }
+        return key
     }
 
     /// "December 8, 2026" for en_US; the calendar's own time zone decides the day.

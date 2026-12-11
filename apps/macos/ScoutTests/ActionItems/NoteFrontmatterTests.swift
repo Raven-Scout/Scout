@@ -98,3 +98,12 @@ struct NoteFrontmatterTests {
         #expect(note.updated == ISO8601DateFormatter().date(from: "2026-12-08T17:00:00Z"))
     }
 }
+
+extension NoteFrontmatterTests {
+    @Test func readsTheSpace() {
+        #expect(NoteFrontmatter(text: "---\nspace: svj\n---").space == "svj")
+        #expect(NoteFrontmatter(text: "---\nspace: \"Personal\"\n---").space == "personal")
+        #expect(NoteFrontmatter(text: "---\nspace: two words\n---").space == nil)
+        #expect(NoteFrontmatter(text: "---\ntag: XI7391\n---").space == nil)
+    }
+}

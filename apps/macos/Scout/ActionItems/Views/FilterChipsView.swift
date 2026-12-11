@@ -11,6 +11,7 @@ nonisolated struct ActionItemsFilter: Equatable, Sendable {
     var kinds: Set<ActionSection.Kind>   // empty = all
     var status: Status
     var searchText: String
+    var space: String? = nil
 
     /// What the page opens with: the open action items of every section, no search.
     static let `default` = ActionItemsFilter(kinds: [], status: .open, searchText: "")
@@ -31,9 +32,14 @@ nonisolated struct ActionItemsFilter: Equatable, Sendable {
 }
 
 nonisolated extension ActionItemsFilter {
+    // Keep the single-argument function reference used by section transforms.
+    func applied(to section: ActionSection) -> ActionSection {
+        applied(to: section, spaces: [:])
+    }
+
     /// `section` with only the tasks the status filter and the search keep.
     /// The kind chips pick whole sections and are applied by the page.
-    func applied(to section: ActionSection) -> ActionSection {
+    func applied(to section: ActionSection, spaces: [String: String] = [:]) -> ActionSection {
         let needle = searchText.lowercased()
         func matches(_ t: ActionTask) -> Bool {
             let statusOK: Bool = {
@@ -44,6 +50,9 @@ nonisolated extension ActionItemsFilter {
                 case .snoozed: return t.snoozedUntil != nil
                 }
             }()
+            if let space {
+                guard let tag = t.shortPrefix, spaces[tag] == space else { return false }
+            }
             guard statusOK else { return false }
             return t.matchesSearch(needle)
         }
@@ -56,7 +65,7 @@ nonisolated extension ActionItemsFilter {
             let kept = group.tasks.filter(matches)
             // A search that matched nothing in an archive drops it entirely
             // rather than leaving a block that holds only its prose.
-            if !needle.isEmpty && kept.isEmpty { return nil }
+            if (!needle.isEmpty || space != nil) && kept.isEmpty { return nil }
             return ActionSection.CollapsedGroup(
                 id: group.id,
                 summary: group.summary,
@@ -94,6 +103,7 @@ nonisolated extension ActionItemsFilter {
 /// the menu labels.
 struct FilterChipsView: View {
     @Binding var filter: ActionItemsFilter
+    @Environment(\.briefingRowFacts) private var rowFacts
     /// False on the Board, whose columns are the statuses: it shows every status, so there is no status
     /// filter to offer, only the section chips.
     var showsStatus = true
@@ -104,6 +114,7 @@ struct FilterChipsView: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
+                spaceSegment
                 if showsStatus {
                     statusSegment
                         .padding(.trailing, 8)
@@ -114,15 +125,28 @@ struct FilterChipsView: View {
                 }
             }
             HStack(spacing: 8) {
+                spaceSegment
                 if showsStatus { statusSegment }
                 kindMenu
             }
             HStack(spacing: 8) {
+                spaceSegment
                 if showsStatus { statusMenu }
                 kindMenu
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var spaceSegment: some View {
+        if rowFacts.spaceOptions.count >= 2 {
+            EditorialSegmentedControl(
+                selection: $filter.space,
+                options: [(label: "All spaces", value: Optional<String>.none)]
+                    + rowFacts.spaceOptions.map { (label: MeetingsCatalog.spaceLabel($0), value: Optional($0)) },
+                accessibilityLabel: "Space")
+        }
     }
 
     // MARK: - Compact menus

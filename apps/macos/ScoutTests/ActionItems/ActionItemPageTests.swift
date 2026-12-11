@@ -350,3 +350,31 @@ extension ActionItemPageTests {
         }
     }
 }
+
+extension ActionItemPageTests {
+    @Test func thePageShowsTheSpace() async throws {
+        try await KeyWindowGate.run {
+            let vault = try SmokeVault()
+            defer { vault.tearDown() }
+            let url = try #require(TaskContextNote.url(for: "XI7391", scoutDirectory: vault.root))
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let text = "---\nspace: svj\n---\nWaiting on Sam."
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya\n", subject: "Reply")
+            let note = TaskContextNote.Note(path: "action-items/context/XI7391.md", body: "Waiting on Sam.",
+                                            frontmatter: NoteFrontmatter(text: text, timeZone: Self.utc.timeZone))
+            let got = ActionItemPage.facts(task: item.task, section: item.section, note: note,
+                                           calendar: Self.utc, locale: Self.locale)
+            #expect(Array(got.prefix(2)) == facts([("Priority", "To Do"), ("Space", "Svj")]))
+            let page = ActionItemPage(task: item.task, section: item.section,
+                displayedDate: SmokeFixtures.day, today: SmokeFixtures.day,
+                scoutDirectory: vault.root, actionItemsDirectory: vault.root.appendingPathComponent("action-items"),
+                crumbs: [], pager: nil, onOp: { _ in }, onBack: {}, onCrumb: { _ in }, onPage: { _ in },
+                openNote: { _ in }, openCrossRef: { _ in }, openOnToday: {})
+            let window = try await BriefingNoteWindow.open(page)
+            defer { window.close() }
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Space Svj")
+            #expect(nodes.shows("Space Svj"))
+        }
+    }
+}

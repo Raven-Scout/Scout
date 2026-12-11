@@ -87,6 +87,9 @@ struct ActionItemPage: View {
     static func facts(task: ActionTask, section: ActionSection, note: TaskContextNote.Note?,
                       workstreamName: String? = nil, day: Date? = nil, calendar: Calendar, locale: Locale) -> [Fact] {
         var facts = [Fact(label: "Priority", value: section.title)]
+        if let space = note?.frontmatter.space {
+            facts.append(Fact(label: "Space", value: MeetingsCatalog.spaceLabel(space)))
+        }
         if let topic = task.fields.topic, !topic.isEmpty {
             facts.append(Fact(label: "Workstream", value: workstreamName ?? "#\(topic)"))
         }
@@ -319,6 +322,7 @@ struct ActionItemPage: View {
     private var metaChips: some View {
         // The prototype's `.mh .tags` wrap: a long workstream name or plan never pushes chips off the page.
         FlowLayout(spacing: 8, lineSpacing: 4) {
+            if let space = note?.frontmatter.space { SpaceChip(space: space) }
             DSPill(section.title, tone: kind == .urgent ? .urgent : .neutral)
             if let topic = task.fields.topic, !topic.isEmpty {
                 workstreamChip(topic)

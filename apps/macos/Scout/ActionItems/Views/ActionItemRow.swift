@@ -281,6 +281,9 @@ struct ActionItemRow: View {
         }
         return HStack(alignment: .top, spacing: 8) {
             FlowLayout(spacing: 8, lineSpacing: 4) {
+                if let tag = task.shortPrefix, let space = briefingRowFacts.spaces[tag] {
+                    SpaceChip(space: space)
+                }
                 if let tag = task.shortPrefix {
                     metaTag("#\(tag)")
                 }

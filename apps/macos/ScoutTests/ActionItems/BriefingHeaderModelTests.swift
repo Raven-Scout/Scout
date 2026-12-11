@@ -207,3 +207,11 @@ struct BriefingHeaderModelTests {
         #expect(BriefingHeaderModel.activeFilters(filter, view: .topics) == [])
     }
 }
+
+extension BriefingHeaderModelTests {
+    @Test func activeFiltersNameTheSpace() {
+        var filter = ActionItemsFilter.default
+        filter.space = "svj"
+        #expect(BriefingHeaderModel.activeFilters(filter, view: .list).contains("Svj"))
+    }
+}

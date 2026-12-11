@@ -52,7 +52,8 @@ struct ActionItemRowTests {
         #expect(ActionItemRow.tap(selecting: true) == .toggleSelection)
     }
 
-    private func rowText(_ changes: [String: DayChange], body: String = "", day: Date? = nil) async throws -> String {
+    private func rowText(_ changes: [String: DayChange], body: String = "", day: Date? = nil,
+                         spaces: [String: String] = [:], spaceOptions: [String] = []) async throws -> String {
         let text = "# Day\n## 🟡 To Do\n- [ ] [#XI7391] Review the draft" + body
         let doc = try ActionItemsParser.parse(text: text,
             sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-08.md"), sourceBytes: text.utf8.count)
@@ -61,7 +62,7 @@ struct ActionItemRowTests {
             ActionItemRow(task: task, kind: .todo, displayedDate: SmokeFixtures.day,
                           scoutDirectory: URL(fileURLWithPath: "/tmp"), selection: nil,
                           onOp: { _ in }, open: {})
-                .environment(\.briefingRowFacts, BriefingRowFacts(changes: changes, day: day))
+                .environment(\.briefingRowFacts, BriefingRowFacts(changes: changes, day: day, spaces: spaces, spaceOptions: spaceOptions))
                 .environment(\.calendar, BriefingNoteWindow.calendar)
                 .environment(\.locale, Locale(identifier: "en_US")))
         return nodes.map { $0.label + " " + $0.value }.joined(separator: "\n")
@@ -91,4 +92,32 @@ struct ActionItemRowTests {
         #expect(!text.contains("New today"))
     }
 
+}
+
+extension ActionItemRowTests {
+    @Test func aRowShowsItsExplicitSpace() async throws {
+        let text = try await rowText([:], spaces: ["XI7391": "svj"], spaceOptions: ["svj"])
+        #expect(text.contains("Space Svj"))
+    }
+
+    @Test func aRowWithoutSpaceHasNoChip() async throws {
+        let text = try await rowText([:], spaceOptions: ["work", "svj"])
+        #expect(!text.contains("Space Svj"))
+        #expect(!text.contains("Space Work"))
+    }
+}
+
+extension ActionItemRowTests {
+    @Test func theSpaceControlNeedsMultipleSpaces() async {
+        let multiple = await AccessibilityTree.nodes(of:
+            FilterChipsView(filter: .constant(.default))
+                .environment(\.briefingRowFacts, BriefingRowFacts(spaceOptions: ["work", "svj"])))
+        #expect(multiple.shows("All spaces"))
+        #expect(multiple.shows("Work"))
+        #expect(multiple.shows("Svj"))
+        let single = await AccessibilityTree.nodes(of:
+            FilterChipsView(filter: .constant(.default))
+                .environment(\.briefingRowFacts, BriefingRowFacts(spaceOptions: ["svj"])))
+        #expect(!single.shows("All spaces"))
+    }
 }

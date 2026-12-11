@@ -229,23 +229,29 @@ struct ActionItemsView: View {
     private func loadRowFacts() async {
         rowFacts = .none
         guard case .loaded(let document) = docService.state,
-              displayedDate == today(), document.date == displayedDate else { return }
+              document.date == displayedDate else { return }
         let day: Date = displayedDate
         let currentDay: Date = today()
         let directory: URL = scoutDirectory
         let cache: DayChanges.PreviousCache = previousDayCache
         let read: Task<(BriefingRowFacts, DayChanges.PreviousCache), Never> = Task.detached(priority: .utility) {
             var updatedCache: DayChanges.PreviousCache = cache
-            let changes: [String: DayChange] = DayChanges.load(
+            let changes: [String: DayChange] = day == currentDay ? DayChanges.load(
                 today: document, day: day, scoutDirectory: directory,
-                timeZone: .current, now: currentDay, cache: &updatedCache)
-            let facts: BriefingRowFacts = BriefingRowFacts(changes: changes)
+                timeZone: .current, now: currentDay, cache: &updatedCache) : [:]
+            let spaces = ActionItemSpaces.load(document.sections, scoutDirectory: directory)
+            let facts: BriefingRowFacts = BriefingRowFacts(
+                changes: changes, spaces: spaces, spaceOptions: ActionItemSpaces.ordered(Set(spaces.values)))
             return (facts, updatedCache)
         }
         let result: (BriefingRowFacts, DayChanges.PreviousCache) = await read.value
         guard !Task.isCancelled else { return }
         rowFacts = result.0
+        if let space = filter.space, !rowFacts.spaceOptions.contains(space) { filter.space = nil }
         previousDayCache = result.1
+        relayout()
+        reconcileSelection()
+        reconcileCursor()
     }
 
     /// Source identity and size key the read after publication. Revision also covers same-size rewrites.
@@ -282,10 +288,12 @@ struct ActionItemsView: View {
             header
             if !headerCollapsed {
                 BriefingFilterStrip(filter: $filter, view: $displayProfile.currentView)
+                    .environment(\.briefingRowFacts, rowFacts)
             }
             content
                 .environment(\.briefingRowFacts, BriefingRowFacts(
-                    changes: displayedDate == today() ? rowFacts.changes : [:], day: displayedDate))
+                    changes: displayedDate == today() ? rowFacts.changes : [:], day: displayedDate,
+                    spaces: rowFacts.spaces, spaceOptions: rowFacts.spaceOptions))
                 .environment(\.actionItemsWritesEnabled,
                              Self.writesEnabled(envCheck.result, displayed: displayedDate, today: today()))
         }
@@ -1059,16 +1067,17 @@ struct ActionItemsView: View {
     }
 
     private func boardSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        Self.boardSections(doc.sections, filter: filter)
+        Self.boardSections(doc.sections, filter: filter, spaces: rowFacts.spaces)
     }
 
     /// Sections for the board: consolidated, with the kind chips and the search applied as on the List, but
     /// every status. The Board's columns are the statuses, so the status filter would only empty one (Done
     /// under the default Open); the filter strip hides the status chips while the Board is shown.
-    static func boardSections(_ sections: [ActionSection], filter: ActionItemsFilter) -> [ActionSection] {
+    static func boardSections(_ sections: [ActionSection], filter: ActionItemsFilter,
+                              spaces: [String: String] = [:]) -> [ActionSection] {
         var everyStatus = filter
         everyStatus.status = .all
-        return listSections(sections, filter: everyStatus)
+        return listSections(sections, filter: everyStatus, spaces: spaces)
     }
 
     var display: ActionItemsDisplay { displayProfile.profile.actionItems }
@@ -1085,13 +1094,13 @@ struct ActionItemsView: View {
             return
         }
         layout = ActionItemsLayout.make(
-            document: doc.sections, filtered: Self.listSections(doc.sections, filter: filter),
-            board: Self.boardSections(doc.sections, filter: filter), display: display)
+            document: doc.sections, filtered: Self.listSections(doc.sections, filter: filter, spaces: rowFacts.spaces),
+            board: Self.boardSections(doc.sections, filter: filter, spaces: rowFacts.spaces), display: display)
     }
 
     /// The sections the List draws, sorted and grouped by the profile.
     func listSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        ActionItemsLayout.listSections(layout, filtered: Self.listSections(doc.sections, filter: filter))
+        ActionItemsLayout.listSections(layout, filtered: Self.listSections(doc.sections, filter: filter, spaces: rowFacts.spaces))
     }
 
     /// The day's sections with every done task consolidated into Done, then the kind filter applied.
@@ -1109,8 +1118,9 @@ struct ActionItemsView: View {
     }
 
     /// The sections the List filters: consolidated, then the kind chips, the status and the search applied.
-    static func listSections(_ sections: [ActionSection], filter: ActionItemsFilter) -> [ActionSection] {
-        kindFiltered(sections, filter: filter).map(filter.applied(to:))
+    static func listSections(_ sections: [ActionSection], filter: ActionItemsFilter,
+                             spaces: [String: String] = [:]) -> [ActionSection] {
+        kindFiltered(sections, filter: filter).map { filter.applied(to: $0, spaces: spaces) }
     }
 
     /// Move every done task out of its source section and into the Done
@@ -1197,7 +1207,7 @@ struct ActionItemsView: View {
     }
 
     private func filtered(_ section: ActionSection) -> ActionSection {
-        filter.applied(to: section)
+        filter.applied(to: section, spaces: rowFacts.spaces)
     }
 
     /// Start of *today* in the user's local timezone, matching the engine's

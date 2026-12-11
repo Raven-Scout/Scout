@@ -4,6 +4,8 @@ import SwiftUI
 nonisolated struct BriefingRowFacts: Equatable, Sendable {
     var changes: [String: DayChange] = [:]
     var day: Date? = nil
+    var spaces: [String: String] = [:]
+    var spaceOptions: [String] = []
     static let none = BriefingRowFacts()
 }
 

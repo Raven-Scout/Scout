@@ -151,3 +151,8 @@ def test_context_note_sections_and_summary() -> None:
         assert shape in text
     assert "· → [[<" not in text
     assert "The `→ [[…]]` slot" not in text
+
+
+def test_context_note_frontmatter_names_the_space() -> None:
+    text = (Path(__file__).resolve().parents[3] / "phases/core/action-items.md").read_text(encoding="utf-8")
+    assert "`tag`, `title` (plain text), `space`, `created`, `updated`" in text

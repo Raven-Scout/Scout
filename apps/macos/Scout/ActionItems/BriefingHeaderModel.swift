@@ -112,6 +112,7 @@ nonisolated enum BriefingHeaderModel {
     static func activeFilters(_ filter: ActionItemsFilter, view: ActionItemsViewMode) -> [String] {
         guard view == .list else { return [] }
         var names: [String] = []
+        if let space = filter.space { names.append(MeetingsCatalog.spaceLabel(space)) }
         if filter.status != ActionItemsFilter.default.status { names.append(filter.status.title) }
         names += ActionItemsFilter.kindOptions.filter { filter.kinds.contains($0.kind) }.map { $0.label }
         return names
