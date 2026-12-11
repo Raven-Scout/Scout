@@ -66,8 +66,8 @@ _TMP_ATTEMPTS = 16
 class UnsafeFileError(OSError):
     """A write refused because the name holds a symlink, a hard link to another file, or not a regular file."""
 
-    def __init__(self, path: Path | str, why: str) -> None:
-        super().__init__(errno.ELOOP, f"refused to write through {why}", str(path))
+    def __init__(self, path: Path | str, why: str, *, refused: str = "write through") -> None:
+        super().__init__(errno.ELOOP, f"refused to {refused} {why}", str(path))
         self.why = why
 
 
@@ -272,13 +272,13 @@ def open_read(
         fd = os.open(path, flags, dir_fd=dir_fd)
     except OSError as e:
         if e.errno == errno.ELOOP and not follow_symlinks:
-            raise UnsafeFileError(path, "a symlink") from e
+            raise UnsafeFileError(path, "a symlink", refused="read") from e
         if e.errno in _NOT_A_FILE:
-            raise UnsafeFileError(path, "something that isn't a regular file") from e
+            raise UnsafeFileError(path, "something that isn't a regular file", refused="read") from e
         raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise UnsafeFileError(path, "something that isn't a regular file")
+            raise UnsafeFileError(path, "something that isn't a regular file", refused="read")
         os.set_blocking(fd, True)
         if encoding is None:
             return os.fdopen(fd, "rb")

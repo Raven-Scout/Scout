@@ -351,9 +351,11 @@ def _load_state(state_path: Path) -> dict[str, Any] | None:
             _state_folder(state_path.parent) as dir_fd,
             safe_write.open_read(state_path.name, dir_fd=dir_fd) as f,
         ):
-            if os.fstat(f.fileno()).st_size > _STATE_MAX_BYTES:
+            size = os.fstat(f.fileno()).st_size
+            if size > _STATE_MAX_BYTES:
                 return None
-            data = f.read(_STATE_MAX_BYTES + 1)
+            # Not the cap: read(n) allocates n bytes up front. A file that grew since is cut short, so doesn't parse.
+            data = f.read(size + 1)
         if len(data) > _STATE_MAX_BYTES:
             return None
         doc = json.loads(data)
@@ -891,7 +893,8 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
     already = 0.0
     try:
-        with safe_write.open_read(tracker, encoding="utf-8") as f:
+        # errors="replace": a bad byte spoils its own line, not the sum of every row after it.
+        with safe_write.open_read(tracker, encoding="utf-8", errors="replace") as f:
             for raw in f:
                 try:
                     prior = json.loads(raw)

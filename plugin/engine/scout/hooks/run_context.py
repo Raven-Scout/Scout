@@ -65,7 +65,7 @@ def mode_from_prompt(transcript_path: Path | None) -> str | None:
                     return None
                 try:
                     row = json.loads(raw)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # RecursionError: a line nested deeper than the decoder goes
                     continue
                 msg = row.get("message") if isinstance(row, dict) else None
                 if not isinstance(msg, dict) or msg.get("role") != "user":

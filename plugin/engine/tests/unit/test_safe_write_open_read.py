@@ -46,6 +46,7 @@ def test_a_link_is_refused_unless_followed(tmp_path: Path) -> None:
     with pytest.raises(UnsafeFileError) as err:
         safe_write.open_read(tmp_path / "link")
     assert err.value.why == "a symlink"
+    assert "refused to read a symlink" in str(err.value)  # a read, not "write through"
     with safe_write.open_read(tmp_path / "link", follow_symlinks=True) as f:
         assert f.read() == b"x"
 

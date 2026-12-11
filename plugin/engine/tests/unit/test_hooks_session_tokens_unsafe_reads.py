@@ -14,6 +14,7 @@ import json
 import os
 import stat
 import threading
+import tracemalloc
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from pathlib import Path
@@ -174,6 +175,18 @@ def test_the_offsets_file_a_link_pointed_at_is_itself_a_valid_state(tracker: Pat
     assert session_tokens._load_state(elsewhere / "sess-a.offset.json") is not None
 
 
+def _sized(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    """fstat reports ``size`` for every file: what it said before the file grew."""
+    real = os.fstat
+
+    def looked_at_earlier(fd: int) -> os.stat_result:
+        fields = list(real(fd)[:10])
+        fields[stat.ST_SIZE] = size
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(session_tokens.os, "fstat", looked_at_earlier)
+
+
 def test_an_offsets_file_that_grows_past_the_cap_while_it_is_read_is_no_state(
     tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -181,16 +194,30 @@ def test_an_offsets_file_that_grows_past_the_cap_while_it_is_read_is_no_state(
     state = _state(tracker)
     state.write_bytes(doc)
     monkeypatch.setattr(session_tokens, "_STATE_MAX_BYTES", len(doc) - 1)
-    real = os.fstat
-
-    def small_when_looked_at(fd: int) -> os.stat_result:
-        st = real(fd)
-        fields = list(st[:10])
-        fields[stat.ST_SIZE] = 0
-        return os.stat_result(fields)
-
-    monkeypatch.setattr(session_tokens.os, "fstat", small_when_looked_at)
+    _sized(monkeypatch, len(doc) - 1)  # at the cap when looked at, past it when read
     assert session_tokens._load_state(state) is None
+
+
+def test_an_offsets_file_that_grows_while_it_is_read_is_cut_short_and_no_state(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = _saved_doc(tracker, tmp_path)
+    state = _state(tracker)
+    state.write_bytes(doc)
+    _sized(monkeypatch, len(doc) // 2)
+    assert session_tokens._load_state(state) is None
+
+
+def test_loading_a_small_offset_allocates_about_its_size_not_the_cap(tracker: Path, tmp_path: Path) -> None:
+    """read(n) allocates n bytes up front, so the read asks for the file's size, not ``_STATE_MAX_BYTES``."""
+    doc = _saved_doc(tracker, tmp_path)
+    tracemalloc.start()
+    try:
+        assert session_tokens._load_state(_state(tracker, "sess-other")) is not None
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024 + 20 * len(doc)
 
 
 def test_an_offsets_folder_that_is_a_fifo_is_no_state(tracker: Path) -> None:
@@ -282,7 +309,27 @@ def test_a_usage_line_nested_too_deep_is_skipped_not_raised(tmp_path: Path) -> N
     assert added == 0.75
 
 
+def test_a_bad_byte_in_the_usage_tracker_spoils_only_its_own_line(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    usage = vault / ".scout-logs" / "usage-tracker.jsonl"
+    usage.parent.mkdir(parents=True)
+    rows = _usage_row("sess-a", 0.25).encode()
+    usage.write_bytes(rows + b'{"source": "\xff"}\n' + rows)
+
+    added = session_tokens.record_run_cost(vault, mode="research", session_id="sess-a", cost_usd=1.0, model=MODEL)
+
+    assert added == 0.5  # both rows counted: the bad byte did not end the sum
+
+
 # -- the transcript, read by the hook, its run-context and its reliance pass ------------
+
+
+def test_a_transcript_line_nested_too_deep_does_not_stop_the_mode_being_read(tmp_path: Path) -> None:
+    prompt = {"type": "user", "message": {"role": "user", "content": "You are Scout running in RESEARCH mode."}}
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("[" * 200_000 + "]" * 200_000 + "\n" + json.dumps(prompt) + "\n", encoding="utf-8")
+
+    assert run_context.mode_from_prompt(transcript) == "research"
 
 
 def _readers(path: Path) -> dict[str, Callable[[], object]]:
