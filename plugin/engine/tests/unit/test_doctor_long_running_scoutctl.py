@@ -72,14 +72,29 @@ def test_young_processes_this_one_and_other_programs_are_left_out() -> None:
     assert len(warnings) == 1 and "pid 13" in warnings[0]
 
 
-def test_the_command_shown_hides_the_home_folder_and_anything_token_shaped(tmp_path: Path) -> None:
-    home = tmp_path / "home"
+def test_only_the_matched_engine_words_are_shown_never_the_rest_of_the_line() -> None:
+    """A line can carry paths, a note's name or a token: the doctor names the command, not its arguments."""
     rows = _rows(
-        (5, 3 * HOURS, f"{home}/bin/scoutctl kb read x --note sk-ant-oat01-FAKE-0000000000000000 " + "y" * 400)
+        (5, 3 * HOURS, "/made/up/home/bin/scoutctl kb read secret-note.md --token sk-ant-oat01-FAKE-0000000000"),
+        (6, 3 * HOURS, "/made/up/home/bin/scoutctl ask what did the board decide about the merger"),
     )
-    _, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1, home=home)
-    assert "sk-ant-oat01" not in notes[0] and str(home) not in notes[0] and "~/bin/scoutctl" in notes[0]
-    assert len(notes[0]) < 400
+    _, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    out = "\n".join(notes)
+    assert "pid 5, running 3 h: scoutctl kb read" in out
+    assert "pid 6, running 3 h: scoutctl\n" in out + "\n"  # not a command of this engine: nothing after it
+    for leak in ("/made/up", "secret-note", "sk-ant", "what", "board", "merger", "--token"):
+        assert leak not in out, leak
+
+
+def test_a_sign_in_is_still_a_warning_when_the_command_list_cannot_be_built() -> None:
+    rows = _rows((7, timedelta(hours=29), "/v/bin/scoutctl auth setup-token --timeout 86400"))
+    warnings, _ = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1, commands={})
+    assert len(warnings) == 1 and "(pid 7: scoutctl)" in warnings[0]
+
+
+def test_the_engine_command_tree_is_read_from_the_live_cli() -> None:
+    tree = bd._engine_commands()
+    assert "setup-token" in tree["auth"] and "serve" in tree["mcp"] and "read" in tree["kb"]
 
 
 # --- what counts as a scoutctl process (review of #1021) ----------------------------------
@@ -127,12 +142,33 @@ def test_a_shell_wrapper_and_the_scoutctl_it_started_are_listed_once() -> None:
     assert notes == [] and len(warnings) == 1 and "pid 51" in warnings[0]
 
 
-def test_home_is_shortened_only_at_a_path_boundary() -> None:
-    home = Path("/made/up/jo")
-    rows = _rows((52, 3 * HOURS, "/made/up/joe/bin/scoutctl mcp serve --dir /made/up/jo --log /made/up/jo/x.log"))
-    _, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1, home=home)
-    assert "/made/up/joe/bin/scoutctl" in notes[0] and "~e/" not in notes[0]
-    assert "--dir ~ --log ~/x.log" in notes[0]
+def test_a_long_running_scoutctl_and_its_own_scoutctl_child_are_both_listed() -> None:
+    """Only a shell or python that runs the same engine command is a wrapper; a server's child is its own line."""
+    rows = [
+        ProcessRow(53, timedelta(days=2), "/v/.venv/bin/python /v/.venv/bin/scoutctl mcp serve --port 8765", ppid=1),
+        ProcessRow(54, timedelta(hours=3), "/v/.venv/bin/python /v/.venv/bin/scoutctl kb read x", ppid=53),
+        ProcessRow(55, timedelta(hours=29), "/v/bin/scoutctl auth sign-in --json", ppid=1),
+        ProcessRow(
+            56, timedelta(hours=29), "/v/bin/scoutctl auth sign-in --json", ppid=55
+        ),  # no interpreter: not a wrapper
+    ]
+    warnings, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert any("pid 53" in n for n in notes) and any("pid 54" in n for n in notes)
+    assert any("pid 55" in w for w in warnings) and any("pid 56" in w for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python "
+        "/v/bin/scoutctl auth setup-token",
+        "/usr/bin/python3 -W ignore -X utf8 /v/bin/scoutctl auth setup-token",
+    ],
+)
+def test_a_framework_python_and_flags_that_take_a_value_are_the_engine(command: str) -> None:
+    rows = _rows((57, timedelta(hours=29), command))
+    warnings, _ = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert len(warnings) == 1 and "pid 57" in warnings[0]
 
 
 # --- a `claude setup-token` left running with no scoutctl around it ----------------------
@@ -152,6 +188,13 @@ def test_an_orphaned_claude_setup_token_is_listed(command: str) -> None:
     warnings, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
     assert warnings == []
     assert len(notes) == 1 and "pid 60" in notes[0] and "29 h" in notes[0] and "setup-token" in notes[0]
+    assert "/" not in notes[0].split(": ", 1)[1].split(")")[0]  # the program's name, not its path
+
+
+def test_an_orphaned_claude_line_shows_only_its_name_and_setup_token() -> None:
+    rows = [ProcessRow(61, timedelta(hours=29), "/made/up/home/.local/bin/claude setup-token", ppid=1)]
+    _, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert "(pid 61: claude setup-token)" in notes[0] and "/made/up" not in notes[0]
 
 
 def test_a_claude_setup_token_under_its_scoutctl_is_covered_by_the_scoutctl_line() -> None:
@@ -169,6 +212,8 @@ def test_a_claude_setup_token_under_its_scoutctl_is_covered_by_the_scoutctl_line
         ("/opt/bin/claude setup-token", timedelta(minutes=20)),  # young: someone is signing in
         ("claude -p please run claude setup-token for me", timedelta(hours=29)),  # a prompt that mentions it
         ("/opt/bin/claude auth status", timedelta(hours=29)),
+        # Interactive claude with a prompt that starts with the word: the real command takes no arguments.
+        ("claude setup-token is stuck, what do I do about my sign-in", timedelta(hours=29)),
     ],
 )
 def test_other_claude_processes_are_left_out(command: str, age: timedelta) -> None:

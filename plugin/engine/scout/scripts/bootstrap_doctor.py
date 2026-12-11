@@ -1614,20 +1614,22 @@ def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[
 # raised; it holds the sign-in lock, so a new sign-in reports busy. Others (`mcp serve`) may run for days.
 LONG_RUNNING_SCOUTCTL = timedelta(hours=2)
 _SIGN_IN_VERBS = frozenset({"setup-token", "sign-in", "login"})
-_SHOWN_COMMAND_CHARS = 200
-_TOKEN_SHAPED = re.compile(r"sk-ant-[A-Za-z0-9_-]+")
 # The engine itself: its argv STARTS with scoutctl (or `-m scout[.cli]`), alone or after an interpreter or a
-# shell and its flags, as `run_progress` anchors its helpers. A program that only mentions it (claude's
-# prompt naming the fix, `bash -c 'until scoutctl …'`, `less …/scoutctl`) is not the engine.
+# shell and its flags (group 1; `-W ignore` and `-X utf8` take a value), as `run_progress` anchors its
+# helpers. Python matches in any case: macOS's framework build runs as `…/Python.app/Contents/MacOS/Python`.
+# A program that only mentions it (claude's prompt naming the fix, `bash -c 'until scoutctl …'`,
+# `less …/scoutctl`) is not the engine. Groups 2 and 3 are the next two words, which may be anything.
 _SCOUTCTL_RE = re.compile(
-    r"^(?:(?:\S*/)?(?:python[0-9.]*|(?:ba|z|da|k)?sh)\s+(?:-\S+\s+){0,4})?"
+    r"^(?:(?:\S*/)?((?i:python)[0-9.]*|(?:ba|z|da|k)?sh)\s+(?:-[WX]\s+\S+\s+|-\S+\s+){0,4})?"
     + ENGINE_WORD
     + r"(?=\s|$)(?:\s+(\S+))?(?:\s+(\S+))?"
 )
-# `claude setup-token`: the CLI by name, a native build named by its version, or node/bun running its script.
+# `claude setup-token`, which takes no arguments: the CLI by name, a native build named by its version, or
+# node/bun running its script. `claude "setup-token is stuck …"` is an interactive session given a prompt,
+# not a sign-in, so it is left out.
 _CLAUDE_SETUP_RE = re.compile(
     r"^(?:(?:\S*/)?(?:node|bun)\s+(?:-\S+\s+)*\S*claude\S*\s+|(?:\S*/)?(?:claude|[0-9]+\.[0-9]+\.[0-9]+)\s+)"
-    r"setup-token(?:\s|$)"
+    r"setup-token\s*$"
 )
 
 
@@ -1681,13 +1683,38 @@ def _list_processes() -> list[ProcessRow] | None:
     return rows
 
 
-def _shown_command(command: str, home: Path | None) -> str:
-    shown = _TOKEN_SHAPED.sub("sk-ant-…", command)
-    if home is not None:  # the home folder itself, never the start of a longer name (/home/jo in /home/joe)
-        shown = re.sub(r"(?<![^\s=:])" + re.escape(str(home)) + r"(?=/|\s|$)", "~", shown)
-    if len(shown) > _SHOWN_COMMAND_CHARS:
-        shown = shown[: _SHOWN_COMMAND_CHARS - 1] + "…"
-    return shown
+def _engine_commands() -> dict[str, frozenset[str]]:
+    """This engine's commands: each top-level name with the names under it (empty for a plain command).
+    Built from the live Typer app, as ``manifest`` lists them; empty when it can't be built."""
+    try:
+        import typer.main
+
+        from scout.cli import app as cli_app
+
+        root = typer.main.get_command(cli_app)
+        ctx = typer.Context(root)
+        list_names, get_one = getattr(root, "list_commands", None), getattr(root, "get_command", None)
+        if list_names is None or get_one is None:
+            return {}
+        tree: dict[str, frozenset[str]] = {}
+        for name in list_names(ctx):
+            command = get_one(ctx, name)
+            under = getattr(command, "list_commands", None)
+            tree[name] = frozenset(under(typer.Context(command)) if command is not None and under else ())
+        return tree
+    except Exception:  # noqa: BLE001 - only the words shown shrink to "scoutctl"
+        return {}
+
+
+def _shown_engine_command(m: re.Match[str], commands: dict[str, frozenset[str]]) -> str:
+    """`scoutctl <command> [<subcommand>]`, naming only words that are this engine's commands: the rest of
+    the line (paths, a note's name, a question for `ask`, a token) never reaches the doctor's output."""
+    sub, verb = m.group(2), m.group(3)
+    if sub not in commands:
+        return "scoutctl"
+    if verb in commands[sub]:
+        return f"scoutctl {sub} {verb}"
+    return f"scoutctl {sub}"
 
 
 def _check_long_running_scoutctl(
@@ -1695,14 +1722,15 @@ def _check_long_running_scoutctl(
     list_processes: Callable[[], list[ProcessRow] | None] | None = None,
     own_pid: int | None = None,
     threshold: timedelta = LONG_RUNNING_SCOUTCTL,
-    home: Path | None = None,
+    commands: dict[str, frozenset[str]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """scoutctl processes running longer than ``threshold``, oldest first, as (warnings, notes).
 
-    A sign-in that old is a warning; any other scoutctl is a note with its pid, age and command. A shell
-    that started scoutctl without exec is left out for the scoutctl it waits on. A `claude setup-token` that
-    old with no scoutctl as its parent (a setup whose scoutctl is gone, or one run by hand) is a note too.
-    Read-only: it names the pid for the owner and never stops anything.
+    A sign-in that old is a warning; any other scoutctl is a note with its pid, age and command name, never
+    the rest of its command line. A shell or python that runs the same scoutctl command as its child (a
+    wrapper that didn't exec) is left out for that child; any other scoutctl parent is listed on its own. A
+    `claude setup-token` that old with no scoutctl as its parent (a setup whose scoutctl is gone, or one run
+    by hand) is a note too. Read-only: it names the pid for the owner and never stops anything.
     """
     rows = (list_processes or _list_processes)()
     if rows is None:
@@ -1712,25 +1740,33 @@ def _check_long_running_scoutctl(
     for row in rows:
         if row.pid != own and (m := _SCOUTCTL_RE.match(row.command)):
             engine[row.pid] = m
-    wrappers = {row.ppid for row in rows if row.pid in engine}
+    wrappers = {
+        row.ppid
+        for row in rows
+        if row.pid in engine
+        and (parent := engine.get(row.ppid)) is not None
+        and parent.group(1) is not None
+        and parent.group(2, 3) == engine[row.pid].group(2, 3)
+    }
+    names = _engine_commands() if commands is None else commands
     warnings: list[str] = []
     notes: list[str] = []
     for row in sorted(rows, key=lambda r: r.age, reverse=True):
         if row.pid == own or row.age < threshold:
             continue
-        shown = _shown_command(row.command, home)
         m = engine.get(row.pid)
         if m is None:
             if row.ppid not in engine and _CLAUDE_SETUP_RE.match(row.command):
                 notes.append(
                     f"a claude setup-token has been waiting {_age(row.age)} with no scoutctl around it (pid "
-                    f"{row.pid}: {shown}): a sign-in left open. Close its terminal tab, or stop pid {row.pid} "
-                    "yourself"
+                    f"{row.pid}: claude setup-token): a sign-in left open. Close its terminal tab, or stop pid "
+                    f"{row.pid} yourself"
                 )
             continue
         if row.pid in wrappers:
             continue
-        if m.group(1) == "auth" and m.group(2) in _SIGN_IN_VERBS:
+        shown = _shown_engine_command(m, names)
+        if m.group(2) == "auth" and m.group(3) in _SIGN_IN_VERBS:
             warnings.append(
                 f"a scoutctl sign-in has been waiting {_age(row.age)} (pid {row.pid}: {shown}). It holds the "
                 "sign-in lock, so a new sign-in reports busy: finish it or close its terminal tab, or stop "
@@ -1947,7 +1983,7 @@ def run_doctor(
         warnings.extend(pointer_warnings)
         # scoutctl commands left running for hours (#928): pid, age and command, read from ps; nothing is stopped.
         try:
-            long_warnings, long_notes = _check_long_running_scoutctl(home=home)
+            long_warnings, long_notes = _check_long_running_scoutctl()
         except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
             long_warnings, long_notes = [], [f"couldn't look for long-running scoutctl commands: {e}"]
         warnings.extend(long_warnings)
