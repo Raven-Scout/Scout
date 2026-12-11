@@ -7,41 +7,59 @@ import SwiftUI
 ///
 /// It grows with its text and never scrolls inside itself: the page scrolls. It keeps no text of its own that
 /// could drift from the file's: each change goes to `onEdit` (the meeting file editor's `type`), and when that
-/// does not take it the area shows `text` again, the text the editor last took. `text` replaces what is in the
-/// area only when the two differ and nothing is being composed (marked text), so an input method and the
-/// area's own Undo keep working while typing. The area has an undo stack of its own, apart from the window's,
-/// which holds the vault's saves (as the Knowledge Base's source editor does).
+/// does not take it the area shows the editor's body as it is then (`current`). Nothing is sent while an input
+/// method is composing (marked text): the committed text goes when the composition ends. `text` replaces what
+/// is in the area only when the two differ and nothing is being composed, so an input method and the area's
+/// own Undo keep working while typing. The area has an undo stack of its own, apart from the window's, which
+/// holds the vault's undo steps (as the Knowledge Base's source editor does).
+///
+/// A Prep part's box is checked as code is (no spelling, no smart quotes or dashes); the Notes are prose and
+/// keep the spelling check. Tab types a tab in both.
 struct MeetingTextEditor: View {
     enum Style { case part, notes }
 
-    /// The prototype's `.notesarea { min-height: 96px }`: twelve steps of the 8 pt grid.
-    static let notesMinHeight: CGFloat = 96
+    /// The prototype's `.notesarea { min-height: 96px }`: three lines at the Notes' reading size and leading
+    /// (15 pt at 1.55, 72 pt) inside the area's 12 pt padding. The design system has no spacing scale to take a
+    /// multiple of, so it is counted in the area's own lines, and grows with Settings' text size.
+    static var notesMinHeight: CGFloat {
+        (DS.scaled(DS.TextStyle.headline.pointSize) * 1.55 * 3).rounded() + 2 * notesPadding
+    }
+
+    /// `.notesarea`'s padding.
+    static let notesPadding: CGFloat = 12
 
     let style: Style
     let text: String
+    /// The editor's body for this area as it is now: shown again after a change it did not take.
+    let current: () -> String
     var placeholder: String?
     /// The area's accessibility identifier and spoken name.
     let identifier: String
     let label: String
     /// Takes the keys as soon as it is in the window: a part's box just opened.
     var focusOnAppear = false
+    /// Changed to give the area the keys (Return on the page's cursor).
+    var focusRequest = 0
     /// Each change typed, the area's whole text: whether it was taken.
     let onEdit: (String) -> Bool
     /// The area took the keys (true) or let them go (false).
     let onFocus: (Bool) -> Void
     /// Esc in the area.
     let onEscape: () -> Void
+    /// A click elsewhere in the window while the area has the keys: not in it, nor near it.
+    var onClickAway: () -> Void = {}
 
     @State private var focused = false
 
     var body: some View {
-        MeetingTextView(text: text, font: font, lineSpacing: lineSpacing, identifier: identifier, label: label,
-                        focusOnAppear: focusOnAppear, onEdit: onEdit,
+        MeetingTextView(text: text, current: current, font: font, lineSpacing: lineSpacing,
+                        spellChecks: style == .notes, identifier: identifier, label: label,
+                        focusOnAppear: focusOnAppear, focusRequest: focusRequest, onEdit: onEdit,
                         onFocus: { has in
                             focused = has
                             onFocus(has)
                         },
-                        onEscape: onEscape)
+                        onEscape: onEscape, onClickAway: onClickAway)
             .overlay(alignment: .topLeading) {
                 if let placeholder, text.isEmpty {
                     Text(placeholder)
@@ -88,9 +106,10 @@ struct MeetingTextEditor: View {
             case .notes:
                 // `.notesarea`: padding 12/14, radius 10, raised field; the ring 1 pt out while it has the keys.
                 content
-                    .frame(minHeight: MeetingTextEditor.notesMinHeight - 24, alignment: .topLeading)
+                    .frame(minHeight: MeetingTextEditor.notesMinHeight - 2 * MeetingTextEditor.notesPadding,
+                           alignment: .topLeading)
                     .padding(.horizontal, 2)
-                    .editorialCard(padding: 12, cornerRadius: 10)
+                    .editorialCard(padding: MeetingTextEditor.notesPadding, cornerRadius: 10)
                     .dsFocusRing(focused, cornerRadius: 10, outset: 1)
             }
         }
@@ -100,14 +119,18 @@ struct MeetingTextEditor: View {
 /// An AppKit text view that is as tall as its text: no scroll view of its own.
 private struct MeetingTextView: NSViewRepresentable {
     let text: String
+    let current: () -> String
     let font: NSFont
     let lineSpacing: CGFloat
+    let spellChecks: Bool
     let identifier: String
     let label: String
     let focusOnAppear: Bool
+    let focusRequest: Int
     let onEdit: (String) -> Bool
     let onFocus: (Bool) -> Void
     let onEscape: () -> Void
+    let onClickAway: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -122,6 +145,9 @@ private struct MeetingTextView: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false
         view.isAutomaticSpellingCorrectionEnabled = false
+        view.smartInsertDeleteEnabled = false
+        view.isContinuousSpellCheckingEnabled = spellChecks
+        view.isGrammarCheckingEnabled = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
@@ -131,7 +157,9 @@ private struct MeetingTextView: NSViewRepresentable {
         view.setAccessibilityLabel(label)
         view.focusOnAppear = focusOnAppear
         view.onFocus = onFocus
+        view.onClickAway = onClickAway
         context.coordinator.style(view, font: font, lineSpacing: lineSpacing)
+        context.coordinator.focusRequest = focusRequest
         view.string = text
         return view
     }
@@ -139,7 +167,15 @@ private struct MeetingTextView: NSViewRepresentable {
     func updateNSView(_ view: GrowingTextView, context: Context) {
         context.coordinator.parent = self
         view.onFocus = onFocus
+        view.onClickAway = onClickAway
         context.coordinator.style(view, font: font, lineSpacing: lineSpacing)
+        if context.coordinator.focusRequest != focusRequest {
+            context.coordinator.focusRequest = focusRequest
+            DispatchQueue.main.async { [weak view] in
+                guard let view, let window = view.window else { return }
+                window.makeFirstResponder(view)
+            }
+        }
         // Only a text from elsewhere (a reload, a change the editor did not take) replaces what is shown.
         if view.string != text, !view.hasMarkedText() {
             context.coordinator.replace(view, with: text)
@@ -154,6 +190,7 @@ private struct MeetingTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MeetingTextView
+        var focusRequest = 0
         /// The area's own undo, apart from the window's, which holds the vault's undo steps.
         let textUndo = UndoManager()
         private var appliedFont: NSFont?
@@ -172,6 +209,7 @@ private struct MeetingTextView: NSViewRepresentable {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = lineSpacing
             view.font = font
+            (view as? GrowingTextView)?.baseFont = font
             view.textColor = ink
             view.defaultParagraphStyle = paragraph
             view.typingAttributes = [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
@@ -196,9 +234,11 @@ private struct MeetingTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
             view.invalidateIntrinsicContentSize()
-            if !parent.onEdit(view.string), !view.hasMarkedText() {
-                // Not taken: back to the text the editor has.
-                replace(view, with: parent.text)
+            // A composition still open is not text yet: what it commits comes with the change that ends it.
+            guard !view.hasMarkedText() else { return }
+            if !parent.onEdit(view.string) {
+                // Not taken: back to what the editor has now, not to a `text` drawn before the change.
+                replace(view, with: parent.current())
             }
         }
 
@@ -215,6 +255,16 @@ private struct MeetingTextView: NSViewRepresentable {
 private final class GrowingTextView: NSTextView {
     var focusOnAppear = false
     var onFocus: (Bool) -> Void = { _ in }
+    var onClickAway: () -> Void = {}
+    /// The area's font, set with its style: the height of an empty area.
+    var baseFont: NSFont?
+    // Unsafe only so `deinit` can let go of it; every other use is on the main actor.
+    nonisolated(unsafe) private var clickMonitor: Any?
+
+    deinit { if let clickMonitor { NSEvent.removeMonitor(clickMonitor) } }
+
+    /// Read as text by VoiceOver even when SwiftUI hosts it in a container that says otherwise.
+    override func isAccessibilityEnabled() -> Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -231,19 +281,44 @@ private final class GrowingTextView: NSTextView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         // Taken out of the window with the keys (a box that closed): it lets go of them without being asked.
         if newWindow == nil, let window, window.firstResponder === self { report(false) }
+        if newWindow == nil { watchClicks(false) }
         super.viewWillMove(toWindow: newWindow)
     }
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
-        if became { report(true) }
+        if became {
+            report(true)
+            watchClicks(true)
+        }
         return became
     }
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { report(false) }
+        if resigned {
+            report(false)
+            watchClicks(false)
+        }
         return resigned
+    }
+
+    /// While the area has the keys: a mouse-down in its window outside the area and its padding is a click away
+    /// (seen before any view gets it, so one on a view that keeps no keys counts too). It goes on as it was.
+    private func watchClicks(_ on: Bool) {
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        clickMonitor = nil
+        guard on else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, event.window === self.window, self.window?.firstResponder === self else { return event }
+            let point = self.convert(event.locationInWindow, from: nil)
+            // The box's padding (12) and ring are the box's too.
+            if !self.bounds.insetBy(dx: -16, dy: -14).contains(point) {
+                let away = self.onClickAway
+                DispatchQueue.main.async { away() }
+            }
+            return event
+        }
     }
 
     /// After the responder change: SwiftUI state is not written while AppKit is mid-change.
@@ -255,7 +330,8 @@ private final class GrowingTextView: NSTextView {
     /// The text's height laid out `width` wide; one line when empty.
     func height(forWidth width: CGFloat) -> CGFloat {
         guard let container = textContainer, let layout = layoutManager else { return 0 }
-        let lineHeight = layout.defaultLineHeight(for: font ?? .systemFont(ofSize: 13))
+        guard let face = baseFont ?? font else { return 0 }
+        let lineHeight = layout.defaultLineHeight(for: face)
             + ((defaultParagraphStyle?.lineSpacing) ?? 0)
         // Measured at no width (a column's minimum), it asks for one line, not one glyph per line.
         guard width >= 1 else { return ceil(lineHeight) }

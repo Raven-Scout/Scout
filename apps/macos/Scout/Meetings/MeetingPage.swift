@@ -5,13 +5,19 @@ import SwiftUI
 /// title, space and day; a main column with the file's path, its Prep parts in one box, its Notes and its
 /// Synthesis; a side column with Details and the way to the Knowledge Base.
 ///
-/// A double-click on a Prep part opens it in a text box (`PrepPartView`), and the Notes are typed into their
-/// area; both save as they are typed, through the page's `MeetingFileEditor`. The file line says how the save
-/// stands, a run's write under unsaved text shows the Knowledge Base's banner, and each save can be undone.
+/// A double-click on a Prep part opens it in a text box (`PrepPartView`; also its pencil, Return on the page's
+/// keyboard cursor, and the accessibility action "Edit"), and the Notes are typed into their area; both save as
+/// they are typed, through the page's `MeetingFileEditor`. The file line says how the save stands, and a run's
+/// write under unsaved text shows the Knowledge Base's banner. Each edit, from the box opening to it closing,
+/// is one step of the window's Undo, which puts back the text from before it; typed saves raise no toast.
+///
+/// An open part's box closes on Esc, when its keys go elsewhere, and on a click elsewhere on the page; the last
+/// two wait out a double-click's interval first, so the first click of a double-click on another part does not
+/// fold the open box (and move the part clicked) before the second lands.
 ///
 /// The file is found off the main actor (`MeetingsCatalog.resolve`); a found file is read through a
-/// `MeetingFileEditor`, which the page asks to check the disk whenever the Knowledge Base's watcher scans and the
-/// app comes back to the front. A page opened before its file exists looks again on the same signals, and once
+/// `MeetingFileEditor`, which the page asks to check the disk whenever the Knowledge Base's watcher scans, the
+/// app comes back to the front, and the page shows again over a kept editor (Back to it). A page opened before its file exists looks again on the same signals, and once
 /// the file is there it moves its route onto the file's path (`onFound`), keeping its page and its drafts.
 ///
 /// The title and time come from the file, the Status from the day's rail row whose Prep link opens this file;
@@ -41,14 +47,17 @@ struct MeetingPage: View {
     @EnvironmentObject private var knowledgeBase: KnowledgeBaseService
     @EnvironmentObject private var vaultUndo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
+    #if DEBUG
     @Environment(\.meetingPageSeams) private var seams
+    #endif
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
     @State private var lookup: Lookup = .resolving
     /// Bumped to look for a file that was not there.
     @State private var lookupRun = 0
-    @State private var shown: Shown?
+    /// The parse last drawn; `shown` reads the editor's file directly when this one is behind it.
+    @State private var shownCache: Shown?
     @State private var rowStatus: String?
     @State private var askingReload = false
     @FocusState private var pageFocused: Bool
@@ -61,7 +70,29 @@ struct MeetingPage: View {
     @State private var editedHere = false
     /// Why a change typed into the open box was not taken, kept while the box stays open on its last text.
     @State private var heldNotice: String?
+    /// The page's keyboard cursor: a part (`partStop`) or the Notes (`notesStop`), moved with ↑ ↓.
+    @State private var cursor: String?
+    /// Bumped to give the Notes area the keys.
+    @State private var notesFocusRequest = 0
+    /// The edit open now, for its undo step.
+    @State private var session: EditSession?
     @State private var seamUsed = false
+
+    /// One edit, from its box opening: the text before it, which its undo step puts back.
+    private struct EditSession {
+        let before: String
+        let actionName: String
+    }
+
+    /// Why an open part's box is to close.
+    enum EndReason {
+        /// Esc in the box: now, and the page takes the keys.
+        case escape
+        /// The box let go of the keys.
+        case keysLeft
+        /// A click elsewhere on the page.
+        case clickedAway
+    }
 
     private enum Lookup: Equatable {
         case resolving
@@ -169,6 +200,13 @@ struct MeetingPage: View {
     nonisolated static let partEditorID = "meeting-part-editor"
     /// The Notes area, for tests.
     nonisolated static let notesEditorID = "meeting-notes-editor"
+    /// A Prep part that can be edited, by its index in `file.prep`: its element, which carries "Edit".
+    nonisolated static func partIdentifier(_ index: Int) -> String { "meeting-part \(index)" }
+    /// The pencil on a part under the pointer or the keyboard cursor.
+    nonisolated static let partEditButtonID = "meeting-part-edit"
+    /// The keyboard cursor's stops.
+    nonisolated static func partStop(_ id: String) -> String { "part " + id }
+    nonisolated static let notesStop = "notes"
 
     /// The file line's save status: "Saving…" while pending or saving, "Saved" once saved after an edit on this
     /// page, "" before any edit; "Changed on disk" and the failure message as they are.
@@ -233,7 +271,11 @@ struct MeetingPage: View {
         } bar: {
             EmptyView()
         })
-        .onAppear { knowledgeBase.load() }
+        .onAppear {
+            knowledgeBase.load()
+            // Drawn again over its kept editor (Back to it): a run may have written while it was away.
+            editor?.checkDisk()
+        }
         // Drawn again on Back, or gone for good: an open box is closed (its text saved) rather than left open
         // under a page that would draw it from a stale copy.
         .onDisappear { closeAndSave() }
@@ -247,10 +289,9 @@ struct MeetingPage: View {
             guard !Task.isCancelled else { return }
             rowStatus = status
         }
-        .onChange(of: editor?.file, initial: true) { _, file in
-            shown = file.map { Shown($0) }
-        }
+        .onChange(of: editor?.file, initial: true) { _, _ in shownCache = shown }
         .onChange(of: editor?.status, initial: true) { _, status in statusChanged(status) }
+        .onChange(of: editor?.editing) { _, open in editingChanged(to: open) }
         // The Knowledge Base's watcher scanned (a run, another editor), or the app is in front again.
         .onChange(of: knowledgeBase.indexGeneration) { _, _ in diskMayHaveChanged() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -267,7 +308,27 @@ struct MeetingPage: View {
         }
         // A link in the file opens on the stack here, never on the Knowledge Base page.
         .environment(\.openKBNote, StableAction(owner: "meeting page") { openNote($0) })
+        .modifier(TestSeams(open: openNote))
     }
+
+    /// In Debug builds, tests open a note over the page as a link in it would (the harness cannot click a link).
+    private struct TestSeams: ViewModifier {
+        let open: (String) -> Void
+        func body(content: Content) -> some View {
+            #if DEBUG
+            content.onReceive(NotificationCenter.default.publisher(for: MeetingPage.opensNoteForTests)) { note in
+                if let target = note.object as? String { open(target) }
+            }
+            #else
+            content
+            #endif
+        }
+    }
+
+    #if DEBUG
+    /// Posted by tests with a note's target as its object: the page opens it over itself.
+    static let opensNoteForTests = Notification.Name("MeetingPage.opensNoteForTests")
+    #endif
 
     /// The page's keys: a focus container whose header rings only when Tab brought the keys, Esc as Back while
     /// the page itself holds them and no text area does (`MeetingPageKeys`), the keys back on a click that
@@ -279,9 +340,21 @@ struct MeetingPage: View {
             .briefingPageTracksTab(pageFocused, byTab: $keysByTab)
             .onKeyPress(phases: .down) { press in
                 guard pageFocused,
-                      MeetingPageKeys.action(for: press.key, modifiers: press.modifiers, editing: textFocused) == .back
+                      let action = MeetingPageKeys.action(for: press.key, modifiers: press.modifiers,
+                                                          editing: textFocused)
                 else { return .ignored }
-                back()
+                switch action {
+                case .back:
+                    back()
+                case .previous, .next:
+                    let stops = self.stops
+                    guard !stops.isEmpty else { return .ignored }
+                    cursor = KeyboardListNavigation.target(from: cursor, in: stops,
+                                                           move: action == .next ? .next : .previous)
+                case .open:
+                    guard let cursor, stops.contains(cursor) else { return .ignored }
+                    open(cursor)
+                }
                 return .handled
             }
             .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
@@ -290,6 +363,31 @@ struct MeetingPage: View {
 
     /// The page's editor, kept outside the page (`MeetingEditors`).
     private var editor: MeetingFileEditor? { editors.editor(for: pageID) }
+
+    /// The editor's file made ready to draw: the parse last drawn while it is still the file's, else a fresh
+    /// one, so a box that closes never draws a frame from the parse before its edit.
+    private var shown: Shown? {
+        guard let file = editor?.file else { return nil }
+        if let shownCache, shownCache.source == file { return shownCache }
+        return Shown(file)
+    }
+
+    /// The keyboard cursor's stops, top to bottom: the parts that can be edited, then the Notes.
+    private var stops: [String] {
+        guard let editor, !editor.isReadOnly, let shown else { return [] }
+        return shown.prep.map { Self.partStop($0.id) } + [Self.notesStop]
+    }
+
+    /// Opens the stop `stop`: a part's box, or the keys in the Notes.
+    private func open(_ stop: String) {
+        guard let editor, let shown else { return }
+        if stop == Self.notesStop {
+            notesFocusRequest += 1
+        } else if let part = shown.prep.first(where: { Self.partStop($0.id) == stop }),
+                  editor.file.prep.indices.contains(part.index) {
+            beginPart(editor.file.prep[part.index])
+        }
+    }
 
     /// What the page shows: the lookup, or, while a page drawn again on Back looks again, the file its kept
     /// editor has open, so it does not blink through "Finding the meeting file".
@@ -334,18 +432,11 @@ struct MeetingPage: View {
         editors.problems = vaultUndo
         let url = scoutDirectory.appendingPathComponent(path).resolvingSymlinksInPath()
         // The page's kept editor when it has this file; one for another file is saved before it is replaced.
-        let editor = editors.editor(for: pageID, fileURL: url) {
+        _ = editors.editor(for: pageID, fileURL: url) {
             let editor = MeetingFileEditor(fileURL: url, label: Self.label(path), writer: writerBox.writer,
-                                           drafts: .shared, idle: seams.saveIdle)
+                                           drafts: .shared, idle: saveIdle)
             editor.load()
             return editor
-        }
-        // Each save can be undone from the window's Undo, as a save on the Knowledge Base page can.
-        let (writer, vaultUndo, undoManager) = (writerBox.writer, vaultUndo, undoManager)
-        editor.onSaved = { [weak editor] change in
-            guard let change else { return }
-            vaultUndo.register(.restoring(change) { change, direction in try await writer.restore(change, direction) },
-                               with: undoManager) { editor?.checkDisk() }
         }
         if !ref.isResolved { onFound(path) }
     }
@@ -355,6 +446,15 @@ struct MeetingPage: View {
         let parts = path.split(separator: "/")
         let date = parts.last.map { $0.hasSuffix(".md") ? String($0.dropLast(3)) : String($0) } ?? path
         return parts.count >= 2 ? "\(parts[parts.count - 2])/\(date)" : date
+    }
+
+    /// How long the editor waits after the last keystroke before it saves.
+    private var saveIdle: Duration {
+        #if DEBUG
+        seams.saveIdle
+        #else
+        .seconds(2)
+        #endif
     }
 
     private func diskMayHaveChanged() {
@@ -368,21 +468,76 @@ struct MeetingPage: View {
     // MARK: - Editing
 
     private func statusChanged(_ status: MeetingFileEditor.Status?) {
-        guard let editor, let status else { return }
+        guard let status else { return }
         if status == .pending || status == .saving { editedHere = true }
+        #if DEBUG
         // Tests open a part's box the way a double-click does, once the file is read.
-        if let index = seams.startsEditingPart, !seamUsed, status == .saved, editor.file.prep.indices.contains(index) {
+        if let editor, let index = seams.startsEditingPart, !seamUsed, status == .saved,
+           editor.file.prep.indices.contains(index) {
             seamUsed = true
             beginPart(editor.file.prep[index])
         }
+        #endif
     }
 
-    /// Opens the box on `part`, a part of `editor.file`, filled from the editor's fresh parse.
+    /// Opens the box on `part`, a part of `editor.file`, filled from the editor's fresh parse. Another box open
+    /// closes first, its edit one undo step.
     private func beginPart(_ part: MeetingFile.PrepPart) {
         guard let editor else { return }
         heldNotice = nil
+        let (was, before) = (editor.editing, editor.text)
         if editor.beginEdit(of: part), case .part(let index)? = editor.editing, editor.file.prep.indices.contains(index) {
             boxText = editor.file.prep[index].body
+            if editor.editing != was { startSession(before: before, actionName: "Edit Prep") }
+        }
+    }
+
+    /// Opens the Notes edit; another open closes first, its edit one undo step.
+    private func beginNotes() -> Bool {
+        guard let editor else { return false }
+        heldNotice = nil
+        let before = editor.text
+        guard editor.beginNotesEdit() else { return false }
+        startSession(before: before, actionName: "Edit Notes")
+        return true
+    }
+
+    // MARK: - Undo
+
+    /// One undo step per edit: from its box opening (`before`) to its closing.
+    private func startSession(before: String, actionName: String) {
+        endSession()
+        session = EditSession(before: before, actionName: actionName)
+    }
+
+    /// The editor closed or opened an edit: an edit that ended is one undo step; one that opened without the
+    /// page asking (the editor took it back after a refusal) starts from the text now.
+    private func editingChanged(to open: MeetingFileEditor.Editing?) {
+        if open == nil {
+            endSession()
+        } else if session == nil, let editor {
+            session = EditSession(before: editor.text, actionName: open == .notes ? "Edit Notes" : "Edit Prep")
+        }
+    }
+
+    /// The edit has ended: once the save it ended with has landed and the file holds what it left, it is one
+    /// step of the window's Undo, which puts the text from before it back. No toast: the step is in Edit ▸ Undo.
+    private func endSession() {
+        guard let session, let editor else { return }
+        self.session = nil
+        let after = editor.text
+        guard after != session.before else { return }
+        let (url, writer, vaultUndo, undoManager) = (editor.fileURL, writerBox.writer, vaultUndo, undoManager)
+        Task { [weak editor] in
+            for _ in 0..<500 where editor?.status == .saving { try? await Task.sleep(for: .milliseconds(20)) }
+            guard editor != nil, (try? String(contentsOf: url, encoding: .utf8)) == after,
+                  let change = VaultChange(actionName: session.actionName, before: [.text(url, session.before)],
+                                           after: [.text(url, after)])
+            else { return }
+            vaultUndo.register(.restoring(change) { change, direction in try await writer.restore(change, direction) },
+                               with: undoManager) { [weak editor] in editor?.checkDisk() }
+            // `register` offers its "Undo" toast for every write; an edit saved as it is typed needs none.
+            vaultUndo.dismissLatest()
         }
     }
 
@@ -409,8 +564,7 @@ struct MeetingPage: View {
     private func typedInNotes(_ body: String) -> Bool {
         guard let editor else { return false }
         if editor.editing != .notes {
-            heldNotice = nil
-            guard editor.beginNotesEdit() else { return false }
+            guard beginNotes() else { return false }
         }
         guard editor.type(body) else { return false }
         boxText = body
@@ -423,18 +577,43 @@ struct MeetingPage: View {
         guard let editor else { return }
         if has {
             guard editor.editing != .notes else { return }
-            heldNotice = nil
-            if editor.beginNotesEdit() { boxText = editor.file.notes }
+            if beginNotes() { boxText = editor.file.notes }
+            cursor = Self.notesStop
         } else if editor.editing == .notes {
             editor.endEdit()
         }
     }
 
-    /// The open box let go of the keys: the edit ends (and saves now). Esc gives the page the keys.
-    private func endEdit(byEscape: Bool) {
-        if let editor, editor.editing != nil { editor.endEdit() }
-        guard byEscape else { return }
-        // The box may leave the window with the keys, without being asked for them.
+    /// Esc in the Notes, or a click elsewhere on the page: the edit ends (and saves now), and the page takes
+    /// the keys.
+    private func notesEnded() {
+        if let editor, editor.editing == .notes { editor.endEdit() }
+        giveThePageTheKeys()
+    }
+
+    /// The box on part `index` is to close, for `reason`. Only that box: a late report from a box that already
+    /// closed (another part opened) leaves the open one alone.
+    private func partEnded(_ index: Int, _ reason: EndReason) {
+        let open = MeetingFileEditor.Editing.part(index)
+        switch reason {
+        case .escape:
+            if let editor, editor.editing == open { editor.endEdit() }
+            giveThePageTheKeys()
+        case .keysLeft, .clickedAway:
+            // After a double-click's interval: a second click that opens another part opens it from here.
+            DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval) {
+                guard let editor, editor.editing == open else { return }
+                // The keys came back to the box meanwhile.
+                if reason == .keysLeft, textFocused { return }
+                let hadKeys = reason == .clickedAway && textFocused
+                editor.endEdit()
+                if hadKeys { giveThePageTheKeys() }
+            }
+        }
+    }
+
+    /// The box may leave the window with the keys, without being asked for them.
+    private func giveThePageTheKeys() {
         textFocused = false
         BriefingPageKeys.reclaim($pageFocused)
     }
@@ -448,6 +627,7 @@ struct MeetingPage: View {
     private func closeAndSave() {
         guard let editor else { return }
         editor.endEdit()
+        endSession()
         Task { await editor.flush() }
     }
 
@@ -557,12 +737,11 @@ struct MeetingPage: View {
         VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
             fileLine(path, editor: editor)
             if editor.status == .changedOnDisk {
+                // In line with the column: none of the inset a full-width note column gives it.
                 KBEditorView.changedOnDiskBanner(
-                    name: URL(fileURLWithPath: path).lastPathComponent,
+                    name: URL(fileURLWithPath: path).lastPathComponent, horizontalInset: 0,
                     saveMine: { Task { await editor.resolve(.overwrite) } },
                     reload: reloadFromDisk)
-                    // The banner's own inset is for a full-width note column; here it lines up with the column.
-                    .padding(.horizontal, -20)
             }
             // `.prephead` sits 10 over the box (its `margin-bottom: -10px` against the column's 20).
             VStack(alignment: .leading, spacing: 10) {
@@ -649,17 +828,20 @@ struct MeetingPage: View {
     private func prepBox(_ parts: [Shown.Part], editor: MeetingFileEditor) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(parts) { part in
-                PrepPartView(heading: part.heading, pieces: part.pieces, editable: !editor.isReadOnly,
-                             editing: editor.editing == .part(part.index), boxText: boxText,
+                PrepPartView(heading: part.heading, pieces: part.pieces, identifier: Self.partIdentifier(part.index),
+                             editable: !editor.isReadOnly, editing: editor.editing == .part(part.index),
+                             isCurrent: cursor == Self.partStop(part.id), boxText: boxText,
+                             current: {
+                                 editor.file.prep.indices.contains(part.index)
+                                     ? editor.file.prep[part.index].body : boxText
+                             },
                              onBeginEdit: {
                                  guard editor.file.prep.indices.contains(part.index) else { return }
+                                 cursor = Self.partStop(part.id)
                                  beginPart(editor.file.prep[part.index])
                              },
                              onEdit: typedInPart,
-                             onEndEdit: { byEscape in
-                                 if case .part = editor.editing { endEdit(byEscape: byEscape) }
-                                 else if byEscape { BriefingPageKeys.reclaim($pageFocused) }
-                             },
+                             onEndEdit: { reason in partEnded(part.index, reason) },
                              onFocus: { textFocused = $0 })
             }
         }
@@ -705,11 +887,13 @@ struct MeetingPage: View {
             } else {
                 let editingNotes = editor.editing == .notes
                 let text = editingNotes ? boxText : notes
-                MeetingTextEditor(style: .notes, text: text,
+                MeetingTextEditor(style: .notes, text: text, current: { editor.file.notes },
                                   placeholder: "Write notes during or after the meeting\u{2026}",
                                   identifier: Self.notesEditorID, label: "Notes",
+                                  focusRequest: notesFocusRequest,
                                   onEdit: typedInNotes, onFocus: notesFocused,
-                                  onEscape: { endEdit(byEscape: true) })
+                                  onEscape: notesEnded, onClickAway: notesEnded)
+                    .dsCursorRing(cursor == Self.notesStop, cornerRadius: 10, outset: 1)
                 Text(Self.notesLine(editor.status, notesEmpty: text.isEmpty, editedHere: editedHere))
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p3)
@@ -752,6 +936,7 @@ struct MeetingPage: View {
     }
 }
 
+#if DEBUG
 /// Test seams of the meeting page, set by tests only: how long it waits after the last keystroke before saving,
 /// and a Prep part (an index into `editor.file.prep`) whose box opens once the file is read, as a double-click
 /// would open it.
@@ -763,3 +948,4 @@ struct MeetingPageSeams {
 extension EnvironmentValues {
     @Entry var meetingPageSeams = MeetingPageSeams()
 }
+#endif

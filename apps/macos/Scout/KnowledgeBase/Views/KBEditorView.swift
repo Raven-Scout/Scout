@@ -497,14 +497,16 @@ struct KBEditorView: View {
     }
 
     /// Static so the layout tests host the banner the reader shows.
-    static func changedOnDiskBanner(name: String, saveMine: @escaping @MainActor () -> Void,
+    /// `horizontalInset`: the note column's 20 by default; a page that lines it up with its own column passes 0.
+    static func changedOnDiskBanner(name: String, horizontalInset: CGFloat = 20,
+                                    saveMine: @escaping @MainActor () -> Void,
                                     reload: @escaping @MainActor () -> Void) -> some View {
         DSBanner(tone: .warning, title: "\(name) changed on disk",
                  message: "Something else changed this file while you were editing it. Your edits are still here. "
                     + "Save your version to replace the file, or reload to see the new one.",
                  actions: [ProblemAction("Save My Version", perform: saveMine),
                            ProblemAction("Reload…", perform: reload)])
-            .padding(.horizontal, 20).padding(.vertical, 8)
+            .padding(.horizontal, horizontalInset).padding(.vertical, 8)
     }
 
     private var labPageHint: some View {

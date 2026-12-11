@@ -1,47 +1,105 @@
+import AppKit
 import SwiftUI
 
 /// One Prep part on the meeting page (the prototype's `.kbsec` under its `.kbl.h3` heading): read, its body
 /// drawn as Markdown with a quiet wash under the pointer; edited, its body in a text box (`.secedit`) under the
-/// same heading. A double-click on the body, or the accessibility action "Edit", opens the box; a read-only file
-/// opens none.
+/// same heading. A read-only file opens no box.
+///
+/// Four ways open the box: a double-click anywhere on the part, seen by an AppKit event monitor before any view
+/// gets the click (`DoubleClickWatcher`), so the selectable Markdown under the pointer cannot take it; the
+/// pencil button that shows in the heading row under the pointer and while the part is the page's keyboard
+/// cursor; Return on that cursor (the page's keys); and the accessibility action "Edit" on the part's element.
 struct PrepPartView: View {
     let heading: String?
     let pieces: [MeetingPage.Piece]
-    /// False for a read-only file: no wash, no double-click.
+    /// The part's accessibility identifier, which carries its "Edit" action.
+    let identifier: String
+    /// False for a read-only file: no wash, no double-click, no pencil.
     let editable: Bool
     /// The box is open on this part.
     let editing: Bool
+    /// The page's keyboard cursor is on this part: it rings, and shows its pencil.
+    let isCurrent: Bool
     /// The box's text, as the meeting file editor last took it.
     let boxText: String
+    /// The part's body as the editor has it now, for a box that must show it again.
+    let current: () -> String
     let onBeginEdit: () -> Void
     /// Each change typed: whether the editor took it.
     let onEdit: (String) -> Bool
-    /// The box let go of the keys: `byEscape` when Esc did it, so the page takes them.
-    let onEndEdit: (_ byEscape: Bool) -> Void
+    /// The box let go of the keys (`byEscape` when Esc did it, so the page takes them), or a click landed
+    /// elsewhere on the page (`clickedAway`).
+    let onEndEdit: (_ reason: MeetingPage.EndReason) -> Void
     /// The box took the keys (true) or let them go (false).
     let onFocus: (Bool) -> Void
 
     @State private var hovered = false
+    @Environment(\.dsFocusContainerShowsCursor) private var showsCursor
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let heading {
-                PageSectionLabel(heading, wraps: true)
-            }
-            if editing {
-                MeetingTextEditor(style: .part, text: boxText, identifier: MeetingPage.partEditorID,
+        if editing {
+            VStack(alignment: .leading, spacing: 6) {
+                if let heading {
+                    PageSectionLabel(heading, wraps: true)
+                }
+                MeetingTextEditor(style: .part, text: boxText, current: current, identifier: MeetingPage.partEditorID,
                                   label: heading.map { "\($0), editing" } ?? "Prep, editing",
                                   focusOnAppear: true, onEdit: onEdit,
                                   onFocus: { has in
                                       onFocus(has)
-                                      if !has { onEndEdit(false) }
+                                      if !has { onEndEdit(.keysLeft) }
                                   },
-                                  onEscape: { onEndEdit(true) })
+                                  onEscape: { onEndEdit(.escape) },
+                                  onClickAway: { onEndEdit(.clickedAway) })
                     // `.kbsec.editing { margin: 0 -8px }`: the box reaches 8 past the text on each side.
                     .padding(.horizontal, -8)
-            } else {
+            }
+        } else if editable {
+            VStack(alignment: .leading, spacing: 6) {
+                if let heading {
+                    PageSectionLabel(heading, wraps: true)
+                        // The part's element for VoiceOver: its heading, which offers "Edit".
+                        .accessibilityIdentifier(identifier)
+                        .accessibilityAction(named: "Edit", onBeginEdit)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // Over the row, so showing it moves nothing.
+                        .overlay(alignment: .trailing) { pencil }
+                    read
+                } else {
+                    // No heading: the body, read as one element, offers "Edit".
+                    read
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier(identifier)
+                        .accessibilityAction(named: "Edit", onBeginEdit)
+                        .overlay(alignment: .topTrailing) { pencil }
+                }
+            }
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .background { DoubleClickWatcher(perform: onBeginEdit) }
+            .help("Double-click to edit this section")
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if let heading {
+                    PageSectionLabel(heading, wraps: true)
+                }
                 read
             }
+        }
+    }
+
+    /// The pencil, under the pointer and on the keyboard cursor (not drawn otherwise, so not a Tab stop then).
+    @ViewBuilder
+    private var pencil: some View {
+        if hovered || (isCurrent && showsCursor) {
+            Button(action: onBeginEdit) {
+                Image(systemName: "pencil")
+                    .font(DS.font(.caption, weight: .semibold))
+            }
+            .buttonStyle(.ds(.secondary, size: .small))
+            .help("Edit this section")
+            .accessibilityLabel("Edit")
+            .accessibilityIdentifier(MeetingPage.partEditButtonID)
         }
     }
 
@@ -61,14 +119,56 @@ struct PrepPartView: View {
                 .padding(.vertical, 2)
                 .padding(.horizontal, 8)
                 .background(hovered ? DS.Paper.sunk : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .dsCursorRing(isCurrent, cornerRadius: 8, outset: 0)
                 .padding(.horizontal, -8)
-                .contentShape(Rectangle())
-                .onHover { hovered = $0 }
-                .onTapGesture(count: 2, perform: onBeginEdit)
-                .help("Double-click to edit this section")
-                .accessibilityAction(named: "Edit", onBeginEdit)
         } else {
             content
+        }
+    }
+}
+
+/// Calls `perform` on a double-click inside the view it backs. It watches the app's mouse-downs through a local
+/// event monitor, which sees each one before the window hands it to a view, so no view inside (selectable text
+/// that takes a double-click to select a word) can keep it from the part. The click goes on to that view.
+private struct DoubleClickWatcher: NSViewRepresentable {
+    let perform: () -> Void
+
+    func makeNSView(context: Context) -> WatchingView { WatchingView(perform: perform) }
+    func updateNSView(_ view: WatchingView, context: Context) { view.perform = perform }
+
+    final class WatchingView: NSView {
+        var perform: () -> Void
+        // Unsafe only so `deinit` can let go of it; every other use is on the main actor.
+        nonisolated(unsafe) private var monitor: Any?
+
+        init(perform: @escaping () -> Void) {
+            self.perform = perform
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                guard let self, event.clickCount == 2, event.window === self.window, !self.isHiddenOrHasHiddenAncestor
+                else { return event }
+                // Only where the part is on screen: not under the page's header, not scrolled away.
+                let point = self.convert(event.locationInWindow, from: nil)
+                if self.bounds.contains(point), self.visibleRect.contains(point) {
+                    let perform = self.perform
+                    DispatchQueue.main.async { perform() }
+                }
+                return event
+            }
         }
     }
 }

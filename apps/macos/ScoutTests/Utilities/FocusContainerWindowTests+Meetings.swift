@@ -4,7 +4,7 @@ import Testing
 @testable import Scout
 
 /// The commits a meeting page's writer asks for.
-private actor MeetingPageGit: GitServiceProtocol {
+actor MeetingPageGit: GitServiceProtocol {
     private(set) var messages: [String] = []
     func commitPaths(_ relPaths: [String], message: String) async throws { messages.append(message) }
 }
@@ -14,7 +14,7 @@ private actor MeetingPageGit: GitServiceProtocol {
 /// under unsaved text shows the banner, Back saves what is pending, long notes scroll the page. A temporary
 /// vault only. The harness cannot fire SwiftUI taps, so a part's edit starts through `startsEditingPart`.
 extension FocusContainerWindowTests {
-    @MainActor private struct MeetingSetup {
+    @MainActor struct MeetingSetup {
         let vault: SmokeVault
         let git: MeetingPageGit
         let window: NSWindow
@@ -26,7 +26,7 @@ extension FocusContainerWindowTests {
 
     /// Today's meeting file (`text`, the template by default) open on the Daily Briefing's stack, the page
     /// saving after `idle`, its writer committing to a recording git.
-    private func openMeeting(_ text: String = MeetingFileTests.template, idle: Duration = .milliseconds(50),
+    func openMeeting(_ text: String = MeetingFileTests.template, idle: Duration = .milliseconds(50),
                              startsEditingPart: Int? = nil, height: CGFloat = 700,
                              shows: String = "Suggested Talking Points") async throws -> MeetingSetup {
         let now = ActionItemsDay.today()
@@ -62,7 +62,7 @@ extension FocusContainerWindowTests {
     }
 
     /// The window's tree once `condition` holds, or after about three seconds.
-    private func nodes(_ setup: MeetingSetup, until condition: ([AccessibilityTree.Node]) -> Bool = { _ in true })
+    func nodes(_ setup: MeetingSetup, until condition: ([AccessibilityTree.Node]) -> Bool = { _ in true })
         async throws -> [AccessibilityTree.Node] {
         var nodes: [AccessibilityTree.Node] = []
         for _ in 0..<30 {
@@ -74,7 +74,7 @@ extension FocusContainerWindowTests {
     }
 
     /// Waits up to about three seconds for `condition`.
-    private func eventually(_ condition: () async -> Bool) async throws -> Bool {
+    func eventually(_ condition: () async -> Bool) async throws -> Bool {
         for _ in 0..<30 {
             if await condition() { return true }
             try await settle(100)
@@ -82,13 +82,13 @@ extension FocusContainerWindowTests {
         return await condition()
     }
 
-    private func dump(_ nodes: [AccessibilityTree.Node]) -> String {
+    func dump(_ nodes: [AccessibilityTree.Node]) -> String {
         nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
     }
 
     /// The text area with `identifier`, given the keys as a click into it gives them (a synthetic click does
     /// not make a text view first responder in this harness, and the area may sit below the window's fold).
-    private func focusTextArea(_ identifier: String, in setup: MeetingSetup) async throws -> NSTextView? {
+    func focusTextArea(_ identifier: String, in setup: MeetingSetup) async throws -> NSTextView? {
         _ = try await nodes(setup) { $0.element(identifier) != nil }
         func find(_ view: NSView) -> NSTextView? {
             if let text = view as? NSTextView, text.accessibilityIdentifier() == identifier { return text }
@@ -104,7 +104,7 @@ extension FocusContainerWindowTests {
     }
 
     /// The part's text area once it holds the keys (`startsEditingPart`).
-    private func openPart(in setup: MeetingSetup) async throws -> Bool {
+    func openPart(in setup: MeetingSetup) async throws -> Bool {
         try await eventually {
             setup.window.firstResponder is NSTextView
                 && (setup.window.firstResponder as? NSView)?.accessibilityIdentifier() == MeetingPage.partEditorID
@@ -122,8 +122,6 @@ extension FocusContainerWindowTests {
             #expect(saved, "the file has:\n\(setup.disk())")
             #expect(MeetingFile(text: setup.disk()).prep[1].heading == "Open Action Items from Last Session")
             #expect(await setup.git.messages == ["app: edit \(setup.label)"])
-            // The save can be undone from the window's Undo, as a Knowledge Base save can.
-            #expect(setup.vault.state.vaultUndo.latest != nil, "the save registered no undo step")
         }
     }
 
