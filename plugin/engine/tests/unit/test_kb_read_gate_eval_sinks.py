@@ -177,15 +177,52 @@ SINKS = [
     f"x='$({READ})'; export PS4=$x; bash -xc ':'",
     f"x='$({READ})'; PS4=$x bash -xc ':'",
     f"x='$({READ})'; setopt promptsubst; PS4=$x; set -x; :",
-    f"x='$({READ})'; PS1=$x bash --norc -i <<< ':'",
-    f"x='$({READ})'; PROMPT=$x zsh -f -o promptsubst -i <<< ':'",
     f"v='*(e.{READ}.)'; emulate zsh -o globsubst -c 'echo $v'",
     f"v='*(e.{READ}.)'; f() {{ emulate -L zsh -o globsubst; echo $v; }}; f",
     f"v='$({READ})'; emulate zsh -o promptsubst -c 'print -P \"$v\"'",
     f"v='*(e.{READ}.)'; options+=(globsubst on); echo $v",
     f"v='*(e.{READ}.)'; options=(${{(kv)options}} globsubst on); echo $v",
-    f"c='{READ}'; PROMPT_COMMAND=$c bash --norc -i <<< ':'",
+    # review round 5: a prompt from a positional parameter; prompt and PROMPT_COMMAND names behind `$'…'` or env;
+    # zsh's function table and hook arrays from values
+    f"set -- '$({READ})'; PS4=$1; set -x; :",
+    f"set -- '$({READ})'; PS4=\"$*\"; set -x; :",
+    f"x='$({READ})'; declare $'PS\\x34'\"=$x\"; set -x; :",
+    f"x='$({READ})'; export $'PS\\x34'\"=$x\"; bash -xc ':'",
+    f"x='$({READ})'; env \"PS4=$x\" bash -xc ':'",
+    f"env 'PS4=$({READ})' bash -xc ':'",
+    f"x='{READ}'; declare -x $'PROMPT\\x5fCOMMAND'\"=$x\"",
+    f"v='{READ}'; functions[precmd]=$v",
+    "f=myhook; precmd_functions+=($f)",
 ]
+
+
+# ----- an interactive shell fed commands on its input (review round 5) ----------------------------------------
+
+INTERACTIVE = [
+    f"c='{READ}'; PROMPT_COMMAND=$c bash --norc -i <<< ':'",
+    f"export $'PROMPT\\x5fCOMMAND={READ}'; bash --norc -i <<< ':'",
+    f"env 'PROMPT_COMMAND={READ}' bash --norc -i <<< ':'",
+    f"env $'PROMPT\\x5fCOMMAND={READ}' bash --norc -i <<< ':'",
+    f"v='{READ}'; zsh -f -i <<< 'functions[precmd]=$v'",
+    "bash -i <<< ':'",
+    "bash --norc -xi <<< ':'",
+    "exec bash -i < docs/a.md",
+    "env FOO=1 bash -i <<< ':'",
+    "echo ':' | zsh -f -i",
+    "zsh -o interactive < docs/a.md",
+    "zsh --interactive <<EOF\n:\nEOF",
+    f"x='$({READ})'; PS1=$x bash --norc -i <<< ':'",
+    f"x='$({READ})'; PROMPT=$x zsh -f -o promptsubst -i <<< ':'",
+    "bash -c 'bash -i' <<< ':'",
+]
+
+
+@pytest.mark.parametrize("command", INTERACTIVE)
+def test_an_interactive_shell_fed_on_its_input_is_denied(home: Path, command: str) -> None:
+    reason = _denied(_run(home, command))
+    assert "interactive shell" in reason, reason
+    assert live_run.run_escape(command, kb_read=lambda _r, _h: None) == live_run.INTERACTIVE_FORM
+    assert _reaches_python(command), command
 
 
 @pytest.mark.parametrize("command", SINKS)
@@ -221,6 +258,10 @@ OTHER_RULES = [
     "n=$(grep -c '-H' docs/a.md); echo $((n + 1))",
     # review round 4: a literal PROMPT_COMMAND is walked like a trap's command, so its read is judged as one
     f"PROMPT_COMMAND='{READ}' bash --norc -i <<< ':'",
+    # review round 5: env -i clears the environment (the env rule) and a quoted subscripted target is a name the
+    # gate can't read (the dynamic-name rule): both denied before this check
+    "env -i bash -i <<< ':'",
+    f"v='{READ}'; typeset 'functions[precmd]'=$v",
 ]
 
 
@@ -288,7 +329,13 @@ ALLOWED = [
     'x=hello; PS4="$x> "; set -x; echo hi',
     "set -euo pipefail; echo ok",
     "emulate -L zsh; v=$(git rev-parse HEAD); echo $v",
-    "PROMPT_COMMAND='date' bash --norc -i <<< ':'",
+    # review round 5: numbers in a prompt, env's own arguments, shells that aren't interactive or aren't fed
+    'x=1; PS4="+ $? $# $$: "; set -x; echo hi',
+    "env FOO=bar grep -c 'a=b' docs/a.md",
+    "bash -c 'echo hi' <<< x",
+    "echo x | bash -s",
+    "bash -i -c 'echo hi'",
+    "precmd_functions+=(myhook)",
 ]
 
 

@@ -4346,6 +4346,9 @@ PATH_FORM = "a program found through a PATH the run changed"
 # 2026-12-11): arithmetic reads a variable's value as an expression and bash expands an array subscript in it, so
 # `x='a[$(cat <KB glob>)]'; echo $((x))` runs a `cat` the gate read as quoted data. See :func:`_eval_sink`.
 EVAL_SINK_FORM = "a value the shell evaluates again"
+# An interactive bash or zsh fed commands on its input runs its prompts, PROMPT_COMMAND and zsh's hooks, none of
+# which the gate reads (round 5 of #1017).
+INTERACTIVE_FORM = "an interactive shell that reads commands from its input"
 # The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
 # bare word may then be any file.
 _ANY_WORD = "\0"
@@ -4752,7 +4755,7 @@ def _quoted_assignment(word: str) -> tuple[str, str] | None:
     its expansions kept (``"a=([$k]=1)"`` reads k's value as arithmetic); a plain value is the literal it spells,
     or, when it holds an expansion, the word with its quotes taken off."""
     parts = _value_parts(_ansi_c(word))
-    bare = parts[0] if parts is not None and len(parts) == 1 else re.sub(r"[\\'\"]", "", word)
+    bare = parts[0] if parts is not None and len(parts) == 1 else re.sub(r"[\\'\"]", "", _ansi_c(word))
     assign = _ASSIGN_WORD.match(bare)
     if assign is None:
         return None
@@ -4834,14 +4837,19 @@ def _arith_facts(text: str) -> _Facts:
     words = _shell_words(shell)
     head = True
     command = ""
+    env_args = False  # `env 'PS4=…' bash`: env's assignments come before the program it runs
     for k, (_at, word) in enumerate(words):
         assign = _ASSIGN_WORD.match(word)
         if head and assign is None:
             command = _plain_words(word)
+            env_args = command == "env"
+        elif not head and command == "env" and env_args and assign is None and _quoted_assignment(word) is None:
+            env_args = word.startswith("-")
         if assign is not None:
             judge(re.match(r"[A-Za-z_][A-Za-z0-9_]*", word)[0], word[assign.end() :])  # type: ignore[index]
-        elif not head and command in _DECLARERS and re.search(r"[\\'\"]", word):
-            quoted = _quoted_assignment(word)  # `declare -a 'a=([x]=1)'`: bash parses the value again
+        elif not head and (command in _DECLARERS or env_args) and re.search(r"[\\'\"]", word):
+            # `declare -a 'a=([x]=1)'` (bash parses the value again), `export $'PS\x34'"=$x"`, `env 'PS4=…'`
+            quoted = _quoted_assignment(word)
             if quoted is not None:
                 judge(*quoted)
         elif head and _unshield(word) in _VALUE_READERS:  # `read x`, `printf -v x …`: a value from input
@@ -4931,6 +4939,11 @@ _EXPANSION = re.compile(r"\$\{?(?:\([^)]*\))?[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
 _PROMPT_PRINT = re.compile(r"(?:^|[\s(){}`])print\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*P")
 # The commands that turn zsh's options on or off (round 3 of #1017).
 _OPTION_SETTERS = frozenset(("setopt", "unsetopt", "set", "emulate", "zsh"))
+# zsh's hook arrays: each names functions zsh runs before a prompt, a command, a directory change and the rest.
+_HOOK_ARRAYS = frozenset(
+    ("precmd_functions", "preexec_functions", "chpwd_functions", "periodic_functions", "zshexit_functions")
+    + ("zshaddhistory_functions",)
+)
 # The variables a shell expands as a prompt: bash's `set -x` expands PS4, zsh's `print -P` and PROMPT_SUBST the rest.
 _PROMPTS = frozenset(
     ("PS0", "PS1", "PS2", "PS3", "PS4", "PROMPT", "PROMPT2", "PROMPT3", "PROMPT4", "RPROMPT", "RPROMPT2", "RPS1")
@@ -5011,7 +5024,69 @@ def _prompt_code(value: str) -> tuple[bool, set[str]]:
     if parts is None:
         return True, set()
     held = bool(re.search(r"[$`]|[<>=]\(", _NUMBER_REF.sub("", _PLAIN_REF.sub("", "".join(parts)))))
-    return held, set(_EXPANSION.findall(_live_shell(value)))
+    live = _live_shell(value)
+    # `PS4=$1`, `"$*"`, `${!n}`: a positional or special parameter, or a name's name, holds what the gate can't read
+    # (`$?`, `$#`, `$$` and `$!` are numbers).
+    held = held or bool(re.search(r"\$(?:[0-9*@_-]|\{[#]?[0-9*@_-]|\{!)", live))
+    return held, set(_EXPANSION.findall(live))
+
+
+# The words before a program that keep it the command's program (`exec bash -i`, `env -i bash -i`).
+_PROGRAM_PREFIXES = frozenset(("command", "builtin", "exec", "nohup", "time", "noglob", "env", "nice"))
+# A shell's long options that take the next word as their value.
+_SHELL_VALUE_OPTIONS = frozenset(("--rcfile", "--init-file"))
+
+
+def _interactive_args(args: list[str]) -> bool:
+    """Whether a shell's arguments ``args`` make it interactive: ``-i``, alone or in a cluster (``-xi``),
+    ``--interactive`` or zsh's ``-o interactive``; or an option built as the command runs (``bash $o``)."""
+    previous = ""
+    for word in args:
+        if word in _COMMAND_START or word in ("<", ">"):
+            break
+        bare = _bare_word(word)
+        if bare is None:
+            return True
+        if previous in ("-o", "+o"):
+            if previous == "-o" and re.sub(r"[-_]", "", bare).lower() == "interactive":
+                return True
+        elif previous in _SHELL_VALUE_OPTIONS or bare in ("-o", "+o"):
+            pass
+        elif bare == "--" or not bare.startswith(("-", "+")):
+            break
+        elif bare == "--interactive" or (re.fullmatch(r"-[A-Za-z]+", bare) and "i" in bare[1:]):
+            return True
+        previous = bare
+    return False
+
+
+def _interactive_fed(texts: list[str]) -> bool:
+    """Whether the command starts an interactive bash or zsh (:func:`_interactive_args`) while it feeds some
+    command's input: a here-string, a here-document, a redirect from a file or a pipe (round 5 of #1017). Such a
+    shell runs PROMPT_COMMAND, its prompts and zsh's precmd and preexec hooks around each command it reads, which
+    the gate never sees; nothing in a run needs one. Over every text the walk read: ``bash -c 'bash -i' <<< …``
+    feeds the inner shell."""
+    interactive = fed = False
+    for text in texts:
+        words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
+        for k, word in enumerate(words):
+            if word == "<" or (word == "|" and "|" not in (words[k - 1 : k] + words[k + 1 : k + 2])):
+                fed = True
+        start, prefixed = True, False
+        for k, word in enumerate(words):
+            if word in _COMMAND_START_WORDS:
+                start, prefixed = True, False
+                continue
+            if not start:
+                continue
+            bare = _bare_word(word) or ""
+            if _ASSIGN_WORD.match(word) or bare in _PROGRAM_PREFIXES or (prefixed and bare.startswith("-")):
+                prefixed = prefixed or bare in _PROGRAM_PREFIXES
+                continue
+            start = False
+            if os.path.basename(bare) in _SHELLS and _interactive_args(words[k + 1 :]):
+                interactive = True
+    return interactive and fed
 
 
 def _prompt_commands(texts: list[str]) -> list[str | None]:
@@ -5020,7 +5095,7 @@ def _prompt_commands(texts: list[str]) -> list[str | None]:
     comes from input, so the gate can't read it. An empty one runs nothing."""
     codes: list[str | None] = []
     for text in texts:
-        if "PROMPT_COMMAND" not in text:
+        if "PROMPT_COMMAND" not in re.sub(r"[\\'\"]", "", _ansi_c(text)):  # `export $'PROMPT\x5fCOMMAND=…'`
             continue
         facts = _arith_facts(text)
         if "PROMPT_COMMAND" in facts[8]:
@@ -5104,6 +5179,15 @@ def _eval_sink(texts: list[str]) -> str | None:
     direct = any(f[0] and f[7] for f in facts)  # `(( $(cat f) ))`, `(( $1 ))`, `(( x$v ))`
     arith = set().union(*(f[3] for f in facts if f[0]))
     prompt_refs: set[str] = set()  # `PS4=$x`: the prompt stores x's text, and runs it
+    for f in facts:
+        # zsh's `functions[precmd]=$v` defines a function from a value, and a hook array built from values names
+        # functions the gate never sees (round 5 of #1017).
+        if "functions" in f[6] or "functions" in f[8] or _HOOK_ARRAYS & f[8]:
+            return "held"
+        if any(
+            _value_parts(_ansi_c(v)) is None or re.search(r"[$`]", v) for n in _HOOK_ARRAYS for v in f[6].get(n, [])
+        ):
+            return "held"
     for f in facts:  # `PS4='$(cat …)'; set -x`: a prompt runs what its value spells
         for name in _PROMPTS:
             if name in f[8]:
@@ -5119,6 +5203,8 @@ def _eval_sink(texts: list[str]) -> str | None:
         shell, bodies = _split_heredocs(text)
         live = _live_shell(shell)
         if _held_literal(shell, live, prompt_subst):
+            return "held"
+        if re.search(r"\$\{(?:\([^)]*\))?functions(?:\[[^\]]*\])?:{1,2}=", live):  # `${functions[f]::=…}`
             return "held"
         again |= _eval_reads(live)
         again |= set().union(*(_eval_reads(body) for body, expands in bodies if expands))
@@ -9410,6 +9496,8 @@ def run_escape(
                 if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
+        if found is None and outer and _interactive_fed(_STATE["texts"] or [command]):
+            return INTERACTIVE_FORM  # `bash -i <<< …`: its prompts and hooks run what the gate never reads
         if found is None and outer:
             # `PROMPT_COMMAND='cmd' bash -i`: an interactive bash runs the value before each prompt, like a trap's
             # command, so a literal one is walked as a command and one the gate can't read is refused.
