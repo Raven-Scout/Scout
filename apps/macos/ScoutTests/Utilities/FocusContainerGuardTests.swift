@@ -19,8 +19,8 @@ struct FocusContainerGuardTests {
         "ActionItems/Views/ActionItemPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
         // `readOnlyPageKeys`, the note page's and the digest page's container.
         "ActionItems/Views/BriefingPageComponents.swift": "ActionItems/Views/BriefingPageComponents.swift",
-        // The meeting page: its header (`BriefingPageHeader`) draws the ring.
-        "Meetings/MeetingPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
+        // The meeting page: its cursor rings the Notes here, and each Prep part (`moreCursorRings`).
+        "Meetings/MeetingPage.swift": "Meetings/MeetingPage.swift",
         // The Meetings page's list: each row rings itself.
         "Meetings/MeetingsView.swift": "Meetings/MeetingRowView.swift",
         "Schedules/SchedulesList.swift": "Schedules/SchedulesList.swift",
@@ -28,6 +28,11 @@ struct FocusContainerGuardTests {
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",
         "Changes/Views/ChangesView.swift": "Changes/Views/ChangesView.swift",
         "Lab/Views/LabListView.swift": "Lab/Views/LabListView.swift",
+    ]
+
+    /// Containers whose cursor rings items in more than one file: the other files.
+    static let moreCursorRings: [String: [String]] = [
+        "Meetings/MeetingPage.swift": ["Meetings/PrepPartView.swift"],
     ]
 
     /// Files with a `.focusable()` of their own, and why.
@@ -92,7 +97,9 @@ struct FocusContainerGuardTests {
 
     @Test("each container's current item draws the ring")
     func everyContainerRingsItsCursor() throws {
-        for (container, ringFile) in Self.cursorRings {
+        let pairs = Self.cursorRings.map { ($0.key, $0.value) }
+            + Self.moreCursorRings.flatMap { container, files in files.map { (container, $0) } }
+        for (container, ringFile) in pairs {
             let url = ButtonStyleGuardTests.sourceRoot.appendingPathComponent(ringFile)
             let source = try String(contentsOf: url, encoding: .utf8)
             #expect(source.contains(".dsCursorRing("), "\(container): \(ringFile) draws no .dsCursorRing")
@@ -132,7 +139,8 @@ struct FocusContainerGuardTests {
 
     @Test("the allowlist names files that still exist")
     func allowlistIsCurrent() {
-        for file in Array(Self.allowlist.keys) + Array(Self.cursorRings.keys) + Array(Self.cursorRings.values) {
+        for file in Array(Self.allowlist.keys) + Array(Self.cursorRings.keys) + Array(Self.cursorRings.values)
+            + Self.moreCursorRings.values.flatMap({ $0 }) {
             let url = ButtonStyleGuardTests.sourceRoot.appendingPathComponent(file)
             #expect(FileManager.default.fileExists(atPath: url.path), "\(file) is gone; drop it from the allowlist")
         }

@@ -28,7 +28,8 @@ extension FocusContainerWindowTests {
     /// saving after `idle`, its writer committing to a recording git.
     func openMeeting(_ text: String = MeetingFileTests.template, idle: Duration = .milliseconds(50),
                              startsEditingPart: Int? = nil, height: CGFloat = 700,
-                             shows: String = "Suggested Talking Points") async throws -> MeetingSetup {
+                             shows: String = "Suggested Talking Points",
+                             quietKnowledgeBase: Bool = false) async throws -> MeetingSetup {
         let now = ActionItemsDay.today()
         let today = ActionItemsDay.stem(for: now)
         let (vault, _, box) = try await pageVault(today: now)
@@ -37,6 +38,15 @@ extension FocusContainerWindowTests {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url)
         await vault.state.knowledgeBaseService.reparseAndWait()
+        // Quiet: a knowledge base that is watching but never hears of a change, so no scan tells the page the
+        // disk changed.
+        let knowledgeBase = quietKnowledgeBase
+            ? KnowledgeBaseService(scoutDirectory: vault.state.scoutDirectory, fileEvents: SilentFileEvents())
+            : vault.state.knowledgeBaseService
+        if quietKnowledgeBase {
+            knowledgeBase.load()
+            await knowledgeBase.scanSettled()
+        }
         let git = MeetingPageGit()
         let writer = KnowledgeBaseWriterBox(writer: KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: git))
         let ref = MeetingRef(target: "platform-standup/\(today)", name: "Platform standup", time: "09:30",
@@ -50,7 +60,7 @@ extension FocusContainerWindowTests {
             .environmentObject(vault.state.actionItemsEnvState)
             .environmentObject(vault.state.displayProfileService)
             .environmentObject(vault.state.vaultUndo)
-            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(knowledgeBase)
             .environmentObject(writer)
             .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
         let window = try await open(view, width: 1100, height: height)
@@ -270,5 +280,17 @@ extension FocusContainerWindowTests {
             #expect(box.string == "--- Alex")
             #expect(setup.window.firstResponder === box, "the box lost the keys")
         }
+    }
+}
+
+/// File events that never come: the stream stays open (so its knowledge base counts as watching) and is silent.
+struct SilentFileEvents: FileSystemEventSource {
+    private final class Held: @unchecked Sendable {
+        var continuations: [AsyncStream<FileSystemEvent>.Continuation] = []
+    }
+    private let held = Held()
+
+    func events(for url: URL) -> AsyncStream<FileSystemEvent> {
+        AsyncStream { held.continuations.append($0) }
     }
 }

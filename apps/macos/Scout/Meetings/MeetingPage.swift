@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 /// A meeting file on the Daily Briefing's page stack (the prototype's `openMeeting`): a header with the meeting's
@@ -77,6 +78,12 @@ struct MeetingPage: View {
     /// The edit open now, for its undo step.
     @State private var session: EditSession?
     @State private var seamUsed = false
+    /// Bumped to give an open part's box the keys again.
+    @State private var partFocusRequest = 0
+    /// Bumped to call off a box's close that waits out a double-click's interval.
+    @State private var closeToken = 0
+    /// The page's text areas: where a click ends an edit, and the area with the keys.
+    @State private var textAreas = MeetingTextAreas()
 
     /// One edit, from its box opening: the text before it, which its undo step puts back.
     private struct EditSession {
@@ -203,7 +210,7 @@ struct MeetingPage: View {
     /// A Prep part that can be edited, by its index in `file.prep`: its element, which carries "Edit".
     nonisolated static func partIdentifier(_ index: Int) -> String { "meeting-part \(index)" }
     /// The pencil on a part under the pointer or the keyboard cursor.
-    nonisolated static let partEditButtonID = "meeting-part-edit"
+    nonisolated static func partEditButtonID(_ index: Int) -> String { "meeting-part-edit \(index)" }
     /// The keyboard cursor's stops.
     nonisolated static func partStop(_ id: String) -> String { "part " + id }
     nonisolated static let notesStop = "notes"
@@ -267,7 +274,8 @@ struct MeetingPage: View {
                                scrollsContent: false) {
             header
         } content: {
-            content
+            // A click in here, not on a text area or a scroller, ends an open edit.
+            content.meetingClickArea(textAreas)
         } bar: {
             EmptyView()
         })
@@ -385,7 +393,13 @@ struct MeetingPage: View {
             notesFocusRequest += 1
         } else if let part = shown.prep.first(where: { Self.partStop($0.id) == stop }),
                   editor.file.prep.indices.contains(part.index) {
-            beginPart(editor.file.prep[part.index])
+            if editor.editing == .part(part.index) {
+                // Open, and its box lost the keys: they go back, and its close waiting to happen is off.
+                closeToken += 1
+                partFocusRequest += 1
+            } else {
+                beginPart(editor.file.prep[part.index])
+            }
         }
     }
 
@@ -485,10 +499,19 @@ struct MeetingPage: View {
     private func beginPart(_ part: MeetingFile.PrepPart) {
         guard let editor else { return }
         heldNotice = nil
+        textAreas.commitComposition()
         let (was, before) = (editor.editing, editor.text)
         if editor.beginEdit(of: part), case .part(let index)? = editor.editing, editor.file.prep.indices.contains(index) {
-            boxText = editor.file.prep[index].body
-            if editor.editing != was { startSession(before: before, actionName: "Edit Prep") }
+            // A close waiting out a double-click's interval is off: this is the box open now.
+            closeToken += 1
+            if editor.editing != was {
+                boxText = editor.file.prep[index].body
+                startSession(before: before, actionName: "Edit Prep")
+            } else {
+                // Already open (the pencil or a double-click on it): its box takes the keys again.
+                partFocusRequest += 1
+            }
+            if let shownPart = shown?.prep.first(where: { $0.index == index }) { cursor = Self.partStop(shownPart.id) }
         }
     }
 
@@ -520,24 +543,29 @@ struct MeetingPage: View {
         }
     }
 
+    private static let log = Logger(subsystem: "com.scout.Scout", category: "MeetingPage")
+
     /// The edit has ended: once the save it ended with has landed and the file holds what it left, it is one
     /// step of the window's Undo, which puts the text from before it back. No toast: the step is in Edit ▸ Undo.
+    /// The step is registered when the save lands, so an action made meanwhile may sit below it on the stack.
     private func endSession() {
         guard let session, let editor else { return }
         self.session = nil
         let after = editor.text
         guard after != session.before else { return }
         let (url, writer, vaultUndo, undoManager) = (editor.fileURL, writerBox.writer, vaultUndo, undoManager)
-        Task { [weak editor] in
-            for _ in 0..<500 where editor?.status == .saving { try? await Task.sleep(for: .milliseconds(20)) }
-            guard editor != nil, (try? String(contentsOf: url, encoding: .utf8)) == after,
-                  let change = VaultChange(actionName: session.actionName, before: [.text(url, session.before)],
-                                           after: [.text(url, after)])
-            else { return }
+        // Holds the editor until its save is done: the page and the holder may both have let go of it (Back).
+        Task { [editor] in
+            await editor.flush()
+            let disk = await Self.offMain { try? String(contentsOf: url, encoding: .utf8) }
+            guard disk == after else {
+                Self.log.notice("no undo step for \(session.actionName, privacy: .public): the file does not hold the edit (\(String(describing: editor.status), privacy: .public))")
+                return
+            }
+            guard let change = VaultChange(actionName: session.actionName, before: [.text(url, session.before)],
+                                           after: [.text(url, after)]) else { return }
             vaultUndo.register(.restoring(change) { change, direction in try await writer.restore(change, direction) },
-                               with: undoManager) { [weak editor] in editor?.checkDisk() }
-            // `register` offers its "Undo" toast for every write; an edit saved as it is typed needs none.
-            vaultUndo.dismissLatest()
+                               with: undoManager, offersToast: false) { [weak editor] in editor?.checkDisk() }
         }
     }
 
@@ -563,12 +591,17 @@ struct MeetingPage: View {
     /// A change typed into the Notes area, which opens the Notes edit when none is open.
     private func typedInNotes(_ body: String) -> Bool {
         guard let editor else { return false }
+        var opened = false
         if editor.editing != .notes {
             guard beginNotes() else { return false }
+            opened = true
         }
         guard editor.type(body) else { return false }
         boxText = body
         heldNotice = nil
+        // A change from an area without the keys (a composition committed as it let them go) is saved, and
+        // leaves no edit open behind it.
+        if opened, !textAreas.hasKeys(Self.notesEditorID) { editor.endEdit() }
         return true
     }
 
@@ -584,9 +617,10 @@ struct MeetingPage: View {
         }
     }
 
-    /// Esc in the Notes, or a click elsewhere on the page: the edit ends (and saves now), and the page takes
-    /// the keys.
+    /// Esc in the Notes, or a click elsewhere on the page: the edit ends (and saves now, with what an input
+    /// method was composing), and the page takes the keys.
     private func notesEnded() {
+        textAreas.commitComposition()
         if let editor, editor.editing == .notes { editor.endEdit() }
         giveThePageTheKeys()
     }
@@ -597,15 +631,20 @@ struct MeetingPage: View {
         let open = MeetingFileEditor.Editing.part(index)
         switch reason {
         case .escape:
+            textAreas.commitComposition()
             if let editor, editor.editing == open { editor.endEdit() }
             giveThePageTheKeys()
         case .keysLeft, .clickedAway:
-            // After a double-click's interval: a second click that opens another part opens it from here.
+            // After a double-click's interval: a second click that opens another part opens it from here, and
+            // Return or the pencil on this part calls it off (`closeToken`).
+            closeToken += 1
+            let token = closeToken
             DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval) {
-                guard let editor, editor.editing == open else { return }
+                guard closeToken == token, let editor, editor.editing == open else { return }
                 // The keys came back to the box meanwhile.
                 if reason == .keysLeft, textFocused { return }
                 let hadKeys = reason == .clickedAway && textFocused
+                textAreas.commitComposition()
                 editor.endEdit()
                 if hadKeys { giveThePageTheKeys() }
             }
@@ -626,6 +665,7 @@ struct MeetingPage: View {
     /// Closes the open box and saves what it holds. The holder saves too once the page leaves the stack.
     private func closeAndSave() {
         guard let editor else { return }
+        textAreas.commitComposition()
         editor.endEdit()
         endSession()
         Task { await editor.flush() }
@@ -635,6 +675,7 @@ struct MeetingPage: View {
     /// write) it asks before throwing the text away.
     private func reloadFromDisk() {
         guard let editor else { return }
+        textAreas.commitComposition()
         Task {
             editor.endEdit()
             await editor.flush()
@@ -828,9 +869,10 @@ struct MeetingPage: View {
     private func prepBox(_ parts: [Shown.Part], editor: MeetingFileEditor) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(parts) { part in
-                PrepPartView(heading: part.heading, pieces: part.pieces, identifier: Self.partIdentifier(part.index),
+                PrepPartView(heading: part.heading, pieces: part.pieces, index: part.index,
                              editable: !editor.isReadOnly, editing: editor.editing == .part(part.index),
-                             isCurrent: cursor == Self.partStop(part.id), boxText: boxText,
+                             isCurrent: cursor == Self.partStop(part.id), focusRequest: partFocusRequest,
+                             areas: textAreas, boxText: boxText,
                              current: {
                                  editor.file.prep.indices.contains(part.index)
                                      ? editor.file.prep[part.index].body : boxText
@@ -890,10 +932,11 @@ struct MeetingPage: View {
                 MeetingTextEditor(style: .notes, text: text, current: { editor.file.notes },
                                   placeholder: "Write notes during or after the meeting\u{2026}",
                                   identifier: Self.notesEditorID, label: "Notes",
-                                  focusRequest: notesFocusRequest,
+                                  focusRequest: notesFocusRequest, areas: textAreas,
                                   onEdit: typedInNotes, onFocus: notesFocused,
                                   onEscape: notesEnded, onClickAway: notesEnded)
                     .dsCursorRing(cursor == Self.notesStop, cornerRadius: 10, outset: 1)
+                    .background { MeetingScrollTarget(isCurrent: cursor == Self.notesStop) }
                 Text(Self.notesLine(editor.status, notesEmpty: text.isEmpty, editedHere: editedHere))
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p3)

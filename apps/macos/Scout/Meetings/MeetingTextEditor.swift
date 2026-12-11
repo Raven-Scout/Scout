@@ -18,12 +18,9 @@ import SwiftUI
 struct MeetingTextEditor: View {
     enum Style { case part, notes }
 
-    /// The prototype's `.notesarea { min-height: 96px }`: three lines at the Notes' reading size and leading
-    /// (15 pt at 1.55, 72 pt) inside the area's 12 pt padding. The design system has no spacing scale to take a
-    /// multiple of, so it is counted in the area's own lines, and grows with Settings' text size.
-    static var notesMinHeight: CGFloat {
-        (DS.scaled(DS.TextStyle.headline.pointSize) * 1.55 * 3).rounded() + 2 * notesPadding
-    }
+    /// The prototype's `.notesarea { min-height: 96px }`, its padding included. The design system has no
+    /// spacing scale to take a multiple of, so it is the prototype's number.
+    static let notesMinHeight: CGFloat = 96
 
     /// `.notesarea`'s padding.
     static let notesPadding: CGFloat = 12
@@ -40,6 +37,8 @@ struct MeetingTextEditor: View {
     var focusOnAppear = false
     /// Changed to give the area the keys (Return on the page's cursor).
     var focusRequest = 0
+    /// The page's text areas: where a click ends an edit, and the one with the keys.
+    var areas: MeetingTextAreas?
     /// Each change typed, the area's whole text: whether it was taken.
     let onEdit: (String) -> Bool
     /// The area took the keys (true) or let them go (false).
@@ -54,7 +53,7 @@ struct MeetingTextEditor: View {
     var body: some View {
         MeetingTextView(text: text, current: current, font: font, lineSpacing: lineSpacing,
                         spellChecks: style == .notes, identifier: identifier, label: label,
-                        focusOnAppear: focusOnAppear, focusRequest: focusRequest, onEdit: onEdit,
+                        focusOnAppear: focusOnAppear, focusRequest: focusRequest, areas: areas, onEdit: onEdit,
                         onFocus: { has in
                             focused = has
                             onFocus(has)
@@ -127,6 +126,7 @@ private struct MeetingTextView: NSViewRepresentable {
     let label: String
     let focusOnAppear: Bool
     let focusRequest: Int
+    let areas: MeetingTextAreas?
     let onEdit: (String) -> Bool
     let onFocus: (Bool) -> Void
     let onEscape: () -> Void
@@ -158,6 +158,7 @@ private struct MeetingTextView: NSViewRepresentable {
         view.focusOnAppear = focusOnAppear
         view.onFocus = onFocus
         view.onClickAway = onClickAway
+        view.areas = areas
         context.coordinator.style(view, font: font, lineSpacing: lineSpacing)
         context.coordinator.focusRequest = focusRequest
         view.string = text
@@ -168,6 +169,7 @@ private struct MeetingTextView: NSViewRepresentable {
         context.coordinator.parent = self
         view.onFocus = onFocus
         view.onClickAway = onClickAway
+        view.areas = areas
         context.coordinator.style(view, font: font, lineSpacing: lineSpacing)
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -252,10 +254,45 @@ private struct MeetingTextView: NSViewRepresentable {
 
 /// A text view that reports when it takes and lets go of the keys, can take them as it appears, and measures
 /// its height for a width.
+/// A meeting page's text areas, owned by the page: the page's content, where a click ends an edit (`pageFrame`,
+/// set by `meetingClickArea`), and the area that has the keys, whose composition the page commits before it
+/// ends an edit.
+@MainActor
+final class MeetingTextAreas {
+    /// The page's content in the window's content view, top-left origin (SwiftUI's global space).
+    fileprivate var pageFrame: CGRect = .null
+    fileprivate weak var keyed: GrowingTextView?
+
+    /// Commits what an input method is composing in the area with the keys, as typed text (it reaches the
+    /// editor as any change does), so an edit that ends now keeps it.
+    func commitComposition() { keyed?.commitComposition() }
+
+    /// Whether the area with `identifier` has the keys.
+    func hasKeys(_ identifier: String) -> Bool {
+        guard let keyed, keyed.window?.firstResponder === keyed else { return false }
+        return keyed.accessibilityIdentifier() == identifier
+    }
+}
+
+extension View {
+    /// Marks this view as the meeting page's content for `areas`: a click that lands in it ends an open edit.
+    func meetingClickArea(_ areas: MeetingTextAreas) -> some View {
+        background {
+            GeometryReader { geometry in
+                let frame = geometry.frame(in: .global)
+                Color.clear
+                    .onAppear { areas.pageFrame = frame }
+                    .onChange(of: frame) { _, now in areas.pageFrame = now }
+            }
+        }
+    }
+}
+
 private final class GrowingTextView: NSTextView {
     var focusOnAppear = false
     var onFocus: (Bool) -> Void = { _ in }
     var onClickAway: () -> Void = {}
+    weak var areas: MeetingTextAreas?
     /// The area's font, set with its style: the height of an empty area.
     var baseFont: NSFont?
     // Unsafe only so `deinit` can let go of it; every other use is on the main actor.
@@ -290,6 +327,7 @@ private final class GrowingTextView: NSTextView {
         if became {
             report(true)
             watchClicks(true)
+            areas?.keyed = self
         }
         return became
     }
@@ -303,22 +341,48 @@ private final class GrowingTextView: NSTextView {
         return resigned
     }
 
-    /// While the area has the keys: a mouse-down in its window outside the area and its padding is a click away
-    /// (seen before any view gets it, so one on a view that keeps no keys counts too). It goes on as it was.
+    /// Ends an input method's composition as typed text: the change goes to the editor as any typing does.
+    func commitComposition() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+        didChangeText()
+    }
+
+    /// While the area has the keys: a mouse-down on the meeting page's own content, outside the area and its
+    /// padding, is a click away (seen before any view gets it, so one on a view that keeps no keys counts too).
+    /// Not one on a scroller, the title bar or toolbar, the sidebar or another window: the edit stays open with
+    /// its keys. The event goes on as it was.
     private func watchClicks(_ on: Bool) {
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
         guard on else { return }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, event.window === self.window, self.window?.firstResponder === self else { return event }
-            let point = self.convert(event.locationInWindow, from: nil)
-            // The box's padding (12) and ring are the box's too.
-            if !self.bounds.insetBy(dx: -16, dy: -14).contains(point) {
-                let away = self.onClickAway
-                DispatchQueue.main.async { away() }
-            }
+            guard let self, self.isClickAway(event) else { return event }
+            // What an input method composes is kept: the edit is about to end.
+            self.commitComposition()
+            let away = self.onClickAway
+            DispatchQueue.main.async { away() }
             return event
         }
+    }
+
+    private func isClickAway(_ event: NSEvent) -> Bool {
+        guard let window, event.window === window, window.firstResponder === self,
+              let areas, let content = window.contentView else { return false }
+        // The box's padding (12) and ring are the box's too.
+        if bounds.insetBy(dx: -16, dy: -14).contains(convert(event.locationInWindow, from: nil)) { return false }
+        let inContent = content.convert(event.locationInWindow, from: nil)
+        let topLeft = content.isFlipped ? inContent : NSPoint(x: inContent.x, y: content.bounds.height - inContent.y)
+        guard areas.pageFrame.contains(topLeft),
+              let frame = content.superview ?? window.contentView,
+              let hit = frame.hitTest(event.locationInWindow) else { return false }
+        var view: NSView? = hit
+        while let current = view {
+            if current is NSScroller || current === self { return false }
+            view = current.superview
+        }
+        return true
     }
 
     /// After the responder change: SwiftUI state is not written while AppKit is mid-change.

@@ -5,21 +5,26 @@ import SwiftUI
 /// drawn as Markdown with a quiet wash under the pointer; edited, its body in a text box (`.secedit`) under the
 /// same heading. A read-only file opens no box.
 ///
-/// Four ways open the box: a double-click anywhere on the part, seen by an AppKit event monitor before any view
-/// gets the click (`DoubleClickWatcher`), so the selectable Markdown under the pointer cannot take it; the
+/// Four ways open the box: a double-click anywhere on the part but its pencil, seen by an AppKit event monitor
+/// before any view gets the click (`DoubleClickWatcher`), so the selectable Markdown under the pointer cannot
+/// take it; the
 /// pencil button that shows in the heading row under the pointer and while the part is the page's keyboard
 /// cursor; Return on that cursor (the page's keys); and the accessibility action "Edit" on the part's element.
 struct PrepPartView: View {
     let heading: String?
     let pieces: [MeetingPage.Piece]
-    /// The part's accessibility identifier, which carries its "Edit" action.
-    let identifier: String
+    /// Where the part is in `file.prep`: its element's identifier (which carries "Edit") and its pencil's.
+    let index: Int
     /// False for a read-only file: no wash, no double-click, no pencil.
     let editable: Bool
     /// The box is open on this part.
     let editing: Bool
-    /// The page's keyboard cursor is on this part: it rings, and shows its pencil.
+    /// The page's keyboard cursor is on this part: it rings, shows its pencil, and is scrolled into view.
     let isCurrent: Bool
+    /// Changed to give the open box the keys again (Return or the pencil on a part whose box lost them).
+    let focusRequest: Int
+    /// The page's text areas.
+    let areas: MeetingTextAreas
     /// The box's text, as the meeting file editor last took it.
     let boxText: String
     /// The part's body as the editor has it now, for a box that must show it again.
@@ -37,6 +42,14 @@ struct PrepPartView: View {
     @Environment(\.dsFocusContainerShowsCursor) private var showsCursor
 
     var body: some View {
+        parts
+            .background { MeetingScrollTarget(isCurrent: isCurrent) }
+            // A part that opens drops the wash and the pencil it had under the pointer.
+            .onChange(of: editing) { _, now in if now { hovered = false } }
+    }
+
+    @ViewBuilder
+    private var parts: some View {
         if editing {
             VStack(alignment: .leading, spacing: 6) {
                 if let heading {
@@ -44,7 +57,7 @@ struct PrepPartView: View {
                 }
                 MeetingTextEditor(style: .part, text: boxText, current: current, identifier: MeetingPage.partEditorID,
                                   label: heading.map { "\($0), editing" } ?? "Prep, editing",
-                                  focusOnAppear: true, onEdit: onEdit,
+                                  focusOnAppear: true, focusRequest: focusRequest, areas: areas, onEdit: onEdit,
                                   onFocus: { has in
                                       onFocus(has)
                                       if !has { onEndEdit(.keysLeft) }
@@ -59,17 +72,17 @@ struct PrepPartView: View {
                 if let heading {
                     PageSectionLabel(heading, wraps: true)
                         // The part's element for VoiceOver: its heading, which offers "Edit".
-                        .accessibilityIdentifier(identifier)
+                        .accessibilityIdentifier(MeetingPage.partIdentifier(index))
                         .accessibilityAction(named: "Edit", onBeginEdit)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         // Over the row, so showing it moves nothing.
                         .overlay(alignment: .trailing) { pencil }
                     read
                 } else {
-                    // No heading: the body, read as one element, offers "Edit".
+                    // No heading: the body's group offers "Edit"; its links stay elements of their own.
                     read
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier(identifier)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(MeetingPage.partIdentifier(index))
                         .accessibilityAction(named: "Edit", onBeginEdit)
                         .overlay(alignment: .topTrailing) { pencil }
                 }
@@ -99,7 +112,9 @@ struct PrepPartView: View {
             .buttonStyle(.ds(.secondary, size: .small))
             .help("Edit this section")
             .accessibilityLabel("Edit")
-            .accessibilityIdentifier(MeetingPage.partEditButtonID)
+            .accessibilityIdentifier(MeetingPage.partEditButtonID(index))
+            // A double-click on it is the button's, not the part's watcher's.
+            .background { DoubleClickQuietZone() }
         }
     }
 
@@ -124,6 +139,54 @@ struct PrepPartView: View {
         } else {
             content
         }
+    }
+}
+
+/// A control inside a part (its pencil): a double-click on it is not the part's.
+private struct DoubleClickQuietZone: NSViewRepresentable {
+    func makeNSView(context: Context) -> QuietView { QuietView() }
+    func updateNSView(_ view: QuietView, context: Context) {}
+
+    final class QuietView: NSView {
+        static let all = NSHashTable<QuietView>.weakObjects()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            Self.all.add(self)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+
+        /// A quiet zone in `window` holds `point` (window coordinates).
+        static func covers(_ point: NSPoint, in window: NSWindow) -> Bool {
+            all.allObjects.contains { $0.window === window && $0.bounds.contains($0.convert(point, from: nil)) }
+        }
+    }
+}
+
+/// Scrolls its part into view when the page's keyboard cursor comes onto it.
+struct MeetingScrollTarget: NSViewRepresentable {
+    let isCurrent: Bool
+
+    func makeNSView(context: Context) -> NSView { Target() }
+    func updateNSView(_ view: NSView, context: Context) {
+        guard isCurrent, !context.coordinator.wasCurrent else {
+            context.coordinator.wasCurrent = isCurrent
+            return
+        }
+        context.coordinator.wasCurrent = true
+        DispatchQueue.main.async { [weak view] in
+            guard let view else { return }
+            view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -24))
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var wasCurrent = false }
+
+    private final class Target: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
     }
 }
 
@@ -163,7 +226,8 @@ private struct DoubleClickWatcher: NSViewRepresentable {
                 else { return event }
                 // Only where the part is on screen: not under the page's header, not scrolled away.
                 let point = self.convert(event.locationInWindow, from: nil)
-                if self.bounds.contains(point), self.visibleRect.contains(point) {
+                if self.bounds.contains(point), self.visibleRect.contains(point),
+                   let window = self.window, !DoubleClickQuietZone.QuietView.covers(event.locationInWindow, in: window) {
                     let perform = self.perform
                     DispatchQueue.main.async { perform() }
                 }
