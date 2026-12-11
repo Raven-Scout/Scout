@@ -325,7 +325,7 @@ struct BriefingPageRenderTests {
                                                size: CGSize(width: 1280, height: 860))
         defer { tree.close() }
         return await tree.nodes(until: { nodes in
-            nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Design review") && $0.value == "Work" }
+            nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Design review") && $0.value == "Work, confirmed" }
         }, timeout: .seconds(10))
     }
 
@@ -338,6 +338,7 @@ struct BriefingPageRenderTests {
             MeetingRow(id: 0, time: "09:30", name: "Platform standup", prepNote: "x", status: "upcoming"))
         #expect(nodes.contains { $0.role == "AXButton" && $0.label == label }, "no row button:\n\(dump)")
         #expect(!nodes.contains { $0.label.hasPrefix("Prep for ") }, "the Prep button is still there:\n\(dump)")
+        // A row found by its name shows Prep as a linked row does: its button is the same one element.
         // One element per row: the Prep text and the chip are inside the button, not buttons of their own.
         #expect(!nodes.contains { $0.role == "AXButton" && ($0.label == "Prep" || $0.label == "Space Work") },
                 "\(dump)")
@@ -356,13 +357,51 @@ struct BriefingPageRenderTests {
                 "\(dump)")
     }
 
+    /// Each table's rows count from 0: a file found for the first table's first row is not the second table's.
+    @Test func aSecondTablesRowDoesNotOpenTheFirstTablesFile() async throws {
+        let now = ActionItemsDay.today()
+        let today = ActionItemsDay.stem(for: now)
+        let vault = try await vault("""
+            # Day
+
+            ## 🔴 Urgent
+            - [ ] [#XI7391] Reply to Priya
+
+            ## 📅 Meetings
+
+            | Time | Meeting | Prep | Status |
+            |------|---------|------|--------|
+            | 09:00 | Design review |  | confirmed |
+
+            | Time | Meeting | Prep | Status |
+            |------|---------|------|--------|
+            | 11:00 | Client check-in |  | tentative |
+
+            """, today: now)
+        defer { vault.tearDown() }
+        let file = vault.root.appendingPathComponent("knowledge-base/work/meetings/design-review/\(today).md")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "# Design review\n".write(to: file, atomically: true, encoding: .utf8)
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        let tree = await LiveAccessibilityTree(view(vault, route: nil, startingOn: now, now: now),
+                                               size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        let nodes = await tree.nodes(until: { nodes in
+            nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Design review") && $0.value == "Work, confirmed" }
+        }, timeout: .seconds(10))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Design review, 09:00, open the meeting" }, "\(dump)")
+        #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Client check-in") }, "\(dump)")
+        #expect(nodes.shows("No prep file"), "\(dump)")
+    }
+
     @Test func aRowShowsItsSpace() async throws {
         let now = ActionItemsDay.today()
         let vault = try await meetingRowsVault(now: now); defer { vault.tearDown() }
         let nodes = await railNodes(vault, now: now)
         let dump = nodes.map(\.description).joined(separator: "\n")
         let standup = nodes.first { $0.role == "AXButton" && $0.label.hasPrefix("Platform standup") }
-        #expect(standup?.value == "Work", "\(dump)")
+        #expect(standup?.value == "Work, upcoming", "\(dump)")
     }
 
     /// A meeting of another day: its name, then its day in the reader's locale, as the prototype's trail.
@@ -796,6 +835,7 @@ struct BriefingPageRenderTests {
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
                 .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService)
         }
         let live = await LiveAccessibilityTree(probe)
         defer { live.close() }

@@ -35,7 +35,8 @@ struct PageLayoutTests {
                 .environmentObject(state.actionItemsDocumentService)
                 .environmentObject(state.actionItemsWriterBox)
                 .environmentObject(state.actionItemsEnvState)
-                .environmentObject(state.displayProfileService))
+                .environmentObject(state.displayProfileService)
+                .environmentObject(state.knowledgeBaseService))
         case .meetings:
             view = AnyView(MeetingsView(scoutDirectory: state.scoutDirectory, homeRequest: 0)
                 .environmentObject(state.knowledgeBaseService)
@@ -186,6 +187,7 @@ struct PageLayoutTests {
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
                 .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService)
                 .environment(\.locale, Locale(identifier: "en_US")),
             size: CGSize(width: width, height: 860))
     }

@@ -148,6 +148,7 @@ struct ActionItemsView: View {
             reconcileCursor()
         }
         .onChange(of: undoManager) { _, _ in wireWrites() }
+        .background { IndexGenerationWatcher { readRailFiles() } }
         // The context's closures read this view's state, so they hold the `@State` box that holds `writes`:
         // a cycle until the context goes. Only the whole view going clears it; a page pushed over the list
         // keeps it, and the pages share it.
@@ -363,37 +364,42 @@ struct ActionItemsView: View {
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         guard railContent.hasContent else { return nil }
         return BriefingRail(content: railContent, day: displayedDate, today: today(),
-                            openMeeting: { row in railContent.ref(for: row).map { push(.meeting($0)) } },
+                            openMeeting: { key in railContent.ref(for: key).map { push(.meeting($0)) } },
                             openDigestNote: openNote,
                             openDigest: { push(.digest) }, openPage: openPage)
     }
 
     /// Works out what the rail draws from the loaded document, once per document rather than per body pass.
     private func refreshRail() {
-        railFilesTask?.cancel()
-        railFilesTask = nil
         guard case .loaded(let doc) = docService.state else {
+            railFilesTask?.cancel()
+            railFilesTask = nil
             railContent = .empty
             return
         }
-        var fresh = BriefingRail.Content(sections: doc.sections)
-        // What was found stays until the new read lands, when the rows are the same.
-        if fresh.meetingRows == railContent.meetingRows {
-            fresh = fresh.withMeetingFiles(spaces: railContent.meetingSpaces, files: railContent.meetingFiles)
-        }
-        railContent = fresh
-        let rows = fresh.meetingRows
-        guard !rows.isEmpty else { return }
+        // The day the rows are of comes from the document, as the rows do.
+        let stem = ActionItemsDay.stem(for: doc.date)
+        railContent = BriefingRail.Content(sections: doc.sections, day: stem).carrying(railContent)
+        readRailFiles()
+    }
+
+    /// Looks for the meeting rows' files (`BriefingRail.Content.lookup`), cancelling the read before it: the
+    /// day file changed, or the Knowledge Base index did (a meeting file written after the day file).
+    private func readRailFiles() {
+        railFilesTask?.cancel()
+        railFilesTask = nil
+        let rows = railContent.meetingRows
+        guard let stem = railContent.day, !rows.isEmpty else { return }
         // The rows' files and spaces are a few file checks each: read off the main actor, never in `body`.
-        let stem = ActionItemsDay.stem(for: displayedDate)
         let directory = scoutDirectory
         railFilesTask = Task { @MainActor in
             let read = Task.detached(priority: .userInitiated) {
                 BriefingRail.Content.lookup(rows: rows, day: stem, scoutDirectory: directory)
             }
             let found = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
-            guard !Task.isCancelled, let found, railContent.meetingRows == rows else { return }
-            railContent = railContent.withMeetingFiles(spaces: found.spaces, files: found.files)
+            guard !Task.isCancelled, let found, railContent.day == stem, railContent.meetingRows == rows
+            else { return }
+            railContent = railContent.withMeetingFiles(found)
         }
     }
 
@@ -1183,5 +1189,20 @@ extension EnvironmentValues {
     var actionItemsWritesEnabled: Bool {
         get { self[ActionItemsWritesEnabledKey.self] }
         set { self[ActionItemsWritesEnabledKey.self] = newValue }
+    }
+}
+
+/// Calls `changed` when the Knowledge Base index is rebuilt. A view of its own so that the page does not
+/// observe the whole service: only this empty view redraws on its changes.
+private struct IndexGenerationWatcher: View {
+    @EnvironmentObject private var knowledgeBase: KnowledgeBaseService
+    let changed: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+            .onChange(of: knowledgeBase.indexGeneration) { _, _ in changed() }
     }
 }

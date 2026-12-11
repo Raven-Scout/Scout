@@ -24,22 +24,44 @@ struct BriefingRail: View {
         /// The clock time in the digest's title (`digestTime`).
         let digestTime: String?
 
-        /// Row id to the space key of the row's meeting file ("work"); a row whose file is not found has none.
+        /// A row's place in the card: its table, then its id in that table (ids are per table).
+        struct RowKey: Hashable, Sendable {
+            let table: Int
+            let row: Int
+        }
+
+        /// A row with its place.
+        struct KeyedRow: Equatable, Sendable {
+            let key: RowKey
+            let row: MeetingRow
+        }
+
+        /// What `lookup` found for a day's rows.
+        struct Found: Equatable, Sendable {
+            var spaces: [RowKey: String] = [:]
+            var files: [RowKey: String] = [:]
+        }
+
+        /// The day these rows are of ("2026-12-09", `ActionItemsDay.stem` of the document's date); nil when
+        /// not known. What `lookup` found is only ever kept for the day it was made for.
+        let day: String?
+        /// The space key of each row's meeting file ("work"); a row whose file is not found has none.
         /// Filled off the main actor (`lookup`), never in a body pass (`withMeetingFiles`).
-        private(set) var meetingSpaces: [Int: String] = [:]
-        /// Row id to the vault-relative path of a file found by the row's name and the day, for a row with
-        /// no Prep link (`lookup`).
-        private(set) var meetingFiles: [Int: String] = [:]
+        private(set) var meetingSpaces: [RowKey: String] = [:]
+        /// The vault-relative path of a file found by the row's name and the day, for a row with no Prep
+        /// link (`lookup`).
+        private(set) var meetingFiles: [RowKey: String] = [:]
 
         static let empty = Content(meetings: nil, digest: nil)
 
         /// From the day's sections as parsed (`BriefingLayout.railSections`).
-        init(sections: [ActionSection]) {
+        init(sections: [ActionSection], day: String? = nil) {
             let rail = BriefingLayout.railSections(sections)
-            self.init(meetings: rail.meetings, digest: rail.digest)
+            self.init(meetings: rail.meetings, digest: rail.digest, day: day)
         }
 
-        init(meetings: ActionSection?, digest: ActionSection?) {
+        init(meetings: ActionSection?, digest: ActionSection?, day: String? = nil) {
+            self.day = day
             self.meetings = meetings
             self.meetingTables = (meetings?.tables ?? []).map { table in
                 MeetingRow.rows(from: table).map(MeetingTable.rows) ?? .raw(table)
@@ -54,31 +76,46 @@ struct BriefingRail: View {
             BriefingRail.showsMeetings(meetings) || BriefingRail.showsDigest(digest, content: digestContent)
         }
 
-        /// The rows of every meetings table that reads as Time | Meeting | Prep | Status.
-        var meetingRows: [MeetingRow] {
-            meetingTables.flatMap { table -> [MeetingRow] in
-                if case .rows(let rows) = table { return rows }
-                return []
+        /// The rows of every meetings table that reads as Time | Meeting | Prep | Status, with their places.
+        var meetingRows: [KeyedRow] {
+            meetingTables.enumerated().flatMap { index, table -> [KeyedRow] in
+                guard case .rows(let rows) = table else { return [] }
+                return rows.map { KeyedRow(key: RowKey(table: index, row: $0.id), row: $0) }
             }
         }
 
-        /// The same content with the spaces and files `lookup` found.
-        func withMeetingFiles(spaces: [Int: String], files: [Int: String]) -> Content {
+        /// The same content with what `lookup` found.
+        func withMeetingFiles(_ found: Found) -> Content {
             var copy = self
-            copy.meetingSpaces = spaces
-            copy.meetingFiles = files
+            copy.meetingSpaces = found.spaces
+            copy.meetingFiles = found.files
             return copy
         }
 
+        /// This content with what `old` found, when `old` is of the same day and the same rows: a read still
+        /// to land does not blank the chips. Another day's results are never kept: a recurring row with no
+        /// Prep link would open the day before's file.
+        func carrying(_ old: Content) -> Content {
+            guard day == old.day, meetingRows == old.meetingRows else { return self }
+            return withMeetingFiles(.init(spaces: old.meetingSpaces, files: old.meetingFiles))
+        }
+
+        /// The row at `key`.
+        func row(at key: RowKey) -> MeetingRow? {
+            meetingRows.first { $0.key == key }?.row
+        }
+
         /// Whether a row opens a meeting page: it has a Prep link, or a file was found by its name and day.
-        func opens(_ row: MeetingRow) -> Bool {
-            row.prepNote != nil || meetingFiles[row.id] != nil
+        func opens(_ key: RowKey) -> Bool {
+            guard let row = row(at: key) else { return false }
+            return row.prepNote != nil || meetingFiles[key] != nil
         }
 
         /// The route a row opens; nil for a row that opens nothing.
-        func ref(for row: MeetingRow) -> MeetingRef? {
+        func ref(for key: RowKey) -> MeetingRef? {
+            guard let row = row(at: key) else { return nil }
             if let ref = MeetingRef(row: row) { return ref }
-            return meetingFiles[row.id].map {
+            return meetingFiles[key].map {
                 MeetingRef(target: $0, name: ActionItemsParser.plainSubject(row.name), time: row.time,
                            status: row.status)
             }
@@ -86,13 +123,14 @@ struct BriefingRail: View {
 
         /// What the vault says about `rows` on the day `stem` ("2026-12-09"): a few file checks per row, so
         /// off the main actor. A row's file is its Prep link's, else the one its name and the day make
-        /// ("Design review" on the 9th: `design-review/2026-12-09`). Nil when the task is cancelled.
-        nonisolated static func lookup(rows: [MeetingRow], day stem: String, scoutDirectory: URL)
-            -> (spaces: [Int: String], files: [Int: String])? {
-            var spaces: [Int: String] = [:]
-            var files: [Int: String] = [:]
-            for row in rows {
+        /// ("Design review" on the 9th: `design-review/2026-12-09`). A one-off meeting that shares a series'
+        /// name, on a day that series has a file, opens that file: accepted as is. Nil when the task is
+        /// cancelled.
+        nonisolated static func lookup(rows: [KeyedRow], day stem: String, scoutDirectory: URL) -> Found? {
+            var found = Found()
+            for keyed in rows {
                 if Task.isCancelled { return nil }
+                let row = keyed.row
                 let path: String?
                 if let prep = row.prepNote {
                     path = MeetingsCatalog.resolve(prep, scoutDirectory: scoutDirectory)
@@ -100,11 +138,11 @@ struct BriefingRail: View {
                     let slug = MeetingsCatalog.slugified(ActionItemsParser.plainSubject(row.name))
                     path = slug.isEmpty ? nil
                         : MeetingsCatalog.resolve("\(slug)/\(stem)", scoutDirectory: scoutDirectory)
-                    if let path { files[row.id] = path }
+                    if let path { found.files[keyed.key] = path }
                 }
-                if let path, let space = MeetingPage.space(of: path) { spaces[row.id] = space }
+                if let path, let space = MeetingPage.space(of: path) { found.spaces[keyed.key] = space }
             }
-            return (spaces, files)
+            return found
         }
     }
 
@@ -113,7 +151,7 @@ struct BriefingRail: View {
     var day: Date = Date()
     var today: Date = Date()
     /// A meeting row that opens (`Content.opens`): opens the meeting page on the Daily Briefing's page stack.
-    let openMeeting: (MeetingRow) -> Void
+    let openMeeting: (Content.RowKey) -> Void
     /// A digest row's note: opens on the Daily Briefing's page stack.
     let openDigestNote: (String) -> Void
     /// The digest page.
@@ -124,7 +162,7 @@ struct BriefingRail: View {
     @Environment(\.locale) private var locale
 
     init(content: Content, day: Date = Date(), today: Date = Date(),
-         openMeeting: @escaping (MeetingRow) -> Void,
+         openMeeting: @escaping (Content.RowKey) -> Void,
          openDigestNote: @escaping (String) -> Void, openDigest: @escaping () -> Void,
          openPage: @escaping (SidebarItem) -> Void = { _ in }) {
         self.content = content
@@ -137,7 +175,7 @@ struct BriefingRail: View {
     }
 
     init(meetings: ActionSection?, digest: ActionSection?, day: Date = Date(), today: Date = Date(),
-         openMeeting: @escaping (MeetingRow) -> Void, openDigestNote: @escaping (String) -> Void,
+         openMeeting: @escaping (Content.RowKey) -> Void, openDigestNote: @escaping (String) -> Void,
          openDigest: @escaping () -> Void) {
         self.init(content: Content(meetings: meetings, digest: digest), day: day, today: today,
                   openMeeting: openMeeting, openDigestNote: openDigestNote, openDigest: openDigest)
@@ -234,7 +272,7 @@ extension BriefingRail {
         let content: Content
         let title: String
         /// A row that opens: opens the meeting page.
-        let openMeeting: (MeetingRow) -> Void
+        let openMeeting: (Content.RowKey) -> Void
 
         /// What VoiceOver reads for a row: "Platform standup, 09:30, open the meeting".
         static func rowLabel(_ row: MeetingRow) -> String {
@@ -251,12 +289,13 @@ extension BriefingRail {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, 6)
                 }
-                ForEach(Array(content.meetingTables.enumerated()), id: \.offset) { _, table in
+                ForEach(Array(content.meetingTables.enumerated()), id: \.offset) { index, table in
                     switch table {
                     case .rows(let rows):
                         ForEach(rows) { row in
-                            MeetingRailRow(row: row, space: content.meetingSpaces[row.id],
-                                           opens: content.opens(row)) { openMeeting(row) }
+                            let key = Content.RowKey(table: index, row: row.id)
+                            MeetingRailRow(row: row, space: content.meetingSpaces[key],
+                                           opens: content.opens(key)) { openMeeting(key) }
                                 .overlay(alignment: .top) { if row.id != rows.first?.id { EditorialRule() } }
                         }
                     case .raw(let table):
@@ -292,10 +331,16 @@ extension BriefingRail {
                 .help("Open the meeting")
                 .accessibilityLabel(MeetingsCard.rowLabel(row))
                 // The space chip is inside the button, so VoiceOver reads the space as the row's value.
-                .accessibilityValue(space.map(MeetingsCatalog.spaceLabel) ?? "")
+                .accessibilityValue(Self.value(space: space, status: row.status))
             } else {
                 content.accessibilityElement(children: .combine)
             }
+        }
+
+        /// What VoiceOver reads after the label: "Work, upcoming"; either alone; nothing when neither.
+        static func value(space: String?, status: String) -> String {
+            [space.map(MeetingsCatalog.spaceLabel), status.trimmingCharacters(in: .whitespaces)]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         }
 
         private var content: some View {
@@ -311,12 +356,12 @@ extension BriefingRail {
                             .foregroundStyle(opens && hovering ? DS.Accent.ink : DS.Ink.p1)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            if row.prepNote != nil {
+                            if opens {
                                 Text("Prep")
                                     .font(DS.font(.caption))
                                     .underline()
                                     .foregroundStyle(DS.Accent.ink)
-                            } else if !opens {
+                            } else {
                                 Text("No prep file")
                                     .font(DS.font(.caption))
                                     .foregroundStyle(DS.Ink.p4)

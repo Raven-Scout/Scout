@@ -133,22 +133,127 @@ struct BriefingLayoutTests {
         #expect(BriefingRail.MeetingsCard.rowLabel(row) == "Platform standup, 09:30, open the meeting")
     }
 
+    private typealias Key = BriefingRail.Content.RowKey
+
     @Test func aRowOpensWhenItHasAPrepLinkOrAFileFoundByItsName() {
         let linked = MeetingRow(id: 0, time: "09:30", name: "Platform standup", prepNote: "platform-standup/2026-12-09",
                                 status: "upcoming")
         let bare = MeetingRow(id: 1, time: "14:00", name: "Client check-in", prepNote: nil, status: "")
         let found = MeetingRow(id: 2, time: "15:00", name: "Design review", prepNote: nil, status: "")
-        let content = BriefingRail.Content(meetings: nil, digest: nil)
-            .withMeetingFiles(spaces: [0: "work", 2: "work"],
-                              files: [2: "knowledge-base/work/meetings/design-review/2026-12-09.md"])
-        #expect(content.meetingSpaces == [0: "work", 2: "work"])
-        #expect(content.opens(linked))
-        #expect(!content.opens(bare))
-        #expect(content.opens(found))
-        #expect(content.ref(for: bare) == nil)
-        #expect(content.ref(for: linked)?.target == "platform-standup/2026-12-09")
-        #expect(content.ref(for: found)?.target == "knowledge-base/work/meetings/design-review/2026-12-09.md")
-        #expect(content.ref(for: found)?.name == "Design review")
+        let table = ActionSection.Table(
+            headers: ["Time", "Meeting", "Prep", "Status"],
+            rows: [["09:30", "Platform standup", "[[platform-standup/2026-12-09]]", "upcoming"],
+                   ["14:00", "Client check-in", "", ""], ["15:00", "Design review", "", ""]])
+        let meetings = Self.section(.meetings, title: "Meetings", tables: [table])
+        let path = "knowledge-base/work/meetings/design-review/2026-12-09.md"
+        let content = BriefingRail.Content(meetings: meetings, digest: nil, day: "2026-12-09")
+            .withMeetingFiles(.init(spaces: [Key(table: 0, row: 0): "work", Key(table: 0, row: 2): "work"],
+                                    files: [Key(table: 0, row: 2): path]))
+        #expect(content.meetingRows.map(\.row) == [linked, bare, found])
+        #expect(content.opens(Key(table: 0, row: 0)))
+        #expect(!content.opens(Key(table: 0, row: 1)))
+        #expect(content.opens(Key(table: 0, row: 2)))
+        #expect(content.ref(for: Key(table: 0, row: 1)) == nil)
+        #expect(content.ref(for: Key(table: 0, row: 0))?.target == "platform-standup/2026-12-09")
+        #expect(content.ref(for: Key(table: 0, row: 2))?.target == path)
+        #expect(content.ref(for: Key(table: 0, row: 2))?.name == "Design review")
+    }
+
+    /// Row ids count from 0 in every table: a file found for table 1's first row is not table 2's.
+    @Test func aRowsPlaceIncludesItsTable() {
+        let header = ["Time", "Meeting", "Prep", "Status"]
+        let one = ActionSection.Table(headers: header, rows: [["09:00", "Design review", "", ""]])
+        let two = ActionSection.Table(headers: header, rows: [["11:00", "Client check-in", "", ""]])
+        let content = BriefingRail.Content(meetings: Self.section(.meetings, title: "Meetings", tables: [one, two]),
+                                           digest: nil, day: "2026-12-09")
+            .withMeetingFiles(.init(spaces: [Key(table: 0, row: 0): "work"],
+                                    files: [Key(table: 0, row: 0): "knowledge-base/work/meetings/design-review/2026-12-09.md"]))
+        #expect(content.meetingRows.map(\.key) == [Key(table: 0, row: 0), Key(table: 1, row: 0)])
+        #expect(content.opens(Key(table: 0, row: 0)))
+        #expect(!content.opens(Key(table: 1, row: 0)))
+        #expect(content.ref(for: Key(table: 1, row: 0)) == nil)
+    }
+
+    /// A recurring row with no Prep link is equal on every day; what was found for one day is not another's.
+    @Test func foundFilesAreOnlyCarriedWithinTheSameDay() {
+        let table = ActionSection.Table(headers: ["Time", "Meeting", "Prep", "Status"],
+                                        rows: [["15:00", "Design review", "", "confirmed"]])
+        let meetings = Self.section(.meetings, title: "Meetings", tables: [table])
+        let path = "knowledge-base/work/meetings/design-review/2026-12-09.md"
+        let key = Key(table: 0, row: 0)
+        let old = BriefingRail.Content(meetings: meetings, digest: nil, day: "2026-12-09")
+            .withMeetingFiles(.init(spaces: [key: "work"], files: [key: path]))
+        let sameDay = BriefingRail.Content(meetings: meetings, digest: nil, day: "2026-12-09").carrying(old)
+        #expect(sameDay.opens(key))
+        #expect(sameDay.meetingSpaces[key] == "work")
+        let nextDay = BriefingRail.Content(meetings: meetings, digest: nil, day: "2026-12-10").carrying(old)
+        #expect(!nextDay.opens(key))
+        #expect(nextDay.meetingSpaces.isEmpty)
+        #expect(nextDay.ref(for: key) == nil)
+        let noDay = BriefingRail.Content(meetings: meetings, digest: nil).carrying(old)
+        #expect(!noDay.opens(key))
+    }
+
+    @Test func aRowsValueIsItsSpaceAndStatus() {
+        typealias Row = BriefingRail.MeetingRailRow
+        #expect(Row.value(space: "work", status: "upcoming") == "Work, upcoming")
+        #expect(Row.value(space: nil, status: "upcoming") == "upcoming")
+        #expect(Row.value(space: "work", status: " ") == "Work")
+        #expect(Row.value(space: nil, status: "") == "")
+    }
+
+    // MARK: lookup
+
+    /// A vault with `knowledge-base/work/meetings/<slug>/<day>.md` for each pair.
+    private static func vault(_ files: [(slug: String, day: String)]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rail-lookup-\(UUID().uuidString)")
+        for file in files {
+            let url = root.appendingPathComponent("knowledge-base/work/meetings/\(file.slug)/\(file.day).md")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "# \(file.slug)\n".write(to: url, atomically: true, encoding: .utf8)
+        }
+        return root
+    }
+
+    private static func keyed(_ names: [String]) -> [BriefingRail.Content.KeyedRow] {
+        names.enumerated().map {
+            .init(key: Key(table: 0, row: $0.offset),
+                  row: MeetingRow(id: $0.offset, time: "09:00", name: $0.element, prepNote: nil, status: ""))
+        }
+    }
+
+    @Test func lookupFindsANameWithPunctuationByItsSlug() throws {
+        let root = try Self.vault([("alex-priya-1-1", "2026-12-09")]); defer { try? FileManager.default.removeItem(at: root) }
+        let found = try #require(BriefingRail.Content.lookup(rows: Self.keyed(["**Alex & Priya** 1:1"]),
+                                                             day: "2026-12-09", scoutDirectory: root))
+        #expect(found.files[Key(table: 0, row: 0)] == "knowledge-base/work/meetings/alex-priya-1-1/2026-12-09.md")
+        #expect(found.spaces[Key(table: 0, row: 0)] == "work")
+    }
+
+    @Test func lookupIsForTheDayItIsAskedFor() throws {
+        let root = try Self.vault([("design-review", "2026-12-08")]); defer { try? FileManager.default.removeItem(at: root) }
+        let rows = Self.keyed(["Design review"])
+        #expect(BriefingRail.Content.lookup(rows: rows, day: "2026-12-09", scoutDirectory: root) == .init())
+        #expect(BriefingRail.Content.lookup(rows: rows, day: "2026-12-08", scoutDirectory: root)?.files.count == 1)
+    }
+
+    @Test func twoRowsWithTheSameNameFindTheSameFile() throws {
+        let root = try Self.vault([("design-review", "2026-12-09")]); defer { try? FileManager.default.removeItem(at: root) }
+        let found = try #require(BriefingRail.Content.lookup(rows: Self.keyed(["Design review", "Design review"]),
+                                                             day: "2026-12-09", scoutDirectory: root))
+        #expect(found.files[Key(table: 0, row: 0)] != nil)
+        #expect(found.files[Key(table: 0, row: 0)] == found.files[Key(table: 0, row: 1)])
+    }
+
+    @Test func aCancelledLookupWritesNothing() async throws {
+        let root = try Self.vault([("design-review", "2026-12-09")]); defer { try? FileManager.default.removeItem(at: root) }
+        let rows = Self.keyed(["Design review"])
+        let task = Task.detached { () -> BriefingRail.Content.Found? in
+            while !Task.isCancelled { await Task.yield() }
+            return BriefingRail.Content.lookup(rows: rows, day: "2026-12-09", scoutDirectory: root)
+        }
+        task.cancel()
+        #expect(await task.value == nil)
     }
 
     @Test func aCardWithNothingToShowIsNotDrawn() {

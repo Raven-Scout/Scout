@@ -43,7 +43,8 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.actionItemsWriterBox)
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo))
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService))
     }
 
     /// Reads the rendered page: an earlier day shows the banner and its rows' Done is off while their agent
@@ -71,7 +72,8 @@ struct TabViewSmokeTests {
                     .environmentObject(vault.state.actionItemsWriterBox)
                     .environmentObject(vault.state.actionItemsEnvState)
                     .environmentObject(vault.state.displayProfileService)
-                    .environmentObject(vault.state.vaultUndo),
+                    .environmentObject(vault.state.vaultUndo)
+                    .environmentObject(vault.state.knowledgeBaseService),
                 size: CGSize(width: 1280, height: 860))
             let dump = nodes.map(\.description).joined(separator: "\n")
             #expect(nodes.contains { $0.value.contains("Review the tracing job") }, "row missing:\n\(dump)")
@@ -120,7 +122,8 @@ struct TabViewSmokeTests {
                     .environmentObject(vault.state.actionItemsWriterBox)
                     .environmentObject(vault.state.actionItemsEnvState)
                     .environmentObject(vault.state.displayProfileService)
-                    .environmentObject(vault.state.vaultUndo),
+                    .environmentObject(vault.state.vaultUndo)
+                    .environmentObject(vault.state.knowledgeBaseService),
                 size: CGSize(width: 1280, height: 860))
             let dump = nodes.map(\.description).joined(separator: "\n")
             func has(_ text: String) -> Bool {
@@ -149,7 +152,8 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.actionItemsWriterBox)
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo))
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService))
     }
 
     // MARK: - Changes
