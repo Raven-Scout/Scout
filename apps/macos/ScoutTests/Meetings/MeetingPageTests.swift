@@ -1,0 +1,87 @@
+import Foundation
+import Testing
+@testable import Scout
+
+/// What the meeting page shows of a meeting file, worked out without drawing it.
+@MainActor
+@Suite("Meeting page")
+struct MeetingPageTests {
+    private let file = MeetingFile(text: MeetingFileTests.template)
+    private let ref = MeetingRef(target: "knowledge-base/work/meetings/platform-standup/2026-12-08.md",
+                                 name: "platform-standup", time: "10:00", status: "upcoming", isResolved: true)
+    private let dayLabel: (String) -> String = { _ in "Mon 7 Dec" }
+
+    private func pairs(_ facts: [ActionItemPage.Fact]) -> [String] { facts.map { "\($0.label)=\($0.value)" } }
+
+    @Test func factsListWhatTheFileHas() {
+        let facts = MeetingPage.facts(file: file, ref: ref, status: "upcoming", space: "work",
+                                      lastMeeting: "2026-12-01", dayLabel: dayLabel)
+        #expect(pairs(facts) == ["Time=09:30", "Attendees=Alex, Priya", "Space=Work", "Last meeting=Mon 7 Dec",
+                                 "Status=upcoming"])
+    }
+
+    @Test func factsWithoutStatusOrHistory() {
+        let facts = MeetingPage.facts(file: file, ref: ref, status: nil, space: "work", lastMeeting: nil,
+                                      dayLabel: dayLabel)
+        #expect(pairs(facts) == ["Time=09:30", "Attendees=Alex, Priya", "Space=Work"])
+    }
+
+    @Test func aFileWithoutTimeTakesTheRefsTime() {
+        let bare = MeetingFile(text: "# Kickoff\n\n## Agenda\n- Scope\n")
+        let facts = MeetingPage.facts(file: bare, ref: ref, status: nil, space: nil, lastMeeting: nil,
+                                      dayLabel: dayLabel)
+        #expect(pairs(facts) == ["Time=10:00"])
+    }
+
+    @Test func headerTagsToday() {
+        #expect(MeetingPage.headerTags(file: file, ref: ref, status: "upcoming", today: "2026-12-08",
+                                       dayLabel: dayLabel) == ["Today 09:30", "upcoming"])
+    }
+
+    @Test func headerTagsOnAnEarlierDay() {
+        #expect(MeetingPage.headerTags(file: file, ref: ref, status: nil, today: "2026-12-11",
+                                       dayLabel: dayLabel) == ["Mon 7 Dec 09:30"])
+    }
+
+    @Test func headerTagsWithoutADayOrATime() {
+        let undated = MeetingRef(target: "notes/kickoff", name: "Kickoff", time: nil, status: nil)
+        let bare = MeetingFile(text: "# Kickoff\n")
+        #expect(MeetingPage.headerTags(file: bare, ref: undated, status: nil, today: "2026-12-11",
+                                       dayLabel: dayLabel).isEmpty)
+    }
+
+    @Test func theTitleComesFromTheFile() {
+        #expect(MeetingPage.title(file: file, ref: ref) == "Platform standup")
+        #expect(MeetingPage.title(file: MeetingFile(text: "Just notes.\n"), ref: ref) == "platform-standup")
+    }
+
+    @Test func theMissingLineNamesTheLink() {
+        let missing = MeetingRef(target: "platform-standup/2026-12-08", name: "Platform standup", time: nil,
+                                 status: nil)
+        #expect(MeetingPage.missingLine(missing) == "No meeting file matches platform-standup/2026-12-08.")
+    }
+
+    @Test func theSpaceIsTheFoldersUnderTheKnowledgeBase() {
+        #expect(MeetingPage.space(of: "knowledge-base/work/meetings/platform-standup/2026-12-08.md") == "work")
+        #expect(MeetingPage.space(of: "platform-standup/2026-12-08") == nil)
+    }
+
+    /// The Status is the day's rail row whose Prep link opens this file, by the resolved path, not the link's
+    /// text; the ref's only when no row is found.
+    @Test func theStatusComesFromTheRowThatLinksTheFile() {
+        let path = "knowledge-base/work/meetings/platform-standup/2026-12-08.md"
+        let rows = [
+            MeetingRow(id: 0, time: "09:00", name: "Other", prepNote: "other/2026-12-08", status: "done"),
+            MeetingRow(id: 1, time: "09:30", name: "Standup", prepNote: "Platform-Standup/2026-12-08|prep",
+                       status: "in progress"),
+        ]
+        let resolve: (String) -> String? = { $0.lowercased().hasPrefix("platform-standup") ? path : nil }
+        #expect(MeetingPage.rowStatus(rows: rows, path: path, resolve: resolve) == "in progress")
+        #expect(MeetingPage.rowStatus(rows: rows, path: path.uppercased(), resolve: resolve) == "in progress")
+        #expect(MeetingPage.rowStatus(rows: Array(rows.prefix(1)), path: path, resolve: resolve) == nil)
+        #expect(MeetingPage.status(row: nil, ref: ref) == "upcoming")
+        #expect(MeetingPage.status(row: "done", ref: ref) == "done")
+        // An empty Status cell says nothing: the ref's stands.
+        #expect(MeetingPage.status(row: " ", ref: ref) == "upcoming")
+    }
+}

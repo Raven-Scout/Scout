@@ -437,6 +437,7 @@ extension FocusContainerWindowTests {
             .environmentObject(vault.state.displayProfileService)
             .environmentObject(vault.state.vaultUndo)
             .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox)
             .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
     }
 
@@ -452,6 +453,7 @@ extension FocusContainerWindowTests {
             .environmentObject(vault.state.displayProfileService)
             .environmentObject(vault.state.vaultUndo)
             .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox)
             .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
     }
 
@@ -920,7 +922,7 @@ extension FocusContainerWindowTests {
             let meetings = try #require(onRow[daily...].firstIndex(of: "Meetings today"), "\(dump)")
             #expect(onRow[meetings...].contains("Platform standup"), "\(dump)")
             // The rail's link was resolved to the file's path on the way in, and the page opens on that path.
-            #expect(nodes.contains { $0.identifier == BriefingNotePage.headingIdentifier(path) },
+            #expect(nodes.contains { $0.identifier == MeetingPage.headingIdentifier(path) },
                     "the page is not on the meeting file's resolved path:\n\(dump)")
         }
     }

@@ -151,8 +151,14 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
 /// A section label on a page (the prototype's `h3.mh5`): small, uppercase, spaced.
 struct PageSectionLabel: View {
     let title: String
+    /// Wraps onto more lines rather than keep one: for a heading taken from a file (a meeting's Prep part),
+    /// whose length nobody chose.
+    var wraps = false
 
-    init(_ title: String) { self.title = title }
+    init(_ title: String, wraps: Bool = false) {
+        self.title = title
+        self.wraps = wraps
+    }
 
     var body: some View {
         // Upper case in the string, not `.textCase`: that would upper-case the spoken label too.
@@ -160,8 +166,8 @@ struct PageSectionLabel: View {
             .font(DS.font(.caption, weight: .semibold))
             .tracking(0.7)
             .foregroundStyle(DS.Ink.p2)
-            .lineLimit(1)
-            .fixedSize()
+            .lineLimit(wraps ? nil : 1)
+            .fixedSize(horizontal: !wraps, vertical: true)
             .accessibilityLabel(title)
             .accessibilityAddTraits(.isHeader)
     }

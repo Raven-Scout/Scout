@@ -204,6 +204,7 @@ struct MainWindowView: View {
             .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
             .environmentObject(appState.displayProfileService)
             .environmentObject(appState.knowledgeBaseService)
+            .environmentObject(appState.knowledgeBaseWriterBox)
         case .schedules:
             SchedulesView()
                 .environmentObject(appState.scheduleEditService)

@@ -47,6 +47,7 @@ struct BriefingPageRenderTests {
             .environmentObject(vault.state.displayProfileService)
             .environmentObject(vault.state.vaultUndo)
             .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox)
     }
 
     private func nodes(_ vault: SmokeVault, route: BriefingRoute?, startingOn: Date? = nil,
@@ -264,7 +265,11 @@ struct BriefingPageRenderTests {
         await vault.state.knowledgeBaseService.reparseAndWait()
         let ref = MeetingRef(target: "platform-standup/\(today)", name: "Platform standup", time: "09:30",
                              status: "upcoming")
-        let nodes = await nodes(vault, route: .meeting(ref), startingOn: now, now: now)
+        // The file is found off the main actor: read until the page shows it.
+        let tree = await LiveAccessibilityTree(view(vault, route: .meeting(ref), startingOn: now, now: now),
+                                               size: CGSize(width: 1280, height: 860))
+        defer { tree.close() }
+        let nodes = await tree.nodes(until: { $0.shows("Ask Alex about PROJ-1234.") }, timeout: .seconds(10))
         let dump = nodes.map(\.description).joined(separator: "\n")
         let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
             .map { $0.label.isEmpty ? $0.value : $0.label }
@@ -274,12 +279,13 @@ struct BriefingPageRenderTests {
         // The header names the meeting, as its crumb does, not the note's file name.
         #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Platform standup" }, "\(dump)")
         #expect(linkRow("Open in Knowledge Base", in: nodes) != nil, "\(dump)")
-        #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+        // A file without the template's sections: its text is one Prep part.
+        #expect(nodes.shows("Ask Alex about PROJ-1234."), "no meeting text:\n\(dump)")
         #expect(nodes.shows(path), "the meeting file's path is not shown:\n\(dump)")
         // The route was resolved to the file's path on the way in, and the page opens on that path.
-        #expect(nodes.contains { $0.identifier == BriefingNotePage.headingIdentifier(path) },
+        #expect(nodes.contains { $0.identifier == MeetingPage.headingIdentifier(path) },
                 "the page is not on the resolved path:\n\(dump)")
-        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(!nodes.shows("No meeting file matches"), "\(dump)")
     }
 
     /// A meeting of another day: its name, then its day in the reader's locale, as the prototype's trail.

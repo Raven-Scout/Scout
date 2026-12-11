@@ -5,8 +5,8 @@ import SwiftUI
 /// the keys between a page and the list.
 extension ActionItemsView {
     /// The page for `route`, over the list. An action item is found again by its key on every body pass
-    /// (cheap, and it follows each reparse); a note and a meeting open as the read-only note page; the
-    /// digest page draws only its frame until the day's file is read.
+    /// (cheap, and it follows each reparse); a note opens as the read-only note page, a meeting as its
+    /// meeting page; the digest page draws only its frame until the day's file is read.
     @ViewBuilder
     func page(for route: BriefingRoute) -> some View {
         let sections: [ActionSection]? = {
@@ -54,10 +54,17 @@ extension ActionItemsView {
                     holdKeys: { pageSlotHolder.take() })
             }
         case .note(let target):
-            notePage(target: target, title: nil, crumbs: crumbs)
+            notePage(target: target, crumbs: crumbs)
         case .meeting(let meeting):
-            // The note page under the meeting's name, until the meeting page lands.
-            notePage(target: meeting.target, title: meeting.name, crumbs: crumbs)
+            MeetingPage(ref: meeting, scoutDirectory: scoutDirectory, today: today, crumbs: crumbs,
+                        railRows: Self.meetingRows(sections),
+                        onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
+                        openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
+                        onFound: { path in
+                            // Its file appeared: the page moves onto the file's path, keeping its id and drafts.
+                            guard let depth = stack.path.firstIndex(of: route) else { return }
+                            stack.renormalise(meetingAt: depth, to: path)
+                        })
         case .digest:
             // From this pass's sections, never the rail's copy, which is refreshed a turn after the document.
             let input = DigestPageInput(sections: sections)
@@ -68,9 +75,9 @@ extension ActionItemsView {
         }
     }
 
-    /// The read-only note page for `target`, titled `title` (nil: the note's name).
-    private func notePage(target: String, title: String?, crumbs: [BriefingBreadcrumb.Crumb]) -> some View {
-        BriefingNotePage(target: target, title: title,
+    /// The read-only note page for `target`.
+    private func notePage(target: String, crumbs: [BriefingBreadcrumb.Crumb]) -> some View {
+        BriefingNotePage(target: target,
                          scoutDirectory: scoutDirectory, crumbs: crumbs,
                          onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                          openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
@@ -79,6 +86,12 @@ extension ActionItemsView {
                              pageSlotHolder.changeFollowsAnEarlierKey()
                              stack.back()
                          })
+    }
+
+    /// The shown day's meeting rows (Time | Meeting | Prep | Status tables), for a meeting page's Status.
+    nonisolated static func meetingRows(_ sections: [ActionSection]?) -> [MeetingRow] {
+        guard let sections, let meetings = BriefingLayout.railSections(sections).meetings else { return [] }
+        return meetings.tables.flatMap { MeetingRow.rows(from: $0) ?? [] }
     }
 
     /// What a page says when its key finds no action item: on today "#XI7391 is not in today's file." (an
