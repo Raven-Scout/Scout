@@ -117,6 +117,8 @@ actor KnowledgeBaseFileWriter {
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
             // `bytes(_:match:)` also takes a file that keeps its byte order mark, which a save puts back.
+            // Accepted (review m1): `git commit -- path` reads the working tree again after this check, so a run
+            // that writes in between (tens of ms, about 1 s with lock retries) has its bytes in this commit.
             guard let disk = try? Data(contentsOf: fileURL), Self.bytes(disk, match: written) else { return false }
             let rel = Self.relativePathInRepo(fileURL: fileURL, repo: scoutDirectory)
             try await Self.commitOrThrow(gitService, paths: [rel], message: "app: edit \(label)")

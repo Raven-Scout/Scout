@@ -46,7 +46,7 @@ extension FocusContainerWindowTests {
     /// Today's meeting file (`text`, the template by default) open on the Daily Briefing's stack, the page
     /// saving after `idle`, its writer committing to a recording git.
     func openMeeting(_ text: String = MeetingFileTests.template, idle: Duration = .milliseconds(50),
-                             startsEditingPart: Int? = nil, height: CGFloat = 700,
+                             startsEditingPart: Int? = nil, closeDelay: TimeInterval? = nil, height: CGFloat = 700,
                              shows: String = "Suggested Talking Points",
                              quietKnowledgeBase: Bool = false,
                              sidebarWidth: CGFloat? = nil) async throws -> MeetingSetup {
@@ -74,7 +74,8 @@ extension FocusContainerWindowTests {
         let view = ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
                                    actionItemsDirectory: vault.state.actionItemsDirectory, startingOn: now,
                                    startingRoute: .meeting(ref), now: { now })
-            .environment(\.meetingPageSeams, MeetingPageSeams(saveIdle: idle, startsEditingPart: startsEditingPart))
+            .environment(\.meetingPageSeams, MeetingPageSeams(saveIdle: idle, startsEditingPart: startsEditingPart,
+                                                               closeDelay: closeDelay))
             .environmentObject(vault.state.actionItemsDocumentService)
             .environmentObject(box)
             .environmentObject(vault.state.actionItemsEnvState)

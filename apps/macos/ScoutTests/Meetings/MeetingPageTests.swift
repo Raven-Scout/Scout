@@ -123,7 +123,11 @@ struct MeetingPageTests {
                 == "Alex Example (accepted), Priya Example (needsAction)")
         #expect(MeetingPage.factText("[[people/alex|Alex]], [[people/priya]] and Sam") == "Alex, priya and Sam")
         #expect(MeetingPage.factText("[[Alex Example]] (accepted)") == "Alex Example (accepted)")
-        #expect(MeetingPage.factText("[[people]]") == "people")
+        // Only the generic link: nothing to show, so the row is left out.
+        #expect(MeetingPage.factText("[[people]]") == "")
+        #expect(MeetingPage.factText(" [[Attendees]] ") == "")
+        #expect(MeetingPage.factText("[[people]]Alex") == "Alex")
+        #expect(MeetingPage.factText("[[people|People]] Alex") == "Alex")
         // A person's own link in slug form is a name, not an index.
         #expect(MeetingPage.factText("[[alex-work]] (accepted), [[sam-work]]") == "alex-work (accepted), sam-work")
         #expect(MeetingPage.factText("[[sam]] (`needsAction`)") == "sam (needsAction)")
@@ -138,6 +142,9 @@ struct MeetingPageTests {
         let facts = MeetingPage.facts(file: file, ref: ref, status: nil, space: nil, lastMeeting: nil,
                                       dayLabel: { $0 })
         #expect(facts.map(\.value) == ["09:30", "Alex (accepted)"])
+        let bare = MeetingFile(text: "# Standup\n\n**Time:** `09:30`\n**Attendees:** [[people]]\n")
+        #expect(MeetingPage.facts(file: bare, ref: ref, status: nil, space: nil, lastMeeting: nil,
+                                  dayLabel: { $0 }).map(\.label) == ["Time"])
     }
 
     /// Today's list dims a meeting that is over: its file has a Synthesis.

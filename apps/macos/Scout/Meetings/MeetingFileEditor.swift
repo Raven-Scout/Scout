@@ -94,7 +94,8 @@ final class MeetingFileEditor {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// A save was asked for while one was in flight: save again when it lands.
     @ObservationIgnored private var saveWanted = false
-    /// A save wrote the file without committing it (an edit was open): the edit's end commits it.
+    /// A save wrote the file without committing it (an edit was open): the edit's end, a flush or the commit wait
+    /// (`commitIdle` without typing) commits it, while the file still holds `written`.
     @ObservationIgnored private var uncommitted = false
     /// The bytes the last uncommitted write put in the file: the commit is made only while the file still holds
     /// exactly these (`KnowledgeBaseFileWriter.commit(fileURL:label:written:)`).
@@ -127,6 +128,15 @@ final class MeetingFileEditor {
 
     /// Written text whose commit is still to be made (or failed): Quit says it is saved, not lost.
     var hasUncommittedWrite: Bool { uncommitted }
+
+    /// The text is in the file and not committed yet: a write whose commit failed or waits for the edit's end, or
+    /// a save whose write landed while its commit is still under way (a held git; Quit's bound can pass between
+    /// the two). Quit lists such a file as kept, not discarded.
+    var hasTextOnDiskUncommitted: Bool {
+        if uncommitted { return true }
+        guard saveTask != nil, currentDraft.isDirty, let disk = try? Data(contentsOf: fileURL) else { return false }
+        return KnowledgeBaseFileWriter.bytes(disk, match: text)
+    }
 
     /// Unsaved text: typed and not saved, or a held draft for a file that is missing.
     var isDirty: Bool { holdsUnshownDraft || currentDraft.isDirty }
@@ -462,6 +472,8 @@ final class MeetingFileEditor {
 
     /// Starts the commit wait again: typing restarts it, so it runs once nothing has been typed for `commitIdle`.
     /// When it runs with written text uncommitted, that text is committed (with a save first if any is due).
+    /// The edit's end does not cancel it (accepted, review m2): it holds the editor weakly, does nothing when the
+    /// end's commit left nothing uncommitted, and after an end whose commit failed it is one more try.
     private func scheduleCommit() {
         commitTask?.cancel()
         let commitSleep = commitSleep, commitIdle = commitIdle
@@ -479,9 +491,10 @@ final class MeetingFileEditor {
     /// or changed on disk.
     ///
     /// A save while an edit is open writes the file and does not commit it (`uncommitted`); the edit's end
-    /// (`endEdit`, `flush`) commits everything it wrote in one commit, with the save if there is one, or alone.
-    /// That commit is made whatever the status (a conflict mid-edit leaves the writes before it committed), but
-    /// not for a file that is gone.
+    /// (`endEdit`, `flush`) or the commit wait commits everything it wrote in one commit, with the save if there
+    /// is one, or alone (`performCommit`). Alone, it is made only while the file still holds the last bytes this
+    /// editor wrote: after a run's write (a conflict mid-edit, a reload of its change) the file is the run's to
+    /// commit, and what the edit wrote before rides with that commit. Never for a file that is gone.
     private func save() {
         guard saveTask == nil else { saveWanted = true; return }
         if currentDraft.isDirty, canSave {
@@ -524,7 +537,8 @@ final class MeetingFileEditor {
                 cancelIdle()
                 saveWanted = false
                 status = .changedOnDisk
-                // What the edit wrote before is still committed when the edit ends.
+                // The edit's end still tries to commit what it wrote before; `performCommit` leaves it to the
+                // run's commit when the file no longer holds those bytes, which after a conflict it does not.
                 if commits { commitWanted = true }
             } catch {
                 // A commit failure means the file itself was written, and is still not committed.

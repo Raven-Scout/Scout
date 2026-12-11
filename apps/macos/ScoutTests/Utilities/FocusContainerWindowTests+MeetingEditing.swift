@@ -674,17 +674,24 @@ extension FocusContainerWindowTests {
         }
     }
 
+    /// A close left waiting (here by a click away, then the keys leaving as Esc closes the box) does not close
+    /// the box Return opens again. Two guards hold it, each enough alone: the box opening again calls the close
+    /// off (`startSession` moves `closeToken` on), and a close for keys that left stands down when the box has
+    /// them again. This test fails only with both gone; it does not single out the first. The wait is 3 s here,
+    /// not a double-click's interval: Return then always comes before the close is due, the box taking the keys
+    /// is waited for as long as it takes, and the test waits past the close's due time.
     @Test("a box opened again by Return keeps open past a close its first opening left waiting")
     func aCloseLeftWaitingDoesNotCloseTheBoxOpenedAgain() async throws {
         try await KeyWindowGate.run {
-            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1)
+            let closeDelay = 3.0
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1, closeDelay: closeDelay)
             defer { setup.close() }
             try #require(try await openPart(in: setup), "the part's text area never took the keys")
             let label = "Open Action Items from Last Session, editing"
             let tree = try await nodes(setup)
             let details = try #require(tree.first { $0.label == "Details" || $0.value == "Details" }, "\(dump(tree))")
             let started = ProcessInfo.processInfo.systemUptime
-            // A click away: the close waits out a double-click's interval. Esc closes the box before it.
+            // A click away: the close waits `closeDelay`. Esc closes the box before it.
             appClick(point(of: details, dy: 300, in: setup.window), in: setup.window)
             WindowEvents.press(Self.escape, in: setup.window)
             var pageHasKeys = false
@@ -693,14 +700,30 @@ extension FocusContainerWindowTests {
                 pageHasKeys = setup.window.firstResponder is DSFocusSinkView
             }
             try #require(pageHasKeys, "the page never took the keys")
-            // Return on the page's cursor, still on the part: its box opens again.
-            WindowEvents.press(("\r", 36), in: setup.window)
+            let editor = try #require(MeetingEditors.madeEditor(for: setup.url), "no editor for the page")
+            try #require(editor.editing == nil, "Esc left the box open: Return would not open it again")
+            // Return on the page's cursor, still on the part: its box opens again. The page's own focus state can
+            // catch up a turn after its view holds the keys, and a Return before that is ignored (nothing opens),
+            // so it is pressed again until the part opens. Only an ignored Return is pressed again.
+            for _ in 0..<10 where editor.editing != .part(1) {
+                WindowEvents.press(("\r", 36), in: setup.window)
+                for _ in 0..<20 where editor.editing != .part(1) { try await settle(10) }
+            }
             let opened = ProcessInfo.processInfo.systemUptime
-            try #require(opened - started < NSEvent.doubleClickInterval - 0.1,
-                         "Return came \(opened - started) s after the click, too late to meet the waiting close")
-            let open = try await eventually { keyedBox(setup)?.accessibilityLabel() == label }
-            try #require(open, "the box did not open again")
-            try await settle(Int(NSEvent.doubleClickInterval * 1000) + 400)
+            try #require(editor.editing == .part(1), "Return did not open the part again")
+            // The edit opened again while the close was still waiting: the case under test.
+            try #require(opened - started < closeDelay - 0.5,
+                         "the part opened \(opened - started) s after the click, too late to meet the waiting close")
+            var open = false
+            for _ in 0..<100 where !open {
+                open = keyedBox(setup)?.accessibilityLabel() == label
+                if !open { try await settle(100) }
+            }
+            try #require(open, "the box did not take the keys again")
+            // Past the close's due time, measured from the click.
+            let due = started + closeDelay + 0.5 - ProcessInfo.processInfo.systemUptime
+            if due > 0 { try await settle(Int(due * 1000)) }
+            #expect(editor.editing == .part(1), "the waiting close closed the box opened again")
             #expect(keyedBox(setup)?.accessibilityLabel() == label,
                     "the box is \(String(describing: keyedBox(setup)?.accessibilityLabel()))")
         }

@@ -83,14 +83,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     static func leftUnsavedAfterFlushing(holders: [MeetingEditors]? = nil, drafts: KBDraftStore? = nil,
                                          slots: SlotDraftStore? = nil,
                                          within limit: Duration = .seconds(5)) async -> Unsaved {
-        await MeetingEditors.flush(holders ?? MeetingEditors.liveHolders, within: limit)
-        return leftUnsaved(drafts: drafts, slots: slots)
+        let holders = holders ?? MeetingEditors.liveHolders
+        await MeetingEditors.flush(holders, within: limit)
+        return leftUnsaved(holders: holders, drafts: drafts, slots: slots)
     }
 
+    /// What is left for Quit to ask about, the meeting files from `holders` (every live holder) only. A meeting
+    /// file whose text is in the file, its commit still to come, is listed as kept, never as discarded.
     @MainActor
-    static func leftUnsaved(drafts: KBDraftStore? = nil, slots: SlotDraftStore? = nil) -> Unsaved {
-        Unsaved(notes: (drafts ?? .shared).unsavedFileNames, slots: (slots ?? .shared).unsavedSlotNames,
-                uncommitted: MeetingEditors.uncommittedNames)
+    static func leftUnsaved(holders: [MeetingEditors]? = nil, drafts: KBDraftStore? = nil,
+                            slots: SlotDraftStore? = nil) -> Unsaved {
+        let onDisk = MeetingEditors.onDiskUncommitted(in: holders ?? MeetingEditors.liveHolders)
+        return Unsaved(notes: (drafts ?? .shared).unsavedFileNames(excluding: onDisk.map(\.fileURL)),
+                       slots: (slots ?? .shared).unsavedSlotNames,
+                       uncommitted: onDisk.map { $0.file.title ?? $0.fileURL.lastPathComponent })
     }
 
     @MainActor

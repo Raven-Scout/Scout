@@ -42,10 +42,10 @@ final class MeetingEditors {
         live.contains { $0.holder?.all.contains(where: \.needsFlush) ?? false }
     }
 
-    /// The meeting files every live holder's editors wrote and have not committed yet, by title.
-    static var uncommittedNames: [String] {
-        liveHolders.flatMap(\.all).filter(\.hasUncommittedWrite)
-            .map { $0.file.title ?? $0.fileURL.lastPathComponent }
+    /// The editors of `holders` whose text is in the file and not committed yet
+    /// (`MeetingFileEditor.hasTextOnDiskUncommitted`), each once.
+    static func onDiskUncommitted(in holders: [MeetingEditors]) -> [MeetingFileEditor] {
+        holders.flatMap(\.all).filter(\.hasTextOnDiskUncommitted)
     }
 
     /// Saves what every live holder's editors hold, open edits included, and returns when those saves are done

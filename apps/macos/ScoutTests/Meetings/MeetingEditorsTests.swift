@@ -235,7 +235,7 @@ struct MeetingEditorsTests {
         let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
                                                               within: .seconds(60))
         #expect(left.notes.isEmpty, "Quit would still ask about \(left.notes)")
-        // Other suites' editors may be listed alongside: this one's commit is made.
+        #expect(left.uncommitted.isEmpty, "Quit lists \(left.uncommitted) as not committed")
         #expect(!typed.hasUncommittedWrite)
         #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.")
         #expect(!typed.needsFlush)
@@ -274,20 +274,48 @@ struct MeetingEditorsTests {
         withExtendedLifetime(editors) {}
     }
 
-    /// The flush is bounded: with git held, Quit's path returns while the save is still under way. No clock is
-    /// read: the save still being under way when it returns is the proof.
+    /// The flush is bounded: with git held, Quit's path returns while the save is still under way, well within
+    /// a generous bound (a flush that ignores its limit fails here rather than hanging). The text is in the file
+    /// by then, only its commit is held: Quit lists it as kept, not discarded.
     @Test func quitWaitsForSavesOnlySoLong() async throws {
         let vault = try Vault(); defer { vault.tearDown() }
         let editors = MeetingEditors(), drafts = KBDraftStore(), git = GatedGit()
         let (_, typed, _) = try typedOnTop(editors, vault, git: git, drafts: drafts)
-        let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
-                                                              within: .milliseconds(300))
+        let clock = ContinuousClock(), started = clock.now
+        let flushed = Task { @MainActor in
+            await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
+                                                       within: .milliseconds(300))
+        }
+        // A flush that ignores its limit waits on the held commit: the commit is let go after 10 s, so the test
+        // ends and the bound below fails it.
+        let release = Task { try await Task.sleep(for: .seconds(10)); await git.open() }
+        let left = await flushed.value
+        #expect(clock.now - started < .seconds(10), "the flush waited for the held commit")
         #expect(typed.needsFlush, "the flush waited for the held commit")
-        #expect(left.notes == ["2026-12-08.md"])
+        #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.", "the write did not land")
+        #expect(left.notes.isEmpty, "Quit says quitting discards \(left.notes)")
+        #expect(left.uncommitted == ["Platform standup"])
+        #expect(!AppDelegate.quitMessage(left).contains("discards"))
+        release.cancel()
         await git.open()
         await typed.flush()
         #expect(!typed.needsFlush)
         withExtendedLifetime(editors) {}
+    }
+
+    /// Quit lists only the meeting files of the holders it flushed: another holder's file waiting for its commit
+    /// is not among them.
+    @Test func quitListsOnlyTheHoldersItFlushed() async throws {
+        let vault = try Vault(), other = try Vault(); defer { vault.tearDown(); other.tearDown() }
+        let editors = MeetingEditors(), others = MeetingEditors()
+        let (_, failed, _) = try typedOnTop(others, other, git: FailingGit())
+        await failed.flush()
+        #expect(failed.hasUncommittedWrite)
+        _ = try typedOnTop(editors, vault)
+        let left = await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: KBDraftStore(),
+                                                              slots: SlotDraftStore(), within: .seconds(60))
+        #expect(left.uncommitted.isEmpty, "Quit lists \(left.uncommitted) from a holder it did not flush")
+        withExtendedLifetime((editors, others)) {}
     }
 
     /// A commit that fails as the page leaves is told, not dropped: the text is in the file, its commit is not.

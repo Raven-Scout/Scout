@@ -93,8 +93,13 @@ final class KBDraftStore: ObservableObject {
     }
 
     /// File names with unsaved drafts, sorted, for the quit prompt.
-    var unsavedFileNames: [String] {
-        drafts.keys.map { ($0 as NSString).lastPathComponent }.sorted()
+    var unsavedFileNames: [String] { unsavedFileNames(excluding: []) }
+
+    /// `unsavedFileNames` without the drafts of `urls`: Quit lists a meeting file whose text is already in the
+    /// file, its commit still to come, as kept rather than discarded.
+    func unsavedFileNames(excluding urls: [URL]) -> [String] {
+        let skipped = Set(urls.map(Self.key))
+        return drafts.keys.filter { !skipped.contains($0) }.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
     var hasUnsavedDrafts: Bool { !drafts.isEmpty }

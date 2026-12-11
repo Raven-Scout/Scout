@@ -147,8 +147,9 @@ struct MeetingPage: View {
 
     /// A header value from the file as the Details column shows it: a wikilink as its text (its alias, else its
     /// note's name), code spans without their backticks, and a leading link to the people index that only files
-    /// the value ("[[people]] Alex (accepted)") left out. A person's own link keeps its text, slug form
-    /// included ("[[alex-work]] (accepted)" reads "alex-work (accepted)").
+    /// the value ("[[people]] Alex (accepted)", "[[people|People]]Alex") left out, so a value that is only that
+    /// link reads as nothing and its row is not shown. A person's own link keeps its text, slug form included
+    /// ("[[alex-work]] (accepted)" reads "alex-work (accepted)").
     nonisolated static func factText(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespaces)
         if let match = leadingIndexLink.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -172,7 +173,7 @@ struct MeetingPage: View {
 
     // Literal patterns, so the force tries cannot fail.
     private nonisolated static let wikilink = try! NSRegularExpression(pattern: #"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]"#)
-    private nonisolated static let leadingIndexLink = try! NSRegularExpression(pattern: #"^\[\[(?i:people|attendees)\]\]\s+(?=\S)"#)
+    private nonisolated static let leadingIndexLink = try! NSRegularExpression(pattern: #"^\[\[(?i:people|attendees)(?:\|[^\]]*)?\]\]\s*"#)
 
     /// The header's tags: "Today 09:30" or "Mon, Dec 7 09:30" (the time from the file, else the ref's), then the
     /// Status when there is one.
@@ -528,6 +529,15 @@ struct MeetingPage: View {
         return parts.count >= 2 ? "\(parts[parts.count - 2])/\(date)" : date
     }
 
+    /// How long a box's close waits after a click away or the keys leaving: a double-click's interval.
+    private var closeDelay: TimeInterval {
+        #if DEBUG
+        seams.closeDelay ?? NSEvent.doubleClickInterval
+        #else
+        NSEvent.doubleClickInterval
+        #endif
+    }
+
     /// How long the editor waits after the last keystroke before it saves.
     private var saveIdle: Duration {
         #if DEBUG
@@ -726,7 +736,7 @@ struct MeetingPage: View {
             // Return or the pencil on this part calls it off (`closeToken`).
             closeToken += 1
             let token = closeToken
-            DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + closeDelay) {
                 guard closeToken == token, let editor, editor.editing == open else { return }
                 // The keys came back to the box meanwhile.
                 if reason == .keysLeft, textFocused { return }
@@ -777,7 +787,9 @@ struct MeetingPage: View {
         endSession()
         pendingOpen = Task {
             await Self.saveThenOpen(editor) { openInKnowledgeBase(path) }
-            pendingOpen = nil
+            // Cleared only by its own end: a cancelled one (the page left) must not clear a newer switch's
+            // handle, which `onDisappear` then could not cancel.
+            if !Task.isCancelled { pendingOpen = nil }
         }
     }
 
@@ -1111,11 +1123,13 @@ struct MeetingPage: View {
 
 #if DEBUG
 /// Test seams of the meeting page, set by tests only: how long it waits after the last keystroke before saving,
-/// and a Prep part (an index into `editor.file.prep`) whose box opens once the file is read, as a double-click
-/// would open it.
+/// a Prep part (an index into `editor.file.prep`) whose box opens once the file is read, as a double-click
+/// would open it, and how long a box's close waits (nil: a double-click's interval), so a test that races the
+/// close is not bound to the system setting and the machine's load.
 struct MeetingPageSeams {
     var saveIdle: Duration = .seconds(2)
     var startsEditingPart: Int?
+    var closeDelay: TimeInterval?
 }
 
 extension EnvironmentValues {
