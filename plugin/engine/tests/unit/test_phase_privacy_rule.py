@@ -523,8 +523,8 @@ def test_scout_ask_stays_cheap() -> None:
     description, body = _scout_ask()
     assert len(description) <= 600
     # Was 1250; +75 for step 0's engine choice and the outside-the-vault rule (#721 review). `<elsewhere>`
-    # took no more: the prose the flag made redundant came out.
-    assert len(body.split()) <= 1325
+    # took no more: the prose the flag made redundant came out. +15 for the `kb via` example (who is on both).
+    assert len(body.split()) <= 1340
 
 
 @pytest.fixture(scope="module")
