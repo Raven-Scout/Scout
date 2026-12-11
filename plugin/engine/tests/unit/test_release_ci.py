@@ -242,6 +242,8 @@ def test_a_run_that_did_not_run_to_the_end_is_not_a_failure_to_override(conclusi
         assert code == release_ci.NOT_FINISHED and len(looks) == 1
         assert f"CI did not run to the end on a3c97f8c0000: app-ci ({conclusion})" in err
         assert "gh run rerun 1004 --repo Raven-Scout/Scout" in err and "1004 --failed" not in err
+        assert "cancelled by its timeout-minutes or never picked up by a runner" in err
+        assert "once it has finished, run the release again" in err
 
 
 def test_it_waits_while_a_run_is_in_progress_then_passes():

@@ -344,8 +344,9 @@ ci_gate() {
         "For a failure known to be flaky: $rerun --allow-failed-ci \"<reason>\" (the reason goes into the release notes)."
       ;;
     3)
-      die "CI did not run to the end on $sha (above: still going, cancelled or never started), so $tag is not" \
-        "built. Once every run has finished (re-run a cancelled one), re-run: $rerun." \
+      die "CI did not run to the end on $sha (above: still going, cancelled, timed out or never started), so" \
+        "$tag is not built. Re-run a cancelled run on that commit (\"re-run it\" above) and, once every run" \
+        "has finished, re-run: $rerun." \
         "--allow-failed-ci does not cover that: those runs tested nothing."
       ;;
     *)

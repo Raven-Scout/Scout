@@ -15,13 +15,15 @@ run still counts, so a job nobody declared fails closed.
 
 Exit codes:
   0  on every required workflow, the aggregate job and every other non-advisory job passed on SHA
-  1  one ran to the end and failed: a gating job's conclusion is `failure` or `timed_out`
+  1  one ran to the end and failed: a gating job's conclusion is `failure` (or `timed_out`)
   2  the runs or their jobs could not be read, even after retries (gh missing or signed out, no
      network, output that is not a run or job list). The check fails closed: it never treats
      "could not ask" as "passed".
   3  one did not run to the end: still queued or running at the timeout, never started on SHA, a
      gating job `cancelled`, `startup_failure`, `stale`, `action_required`, ..., or no aggregate job
-     that passed.
+     that passed. A job that hit its `timeout-minutes`, and a macOS job no runner ever picked up ("not
+     acquired by Runner", with five macOS runners shared by every PR), both end `cancelled`, so they
+     land here too: re-run that run's failed jobs on SHA, then run the release again.
 
 release.sh lets `--allow-failed-ci "<reason>"` through exit 1 only: tests that ran and failed in a
 way someone has looked at and judged flaky. A run that never finished tested nothing (a merge to
@@ -45,8 +47,9 @@ from typing import IO, Any
 PASSED, FAILED, LOOKUP_FAILED, NOT_FINISHED = 0, 1, 2, 3
 
 _FIELDS = "databaseId,workflowName,status,conclusion,createdAt,event,url"
-# Conclusions of a job that ran to the end and failed. A job that hit its timeout-minutes reports
-# `failure` or `timed_out`.
+# Conclusions of a job that ran to the end and failed. A job that hit its `timeout-minutes` does NOT
+# land here: GitHub ends it `cancelled` (as it does a job no runner ever picked up), which is exit 3, so
+# --allow-failed-ci can't cover it; `timed_out` is kept for a check that does report it.
 _FAILED_CONCLUSIONS = frozenset({"failure", "timed_out"})
 # Conclusions of a gating job that let the release through: one skipped by its `if:` (a `changes` job
 # said there was nothing to test) reports `skipped`, as the aggregate job itself allows.
@@ -332,6 +335,10 @@ def check(
             return None
         if not run.run_id:  # its jobs can't be asked for, so nothing about it is known
             raise CiLookupError(f"gh listed a {run.workflow} run without an id")
+        # `gh run view` reads the run's latest attempt. A re-run started between the two calls pairs the
+        # listed run's status with the new attempt's jobs, still queued: a completed run with a pending
+        # gating job, which ends the wait with exit 3 rather than waiting for the new attempt. Retrying the
+        # release then judges the re-run; it never lets anything through.
         return Gate(run, parse_jobs(look_jobs(repo, run.run_id)), advisory.get(name, frozenset()))
 
     out = out if out is not None else sys.stdout
@@ -376,7 +383,12 @@ def check(
         return PASSED
     if verdict.unfinished:
         names = ", ".join(f"{g.workflow} ({g.conclusion})" for g in verdict.unfinished)
-        print(f"✗ CI did not run to the end on {sha[:12]}: {names}. Its tests never finished there.", file=err)
+        print(
+            f"✗ CI did not run to the end on {sha[:12]}: {names}. Its tests never finished there (a job"
+            " cancelled by its timeout-minutes or never picked up by a runner ends this way too). Re-run it"
+            " on that commit and, once it has finished, run the release again:",
+            file=err,
+        )
         for g in verdict.unfinished:
             print(f"  re-run it: gh run rerun {g.run.run_id} --repo {repo}", file=err)
         return NOT_FINISHED

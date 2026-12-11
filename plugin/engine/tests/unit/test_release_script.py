@@ -1117,6 +1117,7 @@ def test_a_run_that_never_ran_to_the_end_refuses_even_with_the_override(tmp_path
     assert done.returncode != 0 and f"app-ci ({conclusion})" in done.stderr
     assert "gh run rerun 1004 --repo Raven-Scout/Scout" in done.stderr
     assert "CI did not run to the end" in done.stderr and "--allow-failed-ci does not cover that" in done.stderr
+    assert "Re-run a cancelled run on that commit" in done.stderr
     assert _built_or_published(r) == []
 
 
@@ -1290,6 +1291,9 @@ def test_each_required_workflow_gates_on_its_aggregate_job_and_only_declared_adv
     assert set(release_ci.ADVISORY_JOBS) <= set(REQUIRED_CI)
     for name in REQUIRED_CI:
         jobs = workflows[name]["jobs"]
+        # The YAML `name:`, not what gh reports: a `${{ }}` or a matrix in an advisory job's name would make
+        # gh report another name (`… (macos-26)`) and still pass here. That fails closed: release_ci counts
+        # the reported name as an undeclared job, which refuses the release until ADVISORY_JOBS matches it.
         names = {job_id: job.get("name", job_id) for job_id, job in jobs.items()}
         assert len(set(names.values())) == len(names), name  # a job name picks out one job
         (aggregate_id,) = [job_id for job_id, job_name in names.items() if job_name == name]
