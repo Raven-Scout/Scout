@@ -160,6 +160,8 @@ CASE_RULES = (
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
     # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
     _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
+    # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
+    _W + r"security([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -345,10 +347,15 @@ GNU_REASON = (
 )
 TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
 CREDENTIALS_REASON = (
-    "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, ~/.docker) are read-gated in runs: a command"
-    " or Read that names one goes to Python, spelled from ~ too (`cd; cat .ssh/id_rsa`)"
+    "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker,"
+    " ~/.git-credentials) and the owner's keychains (~/Library/Keychains) are read-gated in runs: a command or Read"
+    " that names one goes to Python, spelled from ~ too (`cd; cat .ssh/id_rsa`)"
 )
-CREDENTIALS_ALT = r"\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr])"
+CREDENTIALS_ALT = (
+    r"\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Kk][Uu][Bb][Ee]"
+    r"|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])|[Gg][Cc][Ll][Oo][Uu][Dd]"
+    r"|[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -371,7 +378,7 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
 # A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
-CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker)", re.IGNORECASE)
+CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
 # A command with a grep in it: every one goes to Python now.
@@ -1739,6 +1746,14 @@ def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) ->
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
 
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_security_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every security call the gate must refuse (test_run_credential_config_writes), none of which names a path."""
+    from tests.unit.test_run_credential_config_writes import SECURITY_MUST_DENY
+
+    assert [c for c in SECURITY_MUST_DENY if not _judged(world, c, shell)] == []
 
 
 def test_the_old_filter_let_gh_settings_writes_through() -> None:
