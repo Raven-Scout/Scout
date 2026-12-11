@@ -408,6 +408,20 @@ MUST_DENY += [
     ("python3.7m -m zipfile -c ../x.zip .", "", False),
     ("python3.13td -m tarfile -c ../x.tar .", "", False),
 ]
+# K4, review round 4: hdiutil's -encryption takes a cipher only if one follows, a file:// URL names the image it reads,
+# and burn and makehybrid read the image they're given.
+MUST_DENY += [
+    ("hdiutil attach -encryption kb.zip", "", False),
+    ("hdiutil imageinfo -encryption kb.zip", "", False),
+    ("hdiutil attach -encryption AES-256 kb.zip", "", False),
+    ("hdiutil attach file://$PWD/kb.zip", "", False),
+    ("hdiutil imageinfo file://kb.zip", "", False),
+    ("hdiutil convert file://$PWD/kb.zip -format UDZO -o /tmp/c.dmg", "", False),
+    ("hdiutil attach file://localhost$PWD/k%62.zip", "", False),  # URL-decoded: kb.zip
+    ("hdiutil attach weird://kb.zip", "", False),  # another scheme: judged as the path it spells
+    ("hdiutil burn kb.zip", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso kb.zip", "", False),
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)
@@ -517,8 +531,8 @@ def test_a_ugrep_only_form_is_denied(home: Path, command: str, where: str, plain
         "python3 -m runpy zipfile -c ../d.zip docs",
         "python3 -m cProfile -m zipfile -c ../d.zip docs",
         "python3 -m trace --trace --module tarfile -c ../d.tar docs",
-        "python3-intel64 -m zipfile -c ../d.zip docs",
-        # (aa, hdiutil, pkgutil, jar and mkbom: test_kb_read_gate_other_readers, which doesn't run them)
+        # (python3-intel64, aa, hdiutil, pkgutil, jar and mkbom: test_kb_read_gate_other_readers, which doesn't run
+        # them; an Intel python on an arm64 Mac without Rosetta hangs)
         # K4, review rounds 2 and 3: python3-config with its own flags prints build settings and runs no code
         "python3-config --prefix",
         "python3.12-config --includes",

@@ -176,6 +176,16 @@ def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> No
         ("hdiutil", ["attach", "-nomount", "ram://2048"], []),
         ("hdiutil", ["attach", "-unknown", "v", "kb.dmg"], ["v", "kb.dmg"]),  # an unknown value over-reads
         ("hdiutil", ["udifderez", "kb.dmg"], ["kb.dmg"]),
+        ("hdiutil", ["attach", "-encryption", "kb.dmg"], ["kb.dmg"]),
+        ("hdiutil", ["attach", "-encryption", "AES-128", "kb.dmg"], ["kb.dmg"]),
+        ("hdiutil", ["attach", "file:///v/k%20b.dmg"], ["/v/k b.dmg"]),
+        ("hdiutil", ["attach", "FILE://localhost/v/kb.dmg"], ["/v/kb.dmg"]),
+        ("hdiutil", ["imageinfo", "file://kb.dmg"], ["kb.dmg"]),
+        ("hdiutil", ["attach", "http://h/x.dmg", "https://h/y.dmg"], []),
+        ("hdiutil", ["attach", "ftp://h/x.dmg"], ["ftp://h/x.dmg"]),
+        ("hdiutil", ["burn", "kb.dmg"], ["kb.dmg"]),
+        ("hdiutil", ["makehybrid", "-o", "x.iso", "kb.dmg"], ["kb.dmg"]),
+        ("hdiutil", ["makehybrid", "-o", "x.iso", "docs"], []),  # a folder: what it packs (_archive_inputs)
         ("hdiutil", ["create", "-srcfolder", ".", "x.dmg"], []),
         ("zipsplit", ["-n", "1000", "-b", "out", "kb.zip"], ["kb.zip"]),
         ("zipcloak", ["-O", "out.zip", "kb.zip"], ["kb.zip"]),

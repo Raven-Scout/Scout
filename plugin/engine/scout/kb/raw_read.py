@@ -18,6 +18,7 @@ import posixpath
 import re
 import shlex
 import unicodedata
+import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1490,26 +1491,42 @@ def _pkgutil(words: list[str]) -> tuple[list[str], list[str]]:
 # options of theirs that take a value. Every other operand counts as an image (one an unknown option's value
 # would be is over-read, never missed), but a device URL (`ram://2048`).
 _HDIUTIL_READS = {"attach", "mount", "convert", "imageinfo", "segment", "verify", "checksum", "compact", "resize",
-                  "udifderez"}  # fmt: skip
+                  "udifderez", "burn", "makehybrid"}  # fmt: skip
 _HDIUTIL_VALUES = {"-mountpoint", "-mountroot", "-mountrandom", "-format", "-type", "-o", "-size", "-sectors",
-                   "-imagekey", "-shadow", "-segmentsize", "-segmentcount", "-segmentname", "-encryption", "-volname",
+                   "-imagekey", "-shadow", "-segmentsize", "-segmentcount", "-segmentname", "-volname",
                    "-fs", "-srcimagekey", "-tgtimagekey", "-drivekey", "-section", "-cacert", "-certificate",
                    "-pubkey", "-recover", "-align", "-layout", "-partitiontype", "-uid", "-gid", "-mode",
                    "-fsargs", "-owners"}  # fmt: skip
 
 
+# What a disk image's name ends in (makehybrid's source may be one, or a folder).
+_DISK_IMAGES = (".dmg", ".sparseimage", ".sparsebundle", ".img", ".iso", ".cdr", ".toast", ".udif", ".dvdr")
+# `-encryption [AES-128|AES-256]`: its value is optional, so the next word is the image unless it names a cipher.
+_HDIUTIL_CIPHERS = {"aes-128", "aes-256"}
+
+
 def _hdiutil_images(words: list[str]) -> list[str]:
     """The images an hdiutil read verb opens: every operand after the verb that is no option's value (option names
-    compare in any case, as hdiutil reads them) and no device URL."""
+    compare in any case, as hdiutil reads them). A ``file://`` URL is the path it names (decoded); ``ram://`` and
+    ``http(s)://`` name no file; a URL of any other scheme is judged as the path it spells."""
     out: list[str] = []
     skip = False
-    for w in words[1:]:
+    for i, w in enumerate(words[1:], 1):
         if skip:
             skip = False
         elif w.startswith("-"):
-            skip = w.lower() in _HDIUTIL_VALUES
-        elif "://" not in w:
-            out.append(w)
+            nxt = words[i + 1].lower() if i + 1 < len(words) else ""
+            skip = w.lower() in _HDIUTIL_VALUES or (w.lower() == "-encryption" and nxt in _HDIUTIL_CIPHERS)
+        else:
+            scheme, sep, rest = w.partition("://")
+            if not sep:
+                out.append(w)
+            elif scheme.lower() == "file":  # file:///abs/kb.dmg, file://localhost/abs, file://kb.dmg
+                path = urllib.parse.unquote(rest)
+                bare = path.removeprefix("localhost")
+                out.append(bare if bare.startswith(("/", "$")) else path)
+            elif scheme.lower() not in ("ram", "http", "https"):
+                out.append(w)
     return out
 
 
@@ -1721,6 +1738,8 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
         return list(_pkgutil(words)[1])
     if name == "hdiutil":  # `hdiutil attach|convert|… IMAGE …`: its images
         images: list[str | None] = list(_hdiutil_images(words))
+        if words and words[0].lower() == "makehybrid":  # its source is a folder (_archive_inputs) or an image
+            images = [i for i in images if i is not None and (_archive(i) or i.lower().endswith(_DISK_IMAGES))]
         return images if words and words[0].lower() in _HDIUTIL_READS else []
     if name in _ZIP_TOOL_VALUES:  # `zipsplit -b out kb.zip`, `zipcloak -O out.zip kb.zip`: copies its members
         zip_operands: list[str | None] = list(_skip_values(words, _ZIP_TOOL_VALUES[name]))

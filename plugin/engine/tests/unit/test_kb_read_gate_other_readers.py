@@ -230,6 +230,11 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "hdiutil attach -mountpoint /tmp/m kb.dmg",
         "python3-config -m zipfile -c ../x.zip .",
         "python3.7m -m zipfile -c ../x.zip .",
+        # K4, review round 4
+        "hdiutil attach -encryption kb.dmg",
+        "hdiutil imageinfo file://kb.dmg",
+        "hdiutil attach file:///v/kb.dmg",
+        "hdiutil burn kb.dmg",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -274,6 +279,13 @@ ALLOWED = [
     "hdiutil checksum -type SHA256 /tmp/x.dmg",
     "hdiutil attach -nomount ram://2048",
     "hdiutil attach -mountpoint ../m ../outside.dmg",
+    # K4, review round 4
+    "hdiutil attach -encryption AES-256 ../outside.dmg",
+    "hdiutil attach -encryption ../outside.dmg",
+    "hdiutil attach file:///tmp/x.dmg",
+    "hdiutil attach https://example.com/x.dmg",
+    "hdiutil burn ../outside.dmg",
+    "hdiutil fsid ../outside.dmg",
     "aa archive -v -a lzma -b 1m -t 4 -exclude-name .git -rename docs d -d docs -o ../x.aar",
     "aa extract -i ../outside.aar -d ../o -afsc none -enable-holes",
     # (python3's: test_python_archivers_on_what_holds_no_note_are_allowed, below)
@@ -332,6 +344,7 @@ PYTHON_ALLOWED = [
     "python3 -m zipfile -c ../z.zip docs",
     "python3 -m tarfile -c ../t.tar docs scripts",
     "python3 -m tarfile -l ../t.tar",
+    "python3-intel64 -m zipfile -c ../d.zip docs",
 ]
 
 
