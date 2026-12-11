@@ -7148,8 +7148,9 @@ def _targets(name: str, args: list[str]) -> list[str]:
 #   function's call is its body with the call's arguments put in, whatever the body does with them.
 # - Denied always (COMMAND_WORD_FORM): a glob or brace list, a command substitution or backtick, a zsh flag or
 #   modifier and every other `${…}` form, a variable assigned more than once, with `+=`, by `read`/`typeset -l`/… or
-#   to a glob, and one the command never assigns (the environment's, or `$1` outside a function). None of these was
-#   a scheduled run's command word in 288 runs (2026-08-05 to 11-24) but one `$( … ) $f`.
+#   to a glob, one the command never assigns (the environment's, or `$1` outside a function), and any expansion in
+#   a command that may set IFS, which splits it where the gate doesn't (IFS_WORD, added 2026-12-10). None of the
+#   others was a scheduled run's command word in 288 runs (2026-08-05 to 11-24) but one `$( … ) $f`.
 # - Behind DENY_UNRESOLVED_COMMAND_WORDS (the gate's switch; allowed and recorded until there is data): a `for` loop
 #   over words that aren't plain (COMMAND_WORD_KINDS: LOOP_WORD), a variable assigned a substitution or other
 #   variables (ASSIGNED_WORD, `scripts/$f` included), and `$@`/`$1` as a function body's command word
@@ -7163,6 +7164,18 @@ WRAPPER_WORD = "wrapper_function"
 # defined. Judged as it reads, and recorded (or, with the switch on, denied).
 SOURCED_WORD = "sourced_function"
 COMMAND_WORD_KINDS = (LOOP_WORD, ASSIGNED_WORD, WRAPPER_WORD, SOURCED_WORD)
+# A command word holding an expansion, in a command that may set IFS: denied always. The gate splits a value at
+# whitespace, as the default IFS does, but `IFS=,; x="cat,<note>"; $x` runs `cat <note>` (and `eval $x` joins the
+# split words with spaces), so the program is one the shell builds at run time (found by #911's author, 2026-12-10).
+IFS_WORD = "ifs_split"
+_IFS_NAME = re.compile(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])")
+# IFS set to nothing or to whitespace alone (`while IFS= read -r f`, `IFS=$'\n'`): it splits a value nowhere the gate's
+# whitespace split doesn't, so it doesn't count.
+_HARMLESS_IFS = re.compile(r"""(?<![A-Za-z0-9_$])IFS=(?:\$'(?:\\[nt]|[ ])*'|'[ \t]*'|"[ \t]*")?(?=[\s;&|)]|$)""")
+# A `$'…'` (its `$` or quote escaped too, for a nested shell or eval to read) and an escape in it that can spell a
+# letter: together, a name the text doesn't show (`declare $'\x49FS=,'`). Over-read at any quoting depth on purpose.
+_ANSI_C_OPEN = re.compile(r"\$\\*'")
+_LETTER_ESCAPE = re.compile(r"\\+(?:x[0-9A-Fa-f]|[uU][0-9A-Fa-f]|[0-7])")
 # Each segment of the last run_escape whose command word the gate filled in, as it then reads (`x=grep; $x -r a .`
 # is `grep -r a .`), for the gate's text check (scout.kb.raw_read), which reads programs by name too.
 RESOLVED: list[str] = []
@@ -8044,6 +8057,8 @@ def _word_verdict(word: str, literal: str) -> str | list[list[str]] | None:
         return denied_word("substitution")  # what a command prints: `$(…)`, `<(…)`, backticks
     if glob:
         return denied_word("glob")
+    if any(m[0] != "$" for m in _WORD_REF.finditer(literal)) and _may_set_ifs():
+        return denied_word(IFS_WORD)
     texts, at, kinds, sourced = [""], 0, [], []
     for m in _WORD_REF.finditer(literal):
         texts = [t + _unshield(literal[at : m.start()]) for t in texts]
@@ -8067,6 +8082,24 @@ def _word_verdict(word: str, literal: str) -> str | list[list[str]] | None:
     if kinds:
         return [[_UNKNOWN_READER]]  # let be: a program that may read every operand it is given
     return [(t + _unshield(literal[at:])).split() for t in texts]
+
+
+def _may_set_ifs() -> bool:
+    """Whether the command being judged may set IFS to split at something but whitespace (see IFS_WORD): it names
+    IFS anywhere, before or after, once quotes and backslashes are gone (``I''FS=,``, ``read I\\FS``), but in an
+    assignment of nothing or whitespace alone; it has a ``$'…'`` with an escape that spells a letter, which may name
+    it unseen (``declare $'\\x49FS=,'``, in an ``eval`` too); or the gate holds IFS as anything but whitespace. A
+    file the command sources may set it as well, as it may define any program: that is the SOURCED_WORD switch's."""
+    found = _STATE.get("ifs")
+    if found is None:
+        text = _STATE.get("command") or ""
+        hidden = bool(_ANSI_C_OPEN.search(text) and _LETTER_ESCAPE.search(text))
+        named = _IFS_NAME.search(re.sub(r"[\"'\\]", "", _HARMLESS_IFS.sub(" ", text)))
+        found = _STATE["ifs"] = hidden or named is not None
+    if found:
+        return True
+    noted = _STATE.get("words", {}).get("IFS")
+    return noted is not None and not (noted[0] == "literal" and all(not v.strip() for v in noted[1]))
 
 
 def _reference(m: re.Match[str], word: str) -> tuple[str, list[str]]:
@@ -8947,6 +8980,7 @@ def run_escape(
             planted_moved={},  # by depth, the segment's mv/ln sources at a planted folder's top: the target inherits
             depth_now=0,
             command=command,  # as written: a program the shell builds is judged by it (_other_targets)
+            ifs=None,  # whether the command may set IFS, once worked out (_may_set_ifs)
             git_env=False,
             texts=[],
             procsubs=[],

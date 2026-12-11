@@ -443,8 +443,9 @@ DENY_UNRESOLVED_COMMAND_WORDS = False
 def _deny_command_word(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, a shell command names its program in plain text: this one's is {form}, a glob, "
-        "a command substitution or backtick, or a variable that isn't set to a plain word once earlier in the same "
-        "command, so Scout's gate can't tell what runs. Write the program out (`git status`, `scripts/scoutctl kb "
+        "a command substitution or backtick, a variable that isn't set to a plain word once earlier in the same "
+        "command, or any variable in a command that sets IFS, so Scout's gate can't tell what runs. Write the "
+        "program out (`git status`, `scripts/scoutctl kb "
         "…`), or set the variable to it in the same command (`S=scripts/scoutctl; $S kb …`)."
     )
 
