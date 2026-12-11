@@ -582,4 +582,103 @@ extension FocusContainerWindowTests {
             #expect(link != nil, "the part's link is not an element:\n\(dump(tree))")
         }
     }
+
+    // MARK: - Fix round 4
+
+    private static let backspace = ("\u{7F}", UInt16(51))
+
+    @Test("an update drawn before the first key in empty Notes does not take back what was typed since")
+    func aStaleUpdateWithTheOpeningTextKeepsTheNotes() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting()
+            defer { setup.close() }
+            let box = try #require(try await focusTextArea(MeetingPage.notesEditorID, in: setup), "no Notes area")
+            try #require(box.string.isEmpty, "the Notes are not empty: \(box.string)")
+            WindowEvents.type("Sam", in: setup.window)
+            try #require(box.string == "Sam")
+            // The area drawn again with the text it opened on.
+            try #require(MeetingTextEditor.deliverUpdateForTests("", to: box), "not a meeting text area")
+            #expect(box.string == "Sam", "the update replaced what was typed with: \(box.string)")
+            WindowEvents.type(" x", in: setup.window)
+            #expect(box.string == "Sam x", "the area holds: \(box.string)")
+            let saved = try await eventually { MeetingFile(text: setup.disk()).notes == "Sam x" }
+            #expect(saved, "the notes are:\n\(setup.disk())")
+            // Its own text again changes nothing either.
+            try #require(MeetingTextEditor.deliverUpdateForTests("Sam", to: box))
+            #expect(box.string == "Sam x")
+        }
+    }
+
+    @Test("an update carrying a part's opening text does not take back what was typed into its box")
+    func aStaleUpdateWithTheOpeningTextKeepsThePart() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting("- a\n\n## Notes\n\nSome notes.\n", startsEditingPart: 0, shows: "- a")
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            let box = try #require(setup.window.firstResponder as? NSTextView)
+            try #require(box.string == "- a", "the box holds: \(box.string)")
+            WindowEvents.type("b", in: setup.window)
+            try #require(box.string == "- ab")
+            try #require(MeetingTextEditor.deliverUpdateForTests("- a", to: box), "not a meeting text area")
+            #expect(box.string == "- ab", "the update replaced what was typed with: \(box.string)")
+            WindowEvents.type("c", in: setup.window)
+            #expect(box.string == "- abc", "the box holds: \(box.string)")
+            let saved = try await eventually { MeetingFile(text: setup.disk()).prep[0].body == "- abc" }
+            #expect(saved, "the part is:\n\(setup.disk())")
+        }
+    }
+
+    @Test("a part typed back to its opening text keeps the next key, whatever update comes between")
+    func aPartTypedBackToItsOpeningTextKeepsTheNextKey() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting("- a\n\n## Notes\n\nSome notes.\n", startsEditingPart: 0, shows: "- a")
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            let box = try #require(setup.window.firstResponder as? NSTextView)
+            WindowEvents.type("b", in: setup.window)
+            try #require(box.string == "- ab")
+            WindowEvents.press(Self.backspace, in: setup.window)
+            try #require(box.string == "- a", "the box holds: \(box.string)")
+            // One drawn while the box held "- ab", and one with the opening text.
+            try #require(MeetingTextEditor.deliverUpdateForTests("- ab", to: box), "not a meeting text area")
+            try #require(MeetingTextEditor.deliverUpdateForTests("- a", to: box))
+            #expect(box.string == "- a", "an update replaced the text with: \(box.string)")
+            WindowEvents.type("c", in: setup.window)
+            #expect(box.string == "- ac", "the box holds: \(box.string)")
+            let saved = try await eventually { MeetingFile(text: setup.disk()).prep[0].body == "- ac" }
+            #expect(saved, "the part is:\n\(setup.disk())")
+        }
+    }
+
+    @Test("a box opened again by Return keeps open past a close its first opening left waiting")
+    func aCloseLeftWaitingDoesNotCloseTheBoxOpenedAgain() async throws {
+        try await KeyWindowGate.run {
+            let setup = try await openMeeting(idle: .seconds(600), startsEditingPart: 1)
+            defer { setup.close() }
+            try #require(try await openPart(in: setup), "the part's text area never took the keys")
+            let label = "Open Action Items from Last Session, editing"
+            let tree = try await nodes(setup)
+            let details = try #require(tree.first { $0.label == "Details" || $0.value == "Details" }, "\(dump(tree))")
+            let started = ProcessInfo.processInfo.systemUptime
+            // A click away: the close waits out a double-click's interval. Esc closes the box before it.
+            appClick(point(of: details, dy: 300, in: setup.window), in: setup.window)
+            WindowEvents.press(Self.escape, in: setup.window)
+            var pageHasKeys = false
+            for _ in 0..<20 where !pageHasKeys {
+                try await settle(10)
+                pageHasKeys = setup.window.firstResponder is DSFocusSinkView
+            }
+            try #require(pageHasKeys, "the page never took the keys")
+            // Return on the page's cursor, still on the part: its box opens again.
+            WindowEvents.press(("\r", 36), in: setup.window)
+            let opened = ProcessInfo.processInfo.systemUptime
+            try #require(opened - started < NSEvent.doubleClickInterval - 0.1,
+                         "Return came \(opened - started) s after the click, too late to meet the waiting close")
+            let open = try await eventually { keyedBox(setup)?.accessibilityLabel() == label }
+            try #require(open, "the box did not open again")
+            try await settle(Int(NSEvent.doubleClickInterval * 1000) + 400)
+            #expect(keyedBox(setup)?.accessibilityLabel() == label,
+                    "the box is \(String(describing: keyedBox(setup)?.accessibilityLabel()))")
+        }
+    }
 }

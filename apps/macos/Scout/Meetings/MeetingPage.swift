@@ -540,6 +540,9 @@ struct MeetingPage: View {
     /// One undo step per edit: from its box opening (`before`) to its closing.
     private func startSession(before: String, actionName: String) {
         endSession()
+        // A close left waiting by an earlier opening (a click away, then Esc and Return within a double-click's
+        // interval) is off: this is the edit open now.
+        closeToken += 1
         session = EditSession(before: before, actionName: actionName)
     }
 
@@ -962,6 +965,7 @@ struct MeetingPage: View {
                 let editingNotes = editor.editing == .notes
                 let text = editingNotes ? boxText : notes
                 MeetingTextEditor(style: .notes, text: text, current: { editor.file.notes },
+                                  editing: { editor.editing == .notes },
                                   placeholder: "Write notes during or after the meeting\u{2026}",
                                   identifier: Self.notesEditorID, label: "Notes",
                                   focusRequest: notesFocusRequest, areas: textAreas,

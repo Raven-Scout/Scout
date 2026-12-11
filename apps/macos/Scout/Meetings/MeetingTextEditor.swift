@@ -9,8 +9,8 @@ import SwiftUI
 /// could drift from the file's: each change goes to `onEdit` (the meeting file editor's `type`), and when that
 /// does not take it the area shows the editor's body as it is then (`current`). Nothing is sent while an input
 /// method is composing (marked text): the committed text goes when the composition ends. `text` replaces what
-/// is in the area only when the two differ and nothing is being composed, so an input method and the area's
-/// own Undo keep working while typing. The area has an undo stack of its own, apart from the window's, which
+/// is in the area only while no edit is open in it and nothing is being composed (`Coordinator.show`), so
+/// typed text, an input method and the area's own Undo are never overtaken by an update. The area has an undo stack of its own, apart from the window's, which
 /// holds the vault's undo steps (as the Knowledge Base's source editor does).
 ///
 /// A Prep part's box is checked as code is (no spelling, no smart quotes or dashes); the Notes are prose and
@@ -27,8 +27,12 @@ struct MeetingTextEditor: View {
 
     let style: Style
     let text: String
-    /// The editor's body for this area as it is now: shown again after a change it did not take.
+    /// The editor's body for this area as of its last parse (on load, and each time an edit ends or is refused;
+    /// not per key): shown again after a change it did not take.
     let current: () -> String
+    /// Whether the area's edit is open in the editor now, asked when an update arrives: while it is, no update
+    /// replaces the text. A part's box is in the window only while its edit is open, so it need not say.
+    var editing: () -> Bool = { true }
     var placeholder: String?
     /// The area's accessibility identifier and spoken name.
     let identifier: String
@@ -51,7 +55,7 @@ struct MeetingTextEditor: View {
     @State private var focused = false
 
     var body: some View {
-        MeetingTextView(text: text, current: current, font: font, lineSpacing: lineSpacing,
+        MeetingTextView(text: text, current: current, editing: editing, font: font, lineSpacing: lineSpacing,
                         spellChecks: style == .notes, identifier: identifier, label: label,
                         focusOnAppear: focusOnAppear, focusRequest: focusRequest, areas: areas, onEdit: onEdit,
                         onFocus: { has in
@@ -115,10 +119,25 @@ struct MeetingTextEditor: View {
     }
 }
 
+#if DEBUG
+extension MeetingTextEditor {
+    /// Delivers an update carrying `text` to the meeting text area `view`, as SwiftUI does when it draws the
+    /// area again: tests force one drawn before the latest keys, which SwiftUI sends on its own time. False
+    /// when `view` is no meeting text area.
+    @MainActor
+    static func deliverUpdateForTests(_ text: String, to view: NSTextView) -> Bool {
+        guard let update = (view as? GrowingTextView)?.updateForTests else { return false }
+        update(text)
+        return true
+    }
+}
+#endif
+
 /// An AppKit text view that is as tall as its text: no scroll view of its own.
 private struct MeetingTextView: NSViewRepresentable {
     let text: String
     let current: () -> String
+    let editing: () -> Bool
     let font: NSFont
     let lineSpacing: CGFloat
     let spellChecks: Bool
@@ -162,6 +181,11 @@ private struct MeetingTextView: NSViewRepresentable {
         context.coordinator.style(view, font: font, lineSpacing: lineSpacing)
         context.coordinator.focusRequest = focusRequest
         view.string = text
+        #if DEBUG
+        view.updateForTests = { [weak view, coordinator = context.coordinator] text in
+            if let view { coordinator.show(text, in: view) }
+        }
+        #endif
         return view
     }
 
@@ -178,12 +202,7 @@ private struct MeetingTextView: NSViewRepresentable {
                 window.makeFirstResponder(view)
             }
         }
-        // Only a text from elsewhere (a reload, a change the editor did not take) replaces what is shown, and
-        // only when it is the editor's text now: SwiftUI can deliver an update drawn before the latest keys
-        // (`text` "S" after "Sam" was typed), and putting that back moved the caret into the word.
-        if view.string != text, text == current(), !view.hasMarkedText() {
-            context.coordinator.replace(view, with: text)
-        }
+        context.coordinator.show(text, in: view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: GrowingTextView, context: Context) -> CGSize? {
@@ -221,6 +240,27 @@ private struct MeetingTextView: NSViewRepresentable {
                 storage.addAttributes(view.typingAttributes, range: NSRange(location: 0, length: storage.length))
             }
             view.invalidateIntrinsicContentSize()
+        }
+
+        /// An update from SwiftUI carrying `text`. It replaces what the area shows only while no edit is open
+        /// in it, and only with the editor's text as it is then (`current`, parsed fresh once no edit is open):
+        /// a reload, a run's write read from disk, the text an Undo put back.
+        ///
+        /// While the area's edit is open the view owns its text and no update replaces it. SwiftUI can deliver
+        /// an update drawn before the latest keys, and nothing it carries tells it from a newer one: not its
+        /// `text` against `current()`, which is the body as it was when the edit opened (the file is parsed
+        /// again only when the edit ends), so an update carrying the opening text looked current, was put back
+        /// over what had been typed since, and the next key sent that on to be saved. Whether the edit is open
+        /// is asked of the editor now (`editing`), not read from the update, which may be as old as its text.
+        ///
+        /// Nothing needs to come through here during an edit: the first fill is `makeNSView`'s, a change the
+        /// editor did not take is put back by `textDidChange`, and a reload or a write from disk closes the
+        /// edit before the text changes. Having the keys does not decide it: the Notes can hold them with no
+        /// edit open (after Reload, or while the file is changed on disk), and must then show a reload.
+        func show(_ text: String, in view: NSTextView) {
+            guard view.string != text, !view.hasMarkedText(), !parent.editing(), text == parent.current()
+            else { return }
+            replace(view, with: text)
         }
 
         func replace(_ view: NSTextView, with text: String) {
@@ -320,6 +360,10 @@ private final class GrowingTextView: NSTextView {
     var onFocus: (Bool) -> Void = { _ in }
     var onClickAway: () -> Void = {}
     weak var areas: MeetingTextAreas?
+    #if DEBUG
+    /// An update from SwiftUI carrying `text`, as `updateNSView` handles one.
+    var updateForTests: ((String) -> Void)?
+    #endif
     /// The area's font, set with its style: the height of an empty area.
     var baseFont: NSFont?
     // Unsafe only so `deinit` can let go of it; every other use is on the main actor.
