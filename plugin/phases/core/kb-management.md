@@ -36,6 +36,7 @@ The KB is the **persistent memory** of this system. Action items are ephemeral (
 **Entity files (`people/`, `personal/`, `ontology/entities/`) — Knowledge graph entities**
 - Individual entity files with YAML frontmatter defining typed properties and relationships
 - The frontmatter is machine-readable: query it with `scripts/scoutctl kb query`, `kb entity`, `kb related` (never by reading the files raw)
+- **"Who or what is shared between X and Y" is a `kb via` question, not a search.** It follows typed relationships and returns the exact set, each member with the entities that connect it — cite those. Projects sharing a person with X: `scripts/scoutctl kb via "X" any:person any:project --status open --exclude-hubs`. People on both X and Y: `kb via "X" any:person --and "Y" any:person --exclude-hubs`. What a slip of X reaches: `kb via "X" dependency_of,blocks+ --max-depth 4 --status open`. On these questions it is more complete than file search at a fraction of the tokens. An empty result means the relationship isn't recorded in frontmatter, not that none exists: check the project files, and add the relationship if you find it. It doesn't answer "what is relevant to this meeting"; read the project files for that.
 - Relationships use `[[wikilinks]]` in targets: `target: "[[Entity Name]]"`
 - Entity files complement (not replace) `people.md` — the flat table remains the authoritative directory
 - When adding a new person to `people.md`, also create an entity file in `knowledge-base/people/` if they have relationships worth tracking
