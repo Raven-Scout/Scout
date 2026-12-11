@@ -81,6 +81,12 @@ enum DS {
         static let you = Palette.attentionYou.color
     }
 
+    /// Opacity for something still shown but no longer current: a page a gate holds back in the sidebar, a
+    /// meeting that is over (the prototype's `.mt.past { opacity: .5 }`).
+    enum Opacity {
+        static let dimmed: Double = 0.5
+    }
+
     // MARK: - Typography
     //
     // macOS has no Dynamic Type: `.dynamicTypeSize` and `Font.TextStyle` sizes

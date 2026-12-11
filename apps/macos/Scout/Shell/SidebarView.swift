@@ -161,7 +161,7 @@ struct SidebarView: View {
             Image(systemName: item.systemImage)
         }
         .badge(count)
-        .opacity(Self.isDimmed(item, tabsGated: tabsGated) ? 0.5 : 1)
+        .opacity(Self.isDimmed(item, tabsGated: tabsGated) ? DS.Opacity.dimmed : 1)
         .tag(item)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(item.title)

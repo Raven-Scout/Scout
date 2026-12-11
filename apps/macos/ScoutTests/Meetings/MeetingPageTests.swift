@@ -89,7 +89,7 @@ struct MeetingPageTests {
         #expect(MeetingPage.statusLine(.pending, editedHere: true) == "Saving\u{2026}")
         #expect(MeetingPage.statusLine(.pending, editedHere: false) == "Saving\u{2026}")
         #expect(MeetingPage.statusLine(.saving, editedHere: true) == "Saving\u{2026}")
-        #expect(MeetingPage.statusLine(.saved, editedHere: true) == "Saved")
+        #expect(MeetingPage.statusLine(.saved, editedHere: true) == "Saved just now")
         #expect(MeetingPage.statusLine(.saved, editedHere: false) == "")
         #expect(MeetingPage.statusLine(.changedOnDisk, editedHere: false) == "Changed on disk")
         #expect(MeetingPage.statusLine(.failed("x"), editedHere: true) == "x")
@@ -102,7 +102,9 @@ struct MeetingPageTests {
         #expect(MeetingPage.notesLine(.saved, notesEmpty: true, editedHere: true)
                 == "Saved as you type. No button needed.")
         #expect(MeetingPage.notesLine(.pending, notesEmpty: false, editedHere: true) == "Saving\u{2026}")
-        #expect(MeetingPage.notesLine(.saved, notesEmpty: false, editedHere: true) == "Saved")
+        #expect(MeetingPage.notesLine(.saved, notesEmpty: false, editedHere: true) == "Saved just now")
+        // Notes already there, not edited on this page: "Saved", as the prototype's `#nstat` starts.
+        #expect(MeetingPage.notesLine(.saved, notesEmpty: false, editedHere: false) == "Saved")
         #expect(MeetingPage.notesLine(.failed("x"), notesEmpty: false, editedHere: true) == "x")
     }
 
@@ -133,5 +135,27 @@ struct MeetingPageTests {
         let facts = MeetingPage.facts(file: file, ref: ref, status: nil, space: nil, lastMeeting: nil,
                                       dayLabel: { $0 })
         #expect(facts.map(\.value) == ["09:30", "Alex (accepted)"])
+    }
+
+    /// Today's list dims a meeting that is over: its file has a Synthesis.
+    @Test func aMeetingWithASynthesisIsPast() {
+        func meeting(_ text: String) -> MeetingsCatalog.Meeting {
+            MeetingsCatalog.Meeting(path: "knowledge-base/work/meetings/standup/2026-12-08.md", space: "work",
+                                    slug: "standup", date: "2026-12-08",
+                                    summary: .init(MeetingFile(text: text)))
+        }
+        #expect(MeetingsView.isPast(meeting("# Standup\n\n## Synthesis\n\n- Decided\n")))
+        #expect(!MeetingsView.isPast(meeting("# Standup\n\n## Synthesis\n\n")))
+        #expect(!MeetingsView.isPast(MeetingsCatalog.Meeting(path: "x", space: "work", slug: "s", date: "d",
+                                                             summary: nil)))
+    }
+
+    /// The rail dims a row the run marked done.
+    @Test func aRailRowMarkedDoneIsPast() {
+        typealias Row = BriefingRail.MeetingRailRow
+        #expect(Row.isPast(status: "done"))
+        #expect(Row.isPast(status: " Done "))
+        #expect(!Row.isPast(status: "upcoming"))
+        #expect(!Row.isPast(status: ""))
     }
 }

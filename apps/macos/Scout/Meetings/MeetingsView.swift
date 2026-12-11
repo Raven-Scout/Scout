@@ -207,9 +207,10 @@ struct MeetingsView: View {
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        // The prototype's `.head { padding: 22px 32px 14px }`.
         .padding(.top, 22)
         .padding(.bottom, 14)
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DS.Paper.base)
         .overlay(alignment: .bottom) { EditorialRule() }
@@ -268,7 +269,8 @@ struct MeetingsView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     listContent
                 }
-                .padding(.horizontal, 22)
+                // The prototype's `.scroll { padding: 20px 32px 40px }`.
+                .padding(.horizontal, 32)
                 .padding(.top, 20)
                 .padding(.bottom, 40)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -354,7 +356,7 @@ struct MeetingsView: View {
             if rows.isEmpty {
                 emptyLine(Self.noneTodayLine)
             } else {
-                rowList(rows, ringed: ringed)
+                rowList(rows, ringed: ringed, dimsPast: true)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .editorialCard(padding: 0, cornerRadius: 12)
             }
@@ -419,8 +421,9 @@ struct MeetingsView: View {
                 .rotationEffect(.degrees(open ? 90 : 0))
                 .frame(width: 12)
                 .accessibilityHidden(true)
+            // The prototype's 17 for the series name: `.title` (18), one step over the rows' `.headline`.
             Text(series.name)
-                .dsFont(.headline, .serif, weight: .medium)
+                .dsFont(.title, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
                 .lineLimit(1)
             SpaceChip(space: series.space)
@@ -452,8 +455,15 @@ struct MeetingsView: View {
         return ["Today", meeting.summary?.time].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// Rows on one surface, a hairline between two (the prototype's `.list`).
-    private func rowList(_ rows: [Row], ringed: String?) -> some View {
+    /// A meeting of today's list that is over: its file has a Synthesis, which Scout writes after the meeting
+    /// (the run that marks the day's rail row "done").
+    nonisolated static func isPast(_ meeting: MeetingsCatalog.Meeting) -> Bool {
+        meeting.summary?.hasSynthesis == true
+    }
+
+    /// Rows on one surface, a hairline between two (the prototype's `.list`). `dimsPast`: today's list, where
+    /// a meeting that is over is dimmed as on the rail.
+    private func rowList(_ rows: [Row], ringed: String?, dimsPast: Bool = false) -> some View {
         let first = rows.first?.id
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(rows, id: \.id) { row in
@@ -464,6 +474,7 @@ struct MeetingsView: View {
                     cursor = row.id
                     open(row)
                 }
+                .opacity(dimsPast && Self.isPast(row.meeting) ? DS.Opacity.dimmed : 1)
                 .id(row.id)
                 .overlay(alignment: .top) {
                     if row.id != first { EditorialRule() }

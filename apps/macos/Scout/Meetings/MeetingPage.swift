@@ -67,7 +67,8 @@ struct MeetingPage: View {
     @State private var boxText = ""
     /// A text area holds the keys: Esc is its, not the page's.
     @State private var textFocused = false
-    /// Something was saved, or waits to be, since the page was drawn: the file line says "Saved" after it.
+    /// Something was saved, or waits to be, since the page was drawn: the file line says "Saved just now" after
+    /// it.
     @State private var editedHere = false
     /// Why a change typed into the open box was not taken, kept while the box stays open on its last text.
     @State private var heldNotice: String?
@@ -250,12 +251,13 @@ struct MeetingPage: View {
     nonisolated static func partStop(_ id: String) -> String { "part " + id }
     nonisolated static let notesStop = "notes"
 
-    /// The file line's save status: "Saving…" while pending or saving, "Saved" once saved after an edit on this
-    /// page, "" before any edit; "Changed on disk" and the failure message as they are.
+    /// The file line's save status (the prototype's `#pstat`): "Saving…" while pending or saving, "Saved just
+    /// now" once saved after an edit on this page, "" before any edit; "Changed on disk" and the failure message
+    /// as they are.
     nonisolated static func statusLine(_ status: MeetingFileEditor.Status, editedHere: Bool) -> String {
         switch status {
         case .pending, .saving: return "Saving\u{2026}"
-        case .saved: return editedHere ? "Saved" : ""
+        case .saved: return editedHere ? "Saved just now" : ""
         case .changedOnDisk: return "Changed on disk"
         case .failed(let message): return message
         case .loading, .missing: return ""
@@ -266,11 +268,14 @@ struct MeetingPage: View {
     /// kept, and not written until the banner's choice.
     nonisolated static let notSavingLine = "Not saving: the file changed on disk"
 
-    /// Under the Notes area: `notSavingLine` while saving is paused, "Saved as you type. No button needed."
-    /// while the notes are empty, else the status.
+    /// Under the Notes area (the prototype's `#nstat`): `notSavingLine` while saving is paused, "Saved as you
+    /// type. No button needed." while the notes are empty, "Saved" for notes not edited here yet, else the
+    /// status.
     nonisolated static func notesLine(_ status: MeetingFileEditor.Status, notesEmpty: Bool, editedHere: Bool) -> String {
         if status == .changedOnDisk { return notSavingLine }
-        return notesEmpty ? "Saved as you type. No button needed." : statusLine(status, editedHere: editedHere)
+        if notesEmpty { return "Saved as you type. No button needed." }
+        if status == .saved, !editedHere { return "Saved" }
+        return statusLine(status, editedHere: editedHere)
     }
 
     /// The file's parts made ready to draw, once per parse rather than on every body pass.

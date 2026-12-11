@@ -374,10 +374,13 @@ extension BriefingRail {
         private var content: some View {
             HStack(alignment: .center, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    // The prototype's `.tm`, 44 wide at the standard text size: it grows with the text size and for
+                    // a longer time rather than cut it.
                     Text(row.time)
                         .font(DS.font(.label, .mono, weight: .medium))
                         .foregroundStyle(DS.Ink.p2)
-                        .frame(width: 44, alignment: .leading)
+                        .fixedSize()
+                        .frame(minWidth: DS.scaled(44), alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
                         InlineMarkdownText(row.name)
                             .font(DS.font(.body, weight: .medium))
@@ -414,6 +417,13 @@ extension BriefingRail {
                 }
             }
             .padding(.vertical, 8)
+            // The prototype's `.mt.past`.
+            .opacity(Self.isPast(status: row.status) ? DS.Opacity.dimmed : 1)
+        }
+
+        /// A meeting that is over: the run that writes its synthesis marks its row "done".
+        static func isPast(status: String) -> Bool {
+            status.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("done")
         }
     }
 

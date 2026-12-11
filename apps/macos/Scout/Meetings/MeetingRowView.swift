@@ -24,19 +24,20 @@ struct MeetingRowView: View {
     var body: some View {
         Button(action: open) {
             HStack(alignment: .top, spacing: 14) {
-                // The prototype's `.mwhen`: a fixed column, so the titles line up.
+                // The prototype's `.mwhen`: a column 96 wide at the standard text size, so the titles line up;
+                // it grows with the text size and for a longer time ("Today 09:30-10:00") rather than cut it.
                 Text(when)
                     .font(DS.font(.label, .mono, weight: .medium))
                     .foregroundStyle(DS.Ink.p2)
                     .lineLimit(1)
-                    .frame(width: 96, alignment: .leading)
+                    .fixedSize()
+                    .frame(minWidth: DS.scaled(96), alignment: .leading)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 0) {
-                    // The prototype's 15.5 under its series name's 17 (0.91): `.body` under the series'
-                    // `.headline` (13:15, 0.87) is the nearest pair the scale has; `.headline` under `.title`
-                    // (15:18) is 0.83, and the scale has no size between 13 and 15.
+                    // The prototype's 15.5 under its series name's 17: `.headline` (15) under the series'
+                    // `.title` (18), the nearest sizes the scale has.
                     Text(title)
-                        .dsFont(.body, .serif, weight: .medium)
+                        .dsFont(.headline, .serif, weight: .medium)
                         .foregroundStyle(DS.Ink.p1)
                         .lineLimit(1)
                     FlowLayout(spacing: 8, lineSpacing: 6) {
