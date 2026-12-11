@@ -12,7 +12,7 @@ struct MeetingRowTests {
     /// Through the real parser: the Prep cell must still hold its wikilink.
     @Test func parserKeepsTheWikilinkInThePrepCell() throws {
         let text = """
-        # Action Items — Wednesday, December 9, 2026
+        # Action Items \u{2014} Wednesday, December 9, 2026
 
         ## 📅 Meetings
 
@@ -46,7 +46,7 @@ struct MeetingRowTests {
     @Test func emptyPrepCellMeansNoPrepNote() throws {
         let rows = try #require(MeetingRow.rows(from: Self.table([
             ["10:00", "Design sync", "", "upcoming"],
-            ["11:00", "1:1 with Priya", "—", "done"],
+            ["11:00", "1:1 with Priya", "\u{2014}", "done"],
         ])))
         #expect(rows.map(\.prepNote) == [nil, nil])
     }
@@ -56,17 +56,89 @@ struct MeetingRowTests {
         #expect(MeetingRow.rows(from: table)?.count == 1)
     }
 
-    @Test func anotherTableShapeIsNotMeetings() {
-        let table = Self.table([["09:30", "Standup"]], headers: ["Time", "Meeting"])
+    @Test func aTableWithoutAMeetingColumnIsNotMeetings() {
+        let table = Self.table([["09:30", "Standup"]], headers: ["Time", "Topic"])
         #expect(MeetingRow.rows(from: table) == nil)
     }
 
     @Test func shortRowIsSkippedNotCrashed() throws {
         let rows = try #require(MeetingRow.rows(from: Self.table([
-            ["09:30", "Standup"],
+            ["09:30"],
             ["10:00", "Design sync", "", "upcoming"],
         ])))
         #expect(rows.map(\.name) == ["Design sync"])
+    }
+
+    @Test func readsTheOlderShapes() throws {
+        let rsvp = try #require(MeetingRow.rows(from: Self.table(
+            [["09:30", "Platform standup", "accepted", "✅"]],
+            headers: ["Time (CEST)", "Meeting", "Your RSVP", "Status"])))
+        #expect(rsvp.count == 1)
+        #expect(rsvp[0].time == "09:30")
+        #expect(rsvp[0].prepNote == nil)
+        #expect(rsvp[0].state == .done)
+        #expect(rsvp[0].status == "done")
+
+        let noPrep = try #require(MeetingRow.rows(from: Self.table(
+            [["09:30", "Platform standup", "done"]], headers: ["Time", "Meeting", "Status"])))
+        #expect(noPrep.count == 1)
+        #expect(noPrep[0].prepNote == nil)
+        #expect(noPrep[0].state == .done)
+
+        let minimal = try #require(MeetingRow.rows(from: Self.table(
+            [["09:30", "Platform standup"]], headers: ["Time", "Meeting"])))
+        #expect(minimal.count == 1)
+        #expect(minimal[0].prepNote == nil)
+        #expect(minimal[0].state == .none)
+        #expect(minimal[0].status == "")
+    }
+
+    @Test(arguments: [("done", MeetingStatus.done), ("✅", .done), ("past", .done),
+                      ("Upcoming", .upcoming), ("needsAction", .upcoming), ("❌", .declined),
+                      ("declined", .declined), ("canceled", .cancelled), ("", .none),
+                      ("\u{2014}", .none), ("moved to Fri", .other("moved to Fri")),
+                      ("completed", .done), ("cancelled", .cancelled), ("accepted", .upcoming),
+                      ("tentative", .upcoming), ("-", .none), ("  ", .none), (" Done ", .done)])
+    func statusIsReadLeniently(_ cell: String, _ state: MeetingStatus) {
+        let parsed = MeetingStatus(cell: cell)
+        #expect(parsed == state)
+        let word: String
+        switch state {
+        case .upcoming: word = "upcoming"
+        case .done: word = "done"
+        case .declined: word = "declined"
+        case .cancelled: word = "cancelled"
+        case .other(let raw): word = raw
+        case .none: word = ""
+        }
+        #expect(parsed.word == word)
+        #expect(parsed.isOver == (state == .done || state == .declined || state == .cancelled))
+        let row = MeetingRow(id: 0, time: "09:30", name: "Platform standup", prepNote: nil, status: cell)
+        #expect(row.state == state)
+        #expect(row.status == word)
+    }
+
+    @MainActor @Test func theRailDimsEveryOverStatus() {
+        typealias Row = BriefingRail.MeetingRailRow
+        for status in ["done", "✅", "past", "declined", "❌", "cancelled", "canceled"] {
+            #expect(Row.isPast(status: status))
+        }
+        for status in ["upcoming", "accepted", "", "moved to Fri"] {
+            #expect(!Row.isPast(status: status))
+        }
+    }
+
+    @Test func headersMatchByNameAndOptionalCellsMayBeMissing() throws {
+        let rows = try #require(MeetingRow.rows(from: Self.table(
+            [["accepted", "Platform standup", "09:30"],
+             ["accepted", "Design sync", "10:00", "cancelled", "[[platform-standup/2026-12-08|prep]]"],
+             ["accepted", "Missing time"]],
+            headers: ["Your RSVP", " Meeting ", " TIME (CEST) ", "Status", "Prep"])))
+        #expect(rows.map(\.id) == [0, 1])
+        #expect(rows.map(\.time) == ["09:30", "10:00"])
+        #expect(rows.map(\.state) == [.none, .cancelled])
+        #expect(rows.map(\.prepNote) == [nil, "platform-standup/2026-12-08"])
+        #expect(MeetingRow.rows(from: Self.table([], headers: ["Meeting", "Prep"])) == nil)
     }
 
     // MARK: - splitTableCells

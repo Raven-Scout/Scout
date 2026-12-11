@@ -10,7 +10,7 @@ struct BriefingRail: View {
     /// What the rail draws, worked out from the document once (`ActionItemsView` keeps it in state and
     /// rebuilds it when the document changes), never on a body pass.
     struct Content: Equatable {
-        /// A meetings table: its rows when it is Time | Meeting | Prep | Status, else the table as it is.
+        /// A meetings table: its rows when it has Time and Meeting columns, else the table as it is.
         enum MeetingTable: Equatable {
             case rows([MeetingRow])
             case raw(ActionSection.Table)
@@ -76,7 +76,7 @@ struct BriefingRail: View {
             BriefingRail.showsMeetings(meetings) || BriefingRail.showsDigest(digest, content: digestContent)
         }
 
-        /// The rows of every meetings table that reads as Time | Meeting | Prep | Status, with their places.
+        /// The rows of every table with Time and Meeting columns, with their places.
         var meetingRows: [KeyedRow] {
             meetingTables.enumerated().flatMap { index, table -> [KeyedRow] in
                 guard case .rows(let rows) = table else { return [] }
@@ -319,7 +319,7 @@ extension BriefingRail {
                                 .overlay(alignment: .top) { if row.id != rows.first?.id { EditorialRule() } }
                         }
                     case .raw(let table):
-                        // A table that is not Time | Meeting | Prep | Status is drawn as it is.
+                        // A table without Time and Meeting columns is drawn as it is.
                         MeetingsTableView(tables: [table])
                     }
                 }
@@ -397,8 +397,8 @@ extension BriefingRail {
                                     .font(DS.font(.caption))
                                     .foregroundStyle(DS.Ink.p4)
                             }
-                            if !row.status.isEmpty {
-                                Text(row.status)
+                            if !row.state.word.isEmpty {
+                                Text(row.state.word)
                                     .font(DS.font(.caption))
                                     .foregroundStyle(DS.Ink.p3)
                             }
@@ -421,9 +421,10 @@ extension BriefingRail {
             .opacity(Self.isPast(status: row.status) ? DS.Opacity.dimmed : 1)
         }
 
-        /// A meeting that is over: the run that writes its synthesis marks its row "done".
+        /// Done, declined and cancelled meetings are over and dim in the rail.
         static func isPast(status: String) -> Bool {
-            status.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("done")
+            let state = MeetingStatus(cell: status)
+            return state.isOver
         }
     }
 

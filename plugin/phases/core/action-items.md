@@ -114,7 +114,7 @@ Items carried forward from previous days that are still open.
 
 _Always the LAST section of the file — run metadata is a footer for review, never a hero block at the top. First-paint should be 🔴 Urgent, not run narrative. Append newest entry first; keep only the last 3 runs (older entries roll off)._
 
-- **YYYY-MM-DD HH:MM [timezone]** ([mode]) — X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
+- **YYYY-MM-DD HH:MM [timezone]** (<slot key>) - X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
 ```
 
 An open item's sources, evidence, quotes and history go in its note, `action-items/context/<TAG>.md` (see **Item line format**), never in prose sub-bullets. Machine lines (plan markers, `- Refs:`) still go under the item.
