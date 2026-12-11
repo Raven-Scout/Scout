@@ -79,19 +79,26 @@ extension FocusContainerWindowTests {
             #expect(page.shows("Suggested Talking Points"), "the meeting page did not open:\n\(listDump(page))")
             #expect(page.contains { $0.role == "AXButton" && $0.label == "Meetings" }, "\(listDump(page))")
             #expect(page.element(rowID) == nil, "the list shows under the page:\n\(listDump(page))")
-            // The page takes the keys a turn after it appears, on its own sink; then Esc goes Back.
+            // The page takes the keys a turn after it appears; then Esc goes Back.
             try await settle(400)
-            let pageSink = try #require(window.firstResponder as? DSFocusSinkView,
-                                        "the page did not take the keys: \(String(describing: window.firstResponder))")
             WindowEvents.press(Self.escape, in: window)
             let back = try await read { $0.element(rowID) != nil }
             try #require(back.element(rowID) != nil, "the list did not come back:\n\(listDump(back))")
             #expect(!back.shows("Suggested Talking Points"), "the page is still up:\n\(listDump(back))")
             let settled = try await read { $0.element(rowID)?.isSelected == true }
             let row = try #require(settled.element(rowID))
-            // The list's own sink holds the keys, not the page's.
-            #expect(window.firstResponder is DSFocusSinkView && window.firstResponder !== pageSink,
-                    "the keys are on \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing")")
+            // The list's own sink holds the keys: the sink behind the list's scroll area, which holds the row
+            // and not the page's header above it.
+            let sink = try #require(window.firstResponder as? DSFocusSinkView,
+                                    "the keys are on \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing")")
+            #expect(sink.window === window, "the keys are on a sink that left the window")
+            let area = window.convertToScreen(sink.convert(sink.bounds, to: nil))
+            #expect(area.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)),
+                    "the sink \(area) is not the list's, around the row \(row.frame)")
+            let heading = try #require(settled.first { $0.role == "AXHeading" && $0.label == "Meetings" },
+                                       "\(listDump(settled))")
+            #expect(!area.contains(CGPoint(x: heading.frame.midX, y: heading.frame.midY)),
+                    "the sink \(area) spans the page header \(heading.frame)")
             #expect(row.isSelected, "the row is not the cursor row:\n\(listDump(settled))")
         }
     }

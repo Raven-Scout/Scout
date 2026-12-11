@@ -180,4 +180,33 @@ struct MeetingEditorsTests {
         await editors.keep(pages: stack.pageIDs).value
         #expect(feedback.problem == nil)
     }
+
+    /// The view that owned the holder is gone (a sidebar switch) while a page's save is still on its way: the
+    /// save that then fails is told all the same.
+    @Test func aSaveThatFailsAfterItsHolderIsGoneIsStillReported() async throws {
+        let vault = try Vault(); defer { vault.tearDown() }
+        let git = GatedGit()
+        let feedback = VaultUndoController()
+        var editors: MeetingEditors? = MeetingEditors()
+        editors?.problems = feedback
+        let (_, typed, _) = try typedOnTop(try #require(editors), vault, git: git)
+        // A first save writes the file and waits on its commit.
+        let first = Task { await typed.flush() }
+        for _ in 0..<200 where await git.asked == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await git.asked == 1)
+        #expect(typed.type("Sam needs two more days. Priya too."))
+        // A run rewrites the file under the newer text.
+        try Data((MeetingFileTests.template + "\nA run's line.\n").utf8).write(to: vault.url)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)],
+                                              ofItemAtPath: vault.url.path)
+        // The view goes: every editor is let go of, then the holder with it.
+        let leaving = try #require(editors).keep(pages: [])
+        editors = nil
+        await git.open()
+        await first.value
+        await leaving.value
+        #expect(typed.isDirty)
+        let problem = try #require(feedback.problem, "the failed save was not told")
+        #expect(problem.title.hasSuffix("were not saved"))
+    }
 }

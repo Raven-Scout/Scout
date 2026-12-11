@@ -16,6 +16,8 @@ struct MeetingsView: View {
     let homeRequest: Int
     /// Today's start (`ActionItemsDay.today()`); tests fix it.
     let now: () -> Date
+    /// Reads the catalog (`MeetingsCatalog.load`); tests count the reads.
+    let load: (URL, String) async -> MeetingsCatalog?
 
     static let subtitle = "Every meeting series Scout tracks. Each meeting has one file with its prep, your notes and Scout's synthesis."
     static let emptyLine = "Scout tracks no meetings yet. A briefing run adds a series when a recurring meeting is on your calendar."
@@ -52,11 +54,16 @@ struct MeetingsView: View {
     /// The cursor row (`rowIdentifier`).
     @State private var cursor: String?
 
+    /// `space`: the space switch's first pick (nil, All, in the window; tests start on another).
     init(scoutDirectory: URL, startingRoute: BriefingRoute? = nil, homeRequest: Int,
-         now: @escaping () -> Date = { ActionItemsDay.today() }, dayTick: DayTick = .shared) {
+         now: @escaping () -> Date = { ActionItemsDay.today() }, dayTick: DayTick = .shared,
+         space: String? = nil,
+         load: @escaping (URL, String) async -> MeetingsCatalog? = { await MeetingsCatalog.load(scoutDirectory: $0, today: $1) }) {
         self.scoutDirectory = scoutDirectory
         self.homeRequest = homeRequest
         self.now = now
+        self.load = load
+        _space = State(initialValue: space)
         _dayTick = ObservedObject(wrappedValue: dayTick)
         var stack = BriefingStack()
         if let startingRoute {
@@ -112,6 +119,11 @@ struct MeetingsView: View {
         return space
     }
 
+    /// What VoiceOver says as the cursor reaches a row: "Platform standup, Tue, Dec 1".
+    nonisolated static func announcement(series: String, when: String) -> String {
+        "\(series), \(when)"
+    }
+
     nonisolated enum RowPlace: Sendable { case today, series }
 
     /// A row's identity in the list (and for tests): a meeting of today shows twice, under Today and its series.
@@ -149,7 +161,7 @@ struct MeetingsView: View {
         .task(id: LoadKey(generation: heldGeneration ?? knowledgeBase.indexGeneration, activation: activations,
                           today: today)) {
             // A cancelled read gives nil: the list keeps what it shows.
-            guard let read = await MeetingsCatalog.load(scoutDirectory: scoutDirectory, today: today) else { return }
+            guard let read = await load(scoutDirectory, today) else { return }
             if read != catalog { catalog = read }
         }
         .onChange(of: catalog?.spaces) { _, spaces in
@@ -266,7 +278,7 @@ struct MeetingsView: View {
                 when: listOwnsKeys,
                 ids: { navigableRows.map(\.id) },
                 selection: $cursor,
-                announce: { id in navigableRows.first { $0.id == id }.map { "\($0.series.name), \($0.when)" } }
+                announce: { id in navigableRows.first { $0.id == id }.map { Self.announcement(series: $0.series.name, when: $0.when) } }
             ) { id in
                 proxy.scrollTo(id)
             }

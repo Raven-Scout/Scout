@@ -104,4 +104,10 @@ struct MeetingsViewTests {
         #expect(MeetingsView.keptSpace("work", in: ["work"]) == nil)
         #expect(MeetingsView.keptSpace(nil, in: ["work", "svj"]) == nil)
     }
+
+    /// VoiceOver says the row's series and its when, as the row shows them.
+    @Test func theCursorRowIsAnnouncedWithItsWhen() {
+        #expect(MeetingsView.announcement(series: "Platform standup", when: "Tue, Dec 1") == "Platform standup, Tue, Dec 1")
+        #expect(MeetingsView.announcement(series: "priya-1-1", when: "Today 11:00") == "priya-1-1, Today 11:00")
+    }
 }

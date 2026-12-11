@@ -45,6 +45,9 @@ final class MeetingEditors {
         }
         let made = make()
         editors[page] = made
+        #if DEBUG
+        Self.made.append(Made(editor: made))
+        #endif
         return made
     }
 
@@ -63,13 +66,16 @@ final class MeetingEditors {
     }
 
     /// Closes the edit now (a later page's edit must not be closed by a save that starts late), then saves.
+    ///
+    /// The save holds this holder until it ends: the view that owned it may be gone by then (a sidebar switch
+    /// lets go of every editor as the view leaves), and a save that fails must still be told.
     @discardableResult
     private func letGo(_ editor: MeetingFileEditor) -> Task<Void, Never> {
         editor.endEdit()
         let id = UUID()
-        let save = Task { [weak self] in
+        let save = Task { [self] in
             await editor.flush()
-            guard let self, self.leaving.removeValue(forKey: id) != nil else { return }
+            guard self.leaving.removeValue(forKey: id) != nil else { return }
             if editor.isDirty || editor.status == .changedOnDisk {
                 self.problems?.problem = Self.notSaved(editor)
             }
@@ -95,5 +101,16 @@ final class MeetingEditors {
 
     /// How many editors are still saving as they leave. For tests.
     var leavingCount: Int { leaving.count }
+
+    private struct Made { weak var editor: MeetingFileEditor? }
+    /// Every editor a holder made, while it lives: tests reach the editor a hosted page made through it.
+    private static var made: [Made] = []
+
+    /// The live editor a holder made for `fileURL`, the latest first. For tests.
+    static func madeEditor(for fileURL: URL) -> MeetingFileEditor? {
+        made.removeAll { $0.editor == nil }
+        let url = fileURL.resolvingSymlinksInPath()
+        return made.last { $0.editor?.fileURL == url }?.editor
+    }
     #endif
 }
