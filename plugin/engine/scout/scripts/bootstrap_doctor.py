@@ -27,6 +27,7 @@ from scout.config import config_load_problem
 from scout.doctor_triage import TriageEntry, WarningMeta
 from scout.health import CLI_AUTH_FAILURE_ERE, RunHealth  # noqa: F401  (re-export; test_claude_with_retry pins it)
 from scout.plural import count, noun, were
+from scout.run_progress import ENGINE_WORD
 from scout.scripts.brain_merge import BRAIN_KINDS, PROPOSED_DIR, has_conflict_markers, pending_brain_sidecars
 from scout.scripts.brain_merge import sidecar_name as sidecar_name_for
 from scout.yaml_safe import load_yaml, yaml_problem
@@ -1615,6 +1616,19 @@ LONG_RUNNING_SCOUTCTL = timedelta(hours=2)
 _SIGN_IN_VERBS = frozenset({"setup-token", "sign-in", "login"})
 _SHOWN_COMMAND_CHARS = 200
 _TOKEN_SHAPED = re.compile(r"sk-ant-[A-Za-z0-9_-]+")
+# The engine itself: its argv STARTS with scoutctl (or `-m scout[.cli]`), alone or after an interpreter or a
+# shell and its flags, as `run_progress` anchors its helpers. A program that only mentions it (claude's
+# prompt naming the fix, `bash -c 'until scoutctl …'`, `less …/scoutctl`) is not the engine.
+_SCOUTCTL_RE = re.compile(
+    r"^(?:(?:\S*/)?(?:python[0-9.]*|(?:ba|z|da|k)?sh)\s+(?:-\S+\s+){0,4})?"
+    + ENGINE_WORD
+    + r"(?=\s|$)(?:\s+(\S+))?(?:\s+(\S+))?"
+)
+# `claude setup-token`: the CLI by name, a native build named by its version, or node/bun running its script.
+_CLAUDE_SETUP_RE = re.compile(
+    r"^(?:(?:\S*/)?(?:node|bun)\s+(?:-\S+\s+)*\S*claude\S*\s+|(?:\S*/)?(?:claude|[0-9]+\.[0-9]+\.[0-9]+)\s+)"
+    r"setup-token(?:\s|$)"
+)
 
 
 @dataclass(frozen=True)
@@ -1622,6 +1636,7 @@ class ProcessRow:
     pid: int
     age: timedelta
     command: str
+    ppid: int = 0
 
 
 def _parse_etime(text: str) -> timedelta:
@@ -1640,11 +1655,15 @@ def _parse_etime(text: str) -> timedelta:
 
 
 def _list_processes() -> list[ProcessRow] | None:
-    """Every process's pid, age and command line, from ``ps`` (macOS and Linux); None when ps can't say. Pure
-    read: nothing is signalled."""
+    """Every process's pid, parent, age and command line, from ``ps`` (macOS and Linux); None when ps can't
+    say. Pure read: nothing is signalled."""
     try:
         done = subprocess.run(
-            ["ps", "-A", "-ww", "-o", "pid=,etime=,command="], capture_output=True, text=True, timeout=10, check=False
+            ["ps", "-A", "-ww", "-o", "pid=,ppid=,etime=,command="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1652,35 +1671,20 @@ def _list_processes() -> list[ProcessRow] | None:
         return None
     rows: list[ProcessRow] = []
     for line in done.stdout.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) < 3:
+        parts = line.split(None, 3)
+        if len(parts) < 4:
             continue
         try:
-            rows.append(ProcessRow(int(parts[0]), _parse_etime(parts[1]), parts[2]))
+            rows.append(ProcessRow(int(parts[0]), _parse_etime(parts[2]), parts[3], ppid=int(parts[1])))
         except ValueError:
             continue
     return rows
 
 
-def _scoutctl_words(command: str) -> list[str] | None:
-    """``command`` from its scoutctl word on (``scoutctl auth setup-token …``), or None if it isn't scoutctl.
-
-    A program named ``scoutctl`` anywhere on the line (the shim, the venv's entry point, a shell running
-    one), or ``python -m scout.cli``.
-    """
-    words = command.split()
-    for i, word in enumerate(words):
-        if os.path.basename(word) == "scoutctl":
-            return words[i:]
-        if word == "-m" and words[i + 1 : i + 2] == ["scout.cli"]:
-            return ["scoutctl", *words[i + 2 :]]
-    return None
-
-
 def _shown_command(command: str, home: Path | None) -> str:
     shown = _TOKEN_SHAPED.sub("sk-ant-…", command)
-    if home is not None:
-        shown = shown.replace(str(home), "~")
+    if home is not None:  # the home folder itself, never the start of a longer name (/home/jo in /home/joe)
+        shown = re.sub(r"(?<![^\s=:])" + re.escape(str(home)) + r"(?=/|\s|$)", "~", shown)
     if len(shown) > _SHOWN_COMMAND_CHARS:
         shown = shown[: _SHOWN_COMMAND_CHARS - 1] + "…"
     return shown
@@ -1695,23 +1699,38 @@ def _check_long_running_scoutctl(
 ) -> tuple[list[str], list[str]]:
     """scoutctl processes running longer than ``threshold``, oldest first, as (warnings, notes).
 
-    A sign-in that old is a warning; any other is a note with its pid, age and command. Read-only: it
-    names the pid for the owner and never stops anything.
+    A sign-in that old is a warning; any other scoutctl is a note with its pid, age and command. A shell
+    that started scoutctl without exec is left out for the scoutctl it waits on. A `claude setup-token` that
+    old with no scoutctl as its parent (a setup whose scoutctl is gone, or one run by hand) is a note too.
+    Read-only: it names the pid for the owner and never stops anything.
     """
     rows = (list_processes or _list_processes)()
     if rows is None:
         return [], ["couldn't list running processes to look for long-running scoutctl commands"]
     own = os.getpid() if own_pid is None else own_pid
+    engine: dict[int, re.Match[str]] = {}
+    for row in rows:
+        if row.pid != own and (m := _SCOUTCTL_RE.match(row.command)):
+            engine[row.pid] = m
+    wrappers = {row.ppid for row in rows if row.pid in engine}
     warnings: list[str] = []
     notes: list[str] = []
     for row in sorted(rows, key=lambda r: r.age, reverse=True):
         if row.pid == own or row.age < threshold:
             continue
-        words = _scoutctl_words(row.command)
-        if words is None:
-            continue
         shown = _shown_command(row.command, home)
-        if words[1:2] == ["auth"] and len(words) > 2 and words[2] in _SIGN_IN_VERBS:
+        m = engine.get(row.pid)
+        if m is None:
+            if row.ppid not in engine and _CLAUDE_SETUP_RE.match(row.command):
+                notes.append(
+                    f"a claude setup-token has been waiting {_age(row.age)} with no scoutctl around it (pid "
+                    f"{row.pid}: {shown}): a sign-in left open. Close its terminal tab, or stop pid {row.pid} "
+                    "yourself"
+                )
+            continue
+        if row.pid in wrappers:
+            continue
+        if m.group(1) == "auth" and m.group(2) in _SIGN_IN_VERBS:
             warnings.append(
                 f"a scoutctl sign-in has been waiting {_age(row.age)} (pid {row.pid}: {shown}). It holds the "
                 "sign-in lock, so a new sign-in reports busy: finish it or close its terminal tab, or stop "

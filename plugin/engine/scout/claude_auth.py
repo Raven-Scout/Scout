@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import platform
 import pwd
@@ -32,6 +33,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -587,9 +589,13 @@ class SetupWatch:
     parent (it exited, and launchd or init adopted this process), the tick raises SetupInterrupted, once,
     from whatever the main thread is blocked in. Nothing is stopped by name: whoever started a child
     stops it by its recorded pid (``_run_inherited``). Outside the main thread there is no timer, and the
-    block runs unbounded as before.
+    block runs unbounded as before. An interval timer the process already had is taken off for the block
+    and put back after it, less the time the block took (as ``kb.edit`` does).
 
     ``held()`` keeps a due stop from landing inside a block (starting the CLI): it lands at the end.
+    A tick can still land as the block ends, out of ``__exit__`` before the timer is stopped, so a caller
+    also calls ``disarm()`` in a ``finally``: by then the tick that raised has marked the watch fired,
+    and no later tick raises.
     """
 
     _active: SetupWatch | None = None
@@ -602,6 +608,8 @@ class SetupWatch:
         clock: Callable[[], float] = time.monotonic,
         getppid: Callable[[], int] = os.getppid,
     ) -> None:
+        if not (math.isfinite(timeout) and timeout > 0):
+            raise ValueError(f"the setup's time limit must be a positive number of seconds, not {timeout!r}")
         self.timeout = timeout
         self._clock = clock
         self._getppid = getppid
@@ -614,6 +622,9 @@ class SetupWatch:
         self._pending: str | None = None
         self._armed = False
         self._previous: Any = None
+        # The interval timer the process had before the block: (seconds left, interval), and when it was read.
+        self._earlier = (0.0, 0.0)
+        self._taken_at = 0.0
 
     def _due(self) -> str | None:
         if self._clock() >= self._deadline:
@@ -636,10 +647,13 @@ class SetupWatch:
 
     def __enter__(self) -> SetupWatch:
         self._deadline = self._clock() + self.timeout
-        try:
-            self._previous = signal.signal(signal.SIGALRM, self._tick)
-        except ValueError:  # not the main thread: no timer there
-            return self
+        if threading.current_thread() is not threading.main_thread():
+            return self  # the timer is the process's, and only the main thread may set SIGALRM's handler
+        # Take an earlier timer off first, in the one call that also says what it had left, and only then
+        # put the handler in: that timer can't fire into this watch's handler.
+        self._earlier = signal.setitimer(signal.ITIMER_REAL, 0)
+        self._taken_at = time.monotonic()
+        self._previous = signal.signal(signal.SIGALRM, self._tick)
         self._armed = True
         SetupWatch._active = self
         signal.setitimer(signal.ITIMER_REAL, _WATCH_TICK_SECONDS, _WATCH_TICK_SECONDS)
@@ -649,7 +663,8 @@ class SetupWatch:
         self.disarm()
 
     def disarm(self) -> None:
-        """Stop the timer and put SIGALRM back; idempotent. Nothing raises SetupInterrupted after this."""
+        """Stop the timer, put SIGALRM's handler and any earlier timer back; idempotent. Nothing raises
+        SetupInterrupted once this has begun."""
         self._fired = True
         if not self._armed:
             return
@@ -658,6 +673,9 @@ class SetupWatch:
         signal.signal(signal.SIGALRM, self._previous if self._previous is not None else signal.SIG_DFL)
         if SetupWatch._active is self:
             SetupWatch._active = None
+        left, interval = self._earlier
+        if left > 0:
+            signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - self._taken_at), 1e-6), interval)
 
     @contextlib.contextmanager
     def held(self) -> Iterator[None]:
@@ -792,8 +810,9 @@ def setup_token(
     )
     say(f"Scout keeps it in {store.location}, outside your vault, for scheduled runs.")
     say(CONNECTORS_WARNING)
+    watch = SetupWatch(timeout, parent_pid=parent_pid)
     try:
-        with SetupWatch(timeout, parent_pid=parent_pid):
+        with watch:
             if confirm is not None and not confirm("Switch scheduled runs to a long-lived token anyway?"):
                 say("Nothing changed; scheduled runs keep their current sign-in.")
                 return 1
@@ -813,6 +832,8 @@ def setup_token(
     except SetupInterrupted as e:
         _say_quietly(say, e.describe(timeout))
         return 1
+    finally:
+        watch.disarm()  # a tick that landed as the block ended raised before __exit__ could stop the timer
     return store_pasted(store, pasted, say=say, now=now)
 
 
@@ -830,12 +851,15 @@ def store_piped(
     A pipe that never closes is stopped like the interactive setup (``SetupWatch``): it says so and
     returns 1 with nothing stored.
     """
+    watch = SetupWatch(timeout, parent_pid=parent_pid)
     try:
-        with SetupWatch(timeout, parent_pid=parent_pid):
+        with watch:
             pasted = read()
     except SetupInterrupted as e:
         _say_quietly(say, e.describe(timeout))
         return 1
+    finally:
+        watch.disarm()
     return store_pasted(store, pasted, say=say, now=now)
 
 

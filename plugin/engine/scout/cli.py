@@ -6099,7 +6099,9 @@ def _register_auth() -> None:
             1800.0,
             "--timeout",
             min=1.0,
-            help="Seconds to wait in all for the sign-in and the paste (or the --stdin pipe) before stopping.",
+            max=86400.0,
+            help="Seconds to wait in all for the sign-in and the paste (or the --stdin pipe) before stopping "
+            "(at most a day).",
         ),
     ) -> None:
         """Create a long-lived token with `claude setup-token` and store it for scheduled runs.
@@ -6109,11 +6111,14 @@ def _register_auth() -> None:
         storing nothing, after --timeout seconds (30 minutes by default) or when the process that
         started it goes away.
         """
+        import math as _math
         import sys as _sys
 
         from scout import claude_auth as _ca
         from scout import claude_sign_in as _si
 
+        if not _math.isfinite(timeout):  # nan passes the range check: every comparison with it is false
+            raise typer.BadParameter("must be a number of seconds", param_hint="'--timeout'")
         store = _ca.default_store()
         # The same lock as `auth sign-in` and `auth clear`, so the last store can't silently win.
         with _si.sign_in_lock(_si.lock_path(store)) as refusal:

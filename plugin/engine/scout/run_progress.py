@@ -99,8 +99,13 @@ MAX_LINE_BYTES = 4096
 # merely mentions it: claude's and the retry wrapper's argv carry the whole
 # prompt, and a prompt that says "broker serve" must not hide claude's tree.
 HELPER_SUBCOMMANDS = ("repo lease keepalive", "broker serve", "progress watch")
+# The engine's own word in an argv: a program named scoutctl, or `-m scout` / `-m scout.cli`. The doctor's
+# long-running check (#928) anchors it the same way.
+ENGINE_WORD = r"(?:(?:\S*/)?scoutctl|-m\s+scout(?:\.cli)?)"
 _HELPER_RE = re.compile(
-    r"^(?:\S+\s+){0,5}?(?:(?:\S*/)?scoutctl|-m\s+scout(?:\.cli)?)\s+(?:"
+    r"^(?:\S+\s+){0,5}?"
+    + ENGINE_WORD
+    + r"\s+(?:"
     + "|".join(r"\s+".join(map(re.escape, sub.split())) for sub in HELPER_SUBCOMMANDS)
     + r")(?:\s|$)"
 )

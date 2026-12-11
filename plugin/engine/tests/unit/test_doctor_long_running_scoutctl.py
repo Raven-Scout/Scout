@@ -82,6 +82,100 @@ def test_the_command_shown_hides_the_home_folder_and_anything_token_shaped(tmp_p
     assert len(notes[0]) < 400
 
 
+# --- what counts as a scoutctl process (review of #1021) ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # claude's argv carries the whole prompt, and health's own fix text names the command.
+        "claude -p Fix the run: Open Terminal and run: scoutctl auth setup-token",
+        "/bin/bash -c until scoutctl kb read x; do sleep 1; done",
+        "less /opt/engine/.venv/bin/scoutctl",
+        "/usr/bin/vim /opt/engine/.venv/bin/scoutctl auth setup-token",
+        "grep -r scoutctl auth setup-token .",
+    ],
+)
+def test_a_command_that_only_mentions_scoutctl_is_not_listed(command: str) -> None:
+    rows = _rows((40, timedelta(hours=29), command))
+    assert bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "scoutctl auth setup-token",
+        "/opt/engine/.venv/bin/scoutctl auth sign-in --json",
+        "/usr/bin/python3 -I /opt/engine/.venv/bin/scoutctl auth login",
+        "/bin/bash /vault/scripts/scoutctl auth setup-token",
+        "python3 -m scout auth setup-token",
+        "/usr/bin/python3.12 -P -m scout.cli auth setup-token --stdin",
+    ],
+)
+def test_the_engine_started_any_usual_way_is_listed(command: str) -> None:
+    rows = _rows((41, timedelta(hours=29), command))
+    warnings, _ = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert len(warnings) == 1 and "pid 41" in warnings[0]
+
+
+def test_a_shell_wrapper_and_the_scoutctl_it_started_are_listed_once() -> None:
+    rows = [
+        ProcessRow(50, timedelta(hours=29), "/bin/bash /vault/scripts/scoutctl auth setup-token", ppid=1),
+        ProcessRow(51, timedelta(hours=29), "/v/.venv/bin/python /v/.venv/bin/scoutctl auth setup-token", ppid=50),
+    ]
+    warnings, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert notes == [] and len(warnings) == 1 and "pid 51" in warnings[0]
+
+
+def test_home_is_shortened_only_at_a_path_boundary() -> None:
+    home = Path("/made/up/jo")
+    rows = _rows((52, 3 * HOURS, "/made/up/joe/bin/scoutctl mcp serve --dir /made/up/jo --log /made/up/jo/x.log"))
+    _, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1, home=home)
+    assert "/made/up/joe/bin/scoutctl" in notes[0] and "~e/" not in notes[0]
+    assert "--dir ~ --log ~/x.log" in notes[0]
+
+
+# --- a `claude setup-token` left running with no scoutctl around it ----------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/opt/bin/claude setup-token",
+        "claude setup-token",
+        "/made/up/.local/share/claude/versions/2.1.337 setup-token",
+        "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js setup-token",
+    ],
+)
+def test_an_orphaned_claude_setup_token_is_listed(command: str) -> None:
+    rows = [ProcessRow(60, timedelta(hours=29), command, ppid=1)]
+    warnings, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert warnings == []
+    assert len(notes) == 1 and "pid 60" in notes[0] and "29 h" in notes[0] and "setup-token" in notes[0]
+
+
+def test_a_claude_setup_token_under_its_scoutctl_is_covered_by_the_scoutctl_line() -> None:
+    rows = [
+        ProcessRow(70, timedelta(hours=29), "/v/bin/scoutctl auth setup-token", ppid=1),
+        ProcessRow(71, timedelta(hours=29), "/opt/bin/claude setup-token", ppid=70),
+    ]
+    warnings, notes = bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1)
+    assert notes == [] and len(warnings) == 1 and "pid 70" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("command", "age"),
+    [
+        ("/opt/bin/claude setup-token", timedelta(minutes=20)),  # young: someone is signing in
+        ("claude -p please run claude setup-token for me", timedelta(hours=29)),  # a prompt that mentions it
+        ("/opt/bin/claude auth status", timedelta(hours=29)),
+    ],
+)
+def test_other_claude_processes_are_left_out(command: str, age: timedelta) -> None:
+    rows = [ProcessRow(80, age, command, ppid=1)]
+    assert bd._check_long_running_scoutctl(list_processes=lambda: rows, own_pid=1) == ([], [])
+
+
 def test_ps_that_fails_is_a_note_not_a_crash() -> None:
     warnings, notes = bd._check_long_running_scoutctl(list_processes=lambda: None, own_pid=1)
     assert warnings == [] and len(notes) == 1 and "couldn't list" in notes[0]
@@ -92,7 +186,12 @@ def test_listing_reads_ps_and_never_signals(monkeypatch: pytest.MonkeyPatch) -> 
 
     def fake_run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
-        out = "  101 1-02:00:00 /x/bin/scoutctl auth setup-token\n  garbage\n  9 soon /bin/sh\n  102 00:03 /bin/sh\n"
+        out = (
+            "  101 1 1-02:00:00 /x/bin/scoutctl auth setup-token\n"
+            "  garbage\n"
+            "  9 1 soon /bin/sh\n"
+            "  102 101 00:03 /bin/sh\n"
+        )
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     def no_kill(*_a: object) -> None:
@@ -103,9 +202,11 @@ def test_listing_reads_ps_and_never_signals(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(os, "killpg", no_kill)
     rows = bd._list_processes()
     assert calls and calls[0][0] == "ps"
-    assert rows == _rows(
-        (101, timedelta(days=1, hours=2), "/x/bin/scoutctl auth setup-token"), (102, timedelta(seconds=3), "/bin/sh")
-    )
+    assert rows == [
+        ProcessRow(101, timedelta(days=1, hours=2), "/x/bin/scoutctl auth setup-token", ppid=1),
+        ProcessRow(102, timedelta(seconds=3), "/bin/sh", ppid=101),
+    ]
+    assert "ppid=" in calls[0][-1]
     warnings, _ = bd._check_long_running_scoutctl(own_pid=1)
     assert len(warnings) == 1 and "pid 101" in warnings[0]
 

@@ -394,6 +394,125 @@ def test_a_terminal_already_gone_does_not_turn_the_stop_into_a_crash() -> None:
     claude_auth._say_quietly(gone, "stopped")
 
 
+# --- review of #1021 -------------------------------------------------------------------
+
+
+def test_a_tick_that_lands_as_the_block_ends_still_leaves_no_timer(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tick due just as the watch is taken down raised out of __exit__ before the timer was stopped."""
+
+    class LateTick(claude_auth.SetupWatch):
+        def __exit__(self, *exc: object) -> None:
+            self._deadline = 0.0  # due now
+            self._tick(signal.SIGALRM, None)  # the tick that lands as the block ends
+            super().__exit__(*exc)
+
+    monkeypatch.setattr(claude_auth, "SetupWatch", LateTick)
+    code = claude_auth.setup_token(
+        claude_auth.default_store(),
+        claude_bin="/opt/fake/claude",
+        interactive=True,
+        run=lambda _argv: 0,
+        read_secret=lambda _p: FAKE,
+        say=lambda _s: None,
+    )
+    assert code == 1
+    _no_alarm_left()
+    assert claude_auth.SetupWatch._active is None
+    assert claude_auth.store_piped(claude_auth.default_store(), lambda: FAKE, say=lambda _s: None) == 1
+    _no_alarm_left()
+
+
+def test_an_earlier_interval_timer_is_put_back() -> None:
+    fired: list[int] = []
+
+    def theirs(signum: int, _frame: object) -> None:
+        fired.append(signum)
+
+    previous = signal.signal(signal.SIGALRM, theirs)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 100.0, 7.0)
+        with claude_auth.SetupWatch(5.0):
+            time.sleep(0.2)
+        left, interval = signal.getitimer(signal.ITIMER_REAL)
+        assert 90.0 < left <= 100.0 and interval == 7.0
+        assert signal.getsignal(signal.SIGALRM) is theirs
+        assert fired == []
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    _no_alarm_left()
+
+
+def test_a_watch_off_the_main_thread_leaves_the_process_timer_alone() -> None:
+    import threading
+
+    signal.setitimer(signal.ITIMER_REAL, 100.0)
+    previous = signal.signal(signal.SIGALRM, lambda *_a: None)
+    try:
+        t = threading.Thread(target=lambda: claude_auth.SetupWatch(0.01).__enter__().disarm())
+        t.start()
+        t.join(5)
+        assert signal.getitimer(signal.ITIMER_REAL)[0] > 90.0
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    _no_alarm_left()
+
+
+@pytest.mark.parametrize("timeout", [float("inf"), float("nan"), 0.0, -5.0])
+def test_a_limit_that_isnt_a_finite_positive_number_is_refused(timeout: float) -> None:
+    with pytest.raises(ValueError):
+        claude_auth.SetupWatch(timeout)
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "-inf", "1e9", "0"])
+def test_the_cli_refuses_a_timeout_that_would_never_end(
+    home: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setattr(claude_auth, "setup_token", lambda *_a, **_k: pytest.fail("no setup with this --timeout"))
+    monkeypatch.setattr(claude_auth, "store_piped", lambda *_a, **_k: pytest.fail("no setup with this --timeout"))
+    result = runner.invoke(app, ["auth", "setup-token", "--stdin", "--timeout", value], input=FAKE + "\n")
+    assert result.exit_code == 2, result.output
+
+
+_GETPASS_ON_A_PTY = textwrap.dedent(
+    """
+    import os, pty, sys, termios
+    pid, master = pty.fork()
+    if pid == 0:
+        import getpass
+        from scout import claude_auth
+        try:
+            with claude_auth.SetupWatch(0.5):
+                getpass.getpass("Paste: ")
+            print("RESULT read", flush=True)
+        except claude_auth.SetupInterrupted as e:
+            echo = bool(termios.tcgetattr(0)[3] & termios.ECHO)
+            print("RESULT interrupted", e.reason, "echo", echo, flush=True)
+        os._exit(0)
+    out = b""
+    while True:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+    os.waitpid(pid, 0)
+    sys.stdout.write(out.decode(errors="replace"))
+    """
+)
+
+
+def test_real_getpass_on_a_terminal_is_interrupted_and_echo_comes_back(tmp_path: Path) -> None:
+    env = {**os.environ, "PYTHONPATH": str(ENGINE)}
+    done = subprocess.run(
+        [sys.executable, "-c", _GETPASS_ON_A_PTY], capture_output=True, text=True, env=env, timeout=30, check=False
+    )
+    assert "RESULT interrupted timeout echo True" in done.stdout, (done.stdout, done.stderr)
+
+
 def test_the_timeout_message_counts_minutes() -> None:
     assert "30 minutes" in claude_auth.SetupInterrupted("timeout").describe(1800)
     assert "1 minute " in claude_auth.SetupInterrupted("timeout").describe(5)
