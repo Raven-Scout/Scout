@@ -87,6 +87,11 @@ struct MainWindowViewGateTests {
         #expect(MainWindowView.briefingHomeRequest(after: .actionItems, current: 3) == 4)
         #expect(MainWindowView.briefingHomeRequest(after: .lab, current: 3) == 3)
     }
+
+    @Test func goingToMeetingsAsksItToShowTheList() {
+        #expect(MainWindowView.homeRequest(after: .meetings, for: .meetings, current: 2) == 3)
+        #expect(MainWindowView.homeRequest(after: .lab, for: .meetings, current: 2) == 2)
+    }
 }
 
 /// The detail column clears the status bar by what its inherited bottom inset leaves uncovered.

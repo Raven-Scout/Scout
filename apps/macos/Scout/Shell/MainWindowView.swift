@@ -4,6 +4,8 @@ struct MainWindowView: View {
     @State private var selection: SidebarItem
     /// Bumped when something asks for the Daily Briefing, so it closes the pages open over its list.
     @State private var briefingHome = 0
+    /// The same for Meetings.
+    @State private var meetingsHome = 0
     /// The status bar's height, as drawn (taller at larger text sizes).
     @State private var statusBarHeight = StatusBarView.minHeight
     /// The bottom safe area the detail column inherits from the split view (`statusBarClearance`).
@@ -136,7 +138,7 @@ struct MainWindowView: View {
         }
         .onChange(of: appState.requestedSidebar) { _, requested in
             guard let requested else { return }
-            briefingHome = Self.briefingHomeRequest(after: requested, current: briefingHome)
+            requestHome(requested)
             selection = requested
             appState.requestedSidebar = nil
         }
@@ -144,7 +146,7 @@ struct MainWindowView: View {
             // The Go menu can reopen a closed window with a page already
             // requested; `onChange` doesn't fire for a value set before appear.
             if let requested = appState.requestedSidebar {
-                briefingHome = Self.briefingHomeRequest(after: requested, current: briefingHome)
+                requestHome(requested)
                 selection = requested
                 appState.requestedSidebar = nil
             }
@@ -175,7 +177,17 @@ struct MainWindowView: View {
     /// A request for the Daily Briefing (the Go menu, a notification) asks it to show its list, closing
     /// any page open over it; a request for another page leaves the number as it is.
     nonisolated static func briefingHomeRequest(after request: SidebarItem, current: Int) -> Int {
-        request == .actionItems ? current + 1 : current
+        homeRequest(after: request, for: .actionItems, current: current)
+    }
+
+    /// The number a page watches: one more when `request` is that page, else as it was.
+    nonisolated static func homeRequest(after request: SidebarItem, for page: SidebarItem, current: Int) -> Int {
+        request == page ? current + 1 : current
+    }
+
+    private func requestHome(_ requested: SidebarItem) {
+        briefingHome = Self.briefingHomeRequest(after: requested, current: briefingHome)
+        meetingsHome = Self.homeRequest(after: requested, for: .meetings, current: meetingsHome)
     }
 
     @ViewBuilder
@@ -205,6 +217,15 @@ struct MainWindowView: View {
             .environmentObject(appState.displayProfileService)
             .environmentObject(appState.knowledgeBaseService)
             .environmentObject(appState.knowledgeBaseWriterBox)
+        case .meetings:
+            MeetingsView(scoutDirectory: appState.scoutDirectory, homeRequest: meetingsHome)
+                .environmentObject(appState.actionItemsDocumentService)
+                .environmentObject(appState.actionItemsWriterBox)
+                .environmentObject(appState.actionItemsEnvState)
+                .environmentObject(appState.displayProfileService)
+                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
+                .environmentObject(appState.knowledgeBaseService)
+                .environmentObject(appState.knowledgeBaseWriterBox)
         case .schedules:
             SchedulesView()
                 .environmentObject(appState.scheduleEditService)
@@ -232,10 +253,10 @@ struct MainWindowView: View {
 /// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
 /// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
-    case actionItems, sessions, lab, knowledgeBase, controlCenter, health, schedules, changes
+    case actionItems, meetings, sessions, lab, knowledgeBase, controlCenter, health, schedules, changes
 
     /// The sidebar's first group: the pages about the user's work.
-    static let workPages: [SidebarItem] = [.actionItems, .sessions, .lab, .knowledgeBase]
+    static let workPages: [SidebarItem] = [.actionItems, .meetings, .sessions, .lab, .knowledgeBase]
     /// The sidebar's second group: the pages about Scout itself.
     static let systemPages: [SidebarItem] = [.controlCenter, .health, .schedules, .changes]
 
@@ -246,6 +267,7 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
         case .health:        return "health"
         case .sessions:      return "sessions"
         case .actionItems:   return "briefing"
+        case .meetings:      return "meetings"
         case .schedules:     return "schedules"
         case .changes:       return "changes"
         case .lab:           return "lab"

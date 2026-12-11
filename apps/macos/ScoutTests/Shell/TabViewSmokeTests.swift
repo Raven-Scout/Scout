@@ -171,6 +171,21 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.vaultUndo))
     }
 
+    // MARK: - Meetings
+
+    @Test("the meetings page renders on an empty vault with the heading Meetings")
+    func meetingsRenders() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let nodes = await AccessibilityTree.nodes(
+            of: MeetingsView(scoutDirectory: vault.state.scoutDirectory, homeRequest: 0)
+                .environmentObject(vault.state.knowledgeBaseService)
+                .environmentObject(vault.state.knowledgeBaseWriterBox)
+                .environmentObject(vault.state.vaultUndo),
+            size: CGSize(width: 1280, height: 860))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.contains { $0.label == "Meetings" || $0.value == "Meetings" }, "heading missing:\n\(dump)")
+    }
+
     // MARK: - Lab
 
     /// Before its first read: the loading state, as the tab opens at launch.

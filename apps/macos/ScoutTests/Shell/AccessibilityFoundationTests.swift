@@ -101,14 +101,15 @@ struct AccessibilityFoundationTests {
         }
         // Settings isn't a page: it is the ⌘, window only (UI audit #10).
         #expect(!SidebarItem.allCases.map(\.title).contains("Settings"))
-        // Eight pages, keys 1…8: the Daily Briefing opens the list, Changes closes it.
-        #expect(SidebarItem.allCases.count == 8)
+        // Nine pages, keys 1 to 9: the Daily Briefing opens the list, Changes closes it.
+        #expect(SidebarItem.allCases.count == 9)
         #expect(SidebarItem.actionItems.goShortcutKey == "1")
+        #expect(SidebarItem.meetings.goShortcutKey == "2")
         #expect(SidebarItem.actionItems.title == "Daily Briefing")
         #expect(SidebarItem.controlCenter.title == "Control Center")
-        #expect(SidebarItem.lab.goShortcutKey == "3")
-        #expect(SidebarItem.knowledgeBase.goShortcutKey == "4")
-        #expect(SidebarItem.changes.goShortcutKey == "8")
+        #expect(SidebarItem.lab.goShortcutKey == "4")
+        #expect(SidebarItem.knowledgeBase.goShortcutKey == "5")
+        #expect(SidebarItem.changes.goShortcutKey == "9")
         #expect(SidebarItem.changes.title == "Changes")
         #expect(SidebarItem.changes.systemImage == "chart.xyaxis.line")
     }
@@ -127,18 +128,25 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
-    @Test("the Lab row replaces Research at ⌘3")
+    @Test("Meetings is the second page, at ⌘2")
+    func meetingsIsSecond() {
+        #expect(SidebarItem.workPages[1] == .meetings)
+        #expect(SidebarItem.meetings.title == "Meetings")
+        #expect(SidebarItem.meetings.accessibilityIdentifier == "sidebar-meetings")
+    }
+
+    @Test("the Lab row replaces Research at ⌘4")
     func labRowReplacesResearch() {
         #expect(SidebarItem.lab.title == "Lab")
         #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
-        #expect(SidebarItem.lab.goShortcutKey == "3")
+        #expect(SidebarItem.lab.goShortcutKey == "4")
         #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
         #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
         #expect(SidebarItem.lab.statusLabel == "lab")
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {
             switch item {
-            case .controlCenter, .health, .sessions, .actionItems, .schedules, .changes, .lab, .knowledgeBase:
+            case .controlCenter, .health, .sessions, .actionItems, .meetings, .schedules, .changes, .lab, .knowledgeBase:
                 break
             }
         }
