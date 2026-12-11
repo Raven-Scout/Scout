@@ -48,6 +48,24 @@ final class HeldRunner: ProcessRunner, @unchecked Sendable {
     }
 }
 
+/// A runner whose every call fails to start the process.
+final class CountingThrowingRunner: ProcessRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var callCount: Int { lock.withLock { count } }
+
+    func run(executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?) async throws -> ProcessResult {
+        lock.withLock { count += 1 }
+        throw ProcessLaunchError(executable: executable, underlying: CocoaError(.fileNoSuchFile))
+    }
+}
+
+/// A clock a test moves by hand.
+@MainActor
+final class HandClock {
+    var date = Date(timeIntervalSince1970: 1_800_000_000)
+}
+
 /// #938: a poller's timer tick never starts a second engine read while the previous one is still running.
 @MainActor
 @Suite("PollTick")
@@ -119,5 +137,54 @@ struct PollTickTests {
         await second.value
         #expect(runner.callCount == 2)
         #expect(!svc.isReading)
+    }
+
+    /// The process runner has no timeout: a read that never returns would stop the timer for good. Past three of its
+    /// intervals it counts as dead, and the next tick reads again.
+    @Test func aHungReadStopsBlockingTicksAfterThreeIntervals() async throws {
+        let runner = HeldRunner(stdout: "[]")
+        let svc = ScheduleService(scoutctl: URL(fileURLWithPath: "/usr/bin/scoutctl"), runner: runner)
+        let clock = HandClock()
+        svc.readGate.now = { clock.date }
+        #expect(svc.readGate.staleAfter == 180)
+        let hung = Task { await svc.refresh() }
+        try await runner.waitForCalls(1)
+        clock.date += 179
+        let tick = Task { await svc.tick() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(runner.callCount == 1)
+        clock.date += 1
+        let late = Task { await svc.tick() }
+        try await runner.waitForCalls(2)
+        #expect(runner.callCount == 2)
+        runner.release()
+        await hung.value
+        await tick.value
+        await late.value
+        #expect(!svc.isReading)
+    }
+
+    /// `start(interval:)` sets the cutoff from the interval it was given.
+    @Test func theCutoffFollowsTheInterval() {
+        let svc = ChangesService(
+            scoutctl: { nil }, runner: CountingThrowingRunner(),
+            logsDirectory: URL(fileURLWithPath: "/tmp/nonexistent-\(UUID().uuidString)"),
+            pendingDirectory: URL(fileURLWithPath: "/tmp/nonexistent-\(UUID().uuidString)"),
+            fileEvents: NoopFS())
+        #expect(svc.readGate.staleAfter == 900)
+        svc.start(interval: 10)
+        #expect(svc.readGate.staleAfter == 30)
+    }
+
+    /// A read that throws is over: the gate clears and the next tick reads.
+    @Test func aReadThatThrowsClearsTheGate() async {
+        let runner = CountingThrowingRunner()
+        let svc = RunLedgerService(scoutctl: URL(fileURLWithPath: "/usr/bin/false"), runner: runner,
+                                   logsDirectory: URL(fileURLWithPath: "/tmp/nonexistent-\(UUID().uuidString)"),
+                                   fileEvents: NoopFS())
+        await svc.refresh()
+        #expect(!svc.isReading)
+        await svc.tick()
+        #expect(runner.callCount == 2)
     }
 }

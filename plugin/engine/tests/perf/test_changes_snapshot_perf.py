@@ -30,7 +30,7 @@ import pytest
 from typer.testing import CliRunner
 
 from scout.changes import scan
-from scout.changes.snapshot import snapshot_document
+from scout.changes.snapshot import snapshot_reports
 from scout.cli import app
 from tests.perf import changes_vault
 
@@ -45,6 +45,21 @@ WARM_CEILING_S = 45.0
 # per rollback in the window. Never one per commit (the fixture has ~850).
 WARM_GIT_CALLS = 60
 OTHER_CEILING_S = 60.0
+
+
+def snapshot_document(vault: Path, env, *, now: datetime, since: datetime, limit: int, owner_vault: Path, cached: bool):
+    """The whole ``changes snapshot --json`` document, built as the CLI builds it."""
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.config import resolve_timezone
+
+    changes, engagement = snapshot_reports(
+        vault, env, now=now, since=since, limit=limit, owner_vault=owner_vault, cached=cached
+    )
+    digest = build_digest(
+        vault, env, now=now, tz=resolve_timezone(vault), owner_vault=owner_vault, changes=changes, engagement=engagement
+    )
+    return {"schema_version": SCHEMA_VERSION, "changes": changes, "engagement": engagement, "digest": digest}
 
 
 @pytest.fixture

@@ -434,6 +434,11 @@ def _reverts_of(trailers: dict[str, str], body: str) -> str | None:
     return f"chg-{m.group(1)[:12]}" if m else None
 
 
+def _may_roll_back(body: str) -> bool:
+    """Whether a commit's message names a change it undoes, so :func:`_rolls_back` has to look at it."""
+    return "reverts" in parse_trailers(body) or _REVERTS_BODY_RE.search(body) is not None
+
+
 # How deep :func:`_rolls_back` follows a chain of rollbacks of rollbacks; past it the commit is an ordinary edit.
 _ROLLBACK_DEPTH = 8
 
@@ -535,12 +540,11 @@ def _change_from_commit(
         return None
 
     def diff_of(path: str) -> str:
-        return _git(vault, "show", "--format=", sha, "--", path) or ""
+        # The diff as git stores it: no textconv or external diff from the vault's (run-writable) .gitattributes.
+        return _git(vault, "show", "--no-ext-diff", "--no-textconv", "--format=", sha, "--", path) or ""
 
     trailers = parse_trailers(body)
-    reverts = (
-        _rolls_back(vault, sha, trailers, body) if "reverts" in trailers or _REVERTS_BODY_RE.search(body) else None
-    )
+    reverts = _rolls_back(vault, sha, trailers, body) if _may_roll_back(body) else None
     kind = classify(paths, subject, diff_of, rollback=reverts is not None, lane=lane)
     if kind is None:
         return None
@@ -578,7 +582,9 @@ def derive(
 
     ``runs`` is the run-commit ledger (read here when not given). With ``cache`` (scout.changes.commit_cache), a
     commit's row is worked out once for each ledger lane it can have and kept: one git call says which commits
-    exist, and only commits the cache doesn't hold are read. The answer is the same as without it."""
+    exist, and only commits the cache doesn't hold are read. A rollback's verdict also depends on HEAD
+    (scout.changes.actions.restores asks whether its target is on it), so its row is kept against the HEAD it was
+    worked out on, and only when HEAD did not move meanwhile. The answer is the same as without it."""
     if cache is None:
         return _derive(vault, shas, runs)
     from scout.changes.commit_cache import MISSING
@@ -594,25 +600,59 @@ def derive(
         return _derive(vault, shas, runs)  # what git itself says of a sha that names something else
     runs = runs or _Runs(vault)
     keys: dict[str, str] = {}
-    todo: list[str] = []
+
+    def held(key: str) -> tuple[bool, Change | None]:
+        hit = cache.get("derive", key)
+        try:
+            if hit is not MISSING:
+                return True, None if hit is None else Change.from_row(hit)
+        except (AttributeError, TypeError, ValueError):  # a cached row this reader can't read: work it out again
+            pass
+        return False, None
+
+    missed: list[str] = []
     for sha in valid:
         if kinds[sha] == "missing":
             continue  # gone from the repository: None, as the uncached read's --ignore-missing leaves it
         keys[sha] = f"{sha}:{_lane_key(runs.get(sha))}"
-        hit = cache.get("derive", keys[sha])
-        try:
-            if hit is not MISSING:
-                out[sha] = None if hit is None else Change.from_row(hit)
-                continue
-        except (AttributeError, TypeError, ValueError):  # a cached row this reader can't read: work it out again
-            pass
-        todo.append(sha)
+        found, change = held(keys[sha])
+        if found:
+            out[sha] = change
+        else:
+            missed.append(sha)
+    if not missed:
+        return out
+    head = _head(vault)  # a commit not kept as it is may be a rollback kept against HEAD
+    todo: list[str] = []
+    for sha in missed:
+        found, change = held(f"{keys[sha]}@{head}") if head else (False, None)
+        if found:
+            out[sha] = change
+        else:
+            todo.append(sha)
     if todo:
-        got = _derive(vault, todo, runs, remember=lambda sha, row: cache.put("derive", keys[sha], row))
+        rollbacks: dict[str, dict | None] = {}
+
+        def remember(sha: str, row: dict | None, on_head: bool) -> None:
+            if on_head:
+                rollbacks[sha] = row
+            else:
+                cache.put("derive", keys[sha], row)
+
+        got = _derive(vault, todo, runs, remember=remember)
         if got is None:
             return None
         out.update(got)
+        if rollbacks and head and _head(vault) == head:
+            for sha, row in rollbacks.items():
+                cache.put("derive", f"{keys[sha]}@{head}", row)
     return out
+
+
+def _head(vault: Path) -> str | None:
+    """The commit HEAD names, or None (no commit yet, or git can't say)."""
+    head = (_git(vault, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") or "").strip()
+    return head if _FULL_SHA_RE.match(head) else None
 
 
 def _lane_key(run: RunCommit | None) -> str:
@@ -644,10 +684,10 @@ def _derive(
     shas: Sequence[str],
     runs: _Runs | None,
     *,
-    remember: Callable[[str, dict | None], None] | None = None,
+    remember: Callable[[str, dict | None, bool], None] | None = None,
 ) -> dict[str, Change | None] | None:
     """:func:`derive` without a cache. ``remember`` is told each commit's row (as a ledger row, or None) when every
-    git call behind it succeeded."""
+    git call behind it succeeded, and whether the row depends on HEAD (a rollback's verdict does)."""
     out: dict[str, Change | None] = {}
     valid = [s for s in dict.fromkeys(shas) if isinstance(s, str) and _FULL_SHA_RE.match(s)]
     out.update({s: None for s in dict.fromkeys(shas) if isinstance(s, str)})
@@ -676,11 +716,11 @@ def _derive(
             listed.add(sha)
             if remember is not None and _failures == before:
                 change = out[sha]
-                remember(sha, None if change is None else change.to_row())
+                remember(sha, None if change is None else change.to_row(), _may_roll_back(body))
         if remember is not None:
             for sha in valid[i : i + DERIVE_CHUNK]:
                 if sha not in listed:
-                    remember(sha, None)  # a merge (the read leaves merges out), or a commit that is gone
+                    remember(sha, None, False)  # a merge (the read leaves merges out), or a commit that is gone
     return out
 
 

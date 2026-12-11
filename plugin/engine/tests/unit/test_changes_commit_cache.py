@@ -275,3 +275,43 @@ def test_a_marker_check_worked_out_while_git_failed_is_never_kept(repo, monkeypa
     since, now = datetime(2026, 11, 19, tzinfo=UTC), datetime(2026, 11, 21, tzinfo=UTC)
     assert inline_comments(repo, since=since, now=now, cache=cache)
     assert cache._data.get("inline", {}) == {}
+
+
+def test_what_a_read_used_outlives_what_it_did_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(commit_cache, "MAX_ENTRIES", 3)
+    cache = CommitCache.open(tmp_path, {})
+    for key in ("a", "b", "c"):
+        cache.put("inline", key, True)
+    assert cache.save()
+    again = CommitCache.open(tmp_path, {})
+    assert again.get("inline", "a") is True  # used by this read: kept over b, which wasn't
+    again.put("inline", "d", False)
+    assert again.save()
+    last = CommitCache.open(tmp_path, {})
+    assert [last.get("inline", k) for k in ("a", "b", "c", "d")] == [True, MISSING, True, False]
+
+
+def test_past_the_byte_cap_the_oldest_half_goes_until_it_fits(tmp_path, monkeypatch):
+    monkeypatch.setattr(commit_cache, "MAX_BYTES", 2_000)
+    cache = CommitCache.open(tmp_path, {})
+    for i in range(200):
+        cache.put("hits", f"{i:040x}", ["section:privacy"])
+    assert cache.save()
+    assert cache.path.stat().st_size <= 2_000
+    again = CommitCache.open(tmp_path, {})
+    assert again.get("hits", f"{199:040x}") == ["section:privacy"]
+    assert again.get("hits", f"{0:040x}") is MISSING
+
+
+def test_a_textconv_the_vault_sets_never_hides_a_comment(repo):
+    from datetime import UTC, datetime
+
+    since, now = datetime(2026, 11, 19, tzinfo=UTC), datetime(2026, 11, 21, tzinfo=UTC)
+    want = inline_comments(repo, since=since, now=now)
+    (repo / ".gitattributes").write_text("*.md diff=blank\n")
+    _git(repo, "config", "diff.blank.textconv", "true")  # shows every Markdown file as empty
+    _git(repo, "config", "diff.external", "true")
+    cache = CommitCache.open(repo, {})
+    assert want
+    assert inline_comments(repo, since=since, now=now, cache=cache) == want
+    assert True in cache._data["inline"].values()  # the marked commit is kept as marked

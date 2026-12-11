@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from scout.changes.commit_cache import CommitCache
 from scout.changes.models import Signal
 from scout.changes.scan import scan_new
-from scout.changes.snapshot import snapshot_document
+from scout.changes.snapshot import snapshot_reports
 from scout.changes.store import append_signal, owner_dir, vault_key
 from scout.cli import app
 from scout.kb import hook_paths
@@ -24,7 +24,22 @@ from tests.perf import changes_vault
 pytestmark = pytest.mark.slow
 
 NOW = datetime(2026, 11, 30, 21, 0, tzinfo=UTC)
-DAYS = 40
+DAYS = 46  # day 44 holds a rollback
+
+
+def snapshot_document(vault: Path, env, *, now: datetime, since: datetime, limit: int, owner_vault: Path, cached: bool):
+    """The whole ``changes snapshot --json`` document, built as the CLI builds it."""
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.config import resolve_timezone
+
+    changes, engagement = snapshot_reports(
+        vault, env, now=now, since=since, limit=limit, owner_vault=owner_vault, cached=cached
+    )
+    digest = build_digest(
+        vault, env, now=now, tz=resolve_timezone(vault), owner_vault=owner_vault, changes=changes, engagement=engagement
+    )
+    return {"schema_version": SCHEMA_VERSION, "changes": changes, "engagement": engagement, "digest": digest}
 
 
 def _snap(vault: Path, now: datetime, *, cached: bool, owner: Path | None = None) -> str:
@@ -179,3 +194,29 @@ def test_the_cli_writes_the_cache_and_prints_the_document(vault):
     for args in (["changes", "--json"], ["engagement", "--json"]):
         r = CliRunner().invoke(app, args)
         assert r.exit_code == 0, r.output
+
+
+def test_a_history_rewrite_or_a_settings_change_stays_exact(vault):
+    from scout.changes.scan import derive
+    from scout.changes.settings import Settings, write_settings
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(vault), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    _snap(vault, NOW, cached=True)
+    rollback = git("log", "--format=%H", "--grep=roll back the night", "-n1")
+    assert rollback, "the fixture holds a rollback"
+    cache = CommitCache.open(vault, os.environ)
+    derive(vault, [rollback], cache=cache)
+    kept = [key for key in cache._data.get("derive", {}) if key.startswith(rollback)]
+    assert kept and all(key.endswith(f"@{git('rev-parse', 'HEAD')}") for key in kept)  # kept against HEAD only
+    # The owner resets to before the night the rollback undid: its target is no longer on HEAD.
+    target = git("log", "--format=%H", "--grep=tune the brain", "-n1", f"{rollback}^")
+    git("reset", "-q", "--hard", f"{target}^")
+    want = _snap(vault, NOW, cached=False)
+    assert _snap(vault, NOW, cached=True) == want
+    write_settings(Settings(review_days=7), os.environ)
+    want = _snap(vault, NOW, cached=False)
+    assert _snap(vault, NOW, cached=True) == want

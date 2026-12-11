@@ -29,8 +29,11 @@ from scout.changes import store
 
 SCHEMA = 1
 CACHE_DIR = "commit-cache"
-# Entries kept per kind; past it the oldest written go first. A year of a busy vault is a few thousand commits.
+# Entries kept per kind, and bytes in the whole file; past either, the entries used longest ago go first (a sha gone
+# from history, or out of every window a reader asks for, is never used again). A year of a busy vault is a few
+# thousand commits and well under a megabyte.
 MAX_ENTRIES = 20_000
+MAX_BYTES = 16 * 1024 * 1024
 # The modules whose reading of a commit is cached here: any change to one of them starts a new cache.
 _SOURCES = ("actions.py", "backstop.py", "commit_cache.py", "governance.py", "inline.py", "models.py", "scan.py")
 # What :meth:`CommitCache.get` returns for a key it doesn't hold (``None`` is a value it can hold).
@@ -61,6 +64,7 @@ class CommitCache:
     def __init__(self, path: Path | None, data: Mapping[str, Mapping[str, Any]] | None = None) -> None:
         self.path = path
         self._data: dict[str, dict[str, Any]] = {k: dict(v) for k, v in (data or {}).items()}
+        self._used: dict[str, set[str]] = {}
         self._dirty = False
 
     @classmethod
@@ -87,7 +91,10 @@ class CommitCache:
 
     def get(self, kind: str, key: str) -> Any:
         """The value stored for ``key``, or :data:`MISSING`."""
-        return self._data.get(kind, {}).get(key, MISSING)
+        value = self._data.get(kind, {}).get(key, MISSING)
+        if value is not MISSING:
+            self._used.setdefault(kind, set()).add(key)
+        return value
 
     def put(self, kind: str, key: str, value: Any) -> None:
         bucket = self._data.setdefault(kind, {})
@@ -102,28 +109,38 @@ class CommitCache:
             return True
         if self.path is None:
             return False
-        entries = {}
+        entries: dict[str, list[str]] = {}
         for kind, bucket in self._data.items():
-            keys = list(bucket)[-MAX_ENTRIES:]
-            entries[kind] = {k: bucket[k] for k in keys}
+            used = self._used.get(kind, set())
+            # Oldest first: what this read didn't use, then what it did (each in the order it was written).
+            entries[kind] = ([k for k in bucket if k not in used] + [k for k in bucket if k in used])[-MAX_ENTRIES:]
+        doc = self._doc(entries)
+        while len(doc) > MAX_BYTES and any(entries.values()):
+            entries = {kind: keys[len(keys) // 2 :] if len(keys) > 1 else [] for kind, keys in entries.items()}
+            doc = self._doc(entries)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
             return False
-        saved = _write(self.path, {"schema": SCHEMA, "code": code_fingerprint(), "entries": entries})
+        saved = _write(self.path, doc)
         self._dirty = not saved
         return saved
 
+    def _doc(self, entries: Mapping[str, list[str]]) -> str:
+        """The file's text for ``entries`` (keys per kind, oldest first: the order the size caps drop them in)."""
+        kept = {kind: {k: self._data[kind][k] for k in keys} for kind, keys in entries.items()}
+        return json.dumps({"schema": SCHEMA, "code": code_fingerprint(), "entries": kept}, separators=(",", ":")) + "\n"
 
-def _write(path: Path, doc: dict[str, Any]) -> bool:
-    """Atomic 0600 write without sorting keys (insertion order is the age order the size cap uses)."""
+
+def _write(path: Path, text: str) -> bool:
+    """Atomic 0600 write of ``text``."""
     import tempfile
 
     tmp = None
     try:
         fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(doc, separators=(",", ":")) + "\n")
+            f.write(text)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except OSError:

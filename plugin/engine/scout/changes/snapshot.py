@@ -1,10 +1,10 @@
-"""``scoutctl changes snapshot --json``: the three documents the app's Changes tab reads, built in one process (#938).
+"""The two reports behind ``scoutctl changes snapshot --json``, built in one process (#938).
 
-``changes`` and ``engagement`` are what ``changes --json`` and ``engagement --json`` give, and the ``digest`` is built
-from those two rather than read again. What each commit alone says is kept between calls in the owner store
-(scout.changes.commit_cache), so a call works out only the commits that are new since the last one, and the vault's
-inline comments are listed once for both reports. The cache never changes a byte of the document: ``cached=False``
-builds it the long way, and the tests hold the two equal."""
+``changes`` and ``engagement`` are what ``changes --json`` and ``engagement --json`` give; the CLI builds the
+``digest`` from them (only the CLI reads the digest: tests/unit/test_digest_outbound_guard.py). What each commit
+alone says is kept between calls in the owner store (scout.changes.commit_cache), so a call works out only the
+commits that are new since the last one, and the vault's inline comments are listed once for both reports. The cache
+never changes a byte of either report: ``cached=False`` builds them the long way, and the tests hold the two equal."""
 
 from __future__ import annotations
 
@@ -13,10 +13,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scout.changes.models import SCHEMA_VERSION
 
-
-def snapshot_document(
+def snapshot_reports(
     vault: Path,
     env: Mapping[str, str],
     *,
@@ -25,11 +23,10 @@ def snapshot_document(
     limit: int,
     owner_vault: Path,
     cached: bool = True,
-) -> dict[str, Any]:
-    """The snapshot for ``vault``. ``owner_vault`` is the installed vault (owner rows and engagement are keyed to
-    it). ``cached=False`` reads and writes no commit cache and lists inline comments once per report."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(changes, engagement)`` for ``vault``. ``owner_vault`` is the installed vault (owner rows and engagement
+    are keyed to it). ``cached=False`` reads and writes no commit cache and lists inline comments once per report."""
     from scout.changes.commit_cache import CommitCache
-    from scout.changes.digest import build_digest
     from scout.changes.inline import InlineSource
     from scout.changes.report import changes_report, engagement_report
     from scout.changes.settings import read_settings
@@ -58,10 +55,9 @@ def snapshot_document(
         cache=cache if same else None,
         inline=inline if same else None,
     )
-    digest = build_digest(vault, env, now=now, tz=tz, owner_vault=owner_vault, changes=changes, engagement=engagement)
     if cache is not None:
         cache.save()
-    return {"schema_version": SCHEMA_VERSION, "changes": changes, "engagement": engagement, "digest": digest}
+    return changes, engagement
 
 
-__all__ = ["snapshot_document"]
+__all__ = ["snapshot_reports"]

@@ -862,8 +862,11 @@ def cli_changes_snapshot(
     del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
     import os
 
-    from scout.changes.snapshot import snapshot_document
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.changes.snapshot import snapshot_reports
     from scout.changes.vault import installed_vault
+    from scout.config import resolve_timezone
 
     def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
         try:
@@ -871,7 +874,17 @@ def cli_changes_snapshot(
         except ValueError as e:  # no home directory to find the installed vault from
             typer.echo(f"scoutctl changes snapshot: {e}", err=True)
             raise typer.Exit(code=2) from None
-        return snapshot_document(vault, os.environ, now=now, since=cutoff, limit=limit, owner_vault=owner)
+        changes, engagement = snapshot_reports(vault, os.environ, now=now, since=cutoff, limit=limit, owner_vault=owner)
+        digest = build_digest(
+            vault,
+            os.environ,
+            now=now,
+            tz=resolve_timezone(vault),
+            owner_vault=owner,
+            changes=changes,
+            engagement=engagement,
+        )
+        return {"schema_version": SCHEMA_VERSION, "changes": changes, "engagement": engagement, "digest": digest}
 
     _changes_document("changes snapshot", since, build)
 
