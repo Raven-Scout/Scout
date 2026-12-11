@@ -741,7 +741,7 @@ struct MeetingFileEditorTests {
         #expect(disk.prep.map(\.body) == ["- first", "- second", "- a"])
     }
 
-    @Test func aPartDrawnBeforeACleanReloadOpensWhereItIsNow() async throws {
+    @Test func aPartDrawnBeforeACleanReloadIsRefused() async throws {
         let vault = try MeetingVault(), gate = IdleGate()
         let editor = makeEditor(vault, gate: gate)
         let drawn = editor.file.prep
@@ -749,14 +749,115 @@ struct MeetingFileEditorTests {
             of: "## Prep\n\n", with: "## Prep\n\n### Added by a run\n- New\n\n"))
         editor.checkDisk()
         #expect(editor.file.prep.count == 5)
+        #expect(!editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == nil)
+        #expect(editor.notice == "That section changed. Try again.")
+    }
+
+    @Test func twinsMadeEqualByTypingOpenTheOneClicked() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Ask\n- x\n\n### Ask\n\n## Notes\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(drawn.map(\.body) == ["- x", ""])
+        #expect(editor.beginEdit(of: drawn[0]))
+        editor.type("")
         #expect(editor.beginEdit(of: drawn[1]))
-        #expect(editor.editing == .part(2))
-        editor.type("- Book the room")
+        #expect(editor.editing == .part(1))
+        editor.type("- b")
+        await editor.flush()
+        #expect(MeetingFile(text: vault.disk() ?? "").prep.map(\.body) == ["", "- b"])
+    }
+
+    @Test func twinsMadeEqualTheOtherWayOpenTheOneClicked() async throws {
+        let text = "# Weekly\n\n## Prep\n\n### Ask\n\n### Ask\n- x\n\n## Notes\n"
+        let vault = try MeetingVault(text: text), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(drawn.map(\.body) == ["", "- x"])
+        #expect(editor.beginEdit(of: drawn[0]))
+        editor.type("- x")
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        editor.type("- x\n- b")
+        await editor.flush()
+        #expect(MeetingFile(text: vault.disk() ?? "").prep.map(\.body) == ["- x", "- x\n- b"])
+    }
+
+    @Test func aPartAboveTheOpenOneOpens() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(editor.beginEdit(of: drawn[2]))
+        editor.type("- a\n### Below\n- c")
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        editor.type("- above")
         await editor.flush()
         let disk = MeetingFile(text: vault.disk() ?? "")
-        #expect(disk.prep[0].heading == "Added by a run")
-        #expect(disk.prep[2].heading == "Open Action Items from Last Session")
-        #expect(disk.prep[2].body == "- Book the room")
+        #expect(disk.prep[1].body == "- above")
+        #expect(disk.prep[2].body == "- a")
+        #expect(disk.prep[3].heading == "Below")
+    }
+
+    @Test func reclickingTheOpenBoxKeepsIt() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(editor.beginEdit(of: drawn[1]))
+        editor.type("- Book")
+        #expect(editor.beginEdit(of: drawn[1]))
+        #expect(editor.editing == .part(1))
+        #expect(editor.notice == nil)
+        #expect(editor.type("- Book the room"))
+        await editor.flush()
+        #expect(MeetingFile(text: vault.disk() ?? "").prep[1].body == "- Book the room")
+    }
+
+    @Test func aHeldDraftAgainstOtherBytesOfTheSameTextIsAConflict() throws {
+        let nfc = MeetingFileTests.template.replacingOccurrences(of: "- Release plan", with: "- Release plan at the caf\u{E9}")
+        let nfd = nfc.decomposedStringWithCanonicalMapping
+        #expect(nfc == nfd)
+        #expect(!nfc.utf8.elementsEqual(nfd.utf8))
+        let vault = try MeetingVault(text: nfd), gate = IdleGate()
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_765_000_000)],
+                                              ofItemAtPath: vault.url.path)
+        let drafts = KBDraftStore()
+        drafts.update(KBDraft(text: nfc + "\nMine\n", originalText: nfc, baselineContents: nfc,
+                              baselineDate: GuardedFileWrite.fsModificationDate(vault.url)), for: vault.url)
+        let editor = makeEditor(vault, drafts: drafts, gate: gate)
+        #expect(editor.status == .changedOnDisk)
+    }
+
+    @Test func reloadClearsTheNotice() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        #expect(!editor.beginEdit(of: MeetingFile.PrepPart(heading: "Nope", lines: 3..<4, body: "- nope")))
+        #expect(editor.notice != nil)
+        await editor.reload()
+        #expect(editor.notice == nil)
+    }
+
+    @Test func anEditorThatCannotOpenSaysNothingMisleading() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        let editor = makeEditor(vault, gate: gate)
+        let drawn = editor.file.prep
+        #expect(editor.beginNotesEdit())
+        editor.type("Mine")
+        try vault.externalWrite(runsRewrite)
+        editor.checkDisk()
+        #expect(editor.status == .changedOnDisk)
+        #expect(!editor.beginEdit(of: drawn[1]))
+        #expect(editor.notice == nil)
+
+        let missing = makeEditor(try MeetingVault(text: nil), gate: gate)
+        #expect(!missing.beginEdit(of: drawn[1]))
+        #expect(missing.notice == nil)
+
+        let readOnly = makeEditor(try MeetingVault(text: "---\n# Weekly\n\n### Ask\n- a\n"), gate: gate)
+        #expect(readOnly.isReadOnly)
+        #expect(!readOnly.beginEdit(of: MeetingFile.PrepPart(heading: "Ask", lines: 4..<5, body: "- a")))
+        #expect(readOnly.notice == nil)
     }
 
     @Test func aRunDeletingTheFileUnderUnsavedTextIsAConflict() async throws {
