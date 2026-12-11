@@ -392,10 +392,13 @@ struct KBEditorView: View {
             Menu {
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
             } label: {
-                Image(systemName: "ellipsis.circle").font(DS.font(.headline)).foregroundStyle(DS.Ink.p3)
+                // Named by its label's title, not `accessibilityLabel`: on
+                // macOS 27 that modifier left the menu button reading the
+                // symbol's own name ("More") as its label.
+                Label("Note actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    .font(DS.font(.headline)).foregroundStyle(DS.Ink.p3)
             }
             .menuStyle(.borderlessButton).frame(width: 28)
-            .accessibilityLabel("Note actions")
         }
         .fixedSize()
     }

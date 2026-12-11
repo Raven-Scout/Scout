@@ -57,7 +57,11 @@ struct MarkdownBodyView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, CGFloat(task.depth) * 16)
+                // The task's text is spelled out as the label: on macOS 27
+                // selectable text adds nothing to a combined label, so a row
+                // read "Not done" and nothing else.
                 .accessibilityElement(children: .combine)
+                .accessibilityLabel(Self.plainText(task.text))
                 .accessibilityValue(task.checked ? "Done" : "Not done")
             }
         }
@@ -88,19 +92,30 @@ struct MarkdownBodyView: View {
             .textSelection(.enabled)
         }
         .fixedSize(horizontal: false, vertical: true)
-        // Combine title and body, then say what the block is in front of them:
-        // the plain `accessibilityLabel(_:)` would replace the body.
+        // One element that says what the block is, then its title and body,
+        // spelled out rather than taken from the combined texts: on macOS 27
+        // selectable text adds nothing to a combined label, so VoiceOver read
+        // "Warning: " and nothing after it.
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(content: { label in
-            Text(Self.accessibilityPrefix(kind: kind))
-            label
-        })
+        .accessibilityLabel(Self.accessibilityLabel(kind: kind, title: title, text: text))
     }
 
     /// What VoiceOver says before a quote's text: "Warning: " for a callout
     /// (its title follows), "Quote: " for a plain quote.
     nonisolated static func accessibilityPrefix(kind: String?) -> String {
         (kind == nil ? "Quote" : calloutLabel(kind)) + ": "
+    }
+
+    /// What VoiceOver reads for a quote or callout: its kind, then its
+    /// title and its text as they read on screen (no markdown).
+    static func accessibilityLabel(kind: String?, title: String?, text: String) -> String {
+        let parts = [title ?? "", text].filter { !$0.isEmpty }.map(plainText)
+        return accessibilityPrefix(kind: kind) + parts.joined(separator: ", ")
+    }
+
+    /// Inline markdown as it reads on screen: no `**`, `_` or `[[ ]]`.
+    static func plainText(_ markdown: String) -> String {
+        String(InlineMarkdownText.attributedString(for: markdown).characters)
     }
 
     /// Warnings read amber, dangers red, tips green; anything else, and a
