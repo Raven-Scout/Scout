@@ -27,7 +27,7 @@ final class MeetingFileEditor {
         case failed(String)
     }
 
-    /// The live box: the Prep part at this index of `file.prep` when the edit opened, or the Notes.
+    /// The live box: the Prep part at this index of `file.prep` (the parse the edit opened on), or the Notes.
     enum Editing: Equatable {
         case part(Int)
         case notes
@@ -42,6 +42,9 @@ final class MeetingFileEditor {
     /// not a stale text: a body that would leave a `---` line first in the file, which would turn the text
     /// below it into hidden frontmatter.
     nonisolated static let refusedNotice = "A meeting file cannot start with a line of three dashes."
+    /// The part the page drew is not in the file any more (text typed into the box above moved or removed it,
+    /// or a run rewrote the file).
+    nonisolated static let partChangedNotice = "That section changed. Try again."
 
     /// The file, symlinks resolved as the Knowledge Base tree's URLs are, so both pages key one draft per file.
     let fileURL: URL
@@ -56,8 +59,9 @@ final class MeetingFileEditor {
     private(set) var file = MeetingFile(text: "")
     private(set) var status: Status = .loading
     private(set) var editing: Editing?
-    /// A change the open box could not take (`refusedNotice`); cleared by the next change it takes or the next
-    /// edit that opens. Apart from `status`, so a save landing meanwhile does not wipe it.
+    /// A change the open box could not take (`refusedNotice`), or a part that could not be opened
+    /// (`partChangedNotice`); cleared by the next change taken, the next edit that opens, `load` and `reload`.
+    /// Apart from `status`, so a save landing meanwhile does not wipe it.
     private(set) var notice: String?
     /// Called with each save's change, for the page's undo (`VaultUndoController.register`).
     @ObservationIgnored var onSaved: ((VaultChange?) -> Void)?
@@ -71,8 +75,6 @@ final class MeetingFileEditor {
     private var baselineDate: Date?
     /// The file exists but could not be read: nothing opens, so nothing can be saved over it.
     private var unreadable = false
-    /// The file is missing and the store holds an unsaved draft for it that this editor has not shown.
-    private var holdsUnshownDraft = false
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private var idleGeneration = 0
@@ -95,6 +97,11 @@ final class MeetingFileEditor {
 
     /// Unsaved text: typed and not saved, or a held draft for a file that is missing.
     var isDirty: Bool { holdsUnshownDraft || currentDraft.isDirty }
+
+    /// The file is missing and the store holds an unsaved draft for it that this editor has not shown.
+    private var holdsUnshownDraft: Bool {
+        status == .missing && drafts.draft(for: fileURL)?.isDirty == true
+    }
     var isReadOnly: Bool { file.isReadOnly }
 
     private var currentDraft: KBDraft {
@@ -113,6 +120,9 @@ final class MeetingFileEditor {
     /// When the flush does not land (a failed write, a run wrote meanwhile, the file is missing under a held
     /// draft) the text is kept and the status says why.
     func reload() async {
+        notice = nil
+        // Missing: whatever is on disk now (and a held draft, which wins) is what there is to read.
+        if status == .missing { load(); return }
         if status != .changedOnDisk {
             await flush()
             guard !isDirty, status != .changedOnDisk else { return }
@@ -134,7 +144,7 @@ final class MeetingFileEditor {
         closeSession()
         cancelIdle()
         unreadable = false
-        holdsUnshownDraft = false
+        notice = nil
         let exists = FileManager.default.fileExists(atPath: fileURL.path)
         let diskText = try? String(contentsOf: fileURL, encoding: .utf8)
         let diskDate = GuardedFileWrite.fsModificationDate(fileURL)
@@ -142,7 +152,6 @@ final class MeetingFileEditor {
         // it loads when the file is back) rather than recreate a file a run removed.
         guard exists else {
             set(KBDraft.fromDisk(nil, date: nil))
-            holdsUnshownDraft = stashed?.isDirty == true
             status = .missing
             return
         }
@@ -156,13 +165,18 @@ final class MeetingFileEditor {
             status = .saved
             guard restored else { return }
             // A held draft may predate a run's write: compare the content, not only the mtime.
-            if diskText != loaded.baselineContents {
+            if !Self.sameBytes(diskText, loaded.baselineContents) {
                 status = .changedOnDisk
             } else {
                 baselineDate = diskDate
                 scheduleSave()
             }
         }
+    }
+
+    private static func sameBytes(_ one: String?, _ other: String?) -> Bool {
+        guard let one, let other else { return one == nil && other == nil }
+        return one.utf8.elementsEqual(other.utf8)
     }
 
     private func set(_ draft: KBDraft) {
@@ -175,20 +189,45 @@ final class MeetingFileEditor {
 
     // MARK: - Editing
 
-    /// Ends any open edit (reparsing `file`), then opens one on `file.prep[index]`. The page names a box by its
-    /// position, so it never holds a part whose lines the reparse moved. False (nothing opened) while loading,
-    /// missing or changed on disk, for a read-only file, or for an index out of range.
-    func beginEdit(ofPart index: Int) -> Bool {
+    /// Opens an edit on `part`, the Prep part the page drew (from `file`, which is the parse of the edit open
+    /// when the page drew it). Ends any open edit first, which reparses `file`; then `part` is found in the new
+    /// parse by its heading and body (lines are left out: text typed above may have moved them). With one
+    /// match it opens; with several (two empty parts under one heading) the one at the same position among
+    /// the matches as `part` had; with none, nothing opens and `notice` says so. On true, the page fills the
+    /// box from `file.prep[index]` (`editing`), never from its own copy of `part`. False also while loading,
+    /// missing or changed on disk, and for a read-only file. Asked for the part already open, it stays open.
+    func beginEdit(of part: MeetingFile.PrepPart) -> Bool {
+        if case .part(let open) = editing, file.prep.indices.contains(open), file.prep[open] == part { return true }
+        let drawn = file.prep.filter { Self.same($0, part) }
+        let position = drawn.firstIndex { $0.lines == part.lines }
         endEdit()
-        guard canOpen, file.prep.indices.contains(index),
-              let edit = MeetingFile.PartEdit(part: file.prep[index], in: text) else { return false }
+        guard canOpen else { return false }
+        let matches = file.prep.indices.filter { Self.same(file.prep[$0], part) }
+        let index: Int?
+        if matches.count == 1 {
+            index = matches[0]
+        } else if let position, matches.indices.contains(position) {
+            index = matches[position]
+        } else {
+            index = nil
+        }
+        guard let index, let edit = MeetingFile.PartEdit(part: file.prep[index], in: text) else {
+            notice = Self.partChangedNotice
+            return false
+        }
         session = .part(edit)
         editing = .part(index)
         notice = nil
         return true
     }
 
-    /// Ends any open edit, then opens one on the Notes. False as for `beginEdit(ofPart:)`.
+    /// The same part, wherever its lines are: heading and body, byte for byte.
+    private static func same(_ one: MeetingFile.PrepPart, _ other: MeetingFile.PrepPart) -> Bool {
+        sameBytes(one.heading, other.heading) && sameBytes(one.body, other.body)
+    }
+
+    /// Ends any open edit, then opens one on the Notes. False while loading, missing or changed on disk, and for
+    /// a read-only file.
     func beginNotesEdit() -> Bool {
         endEdit()
         guard canOpen, let edit = MeetingFile.NotesEdit.open(in: text) else { return false }
@@ -306,14 +345,16 @@ final class MeetingFileEditor {
         performSave(baseline: baseline)
     }
 
-    private func performSave(baseline captured: String?) {
+    /// `overwrite`: the user chose to write over what is on disk, so a file a run removed comes back.
+    private func performSave(baseline captured: String?, overwrite: Bool = false) {
         let contents = text
         status = .saving
         saveTask = Task { [self, writer, fileURL, label] in
             var failure: String?
             do {
                 let change = try await writer.save(fileURL: fileURL, contents: contents,
-                                                   baselineContents: captured, label: label)
+                                                   baselineContents: captured, label: label,
+                                                   missingIsConflict: !overwrite)
                 markSaved(contents)
                 onSaved?(change)
             } catch KBWriterError.conflict {
@@ -353,7 +394,9 @@ final class MeetingFileEditor {
     // MARK: - Changes on disk
 
     /// The Knowledge Base page's check (`KBEditorView.externalChange`): the mtime moved and the text differs ->
-    /// clean: reload; dirty: `changedOnDisk`. A missing file that is back loads as `load()` does.
+    /// clean: reload; dirty: `changedOnDisk`. A missing file that is back loads as `load()` does. A file a run
+    /// removed: clean, `missing`; dirty, `changedOnDisk` (text and draft kept; `.overwrite` writes it back,
+    /// `.reload` goes to `missing`).
     func checkDisk() {
         guard saveTask == nil else { return }
         switch status {
@@ -363,7 +406,15 @@ final class MeetingFileEditor {
             return
         default: break
         }
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            if isDirty {
+                cancelIdle()
+                status = .changedOnDisk
+            } else {
+                replaceText(stashed: nil)
+            }
+            return
+        }
         if unreadable {
             if (try? String(contentsOf: fileURL, encoding: .utf8)) != nil { replaceText(stashed: nil) }
             return
@@ -390,7 +441,7 @@ final class MeetingFileEditor {
             guard status == .changedOnDisk else { return }
             cancelIdle()
             await waitForSave()
-            performSave(baseline: try? String(contentsOf: fileURL, encoding: .utf8))
+            performSave(baseline: try? String(contentsOf: fileURL, encoding: .utf8), overwrite: true)
             await waitForSave()
         case .keepEditing:
             break

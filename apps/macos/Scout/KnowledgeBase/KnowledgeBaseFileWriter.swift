@@ -74,12 +74,16 @@ actor KnowledgeBaseFileWriter {
     /// Returns the bytes before and after for undo (nil for an unchanged save).
     /// A `.commitFailed` error still means the file was written; the change
     /// is then not undoable from the app.
+    ///
+    /// `missingIsConflict`: a file gone from disk under a non-nil baseline is a
+    /// `.conflict` (a run deleted it), not a write that brings it back.
     @discardableResult
     func save(
         fileURL: URL,
         contents: String,
         baselineContents: String?,
-        label: String
+        label: String,
+        missingIsConflict: Bool = false
     ) async throws -> VaultChange? {
         try ensureWritable(fileURL)
         let previous = tail
@@ -87,7 +91,8 @@ actor KnowledgeBaseFileWriter {
             _ = await previous?.value
             return try await Self.performSave(
                 fileURL: fileURL, contents: contents, baselineContents: baselineContents,
-                label: label, scoutDirectory: scoutDirectory, gitService: gitService)
+                label: label, missingIsConflict: missingIsConflict,
+                scoutDirectory: scoutDirectory, gitService: gitService)
         }
         tail = Task { _ = try? await task.value }
         return try await task.value
@@ -226,6 +231,7 @@ actor KnowledgeBaseFileWriter {
 
     private static func performSave(
         fileURL: URL, contents: String, baselineContents: String?, label: String,
+        missingIsConflict: Bool = false,
         scoutDirectory: URL, gitService: GitServiceProtocol?
     ) async throws -> VaultChange? {
         // Conflict check: the bytes on disk must still be exactly what the
@@ -237,6 +243,9 @@ actor KnowledgeBaseFileWriter {
         do { onDisk = try FileSnapshot.capture(fileURL).data }
         catch { throw KBWriterError.conflict(file: fileURL.lastPathComponent) }
         if let onDisk, !Self.bytes(onDisk, match: baselineContents) {
+            throw KBWriterError.conflict(file: fileURL.lastPathComponent)
+        }
+        if onDisk == nil, baselineContents != nil, missingIsConflict {
             throw KBWriterError.conflict(file: fileURL.lastPathComponent)
         }
         // Keep a UTF-8 byte-order mark the file had: the editor's text was
