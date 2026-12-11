@@ -52,8 +52,9 @@ struct ActionItemRowTests {
         #expect(ActionItemRow.tap(selecting: true) == .toggleSelection)
     }
 
-    private func rowText(_ changes: [String: DayChange], body: String = "", day: Date? = nil,
-                         spaces: [String: String] = [:], spaceOptions: [String] = []) async throws -> String {
+    private func rowNodes(_ changes: [String: DayChange], body: String = "", day: Date? = nil,
+                         spaces: [String: String] = [:], spaceOptions: [String] = [],
+                         workstreamName: String? = nil) async throws -> [AccessibilityTree.Node] {
         let text = "# Day\n## 🟡 To Do\n- [ ] [#XI7391] Review the draft" + body
         let doc = try ActionItemsParser.parse(text: text,
             sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-08.md"), sourceBytes: text.utf8.count)
@@ -61,10 +62,19 @@ struct ActionItemRowTests {
         let nodes = await AccessibilityTree.nodes(of:
             ActionItemRow(task: task, kind: .todo, displayedDate: SmokeFixtures.day,
                           scoutDirectory: URL(fileURLWithPath: "/tmp"), selection: nil,
+                          workstreamName: workstreamName,
                           onOp: { _ in }, open: {})
                 .environment(\.briefingRowFacts, BriefingRowFacts(changes: changes, day: day, spaces: spaces, spaceOptions: spaceOptions))
                 .environment(\.calendar, BriefingNoteWindow.calendar)
                 .environment(\.locale, Locale(identifier: "en_US")))
+        return nodes
+    }
+
+    private func rowText(_ changes: [String: DayChange], body: String = "", day: Date? = nil,
+                         spaces: [String: String] = [:], spaceOptions: [String] = [],
+                         workstreamName: String? = nil) async throws -> String {
+        let nodes = try await rowNodes(changes, body: body, day: day, spaces: spaces,
+                                       spaceOptions: spaceOptions, workstreamName: workstreamName)
         return nodes.map { $0.label + " " + $0.value }.joined(separator: "\n")
     }
 
@@ -98,6 +108,7 @@ extension ActionItemRowTests {
     @Test func aRowShowsItsExplicitSpace() async throws {
         let text = try await rowText([:], spaces: ["XI7391": "svj"], spaceOptions: ["svj"])
         #expect(text.contains("Space Svj"))
+        #expect(!text.contains("#XI7391"), "The action-item tag belongs in the agent bar, not the meta line")
     }
 
     @Test func aRowWithoutSpaceHasNoChip() async throws {
@@ -119,5 +130,72 @@ extension ActionItemRowTests {
             FilterChipsView(filter: .constant(.default))
                 .environment(\.briefingRowFacts, BriefingRowFacts(spaceOptions: ["svj"])))
         #expect(!single.shows("All spaces"))
+    }
+}
+
+extension ActionItemRowTests {
+    @Test func metaFactsFollowPrototypeOrderWithEachFactMissing() async throws {
+        let day = BriefingNoteWindow.calendar.date(from: DateComponents(year: 2026, month: 12, day: 11))!
+        let labels = ["Space Work", "Release train", "Due Fri 18 Dec", "New today"]
+        for missing in -1..<4 {
+            let text = try await rowText(missing == 3 ? [:] : ["XI7391": .new],
+                body: (missing == 2 ? "" : " \u{2014} due 2026-12-18")
+                    + (missing == 1 ? "" : "\n  - Topic: #IOTA"), day: day,
+                spaces: missing == 0 ? [:] : ["XI7391": "work"],
+                workstreamName: "Release train")
+            var previous = text.startIndex
+            for (index, label) in labels.enumerated() {
+                if index == missing {
+                    #expect(!text.contains(label))
+                } else {
+                    let range = try #require(text.range(of: label))
+                    #expect(range.lowerBound >= previous, "Meta out of order: \(text)")
+                    previous = range.upperBound
+                }
+            }
+            #expect(!text.contains("#XI7391"))
+            #expect(!text.contains(" · "))
+        }
+    }
+
+    @Test func aWorkstreamNameWinsAndItsTagIsTheFallback() async throws {
+        let named = try await rowText([:], body: "\n  - Topic: #IOTA", workstreamName: "Release train")
+        #expect(named.contains("Release train"))
+        #expect(!named.contains("#IOTA"))
+        let fallback = try await rowText([:], body: "\n  - Topic: #IOTA")
+        #expect(fallback.contains("#IOTA"))
+    }
+
+    @Test func referenceKindsRenderTheirGlyphs() async throws {
+        let text = try await rowText([:], body: "\n  - Refs: [[people/priya|Priya]] · [[work/notes/review|Review note]] · PROJ-1234 · https://github.com/example-org/repo/pull/12 · https://acme-co.slack.com/archives/C0123456789/p1700000000000000 · #IOTA · a link · https://example.com/review")
+        for label in ["@ Priya", "▤ Review note", "◆ Linear", "⑂ 1 PR", "# Slack", "↔ #IOTA", "· a link", "↗ example.com"] {
+            #expect(text.contains(label), "Missing \(label): \(text)")
+        }
+    }
+
+    @Test func quickActionsKeepTheirAccessibleLabels() async throws {
+        let nodes = try await rowNodes([:])
+        for label in ["Mark done: Review the draft", "Snooze: Review the draft", "Copy this action item", "Start an agent session"] {
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == label })
+        }
+    }
+
+    @Test func agentBarExposesTagPromptLauncherAndStart() async throws {
+        let nodes = await AccessibilityTree.nodes(of:
+            PromptBox(context: { "Review the draft" }, session: nil,
+                      scoutDirectory: URL(fileURLWithPath: "/tmp"), isOpen: .constant(true), tag: "XI7391"))
+        #expect(nodes.shows("#XI7391"))
+        // A placeholder is not in the accessibility tree; the field itself is.
+        #expect(nodes.contains { $0.role == "AXTextField" })
+        #expect(nodes.shows("Where to start the session"))
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Start" && !$0.isEnabled })
+        #expect(!nodes.shows("Send"))
+    }
+
+    @Test func trailingLinkedNoteIsNotInTheRowSummary() async throws {
+        let text = try await rowText([:], body: " \u{2014} Needs review -> [[work/notes/review|Review note]]")
+        #expect(text.contains("Needs review"))
+        #expect(!text.contains("->"))
+        #expect(!text.contains("Review note"))
     }
 }

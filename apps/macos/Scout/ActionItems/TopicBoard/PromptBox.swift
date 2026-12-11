@@ -13,6 +13,10 @@ struct PromptBox: View {
     /// it, writes each change back, and clears it once sent or cancelled. Nil: the box keeps its own.
     var savedDraft: Binding<String>? = nil
 
+    /// A Daily Briefing row uses the compact agent bar; other callers keep their note editor.
+    var tag: String? = nil
+
+    @AppStorage("briefingAgentLauncher") private var launcher = "session"
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
@@ -26,15 +30,16 @@ struct PromptBox: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: tag == nil ? 6 : 8) {
             if let note {
                 Text(note)
                     .font(DS.font(.body))
                     .foregroundStyle(DS.Ink.p3)
             } else {
-                TextField("What should Claude do? Enter to send, Esc to cancel", text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focused)
+                if let tag {
+                    Text("#\(tag)").dsTag(.mono)
+                }
+                promptField
                     .onSubmit(send)
                     .onKeyPress(.escape) {
                         cancel()
@@ -46,11 +51,35 @@ struct PromptBox: View {
                     }
                     .onAppear { if let savedDraft, draft.isEmpty { draft = savedDraft.wrappedValue } }
                     .onChange(of: draft) { _, text in savedDraft?.wrappedValue = text }
-                Button("Send", action: send)
-                    .buttonStyle(.dsPrimary)
+                if tag != nil {
+                    Picker("Where to start the session", selection: $launcher) {
+                        Text("This action item's session").tag("session")
+                        Text("Claude Desktop - new Claude Code session").tag("code")
+                        Text(LaunchClaudeMenu.cliMenuLabel(for: CLITerminal(rawValue: cliTerminal) ?? .auto)).tag("cli")
+                        Text("Claude Desktop - new Chat").tag("chat")
+                        Text("Claude Desktop - new Cowork task").tag("cowork")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("Where to start the session")
+                    Button(action: send) {
+                        HStack(spacing: 6) {
+                            Text("Start")
+                            Text(ShortcutLabel.text(.defaultAction))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.ds(.primary, size: .small))
+                    .accessibilityLabel("Start")
+                    .help(ShortcutLabel.help("Start", .defaultAction))
                     .disabled(sending || draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                Button("Cancel") { cancel() }
-                    .buttonStyle(.dsSecondary)
+                } else {
+                    Button("Send", action: send)
+                        .buttonStyle(.dsPrimary)
+                        .disabled(sending || draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Cancel") { cancel() }
+                        .buttonStyle(.dsSecondary)
+                }
                 if let failure {
                     Text(failure)
                         .font(DS.font(.label))
@@ -68,6 +97,18 @@ struct PromptBox: View {
         // While the field has the keys they are its own: the List must not
         // read ⌘↵ as Done on the current card, or Return as "open the card".
         .preference(key: CommentEditorFocusedKey.self, value: focused)
+    }
+
+    @ViewBuilder
+    private var promptField: some View {
+        if tag != nil {
+            TextField("What should the agent do? Leave empty to just open the item.", text: $draft)
+                .dsField(focus: $focused)
+        } else {
+            TextField("What should Claude do? Enter to send, Esc to cancel", text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+        }
     }
 
     /// Closes the box; what was typed goes with it.
@@ -89,7 +130,19 @@ struct PromptBox: View {
         Task {
             defer { sending = false }
             do {
-                note = try await (promptSender ?? BoardPromptSender.send)(prompt, session, scoutDirectory, cli)
+                if tag == nil || launcher == "session" {
+                    note = try await (promptSender ?? BoardPromptSender.send)(prompt, session, scoutDirectory, cli)
+                } else {
+                    let target: ClaudeLauncher.Target
+                    switch launcher {
+                    case "cli": target = .cli(cwd: scoutDirectory, config: cli)
+                    case "chat": target = .claudeDesktop(.chat)
+                    case "cowork": target = .claudeDesktop(.cowork(folder: scoutDirectory))
+                    default: target = .claudeDesktop(.code(folder: scoutDirectory))
+                    }
+                    try await ClaudeLauncher.launch(target: target, prompt: prompt)
+                    note = "Sent to Claude"
+                }
                 failure = nil
                 // Directly, as `cancel()` does: with the note shown the field is gone, and its `onChange`
                 // would never write the empty text back, so the sent prompt would open again as a draft.

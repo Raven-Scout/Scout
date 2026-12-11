@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// One action item in the Daily Briefing's List, the prototype's `rowHtml`: a priority dot, the title in the
-/// serif face, a two-line summary, the reference chips, and a meta line with the tag, the workstream, the
-/// status and the quick actions; a chevron, or a stamp for a done or snoozed one, at the end. A click opens
-/// the action item's page (`open`); in Select mode it picks the row for copying instead.
+/// serif face, a two-line summary, the reference chips, and a meta line with the space, the workstream,
+/// due date, day change, status and the quick actions; a chevron, or a stamp for a done or snoozed one, at
+/// the end. A click opens the action item's page (`open`); in Select mode it picks the row for copying instead.
 ///
 /// Rows sit in one list surface, a hairline between each (`SectionView`), never a card each. The quick
 /// actions are on every row for VoiceOver, and the cursor row's Done binds ⌘↵; they fade in by opacity on
@@ -176,7 +176,7 @@ struct ActionItemRow: View {
             if asking {
                 PromptBox(context: { TaskActionsView.agentContext(task, kind: effectiveKind, scoutDirectory: scoutDirectory) },
                           session: task.fields.session, scoutDirectory: scoutDirectory, isOpen: $asking,
-                          leadingInset: 14)
+                          leadingInset: 40, tag: task.shortPrefix)
             }
             if let inlineError {
                 Text(inlineError)
@@ -208,7 +208,7 @@ struct ActionItemRow: View {
     private var textColumn: some View {
         // Worked out once per body pass: `chips` walks the deep links and formats the carried-from date.
         let chips = self.chips
-        let summary = Self.showsSummary(density) ? task.summary : ""
+        let summary = Self.showsSummary(density) ? ActionItemSummary.parse(task.summary).lede : ""
         return VStack(alignment: .leading, spacing: 0) {
             InlineMarkdownText(task.subject)
                 .dsFont(.headline, .serif, weight: .medium)
@@ -232,7 +232,7 @@ struct ActionItemRow: View {
                     ForEach(chips) { chip in
                         // One Text, the glyph in it as the prototype's `.ref` has it: a row builds no
                         // symbol image per chip.
-                        Text("\(Self.glyph(chip.glyph)) \(chip.label)")
+                        Text("\(Self.glyph(for: chip)) \(Self.referenceLabel(for: chip))")
                             .dsTag()
                             .help(chip.links.map(\.label).joined(separator: ", "))
                     }
@@ -258,6 +258,24 @@ struct ActionItemRow: View {
         }
     }
 
+    /// Entity references keep their note target; person notes use the prototype's @ mark.
+    static func glyph(for chip: TaskChip) -> String {
+        if case .note(let path) = chip.inApp,
+           path.split(separator: "/").contains("people") { return "@" }
+        if referenceURL(for: chip) != nil { return "↗" }
+        return glyph(chip.glyph)
+    }
+
+    static func referenceLabel(for chip: TaskChip) -> String {
+        referenceURL(for: chip)?.host ?? chip.label
+    }
+
+    private static func referenceURL(for chip: TaskChip) -> URL? {
+        guard chip.glyph == .plain, let url = URL(string: chip.label),
+              url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
+    }
+
     /// The reference chips the View menu's fields let the row show, as a summary: the page lists each
     /// reference as a link. With `refs` off only "carried" stays; the comment count when `comments` is on.
     private var chips: [TaskChip] {
@@ -271,7 +289,7 @@ struct ActionItemRow: View {
 
     // MARK: - Meta line (the prototype's `.meta`)
 
-    /// The tag, the workstream and the status wrap onto more lines when the row is narrow, as the
+    /// The space, workstream, due date and day change wrap onto more lines when the row is narrow, as the
     /// prototype's `flex-wrap` does; the quick actions stay at the first line's trailing edge.
     private var meta: some View {
         let dueLabel = briefingRowFacts.day.flatMap { day in
@@ -284,9 +302,6 @@ struct ActionItemRow: View {
                 if let tag = task.shortPrefix, let space = briefingRowFacts.spaces[tag] {
                     SpaceChip(space: space)
                 }
-                if let tag = task.shortPrefix {
-                    metaTag("#\(tag)")
-                }
                 if let topic = task.fields.topic, !topic.isEmpty {
                     metaTag(workstreamName ?? "#\(topic)")
                         .help("Workstream #\(topic)")
@@ -297,13 +312,13 @@ struct ActionItemRow: View {
                         .foregroundStyle(dueLabel.urgency == .later ? DS.Ink.p3 : DS.Status.warn)
                         .accessibilityLabel("Due \(dueLabel.text)")
                 }
-                status
                 if let tag = task.shortPrefix, let change = briefingRowFacts.changes[tag] {
                     switch change {
                     case .new: DSPill("New today", tone: .accent)
                     case .changed: DSPill("Changed today", tone: .accent)
                     }
                 }
+                status
             }
             // The quick actions are drawn first and keep their width; the meta texts take what is left.
             .frame(maxWidth: .infinity, minHeight: selection == nil ? QuickActionsPicture.box.height : 0,
@@ -555,7 +570,7 @@ private extension View {
 private struct QuickActionsPicture: View {
     static let box = CGSize(width: 28, height: 26)
     static let spacing: CGFloat = 4
-    static let radius: CGFloat = 7
+    static let radius: CGFloat = DS.buttonCornerRadius
     /// The row's icon actions (`ActionItemRow.quickActions(for:)`), in order.
     let actions: [ActionItemRow.QuickAction]
     let writesEnabled: Bool
