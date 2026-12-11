@@ -1112,14 +1112,27 @@ def _tick_spans(text: str) -> list[tuple[int, int]]:
             i += 2
         elif c == "`":
             close = _close(text, i + 1, "`")
-            spans.append((i, close))
+            spans += [(i, close), *_nested_ticks(text, i, close)]
             i = close + 1
         elif in_dq:
-            in_dq = c != '"'
-            i += 1
+            # A `$(…)`, `${…}`, `$[…]` or `$((…))` in "…" holds its own quotes: `"$(echo "'")"` is one string, so its
+            # inner `"` ends nothing (#911 review, round 10, R10-2: the `'` after it hid every backtick below).
+            if c == "$" and (skip := _expansion_end(text, i)) is not None:
+                spans += _blind_ticks(text, i, skip)
+                i = skip
+            elif c == "$" and text.startswith("$(", i) and _dollar_starts(text, i):
+                close = _close(text, i + 2, ")")
+                spans += [(a + i + 2, b + i + 2) for a, b in _tick_spans(text[i + 2 : close])]
+                i = close + 1
+            else:
+                in_dq = c != '"'
+                i += 1
+        elif c == "(" and i >= inside and (skip := _bare_arith(text, i)) is not None:
+            spans += _blind_ticks(text, i, skip)  # `(( 1 #'1 ))`: no comment or quote in arithmetic (round 10, R10-3)
+            i = skip
         elif c == "'":
             j = text.find("'", i + 1)
-            i = n if j < 0 else j + 1
+            i = i + 1 if j < 0 else j + 1  # one never closed opens nothing: the backticks after it are still found
         elif c == '"':
             in_dq = True
             i += 1
@@ -1132,6 +1145,87 @@ def _tick_spans(text: str) -> list[tuple[int, int]]:
             else:
                 i += 1
     return spans
+
+
+def _nested_ticks(text: str, at: int, close: int) -> list[tuple[int, int]]:
+    """The backtick substitutions nested in the one from ``text[at]`` to ``text[close]``: the shell reads its body
+    with ``\\```, ``\\$`` and ``\\\\`` unescaped, so ``echo `echo \\`true #\\`; cat …``` has a comment that ends at the
+    inner ``\\``` and runs cat (#911 review, round 10, R10-1). Each span is in ``text``'s indices; an inner one ends
+    at the backslash that starts its closing ``\\```, and one never closed at ``close``."""
+    if "\\`" not in text[at:close]:
+        return []
+    chars: list[str] = []
+    where: list[int] = []  # where in `text` each unescaped character's escape starts
+    k = at + 1
+    while k < close:
+        if text[k] == "\\" and k + 1 < close and text[k + 1] in "$`\\":
+            chars.append(text[k + 1])
+            where.append(k)
+            k += 2
+        else:
+            chars.append(text[k])
+            where.append(k)
+            k += 1
+    return [(where[a], where[b] if b < len(where) else close) for a, b in _tick_spans("".join(chars))]
+
+
+def _blind_ticks(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The backtick substitutions between ``start`` and ``end``, found with no regard to quotes or ``#``: for
+    arithmetic and ``${…}``, where shells disagree on what those are. A span found too many only ends a comment
+    early, so the gate reads more of the command, never less."""
+    spans: list[tuple[int, int]] = []
+    i = start
+    while i < end:
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            close = _close(text, i + 1, "`")
+            spans += [(i, close), *_nested_ticks(text, i, close)]
+            i = close + 1
+        else:
+            i += 1
+    return spans
+
+
+def _blind_arith_end(s: str, i: int) -> int | None:
+    """Where ``((…))`` at ``s[i]`` ends with its quotes not read as quotes, as zsh reads ``(( 1 #'1 ))`` (``#'1`` is
+    a character's code), else None."""
+    depth, k, n = 1, i + 2, len(s)
+    while k < n:
+        if s[k] == "\\":
+            k += 2
+            continue
+        depth += {"(": 1, ")": -1}.get(s[k], 0)
+        if depth == 0:
+            return k + 2 if k + 1 < n and s[k + 1] == ")" else None
+        k += 1
+    return None
+
+
+def _bare_arith(s: str, i: int) -> int | None:
+    """Where a bare ``((…))`` at ``s[i]`` (no ``$``, ``<`` or ``>`` before it) ends when a shell reads it as
+    arithmetic, the furthest of :func:`_arith_end` and :func:`_blind_arith_end`, else None. A ``#`` in one is text,
+    no comment: ``(( 1 #)); cat …`` only fails the arithmetic and runs cat (#911 review, round 10, R10-3)."""
+    if not s.startswith("((", i) or (i > 0 and s[i - 1] in "$<>" and not _escaped(s, i - 1)):
+        return None
+    ends = [end for end in (_arith_end(s, i), _blind_arith_end(s, i)) if end is not None]
+    return max(ends) if ends else None
+
+
+def _arith_spans(command: str) -> list[tuple[int, int]]:
+    """Where the bare ``((…))`` arithmetic of ``command`` sits, outside quotes (:func:`_bare_arith`)."""
+    if "((" not in command:
+        return []
+    masked = _mask_quoted(command)
+    out: list[tuple[int, int]] = []
+    i = 0
+    while (i := masked.find("((", i)) >= 0:
+        if (end := _bare_arith(command, i)) is not None:
+            out.append((i, end))
+            i = end
+        else:
+            i += 1
+    return out
 
 
 def _comment_end(text: str, i: int, ticks: list[tuple[int, int]]) -> int:
@@ -1161,6 +1255,8 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
         c = text[i]
         if c == "$" and i >= inside and (skip := _expansion_end(text, i)) is not None:
             inside = skip
+        elif c == "(" and i >= inside and (skip := _bare_arith(text, i)) is not None:
+            inside = skip  # `(( 1 #)); cat …`: the `#` is text (#911 review, round 10, R10-3)
         if c == "#" and i >= inside and _comment_at(text, i):
             i, dollars = _comment_end(text, i, ticks), 0
             continue
@@ -1671,7 +1767,7 @@ def _strip_comments(command: str) -> str:
     if "#" not in command:
         return command
     spans = _quoted_spans(command)
-    inside = _expansion_spans(command)
+    inside = _expansion_spans(command) + _arith_spans(command)  # `(( 1 #)); cat …` runs cat (round 10, R10-3)
     ticks = _tick_spans(command)
     out: list[str] = []
     at = i = 0

@@ -597,6 +597,62 @@ def test_round_10_plain_forms_stay_allowed_on_both_paths(world: dict[str, Path],
     assert _claude(world, command) is None, ("claude", command)
 
 
+# #911 review, round 10: a comment in a nested backtick ends at the inner one (R10-1); a quote in a `$(…)` or `${…}`
+# inside "…" lost the scan its place (R10-2); a `#` in a bare `((…))` is text (R10-3). Each runs cat in bash and sh.
+ROUND_11 = [
+    "echo `echo \\`true #\\`; cat {n}`",
+    'x=`echo \\`echo a #\\`; cat {n}`; echo "$x"',
+    'echo "`echo \\`true #\\`; cat {n}`"',
+    "echo `echo \\`true\t#\\`; cat {n}`",
+    "echo $(echo `echo \\`true #\\`; cat {n}`)",
+    "echo `echo \\`true #\\`; cat {t}`",
+    "echo \"$(echo \"'\")\"; echo `true #`; cat {n}",
+    "echo \"${{x:-\"'\"}}\"; echo `true #`; cat {n}",
+    "(( 1 #'1 )); echo `true #`; cat {n}",
+    "(( 1 #)); cat {n}",
+    "(( 1 #)) || cat {n}",
+    "if (( 1 #)); then :; fi; cat {n}",
+    "while (( 0 #)); do :; done; cat {n}",
+    "((\n1 #)); cat {n}",
+    "(( $x #)); cat {n}",
+    "(( 1 #<<EOF )); cat {n}\nEOF",
+    "for ((i=0; i<1; i++ #)); do cat {n}; done",
+    "(( 1 #)); cat {n}\n))",
+    "(( 1 #)); cat {t}",
+]
+
+
+@pytest.mark.parametrize("command", ROUND_11)
+def test_round_11_bypasses_are_denied_on_both_paths(world: dict[str, Path], command: str) -> None:
+    note = "k*/p*/sam.md"
+    agy = _shell(world, command.format(n=note, t=world["run"] / SIGNIN_REL), cwd=world["vault"])
+    assert agy is not None and agy.startswith("[scout:"), ("agy", command)
+    claude = _claude(world, command.format(n=note, t=world["account"] / SIGNIN_REL))
+    assert claude is not None and claude.startswith("[scout:"), ("claude", command)
+
+
+# Round 10's review found no false deny; these stay allowed with the round-11 changes.
+PLAIN_11 = [
+    "echo `date` # c",
+    "echo `echo \\`date\\``",
+    "if (( $# > 0 )); then echo args; fi",
+    "(( x = 16#ff )); echo $x",
+    "( (cat <<EOF\nhello\nEOF\n) )",
+    "x=$( (cat <<EOF\nhello\nEOF\n) )",
+    "(( n++ )); cat <<EOF\nhello\nEOF",
+    "(( n = 1 )) # c",
+    "x='a&b'; [[ $x == *'&'* ]] && echo amp",
+    'echo "$(echo "\'")"',
+    "echo `echo \\`echo a # b\\``",
+]
+
+
+@pytest.mark.parametrize("command", PLAIN_11)
+def test_round_11_plain_forms_stay_allowed_on_both_paths(world: dict[str, Path], command: str) -> None:
+    assert _shell(world, command, cwd=world["vault"]) is None, ("agy", command)
+    assert _claude(world, command) is None, ("claude", command)
+
+
 @pytest.mark.parametrize("command", ["sleep 9 &", "(( x )) & sleep 9", "echo $((sleep 9 &) )"])
 def test_an_ampersand_outside_arithmetic_still_backgrounds(command: str) -> None:
     from scout.kb.live_run import run_escape

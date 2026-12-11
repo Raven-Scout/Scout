@@ -1778,6 +1778,15 @@ def test_every_round_10_form_reaches_python_in_a_run(world: World, shell: str) -
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_11_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-11 forms (a nested backtick's comment, a quote in "$(…)", a `#` in `((…))`): each reaches Python."""
+    from tests.unit.test_agy_signin_gate import ROUND_11
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_11]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_security_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every security call the gate must refuse (test_run_credential_config_writes), none of which names a path."""
     from tests.unit.test_run_credential_config_writes import SECURITY_MUST_DENY
