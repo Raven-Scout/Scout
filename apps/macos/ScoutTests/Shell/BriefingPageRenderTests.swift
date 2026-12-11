@@ -246,14 +246,14 @@ struct BriefingPageRenderTests {
             #expect(nodes.shows(text), "\(text) missing:\n\(dump)")
         }
         #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
-        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(!nodes.shows("This note was not found."), "\(dump)")
     }
 
     @Test func anUnknownNoteFallsBackToObsidian() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
         let nodes = await nodes(vault, route: .note("people/nobody"))
         let dump = nodes.map(\.description).joined(separator: "\n")
-        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(nodes.shows("This note was not found."), "\(dump)")
         #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
         #expect(linkRow("Open in Knowledge Base", in: nodes) == nil, "\(dump)")
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
@@ -477,10 +477,10 @@ struct BriefingPageRenderTests {
     @Test func aContextNoteLinkToAnUnknownTagFallsBack() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
         let nodes = await nodes(vault, route: .note("action-items/context/NTX")) {
-            $0.shows("This note is not in the knowledge base.")
+            $0.shows("This note was not found.")
         }
         let dump = nodes.map(\.description).joined(separator: "\n")
-        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(nodes.shows("This note was not found."), "\(dump)")
         #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
     }
 
@@ -492,10 +492,10 @@ struct BriefingPageRenderTests {
             Issue.record("the service is \(vault.state.knowledgeBaseService.state), not missing")
         }
         let nodes = await nodes(vault, route: .note("people/priya")) {
-            $0.shows("This note is not in the knowledge base.")
+            $0.shows("This note was not found.")
         }
         let dump = nodes.map(\.description).joined(separator: "\n")
-        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(nodes.shows("This note was not found."), "\(dump)")
         #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
     }
@@ -506,11 +506,14 @@ struct BriefingPageRenderTests {
         let vault = try await noteVault(); defer { vault.tearDown() }
         let fresh = KnowledgeBaseService(scoutDirectory: vault.root, fileEvents: NoopFS())
         #expect(fresh.state == .idle)
+        // The unresolved target is not readable at the vault root, so index resolution is still needed.
         let page = notePage(vault, fresh, loadsIndex: false)
-        let nodes = await AccessibilityTree.nodes(of: page, size: CGSize(width: 1280, height: 860))
+        let live = await LiveAccessibilityTree(page)
+        defer { live.close() }
+        let nodes = await live.nodes { $0.contains { $0.role == "AXBusyIndicator" } }
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.contains { $0.role == "AXBusyIndicator" }, "\(dump)")
-        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(!nodes.shows("This note was not found."), "\(dump)")
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
     }
 
@@ -548,15 +551,20 @@ struct BriefingPageRenderTests {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
         // The index as it was before the file turned unreadable: a load here would scan it again.
-        let live = await LiveAccessibilityTree(notePage(vault, vault.state.knowledgeBaseService, loadsIndex: false))
-        defer { live.close() }
-        let nodes = await live.nodes(until: { $0.contains { $0.label == "Note" } }, timeout: .seconds(30))
-        let dump = nodes.map(\.description).joined(separator: "\n")
-        #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
-        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        try await KeyWindowGate.run {
+            let window = try await BriefingNoteWindow.open(notePage(vault, vault.state.knowledgeBaseService, loadsIndex: false))
+            defer { window.close() }
+            #expect(await KBMapLifecycleTests.readerText(in: window, containing: "Priya owns the tracing job."))
+            let nodes = try await BriefingNoteWindow.nodes(window, containing: "Open in Knowledge Base")
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+            #expect(linkRow("Open in Knowledge Base", in: nodes) != nil, "\(dump)")
+            #expect(linkRow("Open in Obsidian", in: nodes) != nil, "\(dump)")
+            #expect(!nodes.shows("This note could not be read."), "\(dump)")
+        }
     }
 
-    /// Indexed by name, but neither the file nor the index has its text: the fallback, not an empty column.
+    /// Indexed by name, then removed without cached text: not found, with an Obsidian escape hatch.
     @Test func aNoteNobodyCanReadFallsBack() async throws {
         let vault = try await vault(); defer { vault.tearDown() }
         let file = vault.root.appendingPathComponent("knowledge-base/people/priya.md")
@@ -566,14 +574,17 @@ struct BriefingPageRenderTests {
         await vault.state.knowledgeBaseService.reparseAndWait()
         try #require(vault.state.knowledgeBaseService.resolveWikilink("people/priya") != nil,
                      "the index does not list the unreadable note")
+        try #require(vault.state.knowledgeBaseService.index.textByFile["knowledge-base/people/priya.md"] == nil)
+        try FileManager.default.removeItem(at: file)
         // Read live until the page has settled: under a parallel run the read can still be in flight.
         let live = await LiveAccessibilityTree(view(vault, route: .note("people/priya")))
         defer { live.close() }
         let nodes = await live.nodes(until: { !$0.contains { $0.role == "AXBusyIndicator" }
-                                              && $0.shows("This note is not in the knowledge base.") },
+                                              && $0.shows("This note was not found.") },
                                      timeout: .seconds(30))
         let dump = nodes.map(\.description).joined(separator: "\n")
-        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(nodes.shows("This note was not found."), "\(dump)")
+        #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
     }
 

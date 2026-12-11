@@ -28,8 +28,7 @@ struct ActionItemPage: View {
     let onBack: () -> Void
     let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
     let onPage: (UUID) -> Void
-    /// Pushes a note page; every note link on this page goes through it, except one to the action item's own
-    /// context note, which scrolls to the Context note box instead (`isOwnContextNote`).
+    /// Pushes a note page; every note link on this page goes through it, including its own context note.
     let openNote: (String) -> Void
     /// A cross-ref chip (`#TAG`): its action item's page over this one, or a toast when the shown day has none.
     let openCrossRef: (String) -> Void
@@ -73,13 +72,6 @@ struct ActionItemPage: View {
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
-
-    /// The Context note box is marked for a moment: a link to this action item's own context note was
-    /// followed, and the box is where that note is.
-    @State private var noteMarked = false
-    @State private var markTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let contextNoteID = "context-note"
 
     /// Who sets the page's own note and cross-ref actions (`StableAction`), over the window's.
     private static let actionOwner = "action item page"
@@ -364,51 +356,23 @@ struct ActionItemPage: View {
     // MARK: - Main column (the prototype's `.dcol`)
 
     private var mainColumn: some View {
-        ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
-                if !task.body.isEmpty {
-                    TaskBodyView(rawBody: task.body)
-                }
-                if !task.details.isEmpty {
-                    TaskDetailsView(details: task.details)
-                }
-                contextNoteBox
-                comments
+        VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
+            if !task.body.isEmpty {
+                TaskBodyView(rawBody: task.body)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // One way to open a note from the Daily Briefing: on the stack. A note reference and a wikilink in
-            // the action item's text open here exactly like a linked note; a link to this action item's own
-            // context note goes to its box on this page.
-            .environment(\.openKBNote, StableAction(owner: Self.actionOwner + ", main column") { target in
-                if Self.isOwnContextNote(target, tag: task.shortPrefix) {
-                    showContextNote(proxy)
-                } else {
-                    openNote(target)
-                }
-            })
+            if !task.details.isEmpty {
+                TaskDetailsView(details: task.details)
+            }
+            contextNoteBox
+            comments
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Whether `target` links this action item's own context note (`action-items/context/<TAG>`).
     static func isOwnContextNote(_ target: String, tag: String?) -> Bool {
         guard let tag, let linked = BriefingLinkRoute.contextNoteTag(target) else { return false }
         return linked.caseInsensitiveCompare(tag) == .orderedSame
-    }
-
-    /// Scrolls the Context note box into view and marks it for a moment.
-    private func showContextNote(_ proxy: ScrollViewProxy) {
-        if reduceMotion {
-            proxy.scrollTo(Self.contextNoteID, anchor: .top)
-        } else {
-            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(Self.contextNoteID, anchor: .top) }
-        }
-        noteMarked = true
-        markTask?.cancel()
-        markTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.2))
-            guard !Task.isCancelled else { return }
-            if reduceMotion { noteMarked = false } else { withAnimation(.easeOut(duration: 0.3)) { noteMarked = false } }
-        }
     }
 
     /// The prototype's `.notebox`: a card headed "Context note" with the note's path and updated day.
@@ -419,9 +383,12 @@ struct ActionItemPage: View {
                 if let note {
                     // The path gives way in its middle; "updated <date>" always shows whole.
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Text(note.path)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        Button { openNote(note.path) } label: {
+                            Text(note.path)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .buttonStyle(.ds(.link, size: .small))
                         if let updated = note.frontmatter.updated {
                             Text(" · updated \(PageDates.long(updated, calendar: calendar, locale: locale))")
                                 .lineLimit(1)
@@ -447,8 +414,7 @@ struct ActionItemPage: View {
         }
         // The prototype's `.notebox { padding: 16px 18px }`.
         .padding(.horizontal, 2)
-        .editorialCard(padding: 16, cornerRadius: 12, marked: noteMarked)
-        .id(Self.contextNoteID)
+        .editorialCard(padding: 16, cornerRadius: 12)
     }
 
     private var comments: some View {

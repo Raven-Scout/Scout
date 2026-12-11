@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import SwiftUI
 @testable import Scout
 
 /// What the action item page says about an action item, apart from drawing it: its Details facts and the
@@ -146,5 +147,59 @@ struct BriefingPageRingTests {
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
             characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: BriefingPageRing.tabKeyCode))
         #expect(BriefingPageRing.arrivedByTab(tab))
+    }
+}
+
+@MainActor
+private struct ContextNoteNavigationProbe: View {
+    let vault: SmokeVault
+    let task: ActionTask
+    @State private var target: String?
+
+    var body: some View {
+        Group {
+            if let target {
+                BriefingNoteWindow.page(target, vault: vault)
+            } else {
+                ActionItemPage(task: task, section: SmokeFixtures.section(kind: .todo, tasks: [task]),
+                               displayedDate: SmokeFixtures.day, today: SmokeFixtures.day,
+                               scoutDirectory: vault.root,
+                               actionItemsDirectory: vault.root.appendingPathComponent("action-items"),
+                               crumbs: [], pager: nil, onOp: { _ in }, onBack: {}, onCrumb: { _ in },
+                               onPage: { _ in }, openNote: { linked in
+                                   let sections = [SmokeFixtures.section(kind: .todo, tasks: [task])]
+                                   let route = BriefingLinkRoute.route(for: linked, in: sections,
+                                                                       onPageOf: ActionItemKey(task, in: sections))
+                                   if case .note(let note) = route { target = note }
+                                   else { Issue.record("own context note did not route to a note page") }
+                               }, openCrossRef: { _ in }, openOnToday: {})
+            }
+        }
+    }
+}
+
+extension ActionItemPageTests {
+    private func opensContextNote(fromHeader: Bool) async throws {
+        try await KeyWindowGate.run {
+            let vault = try SmokeVault()
+            defer { vault.tearDown() }
+            let url = try #require(TaskContextNote.url(for: "XI7391", scoutDirectory: vault.root))
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "Waiting on Sam for the numbers.".write(to: url, atomically: true, encoding: .utf8)
+            let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya \u{2014} Check [[action-items/context/XI7391|why]] before Friday.\n",
+                                 subject: "Reply")
+            let window = try await BriefingNoteWindow.open(ContextNoteNavigationProbe(vault: vault, task: item.task))
+            defer { window.close() }
+            try await BriefingNoteWindow.click(fromHeader ? "action-items/context/XI7391.md" : "why", in: window)
+            try await BriefingNoteWindow.assertReadOnlyNote(window, text: "Waiting on Sam for the numbers.")
+        }
+    }
+
+    @Test func contextNoteOpensFromHeader() async throws {
+        try await opensContextNote(fromHeader: true)
+    }
+
+    @Test func contextNoteOpensFromWikilink() async throws {
+        try await opensContextNote(fromHeader: false)
     }
 }

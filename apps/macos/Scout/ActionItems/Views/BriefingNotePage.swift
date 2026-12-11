@@ -6,9 +6,8 @@ import SwiftUI
 /// and updated day; a main column with its path and the rendered note; a side column with Details and the ways
 /// out to the Knowledge Base and Obsidian.
 ///
-/// The note is found through the Knowledge Base's index, which the page asks for on appear
-/// (`KnowledgeBaseService.load()`, a no-op once it is loaded and watched). Until the index is built the page
-/// waits; a note the index does not know, or a vault without a knowledge base, offers Obsidian instead.
+/// The note is read directly from disk, even before the Knowledge Base index is ready. Index entries
+/// enrich its facts and offer navigation to the Knowledge Base; unindexed notes use their disk dates.
 ///
 /// A link inside the note opens on the stack: the next note, or the page of an action item whose context note
 /// it names (`BriefingLinkRoute`). Esc goes back one level, from the page or from inside the rendered note
@@ -33,8 +32,8 @@ struct BriefingNotePage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
-    /// The last read: what it was for, and the file's text (nil: the read failed).
-    @State private var read: (key: ReadKey, text: String?)?
+    /// The last safe disk read, keyed by target, resolved path and index generation.
+    @State private var read: (key: ReadKey, path: String?, outcome: BriefingNoteFile.Outcome)?
     /// The note's kind and updated day from the index, worked out with each read, not on every body pass;
     /// both at once, so the header's meta appears in one piece.
     @State private var indexed: Indexed?
@@ -47,14 +46,16 @@ struct BriefingNotePage: View {
     /// The note box never gets shorter than this: in a short window the main column scrolls instead.
     static let minNoteHeight: CGFloat = 200
 
-    private var outcome: KBNoteRequest.Outcome {
-        KBNoteRequest.outcome(target: target, state: knowledgeBase.state) { knowledgeBase.resolveWikilink($0) }
+    private var outcome: BriefingNoteFile.Outcome? {
+        guard let read, read.key.path == readKey.path, read.key.target == target,
+              read.key.directory == scoutDirectory else { return nil }
+        return read.outcome
     }
 
-    /// What to read, and when to read it again: the path, and the index's generation, which moves on every
-    /// scan the Knowledge Base's watcher runs (cheap to compare, unlike the note's text).
-    private struct ReadKey: Equatable {
+    private struct ReadKey: Equatable, Sendable {
+        let target: String
         let path: String
+        let directory: URL
         let generation: Int
     }
 
@@ -63,15 +64,6 @@ struct BriefingNotePage: View {
         let kind: String?
         /// "December 8, 2026".
         let updated: String?
-    }
-
-    /// The note's text for the page: the file as read, else the index's copy of it.
-    private enum NoteText {
-        /// The read has not landed yet.
-        case pending
-        case text(String)
-        /// Neither the file nor the index has it (unreadable, not UTF-8).
-        case unreadable
     }
 
     var body: some View {
@@ -86,29 +78,62 @@ struct BriefingNotePage: View {
         .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
         .onAppear { if loadsIndex { knowledgeBase.load() } }
         .task(id: readKey) {
-            guard let key = readKey else { read = nil; indexed = nil; return }
-            indexed = Indexed(path: key.path, kind: knowledgeBase.index.typeByFile[key.path],
-                              updated: updatedDay(key.path))
-            read = (key, knowledgeBase.readFile(scoutDirectory.appendingPathComponent(key.path)))
+            let key = readKey
+            let work = Task.detached(priority: .userInitiated) { () -> (path: String?, outcome: BriefingNoteFile.Outcome) in
+                // Validate the original spelling too, before accepting an index-supplied path.
+                guard BriefingNoteFile.markdownPath(key.target) != nil else {
+                    return (nil, .refused)
+                }
+                return BriefingNoteFile.readWithPath(target: key.path, scoutDirectory: key.directory)
+            }
+            let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            indexed = nil
+            if let path = result.path, result.outcome != .refused,
+               knowledgeBase.index.textByFile[path] != nil {
+                let diskUpdated: String?
+                if case .found(let file) = result.outcome {
+                    diskUpdated = PageDates.long(file.modified, calendar: calendar, locale: locale)
+                } else {
+                    diskUpdated = nil
+                }
+                indexed = Indexed(path: path, kind: knowledgeBase.index.typeByFile[path],
+                                  updated: updatedDay(path) ?? diskUpdated)
+            }
+            read = (key, result.path, result.outcome)
         }
         // A link in the note opens on the stack here, never on the Knowledge Base page.
         .environment(\.openKBNote, StableAction(owner: "note page") { openNote($0) })
     }
 
+    /// Cached text can recover a safe existing file's read failure, never a refused path.
+    private var noteText: String? {
+        switch outcome {
+        case .found(let file): return file.text
+        case .unreadable:
+            return openPath.flatMap { knowledgeBase.index.textByFile[$0] }
+        default: return nil
+        }
+    }
+
+    private var waitsForIndex: Bool {
+        guard knowledgeBase.state == .idle || knowledgeBase.state == .loading else { return false }
+        switch outcome {
+        case nil, .missing, .unreadable: return noteText == nil
+        case .found, .refused: return false
+        }
+    }
+
     private var openPath: String? {
-        if case .open(let path) = outcome { return path } else { return nil }
+        guard outcome != nil else { return nil }
+        return read?.path
     }
 
-    private var readKey: ReadKey? {
-        openPath.map { ReadKey(path: $0, generation: knowledgeBase.indexGeneration) }
-    }
-
-    /// The text for `path`. A read for an older generation still counts, so a rescan does not flash the
-    /// spinner; a failed read falls back to the index's copy.
-    private func noteText(_ path: String) -> NoteText {
-        guard let read, read.key.path == path else { return .pending }
-        if let text = read.text ?? knowledgeBase.index.textByFile[path] { return .text(text) }
-        return .unreadable
+    private var readKey: ReadKey {
+        let safeTarget = BriefingNoteFile.markdownPath(target)
+        let path = safeTarget.flatMap { knowledgeBase.resolveWikilink($0) } ?? target
+        return ReadKey(target: target, path: path, directory: scoutDirectory,
+                       generation: knowledgeBase.indexGeneration)
     }
 
     // MARK: - Header (the prototype's `.mh`)
@@ -129,7 +154,7 @@ struct BriefingNotePage: View {
         }
     }
 
-    /// "person note", "updated December 8, 2026": both from the index, so they appear together.
+    /// Index facts when available; an unindexed note has only its disk modification day.
     @ViewBuilder
     private func meta(_ path: String) -> some View {
         if let indexed, indexed.path == path {
@@ -141,6 +166,8 @@ struct BriefingNotePage: View {
                     Text("updated \(updated)").dsTag(.mono)
                 }
             }
+        } else if case .found(let file) = outcome {
+            Text("updated \(PageDates.long(file.modified, calendar: calendar, locale: locale))").dsTag(.mono)
         }
     }
 
@@ -154,32 +181,34 @@ struct BriefingNotePage: View {
 
     @ViewBuilder
     private var content: some View {
-        switch outcome {
-        case .wait:
+        if outcome == nil || waitsForIndex {
             ProgressView()
                 .controlSize(.small)
-                .accessibilityLabel("Loading the knowledge base")
+                .accessibilityLabel("Reading the note")
                 .padding(.horizontal, 40)
                 .padding(.top, 28)
-        case .fallback:
-            fallback
-        case .open(let path):
-            if case .unreadable = noteText(path) {
-                fallback
-            } else {
-                grid(path)
+        } else if let path = openPath, noteText != nil {
+            grid(path)
+        } else {
+            switch outcome {
+            case .missing:
+                fallback("This note was not found.")
+            case .unreadable:
+                fallback("This note could not be read.")
+            case .refused:
+                fallback("This note cannot be opened.")
+            case nil, .found:
+                EmptyView()
             }
         }
     }
 
-    /// "This note is not in the knowledge base." and a way to open it in Obsidian. Also for a note the
-    /// index lists but nobody can read: the page has nothing to show either way.
-    private var fallback: some View {
+    private func fallback(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("This note is not in the knowledge base.")
+            Text(message)
                 .dsFont(.headline, .serif)
                 .foregroundStyle(DS.Ink.p2)
-            if let url = KBNoteRequest.fallbackURL(for: target) {
+            if let path = openPath, let url = KBEditorView.obsidianURL(forRelativePath: path) {
                 Button("Open in Obsidian") { NSWorkspace.shared.open(url) }
                     .buttonStyle(.ds(.secondary, size: .small))
             }
@@ -219,19 +248,13 @@ struct BriefingNotePage: View {
 
     @ViewBuilder
     private func noteBox(_ path: String) -> some View {
-        switch noteText(path) {
-        case .text(let text):
+        if let text = noteText {
             // A `#tag` click in the note does nothing here: no tag handler is set outside the Knowledge Base.
             KBReaderWebView(source: .constant(text), resolve: { knowledgeBase.resolveWikilink($0) },
                             editable: false, onEscape: onReaderEscape ?? onBack)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .editorialCard(padding: 0, cornerRadius: 12)
-        case .pending, .unreadable:
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityLabel("Reading the note")
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -247,9 +270,11 @@ struct BriefingNotePage: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                PageLinkRow(title: "Open in Knowledge Base", systemImage: "doc.text",
-                            sublabel: "with the file tree, links and graph", opens: .inApp, help: path) {
-                    openInKnowledgeBase(path)
+                if indexed?.path == path {
+                    PageLinkRow(title: "Open in Knowledge Base", systemImage: "doc.text",
+                                sublabel: "with the file tree, links and graph", opens: .inApp, help: path) {
+                        openInKnowledgeBase(path)
+                    }
                 }
                 if let url = KBEditorView.obsidianURL(forRelativePath: path) {
                     PageLinkRow(title: "Open in Obsidian", systemImage: "arrow.up.forward.app",
@@ -264,7 +289,12 @@ struct BriefingNotePage: View {
     /// Kind (the frontmatter's `type:`) and Updated, when the note has them.
     private func facts(_ path: String) -> [ActionItemPage.Fact] {
         var facts: [ActionItemPage.Fact] = []
-        guard let indexed, indexed.path == path else { return facts }
+        guard let indexed, indexed.path == path else {
+            if case .found(let file) = outcome {
+                facts.append(.init(label: "Updated", value: PageDates.long(file.modified, calendar: calendar, locale: locale)))
+            }
+            return facts
+        }
         if let kind = indexed.kind {
             facts.append(.init(label: "Kind", value: kind.prefix(1).uppercased() + kind.dropFirst()))
         }
