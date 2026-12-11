@@ -56,7 +56,7 @@ struct MeetingRowView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
-            .background(hovered ? DS.Paper.base : Color.clear)
+            .background(hovered ? DS.Paper.hover : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit) // ds-guard: hit area, the whole row opens its meeting

@@ -188,7 +188,7 @@ struct ActionItemRow: View {
                     .padding(.bottom, 10)
             }
         }
-        .background(hovered ? DS.Paper.base : Color.clear)
+        .background(hovered ? DS.Paper.hover : Color.clear)
         // The open bar spans this row; the entry exists only while this row's bar is open.
         .transformAnchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchors, anchor in
             anchors[task.id]?.row = anchor

@@ -21,6 +21,8 @@ enum DS {
         static let base   = Palette.paperBase.color
         static let sunk   = Palette.paperSunk.color
         static let raised = Palette.paperRaised.color
+        /// A hovered row inside a raised card.
+        static let hover  = Palette.paperHover.color
     }
 
     /// Ink is the foreground type. 1 is primary, 4 is the faintest UI hint.
@@ -529,8 +531,14 @@ struct EditorialCard: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 shape.fill(marked ? DS.Accent.wash.opacity(0.55) : DS.Paper.raised)
-                    .overlay(shape.strokeBorder(Self.stroke(marked: marked, hovered: hovered),
-                                                lineWidth: hovered && !marked ? 1 : 0.5))
+            }
+            // The edge goes over the content, not under it: a row that fills itself on hover reaches the
+            // card's edge and would otherwise paint over the border.
+            .overlay {
+                shape.strokeBorder(Self.stroke(marked: marked, hovered: hovered),
+                                   lineWidth: hovered && !marked ? 1 : 0.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .overlay(alignment: .leading) {
                 if let accentBar {
