@@ -4354,8 +4354,19 @@ def _register_schedule() -> None:
         typer.echo("reloaded")
 
     @schedule_app.command("tick")
-    def cli_schedule_tick() -> None:
+    def cli_schedule_tick(
+        explain: bool = typer.Option(
+            False,
+            "--explain",
+            help="Print why each slot is or isn't due now, and start nothing: no run, event or record.",
+        ),
+    ) -> None:
         """Run a single dispatch tick. Invoked by com.scout.schedule-tick.plist every 5 min."""
+        if explain:
+            from scout.scripts.schedule_tick import explain as _explain
+
+            typer.echo(_explain())
+            return
         from scout.scripts.schedule_tick import main as _main
 
         raise typer.Exit(code=_main())
