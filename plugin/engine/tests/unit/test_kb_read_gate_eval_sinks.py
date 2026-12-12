@@ -223,6 +223,21 @@ SINKS = [
     f"x='$({READ})'; exec env \"PS4=$x\" bash -xc ':'",
     "/usr/bin/env -S 'PS4=x bash -xc :'",
     "exec env -S 'PS4=x bash -xc :'",
+    # review round 8: env wherever it stands, behind a program no list names, or after a word built as it runs
+    f"arch -arm64 env 'PS4=$({READ})' bash -xc ':'",
+    f"taskpolicy -b env 'PS4=$({READ})' bash -xc ':'",
+    f"lockf ./lk env 'PS4=$({READ})' bash -xc ':'",
+    f"sandbox-exec -p '(version 1)(allow default)' env 'PS4=$({READ})' bash -xc ':'",
+    f"find . -maxdepth 0 -exec env 'PS4=$({READ})' bash -xc ':' \\;",
+    f"chrt -o 0 env 'PS4=$({READ})' bash -xc ':'",
+    f"taskset -c 0 env 'PS4=$({READ})' bash -xc ':'",
+    f"doas env 'PS4=$({READ})' bash -xc ':'",
+    f"xcrun env 'PS4=$({READ})' bash -xc ':'",
+    f"dtrace -c env 'PS4=$({READ})' bash -xc ':'",
+    f"xargs -J % env 'PS4=$({READ})' bash -xc ':' < docs/a.md",
+    f"t=5; timeout $t env 'PS4=$({READ})' bash -xc ':'",
+    "t=5; timeout \"$t\" env 'PS4=x' bash -xc ':'",
+    "t=5; timeout $t env -S 'PS4=x bash -xc :'",
 ]
 
 
@@ -262,6 +277,12 @@ INTERACTIVE = [
     "export ENV=/dev/stdin; sh -i -c ':' <<< x",
     "timeout 5 bash -i <<< ':'",
     "sudo -u nobody bash -i <<< ':'",
+    # review round 8: a shell behind a program no list names or a word built as it runs; ENV set without `ENV=`
+    "arch -arm64 bash -i <<< ':'",
+    "t=5; timeout $t bash -i <<< ':'",
+    f": ${{ENV:=/dev/stdin}}; export ENV; sh -i -c ':' <<< '{READ}'",
+    f"printf -v ENV /dev/stdin; export ENV; sh -i -c ':' <<< '{READ}'",
+    f"read -r ENV <<< /dev/stdin; export ENV; sh -i -c ':' <<< '{READ}'",
 ]
 
 
@@ -320,6 +341,8 @@ OTHER_RULES = [
     f"timeout 5 env 'PROMPT_COMMAND={READ}' bash -i",
     "HOME=. bash -i -c ':' <<< x",
     f"exec /usr/bin/env $o 'PS4=$({READ})' bash -xc ':'",
+    # review round 8: env's PROMPT_COMMAND behind a program no list names, walked like a trap's command
+    f"taskpolicy -b env 'PROMPT_COMMAND={READ}' bash -i",
 ]
 
 
@@ -415,6 +438,15 @@ ALLOWED = [
     "nice -n 5 make test",
     "xargs -n 1 echo < docs/a.md",
     "echo $HOME; grep x docs/a.md | bash -i -c 'echo hi'",
+    # review round 8: env or a shell's name as text, an env that sets nothing, and HOME's name inside another
+    "grep env docs/a.md",
+    "x=a; [[ $x == env ]] && echo y",
+    "t=5; timeout $t env bash -c 'echo hi'",
+    "echo x | grep bash -i",
+    "which bash",
+    "arch -arm64 env FOO=1 make test",
+    "find docs -name '*.md' -exec env LC_ALL=C grep -l x {} +",
+    "HOMEBREW_NO_AUTO_UPDATE=1 brew list | bash -i -c 'echo hi'",
 ]
 
 
