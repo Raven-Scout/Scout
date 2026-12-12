@@ -7,6 +7,40 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.34] - 2026-12-11
+
+### Changed
+- **`kb search` ranks its results** (#926): files with the most matching lines come first (counted in powers of two), then the most recently changed; a file's lines stay in order. When the 200-match cap bites, each top-level folder still keeps a share, now of its best-ranked files. `--order path` gives the old order by path.
+- **`kb files` prints at most 500 paths** (#926). Every folder keeps a share, and closing lines say how many were left out, per folder, and how to narrow (a more specific `--glob`), raise the cap (`--max-files N`, 0 = no limit) or lift it (`--all`). `--json` still lists every file unless `--max-files` is given, so the scripts that parse it are unchanged. Every phase and skill step that lists one folder (context notes, session-log shards, a meeting series, Lab run logs and checkpoints, scout-ask's project and folder listings) passes `--all`, so a flat folder with more than 500 notes is still listed whole; a test holds every such step to that. The kb-deep-work phase lists `knowledge-base/` a folder at a time.
+- **`scoutctl bootstrap doctor` notes when scheduled runs have no `rg` binary** (#926): it reads the PATH from the schedule-tick plist, and Claude Code's shell function named `rg` doesn't count.
+
+### Fixed
+- **`kb search` finds the same lines with `rg` and without it** (#926). Without `rg`, a file that ended in a line break gained an empty last line, so `^$` or `x*` matched a line that isn't there. With `rg`, `needle$` missed a line ending in `\r\n`, although the line it prints ends in `needle`: `rg` now runs with `--crlf`. One gap remains around a lone `\r` in the middle of a line (old Mac line endings), where `$`, `.`, `[^x]` and `\s` still differ between the two. A new test checks that both engines find the same lines for a range of patterns wherever `rg` is installed.
+- **`kb search`'s closing lines never name a file** (#926): a file in the vault root that a capped search left out was named on its own in the "Left out, by top-level folder" line, without the `[private]` marker it carries everywhere else. Such files now count as `(top level)`, and `kb files`' closing lines likewise name folders only.
+- `scoutctl auth setup-token` no longer waits forever. A setup left in a terminal tab stops after 30 minutes with nothing stored and says how to retry; `--timeout SECONDS` sets another limit, up to a day. It also stops when the process that started it goes away. Either way it stops the `claude setup-token` it started, by that process's pid, and puts the terminal's settings back. The same limit applies to `--stdin` when the pipe never closes. Before, a forgotten setup kept running for days and held the sign-in lock, so the app's "Sign in with Claude" reported busy (#928).
+- `scoutctl bootstrap doctor` lists scoutctl processes that have run for over 2 hours, with their pid, age and command name (`scoutctl auth setup-token`, never the rest of the command line), and a `claude setup-token` that old with no scoutctl around it. A scoutctl sign-in (`auth setup-token`, `sign-in` or `login`) that old is a warning, because it holds the sign-in lock; anything else is a note. A program that only mentions scoutctl, such as a Claude prompt naming the fix, isn't listed, nor is an interactive `claude` given a prompt that starts with "setup-token". The doctor only reads `ps` and never stops a process (#928).
+- Three leftovers in how the Stop hook keeps `.scout-logs/session-tokens.jsonl` (follow-up to #962):
+  - Fewer rows from other writers are lost while the file is rewritten. A row another writer is halfway through is waited for, up to a quarter of a second, and finished in the file before it is replaced. The check for new rows now runs just before the replacement. Rows that still arrive late, and a row appended because the file's lock stayed busy, are never glued onto another row.
+  - A read error right after the file was replaced no longer writes the session's row a second time.
+  - A symlink planted where the `session-tokens.offsets` folder goes is never written through or cleaned behind, even when it appears partway through a Stop. The session's transcript is read in full instead.
+- **A release's CI gate judges the jobs that gate a merge, not each workflow run's conclusion**
+  (`engine/scout/scripts/release_ci.py`, used by `scripts/release.sh finalize` and `rc`). It now reads each
+  required run's jobs (`gh run view RUN --json jobs`) and passes a workflow when its aggregate job, the
+  check the merge ruleset requires (`app-ci`, `plugin-test`, `plugin-lint`, `contract`), and every other job
+  of the run passed or skipped. Jobs listed in `ADVISORY_JOBS`, app-ci's non-blocking Xcode 27 leg so far,
+  are shown but neither waited for nor judged. That leg runs on pushes to main only and failed there, which
+  made app-ci's run conclusion `failure` and refused v0.18.33 although every required check had passed (it
+  shipped with `--allow-failed-ci`). Any other job that did not pass still refuses the release, a run
+  without a passing aggregate job never passes, a run or jobs lookup that keeps failing still fails
+  closed, and `--allow-failed-ci` covers the same cases as before. A test parses the required workflows so
+  that each aggregate job needs every job except the advisory ones.
+
+### Security
+- **The session-tokens Stop hook no longer hangs on, or reads through, what a run planted in `.scout-logs`** (`engine/scout/hooks/session_tokens.py`). A FIFO at a session's saved offset (`session-tokens.offsets/<session>.offset.json`) used to block that session's every Stop until the hook's timeout, and a symlink there made the hook read any file it pointed at. The offset is now opened through the offsets folder with no link followed and without blocking, and only a regular file of at most 32 MiB is read. A FIFO, a link, a folder, an oversized file or JSON nested too deep reads as no saved offset, so the transcript is read in full. `usage-tracker.jsonl` is read the same way. The session's transcript, read by the hook, its run-mode check and its reliance pass, may still sit behind a link, but a FIFO or a device found there is refused. The new `safe_write.open_read` does these reads.
+
+### Performance
+- **`kb search` without `rg` is faster** (`engine/scout/kb/read.py`, `engine/scout/kb/search_prefilter.py`, #926). The Python scan skips a file whose bytes hold none of the literals the pattern needs, without decoding it, and finds a matching file's lines from its whole-file matches instead of splitting it into lines and searching each. On a synthetic 12,000-note vault the scan is 1.2–1.8× faster (a case-insensitive alternation: 2.0 s → 1.3 s).
+
 ## [0.18.33] - 2026-12-11
 
 ### Added
