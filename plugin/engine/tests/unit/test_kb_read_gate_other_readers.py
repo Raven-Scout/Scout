@@ -179,6 +179,76 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "diff -rN . e",
         "zip -qr - .",
         "cd knowledge-base && tar cf - .",
+        # K4: macOS's archivers and Python's archive modules, as tar's forms are
+        "xar -cf ../x.xar .",
+        "pkgbuild --root . --identifier x --version 1 ../x.pkg",
+        "productbuild --root . / ../x.pkg",
+        "python3 -m zipfile -c ../x.zip .",
+        "python3 -m tarfile -c ../x.tar .",
+        "python3 -m zipapp . -o ../x.pyz",
+        "python3 -m zipfile -e kb.zip ../out",
+        "python3 -m tarfile -e kb.tgz ../out",
+        "python3 -m zipfile -c ../x.zip knowledge-base/a.md",
+        # K4, review round 1
+        "python3 -m zipapp -co ../x.pyz .",
+        "python3 -m zipapp -cm a:b -o ../x.pyz .",
+        "python3 -m zipfile.__main__ -c ../x.zip .",
+        "python3 -m runpy zipfile -c ../x.zip .",
+        "python3 -m cProfile -m zipfile -c ../x.zip .",
+        "python3 -m profile -m zipfile -c ../x.zip .",
+        "python3 -m pdb -m zipfile -c ../x.zip .",
+        "python3 -m trace --trace --module zipfile -c ../x.zip .",
+        "python3 -m runpy cProfile -m tarfile -c ../x.tar .",
+        "python3-intel64 -m zipfile -c ../x.zip .",
+        "python3.11-intel64 -m tarfile -c ../x.tar .",
+        "aa archive -d . -o /tmp/x.aar",
+        "aa archive -d knowledge-base -o /tmp/x.aar",
+        "aa archive -o /tmp/x.aar",
+        "aa extract -i kb.zip -d /tmp/out",
+        "hdiutil create -srcfolder . /tmp/x.dmg",
+        "hdiutil create -srcfolder knowledge-base /tmp/x.dmg",
+        "hdiutil makehybrid -o /tmp/x.iso .",
+        "pkgutil --flatten . /tmp/x.pkg",
+        "pkgutil --expand kb.zip /tmp/out",
+        "jar cf ../x.jar knowledge-base",
+        "jar cf ../x.jar .",
+        "jar --create --file ../x.jar -C knowledge-base .",
+        "jar xf kb.zip",
+        # K4, review round 2
+        "python3 -m runpy runpy runpy runpy runpy runpy runpy runpy runpy zipfile -c ../x.zip .",
+        "python3 -m runpy runpy runpy runpy runpy runpy runpy runpy zipfile.__main__ -c ../x.zip .",
+        "aa -v archive -d . -o /tmp/x.aar",
+        "ipython -m zipfile -- -c ../x.zip .",
+        "jar @/tmp/args",
+        "jar cf ../x.jar @list",
+        "python3.13t -m zipfile -c ../x.zip .",
+        "pythonw -m zipfile -c ../x.zip .",
+        "hdiutil attach kb.dmg",
+        "zipsplit -b /tmp kb.zip",
+        # K4, review round 3
+        "aa archive -src -d -D . -o /tmp/x.aar",
+        "hdiutil attach -mountpoint /tmp/m kb.dmg",
+        "python3-config -m zipfile -c ../x.zip .",
+        "python3.7m -m zipfile -c ../x.zip .",
+        # K4, review round 4
+        "hdiutil attach -encryption kb.dmg",
+        "hdiutil imageinfo file://kb.dmg",
+        "hdiutil attach file:///v/kb.dmg",
+        "hdiutil burn kb.dmg",
+        # K4, review round 5
+        "hdiutil attach file://foo/v/kb.dmg",
+        "hdiutil attach file://LOCALHOST/v/kb.dmg",
+        "hdiutil attach 'file:///v/kb.dmg#/../../tmp/x'",
+        "hdiutil attach file:///v/kb.dmg%00/../../tmp/x",
+        "hdiutil makehybrid -o /tmp/x.iso kb.dat",
+        "hdiutil makehybrid -o /tmp/x.iso kbnoext",
+        # K4, review round 6
+        "hdiutil makehybrid -plistin < p.plist",
+        "cat p.plist | hdiutil makehybrid -plistin",
+        # K4, review round 7
+        "o=-plistin; hdiutil makehybrid $o < p.plist",
+        "hdiutil makehybrid -plist{in,in} < p.plist",
+        "a=@list; jar cf ../x.jar $a",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -198,6 +268,41 @@ ALLOWED = [
     "rsync -a docs/ ../x/",
     "zip -qr ../z.zip docs",
     "pax -w docs > ../p.tar",
+    "xar -cf ../x.xar docs",
+    "xar -xf ../x.xar -C ../out",
+    "pkgbuild --root docs --identifier x --version 1 ../x.pkg",
+    "aa archive -d docs -o ../x.aar",
+    "aa extract -i ../outside.zip -d ../out",
+    "hdiutil create -srcfolder docs ../x.dmg",
+    "hdiutil makehybrid -o ../x.iso docs",
+    "pkgutil --flatten docs ../x.pkg",
+    "pkgutil --pkgs",
+    "jar cf ../x.jar docs",
+    "jar --create --file ../x.jar -C docs .",
+    "jar tf ../outside.zip",
+    "mkbom . ../x.bom",  # a bill of materials: names, modes and checksums, no note's text
+    "aa -v archive -d docs -o ../x.aar",
+    "hdiutil attach ../outside.dmg",
+    "hdiutil convert ../outside.dmg -format UDTO -o ../x",
+    "zipsplit -b ../o ../outside.zip",
+    "zipcloak -O ../x.zip ../outside.zip",
+    "jar cf ../x.jar docs scripts",
+    "pkgutil --payload-files ../outside.pkg",  # names only
+    # K4, review round 3: hdiutil's option values are no images; a device URL is none either
+    "hdiutil convert -format UDZO /tmp/a.dmg -o /tmp/b.dmg",
+    "hdiutil checksum -type SHA256 /tmp/x.dmg",
+    "hdiutil attach -nomount ram://2048",
+    "hdiutil attach -mountpoint ../m ../outside.dmg",
+    # K4, review round 4
+    "hdiutil attach -encryption AES-256 ../outside.dmg",
+    "hdiutil attach -encryption ../outside.dmg",
+    "hdiutil attach file:///tmp/x.dmg",
+    "hdiutil attach https://example.com/x.dmg",
+    "hdiutil burn ../outside.dmg",
+    "hdiutil fsid ../outside.dmg",
+    "aa archive -v -a lzma -b 1m -t 4 -exclude-name .git -rename docs d -d docs -o ../x.aar",
+    "aa extract -i ../outside.aar -d ../o -afsc none -enable-holes",
+    # (python3's: test_python_archivers_on_what_holds_no_note_are_allowed, below)
     "diff -r scripts/ ../other/",
     "diff -u docs/a.md docs/d.md",
     "diff action-items/action-items-2026-11-23.md docs/a.md",
@@ -247,6 +352,84 @@ def test_an_ordinary_copy_compare_or_program_is_allowed(home: Path, command: str
     assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"], command
 
 
+# K4, review round 5: hdiutil reads a file:// URL's image whatever its host, past its fragment and up to a NUL, and
+# makehybrid reads as an image whatever isn't a plain folder: a dmg of any name, a link to one, a sparse bundle.
+def test_hdiutils_file_urls_and_makehybrids_images_in_the_vault_are_denied(home: Path) -> None:
+    v = home / "Vault"
+    (v / "kb.dmg").write_text("x\n")
+    (home / "kblink").symlink_to(v / "kb.dmg")
+    (v / "docs" / "img" / "bands").mkdir(parents=True)  # a sparse bundle by another name
+    for command in (
+        f"hdiutil attach file://foo{v}/kb.dmg",
+        f"hdiutil attach file://127.0.0.1{v}/kb.dmg",
+        f"hdiutil attach file://LOCALHOST{v}/kb.dmg",
+        f"hdiutil attach file://%4COCALHOST{v}/kb.dmg",
+        f"hdiutil imageinfo file://x{v}/kb.dmg",
+        f"hdiutil burn file://x{v}/kb.dmg",
+        f"hdiutil makehybrid -o /tmp/x.iso file://x{v}/kb.dmg",
+        f"hdiutil convert file://h{v}/kb.dmg -format UDRO -o /tmp/c.dmg",
+        f"hdiutil attach 'file://{v}/kb.dmg#/../../../../../../tmp/x'",
+        f"hdiutil attach 'file://{v}/kb.dmg%00/../../../../../../tmp/x'",
+        f"hdiutil attach 'file://{v}/kb.dmg?/../../../../../../tmp/x'",
+        f"hdiutil makehybrid -o /tmp/x.iso {v}/kb.dat",
+        f"hdiutil makehybrid -o /tmp/x.iso {v}/kbnoext",
+        f"cd {v} && hdiutil makehybrid -o /tmp/x.iso kbnoext",
+        f"hdiutil makehybrid -o /tmp/x.iso {home}/kblink",
+        "hdiutil makehybrid -o /tmp/x.iso docs/img",
+        "hdiutil makehybrid -o /tmp/x.iso docs/kb.sparsebundle",
+    ):
+        assert KB_DENY in _denied(_run(home, command)), command
+
+
+def test_makehybrid_of_a_plain_folder_outside_the_kb_is_allowed(home: Path) -> None:
+    (home / "out").mkdir()
+    for command in (f"hdiutil makehybrid -o /tmp/x.iso {home}/out", f"hdiutil attach file://h{home}/x.dmg#y"):
+        assert _run(home, command) is None, command
+
+
+# K4, review round 6: makehybrid's options that take a name, a label, a number or a glob, run from the vault on a
+# folder outside the KB: the value is no image. A path-valued option's file outside the KB is only packed.
+HYBRID_ALLOWED = [
+    *(
+        f"hdiutil makehybrid -hfs {option} MyDisk -o ../x.iso docs"
+        for option in (
+            "-hfs-volume-name", "-iso-volume-name", "-joliet-volume-name", "-udf-volume-name",
+            "-default-volume-name", "-application", "-preparer", "-publisher", "-system-id", "-udf-version",
+            "-hfs-startupfile-size", "-hide-hfs", "-hide-iso", "-hide-joliet", "-hide-udf", "-hide-all",
+            "-only-hfs", "-only-iso", "-only-joliet", "-only-udf", "-HFS-VOLUME-NAME",
+        )
+    ),
+    "hdiutil makehybrid -copyright-file docs/a.md -o ../x.iso docs",
+    # K4, review round 7: stdin fed with every word spelled out, and a jar glob no word of which can start with @
+    "hdiutil attach /tmp/x.dmg < /dev/null",
+    "cat ../p.plist | hdiutil attach ../outside.dmg",
+    "jar cf ../x.jar docs/*",
+    "n=x; hdiutil detach /Volumes/$n",  # a built word, but nothing feeds its stdin
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("command", HYBRID_ALLOWED)
+def test_hdiutil_and_jar_forms_that_name_no_note_are_allowed(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
+
+
+# Python's archive modules on folders and archives outside the KB. The fixture's PATH has no python3, so each call is
+# recorded as an unresolved program path (as `python3 -m json.tool docs/a.md` is): that record and nothing else.
+PYTHON_ALLOWED = [
+    "python3 -m zipfile -c ../z.zip docs",
+    "python3 -m tarfile -c ../t.tar docs scripts",
+    "python3 -m tarfile -l ../t.tar",
+    "python3-intel64 -m zipfile -c ../d.zip docs",
+]
+
+
+@pytest.mark.parametrize("command", PYTHON_ALLOWED)
+def test_python_archivers_on_what_holds_no_note_are_allowed(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
+    rows = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert [r["payload"]["categories"] for r in rows] in ([], [["program_path"]]), command
+
+
 # ----- a path a program builds at run time ----------------------------------------------------------------
 
 BUILT = [
@@ -273,7 +456,10 @@ BUILT = [
 @pytest.mark.parametrize(
     ("command", "category"),
     [
-        ('sed "r $(echo knowledge-base/a.md)" docs/a.md', "command_output"),  # a path the shell fills in
+        (
+            'sed "r $(head -1 docs/a.md)" docs/a.md',
+            "command_output",
+        ),  # a path the shell fills in (an echo'd one is placed)
         ("awk 'BEGIN{getline l < ENVIRON[\"F\"]; print l}'", "unset_variable"),  # F set neither here nor in the run
     ],
 )
@@ -374,10 +560,17 @@ def test_other_reads_finds_what_a_command_reads(
 
 @pytest.mark.parametrize(
     "words",
-    [["diff", "a", "b"], ["dd", "of=x"], ["cat", "x"], ["perl", "-v"], ["cp", "--help"], ["source"]],
+    [["diff", "a", "b"], ["dd", "of=x"], ["cat", "x"], ["perl", "-v"], ["sed", "--help"], ["source"]],
 )
 def test_other_reads_finds_nothing_more_for_these(words: list[str]) -> None:
     assert other_reads(words[0], words[1:]) is None
+
+
+def test_a_copy_programs_help_is_read_and_reads_nothing() -> None:
+    """A copy program is read whatever its options (bsdcpio copies with --help, review of #842): ``cp --help``
+    names no source."""
+    found = other_reads("cp", ["--help"])
+    assert found is not None and (found.reads, found.dests) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -453,9 +646,10 @@ def test_other_reads_edges(words: list[str], expected: dict) -> None:
     assert {key: getattr(found, key) for key in expected} == expected
 
 
-def test_perl_with_its_program_in_a_file_or_on_stdin_is_built() -> None:
+def test_perl_with_its_program_on_stdin_is_built_and_a_script_file_is_judged_as_one() -> None:
     assert other_reads("perl", ["-w"]) == OtherReads(built=True)
-    assert other_reads("perl", ["-w", "x.pl", "a"]) == OtherReads(reads=[("x.pl", FILE)], built=True)
+    # a script file: the gate judges the file (scout.kb.trusted_scripts), as python3's
+    assert other_reads("perl", ["-w", "x.pl", "a"]) == OtherReads(reads=[("x.pl", FILE)], script="x.pl")
 
 
 # ----- the rule: a construct that opens, lists, reads or runs is never silent over what it can't resolve ----
@@ -647,13 +841,20 @@ def test_an_open_after_a_chdir_it_cant_resolve_is_never_silent(home: Path, chang
 
 
 @pytest.mark.parametrize(
-    "command",
-    ["perl x.pl", "perl ./x.pl docs/a.md", "perl -- x.pl", "perl -w x.pl", "perl -x ../doc.txt", "perl < ../prog.pl"],
+    ("command", "category"),
+    [
+        ("perl x.pl", "program_path:vault_script"),  # a script in the vault that isn't Scout's own
+        ("perl ./x.pl docs/a.md", "program_path:vault_script"),
+        ("perl -- x.pl", "program_path:vault_script"),
+        ("perl -w x.pl", "program_path:vault_script"),
+        ("perl -x ../doc.txt", "program_path"),  # a program embedded in a file outside the vault
+        ("perl < ../prog.pl", "program_path"),  # stdin
+    ],
 )
-def test_a_perl_program_from_a_file_or_stdin_is_recorded(home: Path, command: str) -> None:
+def test_a_perl_program_from_a_file_or_stdin_is_recorded(home: Path, command: str, category: str) -> None:
     assert _run(home, command) is None
     (row,) = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
-    assert row["payload"]["categories"] == ["program_path"]
+    assert row["payload"]["categories"] == [category]
 
 
 @pytest.mark.parametrize(

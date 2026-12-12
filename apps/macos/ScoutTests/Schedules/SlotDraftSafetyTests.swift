@@ -272,7 +272,7 @@ struct SlotDraftSafetyTests {
         mine.weekdays = ["Mon", "Wed"]
         let theirs = Self.morningChanged({ $0.model = "haiku"; $0.weekdays = ["Tue"] })
         let rebased = mine.rebased(from: Self.morning, onto: theirs)
-        #expect(rebased.conflicts == ["Weekdays", "Model"])
+        #expect(rebased.conflicts == ["Days", "Model"])
         #expect(rebased.draft.model == "sonnet")
         #expect(rebased.draft.weekdays == ["Mon", "Wed"])
     }

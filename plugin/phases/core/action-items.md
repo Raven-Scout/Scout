@@ -138,12 +138,7 @@ All action items files must include `[[wikilinks]]` to any KB files referenced b
 
 **Every new task line you write MUST start with a stable `[#TAG]` identifier** — 2–8 uppercase letters/digits with at least one letter (e.g. `[#PLANREV]`, `[#XI7391]`, `[#NTX]`). The tag is the structural identifier scout-app uses to mark tasks done, snooze them, and attach comments — without it, the app falls back to brittle markdown-substring matching that fails on emoji, italics, em-dashes, embedded links, or any non-ASCII drift. Issue #10 of scout-app catalogs the failure modes.
 
-**Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, mint a random one:
-
-```bash
-PFX=$(scripts/scoutctl action-items new-prefix)   # random 4-char fallback id
-echo "- [ ] [#${PFX}] **${SUBJECT}** ${BODY}" >> "$DAILY_FILE"
-```
+**Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, `scripts/scoutctl action-items new-prefix` prints a random 4-character one; write the line with Edit.
 
 **Canonical task line shape:**
 ```
@@ -298,25 +293,7 @@ To apply the rule to a file that already exists (e.g. after a manual cleanup), r
 
 **Compose-time count-guard (run before commit):** count the unique open `[#XXXX]` tags in today's file and the working `backlog.md`. That count MUST be ≥ the unique open tags in the prior day's file and the committed backlog (`git show HEAD:action-items/backlog.md`), minus any items closed this run (`- [x]`), auto-archived as stale today, or dropped on an explicit {{USER_NAME}} directive. If today's count is lower, items were collapsed/omitted — expand them back into individual rows before committing.
 
-```bash
-# Compose-time count-guard
-PREV=$(ls -t {{SCOUT_DIR}}/action-items/action-items-*.md | sed -n 2p)
-TODAY=$(basename "$DAILY_FILE" .md | sed 's/^action-items-//')
-# Unique open tags; the backlog counts on both sides (*The Backlog and the Budget*).
-open_tags() { grep -oE '^[[:space:]]*- \[ \] \[#[A-Z0-9]{2,8}\]' | sed -E 's/.*\[#([A-Z0-9]+)\]$/\1/' | sort -u; }
-prev_tags=$({ cat "$PREV"; git -C {{SCOUT_DIR}} show HEAD:action-items/backlog.md 2>/dev/null; } | open_tags)
-today_tags=$({ cat "$DAILY_FILE"; cat {{SCOUT_DIR}}/action-items/backlog.md 2>/dev/null; } | open_tags)
-prev_open=$(printf '%s\n' "$prev_tags" | grep -c .)
-today_open=$(printf '%s\n' "$today_tags" | grep -c .)
-closed_today=$(grep -cE '^\s*- \[x\] ' "$DAILY_FILE")
-# Open rows (nested ones included) under today's heading in the stale-items archive.
-archived_today=$(cat {{SCOUT_DIR}}/action-items/archive/stale-items-*.md 2>/dev/null | \
-    awk -v d="## $TODAY " 'index($0, d) == 1 { on = 1; next } /^## / { on = 0 } on && /^[ \t]*- \[ \] / { n++ } END { print n + 0 }')
-[ "$today_open" -lt $((prev_open - closed_today - archived_today)) ] && \
-    echo "ERROR: open-row count dropped ($prev_open→$today_open, only $closed_today closed + $archived_today auto-archived) — items were collapsed; expand them before commit" >&2
-# The ids the dropoff audit below must account for:
-comm -23 <(printf '%s\n' "$prev_tags") <(printf '%s\n' "$today_tags")
-```
+Run `scripts/scoutctl action-items check-continuity --data-dir {{SCOUT_DIR}}`: exit 1 means the count dropped. Its last line lists the ids the dropoff audit below must account for.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 
@@ -546,7 +523,7 @@ Each item is **one line of up to 300 characters**, plus **at most one prose sub-
 
 A 🟢 Watching line says whom it waits on instead: `— waiting on <who> since <date>`. Tags and other refs go in `- Refs:` (*Clean Title, Prose Body, Refs Block*).
 
-**Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `created`, `updated` (YYYY-MM-DD). Body: what this is and why, current status, what blocks it, the evidence (quotes, timestamps, ticket and PR state), and links to the project, topic and source notes that hold the durable knowledge. When the item gains context, update the note (and its `updated` date), not the daily file. List notes with `scripts/scoutctl kb files --glob 'action-items/context/*.md'` and read one with `scripts/scoutctl kb read <path>`, never `ls` or `cat`. Carry-forward never touches the note. **A re-tag renames the note** to the new tag in the same commit (`mv`, naming both paths to `scripts/git-safe-commit.sh`), one of the write protocol's two exceptions to "never rename or move existing files". The `→ [[…]]` slot may point at the note as `→ [[action-items/context/<TAG>|context]]`; it is optional, because the apps find the note by tag. The only exception is machine lines: plan markers, `- Refs:` and the board fields in **Board Fields**, each written only when it adds something.
+**Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `created`, `updated` (YYYY-MM-DD). Body: what this is and why, current status, what blocks it, the evidence (quotes, timestamps, ticket and PR state), and links to the project, topic and source notes that hold the durable knowledge. When the item gains context, update the note (and its `updated` date), not the daily file. List notes with `scripts/scoutctl kb files --all --glob 'action-items/context/*.md'` and read one with `scripts/scoutctl kb read <path>`, never `ls` or `cat`. Carry-forward never touches the note. **A re-tag renames the note** to the new tag in the same commit (`mv`, naming both paths to `scripts/git-safe-commit.sh`), one of the write protocol's two exceptions to "never rename or move existing files". The `→ [[…]]` slot may point at the note as `→ [[action-items/context/<TAG>|context]]`; it is optional, because the apps find the note by tag. The only exception is machine lines: plan markers, `- Refs:` and the board fields in **Board Fields**, each written only when it adds something.
 
 **Fixed sections, in order:** `## 💡 Today's Focus` (≤ 5) · `## 🔴 Urgent` · `## 🟡 To Do` · `## 🟢 Watching` (due within 14 days; the rest is in the backlog) · `## 🅿️ Parked` (until `fit` moves it to the backlog) · `## 📅 Meetings` · `## ✅ Recently Completed` (3 days, then the line is dropped; git keeps it) · `## 📋 Scout Digest` (see below) · `## 🪵 Run notes & connector availability` (bottom).
 

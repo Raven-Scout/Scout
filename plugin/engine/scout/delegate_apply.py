@@ -110,7 +110,7 @@ def _event(vault: Path, payload: dict[str, Any], delegate: str) -> None:
 class ApplyResult:
     delegate: str
     outcomes: dict[str, str] = field(default_factory=dict)  # ULID -> outcome, for what this apply decided
-    waiting: int = 0  # observations: for the owner's review (inbox review, V4b2)
+    waiting: int = 0  # observations and note edits: for the owner's review (inbox review, V4b2)
     untaken: int = 0  # copies with no record at all: skipped, nothing recorded
     notes: list[str] = field(default_factory=list)
 
@@ -489,7 +489,7 @@ def apply(
             os.close(dir_fd)
     if result.waiting:
         result.notes.append(
-            f"{count(result.waiting, 'observation')} {agree(result.waiting, 'waits', 'wait')} for your review: "
+            f"{count(result.waiting, 'proposal')} {agree(result.waiting, 'waits', 'wait')} for your review: "
             "scoutctl inbox review"
         )
     if result.untaken:
@@ -512,7 +512,8 @@ def _decide(
     when: dt.datetime,
     delegate: str,
 ) -> tuple[str, dict[str, Any]] | None:
-    """What to do with one copy: an outcome and what to record, ``("applying", …)``, or None (an observation)."""
+    """What to do with one copy: an outcome and what to record, ``("applying", …)``, or None (an observation or a
+    note edit, which wait for the owner's review)."""
     data = _read_copy(dir_fd, name)
     record = taken.get(ulid)
     if data is None or record is None or not hmac.compare_digest(record["mac"], di.proposal_mac(delegate, ulid, data)):
@@ -521,7 +522,7 @@ def _decide(
         proposal = dp.parse(f"inbox/{delegate}/{name}", data, delegate)
     except dp.ProposalError:  # pragma: no cover - the pull parsed these exact bytes
         return "refused", {}
-    if proposal.kind == "observation":
+    if proposal.kind in dp.REVIEWED_KINDS:
         return None
     body = proposal.body
     entry: dict[str, Any] = {"op": body["op"], "tag": body["tag"], "date": body["date"]}
@@ -607,8 +608,9 @@ def _apply_one(
 def revert(vault: Path, ulid: str, *, env: Mapping[str, str] | None = None, commit: Committer | None = None) -> str:
     """Put an applied op's task back as it was, in a commit of its own. The owner only. Returns the delegate.
 
-    It also undoes what the owner accepted in ``inbox review`` (V4b2): a comment, the same way, and an
-    observation, by removing its note while it is unchanged and not promoted."""
+    It also undoes what the owner accepted in ``inbox review`` (V4b2): a comment, the same way, an
+    observation, by removing its note while it is unchanged and not promoted, and a note edit, by putting the
+    note back while it is still exactly as the edit left it."""
     env = os.environ if env is None else env
     vault = vault.resolve()
     headless_gate(env, "Reverting a delegate's change")
@@ -629,6 +631,11 @@ def revert(vault: Path, ulid: str, *, env: Mapping[str, str] | None = None, comm
             from scout.delegate_review import revert_observation
 
             revert_observation(vault, delegate, ulid, entry, state, commit)
+            return delegate
+        if entry.get("kind") == "note_edit":
+            from scout.delegate_review import revert_note_edit
+
+            revert_note_edit(vault, delegate, ulid, entry, state, commit)
             return delegate
         rel = _daily_rel(entry["date"])
         path = vault / rel

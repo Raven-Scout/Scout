@@ -13,8 +13,6 @@ private final class PageLog {
     var focusSidebar: () -> Void = {}
     /// Clears the pick and lets the next one open the detail pane.
     var startOver: () -> Void = {}
-    /// Switches between the Table and Cards views, as the page's picker does.
-    var switchView: () -> Void = {}
 }
 
 /// The Schedules list as the page lays it out: a chip above, optionally a
@@ -22,13 +20,14 @@ private final class PageLog {
 /// schedule is picked (`paneWidth`), which narrows the list.
 private struct SchedulesProbe: View {
     static let sidebarWidth: CGFloat = 140
+    /// A fixed clock, so the list's order doesn't depend on when the test runs.
+    static let now = Date(timeIntervalSince1970: 0)
+    static let agenda = SchedulesAgenda.compose(slots: SmokeFixtures.slots, now: now)
 
     let log: PageLog
-    var cards = false
     var sidebar = false
     var paneWidth: CGFloat = 0
     @State private var selection: String?
-    @State private var showsCards: Bool?
     @State private var paneOpens = true
     @State private var page: String? = "Schedules"
     @FocusState private var chipFocused: Bool
@@ -46,7 +45,6 @@ private struct SchedulesProbe: View {
         .onAppear {
             log.focusSidebar = { sidebarFocused = true }
             log.startOver = { selection = nil; paneOpens = true }
-            log.switchView = { showsCards = !(showsCards ?? cards) }
         }
         .onChange(of: selection) { _, key in log.selection = key }
         .onChange(of: chipFocused) { _, focused in log.chipFocused = focused }
@@ -57,9 +55,8 @@ private struct SchedulesProbe: View {
         VStack(spacing: 0) {
             Button("Chip") {}.buttonStyle(.plainHit).focused($chipFocused).frame(height: 24)
             HStack(spacing: 0) {
-                // The page's own wrapper: one Tab stop and key handler around both views.
-                SchedulesMasterList(cards: showsCards ?? cards, slots: SmokeFixtures.slots, newDraftSlot: nil,
-                                    selectedSlotKey: $selection)
+                // The page's own list: one Tab stop and key handler around its rows.
+                SchedulesList(agenda: Self.agenda, newDraftSlot: nil, selectedSlotKey: $selection, now: Self.now)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if paneWidth > 0, paneOpens, selection != nil {
                     Color.gray.frame(width: paneWidth)
@@ -70,9 +67,9 @@ private struct SchedulesProbe: View {
     }
 }
 
-/// UI audit T4 hand check, second pass: a click on a Schedules row or card
-/// gives the list the keys, the Table's Tab stop comes before its rows and is
-/// their only one, and a click that stacks the Table into cards keeps the
+/// Hand check, second pass: a click on a Schedules row gives the
+/// list the keys, the list's Tab stop comes before its rows and is their only
+/// one, and a click that opens the detail pane and narrows the list keeps the
 /// focus on the list. Real clicks and keys into one in-process window.
 extension FocusContainerWindowTests {
     fileprivate func open<V: View>(_ view: V, width: CGFloat, height: CGFloat = 520) async throws -> NSWindow {
@@ -88,7 +85,7 @@ extension FocusContainerWindowTests {
 
     /// The schedule after `key` in the order the arrow keys walk.
     private func after(_ key: String?) -> String? {
-        let keys = SmokeFixtures.slots.map(\.key)
+        let keys = SchedulesProbe.agenda.keys
         guard let key, let i = keys.firstIndex(of: key), i + 1 < keys.count else { return nil }
         return keys[i + 1]
     }
@@ -117,12 +114,11 @@ extension FocusContainerWindowTests {
 
     // MARK: Click → focus (runs everywhere)
 
-    @Test("a click on a Schedules row or card gives the list the keys: ↓ then moves from the clicked item",
-          arguments: [false, true])
-    func clickFocusesTheList(cards: Bool) async throws {
+    @Test("a click on a Schedules row gives the list the keys: ↓ then moves from the clicked item")
+    func clickFocusesTheList() async throws {
         try await KeyWindowGate.run {
             let log = PageLog()
-            let window = try await open(SchedulesProbe(log: log, cards: cards, sidebar: true),
+            let window = try await open(SchedulesProbe(log: log, sidebar: true),
                                         width: SchedulesProbe.sidebarWidth + 1000)
             defer { window.close() }
             let clicked = try await clickFirstItem(log, in: window)
@@ -133,15 +129,14 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a click that opens the detail pane and stacks the table keeps the keys on the list, at the clicked row")
-    func stackingKeepsTheFocus() async throws {
+    @Test("a click that opens the detail pane and narrows the rows keeps the keys on the list, at the clicked row")
+    func narrowingKeepsTheFocus() async throws {
         try await KeyWindowGate.run {
             let log = PageLog()
-            let columns = SchedulesColumns()
-            // Wide enough for the table's columns; narrower than that once the pane opens.
-            let list = columns.minTotal(.dots) + 40
-            try #require(columns.mode(forAvailable: list) != .stacked)
-            try #require(columns.mode(forAvailable: list - 340) == .stacked)
+            // Wide enough for every column; too narrow for the description once the pane opens.
+            let list = SchedulesRowLayout.minWidthWithDescription(scale: TextScale.shared.factor) + 40
+            try #require(SchedulesRowLayout(scale: TextScale.shared.factor, available: list).showsDescription)
+            try #require(!SchedulesRowLayout(scale: TextScale.shared.factor, available: list - 340).showsDescription)
             let window = try await open(SchedulesProbe(log: log, sidebar: true, paneWidth: 340),
                                         width: SchedulesProbe.sidebarWidth + list)
             defer { window.close() }
@@ -151,27 +146,7 @@ extension FocusContainerWindowTests {
             WindowEvents.press(WindowEvents.down, in: window)
             try await settle()
             #expect(log.selection == after(clicked),
-                    "↓ after the stacking click did nothing; the keys are on \(responder(window))")
-        }
-    }
-
-    @Test("switching between Table and Cards, as the picker does, keeps the keys on the list",
-          arguments: [false, true])
-    func switchingViewsKeepsTheFocus(cards: Bool) async throws {
-        try await KeyWindowGate.run {
-            let log = PageLog()
-            let window = try await open(SchedulesProbe(log: log, cards: cards, sidebar: true),
-                                        width: SchedulesProbe.sidebarWidth + 1000)
-            defer { window.close() }
-            let clicked = try await clickFirstItem(log, in: window)
-            log.switchView()
-            try await settle()
-            #expect(!log.sidebarFocused, "the switch handed the keys to the sidebar")
-            #expect(!log.chipFocused, "the switch handed the keys to the control above")
-            WindowEvents.press(WindowEvents.down, in: window)
-            try await settle()
-            #expect(log.selection == after(clicked),
-                    "↓ after switching views did nothing; the keys are on \(responder(window))")
+                    "↓ after the narrowing click did nothing; the keys are on \(responder(window))")
         }
     }
 
@@ -195,14 +170,14 @@ extension FocusContainerWindowTests {
         return nil
     }
 
-    @Test("Tab reaches the Schedules list's own stop with no item stop before it", arguments: [false, true])
-    func tabReachesTheListFirst(cards: Bool) async throws {
+    @Test("Tab reaches the Schedules list's own stop with no item stop before it")
+    func tabReachesTheListFirst() async throws {
         // Without Keyboard navigation only the list's own stop takes Tab, so
         // this holds by itself there; with it the chip and (before T4's second
         // pass) every row took Tab too, the first row before the list.
         try await KeyWindowGate.run {
             let log = PageLog()
-            let window = try await open(SchedulesProbe(log: log, cards: cards), width: 1000)
+            let window = try await open(SchedulesProbe(log: log), width: 1000)
             defer { window.close() }
             let stray = try await strayStopsBeforeTheList(log, in: window)
             #expect(stray == 0, "Tab stopped on \(stray.map(String.init) ?? "every") item(s) before the list")
@@ -210,12 +185,11 @@ extension FocusContainerWindowTests {
     }
 
     @Test("Keyboard navigation: Tab goes chip → the list's stop → back to the chip, never onto an item",
-          .enabled(if: WindowEvents.keyboardNavigationOn, "needs Keyboard navigation on"),
-          arguments: [false, true])
-    func tabCycle(cards: Bool) async throws {
+          .enabled(if: WindowEvents.keyboardNavigationOn, "needs Keyboard navigation on"))
+    func tabCycle() async throws {
         try await KeyWindowGate.run {
             let log = PageLog()
-            let window = try await open(SchedulesProbe(log: log, cards: cards), width: 1000)
+            let window = try await open(SchedulesProbe(log: log), width: 1000)
             defer { window.close() }
             for _ in 0..<4 where !log.chipFocused {
                 WindowEvents.press(WindowEvents.tab, in: window)

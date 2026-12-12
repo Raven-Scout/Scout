@@ -29,12 +29,10 @@ struct RawMarkupGuardTests {
         ("Health/HealthView.swift", #"Text\((model\.summary|note|issue\.title|reason|fix|concern)\)|Label\(concern"#,
          "Text(PlainText.codeSpans(…))"),
         ("Shell/SettingsComponents.swift", #"Text\(help\)"#, "Text(SettingsHelp.attributed(help))"),
-        ("KnowledgeBase/Views/KBRightPanel.swift", #"InlineMarkdownText\(bl\.excerpt\)|Text\(bl\.excerpt\)"#,
+        ("KnowledgeBase/Views/KBLinkedFromView.swift", #"InlineMarkdownText\(bl\.excerpt\)|Text\(bl\.excerpt\)"#,
          "Text(PlainText.strippingMarkdown(bl.excerpt))"),
         ("ControlCenter/Detail/SummaryTab.swift", #"fallbackPreview = Self\.tail\("#,
          "Self.fallbackPreview(of:)"),
-        ("PerFileItems/Views/PerFileItemCardView.swift", #"Text\(item\.title\)"#, "Text(item.displayTitle)"),
-        ("PerFileItems/Views/PerFileListView.swift", #"Text\(item\.title\)|label: item\.title"#, "item.displayTitle"),
         ("KnowledgeBase/Views/KnowledgeBaseView.swift", #"InlineMarkdownText\(hit\.snippet\)|Text\(hit\.snippet\)"#,
          "Text(PlainText.strippingMarkdown(hit.snippet))"),
     ]

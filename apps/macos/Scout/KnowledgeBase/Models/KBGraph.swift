@@ -30,7 +30,11 @@ nonisolated enum KBEntityGroup: String, Equatable, Hashable, CaseIterable {
         if dirs.contains("issues") || stem == "issues" { return .issues }
         if dirs.contains("channels") || stem == "channels" { return .channels }
         if dirs.contains("ontology") { return .ontology }
-        if dirs.contains("research-queue") || dirs.contains("review-queue")
+        // The Lab is `knowledge-base/lab/` only: a `lab` folder elsewhere (a vet's lab
+        // results under personal/) keeps its own group.
+        let inLab = components.firstIndex(of: "knowledge-base")
+            .map { components.dropFirst($0 + 1).first == "lab" } ?? false
+        if dirs.contains("research-queue") || dirs.contains("review-queue") || inLab
             || stem == "research-queue" || stem == "review-queue" { return .research }
         if dirs.contains("topics") || stem == "topics" { return .topics }
         if dirs.contains("sources") || stem == "sources" { return .sources }
@@ -153,14 +157,6 @@ nonisolated struct KBBacklink: Identifiable, Equatable {
     let path: String
     let name: String
     let excerpt: String
-    var id: String { path }
-}
-
-/// A content-search hit.
-nonisolated struct KBSearchHit: Identifiable, Equatable {
-    let path: String
-    let name: String
-    let snippet: String
     var id: String { path }
 }
 

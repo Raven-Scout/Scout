@@ -10,12 +10,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from scout.changes.inline import inline_comments, merge_inline
+from scout.changes.backstop import bypasses, reason_words, summary_words, unstaged
+from scout.changes.inline import InlineSource, inline_comments, merge_inline
 from scout.changes.models import CHANGE_ID_RE, CHANGE_KINDS, SCHEMA_VERSION, Change, Signal
-from scout.changes.scan import _git_bytes, derive, name_status, own_paths
+from scout.changes.scan import _git_bytes, _Runs, derive, known_name_status, name_status, name_statuses, own_paths
 from scout.changes.store import read_changes, read_signals
+
+if TYPE_CHECKING:
+    from scout.changes.commit_cache import CommitCache
 
 FEEDBACK_KINDS = frozenset({"dm-reply", "dm-reaction", "inline-comment", "app-edit", "verdict-wrong"})
 RELIANCE_KIND = "session-reliance"
@@ -38,6 +43,9 @@ def changes_report(
     tz: ZoneInfo,
     limit: int = DEFAULT_LIMIT,
     owner_vault: Path | None = None,
+    bypass_since: datetime | None = None,
+    cache: CommitCache | None = None,
+    inline: InlineSource | None = None,
 ) -> dict:
     """Changes since ``since``, newest first, at most ``limit``; ``counts`` covers every in-range change.
 
@@ -57,8 +65,19 @@ def changes_report(
     applied their diffs and nothing else (scout.changes.governance.approved_application). While ``verified`` is
     false nothing is re-derived, so the ledger's own flag shows unconfirmed; nothing can be undone then either.
 
+    ``governance_bypassed`` lists the run commits in range that touched a governance surface without the owner's OK
+    (scout.changes.backstop), newest first, each with the change row it is (``change``, null for a config-only commit),
+    its ``reasons``, the same in plain ``words``, a plain ``summary`` built from them and ``undone`` (a later commit
+    put its lines back); each change row carries its own as ``governance_bypass`` (empty when none).
+    ``governance_unstaged`` lists governance files hidden from git or edited and left uncommitted. Both are null while
+    ``verified`` is false or when git couldn't be read: unknown, never "none". ``bypass_since`` (default ``since``)
+    narrows that scan alone, for a caller that reads a long history but only acts on recent commits.
+
     Git and ``.scout-logs/`` are read from ``vault``; owner rows are keyed to ``owner_vault`` (default ``vault``),
-    which the CLI sets to the installed vault, as ``engagement --json`` does, so a worktree cwd undercounts nothing."""
+    which the CLI sets to the installed vault, as ``engagement --json`` does, so a worktree cwd undercounts nothing.
+
+    ``cache`` (scout.changes.commit_cache) keeps what each commit alone says between reads, and ``inline`` lists the
+    vault's inline comments once for several reports (#938); neither changes the document."""
     from scout.changes.gloss import Glossary
     from scout.changes.governance import approved_application, read_pending, state_of
     from scout.changes.settings import read_settings
@@ -75,20 +94,25 @@ def changes_report(
         unique.setdefault(c.id, c)
     # changes.jsonl is run-writable, so a row is only a pointer to a commit: what the report shows is what git says
     # that commit is now. A row whose id isn't its commit's, or whose commit isn't a self-change, is dropped.
-    derived = derive(vault, [c.commit for c in unique.values()])
+    runs = _Runs(vault)  # the run-commit ledger, read once for every reader below
+    if inline is not None:
+        inline.share_ledger(vault, runs)
+    derived = derive(vault, [c.commit for c in unique.values()], runs=runs, cache=cache)
     verified = derived is not None
     if derived is not None:
         kept: dict[str, Change] = {}
-        for cid, c in unique.items():
-            row = derived.get(c.commit)
-            if cid != f"chg-{c.commit[:12]}" or row is None:
-                skipped += 1
-                continue
-            # The scanner calls a commit governance from its pending→applied move alone; it stays one only when the
-            # owner approved what it applied. An unapproved move is an ordinary change: tested and undoable.
-            if row.governance and not approved_application(vault, signals, row.commit):
-                row = replace(row, governance=False)
-            kept[cid] = replace(row, backfilled=c.backfilled)
+        moves = [row.commit for row in derived.values() if row is not None and row.governance]
+        with known_name_status(vault, name_statuses(vault, moves, cache) if moves else {}):
+            for cid, c in unique.items():
+                row = derived.get(c.commit)
+                if cid != f"chg-{c.commit[:12]}" or row is None:
+                    skipped += 1
+                    continue
+                # The scanner calls a commit governance from its pending→applied move alone; it stays one only when
+                # the owner approved what it applied. An unapproved move is an ordinary change: tested and undoable.
+                if row.governance and not approved_application(vault, signals, row.commit):
+                    row = replace(row, governance=False)
+                kept[cid] = replace(row, backfilled=c.backfilled)
         unique = kept
     inside = sorted((c for c in unique.values() if since <= c.ts <= now), key=lambda c: c.ts, reverse=True)
     limit = max(1, limit)
@@ -107,7 +131,12 @@ def changes_report(
     tested = [c.ts for c in evaluated if is_tested(c)]
     if tested:
         inline_since = min(tested) - timedelta(days=BASELINE_DAYS + 1)
-        signals = merge_inline(signals, inline_comments(vault, since=inline_since, now=now))
+        comments = (
+            inline.comments(since=inline_since, now=now)
+            if inline is not None
+            else inline_comments(vault, since=inline_since, now=now, runs=runs, cache=cache)
+        )
+        signals = merge_inline(signals, comments)
     tests = evaluate(evaluated, signals, now=now, tz=tz, settings=settings)
     pending, pending_skipped = read_pending(vault)
     glossary = Glossary(vault)
@@ -129,6 +158,14 @@ def changes_report(
     ]
     # Every why is glossed here, from the vault as it is now: the ledger is run-writable, so its own gloss is not shown.
     shown = [replace(c, why=replace(c.why, gloss=glossary.of_why(c.why))) for c in inside[:limit]]
+    # The governance backstop reads git, never the ledger: unknown (null) whenever git couldn't confirm the history.
+    found = (
+        bypasses(vault, signals, since=max(since, bypass_since or since), now=now, runs=runs, cache=cache)
+        if verified
+        else None
+    )
+    flagged = {b.commit: b for b in found or ()}
+    hidden = unstaged(vault) if verified else None
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": now.isoformat(),
@@ -138,10 +175,46 @@ def changes_report(
         "verified": verified,
         "calibrating": settings.calibrated_on is None,
         "auto_rollback": settings.auto_rollback,
-        "changes": [{**c.to_row(), "test": tests[c.id]} for c in shown],
+        "changes": [
+            {
+                **c.to_row(),
+                "test": tests[c.id],
+                "governance_bypass": list(flagged[c.commit].reasons) if c.commit in flagged else [],
+            }
+            for c in shown
+        ],
         "counts": counts,
         "needs_ok": needs_ok,
         "needs_ok_skipped": pending_skipped,
+        "governance_bypassed": None
+        if found is None
+        else [
+            {
+                "id": b.id,
+                "commit": b.commit,
+                "ts": b.ts.isoformat(),
+                "lane": b.lane,
+                # Plain words from the reasons, never the run's own commit subject (it can say anything).
+                "summary": summary_words(b.reasons),
+                "words": list(dict.fromkeys(reason_words(r) for r in b.reasons)),
+                # The change row the app can open (and undo) for it; null for a commit with none (a config change).
+                "change": b.id if b.id in unique else None,
+                # A later commit put its lines back. Never true with a settings reason: an undo doesn't restore those.
+                "undone": bool(
+                    b.id in tests
+                    and tests[b.id].get("rolled_back_by")
+                    and not any(r.startswith("config:") for r in b.reasons)
+                ),
+                "files": list(b.files),
+                "reasons": list(b.reasons),
+            }
+            for b in found
+        ],
+        # What no commit shows (scout.changes.backstop.unstaged): a governance file hidden from git or edited and
+        # left uncommitted. Null when git couldn't say.
+        "governance_unstaged": None
+        if hidden is None
+        else [{"path": u.path, "flag": u.flag, "reasons": list(u.reasons)} for u in hidden],
     }
 
 
@@ -227,15 +300,30 @@ def daily_counts(signals: Sequence[Signal], *, since: datetime, now: datetime, t
     return days
 
 
-def engagement_report(vault: Path, env: Mapping[str, str], *, now: datetime, since: datetime, tz: ZoneInfo) -> dict:
+def engagement_report(
+    vault: Path,
+    env: Mapping[str, str],
+    *,
+    now: datetime,
+    since: datetime,
+    tz: ZoneInfo,
+    cache: CommitCache | None = None,
+    inline: InlineSource | None = None,
+) -> dict:
     """Per-calendar-day engagement in ``tz``, every day in the range present (zeros included).
 
     ``by_surface`` splits each of feedback, reliance and noise by surface (``{"feedback": {surface: n}, ...}``), so
     an ignored 🔴 on ``action-items`` never reads as engagement there; each field's surfaces sum to its count. A
     session's reliance on one surface counts once per local day, so a duplicated row never inflates the rate.
-    ``pending.dm_sent`` counts DMs under 48 h old with no answer yet; they are not noise until the window closes."""
+    ``pending.dm_sent`` counts DMs under 48 h old with no answer yet; they are not noise until the window closes.
+    ``cache`` and ``inline`` are :func:`changes_report`'s."""
     signals, skipped = read_signals(vault, env)
-    signals = merge_inline(signals, inline_comments(vault, since=since, now=now))
+    comments = (
+        inline.comments(since=since, now=now)
+        if inline is not None
+        else inline_comments(vault, since=since, now=now, cache=cache)
+    )
+    signals = merge_inline(signals, comments)
     rows = list(daily_counts(signals, since=since, now=now, tz=tz).values())
     return {
         "schema_version": SCHEMA_VERSION,

@@ -10,6 +10,7 @@ these tests call the gate directly.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -205,7 +206,7 @@ def test_the_index_is_kb_through_a_glob_too(home: Path) -> None:
         "grep -n x docs/a.md | cut -d: -f1 | xargs -I{} sed -n '{}p' docs/a.md",
         "echo docs/a.md | xargs -I % cat %",
         # review round 2: a KB folder is no read for a reader that only opens files
-        "grep -n x action-items/*",
+        "/usr/bin/grep -n x action-items/*",  # a run's bare grep is ugrep, which reads context/ (shell shadows)
         "cat action-items/*",
         "head -n 3 action-items/*",
         "ls -d */",
@@ -258,8 +259,8 @@ def test_a_harmless_neighbour_stays_allowed(home: Path, command: str) -> None:
 
 
 UNRESOLVED = [
-    ("cat $(echo kn)owledge-base/a.md", "command_output"),
-    ('cat "$(printf knowl%sdge-base/a.md e)"', "command_output"),
+    ("cat $(head -c2 docs/a.md)owledge-base/a.md", "command_output"),  # (`$(echo kn)`: placed, denied)
+    ('cat "$(head -1 docs/a.md)"', "command_output"),  # (`$(printf knowl%sdge…)`: unplaced printf, denied)
     ("cat `echo knowledge-base/a.md`", "command_output"),
     ('cat "`echo knowledge-base/a.md`"', "command_output"),  # a backtick inside double quotes still runs
     ("cat $UNSET_SOMEWHERE/a.md", "unset_variable"),
@@ -296,7 +297,7 @@ def test_a_read_the_gate_cant_work_out_is_allowed_and_recorded(home: Path, comma
 
 
 def test_the_unresolved_read_event_never_carries_the_command(home: Path) -> None:
-    assert _run(home, "cat $(echo kn)owledge-base/a.md docs/$UNSET_X.md") is None
+    assert _run(home, "cat $(head -c2 docs/a.md)owledge-base/a.md docs/$UNSET_X.md") is None
     (row,) = _events(home)
     assert row["payload"]["categories"] == ["command_output", "unset_variable"]
     assert set(row["payload"]) == {"categories", "mode"}
@@ -395,17 +396,24 @@ def test_an_over_cap_glob_is_refused_wherever_it_starts(
 
 
 def test_a_glob_that_runs_out_of_time_is_refused(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The walk is held until the gate has answered, not slept for a fixed time. The gate expands a glob on a
+    # thread of its own and then asks whether that thread is still going; a 0.2 s sleep lost that race when
+    # the test's thread was kept off the CPU for longer, and the call was allowed (#921).
     monkeypatch.setattr(gate, "GLOB_BUDGET_S", 0.0)
     real = gate.glob.iglob
+    test_thread = threading.current_thread()
+    answered = threading.Event()
 
-    def slow(pattern: str, *a, **k):
-        import time
-
-        time.sleep(0.2)
+    def held(pattern: str, *a, **k):
+        if threading.current_thread() is not test_thread:
+            answered.wait(60)
         return real(pattern, *a, **k)
 
-    monkeypatch.setattr(gate.glob, "iglob", slow)
-    assert "more files than" in _denied(_run(home, "cat docs/*.md"))
+    monkeypatch.setattr(gate.glob, "iglob", held)
+    try:
+        assert "more files than" in _denied(_run(home, "cat docs/*.md"))
+    finally:
+        answered.set()  # lets the gate's walk end
 
 
 def test_a_brace_list_over_the_limit_is_refused(home: Path) -> None:

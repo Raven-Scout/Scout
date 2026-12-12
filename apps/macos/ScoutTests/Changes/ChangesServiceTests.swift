@@ -18,23 +18,65 @@ struct ChangesServiceTests {
         String(decoding: try ChangesContractTests.data(name), as: UTF8.self)
     }
 
-    /// The three reads answered with the three contract fixtures.
+    /// `changes snapshot` answered with the three contract fixtures under one object.
+    private func answeringSnapshot(_ runner: RuleBasedRunner, schema: Int = 1) throws {
+        runner.on(tool: "scoutctl", prefix: ["changes", "snapshot"], stdout: LoadedChangesService.snapshotJSON(
+            changes: try fixture("changes"), engagement: try fixture("engagement"),
+            digest: try fixture("changes-digest"), schema: schema))
+    }
+
+    /// An engine without `changes snapshot`: the three reads answered with the three contract fixtures.
     private func answering(_ runner: RuleBasedRunner) throws {
+        LoadedChangesService.oldEngine(runner)
         runner.on(tool: "scoutctl", prefix: ["changes", "digest"], stdout: try fixture("changes-digest"))
         runner.on(tool: "scoutctl", prefix: ["changes", "--json"], stdout: try fixture("changes"))
         runner.on(tool: "scoutctl", prefix: ["engagement", "--json"], stdout: try fixture("engagement"))
     }
 
-    @Test func loadsAllThreeDocuments() async throws {
+    @Test func loadsAllThreeDocumentsFromOneSnapshot() async throws {
         let runner = RuleBasedRunner()
-        try answering(runner)
+        try answeringSnapshot(runner)
         let svc = service(runner)
         #expect(svc.state == .idle)
         await svc.refresh()
         #expect(svc.snapshot?.changes.changes.count == 7)
+        #expect(svc.snapshot?.engagement == (try? EngagementDocument.parse(ChangesContractTests.data("engagement")).get()))
+        #expect(svc.snapshot?.digest == (try? ChangesDigest.parse(ChangesContractTests.data("changes-digest")).get()))
         #expect(svc.lastChecked == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(runner.calls.map(\.arguments) == [["changes", "snapshot", "--json", "--since", "365d", "--limit", "5000"]])
+    }
+
+    @Test func aSnapshotWithANewerSchemaOrNoDocumentsIsUnsupportedOrFailed() async throws {
+        let newer = RuleBasedRunner()
+        try answeringSnapshot(newer, schema: 2)
+        let a = service(newer)
+        await a.refresh()
+        #expect(a.state == .unsupported)
+
+        let broken = RuleBasedRunner()
+        broken.on(tool: "scoutctl", prefix: ["changes", "snapshot"], stdout: "SECRET-CONTENT not json", exit: 1)
+        let b = service(broken)
+        await b.refresh()
+        #expect(b.state == .failed("The engine's changes report couldn't be read."))
+
+        let partial = RuleBasedRunner()
+        let changes = try fixture("changes")
+        partial.on(tool: "scoutctl", prefix: ["changes", "snapshot"],
+                   stdout: #"{"schema_version": 1, "changes": \#(changes), "engagement": 3}"#)
+        let c = service(partial)
+        await c.refresh()
+        #expect(c.state == .failed("The engine's engagement report couldn't be read."))
+    }
+
+    @Test func anOlderEngineFallsBackToTheThreeReads() async throws {
+        let runner = RuleBasedRunner()
+        try answering(runner)
+        let svc = service(runner)
+        await svc.refresh()
+        #expect(svc.snapshot?.changes.changes.count == 7)
         let calls = runner.calls.map(\.arguments)
-        #expect(calls.count == 3)
+        #expect(calls.count == 4)
+        #expect(calls.first == ["changes", "snapshot", "--json", "--since", "365d", "--limit", "5000"])
         #expect(calls.contains(["changes", "--json", "--since", "365d", "--limit", "5000"]))
         #expect(calls.contains(["engagement", "--json", "--since", "365d"]))
         #expect(calls.contains(["changes", "digest", "--json"]))
@@ -42,6 +84,7 @@ struct ChangesServiceTests {
 
     @Test func missingCommandIsUnsupported() async throws {
         let runner = RuleBasedRunner()
+        LoadedChangesService.oldEngine(runner)
         runner.on(tool: "scoutctl", prefix: ["changes", "digest"], stderr: "Error: No such command 'digest'.", exit: 2)
         runner.on(tool: "scoutctl", prefix: ["changes", "--json"], stdout: try fixture("changes"))
         runner.on(tool: "scoutctl", prefix: ["engagement", "--json"], stdout: try fixture("engagement"))
@@ -52,6 +95,7 @@ struct ChangesServiceTests {
 
     @Test func aNewerSchemaIsUnsupported() async throws {
         let runner = RuleBasedRunner()
+        LoadedChangesService.oldEngine(runner)
         runner.on(tool: "scoutctl", prefix: ["changes", "digest"], stdout: try fixture("changes-digest"))
         runner.on(tool: "scoutctl", prefix: ["changes", "--json"], stdout: #"{"schema_version": 2}"#)
         runner.on(tool: "scoutctl", prefix: ["engagement", "--json"], stdout: try fixture("engagement"))
@@ -62,6 +106,7 @@ struct ChangesServiceTests {
 
     @Test func anyOtherFailureIsAShortReasonNeverContent() async throws {
         let runner = RuleBasedRunner()
+        LoadedChangesService.oldEngine(runner)
         runner.on(tool: "scoutctl", prefix: ["changes", "digest"], stdout: try fixture("changes-digest"))
         runner.on(tool: "scoutctl", prefix: ["changes", "--json"], stdout: try fixture("changes"))
         runner.on(tool: "scoutctl", prefix: ["engagement", "--json"], stdout: "SECRET-CONTENT not json", stderr: "boom", exit: 1)

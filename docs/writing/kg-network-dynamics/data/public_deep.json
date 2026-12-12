@@ -1,0 +1,2905 @@
+{
+ "series": [
+  {
+   "N": 74,
+   "E": 248,
+   "density": 0.04590892262125139,
+   "scc_frac": 0.8378378378378378,
+   "pagerank_mass": {
+    "other": 0.11710540394081433,
+    "world": 0.8666939090178976,
+    "self": 0.01620068704128845
+   },
+   "pagerank_top10_share": 0.5080285633048445,
+   "pagerank_indeg_spearman": 0.8820859624607421,
+   "kcore_max": 7,
+   "kcore_inner_n": 10,
+   "kcore_inner_mix": {
+    "other": 2,
+    "world": 8
+   },
+   "betweenness_top10_share": 0.8492438444161406,
+   "betweenness_mass": {
+    "other": 0.2439850781351333,
+    "world": 0.7377465881762302,
+    "self": 0.018268333688635726
+   },
+   "edges_into_top10_share": 0.4959677419354839,
+   "edge_mix": {
+    "other>other": 0.056451612903225805,
+    "other>world": 0.125,
+    "world>other": 0.07661290322580645,
+    "world>world": 0.6693548387096774,
+    "other>self": 0.012096774193548387,
+    "self>other": 0.024193548387096774,
+    "self>world": 0.028225806451612902,
+    "world>self": 0.008064516129032258
+   },
+   "articulation_points": 8,
+   "articulation_frac": 0.1111111111111111,
+   "biconnected_frac": 0.8472222222222222,
+   "leaf_frac": 0.14864864864864866,
+   "fiedler": 0.20809834633567237,
+   "paths": {
+    "mean": 2.436619718309859,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.6714285714285714,
+   "world_only": {
+    "n": 64,
+    "giant_frac": 0.953125,
+    "isolates": 3,
+    "mean_path": 2.6404371584699455
+   },
+   "no_top10_giant_frac": 0.4375,
+   "date": "2026-04-16"
+  },
+  {
+   "N": 82,
+   "E": 312,
+   "density": 0.04697380307136405,
+   "scc_frac": 0.8170731707317073,
+   "pagerank_mass": {
+    "other": 0.10761759283095244,
+    "world": 0.8637313813540858,
+    "self": 0.028651025814962497
+   },
+   "pagerank_top10_share": 0.45834183287868246,
+   "pagerank_indeg_spearman": 0.9044864094654609,
+   "kcore_max": 8,
+   "kcore_inner_n": 15,
+   "kcore_inner_mix": {
+    "other": 3,
+    "world": 11,
+    "self": 1
+   },
+   "betweenness_top10_share": 0.836101958987445,
+   "betweenness_mass": {
+    "other": 0.2753953151725564,
+    "world": 0.6870819115626413,
+    "self": 0.03752277326480206
+   },
+   "edges_into_top10_share": 0.44551282051282054,
+   "edge_mix": {
+    "other>other": 0.057692307692307696,
+    "other>world": 0.13782051282051283,
+    "other>self": 0.01282051282051282,
+    "world>other": 0.07692307692307693,
+    "world>world": 0.6314102564102564,
+    "world>self": 0.019230769230769232,
+    "self>other": 0.02564102564102564,
+    "self>world": 0.035256410256410256,
+    "self>self": 0.003205128205128205
+   },
+   "articulation_points": 8,
+   "articulation_frac": 0.10126582278481013,
+   "biconnected_frac": 0.8354430379746836,
+   "leaf_frac": 0.15853658536585366,
+   "fiedler": 0.2100074379189694,
+   "paths": {
+    "mean": 2.3820188250567997,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.6794871794871795,
+   "world_only": {
+    "n": 69,
+    "giant_frac": 0.9420289855072463,
+    "isolates": 4,
+    "mean_path": 2.6259615384615387
+   },
+   "no_top10_giant_frac": 0.4722222222222222,
+   "date": "2026-04-23"
+  },
+  {
+   "N": 96,
+   "E": 446,
+   "density": 0.048903508771929824,
+   "scc_frac": 0.84375,
+   "pagerank_mass": {
+    "other": 0.10766444281124958,
+    "world": 0.8184700621447945,
+    "self": 0.07386549504395645
+   },
+   "pagerank_top10_share": 0.39183734781034013,
+   "pagerank_indeg_spearman": 0.9097863826400799,
+   "kcore_max": 8,
+   "kcore_inner_n": 15,
+   "kcore_inner_mix": {
+    "other": 3,
+    "world": 11,
+    "self": 1
+   },
+   "betweenness_top10_share": 0.7849193702183428,
+   "betweenness_mass": {
+    "other": 0.26618016889636353,
+    "world": 0.645654162315947,
+    "self": 0.088165668787689
+   },
+   "edges_into_top10_share": 0.3721973094170404,
+   "edge_mix": {
+    "other>self": 0.02242152466367713,
+    "other>other": 0.05605381165919283,
+    "other>world": 0.13452914798206278,
+    "world>other": 0.06502242152466367,
+    "world>world": 0.5515695067264574,
+    "world>self": 0.03811659192825112,
+    "self>other": 0.02914798206278027,
+    "self>world": 0.07399103139013453,
+    "self>self": 0.02914798206278027
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.10752688172043011,
+   "biconnected_frac": 0.8494623655913979,
+   "leaf_frac": 0.125,
+   "fiedler": 0.21193543916301472,
+   "paths": {
+    "mean": 2.3828892005610096,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7802197802197802,
+   "world_only": {
+    "n": 78,
+    "giant_frac": 0.9487179487179487,
+    "isolates": 4,
+    "mean_path": 2.5949648278415403
+   },
+   "no_top10_giant_frac": 0.6511627906976745,
+   "date": "2026-04-30"
+  },
+  {
+   "N": 111,
+   "E": 541,
+   "density": 0.04430794430794431,
+   "scc_frac": 0.8108108108108109,
+   "pagerank_mass": {
+    "other": 0.1339584982831859,
+    "world": 0.7931363998148772,
+    "self": 0.07290510190193676
+   },
+   "pagerank_top10_share": 0.35237765035816077,
+   "pagerank_indeg_spearman": 0.9247233489752258,
+   "kcore_max": 8,
+   "kcore_inner_n": 15,
+   "kcore_inner_mix": {
+    "other": 3,
+    "world": 11,
+    "self": 1
+   },
+   "betweenness_top10_share": 0.7708597925152916,
+   "betweenness_mass": {
+    "other": 0.2892087835793055,
+    "world": 0.6183033296274121,
+    "self": 0.0924878867932826
+   },
+   "edges_into_top10_share": 0.3419593345656192,
+   "edge_mix": {
+    "other>world": 0.1423290203327172,
+    "other>self": 0.022181146025878003,
+    "other>other": 0.07208872458410351,
+    "world>other": 0.07763401109057301,
+    "world>world": 0.5341959334565619,
+    "world>self": 0.033271719038817,
+    "self>other": 0.027726432532347505,
+    "self>world": 0.06469500924214418,
+    "self>self": 0.025878003696857672
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.09345794392523364,
+   "biconnected_frac": 0.8504672897196262,
+   "leaf_frac": 0.12612612612612611,
+   "fiedler": 0.1620312764882956,
+   "paths": {
+    "mean": 2.467113383882913,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7619047619047619,
+   "world_only": {
+    "n": 85,
+    "giant_frac": 0.9529411764705882,
+    "isolates": 4,
+    "mean_path": 2.740432098765432
+   },
+   "no_top10_giant_frac": 0.7128712871287128,
+   "date": "2026-05-07"
+  },
+  {
+   "N": 119,
+   "E": 590,
+   "density": 0.04201680672268908,
+   "scc_frac": 0.8067226890756303,
+   "pagerank_mass": {
+    "other": 0.12551008998177057,
+    "world": 0.8043750555360007,
+    "self": 0.07011485448222793
+   },
+   "pagerank_top10_share": 0.3296501601972161,
+   "pagerank_indeg_spearman": 0.9132329606103217,
+   "kcore_max": 8,
+   "kcore_inner_n": 17,
+   "kcore_inner_mix": {
+    "other": 3,
+    "world": 12,
+    "self": 2
+   },
+   "betweenness_top10_share": 0.7477846147061726,
+   "betweenness_mass": {
+    "other": 0.30024033770126096,
+    "world": 0.6131622136695812,
+    "self": 0.08659744862915734
+   },
+   "edges_into_top10_share": 0.3271186440677966,
+   "edge_mix": {
+    "other>world": 0.14576271186440679,
+    "other>self": 0.020338983050847456,
+    "other>other": 0.06610169491525424,
+    "world>other": 0.07457627118644068,
+    "world>world": 0.5491525423728814,
+    "world>self": 0.03389830508474576,
+    "self>other": 0.025423728813559324,
+    "self>world": 0.061016949152542375,
+    "self>self": 0.023728813559322035
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.08771929824561403,
+   "biconnected_frac": 0.8596491228070176,
+   "leaf_frac": 0.11764705882352941,
+   "fiedler": 0.15999340404829154,
+   "paths": {
+    "mean": 2.4691818040676914,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7699115044247787,
+   "world_only": {
+    "n": 93,
+    "giant_frac": 0.946236559139785,
+    "isolates": 5,
+    "mean_path": 2.7698537095088818
+   },
+   "no_top10_giant_frac": 0.7247706422018348,
+   "date": "2026-05-14"
+  },
+  {
+   "N": 136,
+   "E": 730,
+   "density": 0.039760348583877995,
+   "scc_frac": 0.8235294117647058,
+   "pagerank_mass": {
+    "other": 0.13274655616037037,
+    "world": 0.793082179792756,
+    "self": 0.07417126404687405
+   },
+   "pagerank_top10_share": 0.31721302530497053,
+   "pagerank_indeg_spearman": 0.9057711811912209,
+   "kcore_max": 8,
+   "kcore_inner_n": 27,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 18,
+    "self": 4
+   },
+   "betweenness_top10_share": 0.7070047632519529,
+   "betweenness_mass": {
+    "other": 0.3262191509152729,
+    "world": 0.582961837278335,
+    "self": 0.09081901180639139
+   },
+   "edges_into_top10_share": 0.30273972602739724,
+   "edge_mix": {
+    "other>world": 0.13835616438356163,
+    "other>self": 0.02054794520547945,
+    "other>other": 0.0589041095890411,
+    "world>other": 0.07397260273972603,
+    "world>world": 0.5342465753424658,
+    "world>self": 0.03561643835616438,
+    "self>other": 0.0273972602739726,
+    "self>world": 0.06164383561643835,
+    "self>self": 0.049315068493150684
+   },
+   "articulation_points": 8,
+   "articulation_frac": 0.061068702290076333,
+   "biconnected_frac": 0.9083969465648855,
+   "leaf_frac": 0.08823529411764706,
+   "fiedler": 0.16590202814077476,
+   "paths": {
+    "mean": 2.4452143276570757,
+    "p90": 3.0,
+    "max_seen": 4
+   },
+   "robust_top5pct": 0.8062015503875969,
+   "world_only": {
+    "n": 104,
+    "giant_frac": 0.9519230769230769,
+    "isolates": 5,
+    "mean_path": 2.8272521129663986
+   },
+   "no_top10_giant_frac": 0.7698412698412699,
+   "date": "2026-05-21"
+  },
+  {
+   "N": 148,
+   "E": 831,
+   "density": 0.03819635962493105,
+   "scc_frac": 0.8243243243243243,
+   "pagerank_mass": {
+    "other": 0.13315748201936634,
+    "world": 0.7878959433640491,
+    "self": 0.07894657461658501
+   },
+   "pagerank_top10_share": 0.3079610595405187,
+   "pagerank_indeg_spearman": 0.9021406466289875,
+   "kcore_max": 9,
+   "kcore_inner_n": 22,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 14,
+    "self": 3
+   },
+   "betweenness_top10_share": 0.7012396827066174,
+   "betweenness_mass": {
+    "other": 0.32731695767011604,
+    "world": 0.5754594600396301,
+    "self": 0.09722358229025412
+   },
+   "edges_into_top10_share": 0.29482551143200963,
+   "edge_mix": {
+    "other>world": 0.1407942238267148,
+    "other>self": 0.024067388688327317,
+    "other>other": 0.06498194945848375,
+    "world>other": 0.07581227436823104,
+    "world>world": 0.5234657039711191,
+    "world>self": 0.03489771359807461,
+    "self>other": 0.02527075812274368,
+    "self>world": 0.06016847172081829,
+    "self>self": 0.05054151624548736
+   },
+   "articulation_points": 9,
+   "articulation_frac": 0.06293706293706294,
+   "biconnected_frac": 0.9020979020979021,
+   "leaf_frac": 0.0945945945945946,
+   "fiedler": 0.16806252971423485,
+   "paths": {
+    "mean": 2.4227321973800846,
+    "p90": 3.0,
+    "max_seen": 4
+   },
+   "robust_top5pct": 0.8085106382978723,
+   "world_only": {
+    "n": 111,
+    "giant_frac": 0.954954954954955,
+    "isolates": 5,
+    "mean_path": 2.768912848158131
+   },
+   "no_top10_giant_frac": 0.7898550724637681,
+   "date": "2026-05-28"
+  },
+  {
+   "N": 176,
+   "E": 1152,
+   "density": 0.0374025974025974,
+   "scc_frac": 0.8579545454545454,
+   "pagerank_mass": {
+    "other": 0.12150628516152927,
+    "world": 0.8101938094568368,
+    "self": 0.06829990538163333
+   },
+   "pagerank_top10_share": 0.2842850177829435,
+   "pagerank_indeg_spearman": 0.8561090925449658,
+   "kcore_max": 10,
+   "kcore_inner_n": 42,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 34,
+    "self": 4
+   },
+   "betweenness_top10_share": 0.7200216115428465,
+   "betweenness_mass": {
+    "other": 0.3559382549766797,
+    "world": 0.5054502646166207,
+    "self": 0.13861148040669957
+   },
+   "edges_into_top10_share": 0.2664930555555556,
+   "edge_mix": {
+    "other>world": 0.1328125,
+    "other>self": 0.019965277777777776,
+    "other>other": 0.04774305555555555,
+    "world>other": 0.06770833333333333,
+    "world>world": 0.5434027777777778,
+    "world>self": 0.036458333333333336,
+    "self>other": 0.020833333333333332,
+    "self>world": 0.09375,
+    "self>self": 0.03732638888888889
+   },
+   "articulation_points": 9,
+   "articulation_frac": 0.05263157894736842,
+   "biconnected_frac": 0.9239766081871345,
+   "leaf_frac": 0.07386363636363637,
+   "fiedler": 0.22174661675424434,
+   "paths": {
+    "mean": 2.294736842105263,
+    "p90": 3.0,
+    "max_seen": 4
+   },
+   "robust_top5pct": 0.8622754491017964,
+   "world_only": {
+    "n": 139,
+    "giant_frac": 0.9640287769784173,
+    "isolates": 5,
+    "mean_path": 2.6728762204017507
+   },
+   "no_top10_giant_frac": 0.8433734939759037,
+   "date": "2026-06-04"
+  },
+  {
+   "N": 188,
+   "E": 1321,
+   "density": 0.037575378313801346,
+   "scc_frac": 0.8404255319148937,
+   "pagerank_mass": {
+    "other": 0.11663881851029545,
+    "world": 0.8017115757492029,
+    "self": 0.08164960574050129
+   },
+   "pagerank_top10_share": 0.2747279752373852,
+   "pagerank_indeg_spearman": 0.8801044352504381,
+   "kcore_max": 10,
+   "kcore_inner_n": 46,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 37,
+    "self": 4
+   },
+   "betweenness_top10_share": 0.7296883664839493,
+   "betweenness_mass": {
+    "other": 0.37530008897602735,
+    "world": 0.43406461552857417,
+    "self": 0.19063529549539834
+   },
+   "edges_into_top10_share": 0.25208175624526874,
+   "edge_mix": {
+    "other>world": 0.1271763815291446,
+    "other>other": 0.041635124905374715,
+    "other>self": 0.01968205904617714,
+    "world>world": 0.5064345193035579,
+    "world>other": 0.0635881907645723,
+    "world>self": 0.0348221044663134,
+    "self>other": 0.028766086298258896,
+    "self>world": 0.12263436790310371,
+    "self>self": 0.05526116578349735
+   },
+   "articulation_points": 9,
+   "articulation_frac": 0.0481283422459893,
+   "biconnected_frac": 0.9251336898395722,
+   "leaf_frac": 0.07446808510638298,
+   "fiedler": 0.24343959804249832,
+   "paths": {
+    "mean": 2.2782473693289633,
+    "p90": 3.0,
+    "max_seen": 4
+   },
+   "robust_top5pct": 0.8994413407821229,
+   "world_only": {
+    "n": 143,
+    "giant_frac": 0.965034965034965,
+    "isolates": 5,
+    "mean_path": 2.6549243626362
+   },
+   "no_top10_giant_frac": 0.9213483146067416,
+   "date": "2026-06-11"
+  },
+  {
+   "N": 250,
+   "E": 1677,
+   "density": 0.026939759036144578,
+   "scc_frac": 0.7,
+   "pagerank_mass": {
+    "other": 0.10670343344443407,
+    "world": 0.7559943471840599,
+    "self": 0.1373022193715061
+   },
+   "pagerank_top10_share": 0.256460077614539,
+   "pagerank_indeg_spearman": 0.931147933456546,
+   "kcore_max": 11,
+   "kcore_inner_n": 17,
+   "kcore_inner_mix": {
+    "other": 3,
+    "world": 11,
+    "self": 3
+   },
+   "betweenness_top10_share": 0.6145616359079477,
+   "betweenness_mass": {
+    "other": 0.3329693677444433,
+    "world": 0.42030770291941316,
+    "self": 0.2467229293361425
+   },
+   "edges_into_top10_share": 0.2385211687537269,
+   "edge_mix": {
+    "other>world": 0.12164579606440072,
+    "other>other": 0.0381633870005963,
+    "other>self": 0.024448419797257006,
+    "world>world": 0.44663088849135363,
+    "world>other": 0.05247465712581992,
+    "world>self": 0.032796660703637445,
+    "self>other": 0.03697078115682767,
+    "self>world": 0.15980918306499703,
+    "self>self": 0.08706022659511031
+   },
+   "articulation_points": 20,
+   "articulation_frac": 0.08264462809917356,
+   "biconnected_frac": 0.8966942148760331,
+   "leaf_frac": 0.1,
+   "fiedler": 0.23535473502873522,
+   "paths": {
+    "mean": 2.4379668049792533,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8739495798319328,
+   "world_only": {
+    "n": 155,
+    "giant_frac": 0.9548387096774194,
+    "isolates": 7,
+    "mean_path": 2.623644052215481
+   },
+   "no_top10_giant_frac": 0.9125,
+   "date": "2026-06-18"
+  },
+  {
+   "N": 261,
+   "E": 1860,
+   "density": 0.027409372236958444,
+   "scc_frac": 0.7241379310344828,
+   "pagerank_mass": {
+    "other": 0.10308102455614554,
+    "world": 0.730567736868646,
+    "self": 0.16635123857520884
+   },
+   "pagerank_top10_share": 0.23615496145270037,
+   "pagerank_indeg_spearman": 0.9292031127211364,
+   "kcore_max": 11,
+   "kcore_inner_n": 48,
+   "kcore_inner_mix": {
+    "other": 6,
+    "world": 36,
+    "self": 6
+   },
+   "betweenness_top10_share": 0.606541724947066,
+   "betweenness_mass": {
+    "other": 0.3409743619541044,
+    "world": 0.39503139345301996,
+    "self": 0.26399424459287496
+   },
+   "edges_into_top10_share": 0.22795698924731184,
+   "edge_mix": {
+    "other>world": 0.11344086021505376,
+    "other>other": 0.03494623655913978,
+    "other>self": 0.026344086021505377,
+    "world>world": 0.4349462365591398,
+    "world>other": 0.04946236559139785,
+    "world>self": 0.034408602150537634,
+    "self>other": 0.037096774193548385,
+    "self>world": 0.16021505376344086,
+    "self>self": 0.10913978494623656
+   },
+   "articulation_points": 20,
+   "articulation_frac": 0.07874015748031496,
+   "biconnected_frac": 0.9015748031496063,
+   "leaf_frac": 0.09578544061302682,
+   "fiedler": 0.2224451123391935,
+   "paths": {
+    "mean": 2.4312648221343873,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8790322580645161,
+   "world_only": {
+    "n": 159,
+    "giant_frac": 0.9559748427672956,
+    "isolates": 7,
+    "mean_path": 2.628703380968979
+   },
+   "no_top10_giant_frac": 0.9203187250996016,
+   "date": "2026-06-25"
+  },
+  {
+   "N": 271,
+   "E": 1993,
+   "density": 0.027237939046057126,
+   "scc_frac": 0.7158671586715867,
+   "pagerank_mass": {
+    "other": 0.10198223374519297,
+    "world": 0.7310405718116136,
+    "self": 0.16697719444319284
+   },
+   "pagerank_top10_share": 0.22661402109455386,
+   "pagerank_indeg_spearman": 0.9437220589657862,
+   "kcore_max": 12,
+   "kcore_inner_n": 40,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 30,
+    "self": 5
+   },
+   "betweenness_top10_share": 0.6094101332283863,
+   "betweenness_mass": {
+    "other": 0.34197410007304047,
+    "world": 0.39357976628291913,
+    "self": 0.26444613364404057
+   },
+   "edges_into_top10_share": 0.22077270446562972,
+   "edge_mix": {
+    "other>world": 0.11189162067235324,
+    "other>other": 0.03311590566984446,
+    "other>self": 0.024586051179126944,
+    "world>world": 0.43702960361264426,
+    "world>other": 0.04716507777220271,
+    "world>self": 0.03562468640240843,
+    "self>other": 0.03612644254892122,
+    "self>world": 0.17009533366783744,
+    "self>self": 0.10436527847466132
+   },
+   "articulation_points": 21,
+   "articulation_frac": 0.07954545454545454,
+   "biconnected_frac": 0.9015151515151515,
+   "leaf_frac": 0.0959409594095941,
+   "fiedler": 0.22614340196598892,
+   "paths": {
+    "mean": 2.4107034220532317,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8832684824902723,
+   "world_only": {
+    "n": 166,
+    "giant_frac": 0.9578313253012049,
+    "isolates": 7,
+    "mean_path": 2.682350131358968
+   },
+   "no_top10_giant_frac": 0.9272030651340997,
+   "date": "2026-07-02"
+  },
+  {
+   "N": 275,
+   "E": 2054,
+   "density": 0.027259455872594558,
+   "scc_frac": 0.7236363636363636,
+   "pagerank_mass": {
+    "other": 0.09918591195282472,
+    "world": 0.7390948399685094,
+    "self": 0.1617192480786661
+   },
+   "pagerank_top10_share": 0.22803816487079423,
+   "pagerank_indeg_spearman": 0.9449610694929879,
+   "kcore_max": 12,
+   "kcore_inner_n": 46,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 36,
+    "self": 5
+   },
+   "betweenness_top10_share": 0.6175472512431588,
+   "betweenness_mass": {
+    "other": 0.3403298867266514,
+    "world": 0.38666509641339714,
+    "self": 0.27300501685995165
+   },
+   "edges_into_top10_share": 0.2195715676728335,
+   "edge_mix": {
+    "other>world": 0.11392405063291139,
+    "other>other": 0.03213242453748783,
+    "other>self": 0.024342745861733205,
+    "world>world": 0.433300876338851,
+    "world>other": 0.045764362220058426,
+    "world>self": 0.0379746835443038,
+    "self>other": 0.03554040895813048,
+    "self>world": 0.17380720545277506,
+    "self>self": 0.10321324245374879
+   },
+   "articulation_points": 19,
+   "articulation_frac": 0.0708955223880597,
+   "biconnected_frac": 0.9104477611940298,
+   "leaf_frac": 0.08727272727272728,
+   "fiedler": 0.23160494616622707,
+   "paths": {
+    "mean": 2.4018726591760298,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.89272030651341,
+   "world_only": {
+    "n": 169,
+    "giant_frac": 0.9585798816568047,
+    "isolates": 7,
+    "mean_path": 2.6885208189556016
+   },
+   "no_top10_giant_frac": 0.9283018867924528,
+   "date": "2026-07-09"
+  },
+  {
+   "N": 282,
+   "E": 2113,
+   "density": 0.026665152318215087,
+   "scc_frac": 0.7269503546099291,
+   "pagerank_mass": {
+    "other": 0.0978200189884654,
+    "world": 0.7378427202145061,
+    "self": 0.16433726079702823
+   },
+   "pagerank_top10_share": 0.22910516948295406,
+   "pagerank_indeg_spearman": 0.947498057078751,
+   "kcore_max": 12,
+   "kcore_inner_n": 48,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 38,
+    "self": 5
+   },
+   "betweenness_top10_share": 0.6212448863915147,
+   "betweenness_mass": {
+    "other": 0.33983237883751866,
+    "world": 0.3846466923334326,
+    "self": 0.2755209288290498
+   },
+   "edges_into_top10_share": 0.2195929957406531,
+   "edge_mix": {
+    "other>world": 0.11216280170373875,
+    "other>self": 0.026502602934216753,
+    "other>other": 0.031235210601041175,
+    "world>world": 0.42735447231424517,
+    "world>other": 0.04495977283483199,
+    "world>self": 0.03880738286796025,
+    "self>other": 0.035967818267865596,
+    "self>world": 0.17889256980596308,
+    "self>self": 0.10411736867013724
+   },
+   "articulation_points": 19,
+   "articulation_frac": 0.06909090909090909,
+   "biconnected_frac": 0.9127272727272727,
+   "leaf_frac": 0.0851063829787234,
+   "fiedler": 0.23198852595267372,
+   "paths": {
+    "mean": 2.3960036496350363,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8955223880597015,
+   "world_only": {
+    "n": 169,
+    "giant_frac": 0.9585798816568047,
+    "isolates": 7,
+    "mean_path": 2.6857602944559464
+   },
+   "no_top10_giant_frac": 0.9338235294117647,
+   "date": "2026-07-16"
+  },
+  {
+   "N": 289,
+   "E": 2170,
+   "density": 0.026071703191080355,
+   "scc_frac": 0.7370242214532872,
+   "pagerank_mass": {
+    "other": 0.09641109042644519,
+    "world": 0.7294218162089429,
+    "self": 0.1741670933646127
+   },
+   "pagerank_top10_share": 0.22861225137839158,
+   "pagerank_indeg_spearman": 0.9446493528242856,
+   "kcore_max": 13,
+   "kcore_inner_n": 32,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 23,
+    "self": 5
+   },
+   "betweenness_top10_share": 0.620393386063733,
+   "betweenness_mass": {
+    "other": 0.3373685183520359,
+    "world": 0.38164229456230675,
+    "self": 0.2809891870856577
+   },
+   "edges_into_top10_share": 0.21935483870967742,
+   "edge_mix": {
+    "other>self": 0.028110599078341014,
+    "other>world": 0.11013824884792627,
+    "other>other": 0.030414746543778803,
+    "world>world": 0.41751152073732717,
+    "world>other": 0.04423963133640553,
+    "world>self": 0.0423963133640553,
+    "self>other": 0.03640552995391705,
+    "self>world": 0.18294930875576038,
+    "self>self": 0.10783410138248847
+   },
+   "articulation_points": 19,
+   "articulation_frac": 0.0673758865248227,
+   "biconnected_frac": 0.9148936170212766,
+   "leaf_frac": 0.08304498269896193,
+   "fiedler": 0.23324893570928862,
+   "paths": {
+    "mean": 2.385462633451957,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8909090909090909,
+   "world_only": {
+    "n": 169,
+    "giant_frac": 0.9585798816568047,
+    "isolates": 7,
+    "mean_path": 2.6850701633310328
+   },
+   "no_top10_giant_frac": 0.9354838709677419,
+   "date": "2026-07-23"
+  },
+  {
+   "N": 337,
+   "E": 2311,
+   "density": 0.020409424897555463,
+   "scc_frac": 0.6795252225519288,
+   "pagerank_mass": {
+    "other": 0.09201848692522682,
+    "world": 0.7366468613791193,
+    "self": 0.1713346516956548
+   },
+   "pagerank_top10_share": 0.22201050340302994,
+   "pagerank_indeg_spearman": 0.9533437427303093,
+   "kcore_max": 13,
+   "kcore_inner_n": 33,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 24,
+    "self": 5
+   },
+   "betweenness_top10_share": 0.6310375568034805,
+   "betweenness_mass": {
+    "other": 0.32960995170878765,
+    "world": 0.38237431742978295,
+    "self": 0.28801573086142945
+   },
+   "edges_into_top10_share": 0.21808740804846388,
+   "edge_mix": {
+    "other>world": 0.10731285157940286,
+    "other>self": 0.0298572046733016,
+    "other>other": 0.028559065339679793,
+    "world>world": 0.41756815231501515,
+    "world>other": 0.043271311120726956,
+    "world>self": 0.044569450454348764,
+    "self>other": 0.036347901341410645,
+    "self>world": 0.18520121159671138,
+    "self>self": 0.10731285157940286
+   },
+   "articulation_points": 20,
+   "articulation_frac": 0.06622516556291391,
+   "biconnected_frac": 0.9172185430463576,
+   "leaf_frac": 0.07418397626112759,
+   "fiedler": 0.20915488872941607,
+   "paths": {
+    "mean": 2.4069601328903656,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.803125,
+   "world_only": {
+    "n": 209,
+    "giant_frac": 0.8325358851674641,
+    "isolates": 35,
+    "mean_path": 2.8067902464952494
+   },
+   "no_top10_giant_frac": 0.8593272171253823,
+   "date": "2026-07-30"
+  },
+  {
+   "N": 345,
+   "E": 2501,
+   "density": 0.021073474890461744,
+   "scc_frac": 0.6840579710144927,
+   "pagerank_mass": {
+    "other": 0.0898043628503292,
+    "world": 0.7322990049226277,
+    "self": 0.17789663222704208
+   },
+   "pagerank_top10_share": 0.2199429033136197,
+   "pagerank_indeg_spearman": 0.9532017906703144,
+   "kcore_max": 13,
+   "kcore_inner_n": 47,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 37,
+    "self": 6
+   },
+   "betweenness_top10_share": 0.6334069667754737,
+   "betweenness_mass": {
+    "other": 0.3145173666370566,
+    "world": 0.3792338962634909,
+    "self": 0.30624873709945255
+   },
+   "edges_into_top10_share": 0.21591363454618154,
+   "edge_mix": {
+    "other>world": 0.10235905637744902,
+    "other>self": 0.029188324670131948,
+    "other>other": 0.026789284286285485,
+    "world>world": 0.4106357457017193,
+    "world>other": 0.04198320671731307,
+    "world>self": 0.05037984806077569,
+    "self>other": 0.036785285885645745,
+    "self>world": 0.1955217912834866,
+    "self>self": 0.10635745701719312
+   },
+   "articulation_points": 20,
+   "articulation_frac": 0.06451612903225806,
+   "biconnected_frac": 0.9193548387096774,
+   "leaf_frac": 0.07246376811594203,
+   "fiedler": 0.21955405364283243,
+   "paths": {
+    "mean": 2.3904045307443367,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.823170731707317,
+   "world_only": {
+    "n": 211,
+    "giant_frac": 0.8341232227488151,
+    "isolates": 35,
+    "mean_path": 2.7792857142857144
+   },
+   "no_top10_giant_frac": 0.8746268656716418,
+   "date": "2026-08-07"
+  },
+  {
+   "N": 367,
+   "E": 2877,
+   "density": 0.021418680484209585,
+   "scc_frac": 0.7193460490463215,
+   "pagerank_mass": {
+    "other": 0.08820436730593541,
+    "world": 0.7166555944740692,
+    "self": 0.19514003821999573
+   },
+   "pagerank_top10_share": 0.2162078593259922,
+   "pagerank_indeg_spearman": 0.9519642530386886,
+   "kcore_max": 15,
+   "kcore_inner_n": 24,
+   "kcore_inner_mix": {
+    "other": 3,
+    "world": 18,
+    "self": 3
+   },
+   "betweenness_top10_share": 0.6357151254326241,
+   "betweenness_mass": {
+    "other": 0.3018301825351559,
+    "world": 0.3729547899504956,
+    "self": 0.32521502751434844
+   },
+   "edges_into_top10_share": 0.21098366353840806,
+   "edge_mix": {
+    "other>world": 0.09732360097323602,
+    "other>self": 0.028849496002780674,
+    "other>other": 0.023635731664928744,
+    "world>world": 0.3962460896767466,
+    "world>other": 0.0413625304136253,
+    "world>self": 0.058394160583941604,
+    "self>other": 0.03614876607577337,
+    "self>world": 0.2064650677789364,
+    "self>self": 0.11157455683003129
+   },
+   "articulation_points": 19,
+   "articulation_frac": 0.0572289156626506,
+   "biconnected_frac": 0.927710843373494,
+   "leaf_frac": 0.0653950953678474,
+   "fiedler": 0.23079116264323396,
+   "paths": {
+    "mean": 2.3776283987915408,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.839541547277937,
+   "world_only": {
+    "n": 217,
+    "giant_frac": 0.8387096774193549,
+    "isolates": 35,
+    "mean_path": 2.6883613623945117
+   },
+   "no_top10_giant_frac": 0.876750700280112,
+   "date": "2026-08-14"
+  },
+  {
+   "N": 384,
+   "E": 3088,
+   "density": 0.02099651871192341,
+   "scc_frac": 0.7317708333333334,
+   "pagerank_mass": {
+    "other": 0.08653657018274064,
+    "world": 0.7117770322323546,
+    "self": 0.20168639758490386
+   },
+   "pagerank_top10_share": 0.2175010159461458,
+   "pagerank_indeg_spearman": 0.9488172647068559,
+   "kcore_max": 15,
+   "kcore_inner_n": 29,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 22,
+    "self": 3
+   },
+   "betweenness_top10_share": 0.6450661439486121,
+   "betweenness_mass": {
+    "other": 0.2933282576496061,
+    "world": 0.37000912682532544,
+    "self": 0.33666261552506815
+   },
+   "edges_into_top10_share": 0.20952072538860103,
+   "edge_mix": {
+    "other>world": 0.09585492227979274,
+    "other>self": 0.02849740932642487,
+    "other>other": 0.022344559585492228,
+    "world>world": 0.38115284974093266,
+    "world>other": 0.04015544041450777,
+    "world>self": 0.061852331606217614,
+    "self>other": 0.03465025906735751,
+    "self>world": 0.21502590673575128,
+    "self>self": 0.12046632124352331
+   },
+   "articulation_points": 19,
+   "articulation_frac": 0.05459770114942529,
+   "biconnected_frac": 0.9310344827586207,
+   "leaf_frac": 0.0625,
+   "fiedler": 0.23328896834018753,
+   "paths": {
+    "mean": 2.355201729106628,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8438356164383561,
+   "world_only": {
+    "n": 221,
+    "giant_frac": 0.8371040723981901,
+    "isolates": 36,
+    "mean_path": 2.6792596944770857
+   },
+   "no_top10_giant_frac": 0.8796791443850267,
+   "date": "2026-08-21"
+  },
+  {
+   "N": 410,
+   "E": 3418,
+   "density": 0.02038284930526567,
+   "scc_frac": 0.7365853658536585,
+   "pagerank_mass": {
+    "other": 0.08299833918115414,
+    "world": 0.7136316815730875,
+    "self": 0.20336997924575828
+   },
+   "pagerank_top10_share": 0.2097996204295532,
+   "pagerank_indeg_spearman": 0.9483914395137387,
+   "kcore_max": 17,
+   "kcore_inner_n": 30,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 22,
+    "self": 4
+   },
+   "betweenness_top10_share": 0.6280115162360994,
+   "betweenness_mass": {
+    "other": 0.2678605500743479,
+    "world": 0.3906547070895037,
+    "self": 0.34148474283614844
+   },
+   "edges_into_top10_share": 0.20655354008191926,
+   "edge_mix": {
+    "other>world": 0.09157401989467524,
+    "other>self": 0.027501462843768285,
+    "other>other": 0.02047981275599766,
+    "world>world": 0.38970157987126974,
+    "world>other": 0.03832650672908133,
+    "world>self": 0.06319485078993564,
+    "self>other": 0.03218256290228204,
+    "self>world": 0.21591574019894674,
+    "self>self": 0.1211234640140433
+   },
+   "articulation_points": 23,
+   "articulation_frac": 0.06133333333333333,
+   "biconnected_frac": 0.92,
+   "leaf_frac": 0.07317073170731707,
+   "fiedler": 0.24217075479095884,
+   "paths": {
+    "mean": 2.3661363636363637,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8461538461538461,
+   "world_only": {
+    "n": 237,
+    "giant_frac": 0.8481012658227848,
+    "isolates": 36,
+    "mean_path": 2.6895
+   },
+   "no_top10_giant_frac": 0.8875,
+   "date": "2026-08-28"
+  },
+  {
+   "N": 426,
+   "E": 3808,
+   "density": 0.021032863849765257,
+   "scc_frac": 0.8192488262910798,
+   "pagerank_mass": {
+    "other": 0.08035046678543113,
+    "world": 0.7058190931956563,
+    "self": 0.21383044001891197
+   },
+   "pagerank_top10_share": 0.20840721045605926,
+   "pagerank_indeg_spearman": 0.9311772394268949,
+   "kcore_max": 17,
+   "kcore_inner_n": 30,
+   "kcore_inner_mix": {
+    "other": 4,
+    "world": 22,
+    "self": 4
+   },
+   "betweenness_top10_share": 0.6603800897300696,
+   "betweenness_mass": {
+    "other": 0.2479177369368629,
+    "world": 0.3493806154167925,
+    "self": 0.4027016476463454
+   },
+   "edges_into_top10_share": 0.19642857142857142,
+   "edge_mix": {
+    "other>world": 0.08350840336134453,
+    "other>self": 0.026260504201680673,
+    "other>other": 0.01838235294117647,
+    "world>world": 0.358718487394958,
+    "world>self": 0.06460084033613446,
+    "world>other": 0.034926470588235295,
+    "self>world": 0.22163865546218486,
+    "self>other": 0.029936974789915968,
+    "self>self": 0.16202731092436976
+   },
+   "articulation_points": 16,
+   "articulation_frac": 0.04050632911392405,
+   "biconnected_frac": 0.9316455696202531,
+   "leaf_frac": 0.05868544600938967,
+   "fiedler": 0.2551220566122554,
+   "paths": {
+    "mean": 2.32494923857868,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8567901234567902,
+   "world_only": {
+    "n": 241,
+    "giant_frac": 0.8506224066390041,
+    "isolates": 36,
+    "mean_path": 2.680686274509804
+   },
+   "no_top10_giant_frac": 0.9110576923076923,
+   "date": "2026-09-04"
+  },
+  {
+   "N": 440,
+   "E": 4123,
+   "density": 0.02134499896458894,
+   "scc_frac": 0.8386363636363636,
+   "pagerank_mass": {
+    "other": 0.08080504789219102,
+    "world": 0.7041720947121543,
+    "self": 0.2150228573956557
+   },
+   "pagerank_top10_share": 0.2098429847743118,
+   "pagerank_indeg_spearman": 0.9232989349199202,
+   "kcore_max": 18,
+   "kcore_inner_n": 36,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 25,
+    "self": 6
+   },
+   "betweenness_top10_share": 0.6484082779979485,
+   "betweenness_mass": {
+    "other": 0.05896611123138438,
+    "world": 0.3479710729839156,
+    "self": 0.5930628157846995
+   },
+   "edges_into_top10_share": 0.195003638127577,
+   "edge_mix": {
+    "other>other": 0.016007761338830948,
+    "other>world": 0.05335920446276983,
+    "other>self": 0.012854717438758186,
+    "world>world": 0.3441668687848654,
+    "world>self": 0.06257579432452098,
+    "world>other": 0.0327431481930633,
+    "self>other": 0.03347077370846471,
+    "self>self": 0.18287654620422023,
+    "self>world": 0.2619451855445064
+   },
+   "articulation_points": 15,
+   "articulation_frac": 0.03667481662591687,
+   "biconnected_frac": 0.941320293398533,
+   "leaf_frac": 0.05454545454545454,
+   "fiedler": 0.27201405473320206,
+   "paths": {
+    "mean": 2.315808823529412,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8708133971291866,
+   "world_only": {
+    "n": 245,
+    "giant_frac": 0.8530612244897959,
+    "isolates": 36,
+    "mean_path": 2.6580528846153846
+   },
+   "no_top10_giant_frac": 0.913953488372093,
+   "date": "2026-09-11"
+  },
+  {
+   "N": 447,
+   "E": 4247,
+   "density": 0.021302956431014937,
+   "scc_frac": 0.8389261744966443,
+   "pagerank_mass": {
+    "other": 0.08076123014830605,
+    "world": 0.7004541457403689,
+    "self": 0.21878462411132532
+   },
+   "pagerank_top10_share": 0.2091001095846215,
+   "pagerank_indeg_spearman": 0.9223151584257445,
+   "kcore_max": 18,
+   "kcore_inner_n": 35,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 24,
+    "self": 6
+   },
+   "betweenness_top10_share": 0.6475468949213212,
+   "betweenness_mass": {
+    "other": 0.0620997442748508,
+    "world": 0.34501949704510493,
+    "self": 0.5928807586800442
+   },
+   "edges_into_top10_share": 0.19519660937132094,
+   "edge_mix": {
+    "other>world": 0.05180127148575465,
+    "other>other": 0.015540381445726396,
+    "other>self": 0.012479397221568166,
+    "world>world": 0.33647280433246995,
+    "world>self": 0.06239698610784083,
+    "world>other": 0.032022604191193786,
+    "self>world": 0.26724746880150696,
+    "self>self": 0.18766187897339298,
+    "self>other": 0.034377207440546266
+   },
+   "articulation_points": 15,
+   "articulation_frac": 0.036057692307692304,
+   "biconnected_frac": 0.9423076923076923,
+   "leaf_frac": 0.053691275167785234,
+   "fiedler": 0.2692609777485657,
+   "paths": {
+    "mean": 2.298409638554217,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8776470588235294,
+   "world_only": {
+    "n": 245,
+    "giant_frac": 0.8530612244897959,
+    "isolates": 36,
+    "mean_path": 2.6493990384615387
+   },
+   "no_top10_giant_frac": 0.9153318077803204,
+   "date": "2026-09-21"
+  },
+  {
+   "N": 465,
+   "E": 4487,
+   "density": 0.020796255098257322,
+   "scc_frac": 0.843010752688172,
+   "pagerank_mass": {
+    "other": 0.08162237021671796,
+    "world": 0.6954997169248852,
+    "self": 0.2228779128583963
+   },
+   "pagerank_top10_share": 0.20822451539455203,
+   "pagerank_indeg_spearman": 0.9206115118909158,
+   "kcore_max": 19,
+   "kcore_inner_n": 38,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 26,
+    "self": 7
+   },
+   "betweenness_top10_share": 0.6402088253263105,
+   "betweenness_mass": {
+    "other": 0.061645847115173395,
+    "world": 0.3520485198952093,
+    "self": 0.5863056329896179
+   },
+   "edges_into_top10_share": 0.19857365723200357,
+   "edge_mix": {
+    "other>self": 0.012703365277468242,
+    "other>world": 0.050590595052373524,
+    "other>other": 0.015154891909962113,
+    "world>world": 0.3369734789391576,
+    "world>self": 0.06284822821484289,
+    "world>other": 0.03231557833741921,
+    "self>world": 0.2647648763093381,
+    "self>self": 0.19077334521952308,
+    "self>other": 0.03387564073991531
+   },
+   "articulation_points": 15,
+   "articulation_frac": 0.03456221198156682,
+   "biconnected_frac": 0.9447004608294931,
+   "leaf_frac": 0.05161290322580645,
+   "fiedler": 0.27911431950737353,
+   "paths": {
+    "mean": 2.3074249422632795,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8800904977375565,
+   "world_only": {
+    "n": 252,
+    "giant_frac": 0.8571428571428571,
+    "isolates": 36,
+    "mean_path": 2.641372093023256
+   },
+   "no_top10_giant_frac": 0.9186813186813186,
+   "date": "2026-09-28"
+  },
+  {
+   "N": 736,
+   "E": 6424,
+   "density": 0.011875184856551316,
+   "scc_frac": 0.8165760869565217,
+   "pagerank_mass": {
+    "other": 0.07769826101185122,
+    "world": 0.6437540232279447,
+    "self": 0.27854771576020587
+   },
+   "pagerank_top10_share": 0.20266264090308483,
+   "pagerank_indeg_spearman": 0.8947369233033164,
+   "kcore_max": 23,
+   "kcore_inner_n": 58,
+   "kcore_inner_mix": {
+    "other": 6,
+    "world": 33,
+    "self": 19
+   },
+   "betweenness_top10_share": 0.6089047601733167,
+   "betweenness_mass": {
+    "other": 0.0736646145963974,
+    "world": 0.32550495642749994,
+    "self": 0.6008304289761023
+   },
+   "edges_into_top10_share": 0.20812577833125778,
+   "edge_mix": {
+    "other>self": 0.017123287671232876,
+    "other>world": 0.04841220423412204,
+    "other>other": 0.012453300124533,
+    "world>world": 0.2582503113325031,
+    "world>self": 0.04094022415940224,
+    "world>other": 0.025529265255292654,
+    "self>world": 0.32456413449564137,
+    "self>self": 0.21948941469489414,
+    "self>other": 0.05323785803237858
+   },
+   "articulation_points": 14,
+   "articulation_frac": 0.019858156028368795,
+   "biconnected_frac": 0.8581560283687943,
+   "leaf_frac": 0.1358695652173913,
+   "fiedler": 0.30127099999406726,
+   "paths": {
+    "mean": 2.449872159090909,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7496423462088698,
+   "world_only": {
+    "n": 276,
+    "giant_frac": 0.8695652173913043,
+    "isolates": 36,
+    "mean_path": 2.6856485355648534
+   },
+   "no_top10_giant_frac": 0.8236914600550964,
+   "date": "2026-10-05"
+  },
+  {
+   "N": 896,
+   "E": 7678,
+   "density": 0.00957452114924182,
+   "scc_frac": 0.8459821428571429,
+   "pagerank_mass": {
+    "other": 0.055725982388307393,
+    "world": 0.6918597015483338,
+    "self": 0.2524143160633532
+   },
+   "pagerank_top10_share": 0.20398610464317185,
+   "pagerank_indeg_spearman": 0.8523339876541575,
+   "kcore_max": 22,
+   "kcore_inner_n": 61,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 34,
+    "self": 22
+   },
+   "betweenness_top10_share": 0.5748141945215381,
+   "betweenness_mass": {
+    "other": 0.06579224249245809,
+    "world": 0.4136292897288688,
+    "self": 0.5205784677786749
+   },
+   "edges_into_top10_share": 0.21359729096118782,
+   "edge_mix": {
+    "other>self": 0.011982287053920291,
+    "other>other": 0.007423808283407138,
+    "other>world": 0.03633758791351915,
+    "world>other": 0.02096900234436051,
+    "world>world": 0.3424068767908309,
+    "world>self": 0.04519406095337328,
+    "self>world": 0.29955717634800727,
+    "self>other": 0.03620734566293306,
+    "self>self": 0.19992185464964835
+   },
+   "articulation_points": 15,
+   "articulation_frac": 0.017321016166281754,
+   "biconnected_frac": 0.8810623556581986,
+   "leaf_frac": 0.11495535714285714,
+   "fiedler": 0.2802988162411076,
+   "paths": {
+    "mean": 2.4904739884393066,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7743830787309048,
+   "world_only": {
+    "n": 413,
+    "giant_frac": 0.9176755447941889,
+    "isolates": 34,
+    "mean_path": 2.6376984126984127
+   },
+   "no_top10_giant_frac": 0.8498871331828443,
+   "date": "2026-10-12"
+  },
+  {
+   "N": 956,
+   "E": 8272,
+   "density": 0.009060439440075358,
+   "scc_frac": 0.8535564853556485,
+   "pagerank_mass": {
+    "other": 0.05576603765904795,
+    "world": 0.6945458921175153,
+    "self": 0.24968807022343348
+   },
+   "pagerank_top10_share": 0.19907686273859088,
+   "pagerank_indeg_spearman": 0.847766279943053,
+   "kcore_max": 23,
+   "kcore_inner_n": 57,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 33,
+    "self": 19
+   },
+   "betweenness_top10_share": 0.5701365373439509,
+   "betweenness_mass": {
+    "other": 0.060109281604801126,
+    "world": 0.4138542148061252,
+    "self": 0.5260365035890747
+   },
+   "edges_into_top10_share": 0.21010638297872342,
+   "edge_mix": {
+    "other>self": 0.012451644100580271,
+    "other>other": 0.00761605415860735,
+    "other>world": 0.03602514506769826,
+    "world>other": 0.020551257253384914,
+    "world>world": 0.35456963249516443,
+    "world>self": 0.04497098646034816,
+    "self>world": 0.2929158607350097,
+    "self>self": 0.19596228239845262,
+    "self>other": 0.034937137330754355
+   },
+   "articulation_points": 15,
+   "articulation_frac": 0.016181229773462782,
+   "biconnected_frac": 0.8856526429341963,
+   "leaf_frac": 0.1108786610878661,
+   "fiedler": 0.2586351459668633,
+   "paths": {
+    "mean": 2.5160313174946003,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7841409691629956,
+   "world_only": {
+    "n": 447,
+    "giant_frac": 0.9261744966442953,
+    "isolates": 33,
+    "mean_path": 2.6851573849878934
+   },
+   "no_top10_giant_frac": 0.8583509513742071,
+   "date": "2026-10-19"
+  },
+  {
+   "N": 1008,
+   "E": 8813,
+   "density": 0.008682279598366987,
+   "scc_frac": 0.8601190476190477,
+   "pagerank_mass": {
+    "other": 0.053207596823292985,
+    "world": 0.7035415253994559,
+    "self": 0.24325087777724536
+   },
+   "pagerank_top10_share": 0.19600106980057663,
+   "pagerank_indeg_spearman": 0.8537378746860091,
+   "kcore_max": 23,
+   "kcore_inner_n": 46,
+   "kcore_inner_mix": {
+    "other": 5,
+    "world": 28,
+    "self": 13
+   },
+   "betweenness_top10_share": 0.565121572010154,
+   "betweenness_mass": {
+    "other": 0.05613843132767087,
+    "world": 0.42419652578093314,
+    "self": 0.5196650428913961
+   },
+   "edges_into_top10_share": 0.2036763871553387,
+   "edge_mix": {
+    "other>self": 0.011687280154317485,
+    "other>other": 0.007148530579825258,
+    "other>world": 0.0339271530693294,
+    "world>other": 0.01974356064904119,
+    "world>world": 0.3778509020764779,
+    "world>self": 0.04379893339384999,
+    "self>world": 0.2852604107568365,
+    "self>other": 0.032792465675706345,
+    "self>self": 0.18779076364461592
+   },
+   "articulation_points": 15,
+   "articulation_frac": 0.015321756894790603,
+   "biconnected_frac": 0.8886618998978549,
+   "leaf_frac": 0.10813492063492064,
+   "fiedler": 0.22789224750813852,
+   "paths": {
+    "mean": 2.52189672801636,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.7901878914405011,
+   "world_only": {
+    "n": 485,
+    "giant_frac": 0.931958762886598,
+    "isolates": 33,
+    "mean_path": 2.678059866962306
+   },
+   "no_top10_giant_frac": 0.8627254509018036,
+   "date": "2026-10-26"
+  },
+  {
+   "N": 1176,
+   "E": 10575,
+   "density": 0.007653061224489796,
+   "scc_frac": 0.8843537414965986,
+   "pagerank_mass": {
+    "other": 0.07068682035460157,
+    "world": 0.7092707512107209,
+    "self": 0.22004242843467667
+   },
+   "pagerank_top10_share": 0.1857804206846174,
+   "pagerank_indeg_spearman": 0.8683191592563483,
+   "kcore_max": 23,
+   "kcore_inner_n": 50,
+   "kcore_inner_mix": {
+    "other": 9,
+    "world": 28,
+    "self": 13
+   },
+   "betweenness_top10_share": 0.5309126386176307,
+   "betweenness_mass": {
+    "other": 0.07791647733893968,
+    "world": 0.4389270677470164,
+    "self": 0.48315645491404546
+   },
+   "edges_into_top10_share": 0.1887470449172577,
+   "edge_mix": {
+    "other>self": 0.020898345153664302,
+    "other>other": 0.020520094562647754,
+    "other>world": 0.09957446808510638,
+    "world>other": 0.020803782505910164,
+    "world>world": 0.3485579196217494,
+    "world>self": 0.031205673758865248,
+    "self>world": 0.2525768321513002,
+    "self>other": 0.03054373522458629,
+    "self>self": 0.1753191489361702
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.008718395815170008,
+   "biconnected_frac": 0.9171752397558849,
+   "leaf_frac": 0.08078231292517007,
+   "fiedler": 0.19046286448517857,
+   "paths": {
+    "mean": 2.594013961605585,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8263205013428827,
+   "world_only": {
+    "n": 524,
+    "giant_frac": 0.9446564885496184,
+    "isolates": 29,
+    "mean_path": 2.7678643724696355
+   },
+   "no_top10_giant_frac": 0.888507718696398,
+   "date": "2026-11-02"
+  },
+  {
+   "N": 1259,
+   "E": 11226,
+   "density": 0.007087917707924249,
+   "scc_frac": 0.8872120730738682,
+   "pagerank_mass": {
+    "other": 0.06733456701866143,
+    "world": 0.7203700793296832,
+    "self": 0.21229535365165536
+   },
+   "pagerank_top10_share": 0.1821750843289889,
+   "pagerank_indeg_spearman": 0.8597890357244666,
+   "kcore_max": 22,
+   "kcore_inner_n": 65,
+   "kcore_inner_mix": {
+    "other": 11,
+    "world": 34,
+    "self": 20
+   },
+   "betweenness_top10_share": 0.5327458184225035,
+   "betweenness_mass": {
+    "other": 0.07293551792590743,
+    "world": 0.4525110030209304,
+    "self": 0.47455347905316136
+   },
+   "edges_into_top10_share": 0.18546231961517906,
+   "edge_mix": {
+    "other>self": 0.020399073579191164,
+    "other>other": 0.020131836807411367,
+    "other>world": 0.10057010511313023,
+    "world>other": 0.01986460003563157,
+    "world>world": 0.35827543203278106,
+    "world>self": 0.029039729200071262,
+    "self>world": 0.2497773026901835,
+    "self>other": 0.028861571352218066,
+    "self>self": 0.17308034918938178
+   },
+   "articulation_points": 12,
+   "articulation_frac": 0.00975609756097561,
+   "biconnected_frac": 0.9211382113821138,
+   "leaf_frac": 0.07704527402700556,
+   "fiedler": 0.1824264052642175,
+   "paths": {
+    "mean": 2.6156387306753457,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8344481605351171,
+   "world_only": {
+    "n": 577,
+    "giant_frac": 0.949740034662045,
+    "isolates": 29,
+    "mean_path": 2.7720749542961607
+   },
+   "no_top10_giant_frac": 0.8959167333867094,
+   "date": "2026-11-09"
+  },
+  {
+   "N": 1324,
+   "E": 11708,
+   "density": 0.0066839760409031015,
+   "scc_frac": 0.8867069486404834,
+   "pagerank_mass": {
+    "other": 0.06557373391072775,
+    "world": 0.7316914020537022,
+    "self": 0.20273486403556984
+   },
+   "pagerank_top10_share": 0.17851916110032562,
+   "pagerank_indeg_spearman": 0.855219074872878,
+   "kcore_max": 22,
+   "kcore_inner_n": 70,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 35,
+    "self": 23
+   },
+   "betweenness_top10_share": 0.5334730815352308,
+   "betweenness_mass": {
+    "other": 0.06054546848190032,
+    "world": 0.4496196511140953,
+    "self": 0.48983488040400647
+   },
+   "edges_into_top10_share": 0.18303723949436282,
+   "edge_mix": {
+    "other>other": 0.019473864024598567,
+    "other>self": 0.020498804236419543,
+    "other>world": 0.09967543559959002,
+    "world>other": 0.019986334130509053,
+    "world>world": 0.36556200888281515,
+    "world>self": 0.028442090878032115,
+    "self>world": 0.2494875298940895,
+    "self>self": 0.16894431158182438,
+    "self>other": 0.027929620772121626
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.007722007722007722,
+   "biconnected_frac": 0.9227799227799228,
+   "leaf_frac": 0.0702416918429003,
+   "fiedler": 0.1486218021063912,
+   "paths": {
+    "mean": 2.6316035548686245,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8434022257551669,
+   "world_only": {
+    "n": 628,
+    "giant_frac": 0.9538216560509554,
+    "isolates": 29,
+    "mean_path": 2.8687792642140466
+   },
+   "no_top10_giant_frac": 0.9025875190258752,
+   "date": "2026-11-16"
+  },
+  {
+   "N": 1473,
+   "E": 12758,
+   "density": 0.005883991558192391,
+   "scc_frac": 0.8927359131025119,
+   "pagerank_mass": {
+    "other": 0.06062965818631277,
+    "world": 0.7573481058365282,
+    "self": 0.18202223597715692
+   },
+   "pagerank_top10_share": 0.16502981773662648,
+   "pagerank_indeg_spearman": 0.8485054933678947,
+   "kcore_max": 22,
+   "kcore_inner_n": 68,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 35,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.5200328029775704,
+   "betweenness_mass": {
+    "other": 0.04914059927520648,
+    "world": 0.4854024131423797,
+    "self": 0.46545698758241355
+   },
+   "edges_into_top10_share": 0.17102994199717825,
+   "edge_mix": {
+    "other>other": 0.01787113967706537,
+    "other>self": 0.01928201912525474,
+    "other>world": 0.09335319015519673,
+    "world>other": 0.018733343784292207,
+    "world>world": 0.3990437372628939,
+    "world>self": 0.026414798557767676,
+    "self>world": 0.24282802947170404,
+    "self>other": 0.025787741025239067,
+    "self>self": 0.1566860009405863
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.006939625260235947,
+   "biconnected_frac": 0.9306037473976405,
+   "leaf_frac": 0.06313645621181263,
+   "fiedler": 0.02762038516858642,
+   "paths": {
+    "mean": 2.7490763888888887,
+    "p90": 4.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8434596140100071,
+   "world_only": {
+    "n": 767,
+    "giant_frac": 0.9582790091264668,
+    "isolates": 32,
+    "mean_path": 3.1719141689373296
+   },
+   "no_top10_giant_frac": 0.9111414900888585,
+   "date": "2026-11-23"
+  },
+  {
+   "N": 1482,
+   "E": 12831,
+   "density": 0.005845978890507836,
+   "scc_frac": 0.893387314439946,
+   "pagerank_mass": {
+    "other": 0.06023607601448612,
+    "world": 0.7590008148947135,
+    "self": 0.18076310909080182
+   },
+   "pagerank_top10_share": 0.16416536106743762,
+   "pagerank_indeg_spearman": 0.8486049088200025,
+   "kcore_max": 22,
+   "kcore_inner_n": 68,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 35,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.5207401987338055,
+   "betweenness_mass": {
+    "other": 0.04876488085696119,
+    "world": 0.4826681028818327,
+    "self": 0.4685670162612084
+   },
+   "edges_into_top10_share": 0.17036863845374484,
+   "edge_mix": {
+    "other>other": 0.017769464577975215,
+    "other>self": 0.01917231704465747,
+    "other>world": 0.0928220715454758,
+    "world>other": 0.018626763307614373,
+    "world>world": 0.4012158054711246,
+    "world>self": 0.026264515626217753,
+    "self>world": 0.24269347673602992,
+    "self>other": 0.02564102564102564,
+    "self>self": 0.1557945600498792
+   },
+   "articulation_points": 10,
+   "articulation_frac": 0.006896551724137931,
+   "biconnected_frac": 0.9310344827586207,
+   "leaf_frac": 0.06275303643724696,
+   "fiedler": 0.033305995443532584,
+   "paths": {
+    "mean": 2.7523429951690823,
+    "p90": 4.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8444602272727273,
+   "world_only": {
+    "n": 776,
+    "giant_frac": 0.9587628865979382,
+    "isolates": 32,
+    "mean_path": 3.186978465679677
+   },
+   "no_top10_giant_frac": 0.9116847826086957,
+   "date": "2026-11-24"
+  }
+ ],
+ "final": {
+  "diameter_exact": 5,
+  "eff_diameter_p90": 3.0,
+  "mean_path_exact": 2.7188282049451464,
+  "tail_in": {
+   "xmin": 6,
+   "alpha": 2.1469405020600782,
+   "ks": 0.016010237051594434,
+   "n_tail": 487,
+   "n": 1438,
+   "llr_vs_lognormal": -0.4779320188891756,
+   "vuong_z": -0.7071860581965174,
+   "vuong_p": 0.479450861379103,
+   "max": 333,
+   "median": 3.0,
+   "mean": 8.922809457579973
+  },
+  "tail_out": {
+   "xmin": 7,
+   "alpha": 2.511816923998283,
+   "ks": 0.022278781180185447,
+   "n_tail": 597,
+   "n": 1362,
+   "llr_vs_lognormal": -0.1681456408766424,
+   "vuong_z": -0.35320553387659354,
+   "vuong_p": 0.7239343594897137,
+   "max": 305,
+   "median": 6.0,
+   "mean": 9.420704845814978
+  },
+  "top_indegree": [
+   [
+    "agent bookkeeping",
+    333
+   ],
+   [
+    "agent bookkeeping",
+    268
+   ],
+   [
+    "owner's personal life",
+    258
+   ],
+   [
+    "work projects",
+    255
+   ],
+   [
+    "work projects",
+    255
+   ],
+   [
+    "people",
+    201
+   ],
+   [
+    "work projects",
+    189
+   ],
+   [
+    "people",
+    152
+   ],
+   [
+    "work projects",
+    140
+   ],
+   [
+    "work projects",
+    135
+   ]
+  ],
+  "top_pagerank": [
+   [
+    "ontology entities",
+    0.02191
+   ],
+   [
+    "agent bookkeeping",
+    0.02112
+   ],
+   [
+    "work projects",
+    0.02024
+   ],
+   [
+    "agent bookkeeping",
+    0.01755
+   ],
+   [
+    "owner's personal life",
+    0.01731
+   ],
+   [
+    "work projects",
+    0.01649
+   ],
+   [
+    "people",
+    0.01469
+   ],
+   [
+    "work projects",
+    0.0143
+   ],
+   [
+    "work projects",
+    0.01055
+   ],
+   [
+    "people",
+    0.01
+   ]
+  ],
+  "top_betweenness": [
+   [
+    "agent bookkeeping",
+    0.24572
+   ],
+   [
+    "agent bookkeeping",
+    0.12068
+   ],
+   [
+    "agent bookkeeping",
+    0.10991
+   ],
+   [
+    "owner's personal life",
+    0.10406
+   ],
+   [
+    "work projects",
+    0.06504
+   ],
+   [
+    "agent bookkeeping",
+    0.05741
+   ],
+   [
+    "agent bookkeeping",
+    0.05478
+   ],
+   [
+    "work projects",
+    0.05106
+   ],
+   [
+    "people",
+    0.04445
+   ],
+   [
+    "work projects",
+    0.03599
+   ]
+  ],
+  "top_hits_hubs": [
+   [
+    "agent bookkeeping",
+    0.00869
+   ],
+   [
+    "agent bookkeeping",
+    0.00711
+   ],
+   [
+    "archived copy",
+    0.00711
+   ],
+   [
+    "agent bookkeeping",
+    0.007
+   ],
+   [
+    "archived copy",
+    0.0063
+   ],
+   [
+    "people",
+    0.00612
+   ],
+   [
+    "other index / reference",
+    0.00611
+   ],
+   [
+    "archived copy",
+    0.00594
+   ],
+   [
+    "agent bookkeeping",
+    0.00583
+   ],
+   [
+    "archived copy",
+    0.00564
+   ]
+  ],
+  "top_hits_authorities": [
+   [
+    "agent bookkeeping",
+    0.02108
+   ],
+   [
+    "work projects",
+    0.01722
+   ],
+   [
+    "agent bookkeeping",
+    0.01574
+   ],
+   [
+    "people",
+    0.01536
+   ],
+   [
+    "work projects",
+    0.01479
+   ],
+   [
+    "owner's personal life",
+    0.01387
+   ],
+   [
+    "work projects",
+    0.01334
+   ],
+   [
+    "other index / reference",
+    0.01236
+   ],
+   [
+    "work projects",
+    0.01164
+   ],
+   [
+    "work projects",
+    0.01148
+   ]
+  ],
+  "top_outdegree": [
+   [
+    "agent bookkeeping",
+    305
+   ],
+   [
+    "agent bookkeeping",
+    230
+   ],
+   [
+    "agent bookkeeping",
+    202
+   ],
+   [
+    "agent bookkeeping",
+    193
+   ],
+   [
+    "agent bookkeeping",
+    143
+   ],
+   [
+    "agent bookkeeping",
+    120
+   ],
+   [
+    "people",
+    118
+   ],
+   [
+    "archived copy",
+    113
+   ],
+   [
+    "agent bookkeeping",
+    110
+   ],
+   [
+    "archived copy",
+    98
+   ]
+  ],
+  "bowtie": {
+   "scc": 1324,
+   "in": 36,
+   "out": 90,
+   "other": 32
+  },
+  "bowtie_roles": {
+   "in": {
+    "work projects": 6,
+    "owner's personal life": 15,
+    "agent bookkeeping": 11,
+    "topics and sources": 4
+   },
+   "out": {
+    "agent bookkeeping": 72,
+    "archived copy": 4,
+    "people": 4,
+    "work projects": 4,
+    "other index / reference": 4,
+    "owner's personal life": 1,
+    "topics and sources": 1
+   }
+  },
+  "betweenness_mass_undirected": {
+   "other": 0.05496253925640732,
+   "world": 0.48972669722846934,
+   "self": 0.4553107635151202
+  },
+  "betweenness_mass_directed": {
+   "other": 0.09058586622120826,
+   "world": 0.5248675118839689,
+   "self": 0.38454662189482325
+  },
+  "hub_sources": [
+   {
+    "role": "agent bookkeeping",
+    "in": 333,
+    "from": {
+     "world": 105,
+     "other": 48,
+     "self": 180
+    }
+   },
+   {
+    "role": "agent bookkeeping",
+    "in": 268,
+    "from": {
+     "other": 31,
+     "self": 195,
+     "world": 42
+    }
+   },
+   {
+    "role": "owner's personal life",
+    "in": 258,
+    "from": {
+     "world": 189,
+     "self": 48,
+     "other": 21
+    }
+   },
+   {
+    "role": "work projects",
+    "in": 255,
+    "from": {
+     "other": 94,
+     "world": 73,
+     "self": 88
+    }
+   },
+   {
+    "role": "work projects",
+    "in": 255,
+    "from": {
+     "other": 21,
+     "world": 139,
+     "self": 95
+    }
+   },
+   {
+    "role": "people",
+    "in": 201,
+    "from": {
+     "other": 35,
+     "self": 74,
+     "world": 92
+    }
+   }
+  ],
+  "seam": {
+   "fiedler": 0.03330599544352909,
+   "small_side": 160,
+   "small_side_roles": [
+    [
+     "work projects",
+     85
+    ],
+    [
+     "topics and sources",
+     53
+    ],
+    [
+     "agent bookkeeping",
+     21
+    ],
+    [
+     "the agent itself (its project notes)",
+     1
+    ]
+   ],
+   "small_side_created_last_14d": 136,
+   "cut_edges": 342
+  },
+  "robustness": {
+   "targeted": {
+    "0.01": 0.9032038173142468,
+    "0.05": 0.8444602272727273,
+    "0.1": 0.6926536731634183,
+    "0.2": 0.47554806070826305
+   },
+   "random": {
+    "0.01": 0.9785276073619631,
+    "0.05": 0.9782670454545455,
+    "0.1": 0.9770614692653673,
+    "0.2": 0.962141652613828
+   }
+  },
+  "communities": [
+   {
+    "n": 420,
+    "conductance": 0.25020605204285884,
+    "internal_density": 0.036185930219343104,
+    "roles": [
+     [
+      "agent bookkeeping",
+      120
+     ],
+     [
+      "work projects",
+      93
+     ],
+     [
+      "archived copy",
+      86
+     ]
+    ]
+   },
+   {
+    "n": 307,
+    "conductance": 0.26878073596744106,
+    "internal_density": 0.04590066211066403,
+    "roles": [
+     [
+      "topics and sources",
+      175
+     ],
+     [
+      "work projects",
+      47
+     ],
+     [
+      "agent bookkeeping",
+      42
+     ]
+    ]
+   },
+   {
+    "n": 279,
+    "conductance": 0.42979635584137194,
+    "internal_density": 0.013718057811815064,
+    "roles": [
+     [
+      "agent bookkeeping",
+      227
+     ],
+     [
+      "owner's personal life",
+      30
+     ],
+     [
+      "people",
+      12
+     ]
+    ]
+   },
+   {
+    "n": 150,
+    "conductance": 0.530670022019503,
+    "internal_density": 0.06675615212527965,
+    "roles": [
+     [
+      "agent bookkeeping",
+      107
+     ],
+     [
+      "work projects",
+      24
+     ],
+     [
+      "people",
+      9
+     ]
+    ]
+   },
+   {
+    "n": 137,
+    "conductance": 0.16889738687061823,
+    "internal_density": 0.06998711893516531,
+    "roles": [
+     [
+      "work projects",
+      77
+     ],
+     [
+      "topics and sources",
+      50
+     ],
+     [
+      "agent bookkeeping",
+      10
+     ]
+    ]
+   },
+   {
+    "n": 88,
+    "conductance": 0.4843517138599106,
+    "internal_density": 0.0903866248693835,
+    "roles": [
+     [
+      "the agent itself (its project notes)",
+      34
+     ],
+     [
+      "agent bookkeeping",
+      27
+     ],
+     [
+      "topics and sources",
+      9
+     ]
+    ]
+   },
+   {
+    "n": 34,
+    "conductance": 0.48299319727891155,
+    "internal_density": 0.1354723707664884,
+    "roles": [
+     [
+      "work projects",
+      23
+     ],
+     [
+      "people",
+      6
+     ],
+     [
+      "archived copy",
+      4
+     ]
+    ]
+   },
+   {
+    "n": 15,
+    "conductance": 0.41025641025641024,
+    "internal_density": 0.21904761904761905,
+    "roles": [
+     [
+      "owner's personal life",
+      15
+     ]
+    ]
+   },
+   {
+    "n": 11,
+    "conductance": 0.574468085106383,
+    "internal_density": 0.5454545454545454,
+    "roles": [
+     [
+      "work projects",
+      9
+     ],
+     [
+      "agent bookkeeping",
+      2
+     ]
+    ]
+   },
+   {
+    "n": 9,
+    "conductance": 0.569620253164557,
+    "internal_density": 0.4722222222222222,
+    "roles": [
+     [
+      "work projects",
+      8
+     ],
+     [
+      "topics and sources",
+      1
+     ]
+    ]
+   }
+  ],
+  "zero_out": 120,
+  "zero_in": 44
+ },
+ "absorption": {
+  "all": {
+   "born": 1669,
+   "linked_same_day": 1515,
+   "born_unlinked": 154,
+   "unlinked_with_28d_followup": 137,
+   "linked_within_7d": 33,
+   "linked_within_28d": 46,
+   "never_linked": 43,
+   "never_linked_still_present": 39,
+   "never_by_role": {
+    "agent bookkeeping": 8,
+    "owner's personal life": 29,
+    "topics and sources": 2
+   }
+  },
+  "before_layers": {
+   "born": 480,
+   "linked_same_day": 350,
+   "born_unlinked": 130,
+   "unlinked_with_28d_followup": 130,
+   "linked_within_7d": 30,
+   "linked_within_28d": 42,
+   "never_linked": 40,
+   "never_linked_still_present": 36,
+   "never_by_role": {
+    "agent bookkeeping": 7,
+    "owner's personal life": 29
+   }
+  },
+  "since_layers": {
+   "born": 1189,
+   "linked_same_day": 1165,
+   "born_unlinked": 24,
+   "unlinked_with_28d_followup": 7,
+   "linked_within_7d": 3,
+   "linked_within_28d": 4,
+   "never_linked": 3,
+   "never_linked_still_present": 3,
+   "never_by_role": {
+    "topics and sources": 2,
+    "agent bookkeeping": 1
+   }
+  }
+ },
+ "revision": {
+  "all": {
+   "n": 1482,
+   "once": 805,
+   "stale90": 169,
+   "touches": 10069
+  },
+  "other index / reference": {
+   "n": 22,
+   "once": 4,
+   "stale90": 4,
+   "touches": 2171
+  },
+  "people": {
+   "n": 93,
+   "once": 16,
+   "stale90": 1,
+   "touches": 677
+  },
+  "work projects": {
+   "n": 293,
+   "once": 143,
+   "stale90": 1,
+   "touches": 2295
+  },
+  "agent bookkeeping": {
+   "n": 536,
+   "once": 378,
+   "stale90": 96,
+   "touches": 3392
+  },
+  "owner's personal life": {
+   "n": 78,
+   "once": 46,
+   "stale90": 40,
+   "touches": 399
+  },
+  "ontology entities": {
+   "n": 57,
+   "once": 14,
+   "stale90": 24,
+   "touches": 240
+  },
+  "the agent itself (its project notes)": {
+   "n": 36,
+   "once": 23,
+   "stale90": 0,
+   "touches": 153
+  },
+  "archived copy": {
+   "n": 112,
+   "once": 106,
+   "stale90": 3,
+   "touches": 121
+  },
+  "topics and sources": {
+   "n": 255,
+   "once": 75,
+   "stale90": 0,
+   "touches": 621
+  }
+ },
+ "age_indegree_spearman_30sep": 0.27331265524678827,
+ "typed": {
+  "now": {
+   "entities": 403,
+   "edges": 810,
+   "density": 0.009999629643346542,
+   "components": 94,
+   "giant_frac": 0.7667493796526055,
+   "communities": 9,
+   "modularity": 0.5181945694374627,
+   "top_degree": [
+    [
+     "person",
+     147
+    ],
+    [
+     "organization",
+     86
+    ],
+    [
+     "project",
+     34
+    ],
+    [
+     "project",
+     33
+    ],
+    [
+     "project",
+     29
+    ],
+    [
+     "project",
+     29
+    ],
+    [
+     "organization",
+     28
+    ],
+    [
+     "project",
+     28
+    ],
+    [
+     "project",
+     25
+    ],
+    [
+     "event",
+     22
+    ]
+   ],
+   "top_pagerank": [
+    [
+     "person",
+     0.0803
+    ],
+    [
+     "organization",
+     0.0441
+    ],
+    [
+     "project",
+     0.0198
+    ],
+    [
+     "project",
+     0.0167
+    ],
+    [
+     "project",
+     0.016
+    ],
+    [
+     "organization",
+     0.0148
+    ],
+    [
+     "project",
+     0.0143
+    ],
+    [
+     "project",
+     0.014
+    ],
+    [
+     "project",
+     0.012
+    ],
+    [
+     "project",
+     0.0102
+    ]
+   ],
+   "top_betweenness": [
+    [
+     "person",
+     0.6022
+    ],
+    [
+     "organization",
+     0.2391
+    ],
+    [
+     "project",
+     0.1055
+    ],
+    [
+     "project",
+     0.0696
+    ],
+    [
+     "project",
+     0.0676
+    ],
+    [
+     "project",
+     0.067
+    ],
+    [
+     "project",
+     0.0582
+    ],
+    [
+     "organization",
+     0.0438
+    ],
+    [
+     "project",
+     0.0285
+    ],
+    [
+     "person",
+     0.0253
+    ]
+   ],
+   "type_counts_top": [
+    [
+     "person",
+     99
+    ],
+    [
+     "project-log",
+     68
+    ],
+    [
+     "project",
+     61
+    ],
+    [
+     "organization",
+     44
+    ],
+    [
+     "research",
+     17
+    ],
+    [
+     "technology",
+     17
+    ]
+   ],
+   "n_types": 29
+  },
+  "june": {
+   "entities": 140,
+   "edges": 342,
+   "density": 0.035149023638232274,
+   "components": 2,
+   "giant_frac": 0.9928571428571429,
+   "communities": 8,
+   "modularity": 0.49356212167846514,
+   "top_degree": [
+    [
+     "person",
+     58
+    ],
+    [
+     "organization",
+     56
+    ],
+    [
+     "event",
+     21
+    ],
+    [
+     "project",
+     20
+    ],
+    [
+     "project",
+     18
+    ],
+    [
+     "project",
+     17
+    ],
+    [
+     "project",
+     17
+    ],
+    [
+     "person",
+     10
+    ],
+    [
+     "person",
+     10
+    ],
+    [
+     "person",
+     9
+    ]
+   ],
+   "top_pagerank": [
+    [
+     "person",
+     0.0756
+    ],
+    [
+     "organization",
+     0.0734
+    ],
+    [
+     "project",
+     0.0269
+    ],
+    [
+     "event",
+     0.024
+    ],
+    [
+     "project",
+     0.0219
+    ],
+    [
+     "project",
+     0.0219
+    ],
+    [
+     "project",
+     0.0218
+    ],
+    [
+     "project",
+     0.017
+    ],
+    [
+     "person",
+     0.0126
+    ],
+    [
+     "person",
+     0.012
+    ]
+   ],
+   "top_betweenness": [
+    [
+     "person",
+     0.5161
+    ],
+    [
+     "organization",
+     0.3986
+    ],
+    [
+     "project",
+     0.1104
+    ],
+    [
+     "project",
+     0.0664
+    ],
+    [
+     "project",
+     0.0614
+    ],
+    [
+     "project",
+     0.0513
+    ],
+    [
+     "project",
+     0.0512
+    ],
+    [
+     "event",
+     0.0492
+    ],
+    [
+     "person",
+     0.0442
+    ],
+    [
+     "project",
+     0.0417
+    ]
+   ],
+   "type_counts_top": [
+    [
+     "person",
+     42
+    ],
+    [
+     "organization",
+     30
+    ],
+    [
+     "project",
+     21
+    ],
+    [
+     "technology",
+     13
+    ],
+    [
+     "research",
+     6
+    ],
+    [
+     "artifact",
+     5
+    ]
+   ],
+   "n_types": 18
+  }
+ }
+}

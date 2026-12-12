@@ -27,14 +27,18 @@ private final class FakeAppController: AppUpdateController {
 
 /// Records the `EngineState`s it was called with, so tests can assert both
 /// the call count (did a recheck happen) and what the service handed it.
-private actor FakePluginChecker: PluginUpdateChecking {
+/// (Both checkers here conform in an extension: Swift 6.2 can reject an actor
+/// that takes a `nonisolated protocol` conformance on its declaration.)
+private actor FakePluginChecker {
     private(set) var calls: [EngineState] = []
     private let results: [PluginUpdateResult]
     private var nextIndex = 0
 
     init(result: PluginUpdateResult) { self.results = [result] }
     init(results: [PluginUpdateResult]) { self.results = results }
+}
 
+extension FakePluginChecker: PluginUpdateChecking {
     func check(engine: EngineState) async -> PluginUpdateResult {
         calls.append(engine)
         defer { nextIndex = min(nextIndex + 1, results.count - 1) }
@@ -46,7 +50,7 @@ private actor FakePluginChecker: PluginUpdateChecking {
 /// so a test can deterministically make an earlier check resolve *after* a
 /// later one — no sleeps, no timing races. Every call after the first
 /// returns immediately with the next configured result.
-private actor GatedPluginChecker: PluginUpdateChecking {
+private actor GatedPluginChecker {
     private(set) var calls: [EngineState] = []
     private let results: [PluginUpdateResult]
     private var callIndex = 0
@@ -54,6 +58,14 @@ private actor GatedPluginChecker: PluginUpdateChecking {
 
     init(results: [PluginUpdateResult]) { self.results = results }
 
+    /// Resumes the first call, letting its (by now superseded) result resolve.
+    func release() {
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+    }
+}
+
+extension GatedPluginChecker: PluginUpdateChecking {
     func check(engine: EngineState) async -> PluginUpdateResult {
         let index = callIndex
         callIndex += 1
@@ -64,12 +76,6 @@ private actor GatedPluginChecker: PluginUpdateChecking {
             }
         }
         return results[min(index, results.count - 1)]
-    }
-
-    /// Resumes the first call, letting its (by now superseded) result resolve.
-    func release() {
-        waiters.forEach { $0.resume() }
-        waiters.removeAll()
     }
 }
 

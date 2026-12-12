@@ -245,7 +245,7 @@ flowchart LR
 
   subgraph engine ["scoutctl engine: telemetry and notification"]
     direction LR
-    tokens["<b>hooks/session_tokens.py</b><br/>[hook session-tokens]<br/>Sum usage turns from the transcript,<br/>price per turn, append one row to<br/>session-tokens.jsonl. Schema shared with<br/>the desktop app"]:::component
+    tokens["<b>hooks/session_tokens.py</b><br/>[hook session-tokens]<br/>Sum usage turns from the transcript,<br/>price per turn, keep the session's row in<br/>session-tokens.jsonl. Schema shared with<br/>the desktop app"]:::component
     toollog["<b>hooks/session_tool_log.py</b><br/>[hook session-tool-log]<br/>Pair tool_use with tool_result, classify<br/>the connector, one row per call to<br/>connector-calls-DATE.jsonl.<br/>Requires SCOUT_MODE"]:::component
     classify["<b>hooks/connector_log.py</b><br/>[legacy PostToolUse]<br/>classify: Bash with gh becomes github,<br/>mcp__server__tool becomes mcp:server.<br/>Unbound in hooks.json, reused by the Stop hook"]:::component
     health["<b>scripts/connector_health_report.py</b><br/>[connector-health-report]<br/>14-day rollup into connector-health.md,<br/>alert log, pending-alerts cache.<br/>Each runner calls it after the session"]:::component

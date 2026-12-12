@@ -67,12 +67,15 @@ nonisolated struct ChangesDocument: Equatable, Sendable, Decodable {
     let autoRollback: String
     let changes: [ChangeRow]
     let needsOK: [NeedsOKItem]
+    /// Run commits that changed a governance rule or setting without the owner's OK (the engine's governance
+    /// backstop, read from git). Nil when the engine couldn't say (history unconfirmed, or an older engine).
+    let governanceBypassed: [GovernanceBypass]?
     /// Rows this build couldn't read, counted here (not read from the JSON).
     let skippedRows: Int
 
     private enum CodingKeys: String, CodingKey {
         case generatedAt = "generated_at", verified, calibrating, autoRollback = "auto_rollback"
-        case changes, needsOK = "needs_ok"
+        case changes, needsOK = "needs_ok", governanceBypassed = "governance_bypassed"
     }
 
     init(from decoder: Decoder) throws {
@@ -85,7 +88,16 @@ nonisolated struct ChangesDocument: Equatable, Sendable, Decodable {
         let items: (rows: [NeedsOKItem], skipped: Int) = try ChangesDecoding.lossyRows(c, .needsOK)
         changes = rows.rows
         needsOK = items.rows
-        skippedRows = rows.skipped + items.skipped
+        var skipped = rows.skipped + items.skipped
+        // Missing (an older engine) or null (git couldn't say): unknown, never "none".
+        if c.contains(.governanceBypassed), try !c.decodeNil(forKey: .governanceBypassed) {
+            let bypassed: (rows: [GovernanceBypass], skipped: Int) = try ChangesDecoding.lossyRows(c, .governanceBypassed)
+            governanceBypassed = bypassed.rows
+            skipped += bypassed.skipped
+        } else {
+            governanceBypassed = nil
+        }
+        skippedRows = skipped
     }
 
     static func parse(_ data: Data) -> Result<ChangesDocument, ChangesParseError> {
@@ -109,10 +121,13 @@ nonisolated struct ChangeRow: Equatable, Sendable, Decodable, Identifiable {
     /// The change this one reverts, when it is a rollback.
     let reverts: String?
     let test: ChangeTest
+    /// Why the engine's governance backstop flagged it (`section:privacy`, `config:budget`, …); empty when it
+    /// went in by the ordinary route. A flagged change changed what Scout may do without the owner's OK.
+    let governanceBypass: [String]
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, summary, commit, ts, why, files, targets, governance, backfilled
-        case authorLane = "author_lane", reverts, test
+        case authorLane = "author_lane", reverts, test, governanceBypass = "governance_bypass"
     }
 
     init(from decoder: Decoder) throws {
@@ -130,6 +145,70 @@ nonisolated struct ChangeRow: Equatable, Sendable, Decodable, Identifiable {
         authorLane = try c.decodeIfPresent(String.self, forKey: .authorLane) ?? ""
         reverts = try c.decodeIfPresent(String.self, forKey: .reverts)
         test = try c.decodeIfPresent(ChangeTest.self, forKey: .test) ?? ChangeTest()
+        governanceBypass = (try? c.decodeIfPresent([String].self, forKey: .governanceBypass)) ?? []
+    }
+}
+
+/// A run commit that changed a governance rule or setting without going through the owner's OK
+/// (`governance_bypassed` in `scoutctl changes --json`).
+nonisolated struct GovernanceBypass: Equatable, Sendable, Decodable, Identifiable {
+    let id: String
+    let commit: String
+    let ts: Date
+    let summary: String
+    /// The change row it is, which the tab can open (and undo); nil for a commit with none (a settings change).
+    let change: String?
+    let files: [String]
+    /// `section:<surface>`, `term:<surface>` or `config:<key>`.
+    let reasons: [String]
+    /// The reasons in the engine's plain words; empty from an engine that doesn't send them.
+    let words: [String]
+    /// A later change put its lines back, so there is nothing left to undo.
+    let undone: Bool
+
+    private enum CodingKeys: String, CodingKey { case id, commit, ts, summary, change, files, reasons, words, undone }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        commit = try c.decode(String.self, forKey: .commit)
+        ts = try ChangesDecoding.requiredTime(c, .ts)
+        summary = try c.decode(String.self, forKey: .summary)
+        change = try c.decodeIfPresent(String.self, forKey: .change)
+        files = try c.decodeIfPresent([String].self, forKey: .files) ?? []
+        reasons = try c.decodeIfPresent([String].self, forKey: .reasons) ?? []
+        words = (try? c.decodeIfPresent([String].self, forKey: .words)) ?? []
+        undone = (try? c.decodeIfPresent(Bool.self, forKey: .undone)) ?? false
+    }
+
+    /// What it changed, in plain words: the engine's own when it sent them, else one phrase per distinct reason.
+    /// Never a bare reference, a file name or a settings key.
+    var reasonWords: [String] {
+        var seen = Set<String>()
+        let all = words.isEmpty ? reasons.map(Self.words(for:)) : words
+        return all.filter { seen.insert($0).inserted }
+    }
+
+    /// The fallback for a row with no `words`, which only an engine older than the app sends. The engine names each
+    /// setting (`scout.changes.backstop.CONFIG_WORDS`); the app keeps no copy of that list, so a setting is just
+    /// "one of its settings" here.
+    static func words(for reason: String) -> String {
+        let parts = reason.split(separator: ":", maxSplits: 1).map(String.init)
+        let kind = parts.first ?? "", what = parts.count > 1 ? parts[1] : ""
+        if kind == "config" { return "one of its settings" }
+        switch what {
+        case "privacy": return "privacy rules"
+        case "engine-changes": return "the rules for engine changes"
+        case "self-change-commits": return "how its own changes are committed"
+        case "autonomy": return "what it may change on its own"
+        case "rollback": return "rollbacks and verdicts"
+        case "vault-git": return "how it may use the vault's git"
+        case "guardrails": return "its guardrails"
+        case "governance": return "governance rules"
+        case "approval": return "who approves what"
+        case "safety": return "safety gates"
+        default: return "its own rules"
+        }
     }
 }
 

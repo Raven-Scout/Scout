@@ -1,0 +1,54 @@
+name: directory-branch
+
+# Keeps the `directory` branch in step with `stable`. Anthropic's plugin directory reads `directory`
+# (repository Raven-Scout/Scout, plugin path `plugin`). It is `stable` without the engine's test suite,
+# because the full `plugin/` folder is too big for the directory's checks to finish
+# (.github/scripts/build-directory-branch.sh lists what is left out and why).
+#
+# Every push to `stable` (a release) adds one commit to `directory`; the branch is never force-pushed.
+# Run it by hand (workflow_dispatch) to create the branch or to catch up after a failure.
+# Never commit to `directory` directly: the next release would build on top of the edit.
+
+on:
+  push:
+    branches: [stable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: directory-branch
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write  # push the `directory` branch
+    steps:
+      # The build script comes from the ref the workflow runs on (main for a manual run, stable for a
+      # release); the tree it publishes is always origin/stable.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true  # the push below uses this job's token
+      - name: Build and push the next directory commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags origin stable
+          prev=""
+          if git ls-remote --exit-code --heads origin directory >/dev/null; then
+            git fetch --no-tags origin directory
+            prev="$(git rev-parse FETCH_HEAD)"
+          fi
+          new="$(.github/scripts/build-directory-branch.sh origin/stable "$prev")"
+          if [ -z "$new" ]; then
+            echo "directory already matches stable ($(git rev-parse origin/stable))"
+            exit 0
+          fi
+          git push origin "$new:refs/heads/directory"
+          echo "directory -> $new" >> "$GITHUB_STEP_SUMMARY"
+          git show -s --format=%B "$new" >> "$GITHUB_STEP_SUMMARY"

@@ -3,8 +3,8 @@ import Foundation
 /// Read-modify-write a file with a guard against a concurrent writer clobbering
 /// it in the read→write window.
 ///
-/// The app's per-file writers (research via `PerFileItemWriter`) read a markdown file, rewrite one
-/// frontmatter field, and write it back. A scout-plugin session writing the
+/// A writer that reads a markdown file, rewrites one frontmatter field, and
+/// writes it back is exposed to a race. A scout-plugin session writing the
 /// same file between our read and our atomic write would be silently
 /// overwritten (issue #48). This guards that window: it captures the file's
 /// modification date at read time and re-checks it just before writing — if a
@@ -27,6 +27,9 @@ enum GuardedFileWrite {
     /// the file's modification date changes between our read and write (up to
     /// `maxAttempts`). Returns true if a write happened, false for the no-op
     /// case (transform returned unchanged contents).
+    /// Kept for tests: no production writer calls `apply` or `applyCapturing`
+    /// since #812 deleted the per-file writer. They pin the guard's retry and
+    /// conflict behaviour.
     @discardableResult
     static func apply(
         to url: URL,

@@ -23,6 +23,11 @@ The row this writes is the runner's row, with ``cost_source: "transcript"``,
 during the run for one of those sessions, so neither the session's own $0 (or a
 guess) nor an attempt row is added on top.
 
+A runtime that isn't Claude Code (the runner's ``SCOUT_AGENT_RUNTIME``) writes no transcript here and reports no
+cost, only tokens: its row comes from the run's events file instead (``scout.agent_runtimes.run_events``, plan
+2F.1), with ``cost_kind: "unpriced"`` and $0 spent. When that file is missing or holds no usage, the row has no
+tokens and an ``agent_runtime.unparsed`` event says so (spec §9); the run itself stands.
+
 When an attempt fails, ``claude-with-retry.sh`` calls :func:`record_attempt`
 first: it writes a ``source: "attempt"`` row for each attempt not yet recorded,
 so the attempt's spend reaches the budget gate even if no runner row follows,
@@ -41,6 +46,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scout import paths, safe_write
+from scout.agent_runtimes.base import AgentRuntime
+from scout.agent_runtimes.run_events import RunSummary
 from scout.config import resolve_timezone
 from scout.hooks.session_tokens import _compute_cost_usd
 from scout.scripts import budget_check
@@ -79,6 +86,8 @@ _MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 COST_KIND_REPORTED = "reported"
 COST_KIND_PRICED = "priced"
 COST_KIND_UNPRICED = "unpriced"
+# The event a run's row records when its runtime's events couldn't be read for usage (spec §9).
+UNPARSED_EVENT = "agent_runtime.unparsed"
 _RUNTIME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 
 
@@ -315,6 +324,25 @@ def measure(vault: Path, name: str, *, started: datetime, home: Path | None = No
     )
 
 
+def _runner_row(
+    *, run_type: str, spent: float, cap: float, exit_code: int, now: datetime, vault: Path, model: str | None
+) -> dict:
+    local = now.astimezone(resolve_timezone(vault))
+    row: dict = {
+        "ts": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ts_local": local.strftime("%Y-%m-%d %H:%M %Z"),
+        "type": run_type,
+        "budget_cap": cap,
+        "budget_spent": spent,
+        "exit_code": exit_code,
+        "source": "runner",
+    }
+    if model and _MODEL_RE.match(model):
+        row["model"] = model
+    row.update(runtime_keys())
+    return row
+
+
 def tracker_row(
     *,
     run_type: str,
@@ -327,19 +355,9 @@ def tracker_row(
     model: str | None,
 ) -> dict:
     """The runner's usage-tracker row, in write-session-cost.sh's shape plus what was measured."""
-    local = now.astimezone(resolve_timezone(vault))
-    row: dict = {
-        "ts": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "ts_local": local.strftime("%Y-%m-%d %H:%M %Z"),
-        "type": run_type,
-        "budget_cap": cap,
-        "budget_spent": cost.usd,
-        "exit_code": exit_code,
-        "source": "runner",
-    }
-    if model and _MODEL_RE.match(model):
-        row["model"] = model
-    row.update(runtime_keys())
+    row = _runner_row(
+        run_type=run_type, spent=cost.usd, cap=cap, exit_code=exit_code, now=now, vault=vault, model=model
+    )
     # The run's tokens, every attempt included (the daily token ceiling and its formula count these; only the
     # runner's row carries them, so attempts aren't counted twice). ``tokens`` is everything the model processed.
     if (tokens := cost.tokens) is not None:
@@ -366,6 +384,47 @@ def tracker_row(
     return row
 
 
+def events_row(
+    *,
+    run_type: str,
+    summary: RunSummary | None,
+    cap: float,
+    exit_code: int,
+    started: datetime,
+    now: datetime,
+    vault: Path,
+    model: str | None,
+) -> dict:
+    """The runner's row for a runtime that reports tokens only: ``cost_kind: "unpriced"``, $0 spent, and the
+    tokens its events add up to (none when it reported none)."""
+    row = _runner_row(run_type=run_type, spent=0.0, cap=cap, exit_code=exit_code, now=now, vault=vault, model=model)
+    if summary is not None and summary.tokens is not None:
+        row["tokens"] = summary.tokens
+        for key in ("input_tokens", "output_tokens", "cache_read_tokens"):
+            if (value := getattr(summary, key)) is not None:
+                row[key] = value
+    row["cost_kind"] = COST_KIND_UNPRICED
+    row["run_started"] = _utc(started)
+    row["attempts"] = summary.attempts if summary is not None else 0
+    return row
+
+
+def _events_runtime() -> AgentRuntime | None:
+    """The run's runtime when the runner named one that isn't Claude Code's and keeps an events file; else None."""
+    runtime_id = runtime_keys().get("agent_runtime")
+    if not runtime_id:
+        return None
+    from scout.agent_runtimes import registry
+
+    if runtime_id in registry.ANTHROPIC_RUNTIMES:
+        return None
+    try:
+        runtime = registry.get(runtime_id)
+    except KeyError:
+        return None
+    return runtime if getattr(runtime, "keeps_events", False) else None
+
+
 def _utc(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -388,8 +447,17 @@ def record(
     now: datetime | None = None,
     home: Path | None = None,
 ) -> tuple[dict, RunCost]:
-    """Measure the run and append the runner's row to ``usage-tracker.jsonl``."""
+    """Measure the run and append the runner's row to ``usage-tracker.jsonl``.
+
+    For a runtime that isn't Claude Code the row comes from the run's events file (:func:`record_events`), and
+    the cost returned is an empty one.
+    """
     target = vault or paths.data_dir()
+    if (runtime := _events_runtime()) is not None:
+        row, _summary = record_events(
+            run_type, runtime, name=name, started=started, cap=cap, exit_code=exit_code, vault=target, now=now
+        )
+        return row, RunCost(usd=0.0, attempts=0, measured=0)
     cost = measure(target, name, started=started, home=home)
     row = tracker_row(
         run_type=run_type,
@@ -403,6 +471,57 @@ def record(
     )
     _append(paths.logs_dir(target) / TRACKER_FILENAME, [row])
     return row, cost
+
+
+def record_events(
+    run_type: str,
+    runtime: AgentRuntime,
+    *,
+    name: str,
+    started: datetime,
+    cap: float,
+    exit_code: int,
+    vault: Path,
+    now: datetime | None = None,
+) -> tuple[dict, RunSummary | None]:
+    """Append the runner's row for a runtime that reports tokens only, from the run's events file.
+
+    With no events file, or one with no usage in it, the row has no tokens and an ``agent_runtime.unparsed``
+    event records why (spec §9). Lines that weren't the runtime's events are counted in that event too.
+    """
+    from scout.agent_runtimes import run_events
+    from scout.events import append_event
+
+    summary = run_events.summarize_run(runtime, vault, name)
+    row = events_row(
+        run_type=run_type,
+        summary=summary,
+        cap=cap,
+        exit_code=exit_code,
+        started=started,
+        now=now or datetime.now(UTC),
+        vault=vault,
+        model=os.environ.get("SCOUT_MODEL"),
+    )
+    logs = paths.logs_dir(vault)
+    _append(logs / TRACKER_FILENAME, [row])
+    if summary is None or summary.tokens is None or summary.unparsed:
+        reason = "no_events_file" if summary is None else ("no_usage" if summary.tokens is None else "unparsed_lines")
+        try:
+            append_event(
+                logs,
+                kind=UNPARSED_EVENT,
+                source="budget.record-run",
+                payload={
+                    "agent_runtime": runtime.id,
+                    "run": name,
+                    "reason": reason,
+                    "unparsed_lines": summary.unparsed if summary is not None else 0,
+                },
+            )
+        except OSError:
+            pass
+    return row, summary
 
 
 @dataclass(frozen=True)
@@ -504,6 +623,9 @@ __all__ = [
     "COST_KIND_PRICED",
     "COST_KIND_REPORTED",
     "COST_KIND_UNPRICED",
+    "UNPARSED_EVENT",
+    "events_row",
+    "record_events",
     "TokenCount",
     "runtime_keys",
     "COST_SOURCE_TRANSCRIPT",

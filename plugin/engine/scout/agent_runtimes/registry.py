@@ -1,8 +1,10 @@
 """The agent runtimes Scout knows, by id (spec §8.2).
 
-``claude-code`` and ``claude-code-local`` (the same CLI, with a model server on this
-machine: spec 2026-12-12). A runtime gets an adapter only once it can be probed
-(spec §14 Q11), so this list stays short on purpose.
+Phase 1 registered only ``claude-code``. Phase 2B adds ``antigravity``: registered is not
+allowed, since ``check`` refuses a runtime until a probe proves its hooks (spec §8.3 rule 4).
+A runtime joins only once it can be probed (spec §14 Q11), so this list stays short on purpose.
+``claude-code-local`` is Claude Code itself with a model server on this machine (spec 2026-12-12),
+so Claude Code's own gate probe is its probe.
 """
 
 from __future__ import annotations
@@ -43,9 +45,20 @@ def _claude_code_local() -> AgentRuntime:
     return ClaudeCodeLocal()
 
 
+def _antigravity() -> AgentRuntime:
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    return Antigravity()
+
+
 # id -> factory, so importing the registry doesn't import every adapter.
-_BUILTIN: dict[str, Callable[[], AgentRuntime]] = {BUILTIN_DEFAULT: _claude_code, LOCAL: _claude_code_local}
-_FACTORIES: dict[str, Callable[[], AgentRuntime]] = dict(_BUILTIN)
+_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {
+    BUILTIN_DEFAULT: _claude_code,
+    LOCAL: _claude_code_local,
+    "antigravity": _antigravity,
+}
+# The ids no ``register`` may take or remove: each keeps the runner's environment (``exec.launch_env``).
+_BUILTIN: frozenset[str] = frozenset({BUILTIN_DEFAULT, LOCAL})
 _INSTANCES: dict[str, AgentRuntime] = {}
 
 

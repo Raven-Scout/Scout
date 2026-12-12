@@ -463,18 +463,45 @@ def _commit_time(vault: Path, sha: str) -> datetime | None:
         return None
 
 
+def approved_fallback(vault: Path, signals: Sequence[Signal], apply_sha: str) -> bool:
+    """Whether commit ``apply_sha`` applied ``governance: false`` items (the harness fallback) the owner approved, and
+    nothing else: it deletes at least one ``governance-pending/<slug>.md``, each deleted file (as the parent holds it)
+    is a ``governance: false`` item the owner approved as of the commit, by :func:`approved_application`'s rules, and
+    the commit holds exactly those items' diffs (:func:`_holds_only`). Such a commit is an ordinary change, tested and
+    undoable; this only tells the governance backstop (scout.changes.backstop) the owner saw it. False whenever git
+    can't say."""
+    from scout.changes.scan import name_status
+
+    entries = name_status(vault, apply_sha) or []
+    slugs = [m.group(1) for status, sides in entries if status[:1] == "D" and (m := _MOVED_RE.match(sides[0]))]
+    applied_at = _commit_time(vault, apply_sha) if slugs else None
+    if applied_at is None:
+        return False
+    items = []
+    for slug in slugs:
+        item = _approved_move(vault, signals, apply_sha, slug, applied_at, moved=False)
+        if item is None:
+            return False
+        items.append(item)
+    return _holds_only(vault, apply_sha, entries, items)
+
+
 def _approved_move(
-    vault: Path, signals: Sequence[Signal], apply_sha: str, slug: str, applied_at: datetime
+    vault: Path, signals: Sequence[Signal], apply_sha: str, slug: str, applied_at: datetime, *, moved: bool = True
 ) -> Pending | None:
-    """The applied item, when the owner's decision on it as of ``apply_sha`` was ``approved``; else None."""
+    """The applied item, when the owner's decision on it as of ``apply_sha`` was ``approved``; else None.
+
+    ``moved``: a governance item, read from ``applied/`` at the commit. Otherwise a ``governance: false`` item, read
+    from ``governance-pending/`` at the commit's parent (applying one deletes its file)."""
     from scout.changes.scan import _FULL_SHA_RE, _git
 
-    text = _git(vault, "show", f"{apply_sha}:{PENDING_DIR}/applied/{slug}.md")
+    rev = f"{apply_sha}:{PENDING_DIR}/applied/{slug}.md" if moved else f"{apply_sha}^:{PENDING_DIR}/{slug}.md"
+    text = _git(vault, "show", rev)
     try:
         item = _parse_text(text, slug) if text is not None else None
     except Exception:  # noqa: BLE001 - malformed YAML: not an item the owner could have approved
         item = None
-    if item is None or not item.governance:
+    if item is None or item.governance != moved:
         return None
     path = f"{PENDING_DIR}/{slug}.md"
     found = _git(

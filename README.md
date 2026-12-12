@@ -8,6 +8,7 @@
 
 An open-source background agent for [Claude Code](https://docs.claude.com/claude-code). Scout reads your work tools on a schedule,
 cross-checks them, and leaves you a short, sourced list of what needs you, plus a knowledge base of plain Markdown you own.
+In the **Lab**, it also keeps a few research threads going for weeks: you pick what it studies and steer it with a comment.
 
 [![Latest release](https://img.shields.io/github/v/release/Raven-Scout/Scout?label=release&color=2f6f4f)](https://github.com/Raven-Scout/Scout/releases/latest)
 [![plugin-test](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml/badge.svg?branch=main)](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml)
@@ -17,6 +18,7 @@ cross-checks them, and leaves you a short, sourced list of what needs you, plus 
 [**Download for Mac**](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg) ·
 [Website](https://raven-scout.github.io/Scout/) ·
 [Quick start](#quick-start) ·
+[The Lab](#the-lab-research-you-steer) ·
 [How it works](#how-it-works) ·
 [Docs](#documentation) ·
 [For AI agents](#for-ai-agents-and-contributors) ·
@@ -35,11 +37,43 @@ cross-checks them, and leaves you a short, sourced list of what needs you, plus 
 Scout runs as a handful of short, scheduled Claude Code sessions on your own machine. Each one reads what changed in
 Slack, email, your calendar, tickets, pull requests and meeting notes, checks the sources against each other, and
 writes the result into `~/Scout` as a git commit you can read and undo. You get a daily list whose items link to their
-sources, and a knowledge base of linked Markdown that opens in any editor or in Obsidian.
+sources, and a knowledge base of linked Markdown that opens in any editor or in Obsidian. On weekday afternoons, a
+research run moves the Lab's threads forward, and in the evening Scout reviews its own day and improves its
+instructions, with every such change listed in the app for you to check or undo.
 
 > [!NOTE]
 > Scout runs on **your own Claude Code sign-in**, with no separate API key, no Scout account and no Scout server.
 > It needs a paid Claude plan; each run counts against your plan's usage like any other Claude Code session.
+
+> [!TIP]
+> **Preview: one vault, across your agents and devices.** Claude Duet, an always-on agent on the web and your phone, now
+> reads your Scout vault and proposes changes to it over MCP, with its own privacy view. It works on the maintainer's
+> setup and isn't in a release yet. [See how it works](#one-vault-across-your-agents-and-devices).
+
+## The Lab: research you steer
+
+Scout's research is a few long-lived **threads**, each one a question it keeps working on across many runs. The app's
+Lab tab shows each thread's question, what Scout understands so far, its open questions, the evidence behind it and a
+timeline of what each run did.
+
+- **You choose what it studies.** Scout proposes threads, a few at a time, and researches only the ones you approve.
+  Pause, resume, close or reopen any of them.
+- **Steer it with a comment.** Comment on a whole thread or on one open question, or start a comment with `Q:` to add
+  a question. The next research run handles your comments first and replies to each one with what it did.
+- **It shows its reasoning.** Each run rewrites the thread's current understanding, moves questions from open to
+  answered with the reason, and cites the notes it relied on.
+- **Small experiments, only if you allow them.** Experiments are off until you turn them on. Then Scout can plan a
+  small one to settle a question and run it in a sandbox, under a cost cap, hours after it announces it, and you can
+  veto or stop it.
+- **Plain files.** A thread is a folder of Markdown in your vault, and every run is a git commit.
+
+<sub>Example thread: *"Which retrieval approach holds up as my notes grow?"*</sub>
+
+### The Changes tab: every change it makes to itself
+
+When Scout changes its own instructions or scripts, the app's Changes tab gets a card: what changed, why in plain
+words, whether the change is helping, and the diff. **Undo** queues the undo for the next run. Changes to what Scout
+may do on its own wait for your OK there, and one made without it is flagged.
 
 ## Quick start
 
@@ -116,8 +150,8 @@ to its own instructions. `git revert` any of them.
 <td valign="top">
 
 ### 🌙 It reviews its own day
-Evening "dreaming" runs read your 👍 and 👎, log Scout's mistakes and fix its instructions. Bigger changes become
-proposals that apply after a few days unless you reject them.
+Evening "dreaming" runs read your 👍 and 👎, log Scout's mistakes and fix its instructions, then check whether each
+fix held.
 
 </td>
 </tr>
@@ -142,7 +176,7 @@ pause at your plan's usage limit instead of failing.
 
 ### 🔒 Private by design
 Notes, logs and settings stay on your machine. Mark a note private or local-only, and privacy checks run before every
-commit. No analytics. Details in [PRIVACY.md](PRIVACY.md).
+commit. The app and engine send no analytics. Details in [PRIVACY.md](PRIVACY.md).
 
 </td>
 <td valign="top">
@@ -150,6 +184,22 @@ commit. No analytics. Details in [PRIVACY.md](PRIVACY.md).
 ### 💬 Work through it with you
 In Claude Code, `/scout-work` walks through today's items and acts only when you say yes. `/scout-ask` answers
 questions from your notes.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🔬 Research you steer
+Long-lived research threads in the Lab. Scout proposes them, works only the ones you approve, and answers your
+comments first. [More](#the-lab-research-you-steer).
+
+</td>
+<td valign="top">
+
+### 🗺️ Every change it makes to itself
+The Changes tab lists each change Scout makes to itself, why, whether it's helping, and an undo.
+[More](#the-changes-tab-every-change-it-makes-to-itself).
 
 </td>
 </tr>
@@ -164,12 +214,56 @@ These are the default times. You can move them, pick each run's model, or turn r
 |---|---|---|
 | 08:00 weekdays · 08:30 weekends | **Morning briefing** | Reads every connected tool and the knowledge base, cross-checks them, and writes today's action items. |
 | 11:00 · 13:00 · 17:00 · 19:00 weekdays | **Consolidation** | Looks only at what changed since the last run (a reply, a merged pull request, a moved meeting) and updates the list. |
-| 14:00 weekdays | **Research** | Picks the thinnest or stalest part of the knowledge base and fills it in from the web, docs and your tools. |
-| 18:30 · 22:00 daily | **Dreaming** | Processes your feedback, logs mistakes, improves Scout's own instructions, and works its wishlist. |
+| 14:00 weekdays | **Research** | Answers your comments in the Lab, then moves one or two of your approved research threads forward from the web, docs and your tools. |
+| 18:30 · 22:00 daily | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
 
 After each run you can get a short summary as a Slack DM or a Telegram message. Reply 👎 with a one-line fix, and the
 next dreaming run learns from it.
+
+## One vault, across your agents and devices
+
+Scout is the engine behind and across your agents: a knowledge graph and query layer above any one agent's memory, not
+another memory store. Scout's scheduled runs keep the vault current on your machine. Your other agents read it, and
+suggest additions that you accept or reject, from whichever device you're on.
+
+**Claude Duet is the first always-on agent to work this way.** From the web or a phone, Duet searches your full vault,
+reads notes, follows their links, asks what changed since yesterday, and proposes edits, all over MCP.
+
+```mermaid
+flowchart LR
+    runs["Scout's scheduled runs<br/>on your machine"]
+    vault[("Your vault<br/>Markdown + git")]
+    server["scoutctl mcp serve<br/>a token and a view per agent"]
+    duet["Claude Duet<br/>web, phone"]
+    clis["Agent CLIs<br/>scoutctl query"]
+    inbox["The agent's inbox"]
+
+    runs -- "write" --> vault
+    vault --> server
+    vault --> clis
+    server -- "search, get, links, changes" --> duet
+    duet -- "propose" --> inbox
+    inbox -- "you accept" --> vault
+```
+
+| | What a connected agent can do |
+|---|---|
+| **Read** | `info`, `search`, `get`, `links`, `list`, `related` and `changes`: find a person or project, read its note, follow what it links to, see what changed since a date. |
+| **Propose** | `propose_note_edit`, `propose_observation` and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
+| **See only its own view** | Each agent reads through its own delegate view, set under `privacy.delegates`. It sees private notes only if you allow that for that agent. Every read is logged with the agent's name. |
+
+The query interface comes in two forms over the same verbs. `scoutctl query` is the CLI another agent calls, with
+versioned JSON and stable exit codes. `scoutctl mcp serve` offers the same verbs as a remote MCP server you run
+yourself, added to Claude as a custom connector, with one token per agent. There's still no Scout server: you host it.
+
+> [!IMPORTANT]
+> **Status: working, not released.** This runs today on the maintainer's own vault, with Duet reading through a server
+> on their Mac. The query CLI ([#845](https://github.com/Raven-Scout/Scout/pull/845)) and the MCP server
+> ([#853](https://github.com/Raven-Scout/Scout/pull/853)) are merged into main; browsing and proposals
+> ([#884](https://github.com/Raven-Scout/Scout/pull/884)) and a fix for slow calls
+> ([#885](https://github.com/Raven-Scout/Scout/pull/885)) are in review. No release includes it yet, and the setup
+> guide lands with those last two pull requests.
 
 ## How it works
 
@@ -221,20 +315,23 @@ Scout runs on Claude Code. Other agents are planned, but none of them is support
 
 - **Planned:** Google's Antigravity CLI first, then OpenAI's Codex CLI and Google's Gemini CLI, which will start as
   previews.
-- **Planned:** hosted agents such as Grok Bot and Claude Duet reading a filtered copy of your notes.
+- **Planned:** hosted agents such as Grok Bot reading a filtered copy of your notes.
+
+Claude Duet already reads your vault and proposes changes to it, in preview. It reads Scout's knowledge base rather
+than running Scout's scheduled runs: see [One vault, across your agents and devices](#one-vault-across-your-agents-and-devices).
 
 ### Commands
 
 | In Claude Code | What it does |
 |---|---|
-| `/scout-status` | Config, last runs, knowledge-base health, budget, pending proposals. |
+| `/scout-status` | Config, last runs, knowledge-base health, budget, changes waiting for your OK. |
 | `/scout-work` | Walk through today's items one at a time, with a draft for each, and act only on your yes. |
 | `/scout-plan` | Plan the day on a 15-minute grid and add calendar blocks after you approve. |
 | `/scout-ask` | Answer a question from the knowledge base, checking live tools only when the record is stale. |
 | `/scout-connect` | Add or remove a custom connector. |
 | `/scout-update` | Upgrade the plugin and your vault without overwriting your edits. |
 | `/scout-briefing` · `/scout-consolidation` · `/scout-dream` · `/scout-research` | Start a run now, in the background. |
-| `/scout-meta-review` | Audit Scout itself: are runs happening, are mistakes trending down, are proposals flowing? |
+| `/scout-meta-review` | Audit Scout itself: are runs happening, are mistakes trending down, are its self-improvements landing? |
 
 In a terminal, `scoutctl --help` lists the engine's commands; `scoutctl bootstrap doctor` and `scoutctl health` are the
 first stops when something looks wrong.
@@ -252,10 +349,10 @@ run to a cheaper model.
 <details>
 <summary><b>Does my data go to you?</b></summary>
 
-No. There is no Scout account, server or analytics. To do its work, Scout sends content from your tools to Claude
+No. There is no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude
 under your own Claude account, and reads your tools under your own sign-ins. On top of that, the Mac app checks
 GitHub for updates once a day, and, only if you turn on sharing, the folders you choose upload to the place you link.
-See [PRIVACY.md](PRIVACY.md).
+Scout's website counts page views anonymously, without cookies. See [PRIVACY.md](PRIVACY.md).
 </details>
 
 <details>

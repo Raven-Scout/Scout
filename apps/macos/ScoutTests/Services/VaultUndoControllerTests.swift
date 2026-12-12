@@ -152,6 +152,22 @@ struct VaultUndoControllerTests {
         #expect(WriteFeedbackOverlay.doneLine(for: "Delete Schedule") == "Schedule deleted")
     }
 
+    /// Every Lab owner verb has its own line: the toast never echoes "Approve Thread".
+    @Test func labWritesSayWhatHappened() {
+        let ops: [LabOp] = [
+            .approve(slug: "t"), .reject(slug: "t", reason: nil), .pause(slug: "t"), .resume(slug: "t"),
+            .close(slug: "t", reason: nil), .reopen(slug: "t"), .comment(slug: "t", on: .thread, text: "x"),
+            .veto(slug: "t", eid: "E1"), .stop(slug: "t", eid: "E1"),
+        ]
+        #expect(ops.map { WriteFeedbackOverlay.doneLine(for: $0.actionName) } == [
+            "Thread approved", "Thread rejected", "Thread paused", "Thread resumed",
+            "Thread closed", "Thread reopened", "Comment added", "Experiment vetoed", "Stop requested",
+        ])
+        #expect(VaultUndoController.notice(for: LabOp.comment(slug: "t", on: .thread, text: "a\nb").actionName,
+                                           .multiLineText)
+                == "Comment added. Undo isn't available for multi-line comments.")
+    }
+
     @Test func undoStaysAvailableAfterManyLaterActions() async {
         // The first action's token must stay alive while its menu entry does.
         let c = VaultUndoController(), m = manager()
@@ -181,10 +197,10 @@ struct VaultUndoControllerTests {
     }
 
     /// Review item 8, the rule: the window has one undo stack (text and vault
-    /// changes, newest first, as in Finder), except the Rich note editor,
-    /// whose typing history is its own, so ⌘Z while typing a note stops there.
-    @Test func theRichNoteEditorKeepsItsOwnTypingHistory() {
-        let editor = KBLiveEditor(text: .constant("note"))
+    /// changes, newest first, as in Finder), except a Knowledge Base text
+    /// view, whose typing history is its own, so ⌘Z while typing there stops there.
+    @Test func theKBTextViewKeepsItsOwnTypingHistory() {
+        let editor = KBSourceEditor(text: .constant("note"))
         let coordinator = editor.makeCoordinator()
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
         let tv = NSTextView()

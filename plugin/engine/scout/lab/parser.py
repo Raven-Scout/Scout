@@ -17,6 +17,7 @@ from scout.lab.model import (
     EXPERIMENT_HEADINGS,
     EXPERIMENT_STATUSES,
     FRONT_HEADINGS,
+    OPTIONAL_FRONT_HEADINGS,
     QID_RE,
     QUESTION_STATUSES,
     THREAD_STATUSES,
@@ -24,10 +25,15 @@ from scout.lab.model import (
     EvidenceRef,
     Experiment,
     ExperimentRef,
+    ModelRef,
     Problem,
     Question,
     Thread,
     TimelineEntry,
+    disk_budget_of,
+    model_repo_ok,
+    model_revision_ok,
+    timeout_hours_of,
 )
 
 # "<text> · <status> · <when>[ — <note>]". Text is greedy, so it keeps any
@@ -141,10 +147,13 @@ def _sections(lines: list[str], offset: int, problems: list[Problem]) -> dict[st
 
 
 def _check_headings(
-    sections: dict[str, tuple[int, list[str]]], expected: tuple[str, ...], problems: list[Problem]
+    sections: dict[str, tuple[int, list[str]]],
+    expected: tuple[str, ...],
+    problems: list[Problem],
+    optional: tuple[str, ...] = (),
 ) -> None:
     for name in expected:
-        if name not in sections:
+        if name not in sections and name not in optional:
             problems.append(Problem(None, f"missing heading '## {name}'"))
     for name, (start, _) in sections.items():
         if name not in expected:
@@ -308,7 +317,7 @@ def parse_front_page(slug: str, text: str) -> Thread:
             break
 
     sections = _sections(body, offset, problems)
-    _check_headings(sections, FRONT_HEADINGS, problems)
+    _check_headings(sections, FRONT_HEADINGS, problems, OPTIONAL_FRONT_HEADINGS)
 
     def sect(name: str) -> tuple[int, list[str]]:
         return sections.get(name, (0, []))
@@ -336,6 +345,7 @@ def parse_front_page(slug: str, text: str) -> Thread:
         comments=comments,
         problems=sorted(problems, key=lambda p: (p.line is None, p.line or 0)),
         visibility=own_visibility(text),
+        standing=_prose(sect("Where it stands")[1]) if "Where it stands" in sections else None,
     )
 
 
@@ -371,6 +381,12 @@ def parse_experiment(slug: str, text: str) -> Experiment:
         problems.append(Problem(1, f"experiment id '{eid}' is not E<n>"))
     raw_q = fm.get("questions") or []
     questions = [str(q) for q in raw_q] if isinstance(raw_q, list) else [str(raw_q)]
+    raw_models = fm.get("models")
+    models = [
+        ModelRef(m["repo"], m["revision"])
+        for m in (raw_models if isinstance(raw_models, list) else [])
+        if isinstance(m, dict) and model_repo_ok(m.get("repo")) and model_revision_ok(m.get("revision"))
+    ]  # a malformed entry is dropped here; lint names it
     return Experiment(
         slug=slug,
         eid=eid,
@@ -380,6 +396,9 @@ def parse_experiment(slug: str, text: str) -> Experiment:
         sections={name: _prose(lines) for name, (_, lines) in sections.items()},
         problems=problems,
         visibility=own_visibility(text),
+        timeout_hours=timeout_hours_of(fm.get("timeout_hours")),
+        models=models,
+        disk_budget_bytes=disk_budget_of(fm.get("disk_budget_bytes")),
     )
 
 

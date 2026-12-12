@@ -111,7 +111,7 @@ def test_every_brain_file_carries_the_privacy_rule(kind: str, connectors: set[st
     assert "Never add to a note already shared" not in rule
 
 
-CONTEXT_NOTES_LIST = "scripts/scoutctl kb files --glob 'action-items/context/*.md'"
+CONTEXT_NOTES_LIST = "scripts/scoutctl kb files --all --glob 'action-items/context/*.md'"
 
 
 @pytest.mark.parametrize("kind", ["SKILL", "DREAMING"])
@@ -217,7 +217,21 @@ def test_slack_wrap_sections_use_the_outbound_draft_step(kind: str, heading: str
 # --- the scout-ask skill (plan Task 10) ------------------------------------------------
 
 SCOUT_ASK = PLUGIN_ROOT / "skills" / "scout-ask" / "SKILL.md"
-KB_READ_COMMANDS = {"resolve", "files", "read", "search", "query", "related", "traverse", "path"}
+KB_READ_COMMANDS = {
+    "resolve",
+    "files",
+    "read",
+    "search",
+    "query",
+    "related",
+    "traverse",
+    "path",
+    "paths",
+    "neighbors",
+    "via",
+    "backlinks",
+    "link-gaps",
+}
 # Vault folders the KB read gate doesn't judge (it covers knowledge-base/ and action-items/context/).
 _SHELL_VAULT_READ = re.compile(r"\b(?:ls|rg|grep|find|cat|head|tail|tree)\s+[^|;&]*\b(?:action-items|meetings)/")
 SAM = "knowledge-base/people/sam.md"
@@ -509,8 +523,8 @@ def test_scout_ask_stays_cheap() -> None:
     description, body = _scout_ask()
     assert len(description) <= 600
     # Was 1250; +75 for step 0's engine choice and the outside-the-vault rule (#721 review). `<elsewhere>`
-    # took no more: the prose the flag made redundant came out.
-    assert len(body.split()) <= 1325
+    # took no more: the prose the flag made redundant came out. +15 for the `kb via` example (who is on both).
+    assert len(body.split()) <= 1340
 
 
 @pytest.fixture(scope="module")

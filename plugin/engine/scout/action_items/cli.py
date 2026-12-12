@@ -695,6 +695,52 @@ def cli_check_review_requests(
         raise typer.Exit(code=1)
 
 
+@app.command("check-continuity")
+def cli_check_continuity(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """The compose-time count-guard: no open item may vanish between daily files.
+
+    Counts the unique open `[#TAG]` rows in today's file plus the working
+    backlog.md against the latest earlier daily file plus the committed
+    backlog, less the rows closed today and those auto-archived today, and
+    lists the ids open before but not now, for the dropoff audit. Run it
+    before committing. Exit codes: 0 = the count holds, 1 = it dropped
+    (expand the collapsed items), 2 = cannot check.
+    """
+    from scout.action_items.continuity import ContinuityError, check_continuity
+
+    name = "check-continuity"
+    day = _check_day(name, date, data_dir)
+    try:
+        result = check_continuity(data_dir, _dt.date.fromisoformat(day))
+    except ContinuityError as e:
+        raise _cannot_check(name, e, json_out) from e
+    if json_out:
+        sys.stdout.write(
+            _json.dumps({**dataclasses.asdict(result), "missing": list(result.missing), "dropped": result.dropped})
+            + "\n"
+        )
+    elif result.previous is None:
+        sys.stdout.write(f"{name}: no earlier daily file to compare with\n")
+    else:
+        verdict = "dropped" if result.dropped else "holds"
+        sys.stdout.write(
+            f"{name}: open rows {result.prev_open} ({result.previous}) → {result.today_open} today, "
+            f"{result.closed_today} closed, {result.archived_today} auto-archived: the count {verdict}\n"
+        )
+        if result.dropped:
+            sys.stdout.write("Items were collapsed: expand them back into individual rows before committing.\n")
+        if result.missing:
+            sys.stdout.write("Open before, not open now (account for each): " + " ".join(result.missing) + "\n")
+    if result.dropped:
+        raise typer.Exit(code=1)
+
+
 def _check_day(name: str, date: str | None, data_dir: Path | None) -> str:
     from scout.config import today
 

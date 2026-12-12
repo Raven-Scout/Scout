@@ -76,6 +76,8 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
     monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
     monkeypatch.delenv("SCOUT_MODEL", raising=False)
+    # Only a run that reads no claude.ai connectors may leave Claude Code (check's mode_needs_connectors).
+    monkeypatch.setenv("SCOUT_RUN_TYPE", "research")
     return v
 
 
@@ -100,7 +102,7 @@ def proven(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_it_is_registered_beside_claude_code() -> None:
-    assert registry.ids() == ("claude-code", "claude-code-local")
+    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local")
     adapter = registry.get("claude-code-local")
     assert isinstance(adapter, AgentRuntime) and isinstance(adapter, ClaudeCodeLocal)
     assert (adapter.id, adapter.provider) == ("claude-code-local", "local")
@@ -229,7 +231,7 @@ def test_live_run_can_tell_a_local_run() -> None:
     from scout.kb import live_run
 
     words = ClaudeCodeLocal().process_markers().argv_words
-    assert words in live_run.marker_sets() and "--max-budget-usd" not in words
+    assert (words, None) in live_run.marker_sets() and "--max-budget-usd" not in words
 
 
 # -- the environment exec hands the session ----------------------------------------------------------------------
@@ -281,7 +283,7 @@ def test_exec_refuses_a_local_environment_that_could_leave_the_machine(vault: Pa
     adapter = ClaudeCodeLocal()
     good = adapter.headless_argv(_req(vault))
     launch = Launch(argv=good.argv, env={**good.env, **bad})
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigError, match="isn't held to this machine"):
         rt_exec.launch_env(adapter, launch, _RUNNER_ENV)
 
 
@@ -298,7 +300,7 @@ def test_an_adapter_calling_itself_local_isnt_trusted(tmp_path: Path) -> None:
 
 
 def _check(vault: Path, runtime: object, **kw: object) -> rt_check.Refusal | None:
-    args: dict[str, object] = {"reader": "autonomous", "mode": "dreaming", "interactive": False}
+    args: dict[str, object] = {"reader": "autonomous", "mode": "research", "interactive": False}
     args.update(kw)
     return rt_check.check(vault, runtime, **args)  # type: ignore[arg-type]
 
@@ -348,6 +350,16 @@ def test_another_adapter_saying_local_still_meets_the_local_only_rule(vault: Pat
     dummy = DummyRuntime("d", provider="local", caps=TIER_F_REQUIRES | {C.BUDGET_CAP}, binary=Path("/bin/true"))
     r = _check(vault, dummy)
     assert r is not None and r.code == "local_only_unenforced"
+
+
+def test_a_run_that_reads_connectors_stays_on_claude_code(
+    proven: None, vault: Path, server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCOUT_RUN_TYPE", "dreaming")
+    _configure(vault, endpoint=server)
+    consent.consent(vault, "local")
+    r = _check(vault, ClaudeCodeLocal(), mode="dreaming")
+    assert r is not None and r.code == "mode_needs_connectors"
 
 
 def test_the_skills_own_session_isnt_checked(vault: Path) -> None:
@@ -400,14 +412,18 @@ def test_model_resolve_needs_the_configured_model(vault: Path) -> None:
     assert code == 0 and out.strip() == "inkling-2-mini"
 
 
-def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path) -> None:
-    args = ["agent-runtime", "exec", "--runtime", "claude-code-local", "--bin", "/bin/true", "--model"]
+def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path, tmp_path: Path) -> None:
+    claude = tmp_path / "bin" / "claude"
+    claude.parent.mkdir()
+    claude.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    claude.chmod(0o755)
+    args = ["agent-runtime", "exec", "--runtime", "claude-code-local", "--bin", str(claude), "--model"]
     tail = ["--max-budget-usd", "5.00", "--name", "scout-x", "-p", PROMPT]
     _configure(vault, endpoint="http://127.0.0.1:9931", context_tokens=65536)
     code, out = _cli(*args, "inkling-2-mini", *tail, "--print-argv")
     assert code == 0
     assert json.loads(out) == [
-        "/bin/true",
+        str(claude),
         "--permission-mode",
         "auto",
         "--model",
@@ -418,8 +434,11 @@ def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path) -> Non
         PROMPT,
     ]
     _configure(vault, endpoint="http://203.0.113.9:9931")
-    code, out = _cli(*args, "inkling-2-mini", *tail)
-    assert code == 78 and "can't start Claude Code (local model)" in out
+    code, out = _cli(*args, "inkling-2-mini", *tail, "--print-argv")
+    assert code == 3 and "can't start Claude Code (local model)" in out
+    # It keeps most of the runner's environment, so only the claude CLI may be started as it.
+    code, out = _cli(*[a if a != str(claude) else "/bin/true" for a in args], "inkling-2-mini", *tail)
+    assert code == 3 and "isn't the claude CLI" in out
 
 
 def test_a_slot_can_name_the_runtime_and_its_model(vault: Path) -> None:
@@ -427,6 +446,6 @@ def test_a_slot_can_name_the_runtime_and_its_model(vault: Path) -> None:
 
     assert validate_runtime("claude-code-local", where="slot 'x'") == "claude-code-local"
     with registered(DummyRuntime("dummy")):  # the registry still takes test runtimes beside the two built in
-        assert registry.ids() == ("claude-code", "claude-code-local", "dummy")
+        assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "dummy")
     resolved = resolve_model_for(vault, None, "claude-code-local", environ={"SCOUT_MODEL": "qwen3:30b"})
     assert (resolved.model, resolved.source) == ("qwen3:30b", "env")

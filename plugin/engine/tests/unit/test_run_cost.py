@@ -436,7 +436,12 @@ def test_an_unsafe_runtime_value_is_left_out(env, monkeypatch, value):
 
 
 def test_an_unknown_runtime_is_named_without_a_provider(monkeypatch):
-    assert run_cost.runtime_keys({"SCOUT_AGENT_RUNTIME": "antigravity"}) == {"agent_runtime": "antigravity"}
+    assert run_cost.runtime_keys({"SCOUT_AGENT_RUNTIME": "grok-build"}) == {"agent_runtime": "grok-build"}
+
+
+def test_a_registered_runtime_carries_its_provider(monkeypatch):
+    keys = run_cost.runtime_keys({"SCOUT_AGENT_RUNTIME": "antigravity"})
+    assert keys == {"agent_runtime": "antigravity", "provider": "google"}
 
 
 # -- the runner's row carries the run's real tokens, so the daily token ceiling can trip (review on #654) ------

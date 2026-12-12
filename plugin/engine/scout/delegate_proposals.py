@@ -25,6 +25,15 @@ shape below; anything else is refused with a reason code, never repaired.
 
   The engine's own command checks what the shape can't (an estimate on the
   owner's grid, a block window); its refusal becomes the proposal's outcome.
+- ``kind: note_edit``: ``path`` (a ``knowledge-base/…/<name>.md`` note, never
+  under ``knowledge-base/from-agents/``, no folder or file starting with a dot),
+  ``edits`` (1–10 ``{old, new}`` pairs, applied in order) and an optional
+  ``reason`` (one line, at most 300). ``old`` (1–2000 characters) is text the
+  note holds exactly once; it is matched, never written, so it may hold markup,
+  but no hidden character but a newline or a tab. ``new`` (at most 4000; empty
+  deletes ``old``) is written, so it passes every text rule below. Nothing is
+  applied from a note edit automatically: it waits for the owner's
+  ``inbox review``, which checks it against the note and the delegate's mirror.
 
 Text that can reach the vault can't forge a line there, hide one, or speak
 for the owner. No text field holds a control, format, surrogate, private-use,
@@ -55,7 +64,12 @@ from scout.ids import new_ulid
 SCHEMA_VERSION = 1
 MAX_BYTES = 16 * 1024  # one proposal file
 MAX_PER_PULL = 50  # proposals taken from one inbox in one pull, in ULID order
-KINDS = ("observation", "action_item_op")
+KINDS = ("observation", "action_item_op", "note_edit")
+REVIEWED_KINDS = frozenset({"observation", "note_edit"})  # never applied by inbox apply: the owner reviews them
+MAX_EDITS = 10  # {old, new} pairs in one note edit
+OLD_LIMIT = 2000
+NEW_LIMIT = 4000
+REASON_LIMIT = 300
 OPS: dict[str, dict[str, bool]] = {  # op -> {arg: required}
     "mark-done": {"undo": False},
     "snooze": {"until": True},
@@ -73,6 +87,10 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d\Z")
 _MADE_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 _KIND_WORD_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}\Z")
+# A note edit's path: under knowledge-base/, at most 8 folders deep, each part starting with a letter or digit (so
+# never `.`, `..` or a dot folder), a .md file. from-agents/ is the review queue's own folder, never edited this way.
+_NOTE_PART = r"[A-Za-z0-9][A-Za-z0-9 ._,()&'+-]{0,119}"
+NOTE_PATH_RE = re.compile(rf"^knowledge-base/(?:{_NOTE_PART}/){{0,8}}{_NOTE_PART}\.md\Z")
 # Characters that can hide or forge text: every control (Cc; ``text`` alone keeps \n and \t), format (Cf: bidi,
 # zero-width, soft hyphen, the tag characters U+E0000-E007F), surrogate (Cs), private-use (Co) and unassigned (Cn)
 # character, the line and paragraph separators (Zl, Zp), and invisible marks that aren't in those categories.
@@ -221,6 +239,41 @@ def _args(op: str, args: Any) -> dict[str, Any]:
     return out
 
 
+def _note_path(value: Any) -> str:
+    if not isinstance(value, str) or not NOTE_PATH_RE.match(value) or _hidden(value, keep=""):
+        raise ProposalError("bad_field", "path isn't a knowledge-base/…/<name>.md note")
+    parts = value.split("/")
+    stem = parts[-1][: -len(".md")]
+    if any(part.endswith(".") or part != part.strip() for part in [*parts[:-1], stem]) or (
+        parts[1].casefold() == "from-agents"
+    ):
+        raise ProposalError("bad_field", "path isn't a note a delegate may edit")
+    return value
+
+
+def _edits(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_EDITS:
+        raise ProposalError("bad_field", f"edits must be a list of 1-{MAX_EDITS} {{old, new}} pairs")
+    out: list[dict[str, str]] = []
+    for edit in value:
+        if not isinstance(edit, dict):
+            raise ProposalError("bad_field", "an edit isn't an object")
+        _exact_keys(edit, {"old", "new"}, set(), "edit")
+        old, new = edit["old"], edit["new"]
+        if not isinstance(old, str) or not 1 <= len(old) <= OLD_LIMIT or not old.strip():
+            raise ProposalError("bad_field", f"old must be 1-{OLD_LIMIT} characters, not blank")
+        if _hidden(old, keep="\n\t"):
+            raise ProposalError("bad_field", "old holds a control, format, invisible or unassigned character")
+        if not isinstance(new, str) or len(new) > NEW_LIMIT:
+            raise ProposalError("bad_field", f"new must be a string of at most {NEW_LIMIT} characters")
+        if new:
+            _text(new, "new", NEW_LIMIT, one_line=False)
+        if new == old:
+            raise ProposalError("bad_field", "an edit's new is its old: it changes nothing")
+        out.append({"old": old, "new": new})
+    return out
+
+
 def parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None = None) -> Proposal:
     """The proposal at inbox ``path`` holding ``data``, from ``delegate``'s inbox, or :class:`ProposalError`.
 
@@ -260,6 +313,8 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
     common = {"schema_version", "id", "delegate", "made_at", "kind"}
     if kind == "observation":
         _exact_keys(doc, common | {"text"}, {"about", "source"}, "proposal")
+    elif kind == "note_edit":
+        _exact_keys(doc, common | {"path", "edits"}, {"reason"}, "proposal")
     else:
         _exact_keys(doc, common | {"op", "tag", "date", "args"}, set(), "proposal")
     if doc["id"] != match[2] or not isinstance(doc["id"], str) or not ULID_RE.match(doc["id"]):
@@ -281,6 +336,10 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
             body["about"] = _text(doc["about"], "about", 200, one_line=True)
         if "source" in doc:
             body["source"] = _text(doc["source"], "source", 500, one_line=True)
+    elif kind == "note_edit":
+        body = {"path": _note_path(doc["path"]), "edits": _edits(doc["edits"])}
+        if "reason" in doc:
+            body["reason"] = _text(doc["reason"], "reason", REASON_LIMIT, one_line=True)
     else:
         op = doc["op"]
         if not isinstance(op, str) or op not in OPS:

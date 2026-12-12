@@ -2,7 +2,7 @@
 
 CI asserts the work each build does, not how long it takes:
 - a cold build decodes every desktop record and fully parses every transcript;
-- an unchanged rebuild does neither;
+- an unchanged rebuild does neither, and opens no CLI-only transcript for its head (#368);
 - the app's steady state (5 records rewritten, 5 transcripts grown) touches exactly those.
 
 The wall-clock ceilings are generous and only catch a gross slowdown on a slow runner. The
@@ -77,13 +77,17 @@ def _ts(dt: datetime) -> str:
 
 
 def _transcript(cwd: str, start: datetime) -> bytes:
-    """Records dated from *start*, which must precede the file's mtime as on disk (#211)."""
+    """Records dated from *start*, which must precede the file's mtime as on disk (#211).
+
+    Claude Code writes the session's cwd on its user and assistant rows; a CLI-only session's
+    project directory is read from them (#212).
+    """
 
     def at(n: int) -> str:
         return _ts(start + timedelta(seconds=n))
 
     rows: list[dict[str, Any]] = [
-        {"type": "user", "timestamp": at(0), "message": {"role": "user", "content": "Tidy the parser"}}
+        {"type": "user", "timestamp": at(0), "cwd": cwd, "message": {"role": "user", "content": "Tidy the parser"}}
     ]
     for i in range(TURNS):
         path = f"{cwd}/src/module_{i % 40:02d}.py"
@@ -91,6 +95,7 @@ def _transcript(cwd: str, start: datetime) -> bytes:
             {
                 "type": "assistant",
                 "timestamp": at(3 * i + 1),
+                "cwd": cwd,
                 "message": {
                     "model": "claude-opus-5",
                     "id": f"msg_{i:03d}",
@@ -105,6 +110,7 @@ def _transcript(cwd: str, start: datetime) -> bytes:
             {
                 "type": "user",
                 "timestamp": at(3 * i + 2),
+                "cwd": cwd,
                 "message": {
                     "role": "user",
                     "content": [
@@ -240,14 +246,16 @@ def test_index_builds_do_only_the_work_that_changed(
     assert len(cold.sessions) == RECORDS + CLI_ONLY and cold.source_errors == []
     assert (stats.desktop_decoded, stats.desktop_served_last_good) == (RECORDS, 0)
     assert (stats.transcripts_full_parsed, stats.transcripts_tail_parsed) == (RECORDS + CLI_ONLY, 0)
+    assert stats.cli_only_heads_read == 0  # a CLI-only session's head comes from its parse (#368)
     assert sorted(stats.caches_written) == ["desktop", "transcripts"]
     assert {s.project_key for s in cold.sessions} == {str(r.resolve()) for r in world.repos}  # worktrees → main repo
     assert secs < COLD_CEILING_S
 
-    # Unchanged: nothing decoded, parsed, read or written.
+    # Unchanged: nothing decoded, parsed, read or written; no CLI-only transcript's head is opened.
     again, stats, secs = _timed(world.opts)
     print(f"unchanged {secs:.2f}s {stats}")
     assert stats == BuildStats()
+    assert stats.cli_only_heads_read == 0
     assert again.to_dict() == cold.to_dict()
     assert secs < WARM_CEILING_S
 
@@ -271,6 +279,7 @@ def test_index_builds_do_only_the_work_that_changed(
     assert (stats.desktop_decoded, stats.desktop_served_last_good) == (STEADY, 0)
     assert (stats.transcripts_full_parsed, stats.transcripts_tail_parsed) == (0, STEADY)
     assert stats.transcript_bytes_read == STEADY * len(appended)
+    assert stats.cli_only_heads_read == 0
     assert sorted(stats.caches_written) == ["desktop", "transcripts"]
     assert sum(1 for s in steady.sessions if (s.title or "").startswith("Renamed session")) == STEADY
     assert secs < WARM_CEILING_S

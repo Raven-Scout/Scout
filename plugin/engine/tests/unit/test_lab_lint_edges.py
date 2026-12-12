@@ -85,3 +85,9 @@ def test_a_counter_with_nothing_to_count_and_no_key_is_fine(vault: Path) -> None
     text = _text(vault, FRONT).replace("next_q: 8\n", "", 1)
     thread = parse_front_page(SLUG, text)
     assert lint._counter(FRONT, text, thread, "next_q", [], "Q") == []
+
+
+def test_models_that_arent_a_list_are_one_finding() -> None:
+    found = lint._ml_fields("x.md", "title: T\nmodels: org/m\n", {"models": "org/m"})
+    assert [f.message for f in found] == ["models is 'org/m'; it must be a list of repo and revision pairs"]
+    assert found[0].blocking and found[0].line == 2

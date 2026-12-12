@@ -278,10 +278,12 @@ def test_a_plain_true_widens_and_false_is_quiet() -> None:
     assert policy.warnings == ()
 
 
-def test_a_later_duplicate_key_decides_as_loading_does() -> None:
+def test_a_duplicate_delegate_id_is_dropped_with_a_warning() -> None:
+    """Loading keeps the later key, which could widen silently (review of #888): an id written twice sees nothing."""
     text = "privacy:\n  delegates:\n    duet:\n      include_private: true\n    duet:\n      include_private: yes\n"
-    (duet,) = policy_from_config_text(text).delegates
-    assert duet.include_private is False
+    policy = policy_from_config_text(text)
+    assert policy.delegates == ()
+    assert "privacy-overlay-invalid" in policy.warnings
 
 
 def test_an_id_with_a_trailing_newline_is_dropped() -> None:

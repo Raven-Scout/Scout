@@ -80,8 +80,11 @@ def test_registry_unknown_id_names_known_ids() -> None:
     assert "claude-code" in str(exc.value)
 
 
-def test_registry_has_claude_code_and_its_local_model_twin() -> None:
-    assert registry.ids() == ("claude-code", "claude-code-local")
+def test_registry_has_claude_code_its_local_model_twin_and_antigravity() -> None:
+    """Phase 2B registers antigravity (plan 2B.3); check refuses it until a probe proves its hooks."""
+    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local")
+    assert registry.get("antigravity").provider == "google"
+    assert "antigravity" not in registry.ANTHROPIC_RUNTIMES
     assert registry.BUILTIN_DEFAULT == "claude-code"
     claude = registry.get("claude-code")
     assert isinstance(claude, AgentRuntime)
@@ -90,9 +93,9 @@ def test_registry_has_claude_code_and_its_local_model_twin() -> None:
 
 def test_register_and_unregister_a_dummy() -> None:
     with registered(DummyRuntime("dummy")) as dummy:
-        assert registry.ids() == ("claude-code", "claude-code-local", "dummy")
+        assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "dummy")
         assert registry.get("dummy") is dummy
         assert isinstance(dummy, AgentRuntime)
-    assert registry.ids() == ("claude-code", "claude-code-local")
+    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local")
     with pytest.raises(ValueError):
         registry.unregister("claude-code")

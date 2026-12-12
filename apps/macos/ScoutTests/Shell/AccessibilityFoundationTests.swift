@@ -95,17 +95,20 @@ struct AccessibilityFoundationTests {
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's Scout section, in the order it draws them.
-        for (index, item) in SidebarItem.allCases.enumerated() {
+        // Down the sidebar, both groups counted, in the order it draws them.
+        let drawn = SidebarItem.groups.flatMap(\.items)
+        #expect(drawn == SidebarItem.allCases)
+        for (index, item) in drawn.enumerated() {
             #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
         }
         // Settings isn't a page: it is the ⌘, window only (UI audit #10).
         #expect(!SidebarItem.allCases.map(\.title).contains("Settings"))
-        // Eight pages, keys 1…8; Changes sits at ⌘6.
+        // Eight pages, keys 1…8: Today first, the pages about Scout itself last.
         #expect(SidebarItem.allCases.count == 8)
-        #expect(SidebarItem.changes.goShortcutKey == "6")
-        #expect(SidebarItem.research.goShortcutKey == "7")
-        #expect(SidebarItem.knowledgeBase.goShortcutKey == "8")
+        #expect(SidebarItem.controlCenter.goShortcutKey == "1")
+        #expect(SidebarItem.knowledgeBase.goShortcutKey == "4")
+        #expect(SidebarItem.lab.goShortcutKey == "5")
+        #expect(SidebarItem.changes.goShortcutKey == "8")
         #expect(SidebarItem.changes.title == "Changes")
         #expect(SidebarItem.changes.systemImage == "chart.xyaxis.line")
     }
@@ -119,6 +122,22 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
+    @Test("the Lab row replaces Research, beside the Knowledge Base")
+    func labRowReplacesResearch() {
+        #expect(SidebarItem.lab.title == "Lab")
+        #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
+        #expect(SidebarItem.lab.goShortcutKey == "5")
+        #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
+        #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
+        // Exhaustive on purpose: this stops compiling if a Research page comes back.
+        for item in SidebarItem.allCases {
+            switch item {
+            case .controlCenter, .health, .sessions, .actionItems, .schedules, .changes, .lab, .knowledgeBase:
+                break
+            }
+        }
+    }
+
     @Test("a sidebar row's spoken value combines badge, attention and the gate")
     func sidebarAccessibilityValue() {
         #expect(SidebarView.accessibilityValue(for: .sessions, badge: 0, attention: false, tabsGated: false) == "")
@@ -128,7 +147,7 @@ struct AccessibilityFoundationTests {
                 == "needs attention, unavailable until Scout is set up")
         #expect(SidebarView.settingsAccessibilityValue(updates: 2, attention: true) == "2 updates available, needs attention")
         #expect(SidebarView.settingsAccessibilityValue(updates: 0, attention: false) == "")
-        #expect(SidebarView.accessibilityValue(for: .research, badge: 0, attention: false, tabsGated: true)
+        #expect(SidebarView.accessibilityValue(for: .lab, badge: 0, attention: false, tabsGated: true)
                 == "unavailable until Scout is set up")
         #expect(SidebarView.accessibilityValue(for: .changes, badge: 3, attention: false, tabsGated: false) == "3 need you")
     }
@@ -139,7 +158,7 @@ struct AccessibilityFoundationTests {
             var selection = item
             let binding = Binding(get: { selection }, set: { selection = $0 })
             ViewHost.render(SidebarView(selection: binding, sessionsBadge: 4, settingsBadge: 1,
-                                        settingsAttention: true, tabsGated: item == .research),
+                                        settingsAttention: true, tabsGated: item == .lab),
                             size: CGSize(width: 240, height: 700))
         }
     }
@@ -155,11 +174,11 @@ struct AccessibilityFoundationTests {
         #expect(ActivityHeatmapView.accessibilityLabel(date: date, successes: 2, failures: 1).hasSuffix(", 3 runs, 1 failed"))
     }
 
-    @Test("a slot's weekday strip reads as day names")
+    @Test("a schedule's days read as day names")
     func weekdayLabels() {
-        #expect(SchedulesTimelineView.weekdaysAccessibilityLabel(["Fri", "Mon", "Wed"]) == "Runs Monday, Wednesday, Friday")
-        #expect(SchedulesTimelineView.weekdaysAccessibilityLabel(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) == "Runs every day")
-        #expect(SchedulesTimelineView.weekdaysAccessibilityLabel([]) == "No run days")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Fri", "Mon", "Wed"]) == "Runs Monday, Wednesday, Friday")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) == "Runs every day")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: []) == "No run days")
     }
 
     @Test("the link graph lists its notes for VoiceOver, centre first then by links")

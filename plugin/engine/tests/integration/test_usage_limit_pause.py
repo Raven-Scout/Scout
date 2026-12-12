@@ -150,6 +150,8 @@ def test_a_weekly_limit_holds_every_slot_until_its_date(vault: Path, lifts: date
     assert _sessions(vault) == 1  # no session started after the first
     rows = _jsonl(vault / ".scout-logs" / "run-outcomes.jsonl")
     assert [r["outcome"] for r in rows] == ["failed", "skipped_budget", "skipped_budget", "skipped_budget"]
+    # Each skip says a usage limit held it, so the scheduler offers its slot again at the reset (#919).
+    assert [r.get("skip_reason") for r in rows] == [None, "usage_limit", "usage_limit", "usage_limit"]
     run_logs = sorted((vault / ".scout-logs").glob("scout-*.log"))
     assert any(f"backing off until {health.iso_z(lifts)}" in p.read_text(encoding="utf-8") for p in run_logs)
 

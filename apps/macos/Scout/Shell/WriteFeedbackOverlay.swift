@@ -85,16 +85,23 @@ struct WriteFeedbackOverlay: View {
         case "Edit Comment":    return "Comment edited"
         case "Dismiss Entry":   return "Entry dismissed"
         case "Rename Topic":    return "Topic renamed"
-        case "Drop":            return "Dropped"
-        case "Start":           return "Started"
-        case "Change Priority": return "Priority changed"
-        case "Change Status":   return "Status changed"
         case "Edit Note":       return "Note saved"
         case "Delete Note":     return "Note deleted"
         case "Rename Note":     return "Note renamed"
         case "Add Schedule":    return "Schedule added"
         case "Edit Schedule":   return "Schedule saved"
         case "Delete Schedule": return "Schedule deleted"
+        // The Lab's owner verbs (`LabOp.actionName`).
+        case "Approve Thread":  return "Thread approved"
+        case "Reject Thread":   return "Thread rejected"
+        case "Pause Thread":    return "Thread paused"
+        case "Resume Thread":   return "Thread resumed"
+        case "Close Thread":    return "Thread closed"
+        case "Reopen Thread":   return "Thread reopened"
+        case "Comment":         return "Comment added"
+        case "Veto Experiment": return "Experiment vetoed"
+        // A stop can still be pending when the write returns.
+        case "Stop Experiment": return "Stop requested"
         default:                return actionName
         }
     }
@@ -107,6 +114,7 @@ struct WriteProblemBanner: View {
     let problem: WriteProblem
     var onRetry: (() -> Void)? = nil
     let onDismiss: () -> Void
+    @Environment(\.openSettings) private var openSettings
 
     init(problem: WriteProblem, onRetry: (() -> Void)? = nil, onDismiss: @escaping () -> Void) {
         self.problem = problem
@@ -132,6 +140,13 @@ struct WriteProblemBanner: View {
                     if let onRetry, problem.retryable {
                         Button("Try again", action: onRetry)
                             .buttonStyle(.ds(.link, size: .small))
+                    }
+                    if let anchor = problem.settingsAnchor {
+                        Button("Open Settings…") {
+                            HelpActions.showSettings(openSettings, at: anchor)
+                        }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityHint("Opens Settings at the section that fixes this")
                     }
                     if let details = problem.details {
                         Button("Copy details") {

@@ -3,6 +3,8 @@
 // select any text and leave a comment for Scout.
 //
 // Swift → page:  render {source, display, missing, reset}, endEdit, setEditable {editable}
+//                (editable false: a Lab page, read-only — no in-place edits,
+//                comments, retractions or task ticks)
 // Page → Swift:  ready, openWiki {target}, openTag {tag}, openURL {url},
 //                edit {kind, start, end, line, col, original, buffer}, editDone, editDiscard,
 //                comment {quote, text, afterLine}, retract {marker, from, to},
@@ -195,7 +197,16 @@
     insertMarkers();
     buildProperties(front);
     highlightCommentedPassages();
+    applyEditable();
     window.scrollTo(0, keepScroll ? scrollY : 0);
+  }
+
+  // Read-only (a Lab page): the task boxes are disabled controls, so
+  // VoiceOver doesn't offer an action that does nothing. Re-applied after
+  // every render, which rebuilds them.
+  function applyEditable() {
+    document.body.classList.toggle('read-only', !scout.editable);
+    for (const box of doc.querySelectorAll('input.task-box')) box.disabled = !scout.editable;
   }
 
   // Anything claiming source lines without this render's nonce came from the
@@ -288,7 +299,7 @@
     chip.querySelector('.retract').addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (editing) return;
+      if (editing || !scout.editable) return;
       const block = chip.closest('[data-ls]');
       send('retract', {
         marker: raw,
@@ -443,7 +454,7 @@
     const box = e.target.closest('input.task-box');
     if (box) {
       e.preventDefault();
-      if (editing || box.dataset.line === '') return;
+      if (editing || !scout.editable || box.dataset.line === '') return;
       send('toggleTask', { line: Number(box.dataset.line) });
     }
   });
@@ -493,7 +504,7 @@
     wrap.className = 'block-editor';
     wrap.innerHTML =
       `<textarea spellcheck="true" aria-label="Edit this block (markdown)"></textarea>` +
-      `<div class="bar"><span class="note">Markdown · <kbd>Esc</kbd> or <kbd>⌘↩</kbd> when done · <kbd>⌘S</kbd> saves the note</span>` +
+      `<div class="bar"><span class="note">Markdown · <kbd>Esc</kbd> or <kbd>⌘↩</kbd> when done: the note is saved then</span>` +
       `<button type="button" class="btn quiet" data-act="discard">Discard</button>` +
       `<button type="button" class="btn primary" data-act="done">Done</button></div>`;
     const ta = wrap.querySelector('textarea');
@@ -621,6 +632,7 @@
 
   function showBubble() {
     if (editing || !composer.hidden) return;
+    if (!scout.editable) { hideBubble(); return; }
     const s = selectionInDoc();
     if (!s) { hideBubble(); return; }
     const rects = s.range.getClientRects();
@@ -654,6 +666,7 @@
   });
 
   function openComposer() {
+    if (!scout.editable) return;
     const s = selectionInDoc();
     if (!s) return;
     pendingRange = s;
@@ -715,7 +728,7 @@
   document.getElementById('composer-cancel').addEventListener('click', closeComposer);
   composer.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (composerSend.disabled || !pendingRange) return;
+    if (!scout.editable || composerSend.disabled || !pendingRange) return;
     const anchor = anchorLine(pendingRange.range);
     if (anchor == null) { closeComposer(); return; }
     send('comment', {
@@ -738,5 +751,15 @@
 
   scout.on('render', render);
   scout.on('endEdit', () => closeEditor(true));
-  scout.on('setEditable', (m) => { scout.editable = !!m.editable; });
+  scout.on('setEditable', (m) => {
+    scout.editable = !!m.editable;
+    // Read-only hides what would change the note (retract buttons), disables
+    // the task boxes, and closes anything already open.
+    applyEditable();
+    if (!scout.editable) {
+      if (editing) closeEditor(true);
+      hideBubble();
+      closeComposer();
+    }
+  });
 })();

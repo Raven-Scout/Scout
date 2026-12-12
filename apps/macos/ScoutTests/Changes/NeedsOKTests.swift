@@ -6,7 +6,8 @@ import Testing
 @MainActor
 @Suite("Needs your OK", .serialized)
 struct NeedsOKTests {
-    private static let hash = "062c40aea93c47c1d4ec600bb08634139853c2c6b0d094d9b5a5882c6f7c0a1b"
+    /// The engine's `item_hash` of `item()` with `pendingFile`'s diff (worked out with `scout.changes.governance`).
+    private static let hash = "27b06d250d8290e34a8a12a5a2606827d0f8349e3d36b3870afd8c0deb0cced9"
     private static let pendingFile = """
         ---
         id: gov-skip-carried-red
@@ -42,6 +43,7 @@ struct NeedsOKTests {
     private func rig(approveStderr: String? = nil, approveExit: Int32 = 0) -> (RuleBasedRunner, ChangesService, ChangesDecisions) {
         let runner = RuleBasedRunner()
         func fixture(_ name: String) -> String { String(decoding: try! ChangesContractTests.data(name), as: UTF8.self) }
+        LoadedChangesService.oldEngine(runner)
         runner.on(tool: "scoutctl", prefix: ["changes", "digest"], stdout: fixture("changes-digest"))
         runner.on(tool: "scoutctl", prefix: ["changes", "--json"], stdout: fixture("changes"))
         runner.on(tool: "scoutctl", prefix: ["engagement", "--json"], stdout: fixture("engagement"))
@@ -59,30 +61,40 @@ struct NeedsOKTests {
         runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "--json"] }.count
     }
 
-    // MARK: - The strip
+    // MARK: - The rows in "Needs you"
 
-    @Test func stripHiddenWithNothingAwaiting() async throws {
+    private func section(_ items: [NeedsOKItem], service: ChangesService) -> some View {
+        NeedsYouSection(items: items.map(NeedsYouItem.waiting), vaultDirectory: nil,
+                        decisions: LoadedChangesService.decisions(), service: service, onOpen: { _ in })
+            .frame(width: 700)
+    }
+
+    @Test func sectionHiddenWithNothingAwaiting() async throws {
         let service = try await LoadedChangesService.make()
         let all = try #require(service.snapshot).changes.needsOK
         #expect(all.count == 2)
-        #expect(NeedsOKStrip.awaiting(all).map(\.id) == ["gov-skip-carried-red"])   // the approved one is not shown
-        #expect(NeedsOKStrip.awaiting(all.filter { $0.state != "awaiting-ok" }).isEmpty)
-        #expect(NeedsOKStrip.awaiting([]).isEmpty)
-        let strip = NeedsOKStrip(items: all.filter { $0.state != "awaiting-ok" }, vaultDirectory: nil,
-                                 decisions: LoadedChangesService.decisions(), service: service)
-        let nodes = await AccessibilityTree.nodes(of: strip.frame(width: 700), size: CGSize(width: 700, height: 400))
-        #expect(!nodes.contains { $0.label.contains("Needs your OK") })
+        #expect(NeedsYou.awaiting(all).map(\.id) == ["gov-skip-carried-red"])   // the approved one is not shown
+        #expect(NeedsYou.awaiting(all.filter { $0.state != "awaiting-ok" }).isEmpty)
+        #expect(NeedsYou.awaiting([]).isEmpty)
+        let items = NeedsYou.items(snapshot: nil, consent: .yes)
+        #expect(items.isEmpty)
+        let nodes = await AccessibilityTree.nodes(
+            of: NeedsYouSection(items: items, vaultDirectory: nil, decisions: LoadedChangesService.decisions(),
+                                service: service, onOpen: { _ in }).frame(width: 700),
+            size: CGSize(width: 700, height: 400))
+        #expect(!nodes.contains { $0.label.contains(NeedsYou.heading) })
     }
 
-    @Test func stripShowsSummaryAndWhyNeverTheId() async throws {
+    @Test func sectionShowsSummaryAndWhyNeverTheId() async throws {
         let service = try await LoadedChangesService.make()
-        let all = try #require(service.snapshot).changes.needsOK
-        let strip = NeedsOKStrip(items: all, vaultDirectory: nil, decisions: LoadedChangesService.decisions(), service: service)
-        let nodes = await AccessibilityTree.nodes(of: strip.frame(width: 700), size: CGSize(width: 700, height: 400))
+        let waiting = NeedsYou.awaiting(try #require(service.snapshot).changes.needsOK)
+        let nodes = await AccessibilityTree.nodes(of: section(waiting, service: service), size: CGSize(width: 700, height: 400))
         let shown = nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }
         let text = shown.joined(separator: "\n")
-        #expect(text.contains("Needs your OK (1)"), "\(text)")
+        #expect(text.contains(NeedsYou.heading), "\(text)")
         #expect(text.contains("Let the briefing drop a red item nobody answered for six days"))
+        #expect(text.contains(NeedsYouSection.reviewPill), "\(text)")
+        #expect(!text.contains("Governance change"), "\(text)")
         for line in shown { #expect(!line.contains("gov-"), "bare id in: \(line)") }
     }
 
@@ -112,6 +124,41 @@ struct NeedsOKTests {
         #expect(runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "approve"] }.isEmpty)
         #expect(model.message == GovernanceReviewModel.editedMessage)
         #expect(!model.finished)
+    }
+
+    /// The snapshot's hash is for another diff than the file shows (it changed between the engine's read and the
+    /// sheet's): nothing is sent, the page re-reads and the sheet says so.
+    @Test func approveWhenTheShownDiffIsNotTheHashedOneSendsNothing() async throws {
+        let (runner, service, decisions) = rig()
+        let stale = try vault(file: Self.pendingFile.replacingOccurrences(of: "+new", with: "+other"))
+        let model = GovernanceReviewModel(item: item(), vaultDirectory: stale, decisions: decisions, service: service)
+        #expect(model.canApprove)
+        await model.approve()
+        #expect(runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "approve"] }.isEmpty)
+        #expect(model.message == GovernanceReviewModel.editedMessage)
+        #expect(!model.finished)
+        #expect(refreshCount(runner) == 1)
+    }
+
+    @Test func itemHashIsTheEnginesItemHash() throws {
+        let shown = try #require(GovernanceReviewModel.diffBlock(fromPendingFile: Self.pendingFile))
+        #expect(GovernanceReviewModel.itemHash(diff: shown, item: item()) == Self.hash)
+        // Every escape Python's encoder makes (and the characters it leaves alone), against the engine's own hash.
+        let json = """
+        {"id":"gov-x","summary":"Sum \\u007f ✓","why":"owner-ask:1.2","path":"governance-pending/x.md",
+         "state":"awaiting-ok","diff_hash":"","targets":["pattern-1","x\\"y"],"governance":false}
+        """
+        let odd = try JSONDecoder().decode(NeedsOKItem.self, from: Data(json.utf8))
+        let diff = "a\"b\\c\td\u{01}\u{1F}é—\u{2028}\n\r\u{08}\u{0C}/"
+        #expect(GovernanceReviewModel.itemHash(diff: diff, item: odd)
+                == "db267fbfe4f833d8c6c137e637370d8d8ca596ce318e5390473c1d087847ca34")
+        #expect(GovernanceReviewModel.pythonJSONString("\u{01}") == "\"\\u0001\"")
+    }
+
+    @Test func crlfLineEndsAreReadAsTheEngineReadsThem() throws {
+        let root = try vault(file: Self.pendingFile.replacingOccurrences(of: "\n", with: "\r\n"))
+        let shown = try #require(GovernanceReviewModel.readDiff(vault: root, path: "governance-pending/skip-carried-red.md"))
+        #expect(GovernanceReviewModel.itemHash(diff: shown, item: item()) == Self.hash)
     }
 
     @Test func aFinalSymlinkIsNotRead() throws {

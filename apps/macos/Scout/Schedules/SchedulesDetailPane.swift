@@ -1,16 +1,14 @@
 import SwiftUI
 
-/// Detail pane in the master/detail layout. Wraps `SlotEditForm` for the
-/// currently-selected slot; renders an empty-state when nothing is
-/// selected. The parent (SchedulesView) decides what slot — including a
-/// new draft — gets passed in.
+/// The pane beside the Schedules list: one schedule's name over its
+/// `SlotEditForm`. Shown only while a row is open; the page (`SchedulesView`)
+/// decides which schedule, a new unsaved one included.
 struct SchedulesDetailPane: View {
-    let slot: Slot?
+    let slot: Slot
     let isNewDraft: Bool
     /// The edited slot, and the slot the edit was typed against.
     let onSave: (Slot, Slot) async -> Void
     let onDelete: () async -> Void
-    let onFireNow: (String) async -> Void
     let onRevertNewDraft: (() -> Void)?
     /// The model slots without their own run on; nil hides the model picker
     /// (an engine before per-slot models).
@@ -19,21 +17,19 @@ struct SchedulesDetailPane: View {
     var onDirtyChange: (Bool) -> Void = { _ in }
     /// Keys already in the schedule, so a new one can't reuse a name.
     var existingKeys: Set<String> = []
-    /// Keys whose Run now is being started.
-    var firingKeys: Set<String> = []
 
     var body: some View {
-        if let slot {
-            content(for: slot)
-        } else {
-            emptyState
-        }
-    }
-
-    @ViewBuilder
-    private func content(for slot: Slot) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            header(for: slot)
+            Text(isNewDraft ? SchedulesListRow.newScheduleName : slot.displayName)
+                .font(DS.font(.headline, weight: .semibold))
+                .foregroundStyle(DS.Ink.p1)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 20)
+                // Room for the pane's close button.
+                .padding(.trailing, 44)
+                .padding(.vertical, 14)
+                .accessibilityAddTraits(.isHeader)
             Divider().background(DS.Rule.soft)
             ScrollView {
                 SlotEditForm(
@@ -41,47 +37,15 @@ struct SchedulesDetailPane: View {
                     isNewDraft: isNewDraft,
                     onSave: onSave,
                     onDelete: onDelete,
-                    onFireNow: onFireNow,
                     onRevertNewDraft: onRevertNewDraft,
                     defaultModel: defaultModel,
                     onDirtyChange: onDirtyChange,
-                    existingKeys: existingKeys,
-                    isFiring: firingKeys.contains(slot.key)
+                    existingKeys: existingKeys
                 )
+                // A form per schedule: its draft is kept in `SlotDraftStore`
+                // across the switch.
                 .id(slot.key)
             }
         }
-    }
-
-    private func header(for slot: Slot) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(slot.displayName)
-                .font(DS.font(.headline, weight: .semibold))
-                .help(slot.key)
-                .foregroundStyle(DS.Ink.p1)
-            TypePill(type: slot.type)
-            Spacer()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
-
-    @ViewBuilder
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "cursorarrow.click")
-                .font(DS.symbol(36))
-                .foregroundStyle(DS.Ink.p4)
-            Text("Pick a schedule to edit")
-                .dsFont(.title, .serif, weight: .medium)
-                .foregroundStyle(DS.Ink.p2)
-            Text("Click a row in the list to edit its time, weekdays, cooldown, and other settings.")
-                .font(DS.font(.body))
-                .foregroundStyle(DS.Ink.p3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
     }
 }

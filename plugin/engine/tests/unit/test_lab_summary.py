@@ -9,7 +9,9 @@ import pytest
 
 from scout.errors import LabError
 from scout.lab import paths, summary
+from scout.lab.model import CLOSE_PREFIX, Comment, Thread
 from scout.scripts import session_context_kb as kbs
+from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 BEFORE = dt.datetime(2026, 11, 21, 12, 0, tzinfo=dt.UTC)
@@ -23,6 +25,7 @@ SEEN = {REL: "normal", E1_REL: "normal", E2_REL: "normal"}
 
 def _vault(tmp_path: Path) -> Path:
     shutil.copytree(FIXTURES / "summary-drift", paths.thread_dir(tmp_path, "summary-drift"))
+    vouch_owner_comments(tmp_path, "summary-drift")  # as if the owner had posted them through the app
     return tmp_path
 
 
@@ -36,6 +39,96 @@ def _edit_front(vault: Path, old: str, new: str) -> None:
 def _thread(doc: dict) -> dict:
     assert len(doc["threads"]) == 1
     return doc["threads"][0]
+
+
+NOW = BEFORE
+STUDY_NOTES = tuple(
+    f"knowledge-base/projects/drift-studies/research/{name}.md"
+    for name in ("drift-T1-length-rule", "drift-T2-cited-hash", "drift-T3-prereg")
+)
+STUDY_SEEN = (*SEEN, *STUDY_NOTES)
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Path:
+    """The fixture thread plus its study notes (T1-T3 visible, T4 private, one topic note ignored)."""
+    root = _vault(tmp_path)
+    shutil.copytree(FIXTURES.parent / "lab-projects", root / "knowledge-base" / "projects")
+    return root
+
+
+def test_show_carries_feed_and_standing(vault: Path) -> None:
+    doc = summary.lab_thread(vault, "summary-drift", now=NOW)
+    assert doc["standing"]["as_of"] == "2026-11-21T09:00" and doc["standing"]["results_since"] == 2
+    # T4 (Nov 22) and T1 (Nov 21, no time); the 01:11 run came before the 09:00 stamp
+    assert doc["feed"][0]["id"] == "T4"  # a full reader sees T4 (2026-11-22)
+    assert {r["id"] for r in doc["in_progress"]} == {"T2", "T3"} and doc["private_results"] == 0
+
+
+def test_partial_reader_never_sees_a_private_study(vault: Path) -> None:
+    labels = {rel: "normal" for rel in STUDY_SEEN}
+    doc = summary.lab_thread(vault, "summary-drift", labels=labels, full=False, now=NOW)
+    text = json.dumps(doc) + json.dumps(summary.lab_list(vault, labels, full=False, now=NOW))
+    assert "T4" not in text and "drift-T4" not in text and doc["private_results"] == 1
+    assert doc["standing"]["results_since"] == 1  # counted over what this reader can see: T1
+
+
+def test_list_row_latest(vault: Path) -> None:
+    [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
+    assert row["latest"]["id"] == "T4" and row["in_progress"] == 2
+    assert set(row["latest"]) == {"kind", "id", "headline", "verdict", "date"}
+    assert row["standing_as_of"] == "2026-11-21T09:00" and row["results_since_standing"] == 2
+
+
+def test_empty_standing_reads_as_none_in_show_and_list(vault: Path) -> None:
+    front = paths.front_page(vault, "summary-drift")
+    text = front.read_text(encoding="utf-8")
+    start, end = (
+        text.index("## Where it stands\n") + len("## Where it stands\n"),
+        text.index("## Current understanding"),
+    )
+    front.write_text(text[:start] + "\n" + text[end:], encoding="utf-8")
+    assert summary.lab_thread(vault, "summary-drift", now=NOW)["standing"] is None
+    [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
+    assert row["standing_as_of"] is None and row["results_since_standing"] is None
+
+
+def test_list_scans_research_folders_once(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shutil.copytree(FIXTURES / "summary-drift", paths.thread_dir(vault, "second"))
+    (paths.thread_dir(vault, "second") / "summary-drift.md").rename(paths.front_page(vault, "second"))
+    (paths.thread_dir(vault, "second") / "summary-drift-timeline.md").rename(paths.timeline_path(vault, "second"))
+    calls: list[Path] = []
+    real = summary.studies.scan
+
+    def counting(v: Path) -> list:
+        calls.append(v)
+        return real(v)
+
+    monkeypatch.setattr(summary.studies, "scan", counting)
+    assert len(summary.lab_list(vault, None, full=True, now=NOW)["threads"]) == 2
+    assert len(calls) == 1
+
+
+def test_feed_is_capped_at_50(vault: Path) -> None:
+    research = vault / "knowledge-base" / "projects" / "drift-studies" / "research"
+    for n in range(60):
+        day = f"2026-10-{n % 28 + 1:02d}"
+        head = f"type: lab-experiment\nthread: summary-drift\nid: B{n}\nstatus: done\ncompleted: {day}"
+        (research / f"bulk-{n}.md").write_text(f"---\n{head}\n---\n# Bulk {n}\n\nDone.\n", encoding="utf-8")
+    assert len(summary.lab_thread(vault, "summary-drift", now=NOW)["feed"]) == 50
+
+
+def test_broken_row_has_the_new_keys(vault: Path) -> None:
+    thread = summary.load_thread(vault, "summary-drift")
+    row = summary._broken_summary(vault, thread, ValueError("x"), set())
+    assert row["latest"] is None and row["in_progress"] == 0
+    assert row["standing_as_of"] is None and row["results_since_standing"] is None
+
+
+def test_visible_reads_the_label_map() -> None:
+    assert summary._visible(None, True)("anything")
+    seen = summary._visible({"a.md": "normal", "b.md": "private"}, False)
+    assert seen("a.md") and not seen("b.md") and not seen("c.md")
 
 
 def test_list_counts_fixture(tmp_path: Path) -> None:
@@ -54,7 +147,8 @@ def test_list_counts_fixture(tmp_path: Path) -> None:
         {"target": "Q3", "stamp": "2026-11-21 01:11"},  # equal stamps keep document order
         {"target": "thread", "stamp": "2026-11-21 01:11"},
     ]
-    assert doc["needs_you"] == {"proposals": 0, "close_proposals": 0}
+    assert doc["needs_you"] == {"proposals": 0, "close_proposals": 0, "unverified_comments": 0}
+    assert t["unverified_comments"] == 0
     json.dumps(doc)  # plain json.dumps works: no dates or other Python objects
 
 
@@ -76,6 +170,107 @@ def test_one_malformed_thread_does_not_empty_the_list(tmp_path: Path, monkeypatc
     assert rows["summary-drift"]["problems"] == 0 and "error" not in rows["summary-drift"]
     assert rows["broken"]["problems"] == 1 and "ValueError" in rows["broken"]["error"]
     assert set(rows["broken"]) - {"error"} == set(rows["summary-drift"])  # the same keys the app reads
+
+
+def test_list_row_says_when_scout_proposes_closing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is True
+
+    def boom(*_: object) -> dict[str, list[str]]:
+        raise ValueError("a value the summary can't handle")
+
+    monkeypatch.setattr(summary, "_experiment_ids", boom)
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+
+
+def _with_comments(*comments: Comment) -> Thread:
+    return Thread(
+        slug="t",
+        frontmatter={"status": "active"},
+        title="T",
+        question="?",
+        understanding="",
+        open=[],
+        answered=[],
+        experiments=[],
+        evidence=[],
+        comments=list(comments),
+    )
+
+
+def _c(author: str, text: str, *replies: Comment, verified: bool = True) -> Comment:
+    """A comment as :func:`scout.lab.vouch.annotate` leaves it: an owner's is verified unless ``verified=False``."""
+    return Comment(
+        author=author,
+        text=text,
+        stamp="2026-11-21 01:11",
+        line=1,
+        replies=list(replies),
+        verified=None if author == "scout" else verified,
+    )
+
+
+PROPOSAL = f"{CLOSE_PREFIX}: nothing left to ask"
+
+
+def test_close_proposal_alone_proposes_close() -> None:
+    assert summary._proposes_close(_with_comments(_c("alex", "early note"), _c("scout", PROPOSAL))) is True
+
+
+def test_owner_comment_after_close_proposal_clears_it() -> None:
+    assert summary._proposes_close(_with_comments(_c("scout", PROPOSAL), _c("alex", "keep going"))) is False
+
+
+def test_owner_reply_under_close_proposal_clears_it() -> None:
+    proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3"))
+    assert summary._proposes_close(_with_comments(proposal)) is False
+
+
+def test_an_unverified_owner_comment_does_not_clear_a_close_proposal() -> None:
+    thread = _with_comments(_c("scout", PROPOSAL), _c("alex", "keep going", verified=False))
+    assert summary._proposes_close(thread) is True
+
+
+def test_an_unverified_owner_reply_does_not_clear_a_close_proposal() -> None:
+    proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3", verified=False))
+    assert summary._proposes_close(_with_comments(proposal)) is True
+
+
+def test_scout_reply_under_close_proposal_does_not_clear_it() -> None:
+    proposal = _c("scout", PROPOSAL, _c("scout", "noted"))
+    assert summary._proposes_close(_with_comments(proposal)) is True
+
+
+def test_new_close_proposal_after_owner_comment_proposes_again() -> None:
+    thread = _with_comments(_c("scout", PROPOSAL), _c("alex", "keep going"), _c("scout", PROPOSAL))
+    assert summary._proposes_close(thread) is True
+
+
+def test_owner_comment_clears_close_proposal_in_list(tmp_path: Path) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    ops.comment(vault, "summary-drift", "thread", "alex", "keep going")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is False
+    assert doc["needs_you"]["close_proposals"] == 0
+
+
+@pytest.mark.parametrize(("status", "counted"), [("active", 1), ("paused", 1), ("closed", 0), ("rejected", 0)])
+def test_close_proposals_count_only_threads_the_owner_can_close(tmp_path: Path, status: str, counted: int) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    _edit_front(vault, "status: active", f"status: {status}")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is True  # the row still says what the comments say
+    assert doc["needs_you"]["close_proposals"] == counted
 
 
 def test_due_depends_on_not_before_only(tmp_path: Path) -> None:
@@ -135,7 +330,8 @@ def test_thread_ordering_and_needs_you(tmp_path: Path) -> None:
     labels = {"knowledge-base/lab/aaa/aaa.md": "normal", **SEEN}
     doc = summary.lab_list(vault, labels, full=False, now=BEFORE)
     assert [t["slug"] for t in doc["threads"]] == ["summary-drift", "aaa"]  # proposed before active
-    assert doc["needs_you"] == {"proposals": 1, "close_proposals": 1}
+    # aaa's owner comments were never vouched for (another thread): plain text, listed apart.
+    assert doc["needs_you"] == {"proposals": 1, "close_proposals": 1, "unverified_comments": 3}
 
 
 def test_lab_thread_detail(tmp_path: Path) -> None:
@@ -170,7 +366,37 @@ def test_session_context_has_lab_block(tmp_path: Path, monkeypatch: pytest.Monke
     data = json.loads(out.read_text())
     assert data["lab"]["schema_version"] == 1
     assert [t["slug"] for t in data["lab"]["threads"]] == ["summary-drift"]
-    assert list(data).index("lab") == list(data).index("research_queue") + 1
+    assert list(data).index("lab") == list(data).index("people_context") + 1
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (None, {"experiments": False, "detached": False, "weights": False, "gpu": False}),
+        ({"experiments_enabled": True, "detached_max_hours": 12}, {"experiments": True, "detached": False}),
+        (
+            {"detached_max_hours": 12, "max_detached": 1, "weights_max_bytes": 10**9},
+            {"detached": True, "weights": True},
+        ),
+        ({"max_detached": 1}, {"detached": False}),
+        ({"gpu": True, "experiments_enabled": "yes"}, {"gpu": True, "experiments": False}),
+    ],
+)
+def test_the_session_contexts_lab_block_carries_the_owners_switches(
+    tmp_path: Path, block: dict | None, expected: dict[str, bool]
+) -> None:
+    """Review of #831: a run can tell detached runs are off (the default) and doesn't plan what can't run."""
+    from scout.sandbox import broker
+
+    env = {"HOME": str(tmp_path / "home")}
+    if block is not None:
+        owner = broker.owner_dir(env)
+        owner.mkdir(parents=True)
+        (owner / broker.CONFIG_NAME).write_text(json.dumps({"lab": block}), encoding="utf-8")
+    switches = summary.lab_list(_vault(tmp_path), {}, full=True, env=env)["switches"]
+    assert set(switches) == {"experiments", "detached", "weights", "gpu"}
+    for key, value in expected.items():
+        assert switches[key] is value, key
 
 
 def test_lab_block_is_trimmed_closed_first_then_oldest_run() -> None:

@@ -85,6 +85,8 @@ final class ChangesDecisions: ObservableObject {
         let result: ProcessResult
         do {
             result = try await runner.run(executable: exe, arguments: args, environment: environment, workingDirectory: nil)
+        } catch let failure as EngineLaunchFailure {
+            return .refused(failure.message)
         } catch {
             return .refused("Couldn't run Scout's engine.")
         }

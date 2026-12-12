@@ -1,4 +1,4 @@
-"""The KB sections of session-context.json: project knowledge, people context, research queue, size budget."""
+"""The KB sections of session-context.json: project knowledge, people context, size budget."""
 
 from __future__ import annotations
 
@@ -260,42 +260,11 @@ def test_items_text_falls_back_to_the_newest_earlier_daily_file(tmp_path: Path) 
     assert kbs.items_text_for(tmp_path / "none", DAY) == ""
 
 
-# ----- research queue ----------------------------------------------------------------
+# ----- the retired research queue ----------------------------------------------------
 
 
 def _entry(vault: Path, slug: str, front: str) -> None:
     _write(vault, f"knowledge-base/research-queue/{slug}.md", f"---\n{front}---\n# Brief\n")
-
-
-def test_the_research_queue_keeps_open_entries_urgent_first(vault: Path) -> None:
-    _entry(vault, "2026-04-01-a", "title: Low one\nstatus: open\npriority: low\ndate: 2026-04-01\n")
-    _entry(vault, "2026-04-02-b", "title: Urgent one\nstatus: open\npriority: urgent\ndate: 2026-04-02\n")
-    _entry(vault, "2026-04-03-c", "title: Doing\nstatus: in-progress\npriority: medium\ndate: 2026-04-03\n")
-    _entry(vault, "2026-04-04-d", "title: Finished\nstatus: done\n")
-    _entry(vault, "2026-04-05-e", "title: Gone\nstatus: dropped\n")
-    _entry(vault, "2026-04-06-f", "title: No status\n")
-    queue = kbs.research_queue(vault, _labels(vault), full=True)
-    assert [r["id"] for r in queue["open"]] == ["2026-04-02-b", "2026-04-03-c", "2026-04-01-a", "2026-04-06-f"]
-    assert queue["open"][0] == {
-        "id": "2026-04-02-b",
-        "path": "knowledge-base/research-queue/2026-04-02-b.md",
-        "status": "open",
-        "priority": "urgent",
-        "title": "Urgent one",
-        "area": None,
-        "date": "2026-04-02",
-        "visibility": "normal",
-    }
-    assert queue["counts"] == {"done": 1, "dropped": 1, "in-progress": 1, "none": 1, "open": 2}
-    assert queue["open_total"] == 4
-
-
-def test_the_research_queue_respects_the_readers_paths(vault: Path) -> None:
-    _entry(vault, "a", "title: Shown\nstatus: open\n")
-    _entry(vault, "b", "title: Hidden\nstatus: open\n")
-    queue = kbs.research_queue(vault, {"knowledge-base/research-queue/a.md": "normal"}, full=False)
-    assert [r["id"] for r in queue["open"]] == ["a"]
-    assert kbs.research_queue(vault / "missing", {}, full=True) == {"open": [], "open_total": 0, "counts": {}}
 
 
 # ----- budget ------------------------------------------------------------------------
@@ -330,9 +299,8 @@ def _big_sections() -> dict:
         "relevant_total": 400,
         "owner_managers": [],
     }
-    queue = {"open": [{"id": "i" * 40, "title": "t" * 140}] * 300, "open_total": 300, "counts": {"open": 300}}
     section = {"projects": projects, "total": len(projects), "truncated": False}
-    return {"project_knowledge": section, "people_context": people, "research_queue": queue}
+    return {"project_knowledge": section, "people_context": people}
 
 
 def test_each_section_is_kept_within_its_budget() -> None:
@@ -340,11 +308,10 @@ def test_each_section_is_kept_within_its_budget() -> None:
     out = kbs.fit_budget(data)
     assert _size(out["project_knowledge"]) <= kbs.PROJECT_KNOWLEDGE_MAX_BYTES
     assert _size(out["people_context"]) <= kbs.PEOPLE_CONTEXT_MAX_BYTES
-    assert _size(out["research_queue"]) <= kbs.RESEARCH_QUEUE_MAX_BYTES
     projects = out["project_knowledge"]
     assert projects["truncated"] and projects["total"] == 30 and projects["projects"]
     assert all(r.get("truncated") and r["knowledge"] for r in projects["projects"])
-    assert out["research_queue"]["truncated"] and out["people_context"]["truncated"]
+    assert out["people_context"]["truncated"]
     assert out["kb_file_dates"] == data["kb_file_dates"]
     assert _size(out) <= kbs.SESSION_CONTEXT_MAX_BYTES
 
@@ -374,18 +341,29 @@ def test_gather_and_write_carry_the_sections_near_the_top(
 ) -> None:
     from scout.scripts import pre_session_data as psd
 
-    _entry(vault, "2026-04-02-b", "title: Urgent one\nstatus: open\npriority: urgent\n")
     monkeypatch.setattr(psd, "get_pr_authored", lambda: [])
     monkeypatch.setattr(psd, "get_pr_review_requested", lambda: [])
     ctx = psd.gather("research", scout_dir=vault, now=dt.datetime(2026, 4, 15, 9, 0, tzinfo=dt.UTC))
     assert {r["project"] for r in ctx.project_knowledge["projects"]} == {"widgets", "gateway"}
-    assert [r["id"] for r in ctx.research_queue["open"]] == ["2026-04-02-b"]
     assert set(ctx.people_context) >= {"on_leave", "relevant", "owner_managers"}
     out = tmp_path / "session-context.json"
     psd.write_context(ctx, out)
     keys = list(json.loads(out.read_text()))
     assert keys.index("project_knowledge") < keys.index("kb_file_dates")
-    assert keys.index("research_queue") < keys.index("git_recent")
+    assert keys.index("people_context") < keys.index("git_recent")
+
+
+def test_session_context_has_no_research_queue(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.scripts import pre_session_data as psd
+
+    _entry(vault, "2026-04-02-b", "title: Urgent one\nstatus: open\npriority: urgent\n")
+    monkeypatch.setattr(psd, "get_pr_authored", lambda: [])
+    monkeypatch.setattr(psd, "get_pr_review_requested", lambda: [])
+    ctx = psd.gather("research", scout_dir=vault, now=dt.datetime(2026, 4, 15, 9, 0, tzinfo=dt.UTC))
+    out = tmp_path / "session-context.json"
+    psd.write_context(ctx, out)
+    assert "research_queue" not in json.loads(out.read_text())
+    assert not hasattr(kbs, "research_queue")
 
 
 def test_a_reader_that_sees_nothing_gets_no_kb_sections(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,7 +371,7 @@ def test_a_reader_that_sees_nothing_gets_no_kb_sections(vault: Path, monkeypatch
 
     monkeypatch.setenv("SCOUT_READER", "agent:person:priya@example.com")
     ctx = psd.gather("research", scout_dir=vault)
-    assert ctx.project_knowledge == {} and ctx.people_context == {} and ctx.research_queue == {}
+    assert ctx.project_knowledge == {} and ctx.people_context == {}
 
 
 def test_a_section_that_fails_is_empty(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -403,9 +381,8 @@ def test_a_section_that_fails_is_empty(vault: Path, monkeypatch: pytest.MonkeyPa
         raise RuntimeError("boom")
 
     monkeypatch.setattr(kbs, "project_knowledge", broken)
-    monkeypatch.setattr(kbs, "research_queue", broken)
-    projects, people, queue = psd.get_kb_sections(vault, "owner", {}, None, DAY)
-    assert projects == {} and queue == {} and people["on_leave"] == []
+    projects, people = psd.get_kb_sections(vault, "owner", {}, None, DAY)
+    assert projects == {} and people["on_leave"] == []
 
 
 # ----- review follow-ups: parsing, anchoring, delegates, trimming ----------------------
@@ -413,9 +390,6 @@ def test_a_section_that_fails_is_empty(vault: Path, monkeypatch: pytest.MonkeyPa
 
 def test_a_long_frontmatter_block_is_read_whole(vault: Path) -> None:
     filler = "".join(f"k{i}: v\n" for i in range(120))
-    _entry(vault, "long-done", f"title: Finished long\n{filler}status: done\n")
-    queue = kbs.research_queue(vault, _labels(vault), full=True)
-    assert queue["counts"] == {"done": 1} and queue["open"] == []
     note = vault / f"{PROJECTS}/widgets/knowledge/widgets-long.md"
     note.write_text(f"---\n{filler}as_of: 2026-04-14\n---\n# Long\n", encoding="utf-8")
     widgets = kbs.project_knowledge(vault, _labels(vault), full=True)["projects"][1]
@@ -531,13 +505,12 @@ def test_write_context_keeps_the_file_in_budget(tmp_path: Path) -> None:
         session_type="briefing",
         project_knowledge=big["project_knowledge"],
         people_context=big["people_context"],
-        research_queue=big["research_queue"],
     )
     out = tmp_path / "session-context.json"
     psd.write_context(ctx, out)
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["project_knowledge"]["truncated"] is True
-    assert written["research_queue"]["truncated"] is True and written["people_context"]["truncated"] is True
+    assert written["people_context"]["truncated"] is True
     assert out.stat().st_size <= kbs.SESSION_CONTEXT_MAX_BYTES
 
 

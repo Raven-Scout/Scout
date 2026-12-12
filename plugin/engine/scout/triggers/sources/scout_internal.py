@@ -17,6 +17,8 @@ from scout.triggers.sources.base import ConnectorEvent
 # notify). A trigger's match.type must name one of these.
 SUPPORTED_MATCH_TYPES: list[str] = [
     "notification.sent",
+    "oneoff.failed",
+    "oneoff.started",
     "schedule.tick.completed",
     "schedule.tick.skipped",
     "slot.fire_failed",

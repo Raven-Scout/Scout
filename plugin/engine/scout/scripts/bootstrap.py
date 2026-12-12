@@ -29,7 +29,10 @@ import yaml
 
 from scout import config as scout_config
 from scout import custom_connectors, safe_write, yaml_blocks
-from scout.errors import ConfigError
+from scout.errors import ConfigError, LabError
+from scout.lab import migration as lab_migration
+from scout.lab import ops as lab_ops
+from scout.lab.model import owner_handle
 from scout.plural import noun
 from scout.scripts import brain_merge, vault_drift
 from scout.scripts.bootstrap_doctor import DoctorReport, run_doctor
@@ -75,6 +78,9 @@ class BootstrapConfig:
     # (phase_assembly.WRAP_CHANNELS) get the wrap notification section.
     # None = all of them.
     wrap_channels: frozenset[str] | None = None
+    # The clock for the times the install stamps (the Lab migration marker). None = the vault's
+    # wall clock. The eval fixture build pins it, so two builds of the same day are identical.
+    now: _dt.datetime | None = None
 
     def __post_init__(self) -> None:
         # Vaults configured before a probe-key rename (gmail → email) carry the
@@ -132,8 +138,6 @@ _CAT1_DIR_LAYOUT = (
     "knowledge-base/topics",
     "knowledge-base/sources",
     "knowledge-base/session-log",
-    # Per-file items: one research topic, or one wishlist item, per file.
-    "knowledge-base/research-queue",
     "action-items/archive",
     "action-items/meeting-prep",
     "meetings",
@@ -224,8 +228,6 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/people.md", "templates/knowledge-base/people.md.tmpl"),
     ("knowledge-base/channels.md", "templates/knowledge-base/channels.md.tmpl"),
     ("knowledge-base/projects/projects.md", "templates/knowledge-base/projects/projects.md.tmpl"),
-    # The research run log (its items are files in knowledge-base/research-queue/).
-    ("knowledge-base/research-queue.md", "templates/knowledge-base/research-queue.md.tmpl"),
 )
 
 # Vault-owned files seeded, like the cat-2 templates above, only where the
@@ -290,6 +292,8 @@ def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
         "INSTANCE_NAME": cfg.instance_name,
         "INSTANCE_NAME_LOWER": cfg.instance_name_lower,
         "USER_NAME": cfg.user_name,
+        # The handle the app signs the owner's comments with, so a run never folds the name itself.
+        "USER_HANDLE": owner_handle(cfg.user_name),
         "USER_EMAIL": cfg.user_email,
         "USER_SLACK_ID": cfg.connector_inputs.get("user_slack_id", ""),
         "GITHUB_USERNAME": cfg.connector_inputs.get("github_username", ""),
@@ -1336,6 +1340,8 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         _stage_jobs_install(cfg)
         _stage_install_scoutctl_shim(cfg)
         _stage_version_stamp(cfg, is_upgrade=False)
+        # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
+        _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
@@ -1365,10 +1371,29 @@ def _stage_migrations(cfg: BootstrapConfig) -> None:
     """Run idempotent data-format migrations on an existing vault.
 
     Currently: convert a single-file Wishlist + research-queue into the
-    per-file format. ``migrate_perfile`` no-ops on already-migrated vaults,
-    so this is safe to run on every upgrade.
+    per-file format, then move the vault onto the Lab once (its open queue
+    items are read after ``migrate_perfile`` has split them into files).
+    ``migrate_perfile`` no-ops on already-migrated vaults and the Lab step on
+    a vault with a ``.scout-state/lab-migration.json`` marker, so this is safe
+    to run on every upgrade. A Lab step that fails (a corrupt marker, an
+    unreadable git history) warns and lets the upgrade go on: it wrote no
+    marker, so the next upgrade retries it.
     """
     migrate_perfile(cfg.vault)
+    try:
+        lab_migration.migrate(cfg.vault)
+    except LabError as e:
+        print(f"warning: lab migration skipped: {e}; the next scout-update retries", file=sys.stderr)
+
+
+def _stage_lab_migration_done(vault: Path, now: _dt.datetime | None = None) -> None:
+    """Mark a new vault's Lab migration ``done`` (ruling R8): it never had a research queue to move.
+
+    Without the marker, the research topic notes Lab-era runs write would read as past research on the first
+    upgrade and set off a needless grouping run. ``now`` is :attr:`BootstrapConfig.now`.
+    """
+    when = lab_ops.stamp(vault, now).replace(" ", "T")  # as the migration stamps it: the vault's zone
+    lab_migration.write_state(vault, lab_migration.MigrationState("done", when, when, [], []))
 
 
 def _stage_privacy_report(vault: Path) -> None:

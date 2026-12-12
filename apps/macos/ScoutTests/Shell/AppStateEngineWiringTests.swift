@@ -146,29 +146,6 @@ struct AppStateEngineWiringTests {
         #expect(wedged.probeIsInFlight)
         #expect(appState.engineHealth.state == .notInstalled)
     }
-
-    /// `engineHealth` is a nested `ObservableObject` (spec §5, Ruling 32 item
-    /// 4): a change it publishes must also fire `AppState.objectWillChange`
-    /// — the same forwarding `researchDoc` already gets — so the
-    /// window gate and the Settings sidebar badge update without every
-    /// observer needing its own subscription to `engineHealth` directly.
-    /// Built from `.testing(...)`, never `.production()`/`.live`.
-    @Test func engineHealthChangesForwardToAppStateObjectWillChange() async throws {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AppStateEngineWiringTests-\(UUID().uuidString)", isDirectory: true)
-        let appState = AppState(configuration: .testing(scoutDirectory: tmp))
-
-        var fired = false
-        let cancellable = appState.objectWillChange.sink { _ in fired = true }
-        defer { cancellable.cancel() }
-
-        appState.engineHealth.objectWillChange.send()
-        // The forwarding sink hops through `.receive(on: DispatchQueue.main)`
-        // — give the main run loop a tick to deliver it.
-        try await Task.sleep(for: .milliseconds(100))
-
-        #expect(fired)
-    }
 }
 
 // MARK: - C8: onboarding gate, launch-time upgrade, Settings actions
@@ -373,6 +350,64 @@ struct AppStateEngineDecisionTests {
         #expect(AppState.serviceScoutctl(for: .external(i, .devCheckout), layout: layout) == i.scoutctl)
     }
 
+    /// The Changes tab runs the found engine's scoutctl. When an upgrade replaced that engine after the last
+    /// health check, the decision still runs, once, on the engine the pointer names now.
+    @Test func aDecisionSurvivesAnEngineSwappedSinceTheLastHealthCheck() async throws {
+        let tmp = tempDirectory("gated-relaunch")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let runner = RuleBasedRunner()
+        var configuration = AppState.Configuration.testing(scoutDirectory: tmp, runner: runner)
+        let layout = configuration.engineLayout
+        let old = layout.scoutctl(version: "0.9.0")   // gone: the upgrade removed it
+        configuration.initialEngineState = .managed(
+            EngineInstall(root: layout.engineRoot(version: "0.9.0"), scoutctl: old, python: nil, version: "0.9.0", vault: tmp),
+            vaultBootstrapped: true)
+        let f = GateFixture(tmp: tmp, layout: layout, runner: runner, appState: AppState(configuration: configuration))
+        try f.writeManagedPointer()
+        let new = layout.scoutctl(version: "0.10.0")
+        runner.on({ url, _ in url == old }) { url, _, _ in
+            throw ProcessLaunchError(executable: url, underlying: CocoaError(.fileNoSuchFile))
+        }
+        runner.on({ url, args in url == new && args == ["engagement", "consent", "--show"] }) { _, _, _ in
+            ProcessResult(exitCode: 0, stdout: Data("yes\n".utf8), stderr: Data())
+        }
+
+        let outcome = await f.appState.changesDecisions.perform(.consentShow)
+
+        #expect(outcome == .done("yes"))
+        let consentCalls = runner.calls.filter { $0.arguments == ["engagement", "consent", "--show"] }
+        #expect(consentCalls.map(\.executable) == [old, new])
+    }
+
+    /// The Lab launches through the same relaunching runner as the Changes tab (`gatedRunner`): a read after an
+    /// upgrade replaced the engine still runs, once, on the engine the pointer names now.
+    @Test func aLabReadSurvivesAnEngineSwappedSinceTheLastHealthCheck() async throws {
+        let tmp = tempDirectory("gated-relaunch-lab")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let runner = RuleBasedRunner()
+        var configuration = AppState.Configuration.testing(scoutDirectory: tmp, runner: runner)
+        let layout = configuration.engineLayout
+        let old = layout.scoutctl(version: "0.9.0")   // gone: the upgrade removed it
+        configuration.initialEngineState = .managed(
+            EngineInstall(root: layout.engineRoot(version: "0.9.0"), scoutctl: old, python: nil, version: "0.9.0", vault: tmp),
+            vaultBootstrapped: true)
+        let f = GateFixture(tmp: tmp, layout: layout, runner: runner, appState: AppState(configuration: configuration))
+        try f.writeManagedPointer()
+        let new = layout.scoutctl(version: "0.10.0")
+        let list = ["lab", "list", "--json"]
+        runner.on({ url, _ in url == old }) { url, _, _ in
+            throw ProcessLaunchError(executable: url, underlying: CocoaError(.fileNoSuchFile))
+        }
+        runner.on({ url, args in url == new && args == list }) { _, _, _ in
+            ProcessResult(exitCode: 0, stdout: Data(#"{"schema_version":1,"threads":[],"needs_you":{"proposals":0,"close_proposals":0}}"#.utf8), stderr: Data())
+        }
+
+        await f.appState.labService.refresh()
+
+        #expect(f.appState.labService.availability == .ready)
+        #expect(runner.calls.filter { $0.arguments == list }.map(\.executable) == [old, new])
+    }
+
     /// Ruling 69 I3: the Action Items check runs again once the engine
     /// stops gating (onboarding finished), so the banner follows.
     @Test func actionItemsCheckRerunsWhenTheEngineStopsGating() async throws {
@@ -384,6 +419,24 @@ struct AppStateEngineDecisionTests {
         await f.appState.engineHealth.refresh()
         #expect(try await waitUntil { f.appState.actionItemsEnvState.result.ok })
         #expect(f.runner.calls.contains { $0.arguments == ["action-items", "--help"] })
+    }
+
+    /// A Lab read while the engine gated says "unavailable"; it reads again
+    /// once the engine is ready, rather than waiting for a lab file to change.
+    /// The Lab runs the found engine's scoutctl (`gatedEngine`, as the Changes
+    /// tab), so the answer comes from the managed install's `scoutctl`.
+    @Test func labReadsAgainWhenTheEngineStopsGating() async throws {
+        let f = gateFixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        f.runner.on(tool: "scoutctl", prefix: ["lab", "list", "--json"],
+                    stdout: #"{"schema_version":1,"threads":[],"needs_you":{"proposals":0,"close_proposals":0}}"#)
+        await f.appState.labService.refresh()
+        #expect(f.appState.labService.availability == .engineUnavailable)
+        #expect(!f.runner.calls.contains { $0.arguments == ["lab", "list", "--json"] })
+        try f.writeManagedPointer()
+        await f.appState.engineHealth.refresh()
+        #expect(try await waitUntil { f.appState.labService.availability == .ready })
+        #expect(f.runner.calls.contains { $0.arguments == ["lab", "list", "--json"] })
     }
 
     /// R2 review: a failed check turns the writes off, so it must rerun after

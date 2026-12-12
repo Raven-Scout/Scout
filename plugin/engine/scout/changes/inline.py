@@ -7,17 +7,30 @@ never interactive, whatever its subject says (:func:`scout.changes.scan.lane_of`
 feedback by committing marker lines under an unprefixed subject.
 
 Two git calls keep this cheap on a vault with thousands of run commits a year: a listing of the window's commits over
-Markdown files (no diffs), then the ``-U0`` diffs of just the interactive ones. A timeout is said on stderr once per
-process ("inline comments not counted: git timed out"), never silently read as no comments."""
+Markdown files (no diffs), then the ``-U0`` diffs of just the interactive ones. With a commit cache
+(scout.changes.commit_cache) a commit's diff is read once: whether it adds a marker never changes, while which lane it
+is in is read from the ledger every time. Diffs are read as text with no textconv or external diff, so the vault's own
+(run-writable) ``.gitattributes`` can't change what a commit is remembered to have added. :class:`InlineSource`
+lists a vault once for several windows ending at the same time (``scoutctl changes snapshot`` asks for two). A
+timeout is said on stderr once per process ("inline comments not counted: git timed out"), never silently read as no
+comments.
+
+A commit counts by its author time, inside a listing of committer times a day wider each side, so a listing of a wider
+window holds every commit a narrower one would whenever a commit's committer time is not earlier than its author time
+(git sets it so; only a forged date breaks it)."""
 
 from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scout.changes.models import Signal
 from scout.changes.scan import _git_timed, _Runs, lane_of
+
+if TYPE_CHECKING:
+    from scout.changes.commit_cache import CommitCache
 
 MARKERS = ("//==<<", "scout: user:")
 # The owner's comments live in vault notes: git reads Markdown files only.
@@ -52,10 +65,65 @@ def _timed_out() -> list[Signal]:
     return []
 
 
-def inline_comments(vault: Path, *, since: datetime, now: datetime, runs: _Runs | None = None) -> list[Signal]:
+def inline_comments(
+    vault: Path,
+    *,
+    since: datetime,
+    now: datetime,
+    runs: _Runs | None = None,
+    cache: CommitCache | None = None,
+) -> list[Signal]:
     """One ``inline-comment`` signal (surface ``kb``, ref = the commit sha, ts = its author time) per
     interactive-lane commit in ``[since, now]`` that adds a marker line to a Markdown file. ``[]`` when git can't be
-    read (warned on stderr once when it timed out). ``runs`` is the run-commit ledger, read here when not given."""
+    read (warned on stderr once when it timed out). ``runs`` is the run-commit ledger, read here when not given;
+    ``cache`` keeps each commit's marker check (the answer is the same without it)."""
+    found = _marked(vault, since=since, now=now, runs=runs, cache=cache)
+    return [] if found is None else _within(found, since, now)
+
+
+def _within(found: list[Signal], since: datetime, now: datetime) -> list[Signal]:
+    return [s for s in found if since <= s.ts <= now]
+
+
+class InlineSource:
+    """:func:`inline_comments` of one vault for windows ending at ``now``: git is listed once, for the widest window
+    asked so far (``floor`` at the least), and a narrower window is that listing's commits in its range."""
+
+    def __init__(
+        self,
+        vault: Path,
+        *,
+        now: datetime,
+        floor: datetime | None = None,
+        runs: _Runs | None = None,
+        cache: CommitCache | None = None,
+    ) -> None:
+        self.vault, self.now, self.floor, self.runs, self.cache = vault, now, floor, runs, cache
+        self._since: datetime | None = None
+        self._found: list[Signal] | None = None
+
+    def share_ledger(self, vault: Path, runs: _Runs) -> None:
+        """Read the lanes from ``runs`` (a report's own ledger read) when it is this vault's and none was given."""
+        if self.runs is None and vault == self.vault:
+            self.runs = runs
+
+    def comments(self, *, since: datetime, now: datetime) -> list[Signal]:
+        if now != self.now:
+            return inline_comments(self.vault, since=since, now=now, runs=self.runs, cache=self.cache)
+        if self._since is None or since < self._since:
+            self._since = since if self.floor is None else min(since, self.floor)
+            self._found = _marked(self.vault, since=self._since, now=now, runs=self.runs, cache=self.cache)
+        return [] if self._found is None else _within(self._found, since, now)
+
+
+def _marked(
+    vault: Path, *, since: datetime, now: datetime, runs: _Runs | None, cache: CommitCache | None
+) -> list[Signal] | None:
+    """The window's inline comments, in git's listing order; None when git timed out (said on stderr) and ``[]``
+    when it couldn't be read otherwise."""
+    from scout.changes.commit_cache import MISSING
+    from scout.changes.scan import failures
+
     listing, timed_out = _git_timed(
         vault,
         "log",
@@ -67,7 +135,8 @@ def inline_comments(vault: Path, *, since: datetime, now: datetime, runs: _Runs 
         *PATHSPEC,
     )
     if timed_out:
-        return _timed_out()
+        _timed_out()
+        return None
     stamps: dict[str, datetime] = {}
     ledger: _Runs | None = runs
     for rec in (listing or "").split(_RS):
@@ -83,9 +152,15 @@ def inline_comments(vault: Path, *, since: datetime, now: datetime, runs: _Runs 
             ledger = _Runs(vault)
         if lane_of(subject, ledger.get(sha)) == "interactive":
             stamps[sha] = ts
-    shas = list(stamps)
-    out: list[Signal] = []
+    marks: dict[str, bool] = {}
+    for sha in stamps:
+        got = cache.get("inline", sha) if cache is not None else MISSING
+        if isinstance(got, bool):
+            marks[sha] = got
+    shas = [sha for sha in stamps if sha not in marks]
     for i in range(0, len(shas), DIFF_CHUNK):
+        chunk = shas[i : i + DIFF_CHUNK]
+        before = failures()
         raw, timed_out = _git_timed(
             vault,
             "log",
@@ -93,18 +168,26 @@ def inline_comments(vault: Path, *, since: datetime, now: datetime, runs: _Runs 
             "-G//==<<|scout: user:",
             f"--format={_RS}%H",
             "-p",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
             "-U0",
-            *shas[i : i + DIFF_CHUNK],
+            *chunk,
             "--",
             *PATHSPEC,
         )
         if timed_out:
-            return _timed_out()
+            _timed_out()
+            return None
         for rec in (raw or "").split(_RS):
             sha, _, patch = rec.partition("\n")
             if sha in stamps and _adds_marker(patch):
-                out.append(Signal(ts=stamps[sha], kind="inline-comment", surface="kb", ref=sha))
-    return out
+                marks[sha] = True
+        for sha in chunk:
+            marks.setdefault(sha, False)
+            if cache is not None and failures() == before:
+                cache.put("inline", sha, marks[sha])
+    return [Signal(ts=ts, kind="inline-comment", surface="kb", ref=sha) for sha, ts in stamps.items() if marks[sha]]
 
 
 def merge_inline(signals: list[Signal], extra: list[Signal]) -> list[Signal]:

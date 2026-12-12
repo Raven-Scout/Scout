@@ -47,7 +47,7 @@ struct KBHealthAndLoadingTests {
         typealias KB = KnowledgeBaseView
         #expect(KB.showsLoading(.idle, treeIsEmpty: true))
         #expect(KB.showsLoading(.loading, treeIsEmpty: true))
-        // Returning to the page calls load() again: the tree stays on screen.
+        // A rescan of a tree already on screen keeps it there.
         #expect(!KB.showsLoading(.loading, treeIsEmpty: false))
         #expect(!KB.showsLoading(.loaded, treeIsEmpty: true))       // a real empty KB
         #expect(!KB.showsLoading(.missing(URL(fileURLWithPath: "/x")), treeIsEmpty: true))

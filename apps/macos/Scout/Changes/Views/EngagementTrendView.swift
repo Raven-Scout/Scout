@@ -1,9 +1,9 @@
 import Charts
 import SwiftUI
 
-/// The engagement trend: stacked weekly bars of the owner's feedback and reliance, a noise line on
-/// the trailing axis, and a marker on the time axis for each change that landed in the range.
-/// Selecting a marker calls `onSelect` with that change's id.
+/// The engagement trend, behind "Show trend": stacked weekly bars of the owner's responses and the sessions that
+/// drew on Scout, a line for what went unanswered on the trailing axis, and a marker on the time axis for each
+/// change that landed in the range. Selecting a marker calls `onSelect` with that change's id.
 struct EngagementTrendView: View {
     let days: [EngagementDay]
     let changes: [ChangeRow]
@@ -21,9 +21,9 @@ struct EngagementTrendView: View {
         let markers = TrendModel.markers(changes, range: range, today: today, calendar: calendar)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Engagement")
-                    .dsFont(.headline, .serif, weight: .medium)
-                    .foregroundStyle(DS.Ink.p1)
+                Text("Each week")
+                    .font(DS.font(.label, weight: .semibold))
+                    .foregroundStyle(DS.Ink.p2)
                 Spacer(minLength: 12)
                 EditorialSegmentedControl(
                     selection: $range,
@@ -41,13 +41,12 @@ struct EngagementTrendView: View {
                 legend
             }
         }
-        .editorialCard(padding: 14)
     }
 
     // MARK: - Chart
 
     private func chart(weeks: [WeekBucket], markers: [ChangeMarker]) -> some View {
-        let window = TrendModel.window(range: range, today: today, calendar: calendar)
+        let domain = TrendModel.chartDomain(range: range, today: today, calendar: calendar)
         let engagementMax = Double(max(1, weeks.map { $0.feedback + $0.reliance }.max() ?? 1))
         let noiseMax = Double(weeks.map(\.noise).max() ?? 0)
         // One y scale: the noise line is drawn scaled to the bars' height, and the trailing axis
@@ -56,21 +55,21 @@ struct EngagementTrendView: View {
         return Chart {
             ForEach(weeks) { week in
                 BarMark(x: .value("Week", week.start, unit: .weekOfYear), y: .value("Count", week.feedback))
-                    .foregroundStyle(by: .value("Kind", "Feedback"))
+                    .foregroundStyle(by: .value("Kind", "Responses"))
                 BarMark(x: .value("Week", week.start, unit: .weekOfYear), y: .value("Count", week.reliance))
-                    .foregroundStyle(by: .value("Kind", "Reliance"))
+                    .foregroundStyle(by: .value("Kind", "Sessions"))
             }
             ForEach(weeks) { week in
                 LineMark(x: .value("Week", week.start, unit: .weekOfYear),
-                         y: .value("Noise", Double(week.noise) * noiseScale),
-                         series: .value("Series", "Noise"))
+                         y: .value("Went unanswered", Double(week.noise) * noiseScale),
+                         series: .value("Series", "Went unanswered"))
                     .foregroundStyle(DS.Accent.ink)
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
             }
         }
-        .chartForegroundStyleScale(["Feedback": DS.Ink.p2, "Reliance": DS.Ink.p4])
+        .chartForegroundStyleScale(["Responses": DS.Ink.p2, "Sessions": DS.Ink.p4])
         .chartLegend(.hidden)
-        .chartXScale(domain: window.lowerBound...window.upperBound)
+        .chartXScale(domain: domain)
         .chartYScale(domain: 0...engagementMax)
         .chartYAxis {
             AxisMarks(position: .leading)
@@ -94,12 +93,22 @@ struct EngagementTrendView: View {
                 let plot = geometry[plotFrame]
                 ForEach(markers) { marker in
                     if let x = proxy.position(forX: marker.date) {
-                        let label = rowsByID[marker.id].map(TrendModel.markerLabel) ?? "A change"
-                        Button { onSelect(marker.id) } label: { markerShape(marker) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(label)
-                            .help(label)
-                            .position(x: plot.minX + x, y: plot.maxY)
+                        let row = rowsByID[marker.id]
+                        let label = row.map(TrendModel.markerLabel) ?? "A change"
+                        // A dot is a button only when its change has a detail to open.
+                        if let row, ChangeDescription.hasMoreThanItsRow(row) {
+                            Button { onSelect(marker.id) } label: { markerShape(marker) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(label)
+                                .help(label)
+                                .position(x: plot.minX + x, y: plot.maxY)
+                        } else {
+                            markerShape(marker)
+                                .accessibilityElement()
+                                .accessibilityLabel(label)
+                                .help(label)
+                                .position(x: plot.minX + x, y: plot.maxY)
+                        }
                     }
                 }
             }
@@ -107,14 +116,10 @@ struct EngagementTrendView: View {
     }
 
     private func markerShape(_ marker: ChangeMarker) -> some View {
-        let color = Self.color(marker.tone)
-        return ZStack {
-            Circle().fill(marker.hollow ? DS.Paper.raised : color)
-            Circle().strokeBorder(color, lineWidth: 2)
-        }
-        .frame(width: 10, height: 10)
-        .padding(4)
-        .contentShape(Rectangle())
+        Circle().fill(Self.color(marker.tone))
+            .frame(width: 10, height: 10)
+            .padding(4)
+            .contentShape(Rectangle())
     }
 
     /// The design system's own status tones: helped green, testing amber, hurt and rolled back red,
@@ -129,7 +134,7 @@ struct EngagementTrendView: View {
     }
 
     private var legend: some View {
-        Text("Bars: your feedback and reliance each week. Dashed line: noise (right axis). Dots: changes, green helped, amber testing, red hurt, grey no clear effect; hollow means the reason was inferred.")
+        Text("Bars: your responses to Scout (dark) and the sessions that drew on it (light), each week. Dashed line: what went unanswered (right axis). Dots: changes, green helped, amber on trial, red made things worse, grey no clear difference.")
             .font(DS.font(.caption))
             .foregroundStyle(DS.Ink.p3)
             .fixedSize(horizontal: false, vertical: true)

@@ -8,17 +8,7 @@ requires: null
 
 ## Step 0: Git Setup
 
-Silently ensure git is ready. Run every time without commentary:
-
-```bash
-cd {{SCOUT_DIR}}
-if [ "${SCOUT_SANDBOX_STATUS:-}" != enforced ]; then
-  git config user.email "{{USER_EMAIL}}"
-  git config user.name "{{INSTANCE_NAME}} Bot"
-fi
-```
-
-Do not mention git setup in your output unless something goes wrong.
+Nothing to set up: `scripts/git-safe-commit.sh` sets the vault's git identity. Don't mention git setup unless something goes wrong.
 
 **A denied tool call denies that call only, never Bash or the run.** If its message says what to do instead (a `[scout:…]` gate's does), do that and never get the same thing another way; otherwise redo a shell command as plain single commands (no `$(…)`, `$VAR` or loops) or with Read/Edit, and carry on.
 
@@ -70,7 +60,7 @@ Commit there, on `scout/$NAME` (`git -C ~/.scout-worktrees/$NAME commit -m …`)
 
 The sandbox/server clock may run in UTC. You **must** use the run's display zone for all time checks and timestamp generation throughout the run: the computer's own timezone (the clock the scheduler fires on), unless `scout-config.yaml` sets a `timezone:` override. Never use bare `date`: run `scripts/scout-tz.sh date '+FMT'`, which resolves it. Never hardcode a zone name: the user travels, and the resolver follows them.
 
-**Convert ingested connector timestamps at write time.** Connector payloads frequently carry timestamps in UTC (a trailing `Z`, or `+00:00`) — never copy one verbatim into the KB, an action item, or a DM as if it were already in the display zone. Unconverted, it is hours or even a day off on every surface downstream. At write time, parse the source's zone and convert to the display zone (a tz-aware datetime, e.g. `TZ="$(scripts/scout-tz.sh)" python3 -I -c 'import sys, datetime as d; print(d.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M %Z"))' <iso>`), then label the result. If a connector timestamp's zone is ambiguous, resolve it before writing — don't assume it matches the display zone.
+**Convert ingested connector timestamps at write time.** Connector payloads frequently carry timestamps in UTC (a trailing `Z`, or `+00:00`) — never copy one verbatim into the KB, an action item, or a DM as if it were already in the display zone. Unconverted, it is hours or even a day off on every surface downstream. At write time, parse the source's zone and convert to the display zone (`scripts/scout-tz.sh local <iso>` prints it as `YYYY-MM-DD HH:MM <zone>`), then label the result. If a connector timestamp's zone is ambiguous, resolve it before writing — don't assume it matches the display zone.
 
 **Sanity-check cited times at compose time.** When citing a timestamp described as "this morning" / "earlier today," cross-check it against `scripts/scout-tz.sh date '+%H:%M'` — if the cited hour doesn't fit the narrative (a pre-8 AM event at an afternoon time), that's a UTC-copied-as-local smell; re-derive from the source string. **One event, one time:** a single event must never appear with two different times across surfaces in the same run (raw UTC in one line, local in another) — pick the display zone, convert once, and use it everywhere.
 
@@ -92,7 +82,7 @@ scripts/scout-tz.sh date '+%Y-%m-%d'      # date for filenames
 As the very last action before exit, log this session's cost:
 
 ```bash
-{{SCOUT_DIR}}/scripts/write-session-cost.sh "$SESSION_TYPE" 0 0 0
+{{SCOUT_DIR}}/scripts/write-session-cost.sh
 ```
 
-The runner records the run's cost after it ends, so the cap and spent arguments stay `0`; the row logs timestamp, type and model.
+The runner records the run's cost after it ends; the row logs timestamp, type and model.

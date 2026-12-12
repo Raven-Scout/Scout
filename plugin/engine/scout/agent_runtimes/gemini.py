@@ -30,7 +30,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
 from scout.agent_runtimes.base import (
@@ -39,6 +39,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -125,6 +126,7 @@ class Gemini:
     provider = "google"
     declared_capabilities = DECLARED_CAPABILITIES
     interactive_host = False  # Scout's skills don't run inside a gemini session yet (spec §8.10)
+    keeps_events = False
 
     def home_dir(self, env: Mapping[str, str]) -> Path:
         return _home(env) / HOME_DIR_REL
@@ -231,6 +233,10 @@ class Gemini:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        """Nothing yet: Gemini CLI's events are parsed when it runs scheduled sessions (plan 2F.1 is agy's)."""
+        return iter(())
 
 
 __all__ = [

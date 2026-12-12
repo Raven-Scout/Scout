@@ -28,7 +28,7 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _check(vault: Path, rt: object, **kw: object) -> rt_check.Refusal | None:
-    args: dict[str, object] = {"reader": "autonomous", "mode": "dreaming", "interactive": False, "now": NOW}
+    args: dict[str, object] = {"reader": "autonomous", "mode": "research", "interactive": False, "now": NOW}
     args.update(kw)
     return rt_check.check(vault, rt, **args)  # type: ignore[arg-type]
 
@@ -513,3 +513,92 @@ def test_a_slot_keys_words_never_beat_the_schedules_type(vault: Path) -> None:
     assert limits.limits_for(vault, DummyRuntime("d"), "research-digest", "research-digest").run_timeout_s == 45 * 60
     # An exact kind from run-dreaming / run-research still decides.
     assert limits.slot_kind(vault, "research-digest", "research") == "research"
+
+
+# -- the connector rule: only connector-free kinds run on a runtime that isn't Anthropic's (plan 2C) -------------
+
+
+def test_the_connector_free_kinds_come_from_one_table() -> None:
+    assert limits.SLOT_KINDS == tuple(limits.RUN_KINDS)
+    assert limits.CONNECTOR_FREE_KINDS == {k for k, spec in limits.RUN_KINDS.items() if not spec.reads_connectors}
+    assert limits.CONNECTOR_FREE_KINDS == {"research"}
+
+
+def _slots(vault: Path, *slots: tuple[str, str, str]) -> None:
+    """(key, type, runner word) per slot; the runner word is `scout`, `dreaming`, `research` or `respond`."""
+    body = "".join(SLOT.format(key=k, kind=kind, runner=runner, extra="") for k, kind, runner in slots)
+    (vault / ".scout-state" / "schedule.yaml").write_text("schema_version: 1\nslots:\n" + body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("kind", "runner"), [("briefing", "scout"), ("consolidation", "scout"), ("dreaming", "dreaming")]
+)
+def test_a_connector_kind_is_refused_on_another_runtime(vault: Path, kind: str, runner: str) -> None:
+    _slots(vault, ("morning-digest", kind, runner))
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode="morning-digest")
+    assert r is not None and r.code == "mode_needs_connectors" and r.exit_code == rt_check.EXIT_REFUSE
+    assert f"{kind} runs read your claude.ai connectors" in r.reason
+    assert "'morning-digest'" in r.reason and "agent_runtime to claude-code" in r.reason
+
+
+@pytest.mark.parametrize("kind", ["research"])
+def test_a_connector_free_kind_passes_the_rule(vault: Path, kind: str) -> None:
+    _slots(vault, ("nightly", kind, kind))
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode="nightly")
+    assert r is not None and r.code == "version_unverified"  # the next rule: nothing is installed
+
+
+@pytest.mark.parametrize(
+    ("slots", "mode", "run_type"),
+    [
+        ((), "manual", None),  # run-scout's own manual mode: it picks briefing or consolidation itself
+        ((), "manual", "manual"),
+        ((), "weekend", None),  # names no kind
+        ((), "research-briefing", None),  # names two
+        ((), None, None),
+        ((("deep-dive", "research", "scout"),), "deep-dive", "research"),  # a research type on Scout's runner
+        ((("tidy", "manual", "dreaming"),), "tidy", None),
+        ((("answers", "dreaming", "respond"),), "answers", None),
+    ],
+)
+def test_a_kind_that_cant_be_told_is_refused(
+    vault: Path, slots: tuple[tuple[str, str, str], ...], mode: str | None, run_type: str | None
+) -> None:
+    if slots:
+        _slots(vault, *slots)
+    env = {"SCOUT_RUN_TYPE": run_type} if run_type else {}
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode=mode, env=env)
+    assert r is not None and r.code == "mode_needs_connectors"
+    assert "can't tell whether it is a research run, the only kind" in r.reason
+
+
+@pytest.mark.parametrize(
+    ("mode", "run_type"), [("research-manual", None), ("overnight-research", None), ("x", "research")]
+)
+def test_a_run_outside_the_schedule_is_told_by_its_runner(vault: Path, mode: str, run_type: str | None) -> None:
+    """run-dreaming and run-research's manual modes, and the run type they pass to exec."""
+    _slots(vault, ("nightly", "research", "research"))
+    env = {"SCOUT_RUN_TYPE": run_type} if run_type else {}
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode=mode, env=env)
+    assert r is not None and r.code == "version_unverified"
+
+
+def test_a_slot_key_never_beats_the_schedule(vault: Path) -> None:
+    """A briefing slot keyed `research-digest` is a briefing, whatever run type exec is told."""
+    _slots(vault, ("research-digest", "briefing", "scout"))
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode="research-digest", env={"SCOUT_RUN_TYPE": "research"})
+    assert r is not None and r.code == "mode_needs_connectors"
+
+
+def test_claude_code_and_interactive_runs_skip_the_rule(vault: Path) -> None:
+    _slots(vault, ("morning", "briefing", "scout"))
+    anthropic = DummyRuntime("dummy", provider="anthropic", caps=TIERS["F"] | {C.BUDGET_CAP}, binary=Path("/bin/true"))
+    assert _check(vault, anthropic, mode="morning") is None
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode="morning", interactive=True)
+    assert r is not None and r.code == "version_unverified"
+
+
+def test_a_schedule_that_cant_be_read_fails_closed(vault: Path) -> None:
+    (vault / ".scout-state" / "schedule.yaml").write_text("slots: [\n", encoding="utf-8")
+    r = _check(vault, DummyRuntime("dummy", binary=None), mode="dreaming")
+    assert r is not None and r.code == "check_failed"

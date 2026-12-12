@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The one-time question at the top of the Changes tab: may Scout count Claude sessions outside the vault
-/// that used Scout? Shown while the owner's answer is "not asked". The answer lives in the owner store (read
+/// The one-time question, a row of the Changes page's "Needs you": may Scout count Claude sessions outside the
+/// vault that used Scout? Shown while the owner's answer is "not asked". The answer lives in the owner store (read
 /// and written through `scoutctl`), so a new install asks again and an upgrade that already has one doesn't.
 struct ConsentCard: View {
     @ObservedObject var decisions: ChangesDecisions
@@ -16,7 +16,7 @@ struct ConsentCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(Self.title)
-                .dsFont(.body, .serif, weight: .semibold)
+                .font(DS.font(.label, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
             Text(Self.explanation)
                 .font(DS.font(.label))
@@ -37,7 +37,6 @@ struct ConsentCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.title)
     }

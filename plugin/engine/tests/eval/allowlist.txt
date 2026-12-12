@@ -371,3 +371,11 @@ Claim
 Affected
 Reviewed
 Item
+
+# --- governance-dreaming scenario ---
+CI
+DM
+From
+Model
+OK
+Useful

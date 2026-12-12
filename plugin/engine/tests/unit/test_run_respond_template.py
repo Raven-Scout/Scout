@@ -80,7 +80,7 @@ def test_run_respond_builds_the_session_context_for_this_run_before_claude() -> 
 
 
 def test_run_respond_exports_the_session_type_for_the_cost_step() -> None:
-    """core/git-setup.md's last step runs write-session-cost.sh "$SESSION_TYPE" inside the session."""
+    """core/git-setup.md's last step runs write-session-cost.sh, which takes its type from SESSION_TYPE."""
     text = _rendered()
     assert text.count("export SESSION_TYPE=respond\n") == 1
     assert text.index("export SESSION_TYPE=respond") < text.index(CLAUDE_LAUNCH)

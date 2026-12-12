@@ -63,7 +63,8 @@ variables and the gate probe's "no side traffic" settings.
 
 `exec` then checks the finished environment itself (`local_endpoint.check_session_env`):
 the endpoint must be plain http on loopback, the key must be the dummy, and no Claude token
-may be present. If not, nothing starts (exit 78).
+may be present. If not, nothing starts (exit 3). As for `claude-code`, only the `claude` CLI may
+be started this way, never another binary passed as `--bin`.
 
 ### 2. The refusal rule (`check.evaluate`)
 
@@ -78,13 +79,18 @@ may be present. If not, nothing starts (exit 78).
   wrong or the server doesn't answer `GET /v1/models`. A stopped server is one skipped run,
   not a row of failed retries.
 
-The tier rule is unchanged: the gate probe must have passed for this `claude`, or the run
-is refused (`tier_too_low`).
+The other rules are unchanged and apply as they do to any runtime that isn't Anthropic's:
+
+- The gate probe must have passed for this `claude`, or the run is refused (`tier_too_low`).
+- Only a run kind that reads no claude.ai connectors may use it (`mode_needs_connectors`).
+  Today that is research runs.
+- `agent-runtime exec` starts it only inside Scout's write sandbox, and asks `check` again.
 
 ## What a local run doesn't have
 
 - **claude.ai connectors.** They come with the owner's Claude sign-in, which this session
-  never uses. MCP servers configured on the machine still load.
+  never uses. MCP servers configured on the machine still load. This is why only
+  research runs may use it.
 - **A real cost figure.** The usage rows count tokens; any dollar amount is not meaningful.
 - **A managed server.** Scout doesn't start, stop or size the model server.
 

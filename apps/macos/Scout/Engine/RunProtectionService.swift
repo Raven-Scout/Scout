@@ -98,7 +98,7 @@ final class RunProtectionService: ObservableObject {
         defer { if mine == generation { work = nil } }
         var actionError: String?
         do { try await action(exe) } catch let f as Failure { actionError = f.message } catch {
-            actionError = "Couldn't run scoutctl: \(String(describing: error).prefix(160))"
+            actionError = EngineLaunchFailure.explain(error)
         }
         do {
             let args = ["protection", "status", "--json"] + (selfTest ? ["--check-sandbox"] : [])
@@ -115,7 +115,7 @@ final class RunProtectionService: ObservableObject {
         } catch {
             guard mine == generation else { return }
             status = nil
-            lastError = actionError ?? "Couldn't run scoutctl: \(String(describing: error).prefix(160))"
+            lastError = actionError ?? EngineLaunchFailure.explain(error)
         }
     }
 

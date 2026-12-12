@@ -50,26 +50,67 @@ class _Proc:
 # ---------------------------------------------------------------------------
 
 
+# Fake `ps -axww -o ucomm=,args=` lines (no test reads or signals a live process).
+SESSION = (
+    "claude /Users/alex/.local/bin/claude --permission-mode auto --model opus --name scout-research-20261130-0100 -p x"
+)
+NODE_SESSION = (
+    "node node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --name scout-briefing-20261130-0800"
+)
+WRAPPER = (
+    "bash /bin/bash /Users/alex/Scout/scripts/claude-with-retry.sh /Users/alex/Scout/.scout-logs/r.log "
+    "claude --name scout-x"
+)
+SUPERVISOR = (
+    "Python /Users/alex/.claude/plugins/cache/raven-scout/scout-0.18.30/engine/.venv/bin/python -m "
+    "scout.lab.supervise /Users/alex/.local/state/scout/lab-runs/inputs.json"
+)
+SUPERVISOR_LINUX = SUPERVISOR.replace("Python ", "python3.12 ", 1)
+OWNERS_CLAUDE = "claude /Users/alex/.local/bin/claude"  # the owner's interactive session: no run name
+EDITOR = "vim /Users/alex/Scout/scripts/claude-with-retry.sh scout-notes.md"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (SESSION, True),
+        (NODE_SESSION, True),
+        (WRAPPER, True),
+        (SUPERVISOR, False),
+        (SUPERVISOR_LINUX, False),
+        (OWNERS_CLAUDE, False),
+        (EDITOR, False),
+        ("", False),
+    ],
+)
+def test_only_a_claude_session_counts_never_the_supervisor(line: str, expected: bool) -> None:
+    """Review of #831: `pgrep -f 'claude.*scout-'` matched a detached supervisor's interpreter path on a
+    plugin-cache install, so a 12-hour detached run blocked every heartbeat launch."""
+    assert hb.is_session_process(line) is expected
+
+
 @pytest.mark.parametrize(
     ("returncode", "stdout", "expected"),
     [
-        (0, "4711\n", True),
-        (1, "", False),  # pgrep's "no match"
-        (0, "   \n", False),  # exit 0 but nothing named — treat as not running
+        (0, f"{SUPERVISOR}\n{OWNERS_CLAUDE}\n", False),  # a detached run alone never blocks a launch
+        (0, f"{SUPERVISOR}\n{SESSION}\n", True),
+        (0, f"{WRAPPER}\n", True),
+        (0, "", False),
+        (1, SESSION, False),  # ps failed: treat as not running
     ],
 )
-def test_scout_session_running_reads_pgrep(
+def test_scout_session_running_reads_the_process_list(
     monkeypatch: pytest.MonkeyPatch, returncode: int, stdout: str, expected: bool
 ) -> None:
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Proc(returncode, stdout))
     assert hb.scout_session_running() is expected
 
 
-@pytest.mark.parametrize("exc", [OSError("no pgrep"), subprocess.TimeoutExpired("pgrep", 2)])
+@pytest.mark.parametrize("exc", [OSError("no ps"), subprocess.TimeoutExpired("ps", 2)])
 def test_scout_session_running_treats_a_broken_probe_as_not_running(
     monkeypatch: pytest.MonkeyPatch, exc: Exception
 ) -> None:
-    """A missing or hung pgrep must not block the heartbeat forever — "unknown"
+    """A missing or hung ps must not block the heartbeat forever — "unknown"
     resolves to "not running" so a session can still fire."""
 
     def boom(*_a: object, **_k: object):
@@ -79,11 +120,13 @@ def test_scout_session_running_treats_a_broken_probe_as_not_running(
     assert hb.scout_session_running() is False
 
 
-def test_scout_session_running_passes_the_pattern_through(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scout_session_running_asks_ps_and_passes_the_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or _Proc(1))
-    hb.scout_session_running("claude.*custom-")
-    assert seen == [["pgrep", "-f", "claude.*custom-"]]
+    custom = SESSION.replace("scout-", "custom-")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or _Proc(0, custom))
+    assert hb.scout_session_running("custom-") is True
+    assert hb.scout_session_running() is False
+    assert seen[0] == ["ps", "-axww", "-o", "ucomm=,args="]
 
 
 # ---------------------------------------------------------------------------
@@ -209,75 +252,6 @@ def test_read_tracker_stats_falls_back_when_the_tracker_is_unreadable(
 
     monkeypatch.setattr(Path, "open", boom)
     assert hb.read_tracker_stats(tracker, now=_now()) == hb.TrackerStats.empty()
-
-
-# ---------------------------------------------------------------------------
-# research_queue_has_unchecked / _item_status edge cases
-# ---------------------------------------------------------------------------
-
-
-def test_research_queue_has_unchecked_survives_an_unreadable_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    queue = tmp_path / "research-queue.md"
-    queue.write_text("- [ ] item\n", encoding="utf-8")
-
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
-
-    monkeypatch.setattr(Path, "open", boom)
-    assert hb.research_queue_has_unchecked(queue) is False
-
-
-def test_item_status_returns_none_for_an_unreadable_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    item = tmp_path / "item.md"
-    item.write_text("---\nstatus: open\n---\n", encoding="utf-8")
-
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
-
-    monkeypatch.setattr(Path, "read_text", boom)
-    assert hb._item_status(item) is None
-
-
-def test_item_status_returns_none_without_frontmatter(tmp_path: Path) -> None:
-    item = tmp_path / "item.md"
-    item.write_text("# Just a heading\n\nstatus: open\n", encoding="utf-8")
-    assert hb._item_status(item) is None
-
-
-def test_item_status_returns_none_for_unterminated_frontmatter(tmp_path: Path) -> None:
-    """No closing fence means the block is malformed; a `status:` inside it is
-    not trustworthy, so the item is not counted as open."""
-    item = tmp_path / "item.md"
-    item.write_text("---\ntitle: no closing fence\n", encoding="utf-8")
-    assert hb._item_status(item) is None
-
-
-def test_item_status_returns_none_when_frontmatter_has_no_status(tmp_path: Path) -> None:
-    item = tmp_path / "item.md"
-    item.write_text("---\ntitle: nothing here\n---\n\nbody\n", encoding="utf-8")
-    assert hb._item_status(item) is None
-
-
-def test_item_status_lowercases_the_value(tmp_path: Path) -> None:
-    item = tmp_path / "item.md"
-    item.write_text("---\nstatus: In-Progress\n---\n", encoding="utf-8")
-    assert hb._item_status(item) == "in-progress"
-
-
-def test_research_queue_has_open_survives_an_unlistable_queue_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    queue_dir = tmp_path / "knowledge-base" / "research-queue"
-    queue_dir.mkdir(parents=True)
-    (queue_dir / "topic.md").write_text("---\nstatus: open\n---\n", encoding="utf-8")
-
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
-
-    monkeypatch.setattr(Path, "glob", boom)
-    assert hb.research_queue_has_open(tmp_path) is False
 
 
 # ---------------------------------------------------------------------------
@@ -517,15 +491,10 @@ def test_run_skips_when_the_budget_check_says_no(vault: Path, monkeypatch: pytes
     assert "skipped: budget_exhausted" in (vault / ".scout-logs" / "heartbeat.log").read_text()
 
 
-def test_run_picks_research_when_the_queue_has_an_open_item(
-    vault: Path, quiet_probes: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_picks_research_on_an_empty_lab(vault: Path, quiet_probes: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both runners present and both gaps wide: research wins over dreaming."""
     research = _seed_runner(vault, "run-research.sh")
     _seed_runner(vault, "run-dreaming.sh")
-    queue_dir = vault / "knowledge-base" / "research-queue"
-    queue_dir.mkdir(parents=True)
-    (queue_dir / "topic.md").write_text("---\nstatus: open\n---\n", encoding="utf-8")
 
     launched: list[Path] = []
     monkeypatch.setattr(hb, "launch_runner", lambda runner, *, vault, log_path: launched.append(runner) or 99)

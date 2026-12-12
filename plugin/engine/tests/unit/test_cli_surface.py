@@ -78,18 +78,24 @@ def test_hook_kb_pre_filter_forwards_session_type(monkeypatch: pytest.MonkeyPatc
 
 
 def test_budget_check_forwards_verbose_and_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[bool] = []
+    seen: list[tuple[bool, str | None]] = []
 
-    def fake_run(*, verbose: bool) -> int:
-        seen.append(verbose)
+    def fake_run(*, verbose: bool, slot: str | None = None) -> int:
+        seen.append((verbose, slot))
         return 2  # documented "backoff"
 
     monkeypatch.setattr("scout.scripts.budget_check.run", fake_run)
+    monkeypatch.delenv("SCOUT_BUDGET_SLOT", raising=False)
 
     assert runner.invoke(cli.app, ["budget", "check"]).exit_code == 2
-    assert seen[-1] is False
+    assert seen[-1] == (False, None)
     runner.invoke(cli.app, ["budget", "check", "--verbose"])
-    assert seen[-1] is True
+    assert seen[-1] == (True, None)
+    # The runners name their slot, so a back-off counts only that slot's runtime (plan 2F.2).
+    runner.invoke(cli.app, ["budget", "check", "--slot", "evening"])
+    assert seen[-1] == (False, "evening")
+    runner.invoke(cli.app, ["budget", "check"], env={"SCOUT_BUDGET_SLOT": "agy-evening"})
+    assert seen[-1] == (False, "agy-evening")
 
 
 def test_session_cc_cache_forwards_all_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1207,6 +1213,7 @@ def test_phases_backport_apply_writes_the_applied_hunks(vault: Path, monkeypatch
         retemplatized = "new"
         reason = ""
         risky_hits: list[str] = []
+        offset = 0
 
     monkeypatch.setattr("scout.scripts.phase_backport.build_rendered_sections", lambda *a, **k: [Section()])
     monkeypatch.setattr("scout.scripts.phase_backport.plan_backport", lambda *a, **k: [Result()])
@@ -1368,6 +1375,91 @@ def test_phases_backport_apply_with_no_applied_hunks_writes_nothing(
     assert result.exit_code == 0, result.output
     assert "Applied 0 hunks to phases/." in result.stdout
     assert "→ wrote" not in result.stdout
+
+
+@pytest.mark.parametrize("bad", ["2026-13-01", "2026-02-30", "20261208", "2026-1-8", "yesterday", " 2026-12-08"])
+def test_phases_backport_rejects_a_date_that_is_not_yyyy_mm_dd(vault: Path, bad: str) -> None:
+    _one_owed_skill_hunk(vault)
+    result = runner.invoke(cli.app, ["phases", "backport", "--kind", "SKILL", "--date", bad])
+    assert result.exit_code == 2, result.output
+    assert f"--date must be a calendar date as YYYY-MM-DD, got {bad!r}" in result.output
+
+
+def test_phases_backport_refuses_a_date_after_today(vault: Path, tmp_path: Path) -> None:
+    """A section keeps its latest marker date, so a future --date (a typo) would pin it for good."""
+    import datetime as _dt
+
+    clone, fragment = _backport_clone(vault, tmp_path)
+    before = fragment.read_text(encoding="utf-8")
+    today = _dt.date.today()
+    tomorrow = (today + _dt.timedelta(days=1)).isoformat()
+    result = runner.invoke(
+        cli.app, ["phases", "backport", "--kind", "SKILL", "--apply", "--plugin-root", str(clone), "--date", tomorrow]
+    )
+    assert result.exit_code == 2, result.output
+    assert f"--date {tomorrow} is after today ({today.isoformat()})" in result.output
+    assert fragment.read_text(encoding="utf-8") == before
+
+
+def _backport_clone(vault: Path, tmp_path: Path) -> tuple[Path, Path]:
+    """A vault owing one SKILL edit, and a separate plugin clone whose one fragment it maps to."""
+    _write_vault_config(vault)
+    clone = tmp_path / "clone" / "plugin"
+    fragment = clone / "phases" / "core" / "kb.md"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text(
+        "---\nphase: core\nname: KB\nslot: s\nmode: [briefing]\nrequires: null\n---\n"
+        "### Step\n\nScan the inbox.\nScore files.\n",
+        encoding="utf-8",
+    )
+    snap_dir = vault / ".scout-state" / "last-assembled"
+    snap_dir.mkdir(parents=True)
+    snapshot = "# SKILL\n\n### Step\n\nScan the inbox.\nScore files.\n"
+    (snap_dir / "SKILL.md").write_text(snapshot, encoding="utf-8")
+    (vault / "SKILL.md").write_text(snapshot.replace("inbox.\n", "inbox.\nSkip the archive.\n"), encoding="utf-8")
+    return clone, fragment
+
+
+def test_phases_backport_apply_marks_the_section_with_the_date(vault: Path, tmp_path: Path) -> None:
+    clone, fragment = _backport_clone(vault, tmp_path)
+    args = ["phases", "backport", "--kind", "SKILL", "--apply", "--plugin-root", str(clone)]
+
+    result = runner.invoke(cli.app, [*args, "--date", "2026-12-01"])
+    assert result.exit_code == 0, result.output
+    assert f"→ wrote {fragment} (marked <!-- backported 2026-12-01 -->)" in result.stdout
+    written = fragment.read_text(encoding="utf-8")
+    assert written.endswith(
+        "---\n<!-- backported 2026-12-01 -->\n### Step\n\nScan the inbox.\nSkip the archive.\nScore files.\n"
+    )
+
+    # Re-run before /scout-update refreshed the snapshot: nothing new to write, no second marker or line.
+    again = runner.invoke(cli.app, [*args, "--date", "2026-12-08"])
+    assert again.exit_code == 0, again.output
+    assert "(1 hunk: 0 applied · 0 needs-review · 0 unmapped · 1 already in phases)" in again.stdout
+    assert f"= already in   {fragment}  «KB»" in again.stdout
+    assert "→ wrote" not in again.stdout
+    assert fragment.read_text(encoding="utf-8") == written
+
+
+def test_phases_backport_date_defaults_to_today(vault: Path, tmp_path: Path) -> None:
+    import datetime as _dt
+
+    clone, fragment = _backport_clone(vault, tmp_path)
+    today = _dt.date.today().isoformat()
+    result = runner.invoke(cli.app, ["phases", "backport", "--kind", "SKILL", "--apply", "--plugin-root", str(clone)])
+    assert result.exit_code == 0, result.output
+    assert f"<!-- backported {today} -->\n### Step" in fragment.read_text(encoding="utf-8")
+
+
+def test_phases_backport_dry_run_writes_no_marker(vault: Path, tmp_path: Path) -> None:
+    clone, fragment = _backport_clone(vault, tmp_path)
+    before = fragment.read_text(encoding="utf-8")
+    result = runner.invoke(
+        cli.app, ["phases", "backport", "--kind", "SKILL", "--plugin-root", str(clone), "--date", "2026-12-01"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "✓ applied" in result.stdout and "dry-run" in result.stdout
+    assert fragment.read_text(encoding="utf-8") == before
 
 
 # ---------------------------------------------------------------------------

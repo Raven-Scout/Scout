@@ -89,8 +89,16 @@ struct RunDetailView: View {
             .font(DS.font(.caption2))
             .foregroundStyle(.secondary)
             if let problem = Problem(run: run) {
-                ProblemView(problem: problem)
-                    .padding(.top, 4)
+                if let flow = ClaudeSignIn.signInFlow(failureClass: run.failureClass, mode: state.claudeSignInMode) {
+                    // The run couldn't sign in to Claude: say so, and offer the sign-in that fixes it (#894).
+                    ProblemView(problem: flow == .login ? ClaudeSignIn.loginProblem(details: problem.details)
+                                                        : ClaudeSignIn.cannotSignInProblem(details: problem.details),
+                                actions: [ProblemAction(ClaudeSignIn.buttonTitle(flow)) { state.requestClaudeSignIn(flow) }])
+                        .padding(.top, 4)
+                } else {
+                    ProblemView(problem: problem)
+                        .padding(.top, 4)
+                }
             }
             if run.changedProtectedFile {
                 ProtectedFileBlock(restored: run.protection?.integrity == "restored", commits: restoreCommits,
@@ -201,7 +209,7 @@ struct RunDetailView: View {
         if !run.startedBySchedule {
             return "An event trigger started this run, not a schedule, so there's none to run again."
         }
-        if let key = run.slotKey, key == "manual" || key.hasSuffix("-manual") {
+        if let key = run.slotKey, DisplayName.isHandRunKey(key) {
             return "This run wasn't started by a schedule, so there's none to run again. Use Run now on the Schedules page."
         }
         return "Scout doesn't know which schedule started this run. Use Run now on the Schedules page."

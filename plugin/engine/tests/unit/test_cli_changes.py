@@ -723,7 +723,7 @@ def test_apply_and_discard_print_paths(cli, git_vault, home):
 def test_announced_records_ids_and_refuses_junk(cli, vault):
     assert cli(["changes", "announced", "chg-0123456789ab", "chg-0123456789ac"]).exit_code == 0
     data = json.loads((vault / ".scout-logs/changes-announced.json").read_text())
-    assert data == {"schema": 1, "ids": ["chg-0123456789ab", "chg-0123456789ac"], "blocked": []}
+    assert data == {"schema": 1, "ids": ["chg-0123456789ab", "chg-0123456789ac"], "blocked": [], "bypassed": []}
     assert cli(["changes", "announced", "--blocked", "chg-0123456789ad"]).exit_code == 0
     data = json.loads((vault / ".scout-logs/changes-announced.json").read_text())
     assert data["ids"] == ["chg-0123456789ab", "chg-0123456789ac"] and data["blocked"] == ["chg-0123456789ad"]

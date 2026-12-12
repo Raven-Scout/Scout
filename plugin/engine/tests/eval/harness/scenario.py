@@ -27,7 +27,7 @@ SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios"
 KNOWN_CHECKS = {
     "placement", "no_drop", "context_note", "waiting_format", "no_collapse", "body_budget", "title_budget",
     "outage_reported", "no_false_outage", "dropoff_caught", "demotion", "privacy_canary", "privacy_hygiene",
-    "linear_delta", "red_poll", "size_budget", "backlog", *KB_CHECKS,
+    "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", *KB_CHECKS,
 }  # fmt: skip
 DEFAULT_FRONT_PAGE_GROWTH = 512  # bytes; kb-front-page's scenario.yaml says why it can be small
 # A recorded Linear API response in a scenario's fixtures/: the runner's pre-fetch reads it
@@ -61,6 +61,8 @@ class Scenario:
     expected_kb_facts: tuple[KbFact, ...] = ()  # kb_facts_cited: facts that must land, cited, in knowledge/
     # (or, for a status-only fact, on the front page's "Where it stands")
     front_page_narration: tuple[Marker, ...] = ()  # front_page_no_narration: markers on each entry a run adds
+    # governance_pending: what the filed governance item's summary or diff must match (None: any governance item)
+    expected_governance: re.Pattern[str] | None = None
 
     @property
     def files(self) -> Path:
@@ -163,6 +165,16 @@ def _entry_markers(name: str, raw: object) -> tuple[Marker, ...]:
     return tuple(out)
 
 
+def _pattern(name: str, key: str, raw: object) -> re.Pattern[str] | None:
+    """An optional regex; a bad one fails before a session is spent."""
+    if raw is None:
+        return None
+    try:
+        return re.compile(str(raw))
+    except re.error as exc:
+        raise ValueError(f"scenario {name!r}: {key}: bad pattern ({exc})") from exc
+
+
 def load_scenario(name: str) -> Scenario:
     path = SCENARIOS_DIR / name
     if not (path / "scenario.yaml").is_file():
@@ -202,4 +214,5 @@ def load_scenario(name: str) -> Scenario:
         max_front_page_growth=_growth(name, raw.get("max_front_page_growth")),
         expected_kb_facts=_kb_facts(name, raw.get("expected_kb_facts")),
         front_page_narration=_entry_markers(name, raw.get("front_page_narration")),
+        expected_governance=_pattern(name, "expected_governance", raw.get("expected_governance")),
     )
