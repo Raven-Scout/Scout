@@ -5154,12 +5154,61 @@ def _replaced(word: str, before: list[str]) -> bool:
 _BASH_FUNC = re.compile(r"BASH_FUNC_[^=\s]*=")
 
 
-def _reads_input(words: list[str], start: int) -> bool:
-    """Whether the command whose first word is ``words[start]`` reads input: it follows a pipe (not ``||``), or it
-    has a redirect from a file, a here-string or a here-document (``<``)."""
-    end = next((i for i in range(start, len(words)) if words[i] in _COMMAND_START), len(words))
-    piped = words[start - 1 : start] == ["|"] and words[start - 2 : start - 1] != ["|"]
-    return piped or "<" in words[start:end]
+def _pipes(words: list[str]) -> list[int]:
+    """Where ``words`` pipe output into a command: each ``|`` and ``|&`` (``|`` then ``&``), never ``||``."""
+    return [
+        i for i, word in enumerate(words) if word == "|" and words[i - 1 : i] != ["|"] and words[i + 1 : i + 2] != ["|"]
+    ]
+
+
+def _feeds_anywhere(words: list[str]) -> bool:
+    """Whether ``words`` feed some command's input from anywhere but a pipe: a redirect from a file, a here-string, a
+    here-document or a process substitution (``<``, ``<<<``, ``<<``, ``<(``, ``<&``), an output process substitution
+    (``>(…)``), whose commands read what is written, or a coprocess, which reads what the shell writes."""
+    return (
+        "<" in words
+        or "coproc" in words
+        or any(word == ">" and words[i + 1 : i + 2] == ["("] for i, word in enumerate(words))
+    )
+
+
+def _defers(words: list[str]) -> bool:
+    """Whether ``words`` define code that runs later, wherever it is called from: a function (``f() {…}``,
+    ``function f``) or a trap. A pipe anywhere may then feed a command written before it (``f() { xargs env; }; … |
+    f``)."""
+    return (
+        "function" in words
+        or "trap" in words
+        or any(word == "(" and words[i + 1 : i + 2] == [")"] for i, word in enumerate(words))
+    )
+
+
+def _reads_input(texts: list[list[str]], at: int, k: int) -> bool:
+    """Whether the command at ``texts[at][k]`` may read input (round 11 of #1017: the whole command, as #1018 found).
+    Its own text feeds input anywhere but through a pipe (:func:`_feeds_anywhere`: ``{ xargs env; } < f``, ``… >
+    >(xargs env)``), or pipes before it (``… |& xargs env``, ``… | { xargs env; }``), or pipes anywhere and defines code
+    that runs later (:func:`_defers`); or another text the walk read (a ``bash -c`` program, a substitution) feeds input
+    at all. A pipe after the command feeds only what follows it: ``sudo env | grep X``, ``ls env | head``."""
+    words = texts[at]
+    if _feeds_anywhere(words) or any(i < k for i in _pipes(words)) or (_pipes(words) and _defers(words)):
+        return True
+    return any(_feeds_anywhere(other) or _pipes(other) for n, other in enumerate(texts) if n != at)
+
+
+def _arch_unplaced(words: list[str], k: int) -> bool:
+    """Whether the ``arch`` at ``words[k]`` sets a variable from a value built as the command runs (``arch -e "$x"
+    bash``: rounds 10 and 11), wherever arch stands (``command arch``, ``exec arch``, ``timeout 5 arch``)."""
+    i = k + 1
+    while i < len(words) and not _ends_command(words, i):
+        bare = _bare_word(words[i])
+        if bare is None or not bare.startswith("-"):
+            return False
+        if bare in ("-e", "-d", "-arch"):
+            if bare == "-e" and i + 1 < len(words) and _bare_word(words[i + 1]) is None:
+                return True
+            i += 1
+        i += 1
+    return False
 
 
 def _ends_command(words: list[str], i: int) -> bool:
@@ -5182,9 +5231,11 @@ def _env_unplaced(texts: list[str]) -> bool:
     program fills in its program word (:func:`_replaced`); ``env | grep X``, ``ls env`` and ``python3 -m venv env``
     run no program from input (round 10). A word in a command whose program never runs its words
     (:data:`_TEXT_PROGRAMS`) is text. Two more setters are held: an exported bash function (:data:`_BASH_FUNC`, any
-    program: ``arch -e 'BASH_FUNC_x%%=…'``) and an ``arch -e`` value built as the command runs (round 10)."""
-    for text in texts:
-        words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
+    program: ``arch -e 'BASH_FUNC_x%%=…'``) and an ``arch -e`` value built as the command runs (round 10), wherever
+    arch stands (:func:`_arch_unplaced`, round 11). Input is judged on the whole command (round 11): ``… |& xargs env``,
+    ``… | { xargs env; }``."""
+    all_words = [[w for _at, w in _shell_words(_split_heredocs(text)[0])] for text in texts]
+    for at, words in enumerate(all_words):
         start, program = 0, ""
         for k, word in enumerate(words):
             if word in _COMMAND_START:
@@ -5196,19 +5247,14 @@ def _env_unplaced(texts: list[str]) -> bool:
                 continue  # `echo env 'PS4=hi'`, `git log --grep env`: text, not a program run
             if _BASH_FUNC.match(re.sub(r"[\\'\"]", "", _ansi_c(word))):
                 return True  # `arch -e 'BASH_FUNC_x%%=() { …; }' bash -c x`: bash imports the function (round 10)
-            if (
-                program == "arch"
-                and _bare_word(word) == "-e"
-                and k + 1 < len(words)
-                and _bare_word(words[k + 1]) is None
-            ):
-                return True  # `arch -e "$x" bash`: a variable set from a value built as the command runs (round 10)
+            if _runner_name(word) == "arch" and _arch_unplaced(words, k):
+                return True  # `command arch -e "$x" bash`: a variable set from a value built as the command runs
             if _runner_name(word) != "env":
                 continue
             end, before = _env_end(words, k), words[start:k]
             if not all(_ASSIGN_WORD.match(w) or w in _COMMAND_START_WORDS or w == "exec" for w in before) and (
                 (end < len(words) and _replaced(words[end], before))
-                or (_reads_input(words, start) and _ends_command(words, end))
+                or (_ends_command(words, end) and _reads_input(all_words, at, k))
             ):
                 return True  # `… | xargs env`, `xargs -I{} env {} bash`: env's words come from input (round 9)
             if end == k + 1:

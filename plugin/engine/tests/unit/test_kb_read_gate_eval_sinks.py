@@ -256,6 +256,11 @@ SINKS = [
     "arch -e 'BASH_FUNC_x%%=() { date; }' -arm64 bash -c x",
     "env 'BASH_FUNC_x%%=() { date; }' bash -c x",
     "sudo 'BASH_FUNC_x%%=() { date; }' bash -c x",
+    # review round 11: arch wherever it stands, or after another arch option (env fed on input: FED_ENV)
+    f"x='PS4=$({READ})'; command arch -e \"$x\" -arm64 bash -xc ':'",
+    f"x='PS4=$({READ})'; exec arch -e \"$x\" -arm64 bash -xc ':'",
+    f"x='PS4=$({READ})'; timeout 5 arch -e \"$x\" -arm64 bash -xc ':'",
+    f"x='PS4=$({READ})'; arch -arm64 -e \"$x\" bash -xc ':'",
 ]
 
 
@@ -328,6 +333,22 @@ def test_the_prefilter_hands_each_to_python(command: str) -> None:
     assert _reaches_python(command), command
 
 
+# An env xargs feeds from input however the input reaches it: from a file or a here-string (review round 10), `|&`,
+# a group, a subshell, a process substitution, a function called later, a nested shell's program or a coprocess
+# (round 11). The hook's write rule or KB-folder rule refuses each first (xargs's program may write a path the gate
+# can't resolve); run_escape alone names the eval sink.
+FED_ENV = [
+    "xargs env < docs/a.md",
+    "xargs env <<< \"'PS4=x' bash -xc :\"",
+    f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" |& xargs env",
+    f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | {{ xargs env; }}",
+    "printf 'PS4=x\\n' | ( xargs env )",
+    "printf 'PS4=x\\n' > >(xargs env)",
+    "f() { xargs env; }; printf 'PS4=x\\n' | f",
+    "printf 'PS4=x\\n' | bash -c 'xargs env'",
+    "coproc xargs env",
+]
+
 # Denied by an earlier rule, and still: a name built from such a value is a target the gate can't read (a dynamic
 # name), an unquoted escaped value is a word the walk reads as a glob, and a function's argument is filled in and
 # read as the note it names.
@@ -363,10 +384,7 @@ OTHER_RULES = [
     f"taskpolicy -b env 'PROMPT_COMMAND={READ}' bash -i",
     # review round 9: a PROMPT_COMMAND set through env under another name, walked like a trap's command
     f"/tmp/e 'PROMPT_COMMAND={READ}' bash -i",
-    # review round 10: env fed by xargs from a file or a here-string, which the write rule refuses first (xargs's
-    # program may write a path the gate can't resolve); run_escape alone names the eval sink
-    "xargs env < docs/a.md",
-    "xargs env <<< \"'PS4=x' bash -xc :\"",
+    *FED_ENV,
 ]
 
 
@@ -376,7 +394,7 @@ def test_the_forms_an_earlier_rule_denies_stay_denied(home: Path, command: str) 
     assert _reaches_python(command), command
 
 
-@pytest.mark.parametrize("command", ["xargs env < docs/a.md", "xargs env <<< \"'PS4=x' bash -xc :\""])
+@pytest.mark.parametrize("command", FED_ENV)
 def test_env_fed_by_xargs_from_a_file_is_an_eval_sink_too(command: str) -> None:
     assert _escape(command) == live_run.EVAL_SINK_FORM
 
@@ -500,6 +518,12 @@ ALLOWED = [
     "cat docs/a.md | grep env",
     "arch -arm64 make test",
     "arch -e FOO=1 -arm64 make test",
+    # review round 11: a pipe after env feeds only what follows it; arch with no built value
+    "sudo env | grep X",
+    "ls env | head",
+    "du -sh env | sort -h",
+    "echo a || ls env",
+    "command arch -x86_64 make test",
 ]
 
 
