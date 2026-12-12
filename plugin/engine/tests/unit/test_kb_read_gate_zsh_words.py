@@ -422,6 +422,16 @@ MUST_DENY += [
     ("hdiutil burn kb.zip", "", False),
     ("hdiutil makehybrid -o /tmp/x.iso kb.zip", "", False),
 ]
+# K4, review round 5: a file:// URL the shell fills in may name any file, and makehybrid reads as an image whatever
+# isn't a plain folder, whatever its name.
+MUST_DENY += [
+    ("hdiutil attach file://foo$PWD/kb.zip", "", False),
+    ("hdiutil attach file://LOCALHOST$PWD/kb.zip", "", False),
+    ("hdiutil attach file://$PWD/kb.zip#/../../../../../../tmp/x", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso kb.dat", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso kbnoext", "", False),
+    ("hdiutil makehybrid -o /tmp/x.iso kb.sparsebundle", "", False),
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)

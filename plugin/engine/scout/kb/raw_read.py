@@ -1499,17 +1499,16 @@ _HDIUTIL_VALUES = {"-mountpoint", "-mountroot", "-mountrandom", "-format", "-typ
                    "-fsargs", "-owners"}  # fmt: skip
 
 
-# What a disk image's name ends in (makehybrid's source may be one, or a folder).
-_DISK_IMAGES = (".dmg", ".sparseimage", ".sparsebundle", ".img", ".iso", ".cdr", ".toast", ".udif", ".dvdr")
 # `-encryption [AES-128|AES-256]`: its value is optional, so the next word is the image unless it names a cipher.
 _HDIUTIL_CIPHERS = {"aes-128", "aes-256"}
 
 
-def _hdiutil_images(words: list[str]) -> list[str]:
+def _hdiutil_images(words: list[str]) -> list[str | None]:
     """The images an hdiutil read verb opens: every operand after the verb that is no option's value (option names
-    compare in any case, as hdiutil reads them). A ``file://`` URL is the path it names (decoded); ``ram://``,
-    ``http://`` and ``https://`` name no file; a URL of any other scheme is judged as the path it spells."""
-    out: list[str] = []
+    compare in any case, as hdiutil reads them). A ``file://`` URL is the path it names (:func:`_file_url_path`);
+    ``ram://``, ``http://`` and ``https://`` name no file; a URL of any other scheme is judged as the path it
+    spells. None is an image the gate can't place."""
+    out: list[str | None] = []
     skip = False
     for i, w in enumerate(words[1:], 1):
         if skip:
@@ -1520,14 +1519,31 @@ def _hdiutil_images(words: list[str]) -> list[str]:
         else:
             scheme, sep, rest = w.partition("://")
             if not sep:
-                out.append(w)
-            elif scheme.lower() == "file":  # file:///abs/kb.dmg, file://localhost/abs, file://kb.dmg
-                path = urllib.parse.unquote(rest)
-                bare = path.removeprefix("localhost")
-                out.append(bare if bare.startswith(("/", "$")) else path)
+                out.append(w)  # `file:/abs/kb.dmg` (one slash) is a relative name to hdiutil, as spelled
+            elif scheme.lower() == "file":
+                out.append(_file_url_path(rest))
             elif scheme.lower() not in ("ram", "http", "https"):
                 out.append(w)
     return out
+
+
+# What the shell may fill in or glob in a word, so a URL's host, path and query may end anywhere in what it becomes.
+_EXPANDS = re.compile(r"[$`{}\\*?\[\]]")
+
+
+def _file_url_path(rest: str) -> str | None:
+    """The file a ``file://`` URL names to hdiutil, given what follows ``file://``. hdiutil ignores the host
+    (``file://foo/abs/kb.dmg`` and ``file://127.0.0.1/abs`` open ``/abs/kb.dmg``), drops a fragment
+    (``kb.dmg#/../../x`` opens kb.dmg) and a query, decodes the path and stops at its first NUL
+    (``kb.dmg%00/../x``). A URL the shell may fill in or glob (``file://x$V/kb.dmg``, ``file:///$V``,
+    ``file:///v/kb.dmg?q``) may name any file once it has: None, which the gate can't place. A URL with no path
+    (``file://kb.dmg``) is judged as the name it spells."""
+    if _EXPANDS.search(rest):
+        return None
+    host, slash, path = rest.partition("/")
+    path = (slash + path if slash else host).split("#", 1)[0]
+    path = urllib.parse.unquote(path).split("\0", 1)[0]
+    return "/" + path.lstrip("/") if path.startswith("/") else path
 
 
 # zipsplit and zipcloak, which write a zip's members into new zips: their options that take a value.
@@ -1737,9 +1753,7 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
     if name == "pkgutil":  # `pkgutil --expand kb.pkg out`
         return list(_pkgutil(words)[1])
     if name == "hdiutil":  # `hdiutil attach|convert|… IMAGE …`: its images
-        images: list[str | None] = list(_hdiutil_images(words))
-        if words and words[0].lower() == "makehybrid":  # its source is a folder (_archive_inputs) or an image
-            images = [i for i in images if i is not None and (_archive(i) or i.lower().endswith(_DISK_IMAGES))]
+        images = _hdiutil_images(words)  # makehybrid's: an image, or a folder the judge leaves to _archive_inputs
         return images if words and words[0].lower() in _HDIUTIL_READS else []
     if name in _ZIP_TOOL_VALUES:  # `zipsplit -b out kb.zip`, `zipcloak -O out.zip kb.zip`: copies its members
         zip_operands: list[str | None] = list(_skip_values(words, _ZIP_TOOL_VALUES[name]))
@@ -1899,6 +1913,27 @@ def _archive_in_vault(path: str | None, here: str | None, vault: str | None, env
         return any(anc.exists() and os.path.samefile(anc, root) for anc in (target, *target.parents))
     except (OSError, RuntimeError):  # a link loop, a folder it may not look in: can't place it
         return True
+
+
+def _plain_folder(path: str, here: str | None, env: Mapping[str, str], local: Mapping[str, str]) -> bool:
+    """Whether ``path`` is an existing folder that is no disk image. makehybrid opens anything else as an image,
+    whatever its name (a dmg named ``kb.dat``, or ``kbnoext``, or a link to one), and a sparse bundle (a folder
+    named ``.sparsebundle``, or holding its ``bands`` and ``Info.plist``) is an image too. False for what the
+    gate can't place."""
+    word = _expand(path, env, local)
+    if word == _UNKNOWN or _GLOB_CHARS.search(word):
+        return False
+    if not word.startswith("/"):
+        if here is None:
+            return False
+        word = posixpath.join(here, word)
+    try:
+        bundle = word.rstrip("/").lower().endswith(".sparsebundle") or any(
+            os.path.lexists(posixpath.join(word, part)) for part in ("bands", "Info.plist")
+        )
+        return os.path.isdir(word) and not bundle
+    except OSError:
+        return False
 
 
 def _bare(word: str) -> str:
@@ -2354,8 +2389,12 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                     _inputs, lists = _archive_inputs(tool_name, tool_args)
                     if lists and upstream_kb:
                         return True  # a file list on stdin that names notes (`echo knowledge-base/a.md | cpio -o`)
+                    verb = [w.lower() for w in _plain_args(tool_args)[:1]]
+                    hybrid = tool_name == "hdiutil" and verb == ["makehybrid"]
                     for archive in _archive_reads(tool_name, tool_args):
                         source = archive if archive is not _STDIN else _stdin_source(segment)
+                        if hybrid and source is not None and _plain_folder(source, here, env, local):
+                            continue  # `hdiutil makehybrid -o x.iso docs` packs a folder: _archive_inputs judged it
                         if tool_name in _COMPRESSORS and source is not None and _one_file(source):
                             continue  # `gunzip -c < x.log.gz` holds x.log, which is no note
                         if _archive_in_vault(source and source.removeprefix("@"), here, vault, env, local):

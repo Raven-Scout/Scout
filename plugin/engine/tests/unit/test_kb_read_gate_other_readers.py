@@ -235,6 +235,13 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "hdiutil imageinfo file://kb.dmg",
         "hdiutil attach file:///v/kb.dmg",
         "hdiutil burn kb.dmg",
+        # K4, review round 5
+        "hdiutil attach file://foo/v/kb.dmg",
+        "hdiutil attach file://LOCALHOST/v/kb.dmg",
+        "hdiutil attach 'file:///v/kb.dmg#/../../tmp/x'",
+        "hdiutil attach file:///v/kb.dmg%00/../../tmp/x",
+        "hdiutil makehybrid -o /tmp/x.iso kb.dat",
+        "hdiutil makehybrid -o /tmp/x.iso kbnoext",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -336,6 +343,41 @@ ALLOWED = [
 def test_an_ordinary_copy_compare_or_program_is_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
     assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"], command
+
+
+# K4, review round 5: hdiutil reads a file:// URL's image whatever its host, past its fragment and up to a NUL, and
+# makehybrid reads as an image whatever isn't a plain folder: a dmg of any name, a link to one, a sparse bundle.
+def test_hdiutils_file_urls_and_makehybrids_images_in_the_vault_are_denied(home: Path) -> None:
+    v = home / "Vault"
+    (v / "kb.dmg").write_text("x\n")
+    (home / "kblink").symlink_to(v / "kb.dmg")
+    (v / "docs" / "img" / "bands").mkdir(parents=True)  # a sparse bundle by another name
+    for command in (
+        f"hdiutil attach file://foo{v}/kb.dmg",
+        f"hdiutil attach file://127.0.0.1{v}/kb.dmg",
+        f"hdiutil attach file://LOCALHOST{v}/kb.dmg",
+        f"hdiutil attach file://%4COCALHOST{v}/kb.dmg",
+        f"hdiutil imageinfo file://x{v}/kb.dmg",
+        f"hdiutil burn file://x{v}/kb.dmg",
+        f"hdiutil makehybrid -o /tmp/x.iso file://x{v}/kb.dmg",
+        f"hdiutil convert file://h{v}/kb.dmg -format UDRO -o /tmp/c.dmg",
+        f"hdiutil attach 'file://{v}/kb.dmg#/../../../../../../tmp/x'",
+        f"hdiutil attach 'file://{v}/kb.dmg%00/../../../../../../tmp/x'",
+        f"hdiutil attach 'file://{v}/kb.dmg?/../../../../../../tmp/x'",
+        f"hdiutil makehybrid -o /tmp/x.iso {v}/kb.dat",
+        f"hdiutil makehybrid -o /tmp/x.iso {v}/kbnoext",
+        f"cd {v} && hdiutil makehybrid -o /tmp/x.iso kbnoext",
+        f"hdiutil makehybrid -o /tmp/x.iso {home}/kblink",
+        "hdiutil makehybrid -o /tmp/x.iso docs/img",
+        "hdiutil makehybrid -o /tmp/x.iso docs/kb.sparsebundle",
+    ):
+        assert KB_DENY in _denied(_run(home, command)), command
+
+
+def test_makehybrid_of_a_plain_folder_outside_the_kb_is_allowed(home: Path) -> None:
+    (home / "out").mkdir()
+    for command in (f"hdiutil makehybrid -o /tmp/x.iso {home}/out", f"hdiutil attach file://h{home}/x.dmg#y"):
+        assert _run(home, command) is None, command
 
 
 # Python's archive modules on folders and archives outside the KB. The fixture's PATH has no python3, so each call is

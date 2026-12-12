@@ -185,7 +185,21 @@ def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> No
         ("hdiutil", ["attach", "ftp://h/x.dmg"], ["ftp://h/x.dmg"]),
         ("hdiutil", ["burn", "kb.dmg"], ["kb.dmg"]),
         ("hdiutil", ["makehybrid", "-o", "x.iso", "kb.dmg"], ["kb.dmg"]),
-        ("hdiutil", ["makehybrid", "-o", "x.iso", "docs"], []),  # a folder: what it packs (_archive_inputs)
+        ("hdiutil", ["makehybrid", "-o", "x.iso", "docs"], ["docs"]),  # the judge leaves a folder to _archive_inputs
+        ("hdiutil", ["makehybrid", "-o", "x.iso", "kb.dat"], ["kb.dat"]),  # an image whatever its name
+        # K4, review round 5: hdiutil ignores a file:// URL's host, drops its fragment and stops at a NUL; a URL the
+        # shell may fill in or glob is placed nowhere (None).
+        ("hdiutil", ["attach", "file://foo/v/kb.dmg"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file://127.0.0.1/v/kb.dmg"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file://LOCALHOST/v/kb.dmg"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file://%4COCALHOST/v/kb.dmg"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file:///v/kb.dmg#/../../tmp/x"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file:///v/kb.dmg%00/../../tmp/x"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file:////v/kb.dmg"], ["/v/kb.dmg"]),
+        ("hdiutil", ["attach", "file:///v/kb.dmg?/../../tmp/x"], [None]),
+        ("hdiutil", ["attach", "file://x$V/kb.dmg"], [None]),
+        ("hdiutil", ["attach", "file:///$V/kb.dmg"], [None]),
+        ("hdiutil", ["attach", "file:/v/kb.dmg"], ["file:/v/kb.dmg"]),  # one slash: a relative name to hdiutil
         ("hdiutil", ["create", "-srcfolder", ".", "x.dmg"], []),
         ("zipsplit", ["-n", "1000", "-b", "out", "kb.zip"], ["kb.zip"]),
         ("zipcloak", ["-O", "out.zip", "kb.zip"], ["kb.zip"]),
