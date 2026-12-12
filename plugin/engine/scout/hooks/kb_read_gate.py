@@ -280,6 +280,16 @@ def _deny_sqlite_unchecked(form: str) -> str:
     )
 
 
+def _deny_runs_files(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a search or a pager doesn't hand the files it reads to another program ({form}): "
+        "ripgrep's --pre or --hostname-bin, ugrep's --filter, --view or --config, a pager or LESSOPEN that is a shell "
+        "or interpreter, or a config file that may set one. A shell there runs each file as a script, which the gate "
+        "never reads. Search the files as they are (`rg PATTERN docs`, `--pre zcat` for compressed ones), and give a "
+        "pager only as cat or less, or none."
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -608,12 +618,15 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
+    from scout.kb.file_runners import RUNS_FILES
     from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
+    if form.startswith(RUNS_FILES):
+        return _deny_runs_files(form)
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
 

@@ -160,6 +160,11 @@ CASE_RULES = (
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
     # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
     _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
+    # a search or pager that hands what it reads to another program: man, a grep's --filter and kin, and the
+    # variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
+    _W + r"man([^A-Za-z0-9_.-]|$)",
+    _W + r"[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))",
+    r"(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)",
     # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
     _W + r"security([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
@@ -1744,6 +1749,15 @@ def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_file_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every search or pager call the gate must refuse for handing files to another program
+    (test_kb_read_gate_file_runners), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_file_runners import MUST_DENY
 
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
 

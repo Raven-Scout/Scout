@@ -1,0 +1,203 @@
+"""The KB read gate refuses, in a scheduled run, a search or a pager that hands the files it reads to another
+program (scout.kb.file_runners): `rg --pre bash x docs` runs every file under docs/ as a shell script, and
+`MANPAGER=bash man ./page` runs the rendered page. Same class as #840 (script files run by a shell): the gate never
+reads those files. A plain decompressor or pager, an empty value and a search without one stay allowed, and a
+`--pre ./script` is judged as that script's run.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from scout.hooks import kb_read_gate as gate
+from scout.kb.file_runners import RUNS_FILES, runs_files_form
+from tests.unit.test_hooks_kb_read_gate import RUN, _denied
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A synthetic vault: a KB note, a docs folder with a harmless stand-in script, a scheduled run's config."""
+    v = tmp_path / "home" / "Vault"
+    for rel in ("knowledge-base/people.md", "docs/a.md", "action-items/context/x.md"):
+        (v / rel).parent.mkdir(parents=True, exist_ok=True)
+        (v / rel).write_text("x\n")
+    (v / "docs/stand-in.sh").write_text("touch ran-it\n")
+    (v / "scout-config.yaml").write_text("user: {}\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    return v.resolve()
+
+
+def _run(vault: Path, command: str, env: dict[str, str] = RUN):
+    body = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(vault), "session_id": "s1"}
+    return gate.run(stdin=io.StringIO(json.dumps(body)), env={**env, "HOME": str(vault.parent)})
+
+
+MUST_DENY = [
+    # ripgrep's preprocessor: a shell, an interpreter, a runner, or a value the gate can't name
+    "rg --pre bash x docs",
+    "rg --pre=bash x docs",
+    "rg --pre sh --pre-glob '*.sh' x docs",
+    "rg --pre 'bash' x docs",
+    "rg --pre python3 x docs",
+    "rg --pre node x docs",
+    "rg --pre env x docs",
+    "rg --pre xargs x docs",
+    "rg --pre pdftotext x docs",  # a bare name the gate doesn't know
+    "rg --pre /usr/bin/bash x docs",
+    "rg --pre /opt/homebrew/bin/python3 x docs",
+    "rg --pre ./tools/bash x docs",  # a shell by name, wherever it lives
+    "rg --pre '$X' x docs",
+    'rg --pre "$X" x docs',
+    "rg --pre 'cat x' x docs",
+    "rg x docs --pre bash",
+    "rg --pre",
+    "rg --hostname-bin bash --hyperlink-format=default x docs",
+    # the same, from a variable this command sets, in a loop, through xargs, find -exec or a nested shell
+    "X=--pre=bash; rg $X x docs",
+    "X=bash; rg --pre $X x docs",
+    "for p in --pre=bash a; do rg $p docs; done",
+    "xargs rg --pre bash x < docs/a.md",
+    "find docs -exec rg --pre bash x {} +",
+    "sh -c 'rg --pre=bash x docs'",
+    "bash -c 'rg --pre bash x docs'",
+    "eval 'rg --pre bash x docs'",
+    "timeout 5 rg --pre bash x docs",
+    # a ripgrep config file, which may hold --pre
+    "RIPGREP_CONFIG_PATH=./c rg x docs",
+    "export RIPGREP_CONFIG_PATH=./c; rg x docs",
+    # ugrep (and the shell snapshot's grep, which is ugrep)
+    "ugrep --filter='sh:bash' x docs",
+    "ugrep --filter 'sh:bash' x docs",
+    "ugrep --filt='sh:bash' x docs",
+    "ugrep --pager=bash x docs",
+    "ugrep --view x docs",
+    "ugrep --config=./c x docs",
+    "ugrep ---./c x docs",
+    "grep --filter=sh:bash x docs/a.md",
+    "egrep --filter=sh:bash x docs/a.md",
+    "ug x docs",
+    "ug+ x docs",
+    # ag's and ack's pager, ack's config
+    "ag --pager bash x docs",
+    "ag --pager=bash x docs",
+    "ack --pager=bash x docs",
+    "ack --pager 'cat; bash' x docs",
+    "ack --ackrc=./c x docs",
+    "ACK_PAGER=bash ack x docs",
+    "ACK_OPTIONS=--pager=bash ack x docs",
+    # man's pager, browser and config file
+    "MANPAGER=bash man ./docs/a.md",
+    "PAGER=bash man ./docs/a.md",
+    "MANPAGER='cat;bash' man ls",
+    'MANPAGER="less | bash" man ls',
+    "MANPAGER='less -o log' man ls",
+    "MANPAGER=$X man ls",
+    "MANPAGER=ca'b'sh man ls",
+    "export MANPAGER=bash; man ./docs/a.md",
+    "export MAN''PAGER=bash; man ls",
+    "export $'MAN\\x50AGER'=bash; man ls",
+    "read MANPAGER; man ls",
+    "env MANPAGER=bash man ls",
+    "MANOPT='-P bash' man ls",
+    "man -P bash ./docs/a.md",
+    "man -Pbash ./docs/a.md",
+    "man -aP bash ls",
+    "man -T -P bash ls",
+    "man --pager=bash ./docs/a.md",
+    "man --pager bash ./docs/a.md",
+    "man --pag=bash ls",
+    "man -H ls",
+    "man --html=bash ls",
+    "man -C ./c ls",
+    "man --config-file=./c ls",
+    # less's input preprocessor, for less, more and man
+    "LESSOPEN='|bash %s' less docs/a.md",
+    "LESSOPEN='|bash %s' more docs/a.md",
+    "LESSOPEN='|-bash %s' man ls",
+    "LESSCLOSE='bash %s' less docs/a.md",
+    "LESSKEY=./k less docs/a.md",
+    "LESS='+!bash' less docs/a.md",
+]
+
+
+@pytest.mark.parametrize("command", MUST_DENY)
+def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command: str) -> None:
+    reason = _denied(_run(vault, command))
+    assert RUNS_FILES in reason and "runs each file as a script" in reason
+
+
+MUST_PASS = [
+    "rg x docs",
+    "rg -n 'TODO' docs",
+    "rg --pre cat x docs",
+    "rg --pre zcat --pre-glob '*.gz' x docs",
+    "rg --pre /bin/cat x docs",
+    "rg --pre= x docs",  # empty: no preprocessor
+    "rg -e --pre docs",  # a pattern, not the flag
+    "rg -- --pre docs",
+    'rg "$p" docs',
+    "RIPGREP_CONFIG_PATH=./c rg --no-config x docs",
+    "ugrep x docs",
+    "ugrep --pager x docs",  # its default, less -R
+    "ugrep --pager='less -R' x docs",
+    "grep -r x docs",
+    "ag --pager less x docs",
+    "ack --pager='less -R' x docs",
+    "man ls",
+    "man -P cat ./docs/a.md",
+    "man -P 'less -R' ls",
+    "man -aP cat ls",
+    "man --pager=cat ls",
+    "MANPAGER=cat man ls",
+    "MANPAGER='less -R' man ls",
+    "PAGER=more man ls",
+    "export MANPAGER=cat; man ls",
+    "man -k pager",
+    "man -- -P",
+    "LESSOPEN= less docs/a.md",  # empty: the preprocessor off
+    "LESS=-R less docs/a.md",
+    "less docs/a.md",
+    "echo MANPAGER=bash",  # no man runs
+]
+
+
+@pytest.mark.parametrize("command", MUST_PASS)
+def test_a_plain_search_or_pager_is_allowed(vault: Path, command: str) -> None:
+    assert _run(vault, command) is None
+
+
+def test_a_pre_script_is_judged_as_that_scripts_run(vault: Path) -> None:
+    # Allowed as `./docs/stand-in.sh docs` is; the KB it would search is refused by rg's own read.
+    assert _run(vault, "./docs/stand-in.sh docs") is None
+    assert _run(vault, "rg --pre ./docs/stand-in.sh x docs") is None
+    assert _run(vault, "rg --hostname-bin ./docs/stand-in.sh x docs") is None
+    reason = _denied(_run(vault, "rg --pre ./docs/stand-in.sh x knowledge-base"))
+    assert RUNS_FILES not in reason
+
+
+def test_a_pre_script_hands_the_walk_its_run() -> None:
+    assert runs_files_form(["rg", "--pre", "./s.sh", "x", "docs", "notes"], []) == (
+        None,
+        [["./s.sh", "docs", "notes"]],
+    )
+    assert runs_files_form(["rg", "--pre=./s.sh", "-e", "x", "docs"], []) == (None, [["./s.sh", "docs"]])
+    assert runs_files_form(["rg", "--pre", "./s.sh", "x"], []) == (None, [["./s.sh", "."]])
+    assert runs_files_form(["rg", "--pre", "./s.sh", "x", "--", "-dash"], []) == (None, [["./s.sh", "-dash"]])
+    assert runs_files_form(["rg", "--hostname-bin", "./h", "x"], []) == (None, [["./h"]])
+
+
+def test_the_judge_names_what_it_refused() -> None:
+    assert runs_files_form(["rg", "--pre", "bash", "x"], [])[0] == f"{RUNS_FILES} (rg --pre bash)"
+    assert runs_files_form(["man", "ls"], ["MANPAGER=bash man ls"])[0] == f"{RUNS_FILES} (MANPAGER=bash)"
+    assert runs_files_form(["man", "ls"], ["unset MANPAGER; man ls"])[0] == f"{RUNS_FILES} (MANPAGER)"
+    assert runs_files_form([], []) == (None, [])
+    assert runs_files_form(["cat", "x"], ["MANPAGER=bash"]) == (None, [])
+
+
+def test_outside_a_scheduled_run_nothing_changes(vault: Path) -> None:
+    assert _run(vault, "rg --pre bash x docs", env={}) is None
+    assert _run(vault, "MANPAGER=bash man ./docs/a.md", env={}) is None

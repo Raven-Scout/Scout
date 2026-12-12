@@ -3658,6 +3658,34 @@ def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list
     return None
 
 
+def _file_runner_form(words: list[str], cwd: str | None, depth: int) -> str | None:
+    """:data:`scout.kb.file_runners.RUNS_FILES` for a search or a pager that hands the files it reads to a program
+    the gate can't read (``rg --pre bash``, ``MANPAGER=bash man``), judged with the values this command gave its
+    variables put in (``X=--pre=bash; rg $X x docs``), each split as the shell splits it. A ``--pre`` that names a
+    script is judged as that script's run on what rg searches."""
+    from scout.kb import file_runners
+
+    choices = [[w] if (s := _substitute(w)) == [w] else [p for one in s for p in one.split() or [""]] for w in words]
+    choices = [[_unshield(w) for w in c] for c in choices]
+    texts = [_ansi_c(t) for t in _STATE["texts"]]
+    variants = list(itertools.islice(itertools.product(*choices), MAX_CHECKED_PATHS + 1))
+    if len(variants) > MAX_CHECKED_PATHS:
+        # More ways to read it than are checked: refused when any word may be the program judged.
+        if file_runners.runs_files_form([w for c in choices for w in c], texts) != (None, []):
+            return f"{file_runners.RUNS_FILES} (more values than are checked)"
+        variants = variants[:MAX_CHECKED_PATHS]
+    for variant in variants:
+        form, scripts = file_runners.runs_files_form(list(variant), texts)
+        if form is not None:
+            return form
+        for script in scripts:
+            program = shlex.join(script)
+            inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
+            if inner is not None and inner != "detach":
+                return inner
+    return None
+
+
 _PROCESS_FD = "/dev/fd/63"  # what a `<(…)` becomes in the words (see the walk's substitutions)
 
 
@@ -9703,6 +9731,8 @@ def _segment_escape(
             found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
         if found is None and _KB_READ is not None:
             found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
+        if found is None and _KB_READ is not None:
+            found = _file_runner_form(literal_words, cwd, depth)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_read(literal_words, cwd, oldpwd)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
