@@ -311,15 +311,16 @@ def _deny_gh_skills(form: str) -> str:
         f"{MARK} A scheduled run doesn't install, update or publish agent skills ({form}): `gh skill install|add`, "
         "`update` and `publish` write a skills folder in the repository it runs in (the vault: `.agents/skills`, "
         "`.claude/skills`…) or the agents' own folders in the home folder, and an installed skill runs in the next "
-        "agent session. `gh skill list`, `gh skill search`, `gh skill preview` and `update`/`publish --dry-run` "
-        "still work. If a skill should be installed, say so in the run notes for the owner."
+        "agent session. `gh skill list`, `gh skill search`, `gh skill preview`, `update`/`publish --dry-run` and "
+        "`--help` still work. If a skill should be installed, say so in the run notes for the owner."
     )
 
 
 def _deny_gh_default_repo(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't set gh's default repository ({form}): `gh repo set-default` writes the "
-        "repository's .git/config, which Scout's checks depend on. `gh repo set-default --view` still shows it; "
+        "repository's .git/config, which Scout's checks depend on. `gh repo set-default --view` still shows it "
+        "(and `--help` its help); "
         "to aim one call at another repository, give it `-R owner/repo` (`gh pr list -R owner/repo`)."
     )
 

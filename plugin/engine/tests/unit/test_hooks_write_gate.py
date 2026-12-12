@@ -1307,6 +1307,10 @@ GH_SKILL_WRITES = [
     "gh skill publish --tag v1.0.0",
     "gh skill publish --fix",
     "gh skill publish --dry-run --fix",
+    # review of #1033: an option that takes a value swallows the --dry-run written after it
+    "gh skill publish --tag --dry-run",
+    "gh skill update --dir --dry-run",
+    "gh skill $VERB --help",
     # gh by path, in another case, behind wrappers and flags, and a subcommand the shell fills in or expands
     "/opt/homebrew/bin/gh skill install example-org/skills x",
     "GH Skill Install example-org/skills x",
@@ -1333,6 +1337,12 @@ GH_DEFAULT_REPO_WRITES = [
     "gh repo set-default --view=false example-org/repo",
     "gh repo set-default --view $MORE",
     "gh repo set-default -- --view",
+    # review of #1033: a later short mention with a value, or in a cluster, turns --view off
+    "gh repo set-default --view -v=false example-org/repo",
+    "gh repo set-default --view -v=0 example-org/repo",
+    "gh repo set-default --view -v=f example-org/repo",
+    "gh repo set-default -v --view=t example-org/repo",
+    "gh repo set-default -vx example-org/repo",
     "GH Repo Set-Default example-org/repo",
     "timeout 5 gh repo set-default example-org/repo",
     "sh -c 'gh repo set-default example-org/repo'",
@@ -1368,8 +1378,15 @@ GH_HIDDEN_WRITERS = [
     "gh $CMD -p x",
     "gh -R {example-org/repo,copilot} pr list",
     "gh --hostname {github.com,copilot} -p x",
-    "gh -R x* pr list",
     'gh -R "$ORG/copilot" pr list',
+    # review of #1033: a brace list that makes `copilot`, and a glob that may match a file of that name
+    "gh -R {x,cop}ilot pr list",
+    "gh --remove {x,cop}ilot pr list",
+    "gh -R {a..c}opilot pr list",
+    "gh -R x{,{a,b}}copilot pr list",
+    "gh -R * pr list",
+    "gh -R c* pr list",
+    "gh -R [c]opilot pr list",
 ]
 
 
@@ -1419,12 +1436,31 @@ def test_a_run_cant_install_skills_set_the_default_repo_or_run_copilot_through_g
         "gh copilot --help",
         "gh copilot -h",
         "gh help copilot",
+        # help, which gh prints without running the command
+        "gh skill install --help",
+        "gh skill install example-org/skills x -h",
+        "gh skills add --help",
+        "gh skill update --all --help",
+        "gh skill publish --help",
+        "gh repo set-default example-org/repo --help",
+        # an option's value isn't a flag: --dry-run after one stays on
+        "gh skill publish --tag v1.0.0 --dry-run",
+        "gh skill publish --tag=--x --dry-run",
+        "gh skill update --dir ./skills --dry-run",
         "gh agent-task list",
+        "gh agent list",
+        "gh agents list",
+        "gh -R $REPO agent-tasks list",
+        "gh -R $REPO help",
         "gh discussion list -R example-org/repo",
         # a variable or substitution before the command word stays a run's, as in #910
         "gh -R $REPO pr list",
         'gh -R "$REPO" skill list',
         "gh -R {example-org/a,example-org/b} pr list",
+        # a glob before the command word that can't match `copilot`, quoted or not (the gate sees both alike)
+        "gh -R example-org/repo --jq '.[0]' pr list",
+        "gh -R 'x*' pr list",
+        "gh -R x* pr list",
         "gh pr comment 3 --body 'gh copilot and gh skill install later'",
         "gh issue list --label copilot",
         "gh search repos 'copilot skills'",

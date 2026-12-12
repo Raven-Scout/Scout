@@ -1797,8 +1797,10 @@ _GH_OTHER_GROUPS = frozenset(
         "api", "attestation", "browse", "cache", "co", "codespace", "completion", "gist", "gpg-key", "issue",
         "label", "org", "pr", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
         "status", "variable", "workflow",
-        # gh 2.10x's groups with reads (their writers are judged by _gh_pathless_form): not copilot, never a read
-        "agent-task", "discussion", "licenses", "preview", "skill", "skills",
+        # gh 2.10x's groups with reads (their writers are judged by _gh_pathless_form), their aliases and help
+        # topics: not copilot, never a read
+        "accessibility", "agent", "agent-task", "agent-tasks", "agents", "discussion", "help", "licenses",
+        "preview", "skill", "skills",
     }
 )  # fmt: skip
 
@@ -1932,7 +1934,8 @@ def _gh_form(args: list[str], config_dir: str | None) -> str | None:
 def _gh_pathless_form(group: str, verb: str, args: list[str]) -> str | None:
     """:data:`GH_SKILLS`, :data:`GH_DEFAULT_REPO` or :data:`GH_COPILOT` when a gh call with ``args``, read as
     ``group`` (folded) and ``verb``, is one of those writers, else None. A verb the shell fills in or expands counts
-    as a write; so does any such word among ``args`` when a flag decides (it may be ``--dry-run=false``)."""
+    as a write; so does any such word among ``args`` when a flag decides (it may be ``--dry-run=false``). A call
+    with ``--help`` or ``-h`` on, a verb the gate reads, only prints its help."""
     from scout.kb.raw_read import fold
 
     if group == "copilot":
@@ -1941,7 +1944,10 @@ def _gh_pathless_form(group: str, verb: str, args: list[str]) -> str | None:
     unread = _gh_unread(verb)
     verb = fold(verb)
     flags = [] if any(_gh_unread(a) for a in args) else _gh_flags(args)
+    helped = not unread and _gh_flag_last(flags, "--help", "-h")
     if group in _GH_SKILL_GROUPS:
+        if helped:
+            return None
         if unread or verb in ("install", "add"):
             return GH_SKILLS
         dry_run = _gh_flag_last(flags, "--dry-run", "")
@@ -1953,30 +1959,48 @@ def _gh_pathless_form(group: str, verb: str, args: list[str]) -> str | None:
     if group == "repo" and (unread or verb == "set-default"):
         view = _gh_flag_last(flags, "--view", "-v")
         unset = any(f.startswith("--unset") or (f[1:2] != "-" and "u" in f[1:]) for f in flags)
-        return None if view and not unset and not unread else GH_DEFAULT_REPO
+        return None if helped or (view and not unset and not unread) else GH_DEFAULT_REPO
     return None
 
 
+# The options of gh's skill commands (and gh's own) that take a value: written without `=`, the next word is that
+# value, never a flag (`gh skill publish --tag --dry-run` publishes, tagged `--dry-run`). gh rejects an option it
+# doesn't know, so any other is a flag alone.
+_GH_VALUE_FLAGS = frozenset(
+    {
+        "--agent", "--dir", "--pin", "--scope", "--tag", "--owner", "--jq", "-q", "--json", "--template", "-t",
+        "--limit", "-L", "--page", "-R", "--repo", "--hostname",
+    }
+)  # fmt: skip
+
+
 def _gh_flags(args: list[str]) -> list[str]:
-    """The options among a gh call's ``args``, up to a ``--`` (gh takes what follows as operands)."""
+    """The options among a gh call's ``args``, up to a ``--`` (gh takes what follows as operands), less the
+    values of :data:`_GH_VALUE_FLAGS` written as the next word."""
     flags: list[str] = []
+    value = False
     for a in args:
-        if a == "--":
+        if value:
+            value = False
+        elif a == "--":
             break
-        if a.startswith("-") and a != "-":
+        elif a.startswith("-") and a != "-":
             flags.append(a)
+            value = a in _GH_VALUE_FLAGS
     return flags
 
 
 def _gh_flag_last(flags: list[str], long: str, short: str) -> bool:
-    """Whether a gh boolean flag (``long``, or ``short`` alone) is on, as its last mention leaves it: plain or
-    ``=true``. Any other value (``--dry-run=false``, ``=0``) turns it off, and gh reads the last mention."""
+    """Whether a gh boolean flag (``long``, or ``short``) is on, as its last mention leaves it (gh reads the last):
+    on only when written alone or ``=true``. Any other mention turns it off: another value (``--dry-run=false``,
+    ``-v=0``, ``-v=f``), or the short one in a cluster or with letters after it, which the gate doesn't read."""
     on = False
     for f in flags:
-        if f == long or (short and f == short):
-            on = True
-        elif f.startswith(long + "="):
-            on = f == long + "=true"
+        name, eq, value = f.partition("=")
+        if name == long or (short and name == short):
+            on = not eq or value == "true"
+        elif f.startswith(long) or (short and f.startswith(short)):
+            on = False
     return on
 
 
@@ -1993,16 +2017,36 @@ def _gh_split_hides(args: list[str]) -> bool:
     for i, a in enumerate(args):
         is_option = not skip and a.startswith("-") and a != "-"
         if (skip or is_option) and _gh_unread(a):
-            # It may supply `copilot`, which runs with any words after it: a word that spells it, or a glob (which
-            # may match a file of that name). What a variable or substitution holds can't be read: `gh -R "$REPO"
-            # pr list` stays a run's (the run sandbox refuses the Copilot CLI's download into gh's data folder).
-            if "copilot" in fold(a) or (not _dynamic(a) and any(c in a for c in "*?[")):
+            if _gh_may_spell_copilot(a):
                 return True
             after = (w for w in args[i + 1 :] if not (w.startswith("-") and w != "-") and not _gh_unread(w))
             return fold(next(after, "")) not in _GH_OTHER_GROUPS
         if not (skip or is_option):
             return False  # gh's command word: _gh_form reads it
         skip = is_option and "=" not in a and a != "--"
+    return False
+
+
+def _gh_may_spell_copilot(word: str) -> bool:
+    """Whether ``word``, before gh's command word, may supply ``copilot``, which runs with any words after it: a
+    word that spells it, a brace list one of whose words does (``{x,cop}ilot``), or a glob that matches the name
+    (``*``, ``c*``, ``[c]opilot``: a file of that name in the folder). A glob that can't (``x*``, a jq ``.[0]``) is
+    no such word, quoted or not (the gate sees both alike). What a variable or substitution holds can't be read:
+    ``gh -R "$REPO" pr list`` stays a run's (the run sandbox refuses the Copilot CLI's download into gh's data
+    folder)."""
+    import fnmatch
+
+    from scout.kb import raw_read
+
+    alternatives = raw_read.brace_expand(word)
+    if alternatives is None:
+        return True  # more words than the gate expands
+    for alt in alternatives:
+        folded = raw_read.fold(alt)
+        if "copilot" in folded:
+            return True
+        if not _dynamic(alt) and any(c in alt for c in "*?[") and fnmatch.fnmatchcase("copilot", python_glob(folded)):
+            return True
     return False
 
 

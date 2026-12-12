@@ -1768,6 +1768,12 @@ GH_FORMS = (
     "gh copilot --remove",
     "G''H copilot",
     "gh pr list; gh repo set-default origin",
+    # review of #1033: copilot made by a brace list or a glob before the command word
+    "gh -R {x,cop}ilot pr list",
+    "gh --remove {x,cop}ilot pr list",
+    "gh -R {a..c}opilot pr list",
+    "gh -R * pr list",
+    "gh -R [c]opilot pr list",
 )
 # gh's other calls, and words that only hold the letters, stay in the shell.
 GH_NEIGHBOURS = (

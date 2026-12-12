@@ -9,5 +9,7 @@
   wrappers, shells and chains, with a subcommand the shell fills in or expands counted as a write, and a
   `--dry-run`/`--view` that a later `=false` or a word the gate can't read may undo counted as off). gh's reads still
   pass: `gh skill list|ls`, `search`, `preview|show`, `update`/`publish --dry-run`, `gh repo set-default --view`,
-  `gh repo view|list`, `gh copilot --help` and `gh help copilot`. A word before gh's command word that spells
-  `copilot`, or a glob there, is now refused too, since it may supply the command.
+  `gh repo view|list`, `--help` on any of them, and `gh copilot --help` and `gh help copilot`. An option's value
+  written as the next word is no flag (`gh skill publish --tag --dry-run` publishes). A word before gh's command
+  word that may make `copilot` (spelling it, a brace list that does, or a glob that matches the name) is now
+  refused too, since copilot runs with whatever words follow it.
