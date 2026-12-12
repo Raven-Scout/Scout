@@ -1259,6 +1259,30 @@ _JUDGED_ELSEWHERE = frozenset({"git", "scoutctl", "security", "ssh", "mosh", "xa
                                "sqlite", "git-safe-commit.sh"})  # fmt: skip
 
 
+# Programs no read model covers whose only reads of a file's content go through some options: their values are
+# judged as unmodelled operands, and nothing else they are given (`date -r F` only looks at F's time).
+_OPTION_READS: dict[str, frozenset[str]] = {"date": frozenset({"-f", "--file"})}
+
+
+def option_reads(name: str, args: list[str]) -> list[str] | None:
+    """The words of an unmodelled program's call that it may read, when it reads only through some options
+    (:data:`_OPTION_READS`): each option's value (`-f F`, `-fF`, `--file=F`); None for any other program."""
+    options = _OPTION_READS.get(program_name(name))
+    if options is None:
+        return None
+    out: list[str] = []
+    for i, word in enumerate(args):
+        plain = word.replace("\ue005", "$")
+        if plain in options and i + 1 < len(args):
+            out.append(args[i + 1])
+        for option in options:
+            if option.startswith("--") and plain.startswith(option + "="):
+                out.append(word[len(option) + 1 :])
+            elif not option.startswith("--") and plain.startswith(option) and len(plain) > len(option):
+                out.append(word[len(option) :])
+    return out
+
+
 def unmodelled_program(name: str) -> bool:
     """Whether ``name`` (a command word's program, as :func:`_command_name` reads it) is one no read model covers:
     not one of this module's readers, archivers or compressors, not one :mod:`scout.kb.other_reads` models (copies,

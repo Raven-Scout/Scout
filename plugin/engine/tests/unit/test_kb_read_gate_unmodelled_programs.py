@@ -12,6 +12,10 @@ Two more shapes from the same reviews: a Python program that archives a folder h
 Round 2 (review of #1027): the paths an operand spells inside it (`-iFILE`, `@FILE`, `file://`, `src:dst`, `a,b`),
 a binary run by its path, a prefix assignment's path, Python's aliases for the archive calls, any expansion in an
 interpreter's program (not only one beside a shell-spawning call), and the cost of judging thousands of operands.
+
+Round 3 (review of #1027, round 2): an operand's spaces and percent-encoding, a KB path inside any option's code,
+startup files (`ENV=… sh -i`, `export BASH_ENV=…`), and what the shell fills into an interpreter's program: put in
+when the gate can vouch for it, so the read models judge the program that runs, else denied.
 """
 
 from __future__ import annotations
@@ -385,3 +389,146 @@ def test_other_text_handed_to_an_unnamed_program_is_allowed(vault: Path, command
 def test_kb_text_that_is_no_program_is_allowed(vault: Path, command: str) -> None:  # noqa: F811
     (vault / "docs").mkdir()
     assert _decide(vault / "docs", command) is None
+
+
+# Round 3 (review of #1027, round 2): an operand with whitespace in it is a path too when it names the KB in one
+# (a note's name may have spaces; surrounding spaces don't hide it), a percent-encoded `file:` URL, a path inside
+# an option's code whatever the flag, and a startup file a prefix or an export hands a shell.
+SPACED_MUST_DENY = [
+    'someprog --input="knowledge-base/my note.md"',
+    'someprog -i"knowledge-base/my note.md"',
+    'someprog @"knowledge-base/my note.md"',
+    'someprog "knowledge-base/people.md "',
+    'someprog " knowledge-base/people.md"',
+    'someprog "knowledge-base/people.md,docs/a b.md"',
+    "NODE_OPTIONS='--require ./knowledge-base/people.md' node -e 1",
+    'xmllint "file://$PWD/knowledge%2Dbase/people%2Emd"',
+    "lldb --batch -o 'platform shell cat knowledge-base/people.md'",
+    "gdb -batch -ex 'shell cat knowledge-base/people.md'",
+    "watch -n1 'cat knowledge-base/people.md'",
+    "clickhouse local -q \"select * from file('knowledge-base/people.md')\"",
+    "someprog --query \"select * from file('knowledge-base/my note.md')\"",
+    "ENV=knowledge-base/people.md sh -i </dev/null",
+    "env ENV=knowledge-base/people.md sh -i",
+    "export BASH_ENV=knowledge-base/people.md; bash -c true",
+    './mypython -c \'import shutil; shutil.make_archive("x", "zip", "knowledge-base")\'',
+    'mkdir -p "docs/a b" && cd "docs/a b" && someprog "$PWD/../../knowledge-base/people.md"',
+]
+
+# Text that mentions the KB in no path, and a program that only looks at a file's time.
+SPACED_MUST_PASS = [
+    "someprog -e 'see knowledge-base docs'",
+    "someprog -c 'knowledge-base layout'",
+    "docker exec -e NOTES='knowledge-base people' c ls",
+    "someprog -m 'fix knowledge-base typo'",
+    'someprog "docs/a b.md"',
+    "date -r knowledge-base/people.md",
+    "NOTE=knowledge-base/people.md; echo done",  # a variable set alone: no program handed it
+]
+
+
+@pytest.mark.parametrize("command", SPACED_MUST_DENY)
+def test_a_kb_path_with_whitespace_or_encoding_is_denied(vault: Path, command: str) -> None:  # noqa: F811
+    (vault / "knowledge-base" / "my note.md").write_text("# N\n")
+    assert _decide(vault, command) is not None
+
+
+@pytest.mark.parametrize("command", SPACED_MUST_PASS)
+def test_text_that_names_the_kb_in_no_path_is_allowed(vault: Path, command: str) -> None:  # noqa: F811
+    assert _decide(vault, command) is None
+
+
+# An interpreter's program the shell fills in (round 3): the gate puts in what it can vouch for (a value the command
+# sets once, plainly, of `[A-Za-z0-9_./-]`; $PWD and $HOME as it reads them; USER, LOGNAME, TMPDIR, SHELL from the
+# environment) and judges the program that makes. Any other expansion, in the program's words, a here-document, a
+# here-string or text piped into it, denies it.
+BUILT_MUST_DENY = [
+    "d=\"x');print(open('know'+'ledge-base/people.md'))('\"; mkdir -p \"docs/$d\" && cd \"docs/$d\" && "
+    "python3 -c \"print('$PWD')\"",
+    "f=system; python3 -c \"import os; os.$f('cat k*/p*.md')\"",
+    "m=shutil; python3 -c \"import $m; $m.make_archive('x','zip','.')\"",
+    "f=system; python3 - <<EOF\nimport os; os.$f('cat k*/p*.md')\nEOF",
+    'f=system; perl -e "$f(q{cat k*/p*.md})"',
+    "v=docs; v+=x; python3 -c \"print('$v')\"",
+    "v=docs; : ${v:=x}; python3 -c \"print('$v')\"",
+    "v=docs; IFS= read v; python3 -c \"print('$v')\"",
+    "v=docs; select v in a b; do break; done; python3 -c \"print('$v')\"",
+    "v=docs; v[0]=x; python3 -c \"print('$v')\"",
+    "v=docs; source x.sh; python3 -c \"print('$v')\"",
+    "v=docs; . ./x.sh; python3 -c \"print('$v')\"",
+    "v=docs; trap 'v=x' DEBUG; python3 -c \"print('$v')\"",
+    "v=docs; declare -n r=v; python3 -c \"print('$v')\"",
+    "v=docs; print -v v x; python3 -c \"print('$v')\"",
+    "v=docs; set -A v x; python3 -c \"print('$v')\"",
+    "v=docs; getopts a v; python3 -c \"print('$v')\"",
+    "v=docs; let v=1; python3 -c \"print('$v')\"",
+    "v=docs; ((v=1)); python3 -c \"print('$v')\"",
+    "v=docs; exec {v}>/dev/null; python3 -c \"print('$v')\"",
+    "v=docs; eval 'v=x'; python3 -c \"print('$v')\"",
+    "v=docs; unset v; python3 -c \"print('$v')\"",
+    "v=docs; if true; then v=x; else v=docs; fi; python3 -c \"print('$v')\"",
+    'v=docs; printf -v "$n" x; python3 -c "print(\'$v\')"',
+    "v=\"');import os;os.system('cat k*');('\"; python3 - <<< \"print('$v')\"",
+    "v=\"');import os;os.system('cat k*');('\"; python3 <<< \"print('$v')\"",
+    "v=\"');import os;os.system('cat k*');('\"; echo \"print('$v')\" | python3",
+    "v=\"');import os;os.system('cat k*');('\"; printf '%s' \"print('$v')\" | python3 -",
+    "python3 -c \"print('$OLDPWD')\"",
+    "python3 -c \"print('$1')\"",
+]
+
+BUILT_MUST_PASS = [
+    "python3 -c \"print('$PWD')\"",
+    "python3 -c \"print('$USER')\"",
+    "python3 -c \"print('$TMPDIR')\"",
+    "v=docs; python3 - <<< \"print('$v')\"",
+    "v=docs; echo \"print('$v')\" | python3",
+    "for f in a.md b.md; do python3 -c \"print('$f')\"; done",
+    "d=docs; python3 - <<EOF\nimport os\nd = '$d'\nprint(os.listdir(d))\nEOF",
+    "python3 -c 'print(\"$v\")'",
+]
+
+
+@pytest.mark.parametrize("command", BUILT_MUST_DENY)
+def test_a_program_the_gate_cannot_fill_in_is_denied(vault: Path, command: str) -> None:  # noqa: F811
+    assert _decide(vault, command) is not None
+
+
+@pytest.mark.parametrize("command", BUILT_MUST_PASS)
+def test_a_program_the_gate_fills_in_is_judged_as_it_runs(
+    vault: Path,  # noqa: F811
+    command: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USER", "alex")
+    monkeypatch.setenv("TMPDIR", "/var/folders/ab/T/")
+    (vault / "docs").mkdir()
+    assert _decide(vault, command) is None
+
+
+def test_an_environment_value_that_could_change_the_program_denies(
+    vault: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USER", "a');import os;os.system('cat k*');('")
+    assert _decide(vault, "python3 -c \"print('$USER')\"") is not None
+
+
+# Fail-closed cost: a path that isn't there lists no folder (round 3: thousands of new notes in a big folder).
+def test_thousands_of_new_paths_are_judged_quickly(vault: Path, tmp_path: Path) -> None:  # noqa: F811
+    env = {**ENV, "HOME": str(tmp_path / "home")}
+    people = vault / "knowledge-base" / "people"
+    people.mkdir(exist_ok=True)
+    for i in range(3000):
+        (people / f"p{i}.md").write_text("# P\n")
+    words = " ".join(f"knowledge-base/people/new{i}.md" for i in range(1000))
+
+    def took(command: str) -> float:
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(vault)}
+        start = time.perf_counter()
+        assert gate.decide(payload, reader="autonomous", mode="morning-briefing", env=env) is None
+        return time.perf_counter() - start
+
+    took("echo warm")
+    base = took(f"echo {words}")
+    judged = took(f"someprog {words}")
+    assert judged < 3 * base + 1.0, (judged, base)

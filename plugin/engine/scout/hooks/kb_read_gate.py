@@ -1143,10 +1143,12 @@ def _decide_bash(
             return hook_paths.TOO_MANY
         for one in targets:
             here = paths.resolve_path(one)
-            if not is_kb_path(fold(str(here))):
-                continue  # no KB folder on its way: skip the vault check, which lists a folder per name
+            if not is_kb_path(fold(str(here))) or not os.path.lexists(here):
+                # No KB folder on its way, or nothing there (a file it may make): skip the vault check, which
+                # lists each folder on the way (thousands of new names in a big folder: review of #1027, round 2).
+                continue
             rel = _vault_rel(vault, here)
-            if rel is not None and rel != "." and is_kb_path(rel) and os.path.lexists(here):
+            if rel is not None and rel != "." and is_kb_path(rel):
                 return KB_READ
         return None
 
