@@ -117,6 +117,9 @@ struct ActionItemRow: View {
         self.open = open
     }
 
+    @Environment(\.openKBNote) private var openKBNote
+    @Environment(\.openCrossRef) private var openCrossRef
+    @Environment(\.openURL) private var openURL
     @State private var hovered = false
     @Environment(\.rowAgentID) private var rowAgentID
     @Environment(\.rowAgentCanReturnFocus) private var canReturnAgentFocus
@@ -260,17 +263,48 @@ struct ActionItemRow: View {
             if !chips.isEmpty {
                 FlowLayout(spacing: 6, lineSpacing: 6) {
                     ForEach(chips) { chip in
-                        // One Text, the glyph in it as the prototype's `.ref` has it: a row builds no
-                        // symbol image per chip.
-                        Text("\(Self.glyph(for: chip)) \(Self.referenceLabel(for: chip))")
-                            .dsTag()
-                            .help(chip.links.map(\.label).joined(separator: ", "))
+                        referenceChip(chip)
                     }
                 }
                 .padding(.top, 8)
             }
             meta
                 .padding(.top, 8)
+        }
+    }
+
+    /// A chip opens what it names on a click. It is no Tab stop: the row is one stop, and the keyboard reaches
+    /// the same references on the action item's page.
+    @ViewBuilder
+    private func referenceChip(_ chip: TaskChip) -> some View {
+        referenceChipControl(chip).dsContainerItem()
+    }
+
+    @ViewBuilder
+    private func referenceChipControl(_ chip: TaskChip) -> some View {
+        let label = Text("\(Self.glyph(for: chip)) \(Self.referenceLabel(for: chip))").dsTag()
+        if selection != nil {
+            label
+        } else if case .note(let path) = chip.inApp, let openKBNote {
+            Button { openKBNote(path) } label: { label }
+                .buttonStyle(.plainHit).help("Open \(path)")
+        } else if case .task(let tag) = chip.inApp, let openCrossRef {
+            Button { openCrossRef(tag) } label: { label }
+                .buttonStyle(.plainHit).help("Open #\(tag)")
+        } else if chip.links.count > 1 {
+            Menu {
+                ForEach(chip.links) { link in
+                    Button(link.label) { openURL(link.url) }
+                }
+            } label: { label }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        } else if let url = chip.links.first?.url ?? Self.referenceURL(for: chip) {
+            Button { openURL(url) } label: { label }
+                .buttonStyle(.plainHit).help(url.absoluteString)
+        } else {
+            label
         }
     }
 

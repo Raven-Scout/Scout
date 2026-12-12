@@ -1,2 +1,4 @@
 - A Prep link written with an escaped pipe opens its meeting, and older Meetings tables (a time zone in the Time header, an RSVP column, no Prep column, status marks such as a check mark) are read.
 - Daily Briefing rows and the agent bar follow the prototype's layout.
+- A Daily Briefing row shows the blue keyboard outline when you reach it by keyboard, not after a mouse click.
+- A reference chip on a Daily Briefing row opens what it names on a click; a chip that groups several links opens a menu of them.

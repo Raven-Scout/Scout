@@ -174,6 +174,15 @@ extension ActionItemRowTests {
         }
     }
 
+    @Test func referencesExposeButtonsButPlainTextDoesNot() async throws {
+        let nodes = try await rowNodes([:], body: "\n  - Refs: https://github.com/example-org/repo/pull/12 · https://example.com/review · a link")
+        let buttons = nodes.filter { $0.role == "AXButton" }.map(\.label)
+        for label in ["⑂ 1 PR", "⑂ example-org/repo", "↗ example.com"] {
+            #expect(buttons.contains(label))
+        }
+        #expect(!buttons.contains("· a link"))
+    }
+
     @Test func quickActionsKeepTheirAccessibleLabels() async throws {
         let nodes = try await rowNodes([:])
         for label in ["Mark done: Review the draft", "Snooze: Review the draft", "Copy this action item", "Start an agent session"] {

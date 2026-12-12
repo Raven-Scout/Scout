@@ -52,6 +52,9 @@ struct ActionItemsView: View {
     /// The keyboard-current row (#50) and the list's own focus, which the
     /// arrow keys need. See `ActionItemsKeyboardContext`.
     @State var cursorTaskID: UUID?
+    /// False from a mouse click on a row until a key moves the cursor or the list loses the keys: the click
+    /// keeps its position for the next arrow key without drawing the keyboard ring.
+    @State private var keyboardCursorVisible = true
     @State var navigableRows: [ActionItemsKeyboardContext.Row] = []
     @State private var commentEditorFocused = false
     /// One floating row launcher for the whole list, including archive groups and other sections.
@@ -309,6 +312,7 @@ struct ActionItemsView: View {
         // One way to open a note from the Daily Briefing (decision 2): every note link under the list page
         // (rows, the rail, Board cards, Workstreams) opens on the page stack, through `openNote`; only the
         // note page's "Open in Knowledge Base" goes to that tab.
+        .environment(\.openCrossRef, StableAction(owner: "daily briefing") { openCrossRef($0) })
         .environment(\.openKBNote, StableAction(owner: "daily briefing") { openNote($0) })
         // ⌘F focuses the header's search field, only while the list shows.
         .background {
@@ -507,7 +511,10 @@ struct ActionItemsView: View {
                 .keyboardListNavigation(
                     when: listOwnsKeys,
                     ids: { navigableRows.map(\.id) },
-                    selection: $cursorTaskID,
+                    selection: Binding(get: { cursorTaskID }, set: {
+                        keyboardCursorVisible = true
+                        cursorTaskID = $0
+                    }),
                     announce: { id in
                         navigableRows.first { $0.id == id }.map { ActionItemsParser.plainSubject($0.subject) }
                     }
@@ -538,6 +545,8 @@ struct ActionItemsView: View {
                 // Only when nothing holds the keys (the app just opened):
                 // arriving from the sidebar leaves them there.
                 .dsFocusOnAppear($listFocused)
+                // The next arrival is by keyboard unless a click says otherwise.
+                .onChange(of: listFocused) { _, focused in if !focused { keyboardCursorVisible = true } }
                 .environment(\.rowAgentID, $rowAgentID)
                 .environment(\.rowAgentCanReturnFocus, { stack.top == nil && viewMode == .list })
                 // One trailing overlay, outside the list's existing focus and key modifiers. Its anchor
@@ -559,11 +568,14 @@ struct ActionItemsView: View {
     private var keyboardContext: ActionItemsKeyboardContext {
         ActionItemsKeyboardContext(
             cursorID: cursorTaskID,
-            ringID: KeyboardListNavigation.ringed(cursorTaskID, in: navigableRows.map(\.id)),
+            // Arriving by Tab still rings the current or first row (UI audit T4: no silent Tab stop).
+            ringID: keyboardCursorVisible
+                ? KeyboardListNavigation.ringed(cursorTaskID, in: navigableRows.map(\.id)) : nil,
             // Under a page the list's cursor row keeps its Done, but not ⌘↵: that is the page's comment box's.
             commitKeyFree: stack.top == nil && rowAgentID == nil && !commentEditorFocused && !searchFocused,
             openRequest: openRequest,
             focusCard: StableAction { id in
+                keyboardCursorVisible = false
                 clickFocus.clicked(id, setCursor: { cursorTaskID = $0 }, focusList: { listFocused = true })
             })
     }

@@ -10,8 +10,9 @@ import SwiftUI
 struct ActionItemsKeyboardContext: Equatable {
     /// The keyboard-current row.
     var cursorID: UUID?
-    /// The row the focus ring marks while the list has the keys: the current
-    /// one, else the first, where ↓ starts (`KeyboardListNavigation.ringed`).
+    /// The row the focus ring marks while the list has the keys: the current one, else the first, where ↓
+    /// starts (`KeyboardListNavigation.ringed`). Nil after a mouse click put the cursor there, until a key
+    /// moves it or the list loses the keys: a click is not keyboard navigation and draws no ring.
     var ringID: UUID?
     /// False while a comment editor has focus (⌘↵ is then its Send or Save,
     /// so Done doesn't bind it too), the search field does, or a page is over
