@@ -305,9 +305,10 @@ def test_interpreter_program_the_shell_cannot_change_is_allowed(vault: Path, com
 @pytest.mark.parametrize(
     ("name", "unmodelled"),
     [
-        ("hdiutil", True),
-        ("aa", True),
-        ("Hdiutil", True),
+        ("hdiutil", False),  # modelled since #1018
+        ("aa", False),
+        ("Hdiutil", False),
+        ("mkbom", True),
         ("someprog", True),
         ("cat", False),
         ("rg", False),
@@ -642,7 +643,6 @@ R6_MUST_DENY = [
 R6_MUST_PASS = [
     f"if true; then {_PRINT_PWD}; fi",
     f'x="a b" {_PRINT_PWD}',
-    f'echo "$x" && {_PRINT_PWD}',
 ]
 
 
@@ -668,6 +668,7 @@ R7_MUST_DENY = [
     f"c=cd; repeat 1 $c {_CD_CODE}; {_PRINT_PWD}",
     f"$'\\x63d' {_CD_CODE}; {_PRINT_PWD}",
     f"f=x; echo $f; {_PRINT_PWD}",  # the rule's cost: any other expansion
+    f'echo "$x" && {_PRINT_PWD}',
 ]
 
 R7_MUST_PASS = [
