@@ -452,6 +452,11 @@ MUST_DENY += [
     ("hdiutil makehybrid -plisti? < p.plist", "", False),
     ("cat p.plist | hdiutil makehybrid $o", "", False),
     ("hdiutil makehybrid $o <<< x", "", False),
+    ("o=-plistin; exec < p.plist; hdiutil makehybrid $o", "", False),  # stdin fed in another statement
+    ("while :; do hdiutil makehybrid $o; break; done < p.plist", "", False),
+    ("{ :; hdiutil makehybrid $o; } < p.plist", "", False),
+    ("cat p.plist | { :; hdiutil makehybrid $o; }", "", False),
+    ("f(){ hdiutil makehybrid $o; }; f < p.plist", "", False),
     ("a=@list; jar cf ../x.jar $a", "", False),
     ("jar cf ../x.jar $(cat l)", "", False),
     ("jar cf ../x.jar {@list,}", "", False),

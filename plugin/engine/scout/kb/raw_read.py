@@ -2340,7 +2340,7 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
     here = posixpath.normpath(cwd) if cwd else None
     for statement in _STATEMENTS.split(command):
         upstream_kb = False
-        for at, piece in enumerate(_PIPE.split(statement)):
+        for piece in _PIPE.split(statement):
             for segment in _SEGMENTS.split(piece):
                 raw = segment.split()
                 if raw and raw[0].rsplit("/", 1)[-1] == "scoutctl":
@@ -2402,8 +2402,10 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True  # `a=@list; jar cf x.jar $a`: a word the shell builds may be an @argfile
                     if tool_name == "hdiutil" and any(w.lower() == "-plistin" for w in _plain_args(tool_args)):
                         return True  # `hdiutil makehybrid -plistin < p.plist`: its source is in a plist, unseen here
-                    if tool_name == "hdiutil" and (at > 0 or "<" in statement) and _EXPANDS.search(piece):
-                        return True  # `o=-plistin; hdiutil makehybrid $o < p.plist`: a built word may be -plistin
+                    if tool_name == "hdiutil" and ("<" in command or "|" in command) and _EXPANDS.search(piece):
+                        # `o=-plistin; hdiutil makehybrid $o < p.plist`: a built word may be -plistin. Stdin may be
+                        # fed from another statement (`exec < p`, `{ …; } < p`, `f < p`), so the whole command counts.
+                        return True
                     if tool_name == "aa" and aa_unknown_option(_plain_args(tool_args)):
                         return True  # `aa archive -src -d -D . …`: an option it may take a value with, unknown here
                     _inputs, lists = _archive_inputs(tool_name, tool_args)
