@@ -4835,23 +4835,24 @@ def _arith_facts(text: str) -> _Facts:
                 risky = risky or _forms_path(parts)
 
     words = _shell_words(shell)
+    # The words env takes before the program it runs, its assignments among them, however env is reached
+    # (`env 'PS4=…' bash`, `exec /usr/bin/env -u X 'PS4=…' bash`, `timeout 5 \env …`; round 7 of #1017).
+    env_words: set[int] = set()
+    plain = [w for _at, w in words]
+    for start in range(len(plain)):
+        if start and plain[start - 1] not in _COMMAND_START_WORDS:
+            continue
+        end, runners = _program_at(plain, start)
+        for j, after in zip(runners, [*runners[1:], end], strict=False):  # no runners: [] and [end]
+            if _runner_name(plain[j]) == "env":
+                env_words.update(range(j + 1, after))
     head = True
     command = ""
-    env_args = False  # `env 'PS4=…' bash`: env's assignments come before the program it runs
-    env_value = False  # `env -u X 'PS4=…' bash`: the word after `-u` is the option's, not the program
     for k, (_at, word) in enumerate(words):
         assign = _ASSIGN_WORD.match(word)
         if head and assign is None:
             command = _plain_words(word)
-            env_args = command == "env"
-            env_value = False
-        elif not head and command == "env" and env_args and assign is None and _quoted_assignment(word) is None:
-            if env_value:
-                env_value = False
-            else:
-                bare = _bare_word(word) or ""
-                env_args = bare.startswith("-")
-                env_value = env_args and _takes_value(bare, "env")
+        env_args = k in env_words
         if assign is not None:
             judge(re.match(r"[A-Za-z_][A-Za-z0-9_]*", word)[0], word[assign.end() :])  # type: ignore[index]
         elif not head and (command in _DECLARERS or env_args) and re.search(r"[\\'\"]", word):
@@ -5047,9 +5048,52 @@ _PREFIX_VALUES = {
     "nice": ("n", ("--adjustment",)),
     "exec": ("a", ()),
     "time": ("fo", ("--format", "--output")),
+    "timeout": ("sk", ("--signal", "--kill-after")),
+    "caffeinate": ("tw", ()),
+    "sudo": ("ugCDhprtTUR", ("--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--role")),
+    "stdbuf": ("ioe", ("--input", "--output", "--error")),
+    "xargs": ("IndLPsEa", ("--max-args", "--max-lines", "--max-procs", "--max-chars", "--delimiter", "--arg-file")),
 }
+# The programs that run the words after their options as a command, so a program reached through them is still the
+# command's program (`exec env …`, `timeout 5 env …`, `sudo env …`; round 7 of #1017), and how many words each takes
+# before that program besides options (`timeout`'s duration).
+_RUNNERS = dict.fromkeys(_PROGRAM_PREFIXES | {"caffeinate", "sudo", "stdbuf", "xargs"}, 0) | {"timeout": 1}
 # A shell's name: bash, zsh and their versioned names (`bash5`, `zsh-5.9`), and sh, dash and ksh (round 6).
 _SHELL_NAME = re.compile(r"(?:bash|zsh)[\w.+-]*|(?:da|k)?sh(?:[\d.-][\w.-]*)?")
+
+
+def _program_at(words: list[str], k: int) -> tuple[int, list[int]]:
+    """For a command whose first word is ``words[k]``, the index of the program it runs: past assignments and
+    :data:`_RUNNERS`, each named by path or escaped (``/usr/bin/env``, ``\\env``), with their options and the
+    options' values (``env -u X``, ``nice -n 5``, ``timeout -s KILL 5``) and env's assignments (``env 'PS4=…'``).
+    And the index of each runner it passed: ``exec env 'PS4=…' bash`` runs bash, through exec at k and env at
+    k + 1 (round 7 of #1017). A word built as the command runs (``env $o bash``) ends the walk there."""
+    runners: list[int] = []
+    runner, value, positional = "", False, 0
+    i = k
+    while i < len(words):
+        word = words[i]
+        if word in _COMMAND_START or word in ("<", ">"):
+            break
+        bare = _bare_word(word)
+        if value:
+            value = False
+        elif _ASSIGN_WORD.match(word) or (runner == "env" and _quoted_assignment(word) is not None):
+            pass
+        elif bare is None:
+            break
+        elif runner and bare.startswith("-"):
+            value = bare != "--" and _takes_value(bare, runner)
+        elif positional:
+            positional -= 1
+        elif _runner_name(word) in _RUNNERS:
+            runner = _runner_name(word)
+            positional = _RUNNERS[runner]
+            runners.append(i)
+        else:
+            break
+        i += 1
+    return i, runners
 
 
 def _takes_value(bare: str, prefix: str) -> bool:
@@ -5104,19 +5148,15 @@ def _env_unplaced(texts: list[str]) -> bool:
     """Whether some ``env`` has a word before its program the gate can't place (round 6 of #1017): one built as the
     command runs (``env $o 'PS4=…' bash``), or a ``-S``/``--split-string`` value env splits into assignments and a
     program that may expand, start a shell or set a name it reads (:func:`_split_unplaced`:
-    ``env -S 'PS4=… bash -xc :'``). Either may set a prompt or PROMPT_COMMAND unseen."""
+    ``env -S 'PS4=… bash -xc :'``). Either may set a prompt or PROMPT_COMMAND unseen. env counts however the command
+    reaches it (:func:`_program_at`: ``exec /usr/bin/env -S '…'``, ``timeout 5 \\env $o …``; round 7)."""
     for text in texts:
         words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
-        start = True
-        for k, word in enumerate(words):
-            if word in _COMMAND_START_WORDS:
-                start = True
-                continue
-            if not start or _ASSIGN_WORD.match(word):
-                continue
-            start = False
-            if _bare_word(word) != "env":
-                continue
+        envs: set[int] = set()
+        for start in range(len(words)):
+            if not start or words[start - 1] in _COMMAND_START_WORDS:
+                envs.update(j for j in _program_at(words, start)[1] if _runner_name(words[j]) == "env")
+        for k in sorted(envs):
             value = split = False
             for w in words[k + 1 :]:
                 if w in _COMMAND_START or w in ("<", ">"):
@@ -5150,9 +5190,10 @@ _SHELL_VALUE_OPTIONS = frozenset(("--rcfile", "--init-file"))
 def _interactive_args(args: list[str]) -> tuple[bool, bool]:
     """Whether a shell's arguments ``args`` make it interactive: ``-i``, alone or in a cluster (``-xi``),
     ``--interactive`` or zsh's ``-o interactive``; or an option built as the command runs (``bash $o``). And whether
-    they give it ``-c`` (alone or in a cluster: ``-ic``), so it runs that string, with no prompt shown."""
+    they give it ``-c`` (alone or in a cluster: ``-ic``), so it runs that string, with no prompt shown, and no
+    startup file of their own: ``bash --rcfile /dev/stdin -i -c ':' <<< '…'`` runs its input first (round 7)."""
     previous = ""
-    interactive = string = False
+    interactive = string = rcfile = False
     for word in args:
         if word in _COMMAND_START or word in ("<", ">"):
             break
@@ -5168,11 +5209,13 @@ def _interactive_args(args: list[str]) -> tuple[bool, bool]:
             break
         elif bare == "--interactive":
             interactive = True
+        elif bare.startswith(tuple(_SHELL_VALUE_OPTIONS)):
+            rcfile = True
         elif re.fullmatch(r"-[A-Za-z]+", bare):
             interactive = interactive or "i" in bare[1:]
             string = string or "c" in bare[1:]
         previous = bare
-    return interactive, string
+    return interactive, string and not rcfile
 
 
 def _interactive_fed(texts: list[str]) -> bool:
@@ -5180,38 +5223,27 @@ def _interactive_fed(texts: list[str]) -> bool:
     command's input: a here-string, a here-document, a redirect from a file or a pipe (round 5 of #1017). Such a
     shell runs PROMPT_COMMAND, its prompts and zsh's precmd and preexec hooks around each command it reads, which
     the gate never sees; nothing in a run needs one. Over every text the walk read: ``bash -c 'bash -i' <<< …``
-    feeds the inner shell. A shell given ``-c`` runs that string with no prompt, so it is not one (round 6): bash
-    and zsh always, sh, dash and ksh unless the command names ``ENV``, the file they read first when interactive."""
+    feeds the inner shell. A shell given ``-c`` runs that string with no prompt, so it is not one (round 6), unless
+    it is given a startup file it reads first: ``--rcfile``/``--init-file`` (:func:`_interactive_args`), or a value
+    of ``ENV`` (sh, dash, ksh), ``ZDOTDIR`` (zsh) or ``HOME`` (bash, zsh) set anywhere in the command (round 7).
+    The shell is found past any :data:`_RUNNERS` (:func:`_program_at`: ``timeout 5 bash -i``)."""
     interactive = fed = False
-    env_named = any("ENV" in re.sub(r"[\\'\"]", "", _ansi_c(text)) for text in texts)
+    startup = any(
+        re.search(r"(?<![\w$])(?:ENV|ZDOTDIR|HOME)\+?=", re.sub(r"[\\'\"]", "", _ansi_c(text))) for text in texts
+    )
     for text in texts:
         words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
         for k, word in enumerate(words):
             if word == "<" or (word == "|" and "|" not in (words[k - 1 : k] + words[k + 1 : k + 2])):
                 fed = True
-        start, prefix, value = True, "", False
-        for k, word in enumerate(words):
-            if word in _COMMAND_START_WORDS:
-                start, prefix, value = True, "", False
+        for start in range(len(words)):
+            if start and words[start - 1] not in _COMMAND_START_WORDS:
                 continue
-            if not start:
-                continue
-            bare = _bare_word(word) or ""
-            if value:  # `env -u X bash -i`, `nice -n 5 bash -i`: the option's value
-                value = False
-                continue
-            if _ASSIGN_WORD.match(word) or bare in _PROGRAM_PREFIXES or (prefix and bare.startswith("-")):
-                if bare in _PROGRAM_PREFIXES:
-                    prefix = bare
-                elif prefix and bare.startswith("-"):
-                    value = _takes_value(bare, prefix)
-                continue
-            start = False
-            name = os.path.basename(bare)
-            if not _SHELL_NAME.fullmatch(name):
+            k = _program_at(words, start)[0]
+            if k >= len(words) or not _SHELL_NAME.fullmatch(_runner_name(words[k])):
                 continue
             is_interactive, string = _interactive_args(words[k + 1 :])
-            if is_interactive and not (string and (name.startswith(("bash", "zsh")) or not env_named)):
+            if is_interactive and (not string or startup):
                 interactive = True
     return interactive and fed
 

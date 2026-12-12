@@ -209,6 +209,20 @@ SINKS = [
     "env --split-string='PS4=x bash -xc :'",
     "env -S 'PROMPT_COMMAND=date' bash -xc ':'",
     "env -S'bash -xc :' x",
+    # review round 7: env reached by its path, escaped, or through a runner (exec, timeout, nice, sudo, …)
+    f"/usr/bin/env 'PS4=$({READ})' bash -xc ':'",
+    f"/usr/bin/env -u X 'PS4=$({READ})' bash -xc ':'",
+    f"\\env 'PS4=$({READ})' bash -xc ':'",
+    f"exec env 'PS4=$({READ})' bash -xc ':'",
+    f"timeout 5 env 'PS4=$({READ})' bash -xc ':'",
+    f"timeout -s KILL 5 env 'PS4=$({READ})' bash -xc ':'",
+    f"nice -n 5 env 'PS4=$({READ})' bash -xc ':'",
+    f"caffeinate env 'PS4=$({READ})' bash -xc ':'",
+    f"sudo env 'PS4=$({READ})' bash -xc ':'",
+    f"stdbuf -oL env 'PS4=$({READ})' bash -xc ':'",
+    f"x='$({READ})'; exec env \"PS4=$x\" bash -xc ':'",
+    "/usr/bin/env -S 'PS4=x bash -xc :'",
+    "exec env -S 'PS4=x bash -xc :'",
 ]
 
 
@@ -238,6 +252,16 @@ INTERACTIVE = [
     "env -S 'FOO=1' bash -i <<< ':'",
     "/opt/homebrew/bin/zsh-5.9 -i <<< ':'",
     "ENV=f sh -i -c ':' <<< x",
+    # review round 7: a -c shell given a startup file (its own input, or one set by name), and runners before a shell
+    f"bash --rcfile /dev/stdin -i -c ':' <<< '{READ}'",
+    f"bash --init-file /dev/stdin -ic ':' <<< '{READ}'",
+    f"bash --rcfile /dev/stdin -i -c ':' <<'EOF'\n{READ}\nEOF",
+    f"printf '%s' '{READ}' | bash --rcfile /dev/stdin -i -c ':'",
+    f"bash --rcfile /dev/fd/3 -i -c ':' 3<<< '{READ}'",
+    "ZDOTDIR=./zd zsh -i -c ':' <<< x",
+    "export ENV=/dev/stdin; sh -i -c ':' <<< x",
+    "timeout 5 bash -i <<< ':'",
+    "sudo -u nobody bash -i <<< ':'",
 ]
 
 
@@ -290,6 +314,12 @@ OTHER_RULES = [
     f"env -iu X 'PS4=$({READ})' bash -xc ':'",
     f"env -S 'PS4=$({READ}) bash -xc :'",
     f"env $o 'PS4=$({READ})' bash -xc ':'",
+    # review round 7: a PROMPT_COMMAND env sets through a runner is walked like a trap's command, HOME set for a
+    # -c shell is the HOME rule's, and a word built at run time after a runner is the dynamic-word rule's
+    f"exec env 'PROMPT_COMMAND={READ}' bash -i",
+    f"timeout 5 env 'PROMPT_COMMAND={READ}' bash -i",
+    "HOME=. bash -i -c ':' <<< x",
+    f"exec /usr/bin/env $o 'PS4=$({READ})' bash -xc ':'",
 ]
 
 
@@ -376,6 +406,15 @@ ALLOWED = [
     "env -uS ls docs",
     "sha256sum docs/a.md < docs/a.md",
     "shasum -a 256 < docs/a.md",
+    # review round 7: env and shells reached through runners, with nothing to hide; HOME read, not set
+    "/usr/bin/env FOO=1 ls docs",
+    "exec env FOO=1 ls docs",
+    "timeout 5 env LC_ALL=C sort docs/a.md",
+    "/usr/bin/env python3 -c 'print(1)'",
+    "timeout 5 bash -c 'echo hi' <<< x",
+    "nice -n 5 make test",
+    "xargs -n 1 echo < docs/a.md",
+    "echo $HOME; grep x docs/a.md | bash -i -c 'echo hi'",
 ]
 
 
