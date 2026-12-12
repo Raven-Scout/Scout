@@ -912,7 +912,9 @@ def _plain_only(name: str) -> bool:
     for body, _expands in _STATE["bodies"]:
         if body:
             text = text.replace(body, "\n")
-    ok = _OPAQUE_SETS.search(text) is None
+    # `${v:=…}`, `"${v:=…}"`, `${v[0]:=…}`, zsh's `${v::=…}`: sets it, quoted or not (review of #1027, round 3).
+    assigns = re.compile(rf"\$\{{{re.escape(name)}(?:\[[^\]]*\])?:{{0,2}}=")
+    ok = _OPAQUE_SETS.search(text) is None and assigns.search(_STATE["command"]) is None
     if ok:
         prose = [(a, b) for a, b, content in _quoted_contents(text) if content.strip() != name]
         sets = 0
@@ -937,10 +939,26 @@ def _plain_only(name: str) -> bool:
     return ok
 
 
+# What moves the shell to a folder the gate doesn't follow, or makes $PWD the physical path (review of #1027, round
+# 3): `builtin cd`, `command cd`, pushd/popd, `cd -P`, `set -P`, `set -o physical`, zsh's chase options, CDPATH, an
+# alias, and a `cd` in a command that defines a function (its body's `cd` runs where it is called).
+_PWD_UNFOLLOWED = re.compile(
+    r"\b(?:builtin|command)\s+(?:-\S+\s+)*(?:cd|pushd|popd|chdir)\b|\b(?:pushd|popd|chdir|alias)\b"
+    r"|\bcd\s+(?:-\S*\s+)*-[A-Za-z]*P|\bset\s+(?:[-+]\S+\s+)*-[A-Za-z]*P\b|\bset\s+[-+]o\s+physical"
+    r"|\b(?:setopt|unsetopt)\b[^;&|\n]*(?:chase|cdable|auto_?cd)|CDPATH",
+    re.IGNORECASE,
+)
+_DEFINES_FUNCTION = re.compile(r"\bfunction\s+[\w.:-]+|[\w.:-]+\s*\(\s*\)\s*[{(]")
+
+
 def _pwd_value(cwd: str) -> str | None:
     """``$PWD`` where the command runs (``cwd`` as run_escape keeps it: "" is the session's), or None when the gate
-    can't tell (a `cd` to a path it can't work out)."""
+    can't tell: a `cd` to a path it can't work out, one it doesn't follow (_PWD_UNFOLLOWED, or a `cd` beside a
+    function definition), or a folder whose real path isn't a _SAFE_VALUE (a link to one named with code)."""
     if "$" in cwd or "`" in cwd or any(m in cwd for m in (MATCH, MATCH_FOLDER, MATCH_NAME, UNPLACED_CWD)):
+        return None
+    text = _STATE["command"]
+    if _PWD_UNFOLLOWED.search(text) or (_DEFINES_FUNCTION.search(text) and re.search(r"\bcd\b", text)):
         return None
     session = _STATE.get("session_cwd")
     if cwd.startswith("/"):
@@ -954,7 +972,8 @@ def _pwd_value(cwd: str) -> str | None:
         folder = posixpath.join(session, cwd)
     else:
         return None
-    return posixpath.normpath(folder)
+    folder = posixpath.normpath(folder)
+    return folder if _SAFE_VALUE.fullmatch(os.path.realpath(folder)) else None
 
 
 def _fill_values(name: str, cwd: str) -> list[str] | None:
@@ -1187,7 +1206,24 @@ def _script_word(word: str, cwd: str) -> bool:
 # file's `@` or a URL's `file://` (percent-decoded too), and a single-dash option's glued value (`-iFILE`).
 _OPERAND_SPLIT = re.compile(r"[=,:]")
 # Where a path inside text may end: a space, a quote, a bracket, an operator (`file('knowledge-base/x.md')`).
-_PATH_END = re.compile(r"[\s'\"()<>;|&,\[\]{}]")
+_PATH_END = re.compile(r"[\s'\"()<>;|&,\[\]{}\\]")
+# Options whose value is a message for people, not something a program opens (`-m 'see knowledge-base docs'`):
+# text with a space in it there names a path only in a path or a string of its own (_KB_IN_CODE). Any other
+# option's text is judged word by word (`-o 'platform shell zip -qr o.zip knowledge-base'`: review of #1027, r3).
+_MESSAGE_OPTIONS = frozenset({
+    "-m", "--message", "-message", "--title", "-title", "--body", "--subject", "--grep", "--description",
+    "--comment", "--note", "--notes", "--summary", "--text", "-subtitle", "--subtitle",
+})  # fmt: skip
+
+
+def _is_message(words: list[str], i: int) -> bool:
+    """Whether ``words[i]`` is a message option's value: after one (`-m TEXT`) or glued to one (`--title=TEXT`)."""
+    plain = _unshield(words[i])
+    if plain.partition("=")[0] in _MESSAGE_OPTIONS and "=" in plain:
+        return True
+    return i > 0 and _unshield(words[i - 1]) in _MESSAGE_OPTIONS
+
+
 # How many ends a path that starts at a KB name inside text is tried with (a note's name may have spaces in it).
 MAX_PATH_ENDS = 32
 
@@ -1208,21 +1244,21 @@ def _spelled_pieces(word: str) -> list[str]:
     return out
 
 
-def _operand_spellings(word: str) -> list[str]:
+def _operand_spellings(word: str, *, message: bool = False) -> list[str]:
     """The paths an operand of a program no read model covers may name: the word (its surrounding whitespace
     stripped), its pieces (_spelled_pieces), a single-dash option's glued value, and, for a piece that names
     the KB, each path that starts there: at the piece's start, at the KB name or at a `/~$.` before it, ending
     at the piece's end or at a place a path may end (_PATH_END: `-o 'platform shell cat knowledge-base/x.md'`,
     `"select * from file('knowledge-base/x.md')"`, `NODE_OPTIONS='--require ./knowledge-base/x.md'`). Text
-    with a space in it that names the KB in no path or string of its own (_KB_IN_CODE: `-m 'see knowledge-base
-    docs'`) is a message: the word alone."""
+    with a space in it handed to a message option (``message``: _MESSAGE_OPTIONS) that names the KB in no path or
+    string of its own (_KB_IN_CODE: `-m 'see knowledge-base docs'`) is a message: the word alone."""
     from scout.kb.program_reads import _KB_NAME
 
     plain = _unshield(word)
     whole = word.strip()
     out = [word, whole]
     spaced = re.search(r"\s", plain.strip()) is not None
-    if spaced and _KB_IN_CODE.search(plain.casefold()) is None:
+    if spaced and message and _KB_IN_CODE.search(plain.casefold()) is None:
         return [w for w in dict.fromkeys(out) if w and not w.startswith("-")]
     glued = [whole[2:].strip()] if re.match(r"-[^-]", whole) and len(whole) > 2 else []
     pieces = [*_spelled_pieces(whole), *(p for g in glued for p in [g, *_spelled_pieces(g)])]
@@ -3182,8 +3218,10 @@ def _kb_read(
             # each word, and each path it spells (_operand_spellings), is judged as a path it may read. One whose
             # only reads of a file are through some options (`date -f F`, not `date -r F`) has those judged.
             through = raw_read.option_reads(name, stripped.words[1:])
-            for word in stripped.words[1:] if through is None else through:
-                targets += [(_brace_superset(w), where, UNMODELLED) for w in _operand_spellings(word)]
+            args = stripped.words[1:]
+            for i, word in enumerate(args) if through is None else enumerate(through):
+                message = through is None and _is_message(args, i)
+                targets += [(_brace_superset(w), where, UNMODELLED) for w in _operand_spellings(word, message=message)]
         if (
             (unmodelled or script)
             and raw_read.program_name(name) not in raw_read._JUDGED_ELSEWHERE
@@ -10168,6 +10206,14 @@ def _segment_escape(
             bodies[i] = (text, bodies[i][1])
         _STATE["filled_strings"] = shielded
         try:
+            if filled or words_ is not words or strings_ is not strings or fed_ != fed:
+                # The program as it runs, through the escape and write checks too (`f=urlopen; …u.$f(…)`); the
+                # command as written went first, so its verdict keeps its own form.
+                found = _segment_checks(
+                    words_, literal_, segment, targets, literal_reads, strings_, fed_, cwd, oldpwd, depth, next_op
+                )
+                if found is not None:
+                    return found
             found = _segment_reads(
                 words_, literal_, segment, targets, literal_reads, strings_, fed_, cwd, oldpwd, depth
             )

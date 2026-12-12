@@ -417,10 +417,9 @@ SPACED_MUST_DENY = [
 
 # Text that mentions the KB in no path, and a program that only looks at a file's time.
 SPACED_MUST_PASS = [
-    "someprog -e 'see knowledge-base docs'",
-    "someprog -c 'knowledge-base layout'",
-    "docker exec -e NOTES='knowledge-base people' c ls",
     "someprog -m 'fix knowledge-base typo'",
+    "someprog --title='see knowledge-base docs'",
+    "someprog --grep 'knowledge-base notes'",
     'someprog "docs/a b.md"',
     "date -r knowledge-base/people.md",
     "NOTE=knowledge-base/people.md; echo done",  # a variable set alone: no program handed it
@@ -532,3 +531,59 @@ def test_thousands_of_new_paths_are_judged_quickly(vault: Path, tmp_path: Path) 
     base = took(f"echo {words}")
     judged = took(f"someprog {words}")
     assert judged < 3 * base + 1.0, (judged, base)
+
+
+# Round 4 (review of #1027, round 3). A: a default-assign expansion sets its name, quoted or subscripted. B: $PWD
+# after a `cd` the gate doesn't follow, or one that resolves links. C: option text that names the KB folder as a word
+# (not a message option's): each word is judged, so the KB folder there denies. Words that name the KB folder itself
+# are denied from where it is (the corpus has none from unmodelled programs).
+R4_MUST_DENY = [
+    "v=; : \"${v:=');import os;os.system('cat k*/p*.md');('}\"; python3 -c \"print('$v')\"",
+    "v=; : ${v[0]:=\"');import os;os.system('cat k*/p*.md');('\"}; python3 -c \"print('$v')\"",
+    "builtin cd docs/x && python3 -c \"print('$PWD')\"",
+    "command cd docs/x && python3 -c \"print('$PWD')\"",
+    'f(){ cd "$1"; }; f docs/x; python3 -c "print(\'$PWD\')"',
+    "pushd docs/x; python3 -c \"print('$PWD')\"",
+    "cd -P l && python3 -c \"print('$PWD')\"",
+    "set -P; cd l; python3 -c \"print('$PWD')\"",
+    "set -o physical; cd l; python3 -c \"print('$PWD')\"",
+    "cd l && cd -P . && python3 -c \"print('$PWD')\"",
+    "cd l && python3 -c \"print('$PWD')\"",  # a link to a folder named with code: its real path decides
+    "lldb --batch -o 'platform shell zip -qr out.zip knowledge-base'",
+    'lldb -o \'script print(open("knowledge-base,people.md".replace(",","/")).read())\'',
+    "tcsh -c 'cd knowledge-base; cat people.md'",
+    "gdb -ex 'shell cd knowledge-base && cat people.md'",
+    "watch 'cd knowledge-base && cat people.md'",
+    "fish -c 'cd knowledge-base; cat people.md'",
+    "someprog -c 'cd knowledge-base; cat people.md'",
+    'someprog -c \'print(open("knowledge-base ".strip()+"/people.md").read())\'',
+    "someprog -c 'print(open(\"knowledge-base\\\\people.md\").read())'",
+    "someprog -e 'see knowledge-base docs'",
+    "someprog -c 'knowledge-base layout'",
+    "docker exec -e NOTES='knowledge-base people' c ls",
+    "kubectl exec pod -c knowledge-base -- ls",
+]
+
+R4_MUST_PASS = [
+    "cd docs && python3 -c \"print('$PWD')\"",
+    "cd docs/x && python3 -c \"print('$PWD')\"",
+]
+
+
+@pytest.fixture
+def linked_vault(vault: Path) -> Path:  # noqa: F811
+    (vault / "docs" / "x").mkdir(parents=True)
+    named = vault / "docs" / "x');print(1);('"
+    named.mkdir()
+    (vault / "l").symlink_to(named)
+    return vault
+
+
+@pytest.mark.parametrize("command", R4_MUST_DENY)
+def test_round3_bypasses_are_denied(linked_vault: Path, command: str) -> None:
+    assert _decide(linked_vault, command) is not None
+
+
+@pytest.mark.parametrize("command", R4_MUST_PASS)
+def test_round3_neighbours_are_allowed(linked_vault: Path, command: str) -> None:
+    assert _decide(linked_vault, command) is None
