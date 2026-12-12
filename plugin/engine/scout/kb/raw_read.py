@@ -1248,8 +1248,8 @@ def _other_models(name: str) -> bool:
 # any operand it is given (unmodelled_program).
 _NO_CONTENT = frozenset({
     "echo", "printf", "print", "true", "false", ":", "test", "[", "[[", "mkdir", "rmdir", "rm", "unlink", "touch",
-    "chmod", "chown", "chgrp", "chflags", "truncate", "shred", "trash", "basename", "dirname", "realpath",
-    "readlink", "pwd", "date", "sleep", "wait", "kill", "pkill", "pgrep", "ps", "which", "whence", "where", "type",
+    "chmod", "chown", "chgrp", "chflags", "truncate", "shred", "basename", "dirname", "realpath",
+    "readlink", "pwd", "sleep", "wait", "kill", "pkill", "pgrep", "ps", "which", "whence", "where", "type",
     "hash", "command", "printenv", "env", "id", "whoami", "hostname", "uname", "sw_vers", "seq", "yes", "expr",
     "tput", "clear", "mktemp", "umask", "ulimit", "pathchk", "getconf", "nproc", "uptime", "tee",
     "tr",  # reads only stdin: its operands are character sets, and a here-document it gets is data, not a program

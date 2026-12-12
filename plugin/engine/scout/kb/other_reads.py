@@ -1686,8 +1686,8 @@ def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
     return out
 
 
-# live_run's shields (`*?[{~`, a literal `$` and backtick), read back as the characters jq sees.
-_JQ_UNSHIELD = str.maketrans(dict(zip("\ue000\ue001\ue002\ue003\ue004\ue005\ue006", "*?[{~$`", strict=True)))
+# live_run's shields (`*?[{~`, a literal `$`, backtick and backslash), read back as the characters jq sees.
+_JQ_UNSHIELD = str.maketrans(dict(zip("\ue000\ue001\ue002\ue003\ue004\ue005\ue006\ue007", "*?[{~$`\\", strict=True)))
 
 
 def _jq_blank_comments(program: str) -> str:

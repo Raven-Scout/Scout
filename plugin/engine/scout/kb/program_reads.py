@@ -317,8 +317,14 @@ def _call(name: str, args: list[str], stdin: Sequence[str]) -> _Call | None:  # 
             module, rest = (a[2:], args[i:]) if a[2:] else (args[i] if i < len(args) else "", args[i + 1 :])
             if module.split(".")[0] == "scout":
                 return None  # Scout's own engine, as scoutctl: the gate judges its commands elsewhere
+            while module in WRAPPER_MODULES and "-m" in rest[:-1]:  # `-m cProfile -m timeit …`: the module it runs
+                at = rest.index("-m")
+                module, rest = rest[at + 1], rest[at + 2 :]
             if module == "timeit":  # `-m timeit -s SETUP STMT…`: Python it runs as written, like a -c program
                 return _Call(lexer, timeit_programs(rest), [], files=files)
+            if module in STDIN_MODULES:  # `-m code`, `-m asyncio`: a REPL that runs what stdin holds
+                from_stdin = True
+                break
             return _Call(lexer, [], rest, files=files, operands_read=True)
         if lang == "js" and a in ("--eval", "--print"):
             programs += args[i : i + 1]
@@ -431,6 +437,16 @@ def _writes_a_file(scan: _Scan, m: re.Match[str]) -> bool:
         return False
     named = any(re.match(r"\s*(?:con|file)\s*=", scan.masked[a:b]) for a, b in args)
     return named or (m[0].startswith("writeLines") and len(args) >= 2)
+
+
+# Modules that run another module (`python3 -m cProfile -m timeit …`): judged as the module they run.
+WRAPPER_MODULES = frozenset({"cProfile", "profile", "trace", "pdb"})
+# Modules that run what stdin holds as Python, a line at a time (`python3 -m code <<X`).
+STDIN_MODULES = frozenset({"code", "asyncio"})
+
+
+# Python's names for the folder it runs in.
+_CURDIR = re.compile(r"os\.(?:path\.)?curdir|os\.getcwdb?\(\s*\)|(?:pathlib\.)?Path\.cwd\(\s*\)")
 
 
 def timeit_programs(args: list[str]) -> list[str]:
@@ -651,6 +667,19 @@ def _spans(text: str, lang: str) -> tuple[list[tuple[int, int]], str]:
 
 
 _PAIRS = {"(": ")", "[": "]", "{": "}"}
+
+
+def _open_paren(masked: str, close: int) -> int | None:
+    """The ``(`` that the ``)`` at ``close`` closes, else None."""
+    depth = 0
+    for i in range(close, -1, -1):
+        if masked[i] == ")":
+            depth += 1
+        elif masked[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+    return None
 
 
 def _close(masked: str, at: int) -> int:
@@ -1031,6 +1060,15 @@ class _Scan:
                     if got and got[1] != got[2]:
                         names = [f"{m[1]}.{got[1]}", *([got[1]] if m[1] == "builtins" else [])]
                         self.aliases.setdefault(got[2], []).extend(names)
+        # A module under another name (`import shutil as s`, `__import__("shutil")`, `importlib.import_module(…)`):
+        # its spellings, as regular expressions over the program's text, so a call through one is judged (_heads).
+        self.modules: dict[str, list[str]] = {}
+        if lang == "python":
+            for m in re.finditer(r"\bimport\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)", self.masked):
+                self.modules.setdefault(m[1], []).append(rf"(?<![\w.]){re.escape(m[2])}")
+            for m in re.finditer(r"(?:\b__import__|\bimport_module)\s*\(\s*(['\"])([A-Za-z_][\w.]*)\1\s*\)", text):
+                spelled = rf"(?:\b__import__|\bimport_module)\s*\(\s*['\"]{re.escape(m[2])}['\"]\s*\)"
+                self.modules.setdefault(m[2], []).append(spelled)
         self.starts = {a: b for a, b in self.spans}
         self.argv_read = False
         # It lists a folder its operands give (`os.walk(sys.argv[1])`): they're read as folders (COVERS when the
@@ -1110,6 +1148,8 @@ class _Scan:
             if q in self.starts and self.starts[q] == b:
                 self.used.add((q, b))
                 return [self._literal(q, b)]
+        if self.lang == "python" and _CURDIR.fullmatch(expr):
+            return [_Value("lit", ".")]  # `os.curdir`, `os.getcwd()`: the folder it runs in
         # Concatenation: `a + b`, `a .. b`, `a . b`.
         op = _CONCAT[self.lang]
         parts = self._split_op(a, b, op)
@@ -1519,6 +1559,11 @@ class _Scan:
         found = [(m.start(), m.end()) for m in re.finditer(rf"(?:{pattern})(?=\s*[(\s'\"`\[])", self.masked)]
         for alias in self._aliases_of(pattern):
             found += [(m.start(), m.end()) for m in re.finditer(rf"(?<![\w.]){alias}(?=\s*\()", self.masked)]
+        for module, spellings in self.modules.items():  # `import shutil as s; s.copytree`, `__import__("shutil")`
+            head = re.escape(module) + r"\."
+            if head in pattern:
+                other = pattern.replace(r"\b" + head, head).replace(head, rf"(?:{'|'.join(spellings)})\.")
+                found += [(m.start(), m.end()) for m in re.finditer(rf"(?:{other})(?=\s*\()", self.text)]
         return sorted(set(found))
 
     def _aliases_of(self, pattern: str) -> list[str]:
@@ -1590,6 +1635,8 @@ class _Scan:
                         trees.append(_join([root, base], "/") if base.text not in ("", ".") else root)
         if re.search(r"\btarfile\b", self.masked):
             for m in re.finditer(r"\.add\s*\(", self.masked):
+                if not self._tar_receiver(m.start()):
+                    continue  # `seen = set(); seen.add(".")`: not an archive's
                 args = self.args(m.end() - 1)
                 if re.search(r"\brecursive\s*=\s*False\b", self.masked[m.end() : _close(self.masked, m.end() - 1)]):
                     continue  # the name only: a folder's entry, none of what it holds
@@ -1608,6 +1655,37 @@ class _Scan:
             if any(w in ("-c", "--create") for w in words):
                 trees += [v for vs in items for v in vs if not (v.kind == "lit" and v.text.startswith("-"))]
         return trees
+
+    def _tar_receiver(self, dot: int) -> bool:
+        """Whether the ``.add`` at ``dot`` may be a ``tarfile`` archive's: called on ``tarfile.open(…)`` itself, on a
+        name the program binds to one (``t = tarfile.open(…)``, ``with tarfile.open(…) as t``), or on one it doesn't
+        bind (a parameter, an attribute, an expression): only a name it binds to something else only
+        (``seen = set()``) is not."""
+        modules = ["tarfile", *(m[1] for m in re.finditer(r"\bimport\s+tarfile\s+as\s+([A-Za-z_]\w*)", self.masked))]
+        heads = [rf"\b{re.escape(x)}\.(?:open|TarFile(?:\.open)?)" for x in modules]
+        heads += [
+            rf"(?<![\w.]){re.escape(a)}" for a, of in self.aliases.items() if any(h.startswith("tarfile.") for h in of)
+        ]
+        for m in re.finditer(r"\bfrom\s+tarfile\s+import\s+([^\n;]+)", self.masked):
+            heads += [
+                rf"(?<![\w.]){n}(?:\.open)?" for n in ("open", "TarFile") if re.search(rf"\b{n}\b(?!\s+as)", m[1])
+            ]
+        opener = "|".join(heads)
+        before = self.masked[:dot].rstrip()
+        if before.endswith(")"):
+            start = _open_paren(self.masked, len(before) - 1)
+            return start is None or re.search(rf"(?:{opener})\s*$", self.masked[:start]) is not None
+        receiver = re.search(r"[A-Za-z_]\w*$", before)
+        if receiver is None or before[: receiver.start()].endswith("."):
+            return True
+        name = re.escape(receiver[0])
+        values = [self.masked[m.end() :] for m in re.finditer(rf"(?<![\w.]){name}\s*=(?!=)", self.masked)]
+        withs = [self.masked[: m.start()] for m in re.finditer(rf"\bas\s+{name}\b", self.masked)]
+        if not values and not withs:
+            return True
+        return any(re.match(rf"\s*(?:{opener})\s*\(", v) for v in values) or any(
+            re.search(rf"(?:{opener})\s*\([^\n]*\)\s*$", w) for w in withs
+        )
 
     def _path_args(self, args: list[tuple[int, int]], index: int) -> list[_Value]:
         positional = [(x, y) for x, y in args if not re.match(r"\s*:?\w+\s*(?:=(?!=)|:(?!:))", self.masked[x:y])]

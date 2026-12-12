@@ -84,7 +84,7 @@ from scout.kb.live_run import (
     FoundWrite,
     WriteKind,
 )
-from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
+from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, fold, is_kb_note_path, is_kb_path, raw_kb_read
 from scout.kb.shell_syntax import python_glob
 
 if TYPE_CHECKING:
@@ -1143,6 +1143,8 @@ def _decide_bash(
             return hook_paths.TOO_MANY
         for one in targets:
             here = paths.resolve_path(one)
+            if not is_kb_path(fold(str(here))):
+                continue  # no KB folder on its way: skip the vault check, which lists a folder per name
             rel = _vault_rel(vault, here)
             if rel is not None and rel != "." and is_kb_path(rel) and os.path.lexists(here):
                 return KB_READ
