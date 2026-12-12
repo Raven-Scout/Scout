@@ -53,7 +53,7 @@ struct KBReaderPageTests {
         let nodes = await tree.nodes { $0.shows("Open in Obsidian") }
         #expect(nodes.shows("Open in Obsidian"))
         #expect(nodes.shows("Connections"))
-        #expect(nodes.shows("Note actions"), "Reveal in Finder is still there")
+        #expect(nodes.shows("Note actions"), "Reveal in Finder is still there: \(nodes)")
         for gone in ["Save", "Reload", "Rich", "Source", "Rename", "Delete"] {
             #expect(!nodes.shows(gone), "\(gone) is still in the header")
         }
