@@ -654,3 +654,33 @@ def test_round5_command_word_places_are_denied(linked_vault: Path, command: str)
 @pytest.mark.parametrize("command", R6_MUST_PASS)
 def test_round5_neighbours_are_allowed(linked_vault: Path, command: str) -> None:
     assert _decide(linked_vault, command) is None
+
+
+# Round 7 (review of #1027, round 6): $PWD is filled only into a command with no other `$` or backquote, so a
+# command word the shell builds denies wherever it stands (a runner's option, a leading redirect, zsh's `repeat`).
+R7_MUST_DENY = [
+    f"c=cd; time -p $c {_CD_CODE}; {_PRINT_PWD}",
+    f"c=cd; command -p $c {_CD_CODE}; {_PRINT_PWD}",
+    f"c=cd; while true; do {_PRINT_PWD}; command -p $c {_CD_CODE}; done",
+    f"c=cd; >/dev/null $c {_CD_CODE}; {_PRINT_PWD}",
+    f"c=cd; 2>/dev/null $c {_CD_CODE}; {_PRINT_PWD}",
+    f"c=cd; while true; do {_PRINT_PWD}; 2>/dev/null $c {_CD_CODE}; done",
+    f"c=cd; repeat 1 $c {_CD_CODE}; {_PRINT_PWD}",
+    f"$'\\x63d' {_CD_CODE}; {_PRINT_PWD}",
+    f"f=x; echo $f; {_PRINT_PWD}",  # the rule's cost: any other expansion
+]
+
+R7_MUST_PASS = [
+    f"cd docs && {_PRINT_PWD}",
+    "python3 -c \"print('$PWD', '${PWD}')\"",
+]
+
+
+@pytest.mark.parametrize("command", R7_MUST_DENY)
+def test_round6_built_command_words_are_denied(linked_vault: Path, command: str) -> None:
+    assert _decide(linked_vault, command) is not None
+
+
+@pytest.mark.parametrize("command", R7_MUST_PASS)
+def test_round6_pwd_alone_is_filled(linked_vault: Path, command: str) -> None:
+    assert _decide(linked_vault, command) is None
