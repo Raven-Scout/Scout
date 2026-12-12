@@ -13,10 +13,12 @@ The row holds where the exception was raised, never what it said. Its text can c
 (a YAML error quotes the note it could not parse; a gate's, the command it judged), and a scheduled run can read
 ``.scout-logs``: an error log that kept the text would hand a run what the privacy gates keep from it. So the row
 has the type, an ``OSError``'s errno name (``errno``), the types it was raised from (``chain``) and the
-traceback's frames as ``<file>:<line> in <function>``, without their source lines. Each frame's path is scrubbed
-(:func:`scrub`): the engine's own folder and the vault's are cut, escape and control codes come out, and any
-other path (absolute, ``~``, ``../``, ``file://``) becomes ``<path>``, with :mod:`scout.vault_maintenance`'s
-rules, so a row names no folder of the owner's. The file is capped at :data:`MAX_BYTES` and rotated once
+traceback's frames as ``<file>:<line> in <function>``, without their source lines. Each frame's file is judged
+as a whole path, spaces and all (:func:`_frame_file`): an engine file is named from the engine's folder, a vault
+helper (``scripts/<name>.py``) from the vault's, any other file in the vault is ``<vault file>`` (its path could
+be a note's name) and anything else ``<path>``, so a row names no folder or note of the owner's. Text read back
+for the doctor goes through :func:`scrub` (escape codes out, other paths ``<path>``, with
+:mod:`scout.vault_maintenance`'s rules). The file is capped at :data:`MAX_BYTES` and rotated once
 (:mod:`scout.jsonl_log`); ``scoutctl bootstrap doctor`` notes how many rows the last :data:`RECENT_DAYS` days hold
 and the newest (:func:`summary`).
 
@@ -64,12 +66,44 @@ def scrub(text: str, *, vault: Path | None = None) -> str:
     return whole.sub(_PATH_TEXT, text)
 
 
+_PSEUDO_FILE = re.compile(r"<[A-Za-z0-9_. -]{1,40}>")  # <frozen runpy>, <string>
+_VAULT_FILE = "<vault file>"
+
+
+def _under(path: str, roots: list[str]) -> str | None:
+    for root in sorted({r for r in roots if r and r != os.sep}, key=len, reverse=True):
+        if path.startswith(root + os.sep):
+            return path[len(root) + 1 :]
+    return None
+
+
+def _frame_file(filename: str, vault: Path) -> str:
+    """A frame's file, judged as a whole path (spaces and all) rather than found in text: an engine file is
+    named from the engine's folder (``scout/hooks/pre_tool.py``), a vault helper from the vault's
+    (``scripts/run.py``), any other vault file is :data:`_VAULT_FILE` (its path can be a note's name), and
+    everything else :data:`_PATH_TEXT`."""
+    if _PSEUDO_FILE.fullmatch(filename):
+        return filename
+    if not os.path.isabs(filename):
+        return _PATH_TEXT
+    engine = _engine_root()
+    inside = _under(filename, [engine, os.path.dirname(engine)])
+    if inside is not None:
+        return inside
+    inside = _under(filename, [str(vault), os.path.realpath(vault)])
+    if inside is not None:
+        parts = inside.split(os.sep)
+        helper = len(parts) == 2 and parts[0] == "scripts" and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}\.py", parts[1])
+        return inside if helper else _VAULT_FILE
+    return _PATH_TEXT
+
+
 def _frames(exc: BaseException, vault: Path) -> list[str]:
     """The traceback's last :data:`MAX_FRAMES` frames, innermost last, as ``<file>:<line> in <function>``."""
     import traceback
 
     frames = traceback.extract_tb(exc.__traceback__)[-MAX_FRAMES:]
-    return [_clip(scrub(f"{f.filename}:{f.lineno} in {f.name}", vault=vault), 200) for f in frames]
+    return [_clip(f"{_frame_file(f.filename, vault)}:{f.lineno} in {scrub(f.name)}", 200) for f in frames]
 
 
 def _chain(exc: BaseException) -> list[str]:

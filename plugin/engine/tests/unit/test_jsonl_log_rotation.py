@@ -1,0 +1,193 @@
+"""Rotation of the capped JSONL logs under concurrent writers (#941 review).
+
+``scout/jsonl_log.py`` and the runner's own writer (``_scout_event`` in ``scripts/scout-lock.sh``) share
+``run-events.jsonl`` with every other run and hook, so a full file must be moved once, by one writer, and a
+writer must never delete or clobber what another one owns.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from scout import jsonl_log
+
+CAP = 4000
+LOCK_TMPL = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "scout-lock.sh.tmpl"
+
+
+WRITER = """
+import sys
+from pathlib import Path
+from scout import jsonl_log
+path, who, n, cap = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+failed = 0
+for i in range(n):
+    try:
+        jsonl_log.append(path, {"who": who, "i": i, "pad": "x" * 40}, max_bytes=cap)
+    except Exception as e:
+        failed += 1
+        print(f"{who}:{i}:{type(e).__name__}:{e}", file=sys.stderr)
+sys.exit(1 if failed else 0)
+"""
+
+
+def _rows(path: Path) -> list[dict[str, object]]:
+    out = []
+    for p in (jsonl_log.rotated(path), path):
+        if p.exists():
+            for line in p.read_text().splitlines():
+                if line:
+                    out.append(json.loads(line))  # every line whole: none torn
+    return out
+
+
+@pytest.mark.parametrize("attempt", range(3))
+def test_concurrent_writers_rotate_once_and_never_fail(tmp_path: Path, attempt: int) -> None:
+    """The review's reproduction: 8 processes × 400 appends at a 4,000-byte cap."""
+    path = tmp_path / "logs" / "run-events.jsonl"
+    env = {**os.environ, "PYTHONPATH": str(Path(jsonl_log.__file__).resolve().parents[1])}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", WRITER, str(path), str(w), "400", str(CAP)],
+            env=env,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for w in range(8)
+    ]
+    failures = []
+    for p in procs:
+        _, err = p.communicate(timeout=120)
+        if p.returncode:
+            failures.append(err)
+    assert failures == []
+    assert path.is_file() and path.stat().st_nlink == 1
+    copy = jsonl_log.rotated(path)
+    # Only a file at the cap is ever moved: a small new file never lands over the full copy.
+    assert copy.stat().st_size >= CAP
+    assert _rows(path)
+
+
+def test_a_failed_reopen_after_rotation_closes_nothing_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.write_text("x" * CAP + "\n")
+    real_open, real_close = jsonl_log._open, os.close
+    opened: list[int] = []
+    closed: list[int] = []
+
+    def fake_open(p: Path) -> int:
+        if opened:
+            raise OSError("second open fails")
+        fd = real_open(p)
+        opened.append(fd)
+        return fd
+
+    def spy_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(jsonl_log, "_open", fake_open)
+    monkeypatch.setattr(jsonl_log.os, "close", spy_close)
+    with pytest.raises(OSError, match="second open fails"):
+        jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert closed == opened  # once, and only ours
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_a_folder_at_the_copys_name_never_stops_the_log(tmp_path: Path, filled: bool) -> None:
+    path = tmp_path / "engine-errors.jsonl"
+    copy = jsonl_log.rotated(path)
+    copy.mkdir()
+    if filled:
+        (copy / "kept").write_text("not ours to delete")
+    path.write_text("x" * CAP + "\n")
+    for i in range(3):
+        jsonl_log.append(path, {"i": i}, max_bytes=CAP)
+    lines = path.read_text().splitlines()
+    if filled:
+        # The folder stays (it holds something); the rows go on the full file.
+        assert (copy / "kept").read_text() == "not ours to delete"
+        assert [json.loads(x)["i"] for x in lines[1:]] == [0, 1, 2]
+    else:
+        assert copy.is_file() and copy.read_text().startswith("x")
+        assert [json.loads(x)["i"] for x in lines] == [0, 1, 2]
+
+
+def test_a_link_at_the_copys_name_is_replaced_not_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep")
+    path = tmp_path / "run-events.jsonl"
+    jsonl_log.rotated(path).symlink_to(outside)
+    path.write_text("x" * CAP + "\n")
+    jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert outside.read_text() == "keep"
+    assert not jsonl_log.rotated(path).is_symlink()
+
+
+# ----- the runner's writer: the same rules -------------------------------------------------------------------
+
+
+def _event_program() -> str:
+    m = re.search(r"<<'PY' \|\| true\n(.*?)\nPY\n", LOCK_TMPL.read_text(), re.S)
+    assert m
+    return m.group(1)
+
+
+def _shell_event(path: Path, step: str) -> None:
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-", str(path), "end", step, "ok", "1", "0", "", "scout", "m", "1"],
+        input=_event_program(),
+        text=True,
+        check=True,
+        timeout=60,
+    )
+
+
+SHELL_CAP = 2 * 1024 * 1024
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_the_runners_writer_survives_a_folder_at_the_copys_name(tmp_path: Path, filled: bool) -> None:
+    path = tmp_path / "run-events.jsonl"
+    copy = jsonl_log.rotated(path)
+    copy.mkdir()
+    if filled:
+        (copy / "kept").write_text("x")
+    with path.open("wb") as f:
+        f.truncate(SHELL_CAP)
+    _shell_event(path, "one")
+    _shell_event(path, "two")
+    steps = [json.loads(x)["step"] for x in path.read_bytes().split(b"\n") if x.startswith(b"{")]
+    assert steps == ["one", "two"]
+    if filled:
+        assert (copy / "kept").exists()
+    else:
+        assert copy.is_file() and copy.stat().st_size == SHELL_CAP
+
+
+def test_the_runners_writer_rotates_once_under_concurrent_runs(tmp_path: Path) -> None:
+    path = tmp_path / "run-events.jsonl"
+    with path.open("wb") as f:
+        f.truncate(SHELL_CAP)
+    program = _event_program()
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-I", "-S", "-", str(path), "end", f"s{i}", "ok", "1", "0", "", "scout", "m", "1"],
+            stdin=subprocess.PIPE,
+            text=True,
+        )
+        for i in range(8)
+    ]
+    for p in procs:
+        p.communicate(program, timeout=60)
+    copy = jsonl_log.rotated(path)
+    assert copy.stat().st_size >= SHELL_CAP  # the full file, never a small one moved over it
+    steps = sorted(json.loads(x)["step"] for x in path.read_text().splitlines() if x)
+    assert steps == sorted(f"s{i}" for i in range(8))

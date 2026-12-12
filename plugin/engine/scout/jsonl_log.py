@@ -39,30 +39,71 @@ _FLAGS = (
 )
 
 
-def _plain(fd: int) -> bool:
-    st = os.fstat(fd)
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+_TRIES = 8
+
+
+def _same(a: os.stat_result, b: os.stat_result) -> bool:
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 def _open(path: Path) -> int:
     """An append descriptor on the plain file at ``path``. A link, hard link or non-file a run put at the
-    name is removed and the file made again, never written through."""
-    try:
-        fd = os.open(path, _FLAGS, 0o600)
-    except OSError:
-        if not path.is_symlink():
-            raise
-        fd = -1
-    if fd >= 0:
-        if _plain(fd):
+    name is removed and the file made again, never written through.
+
+    Other writers share the file, so a name that changes under us is opened again rather than judged: a
+    file with no link left (``st_nlink == 0``) was rotated away or deleted by one of them, and only what
+    the name still holds is ever removed."""
+    for _ in range(_TRIES):
+        try:
+            fd = os.open(path, _FLAGS, 0o600)
+        except OSError:
+            if not path.is_symlink():
+                raise
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+            continue
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
             return fd
         os.close(fd)
-    path.unlink()
-    fd = os.open(path, _FLAGS | os.O_EXCL, 0o600)
-    if not _plain(fd):
-        os.close(fd)
-        raise OSError(f"{path.name} is not a plain file")
-    return fd
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
+            continue  # moved or deleted between our open and fstat: open the name again
+        with contextlib.suppress(FileNotFoundError):
+            if _same(os.lstat(path), st):  # still the hard link or non-file we opened
+                path.unlink()
+    raise OSError(f"{path.name}: no plain file after {_TRIES} tries")
+
+
+def _rotate(path: Path, fd: int, max_bytes: int) -> None:
+    """Move the full file at ``path`` (open on ``fd``) to ``<name>.1.jsonl``. Writers that find it full
+    together take turns on an flock of the file and only the first moves it: the others find the name no
+    longer holds their file and leave the copy alone. A non-file at the copy's name is removed; if the move
+    still fails, the row goes on the full file rather than nowhere."""
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        try:
+            if not _same(os.lstat(path), os.fstat(fd)):
+                return
+        except FileNotFoundError:
+            return
+        if os.fstat(fd).st_size < max_bytes:
+            return
+        target = rotated(path)
+        try:
+            os.replace(path, target)
+        except OSError:
+            with contextlib.suppress(OSError):
+                if not stat.S_ISREG(os.lstat(target).st_mode):
+                    if target.is_dir() and not target.is_symlink():
+                        target.rmdir()
+                    else:
+                        target.unlink()
+            with contextlib.suppress(OSError):
+                os.replace(path, target)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _line_start(fd: int, size: int) -> bytes:
@@ -77,16 +118,17 @@ def append(path: Path, row: dict[str, Any], *, max_bytes: int) -> None:
     try:
         st = os.fstat(fd)
         if st.st_size >= max_bytes:
-            with contextlib.suppress(FileNotFoundError):
-                os.replace(path, rotated(path))
+            _rotate(path, fd, max_bytes)
             os.close(fd)
+            fd = -1
             fd = _open(path)
             st = os.fstat(fd)
         data = _line_start(fd, st.st_size) + data
         while data:
             data = data[os.write(fd, data) :]
     finally:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
 
 
 def _lines(path: Path, budget: int) -> Iterator[bytes]:

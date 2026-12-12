@@ -78,6 +78,32 @@ def test_an_oserror_keeps_its_errno_name_and_the_chain_its_types(vault: Path) ->
     assert "secret.md" not in json.dumps(row)
 
 
+def _frame_for(filename: str, vault: Path) -> str:
+    try:
+        exec(compile("raise KeyError('k')", filename, "exec"))  # noqa: S102 - a frame with this file name
+    except KeyError as e:
+        error_log.record("x", e, vault=vault)
+    return _rows(vault)[-1]["traceback"][-1]
+
+
+@pytest.mark.parametrize(
+    ("relative", "shown"),
+    [
+        ("scripts/run.py", "scripts/run.py:1 in <module>"),
+        ("projects/client launch/plan.py", "<vault file>:1 in <module>"),
+        ("scripts/old/launch notes.py", "<vault file>:1 in <module>"),
+    ],
+)
+def test_a_vault_frame_names_a_helper_and_never_a_note(vault: Path, relative: str, shown: str) -> None:
+    assert _frame_for(f"{vault}/{relative}", vault) == shown
+
+
+def test_a_frame_path_with_spaces_is_hidden_whole(vault: Path, tmp_path: Path) -> None:
+    frame = _frame_for(str(tmp_path / "My Projects" / "client" / "tool.py"), vault)
+    assert frame == "<path>:1 in <module>"
+    assert _frame_for("<string>", vault) == "<string>:1 in <module>"
+
+
 @pytest.mark.parametrize(
     ("text", "kept", "gone"),
     [
