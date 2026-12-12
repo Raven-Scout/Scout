@@ -238,6 +238,15 @@ SINKS = [
     f"t=5; timeout $t env 'PS4=$({READ})' bash -xc ':'",
     "t=5; timeout \"$t\" env 'PS4=x' bash -xc ':'",
     "t=5; timeout $t env -S 'PS4=x bash -xc :'",
+    # review round 9: env's words from input through xargs, and a name a shell reads set by any program
+    f"printf '%s\\n' \"'PS4=\\$({READ})' bash -xc :\" | xargs env",
+    "printf '%s\\n' \"'PS4=x'\" | xargs -I{} env {} bash -xc ':'",
+    "printf '%s\\n' PS4=x | xargs -I % env % bash -xc ':'",
+    "printf '%s\\n' PS4=x | xargs -J % env % bash -xc ':'",
+    f"arch -e 'PS4=$({READ})' -arm64 bash -xc ':'",
+    f"sudo 'PS4=$({READ})' bash -xc ':'",
+    f"E=env; $E 'PS4=$({READ})' bash -xc ':'",
+    f"ln -s /usr/bin/env /tmp/e; /tmp/e 'PS4=$({READ})' bash -xc ':'",
 ]
 
 
@@ -343,6 +352,8 @@ OTHER_RULES = [
     f"exec /usr/bin/env $o 'PS4=$({READ})' bash -xc ':'",
     # review round 8: env's PROMPT_COMMAND behind a program no list names, walked like a trap's command
     f"taskpolicy -b env 'PROMPT_COMMAND={READ}' bash -i",
+    # review round 9: a PROMPT_COMMAND set through env under another name, walked like a trap's command
+    f"/tmp/e 'PROMPT_COMMAND={READ}' bash -i",
 ]
 
 
@@ -447,6 +458,15 @@ ALLOWED = [
     "arch -arm64 env FOO=1 make test",
     "find docs -name '*.md' -exec env LC_ALL=C grep -l x {} +",
     "HOMEBREW_NO_AUTO_UPDATE=1 brew list | bash -i -c 'echo hi'",
+    # review round 9: a shell's name as a text program's operand, with that program's own -i; env as a program
+    "git log --grep bash -i | head",
+    "git log -S bash -i | cat",
+    "ugrep bash -i docs | head",
+    "lsof -c bash -i | head",
+    "env | grep PATH",
+    "command env | grep PATH",
+    "printf '%s\\n' a b | xargs -I{} echo {}",
+    "printf '%s\\n' docs/a.md | xargs -I{} env LC_ALL=C wc -l {}",
 ]
 
 

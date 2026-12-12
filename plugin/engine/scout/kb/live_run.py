@@ -4847,11 +4847,16 @@ def _arith_facts(text: str) -> _Facts:
         env_args = k in env_words
         if assign is not None:
             judge(re.match(r"[A-Za-z_][A-Za-z0-9_]*", word)[0], word[assign.end() :])  # type: ignore[index]
-        elif not head and (command in _DECLARERS or env_args) and re.search(r"[\\'\"]", word):
-            # `declare -a 'a=([x]=1)'` (bash parses the value again), `export $'PS\x34'"=$x"`, `env 'PS4=…'`
-            quoted = _quoted_assignment(word)
-            if quoted is not None:
-                judge(*quoted)
+        elif (
+            not head
+            and re.search(r"[\\'\"]", word)
+            and (quoted := _quoted_assignment(word)) is not None
+            and (command in _DECLARERS or env_args or _SHELL_READ_NAME.fullmatch(quoted[0]))
+        ):
+            # `declare -a 'a=([x]=1)'` (bash parses the value again), `export $'PS\x34'"=$x"`, `env 'PS4=…'`; and a
+            # name a shell reads at startup, whatever program takes the word (`sudo 'PS4=…' bash`, `arch -e 'PS4=…'`,
+            # `$E 'PS4=…'` with E=env): no list of the programs that set a variable is complete (round 9 of #1017)
+            judge(*quoted)
         elif head and _unshield(word) in _VALUE_READERS:  # `read x`, `printf -v x …`: a value from input
             args = []
             for _at2, w in words[k + 1 :]:
@@ -5040,7 +5045,11 @@ _PREFIX_VALUES = {
 _SHELL_NAME = re.compile(r"(?:bash|zsh)[\w.+-]*|(?:da|k)?sh(?:[\d.-][\w.-]*)?")
 # Programs that never run their words as a command, so a shell's name among them is text (`grep bash -i`).
 _TEXT_PROGRAMS = frozenset(
-    ("grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "print", "man", "which", "whereis", "type")
+    (
+        *("grep", "egrep", "fgrep", "ggrep", "ugrep", "ug", "zgrep", "zegrep", "zfgrep", "bzgrep", "xzgrep"),
+        *("pcregrep", "pcre2grep", "rg", "ag", "ack", "git", "lsof", "pgrep", "pkill", "ps", "killall"),
+        *("echo", "printf", "print", "man", "which", "whereis", "type"),
+    )
 )
 
 
@@ -5125,13 +5134,31 @@ def _split_unplaced(value: str) -> bool:
     return False
 
 
+def _replaced(word: str, before: list[str]) -> bool:
+    """Whether ``word`` holds the string a program before it (``before``) replaces with its input:
+    ``{}``, or the value of ``-I``/``-J``/``--replace`` (``xargs -I % env %``; round 9 of #1017)."""
+    bare = _bare_word(word)
+    if bare is None:
+        return False
+    marks = {"{}"}
+    for i, w in enumerate(before):
+        b = _bare_word(w) or ""
+        if attached := re.fullmatch(r"-[IJ](.+)|--replace=(.+)", b):
+            marks.add(attached[1] or attached[2])
+        elif b in ("-I", "-J") and i + 1 < len(before):
+            marks.add(_bare_word(before[i + 1]) or "{}")
+    return any(mark in bare for mark in marks)
+
+
 def _env_unplaced(texts: list[str]) -> bool:
     """Whether some ``env`` has a word before its program the gate can't place (round 6 of #1017): one built as the
     command runs (``env $o 'PS4=…' bash``), or a ``-S``/``--split-string`` value env splits into assignments and a
     program that may expand, start a shell or set a name it reads (:func:`_split_unplaced`:
     ``env -S 'PS4=… bash -xc :'``). Either may set a prompt or PROMPT_COMMAND unseen. Any word that names env counts,
     wherever it stands (:func:`_env_end`), and an env that sets something is held too when a word before it in its
-    command is built as the command runs (``timeout $t env 'PS4=…' bash``: rounds 7 and 8)."""
+    command is built as the command runs (``timeout $t env 'PS4=…' bash``: rounds 7 and 8). An env that isn't its
+    command's own program and has no program of its own, or one another program fills in (:func:`_replaced`), takes
+    its words from input: ``… | xargs env`` (round 9). ``env | grep X`` runs no program."""
     for text in texts:
         words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
         start = 0
@@ -5139,9 +5166,18 @@ def _env_unplaced(texts: list[str]) -> bool:
             if word in _COMMAND_START:
                 start = k + 1
                 continue
-            if _runner_name(word) != "env" or _env_end(words, k) == k + 1:
+            if _runner_name(word) != "env":
+                continue
+            end, before = _env_end(words, k), words[start:k]
+            if not all(_ASSIGN_WORD.match(w) or w in _COMMAND_START_WORDS or w == "exec" for w in before) and (
+                end >= len(words)
+                or words[end] in _COMMAND_START
+                or words[end] in ("<", ">")
+                or _replaced(words[end], before)
+            ):
+                return True  # `… | xargs env`, `xargs -I{} env {} bash`: env's words come from input (round 9)
+            if end == k + 1:
                 continue  # an env with no option or assignment sets nothing
-            before = words[start:k]
             if any(
                 _bare_word(w) is None and not _ASSIGN_WORD.match(w) and before[i - 1 : i] not in (["<"], [">"])
                 for i, w in enumerate(before)
