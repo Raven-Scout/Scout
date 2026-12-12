@@ -315,6 +315,11 @@ SINKS = [
     "typeset -A options; eval echo docs/^a.md",
     "o=extended; zsh -o ${o}glob -c 'eval echo docs/^a.md'",
     "o=extended; set -o ${o}glob; eval echo docs/^a.md",
+    # round 7, 1: `setopt -m` (or a glob among setopt's words) matches option names, extendedglob among them
+    "setopt -m 'e*dglob'; eval echo docs/^a.md",
+    "setopt -m '*xtended*'; eval echo docs/^a.md",
+    "setopt '*xtendedglob'; eval echo docs/^a.md",
+    "unsetopt +m 'no*'; eval echo docs/^a.md",
 ]
 
 
@@ -404,6 +409,17 @@ def test_what_is_written_into_a_procsub_shell_is_read_as_its_program(home: Path,
     kb = lambda raw, _how: live_run.KB_READ if raw == GLOB else None  # noqa: E731
     assert live_run.run_escape(command, kb_read=kb, run_path="/usr/bin:/bin") == live_run.KB_READ
     assert _reaches_python(command), command
+
+
+def test_a_procsub_reader_is_walked_as_one_braced_command() -> None:
+    """`W > >(true; sh)` is walked as `W | { true; sh }`, never `W | true; sh`: the reader stays one command, as it is
+    in the `>(…)`, so the walk judges it as it judges `W | { …; }` (round 7, 2)."""
+    assert live_run._procsub_pipes("printf x > >(true; sh)") == ["printf x  | { true; sh\n}"]
+    assert live_run._procsub_pipes("echo x | tee >(sh) >/dev/null") == ["echo x | { sh\n}"]
+    # A reader of one command is still found as the pipe's shell, through the braces.
+    piped = f"printf '{READ}\\n' > >(sh; true)"
+    kb = lambda raw, _how: live_run.KB_READ if raw == GLOB else None  # noqa: E731
+    assert live_run.run_escape(piped, kb_read=kb, run_path="/usr/bin:/bin") == live_run.KB_READ
 
 
 # ----- programs given as literals, values passed as data, and values that hold no code --------------------------
@@ -512,6 +528,9 @@ ALLOWED = [
     "git log > >(head -5)",
     "zsh -o extendedglob -c 'echo hi'",
     "set -o pipefail; eval 'echo hi'",
+    # round 7: options that can't be extendedglob leave `^` literal
+    "setopt nobeep; eval echo docs/^a.md",
+    "set -o pipefail; eval echo docs/^a.md",
 ]
 
 

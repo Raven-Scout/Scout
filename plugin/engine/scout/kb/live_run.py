@@ -8860,10 +8860,11 @@ _RUNNER_WORD = re.compile(r"(?<![\w-])(?:find|fd|fdfind|xargs|parallel)(?![\w-])
 # runs with NO_EXTENDED_GLOB, and in bash they are literal. It is read with quotes, backslashes and underscores taken
 # out, as zsh reads an option's name (`e_x_t_e_n_d_e_d_g_l_o_b`, any case): the option by name, `emulate`, any
 # assignment to the `options` array (`options[…]=`, `options+=(…)`, `set -A options`, `typeset … options`), and
-# `setopt` or any `-o`/`+o` given a value built at run time (`setopt $o`, `zsh -o ${o}glob`, `` set -o `…` ``). A
+# `setopt` or any `-o`/`+o` given a value built at run time (`setopt $o`, `zsh -o ${o}glob`, `` set -o `…` ``), and
+# `setopt -m` or a glob among setopt's words, which zsh matches against every option's name (`setopt -m 'e*dglob'`). A
 # sourced file and ZDOTDIR (a planted `.zshenv`) turn it on too (:func:`_eval_text_sink`).
 _EXTENDED_GLOB = re.compile(
-    r"extendedglob|kshglob|emulate|zdotdir|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*[$`]"
+    r"extendedglob|kshglob|emulate|zdotdir|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*(?:[$`*?\[]|\s[-+]\w*m)"
     r"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|(?:typeset|declare|local)[^;&|\n]*\boptions\b"
     r"|(?<![\w-])[-+]o\s*[^\s;&|]*[$`]",
     re.I,
@@ -9267,8 +9268,10 @@ def _procsub_pipes(text: str) -> list[str | None]:
     """The command text ``text`` with each writer into a ``>(…)`` that runs code (:func:`_reads_code`) piped into
     that reader instead, as the shell feeds it: ``W > >(R)`` (``2>``, ``>>``) as ``W | R``, and ``W | tee >(R)`` as
     ``W | R`` (tee copies its stdin there), so the walk judges what ``W`` prints, literal text included, as it judges
-    any shell's piped input (:func:`run_escape`). None for one it can't rewrite: text with a here-document, a
-    compound command feeding the writer, or a ``tee`` the command doesn't pipe into."""
+    any shell's piped input (:func:`run_escape`). ``R`` goes in braces, so a reader of several commands
+    (``>(true; sh)``) stays one, as it is in the ``>(…)``; a newline ends it, so a trailing ``&`` or comment parses.
+    None for one it can't rewrite: text with a here-document, a compound command feeding the writer, or a ``tee``
+    the command doesn't pipe into."""
     shell, bodies = _split_heredocs(text)
     out: list[str | None] = []
     for command in _simple_commands(shell):
@@ -9300,7 +9303,7 @@ def _procsub_pipes(text: str) -> list[str | None]:
             piece += shell[at:a]
             at = b
         piece += shell[at:end]
-        out += [f"{piece} | {inner}" for inner, _span in readers]
+        out += [f"{piece} | {{ {inner}\n}}" for inner, _span in readers]  # braced: `>(true; sh)` stays one reader
     return out
 
 
