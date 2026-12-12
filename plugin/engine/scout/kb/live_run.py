@@ -4342,6 +4342,13 @@ def _path_keeps_git(
 # the run can write, or in one the gate can't work out: a file the run wrote, run by a name the gate never reads
 # (PR #840's security review, 2026-11-30). Refused until the gate reads script files.
 PATH_FORM = "a program found through a PATH the run changed"
+# A command substitution a value hides until the shell evaluates the value again (a review of the agy runtime PR,
+# 2026-12-11): arithmetic reads a variable's value as an expression and bash expands an array subscript in it, so
+# `x='a[$(cat <KB glob>)]'; echo $((x))` runs a `cat` the gate read as quoted data. See :func:`_eval_sink`.
+EVAL_SINK_FORM = "a value the shell evaluates again"
+# An interactive bash or zsh fed commands on its input runs its prompts, PROMPT_COMMAND and zsh's hooks, none of
+# which the gate reads (round 5 of #1017).
+INTERACTIVE_FORM = "an interactive shell that reads commands from its input"
 # The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
 # bare word may then be any file.
 _ANY_WORD = "\0"
@@ -4371,12 +4378,16 @@ _QUOTED_PATH_SET = re.compile(r"[\[(,:]\s*(?:PATH|path)\s*(?:\*\*|<<|>>|[-+*/%&|
 
 # A printf (or zsh's `print -f`) numeric format: zsh reads its arguments as arithmetic. The format is often quoted.
 _PRINTF_NUMERIC = re.compile(r"(?:printf|print\s(?:[^;&|\n]*\s)?-[A-Za-z]*f)[^;&|\n]*%[-+ #0-9.*]*[diouxXeEfgGaAc]")
+# `${!a[@]}`, `${!a[*]}` and `${!pre@}` after `${!`: a list of an array's indices or of names, never a value read
+# again (round 1 of #1017).
+_INDEX_LIST = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\]|[@*])\}"
 # Where the shell reads a variable's value as arithmetic, so a value such as `PATH=1` assigns it: `((`, `$((`, `$[`,
 # `let`, an array subscript, a substring's offset (`${x:n}`, not `${x:-…}`), zsh's padding flags, `[[ … -eq … ]]`,
 # an integer or float variable, the builtins that take a number, and zsh's `(e)` flag (it runs a value's
 # expansions). A printf numeric format is matched apart (:data:`_PRINTF_NUMERIC`).
 _ARITH_CONTEXT = re.compile(
-    r"\(\(|\$\[|\$\{!|[A-Za-z0-9_@*}]\[|\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lre]|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
+    rf"\(\(|\$\[|\$\{{!(?!{_INDEX_LIST})|[A-Za-z0-9_@*}}]\[|"
+    r"\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lre]|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
     r"|(?:^|[\s;&|(){}`])(?:let|integer|float)(?:\s|$)"
     r"|(?:^|[\s;&|(){}`])(?:repeat|break|continue|shift|return|exit)\s+(?![0-9]+(?:[\s;&|)]|$))[^\s;&|)]"
     r"|(?:^|[\s;&|(){}`])(?:typeset|declare|local|export|readonly)\s+(?:[-+][A-Za-z0-9]*\s+)*[-+][A-Za-z0-9]*[iEF]"
@@ -4395,7 +4406,10 @@ _INTEGER_DECLARED = re.compile(
 # A word the shell can't split, glob or read as an option: a file operand, or the value a bare `$NAME` one holds.
 _FILE_WORD = r"[A-Za-z0-9_./~@%+,:=][A-Za-z0-9_./~@%+,:=-]*"
 _LITERAL_WORD = re.compile(_FILE_WORD)
-_GREP_PATTERN = r"(?:'[^']*'|\"[^\"$`\\]*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
+# A grep pattern grep can't read as an option: after `-e` or `--` any literal word (_GREP_ANY: a double-quoted one
+# may hold escapes, `"^- \[ \]"`, but no expansion); else one that doesn't start with `-`, quoted or not (`'-H'`).
+_GREP_ANY = r"(?:'[^']*'|\"(?:[^\"$`\\]|\\.)*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
+_GREP_PATTERN = rf"(?:-e\s*{_GREP_ANY}|--\s+{_GREP_ANY}|(?!['\"]-){_GREP_ANY})"
 _GREP_INPUT = rf"(?:\s+{_FILE_WORD}|\s*<\s*{_FILE_WORD})?"
 # The last stage of a command substitution whose output is a number, so a value set from it is no code (round 5 of
 # #879): `wc` on its input (with a file argument it prints the name too), `date` with numeric conversions only
@@ -4406,7 +4420,7 @@ _NUMBER_OUTPUT = re.compile(
     r"|date(?:\s+-u)?\s+(['\"]?)\+(?:%[sYmdHMSjuwyeGVUWCgklz]|[-:/. 0-9])+\1"
     r"|seq(?:\s+-?[0-9.]+)+"
     r"|git\s+rev-list\s+--count(?:\s+(?!-)[\w./~^@{}-]+)*"
-    rf"|grep(?=(?:\s+-[civwxEFGhs]+)*?\s+-[A-Za-z]*c)(?:\s+-[civwxEFGhs]+)*(?:\s+--)?\s+{_GREP_PATTERN}{_GREP_INPUT}"
+    rf"|grep(?=(?:\s+-[civwxEFGhs]+)*?\s+-[A-Za-z]*c)(?:\s+-[civwxEFGhs]+)*\s+{_GREP_PATTERN}{_GREP_INPUT}"
     r"|nproc|id\s+-[ug])\s*"
 )
 # A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
@@ -4417,7 +4431,7 @@ _NUMBER_OUTPUT = re.compile(
 _HEAD_TAIL = r"(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?"
 _LINE_NUMBER_OUTPUT = re.compile(
     r"\s*grep((?:\s+(?:-[nivwxEFGhsob]+|-m\s*[0-9]+|--color=never))*)"
-    rf"(?:\s+-e\s*{_GREP_PATTERN}|(?:\s+--)?\s+{_GREP_PATTERN})"
+    rf"\s+{_GREP_PATTERN}"
     rf"(?:\s+(?:{_FILE_WORD}|(?P<quote>\"?)\$\{{?(?P<file>[A-Za-z_][A-Za-z0-9_]*)\}}?(?P=quote))|\s*<\s*{_FILE_WORD})?"
     rf"(?:\s*\|\s*{_HEAD_TAIL})*"
     r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"
@@ -4536,13 +4550,22 @@ _RENAMES_PROGRAMS = re.compile(
 )
 
 
+def _names_grep_options(texts: list[str]) -> bool:
+    """Whether a text names ``GREP_OPTIONS``, quotes and ``$'…'`` taken off (:func:`_redefined_producers`)."""
+    return any("GREP_OPTIONS" in re.sub(r"[\\'\"]", "", _ansi_c(text)) for text in texts)
+
+
 def _redefined_producers(texts: list[str]) -> frozenset[str]:
     """The producers (:data:`_PRODUCERS`) the command defines as functions or aliases, in any text the walk read:
     all of them once it sources a file or aliases, loads or remaps any name (:data:`_RENAMES_PROGRAMS`), since a
-    ``cut() { printf 'PATH=1'; }`` prints what it likes."""
+    ``cut() { printf 'PATH=1'; }`` prints what it likes. So is grep once the command names ``GREP_OPTIONS`` (quotes
+    and ``$'…'`` taken off), which BSD grep reads its options from: ``--label=…`` and ``-H`` put words before the
+    count (round 1 of #1017). The other producers take nothing from the environment that adds words."""
     if _STATE.get("sourced") or any(_RENAMES_PROGRAMS.search(text) for text in texts):
         return _PRODUCERS
     named = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
+    if _names_grep_options(texts):
+        named.add("grep")
     for text in texts:
         for name in _PRODUCERS:
             if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text):
@@ -4682,8 +4705,8 @@ def _arith_reads(shell: str) -> str:
         i = m.start()
         if m[0] == "${":
             inner = shell[i : _closing(shell, i + 1)]
-            if re.match(r"\$\{(?:!|\([^)]*[eP])", inner):
-                out.append(inner)  # `${!x}`, `${(e)x}`, `${(P)x}`: the value is read again
+            if re.match(r"\$\{(?:!(?!" + _INDEX_LIST + r")|\([^)]*[eP%])", inner):
+                out.append(inner)  # `${!x}`, `${(e)x}`, `${(P)x}`, `${(%)x}`: the value is read again
                 continue
             flags = re.match(r"\$\{\(([^)]*)\)", inner)
             if flags is not None:
@@ -4697,7 +4720,69 @@ def _arith_reads(shell: str) -> str:
     return "\n".join(out)
 
 
-_Facts = tuple[bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]], bool]
+# The words that make a command's arguments or assignments arithmetic (:data:`_ARITH_CONTEXT`,
+# :data:`_ARITH_ARGUMENT`, :data:`_INTEGER_DECLARED`), and the options among them (`-i`, `-eq`).
+_ARITH_WORDS = frozenset(
+    ("let", "declare", "typeset", "local", "export", "readonly", "integer", "float", "shift", "return", "exit")
+    + ("break", "continue", "repeat", "printf", "print", "test", "[", "ulimit")
+)
+_OPTION_WORD = re.compile(r"[-+][A-Za-z0-9]+")
+
+
+def _plain_words(shell: str) -> str:
+    """``shell`` with each quoted or escaped word that is one of :data:`_ARITH_WORDS` or an option written plain:
+    the shell takes the quotes off before it runs ``'let' y=x``, ``\\let``, ``$'let'`` or ``declare ''-i y``
+    (round 1 of #1017), and the patterns that find arithmetic read the word as written."""
+    if not re.search(r"[\\'\"]", shell):
+        return shell
+    out: list[str] = []
+    last = 0
+    for at, word in _shell_words(shell):
+        if not re.search(r"[\\'\"]", word):
+            continue
+        parts = _value_parts(_ansi_c(word))
+        if parts is None or len(parts) != 1:
+            continue
+        if parts[0] in _ARITH_WORDS or _OPTION_WORD.fullmatch(parts[0]):
+            out += [shell[last:at], parts[0]]
+            last = at + len(word)
+    return "".join(out) + shell[last:]
+
+
+def _quoted_assignment(word: str) -> tuple[str, str] | None:
+    """The name and value, as a shell word, of a quoted assignment a builtin of :data:`_DECLARERS` takes
+    (``'a=([x]=1)'``, ``"x=$v"``), or None. bash parses an array's value again, so its quotes are taken off and
+    its expansions kept (``"a=([$k]=1)"`` reads k's value as arithmetic); a plain value is the literal it spells,
+    or, when it holds an expansion, the word with its quotes taken off."""
+    parts = _value_parts(_ansi_c(word))
+    bare = parts[0] if parts is not None and len(parts) == 1 else re.sub(r"[\\'\"]", "", _ansi_c(word))
+    assign = _ASSIGN_WORD.match(bare)
+    if assign is None:
+        return None
+    name, value = bare[: assign.end()].split("[")[0].rstrip("+="), bare[assign.end() :]
+    if value.startswith("(") or parts is None or len(parts) != 1:
+        return name, value
+    return name, "'" + value.replace("'", "'\\''") + "'"
+
+
+# An element of an array assignment that sets an index (`a=([x]=1)`): bash reads an indexed array's index as
+# arithmetic (round 1 of #1017).
+_ELEMENT_INDEX = re.compile(r"\[([^\]]*)\]\+?=")
+
+
+_Facts = tuple[
+    bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]], bool, set[str]
+]
+
+
+def _live_shell(shell: str) -> str:
+    """``shell`` with the quoted text the shell doesn't expand blanked out: single quotes, and double quotes that
+    hold no ``$``."""
+    live = list(shell)
+    for a, b in _quoted_spans(shell):
+        if not (shell[a] == '"' and "$" in shell[a:b]):
+            live[a:b] = "\0" * (b - a)
+    return "".join(live)
 
 
 def _arith_facts(text: str) -> _Facts:
@@ -4707,18 +4792,16 @@ def _arith_facts(text: str) -> _Facts:
     output, another variable, ``read``, ``printf -v``); the names arithmetic reads (:func:`_arith_reads`); and the
     literal pieces of each variable's values, since arithmetic reads a name's value as arithmetic in turn. Then,
     for a value set from line numbers (:func:`_line_number_subs`), the variables that must hold a literal word for
-    it to be read, and each variable's values as written, to check that.
+    it to be read, and each variable's values as written, to check that; and, last, the variables set from input
+    (``read``, ``printf -v``), which :func:`_eval_sink` keeps apart from the values it reads itself.
 
     Only what the shell reads as shell counts (round 4): not a here-document's body but for the expansions an
     unquoted delimiter runs, not single-quoted text, and double-quoted text only where it expands, so a program
     handed to ``python3 -``, ``-c`` or ``<<<`` is data. Values are read from the shell's words, quotes taken off
     and pieces joined (``x='PA'"TH=1"``), array elements, ``for`` items and ``${x:=…}`` too."""
     shell, bodies = _split_heredocs(text)
-    live = list(shell)
-    for a, b in _quoted_spans(shell):
-        if not (shell[a] == '"' and "$" in shell[a:b]):
-            live[a:b] = "\0" * (b - a)
-    masked = "".join(live)
+    shell = _plain_words(shell)
+    masked = _live_shell(shell)
     printf = any(
         _PRINTF_NUMERIC.match(shell, m.start()) for m in re.finditer(r"(?:^|(?<=[\s;&|(){}`]))print(?:f)?\b", masked)
     )
@@ -4729,11 +4812,17 @@ def _arith_facts(text: str) -> _Facts:
     assigned: dict[str, list[str]] = {}
     needs: dict[str, set[str]] = {}
     written: dict[str, list[str]] = {}
+    from_input: set[str] = set()
+
+    indexes: list[str] = []
 
     def judge(name: str, raw: str) -> None:
         nonlocal risky
         elements = [w for _at, w in _shell_words(raw[1:-1])] if raw.startswith("(") else [raw]
         for element in elements:
+            if raw.startswith("(") and (index := _ELEMENT_INDEX.match(element)):
+                indexes.append(index[1])  # `a=([x]=1)`: x is read as arithmetic
+                element = element[index.end() :]
             written.setdefault(name, []).append(element)
             parts = _value_parts(element)
             plain, files = _line_number_subs(element)
@@ -4746,18 +4835,40 @@ def _arith_facts(text: str) -> _Facts:
                 risky = risky or _forms_path(parts)
 
     words = _shell_words(shell)
+    # The words env takes before the program it runs, its assignments among them, however env is reached
+    # (`env 'PS4=…' bash`, `exec /usr/bin/env -u X 'PS4=…' bash`, `timeout 5 \env …`; round 7 of #1017).
+    env_words: set[int] = set()
+    plain = [w for _at, w in words]
+    for start in range(len(plain)):
+        if start and plain[start - 1] not in _COMMAND_START_WORDS:
+            continue
+        end, runners = _program_at(plain, start)
+        for j, after in zip(runners, [*runners[1:], end], strict=False):  # no runners: [] and [end]
+            if _runner_name(plain[j]) == "env":
+                env_words.update(range(j + 1, after))
     head = True
+    command = ""
     for k, (_at, word) in enumerate(words):
         assign = _ASSIGN_WORD.match(word)
+        if head and assign is None:
+            command = _plain_words(word)
+        env_args = k in env_words
         if assign is not None:
             judge(re.match(r"[A-Za-z_][A-Za-z0-9_]*", word)[0], word[assign.end() :])  # type: ignore[index]
+        elif not head and (command in _DECLARERS or env_args) and re.search(r"[\\'\"]", word):
+            # `declare -a 'a=([x]=1)'` (bash parses the value again), `export $'PS\x34'"=$x"`, `env 'PS4=…'`
+            quoted = _quoted_assignment(word)
+            if quoted is not None:
+                judge(*quoted)
         elif head and _unshield(word) in _VALUE_READERS:  # `read x`, `printf -v x …`: a value from input
             args = []
             for _at2, w in words[k + 1 :]:
                 if w in _COMMAND_START or w in ("<", ">"):
                     break
                 args.append(_unshield(w))
-            unread |= {t.split("?")[0] for t in _targets(_unshield(word), args)}
+            read_in = {t.split("?")[0] for t in _targets(_unshield(word), args)}
+            unread |= read_in
+            from_input |= read_in
         elif head and word in ("for", "select") and k + 2 < len(words) and words[k + 2][1] == "in":
             for _at2, w in words[k + 3 :]:
                 if w in _COMMAND_START:
@@ -4768,8 +4879,11 @@ def _arith_facts(text: str) -> _Facts:
         judge(m[1], shell[m.end() : _closing(shell, m.start() + 1) - 1])
     # Quoted text counts: `printf '%d' x` and `let 'x'` read x.
     reads = _arith_reads(shell) + "".join("\n" + _arith_reads(body) for body, expands in bodies if expands)
+    if indexes:
+        context = True
+        reads += "".join("\n" + index for index in indexes)
     direct = _arith_unreadable(reads)
-    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct
+    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, from_input
 
 
 def _arith_through_value(texts: list[str]) -> bool:
@@ -4808,6 +4922,535 @@ def _arith_through_value(texts: list[str]) -> bool:
                     reached.add(name)
                     todo.append(name)
     return bool(unread & reached)
+
+
+# What a value's literal text may run if the shell reads it again: any `$` or backtick (`$(…)` itself, or a piece that
+# joins into one with another value's: `p='$'; x="a[${p}(…)]"`), a process substitution (over-read: a subscript may
+# not run one, but nothing legitimate writes one there), and a zsh glob qualifier that runs code (`*(e.cmd.)`,
+# `*(+fn)`, `(#q…)`), which `${~v}` and GLOB_SUBST read (round 1 of #1017).
+_HELD_SUBSTITUTION = re.compile(r"[$`]|[<>=]\(|\((?:#q)?[^()|]*?(?:e[^\w\s()]|\+[A-Za-z_])")
+# Where the shell reads a variable's VALUE as a name or as code, beside arithmetic (:func:`_arith_reads`): zsh's
+# `${(e)v}` (runs its expansions), `${(%)v}` (prompt expansion runs `$(…)`) and `${(P)v}`, and `${~v}` or `$~v` (the
+# value is a glob pattern, whose qualifiers run code); bash's `${v@P}` and `${!v}` (not `${!a[@]}`, a list of
+# indices); and a `-v` or `-R` test of an expansion (`[[ -v $x ]]`), which evaluates the name's subscript.
+_EVAL_FLAGS = re.compile(r"\$\{\(([^)]*)\)[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
+_EVAL_PROMPT = re.compile(r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?@P\}")
+_EVAL_INDIRECT = re.compile(rf"\$\{{!(?!{_INDEX_LIST})([A-Za-z_][A-Za-z0-9_]*)")
+_EVAL_GLOB = re.compile(r"\$\{(?:\([^)]*\))?[#^=+]*~[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)|\$~+([A-Za-z_][A-Za-z0-9_]*)")
+# `${~${v}}`, `${(e)${v}}`: flags on a nested expansion, whose names are read again.
+_EVAL_NESTED = re.compile(r"\$\{(?:\(([^)]*)\))?([#^=~+]*)(?=\$)")
+_TEST_WORD = re.compile(r"(?:^|[\s(){}`])(?:\[\[|\[|test)\s")
+_NAME_TEST = re.compile(r"\s-[vR]\s+\"?\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+# Any expansion of a name: under GLOB_SUBST each one unquoted is a glob pattern.
+_EXPANSION = re.compile(r"\$\{?(?:\([^)]*\))?[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
+# zsh's `print -P`: prompt expansion, which runs `$(…)` and backticks under PROMPT_SUBST.
+_PROMPT_PRINT = re.compile(r"(?:^|[\s(){}`])print\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*P")
+# The commands that turn zsh's options on or off (round 3 of #1017).
+_OPTION_SETTERS = frozenset(("setopt", "unsetopt", "set", "emulate", "zsh"))
+# zsh's hook arrays: each names functions zsh runs before a prompt, a command, a directory change and the rest.
+_HOOK_ARRAYS = frozenset(
+    ("precmd_functions", "preexec_functions", "chpwd_functions", "periodic_functions", "zshexit_functions")
+    + ("zshaddhistory_functions",)
+)
+# The variables a shell expands as a prompt: bash's `set -x` expands PS4, zsh's `print -P` and PROMPT_SUBST the rest.
+_PROMPTS = frozenset(
+    ("PS0", "PS1", "PS2", "PS3", "PS4", "PROMPT", "PROMPT2", "PROMPT3", "PROMPT4", "RPROMPT", "RPROMPT2", "RPS1")
+    + ("RPS2", "SPROMPT")
+)
+
+
+def _bare_word(word: str) -> str | None:
+    """The shell word ``word`` with its quotes taken off, or None when it holds an expansion."""
+    parts = _value_parts(_ansi_c(word))
+    return parts[0] if parts is not None and len(parts) == 1 else None
+
+
+def _shell_modes(texts: list[str]) -> tuple[bool, bool]:
+    """Whether the command may turn on zsh's GLOB_SUBST and PROMPT_SUBST, read from the arguments of ``setopt``,
+    ``unsetopt``, ``set -o``/``+o``, ``emulate`` (and its ``-o``), ``zsh -o``/``--name`` and ``options[…]`` only,
+    so a grep pattern or a message that names the option is none; an assignment to the whole ``options`` array
+    (``options+=(globsubst on)``, ``set -A options``, ``${(AA)options::=…}``) may turn on either. ``no`` before a
+    name turns it the other way (``setopt noglobsubst`` is off, ``unsetopt noglobsubst`` on), ``emulate sh`` and
+    ``ksh`` turn both on, and an argument built as the command runs (``setopt ${o}t``, ``options[$o]``) or a pattern
+    (``setopt -m``) may turn on either."""
+    modes = {"globsubst": False, "promptsubst": False}
+
+    def turn(word: str | None, on: bool) -> None:
+        if word is None or re.search(r"[*?\[]", word):
+            modes.update(globsubst=True, promptsubst=True)
+            return
+        name = re.sub(r"[-_]", "", word).lower()
+        if name.startswith("no") and name[2:] in modes:
+            name, on = name[2:], not on
+        if name in modes and on:
+            modes[name] = True
+
+    for text in texts:
+        shell = _split_heredocs(text)[0]
+        live = _live_shell(shell)
+        for m in re.finditer(r"(?<![\w$])options\[", live):  # `options[globsubst]=on`
+            turn(_bare_word(shell[m.end() : _closing(shell, m.end() - 1) - 1]), True)
+        if re.search(r"\$\{(?:\([^)]*\))?options:{1,2}=", live):  # `: ${(AA)options::=…}`
+            turn(None, True)
+        words = _shell_words(shell)
+        head, command, previous = True, "", ""
+        for _at, word in words:
+            assign = _ASSIGN_WORD.match(word)
+            if assign is not None and re.match(r"options\+?=", word):  # `options+=(globsubst on)`
+                turn(None, True)
+            if head and assign is None:
+                command = _bare_word(word) or ""
+            elif not head and command in _OPTION_SETTERS and word not in _COMMAND_START:
+                bare = _bare_word(word)
+                if command in ("set", "zsh", "emulate") and previous in ("-o", "+o"):
+                    turn(bare, previous == "-o")  # `emulate zsh -o globsubst` (round 4 of #1017)
+                elif command == "set" and previous in ("-A", "+A") and bare in (None, "options"):
+                    turn(None, True)  # `set -A options …`
+                elif command == "setopt" and bare != "-m":
+                    turn(bare, True)
+                elif command == "unsetopt":
+                    turn(bare, False)
+                elif command == "emulate" and (bare is None or bare in ("sh", "ksh")):
+                    modes.update(globsubst=True, promptsubst=True)
+                elif command == "zsh" and bare is not None and bare.startswith("--"):
+                    turn(bare[2:], True)
+                elif command in ("set", "zsh") and bare is None:
+                    modes.update(globsubst=True, promptsubst=True)  # `set -o $o`, `set -$flags`
+                previous = bare or ""
+            head = word in _COMMAND_START_WORDS or (head and assign is not None)
+            if head:
+                command, previous = "", ""
+    return modes["globsubst"], modes["promptsubst"]
+
+
+def _prompt_code(value: str) -> tuple[bool, set[str]]:
+    """Whether a prompt variable's value (:data:`_PROMPTS`), as written, holds what prompt expansion runs (a
+    substitution or a backtick, or text the gate can't read), and the variables expanded as it is assigned, whose
+    text the prompt stores and runs in turn: ``PS4=$x`` and ``PS4="$x"`` keep what x holds (round 4 of #1017). A
+    plain ``${LINENO}`` or ``$x`` the value keeps literal (``PS4='+ ${LINENO}: '``) is expanded once and passes."""
+    parts = _value_parts(_ansi_c(value))
+    if parts is None:
+        return True, set()
+    held = bool(re.search(r"[$`]|[<>=]\(", _NUMBER_REF.sub("", _PLAIN_REF.sub("", "".join(parts)))))
+    live = _live_shell(value)
+    # `PS4=$1`, `"$*"`, `${!n}`: a positional or special parameter, or a name's name, holds what the gate can't read
+    # (`$?`, `$#`, `$$` and `$!` are numbers).
+    held = held or bool(re.search(r"\$(?:[0-9*@_-]|\{[#]?[0-9*@_-]|\{!)", live))
+    return held, set(_EXPANSION.findall(live))
+
+
+# The words before a program that keep it the command's program (`exec bash -i`, `env -i bash -i`).
+_PROGRAM_PREFIXES = frozenset(("command", "builtin", "exec", "nohup", "time", "noglob", "env", "nice"))
+# Each prefix's options that take a value, short letters and long names (`env -u X`, `nice -n 5`, `exec -a name`):
+# the value is the option's word, not the program's (round 6 of #1017).
+_PREFIX_VALUES = {
+    "env": ("uPCS", ("--unset", "--chdir", "--split-string", "--default-signal", "--ignore-signal", "--block-signal")),
+    "nice": ("n", ("--adjustment",)),
+    "exec": ("a", ()),
+    "time": ("fo", ("--format", "--output")),
+    "timeout": ("sk", ("--signal", "--kill-after")),
+    "caffeinate": ("tw", ()),
+    "sudo": ("ugCDhprtTUR", ("--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--role")),
+    "stdbuf": ("ioe", ("--input", "--output", "--error")),
+    "xargs": ("IndLPsEa", ("--max-args", "--max-lines", "--max-procs", "--max-chars", "--delimiter", "--arg-file")),
+}
+# The programs that run the words after their options as a command, so a program reached through them is still the
+# command's program (`exec env …`, `timeout 5 env …`, `sudo env …`; round 7 of #1017), and how many words each takes
+# before that program besides options (`timeout`'s duration).
+_RUNNERS = dict.fromkeys(_PROGRAM_PREFIXES | {"caffeinate", "sudo", "stdbuf", "xargs"}, 0) | {"timeout": 1}
+# A shell's name: bash, zsh and their versioned names (`bash5`, `zsh-5.9`), and sh, dash and ksh (round 6).
+_SHELL_NAME = re.compile(r"(?:bash|zsh)[\w.+-]*|(?:da|k)?sh(?:[\d.-][\w.-]*)?")
+
+
+def _program_at(words: list[str], k: int) -> tuple[int, list[int]]:
+    """For a command whose first word is ``words[k]``, the index of the program it runs: past assignments and
+    :data:`_RUNNERS`, each named by path or escaped (``/usr/bin/env``, ``\\env``), with their options and the
+    options' values (``env -u X``, ``nice -n 5``, ``timeout -s KILL 5``) and env's assignments (``env 'PS4=…'``).
+    And the index of each runner it passed: ``exec env 'PS4=…' bash`` runs bash, through exec at k and env at
+    k + 1 (round 7 of #1017). A word built as the command runs (``env $o bash``) ends the walk there."""
+    runners: list[int] = []
+    runner, value, positional = "", False, 0
+    i = k
+    while i < len(words):
+        word = words[i]
+        if word in _COMMAND_START or word in ("<", ">"):
+            break
+        bare = _bare_word(word)
+        if value:
+            value = False
+        elif _ASSIGN_WORD.match(word) or (runner == "env" and _quoted_assignment(word) is not None):
+            pass
+        elif bare is None:
+            break
+        elif runner and bare.startswith("-"):
+            value = bare != "--" and _takes_value(bare, runner)
+        elif positional:
+            positional -= 1
+        elif _runner_name(word) in _RUNNERS:
+            runner = _runner_name(word)
+            positional = _RUNNERS[runner]
+            runners.append(i)
+        else:
+            break
+        i += 1
+    return i, runners
+
+
+def _takes_value(bare: str, prefix: str) -> bool:
+    """Whether ``bare``, an option of ``prefix`` (:data:`_PREFIX_VALUES`), takes the next word as its value:
+    ``-u``, a cluster ending in one (``-iu``), or a long name without ``=``; ``-uX`` and ``--unset=X`` hold it."""
+    letters, names = _PREFIX_VALUES.get(prefix, ("", ()))
+    if bare in names:
+        return True
+    if re.fullmatch(r"-[A-Za-z]+", bare):
+        first = next((i for i, c in enumerate(bare[1:], 1) if c in letters), None)
+        return first == len(bare) - 1
+    return False
+
+
+# A name a shell reads as it starts or prompts: set in an `env -S` value, the gate can't follow it.
+_SHELL_READ_NAME = re.compile(r"R?PS\d|R?PROMPT\w*|ENV|BASH_ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|BASH_FUNC_\S*|IFS")
+
+
+def _split_held(bare: str) -> str | None:
+    """The ``-S``/``--split-string`` value an ``env`` option word ``bare`` holds: the rest of the word
+    (``-S'…'``, ``-iS'…'``, ``--split-string=…``), ``""`` when it is the next word, or None for another option
+    (``-uS`` is ``-u`` with the value ``S``)."""
+    if bare.startswith("--split-string"):
+        return bare.partition("=")[2]
+    if not re.match(r"-[A-Za-z]", bare):
+        return None
+    letters = _PREFIX_VALUES["env"][0]
+    for i, c in enumerate(bare[1:], 1):
+        if not c.isalpha():
+            return None
+        if c in letters:
+            return bare[i + 1 :] if c == "S" else None
+    return None
+
+
+def _split_unplaced(value: str) -> bool:
+    """Whether an ``env -S`` ``value`` may hide what the gate must see: an expansion, escape or quote env acts on
+    (``$``, a backquote, a backslash, a quote), a shell it starts, or a name such a shell reads (``PS4=…``,
+    ``PROMPT_COMMAND=…``). A plain value (``env -S 'FOO=1 ls'``) is placed."""
+    if re.search(r"[$`\\\"']", value):
+        return True
+    for word in value.split():
+        if _SHELL_NAME.fullmatch(word.rsplit("/", 1)[-1]):
+            return True
+        name = re.match(r"([A-Za-z_]\w*)=", word)
+        if name and _SHELL_READ_NAME.fullmatch(name.group(1)):
+            return True
+    return False
+
+
+def _env_unplaced(texts: list[str]) -> bool:
+    """Whether some ``env`` has a word before its program the gate can't place (round 6 of #1017): one built as the
+    command runs (``env $o 'PS4=…' bash``), or a ``-S``/``--split-string`` value env splits into assignments and a
+    program that may expand, start a shell or set a name it reads (:func:`_split_unplaced`:
+    ``env -S 'PS4=… bash -xc :'``). Either may set a prompt or PROMPT_COMMAND unseen. env counts however the command
+    reaches it (:func:`_program_at`: ``exec /usr/bin/env -S '…'``, ``timeout 5 \\env $o …``; round 7)."""
+    for text in texts:
+        words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
+        envs: set[int] = set()
+        for start in range(len(words)):
+            if not start or words[start - 1] in _COMMAND_START_WORDS:
+                envs.update(j for j in _program_at(words, start)[1] if _runner_name(words[j]) == "env")
+        for k in sorted(envs):
+            value = split = False
+            for w in words[k + 1 :]:
+                if w in _COMMAND_START or w in ("<", ">"):
+                    break
+                bare = _bare_word(w)
+                if value:
+                    value = False
+                    if split and (bare is None or _split_unplaced(bare)):
+                        return True
+                    continue
+                if bare is None:
+                    return True
+                if _ASSIGN_WORD.match(bare) or _quoted_assignment(w) is not None:
+                    continue
+                if not bare.startswith("-") or bare == "--":
+                    break
+                held = _split_held(bare)
+                if held:
+                    if _split_unplaced(held):
+                        return True
+                    continue
+                split = held is not None
+                value = split or _takes_value(bare, "env")
+    return False
+
+
+# A shell's long options that take the next word as their value.
+_SHELL_VALUE_OPTIONS = frozenset(("--rcfile", "--init-file"))
+
+
+def _interactive_args(args: list[str]) -> tuple[bool, bool]:
+    """Whether a shell's arguments ``args`` make it interactive: ``-i``, alone or in a cluster (``-xi``),
+    ``--interactive`` or zsh's ``-o interactive``; or an option built as the command runs (``bash $o``). And whether
+    they give it ``-c`` (alone or in a cluster: ``-ic``), so it runs that string, with no prompt shown, and no
+    startup file of their own: ``bash --rcfile /dev/stdin -i -c ':' <<< '…'`` runs its input first (round 7)."""
+    previous = ""
+    interactive = string = rcfile = False
+    for word in args:
+        if word in _COMMAND_START or word in ("<", ">"):
+            break
+        bare = _bare_word(word)
+        if bare is None:
+            return True, False
+        if previous in ("-o", "+o"):
+            if previous == "-o" and re.sub(r"[-_]", "", bare).lower() == "interactive":
+                interactive = True
+        elif previous in _SHELL_VALUE_OPTIONS or bare in ("-o", "+o"):
+            pass
+        elif bare == "--" or not bare.startswith(("-", "+")):
+            break
+        elif bare == "--interactive":
+            interactive = True
+        elif bare.startswith(tuple(_SHELL_VALUE_OPTIONS)):
+            rcfile = True
+        elif re.fullmatch(r"-[A-Za-z]+", bare):
+            interactive = interactive or "i" in bare[1:]
+            string = string or "c" in bare[1:]
+        previous = bare
+    return interactive, string and not rcfile
+
+
+def _interactive_fed(texts: list[str]) -> bool:
+    """Whether the command starts an interactive bash or zsh (:func:`_interactive_args`) while it feeds some
+    command's input: a here-string, a here-document, a redirect from a file or a pipe (round 5 of #1017). Such a
+    shell runs PROMPT_COMMAND, its prompts and zsh's precmd and preexec hooks around each command it reads, which
+    the gate never sees; nothing in a run needs one. Over every text the walk read: ``bash -c 'bash -i' <<< …``
+    feeds the inner shell. A shell given ``-c`` runs that string with no prompt, so it is not one (round 6), unless
+    it is given a startup file it reads first: ``--rcfile``/``--init-file`` (:func:`_interactive_args`), or a value
+    of ``ENV`` (sh, dash, ksh), ``ZDOTDIR`` (zsh) or ``HOME`` (bash, zsh) set anywhere in the command (round 7).
+    The shell is found past any :data:`_RUNNERS` (:func:`_program_at`: ``timeout 5 bash -i``)."""
+    interactive = fed = False
+    startup = any(
+        re.search(r"(?<![\w$])(?:ENV|ZDOTDIR|HOME)\+?=", re.sub(r"[\\'\"]", "", _ansi_c(text))) for text in texts
+    )
+    for text in texts:
+        words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
+        for k, word in enumerate(words):
+            if word == "<" or (word == "|" and "|" not in (words[k - 1 : k] + words[k + 1 : k + 2])):
+                fed = True
+        for start in range(len(words)):
+            if start and words[start - 1] not in _COMMAND_START_WORDS:
+                continue
+            k = _program_at(words, start)[0]
+            if k >= len(words) or not _SHELL_NAME.fullmatch(_runner_name(words[k])):
+                continue
+            is_interactive, string = _interactive_args(words[k + 1 :])
+            if is_interactive and (not string or startup):
+                interactive = True
+    return interactive and fed
+
+
+def _prompt_commands(texts: list[str]) -> list[str | None]:
+    """Each value the command gives ``PROMPT_COMMAND``, which an interactive bash runs before each prompt, like a
+    trap's command (round 4 of #1017): its text with the quotes taken off, or None when it holds an expansion or
+    comes from input, so the gate can't read it. An empty one runs nothing."""
+    codes: list[str | None] = []
+    for text in texts:
+        if "PROMPT_COMMAND" not in re.sub(r"[\\'\"]", "", _ansi_c(text)):  # `export $'PROMPT\x5fCOMMAND=…'`
+            continue
+        facts = _arith_facts(text)
+        if "PROMPT_COMMAND" in facts[8]:
+            codes.append(None)
+        for value in facts[6].get("PROMPT_COMMAND", []):
+            code = _bare_word(value)
+            if code is None or code.strip():
+                codes.append(code)
+    return codes
+
+
+def _eval_reads(shell: str) -> set[str]:
+    """The variables whose value the live shell text ``shell`` (:func:`_live_shell`) reads again as a name or as
+    code outside arithmetic (:data:`_EVAL_FLAGS` and the rest). A test is read segment by segment, so a long
+    command takes linear time."""
+    names = {m[2] for m in _EVAL_FLAGS.finditer(shell) if re.search(r"[eP%]", m[1])}
+    names |= {m[1] for m in _EVAL_PROMPT.finditer(shell)}
+    names |= {m[1] for m in _EVAL_INDIRECT.finditer(shell)}
+    names |= {a or b for a, b in _EVAL_GLOB.findall(shell)}
+    for m in _EVAL_NESTED.finditer(shell):
+        if "~" in m[2] or re.search(r"[eP%]", m[1] or ""):
+            names |= set(_EXPANSION.findall(shell[m.end() : _closing(shell, m.start() + 1)]))
+    for segment in re.split(r"[;&|\n]", shell):
+        test = _TEST_WORD.search(segment)
+        if test is not None:
+            names |= set(_NAME_TEST.findall(segment, test.end() - 1))
+    return names
+
+
+def _held_literal(shell: str, live: str, prompt_subst: bool) -> bool:
+    """Whether the shell text ``shell`` (``live`` is :func:`_live_shell`'s) hands a substitution, as written, to a
+    spot that evaluates it again: zsh's ``${(e):-'$(…)'}`` or ``${(%):-…}``, and, under PROMPT_SUBST, an argument of
+    ``print -P``, quoted or not."""
+    for m in re.finditer(r"\$\{\(([^)]*)\)", live):
+        if re.search(r"[e%]", m[1]) and re.search(r"\$\(|`", shell[m.end() : _closing(shell, m.start() + 1)]):
+            return True
+    return prompt_subst and any(re.search(r"\$\(|`", segment) for segment in _prompt_args(shell, live))
+
+
+def _prompt_args(shell: str, live: str) -> list[str]:
+    """The arguments of each ``print -P`` in the shell text ``shell`` (``live`` is :func:`_live_shell`'s), as
+    written: up to the end of its command."""
+    args = []
+    for m in _PROMPT_PRINT.finditer(live):
+        end = re.compile(r"[;&|\n]").search(live, m.end())
+        args.append(shell[m.end() : end.start() if end else len(shell)])
+    return args
+
+
+def _eval_sink(texts: list[str]) -> str | None:
+    """Whether the command may run a command substitution the gate never saw, by having the shell evaluate a value
+    again (:data:`EVAL_SINK_FORM`): ``"held"`` when a value as written holds one, a value the gate can't read is
+    read again outside arithmetic, a prompt variable holds one (``PS4='$(…)'; set -x``: :func:`_prompt_code`), or
+    the command names ``GREP_OPTIONS``, whose words a count then carries; ``"unread"`` when arithmetic reads a value
+    the gate can't read, which :data:`PATH_FORM` may name as well; else None.
+
+    Arithmetic reads a variable's value as an expression, by name and through each name in that value in turn, and
+    bash expands an array subscript there: ``x='a[$(cat …)]'; echo $((x))`` runs the ``cat`` (so do ``(( x ))``,
+    ``let``, an integer variable, ``[[ $x -eq 0 ]]``, ``${b[x]}``, ``${s:x}``, ``a=([x]=1)``, with the builtin's name
+    or option quoted too: :func:`_plain_words`); zsh evaluates ``x='$(cat …)'`` there itself, and ``${(e)v}``,
+    ``${(%)v}``, ``${~v}``, ``${~${v}}``, ``${!x}``, ``${v@P}``, ``[[ -v $x ]]``, any expansion under GLOB_SUBST and
+    ``print -P`` under PROMPT_SUBST (:func:`_shell_modes`) read a value again outside arithmetic; and bash parses a
+    quoted array assignment to ``declare`` again (``declare -a 'a=([x]=1)'``: :func:`_quoted_assignment`). So it does
+    when one of those reads (:func:`_arith_reads`, :func:`_eval_reads`) reaches a variable whose value, as written,
+    holds a substitution or a glob qualifier that runs code (:data:`_HELD_SUBSTITUTION`, quoted or escaped), or one
+    the gate can't read at all (a command's output but for a number, ``read``, another variable's value:
+    :func:`_arith_facts`); when such a spot holds a substitution as written (:func:`_held_literal`); or when
+    arithmetic reads a command's output or a positional parameter itself (``(( $(cat f) ))``, ``(( $1 ))``). Facts
+    come from every text the walk read at once, as in :func:`_arith_through_value`: a nested shell reads what its
+    parent set. Each Bash call is a shell of its own, so a variable set in one is gone in the next; a value carried
+    over in a file comes back through ``read``, ``$(<f)`` or ``$(cat f)``, which count as values the gate can't read.
+
+    A value with a substitution that nothing reads again (``msg='fix `x`'; git commit -m "$msg"``) passes, and so
+    does arithmetic on literals, counters, array indices and numbers from ``wc -l``, ``date +%s`` or ``grep -c``. A
+    name built from such a value (``printf -v "$x"``, ``read "$x"``, ``declare "$x=1"``) is a target the gate can't
+    read, denied as such already (:func:`_target_form`)."""
+    _STATE["redefined"] = _redefined_producers(texts)
+    if _env_unplaced(texts):  # `env $o 'PS4=…' bash`, `env -S '…'`: an assignment the gate can't place
+        return "held"
+    facts = [_arith_facts(text) for text in texts]
+    # What arithmetic reads counts only in a text that has arithmetic (f[0]): its reads take quoted text too, so a
+    # printf's format in a quoted message alone is none.
+    direct = any(f[0] and f[7] for f in facts)  # `(( $(cat f) ))`, `(( $1 ))`, `(( x$v ))`
+    arith = set().union(*(f[3] for f in facts if f[0]))
+    prompt_refs: set[str] = set()  # `PS4=$x`: the prompt stores x's text, and runs it
+    for f in facts:
+        # zsh's `functions[precmd]=$v` defines a function from a value, and a hook array built from values names
+        # functions the gate never sees (round 5 of #1017).
+        if "functions" in f[6] or "functions" in f[8] or _HOOK_ARRAYS & f[8]:
+            return "held"
+        if any(
+            _value_parts(_ansi_c(v)) is None or re.search(r"[$`]", v) for n in _HOOK_ARRAYS for v in f[6].get(n, [])
+        ):
+            return "held"
+    for f in facts:  # `PS4='$(cat …)'; set -x`: a prompt runs what its value spells
+        for name in _PROMPTS:
+            if name in f[8]:
+                return "held"
+            for value in f[6].get(name, []):
+                held_here, refs_here = _prompt_code(value)
+                if held_here:
+                    return "held"
+                prompt_refs |= refs_here
+    glob_subst, prompt_subst = _shell_modes(texts)
+    again: set[str] = set()  # the names read again outside arithmetic
+    for text in texts:
+        shell, bodies = _split_heredocs(text)
+        live = _live_shell(shell)
+        if _held_literal(shell, live, prompt_subst):
+            return "held"
+        if re.search(r"\$\{(?:\([^)]*\))?functions(?:\[[^\]]*\])?:{1,2}=", live):  # `${functions[f]::=…}`
+            return "held"
+        again |= _eval_reads(live)
+        again |= set().union(*(_eval_reads(body) for body, expands in bodies if expands))
+        if glob_subst:
+            again |= set(_EXPANSION.findall(live))
+        if prompt_subst:
+            again |= {n for args in _prompt_args(shell, live) for n in _EXPANSION.findall(args)}
+    again |= prompt_refs
+    if not arith and not again:
+        return "unread" if direct else None
+    hidden = set().union(*(f[8] for f in facts)) | _INPUT_NAMES  # `read x`, `printf -v x`, `$_`, `$REPLY`
+    held: set[str] = set()
+    refs: dict[str, set[str]] = {}  # a value's plain `$name`: its own value is judged in turn
+    written: dict[str, list[str]] = {}
+    # `${!m[@]}` lists an associative array's keys, which are words, not numbers.
+    indexes = not any(re.search(r"(?:typeset|declare|local)\s+(?:[-+]\w*\s+)*-\w*A", _plain_words(t)) for t in texts)
+    for f in facts:
+        for name, values in f[6].items():
+            written.setdefault(name, []).extend(values)
+            for value in values:
+                kind = _hides_code(value, refs.setdefault(name, set()), indexes=indexes)
+                if kind is not None:
+                    hidden.add(name)
+                if kind == "held":
+                    held.add(name)
+    split = any(re.search(r"\bIFS\b", text) for text in texts)
+    for f in facts:  # `L=$(grep -n x $F | cut -d: -f1)` prints numbers only when F is set once, to a literal word
+        for name, files in f[5].items():
+            if split or any(
+                v in hidden or len(written.get(v, [])) != 1 or not _LITERAL_WORD.fullmatch(written[v][0]) for v in files
+            ):
+                hidden.add(name)
+    assigned: dict[str, list[str]] = {}
+    for f in facts:
+        for name, parts in f[4].items():
+            assigned.setdefault(name, []).extend(parts)
+
+    def reach(names: set[str]) -> set[str]:
+        """``names`` and every name their values name, in turn: ``y=x; (( y ))`` reads x's value too, and so does
+        ``y=$x; (( y ))``."""
+        reached, todo = set(names), list(names)
+        while todo:
+            name = todo.pop()
+            for other in {n for part in assigned.get(name, []) for n in _IDENTIFIER.findall(part)} | refs.get(
+                name, set()
+            ):
+                if other not in reached:
+                    reached.add(other)
+                    todo.append(other)
+        return reached
+
+    reached, reached_again = reach(arith | again), reach(again)
+    if held & reached or hidden & reached_again:
+        return "held"
+    if not (direct or hidden & reached):
+        return None
+    # `GREP_OPTIONS=--label=… ; x=$(grep -c …)`: the options put the code in the count, so this is the cause to name.
+    return "held" if _names_grep_options(texts) else "unread"
+
+
+# A plain reference in a value: `$x`, `${x}`; and the ones that are always a number (`$?`, `$#`, `$$`, `$!`, `${#x}`,
+# `${#a[@]}`), with an indexed array's indices (`${!a[@]}`) unless the command declares an associative array.
+_PLAIN_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_NUMBER_REF = re.compile(r"\$[?#$!]|\$\{#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?\}|\$\{[?#$!]\}")
+_INDEXES_REF = re.compile(r"\$\{![A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}")
+
+
+def _hides_code(value: str, refs: set[str], *, indexes: bool = True) -> str | None:
+    """Whether the shell word ``value`` (an assignment's value as written) may hold code once the shell reads it
+    again (:func:`_eval_sink`): ``"held"`` when it holds a literal ``$``, backtick or glob qualifier that runs code
+    (``'a[$(…)]'``, ``$'a[\\x24(…)]'``, a piece ``x="a[${p}(…)]"`` joins into one, a process substitution,
+    ``'*(e.…)'``); ``"unread"`` when the gate can't read it (a command's output but for a number) or it holds an
+    expansion but for a plain ``$name``, which is added to ``refs`` for its own value to be judged, and a number
+    (``$?``, ``${#x}``, and ``${!a[@]}`` when ``indexes``); else None."""
+    parts = _value_parts(_ansi_c(value))
+    if parts is None:
+        return "unread"
+    if _HELD_SUBSTITUTION.search("".join(parts)):
+        return "held"
+    plain, _files = _line_number_subs(value)
+    refs.update(m[1] or m[2] for m in _PLAIN_REF.finditer(plain))
+    rest = _NUMBER_REF.sub("", _PLAIN_REF.sub("", plain)).replace("$((", "").replace("$[", "")
+    if indexes:
+        rest = _INDEXES_REF.sub("", rest)
+    return "unread" if re.search(r"\$(?![(\[]|$)", rest) else None
 
 
 def _path_word_form(words: list[str]) -> str | None:
@@ -9014,6 +9657,22 @@ def run_escape(
                 if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
+        if found is None and outer and _interactive_fed(_STATE["texts"] or [command]):
+            return INTERACTIVE_FORM  # `bash -i <<< …`: its prompts and hooks run what the gate never reads
+        if found is None and outer:
+            # `PROMPT_COMMAND='cmd' bash -i`: an interactive bash runs the value before each prompt, like a trap's
+            # command, so a literal one is walked as a command and one the gate can't read is refused.
+            for code in _prompt_commands(_STATE["texts"] or [command]):
+                found = EVAL_SINK_FORM if code is None else _run_escape(code, depth + 1)
+                if found is not None:
+                    break
+        # A substitution a value hides from the walk until the shell evaluates the value again: over every text the
+        # walk read, nested shells' too. A value the gate can't read in arithmetic may set PATH as well: PATH_FORM
+        # keeps its reason then, unless a value holds code as written or is read again outside arithmetic.
+        if outer and (found is None or found == PATH_FORM):
+            sink = _eval_sink(_STATE["texts"] or [command])
+            if sink == "held" or (sink is not None and found is None):
+                return EVAL_SINK_FORM
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
         guessed = (_STATE["unparsed"] and kb_read is not None) or (
