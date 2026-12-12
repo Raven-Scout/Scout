@@ -1243,6 +1243,40 @@ def _other_models(name: str) -> bool:
     return name in NAMES
 
 
+# Programs that never print or pass on what is in a file their operands name: they make, remove, rename or stamp
+# it, test or print its name, or print text they are given. Every other program the gate has no model for may read
+# any operand it is given (unmodelled_program).
+_NO_CONTENT = frozenset({
+    "echo", "printf", "print", "true", "false", ":", "test", "[", "[[", "mkdir", "rmdir", "rm", "unlink", "touch",
+    "chmod", "chown", "chgrp", "chflags", "truncate", "shred", "basename", "dirname", "realpath",
+    "readlink", "pwd", "sleep", "wait", "kill", "pkill", "pgrep", "ps", "which", "whence", "where", "type",
+    "hash", "command", "printenv", "env", "id", "whoami", "hostname", "uname", "sw_vers", "seq", "yes", "expr",
+    "tput", "clear", "mktemp", "umask", "ulimit", "pathchk", "getconf", "nproc", "uptime", "tee",
+    "tr",  # reads only stdin: its operands are character sets, and a here-document it gets is data, not a program
+})  # fmt: skip
+# The programs live_run judges by name on top of raw_read's readers and scout.kb.other_reads' models.
+_JUDGED_ELSEWHERE = frozenset({"git", "scoutctl", "security", "ssh", "mosh", "xargs", "find", "bfs", "sqlite3",
+                               "sqlite", "git-safe-commit.sh"})  # fmt: skip
+
+
+def unmodelled_program(name: str) -> bool:
+    """Whether ``name`` (a command word's program, as :func:`_command_name` reads it) is one no read model covers:
+    not one of this module's readers, archivers or compressors, not one :mod:`scout.kb.other_reads` models (copies,
+    moves, senders, interpreters, sed, awk, perl, sqlite), not a shell word or prefix, and not one known to read no
+    file's content (:data:`_NO_CONTENT`). Such a program (`aa archive -d DIR`, `hdiutil create -srcfolder DIR`) may
+    read every operand it is given, so live_run judges each one (live_run.UNMODELLED)."""
+    from scout.kb.other_reads import _MOVES, COPY_PROGRAMS, NAMES
+    from scout.kb.program_reads import INTERPRETER
+
+    folded = program_name(name)
+    if not folded or folded in SHELL_ONLY or name in SHELL_ONLY or folded in _PREFIX_WORDS or folded in _KEYWORDS:
+        return False
+    known = (_READ_COMMANDS, _ARCHIVERS, _COMPRESSORS, NAMES, _MOVES, COPY_PROGRAMS, _NO_CONTENT, _JUDGED_ELSEWHERE)
+    if any(folded in table for table in known) or _ALIASES.get(folded, folded) in _READ_COMMANDS:
+        return False
+    return INTERPRETER.fullmatch(folded) is None and re.fullmatch(r"perl[0-9.]*", folded) is None
+
+
 def _archive_reads(name: str, args: list[str]) -> list[str | None]:
     """The archives (or compressed files that may hold one) whose members this command reads; :data:`_STDIN` for one
     it reads from stdin or from where it doesn't say. Empty for a call that reads no archive (``tar -czf out docs``,
