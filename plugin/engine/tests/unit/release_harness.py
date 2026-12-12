@@ -11,6 +11,7 @@ FAKE_XCODEBUILD_EXIT, and FAKE_LATEST (what `gh api …/releases/latest` reports
 finalize reads) and on pull_request (what rc reads). FAKE_RUNS_DIR
 makes the Nth call print `$FAKE_RUNS_DIR/N.json` (else `last.json`), and FAKE_RUN_LIST_EXIT makes it fail
 the way a signed-out or offline gh does; FAKE_RUN_LIST_FAIL_CALLS="2 3" fails only those calls.
+`gh run view ID --json jobs` prints the matching `N.jobs-ID.json` (`runs.jobs-ID.json`): see write_ci.
 """
 
 from __future__ import annotations
@@ -33,30 +34,77 @@ _SAFE_TOOLS = (
 ).split()
 # What `gh run list --commit SHA --json …` prints when every workflow release.sh requires passed.
 REQUIRED_CI = ("plugin-test", "contract", "plugin-lint", "app-ci")
+# Each required workflow's job that runs its tests, by `name:`; its aggregate job is named like the workflow.
+_TEST_JOB = {"plugin-test": "test (3.12)", "contract": "verify", "plugin-lint": "lint", "app-ci": "ScoutTests"}
+XCODE_27 = "ScoutTests (Xcode 27, non-blocking)"  # app-ci's advisory job, on push runs only
+_NOT_DONE = ("in_progress", "queued", "waiting")
+_FAILED = ("failure", "timed_out")
 
 
-def ci_runs(event: str = "push", **conclusions: str) -> list[dict[str, object]]:
+def _job(name: str, state: str) -> dict[str, object]:
+    done = state not in _NOT_DONE
+    return {"name": name, "status": "completed" if done else state, "conclusion": state if done else ""}
+
+
+def _jobs(workflow: str, state: str, advisory: str | None) -> list[dict[str, object]]:
+    """The jobs `gh run view RUN --json jobs` lists for a run of WORKFLOW whose test job ended STATE."""
+    if state == "startup_failure":
+        return []  # the workflow never started a job
+    jobs = [_job("changes", "success"), _job(_TEST_JOB[workflow], state)]
+    if advisory is not None:
+        jobs.append(_job(XCODE_27, advisory))
+    if state in _NOT_DONE:
+        return jobs  # the aggregate waits on the test job, so it has not been created yet
+    aggregate = {"success": "success", "skipped": "skipped"}.get(state, "failure" if state in _FAILED else state)
+    return [*jobs, _job(workflow, aggregate)]
+
+
+def ci_runs(event: str = "push", *, xcode_27: str = "success", **conclusions: str) -> list[dict[str, object]]:
     """A `gh run list` result: one completed `event` run per required workflow, passed unless named here.
 
-    A conclusion of "in_progress", "queued" or "waiting" gives a run that has not finished; "absent" drops it."""
+    A conclusion of "in_progress", "queued" or "waiting" gives a run that has not finished; "absent" drops it.
+    Push runs are 1001…1004, pull_request runs 2001…2004.
+
+    Each run also carries `_jobs`, which gh's run list never prints and release_ci ignores: what
+    `gh run view RUN --json jobs` prints for it. A push run of app-ci has the advisory Xcode 27 job, ended
+    `xcode_27`: when that alone fails, the run's conclusion is failure although every gating job passed
+    (v0.18.33); when it is still going, so is the run."""
     runs: list[dict[str, object]] = []
     for i, name in enumerate(REQUIRED_CI, start=1):
         state = conclusions.get(name.replace("-", "_"), "success")
         if state == "absent":
             continue
-        done = state not in ("in_progress", "queued", "waiting")
+        advisory = xcode_27 if name == "app-ci" and event == "push" else None
+        jobs = _jobs(name, state, advisory)
+        if state in _NOT_DONE or advisory in _NOT_DONE:
+            status, conclusion = state if state in _NOT_DONE else "in_progress", ""
+        elif state == "success" and advisory is not None and advisory != "success":
+            status, conclusion = "completed", "failure" if advisory in _FAILED else advisory
+        else:
+            status, conclusion = "completed", state
+        run_id = (1000 if event == "push" else 2000) + i
         runs.append(
             {
-                "databaseId": 1000 + i,
+                "databaseId": run_id,
                 "workflowName": name,
-                "status": "completed" if done else state,
-                "conclusion": state if done else "",
+                "status": status,
+                "conclusion": conclusion,
                 "createdAt": "2026-12-10T12:00:00Z",
                 "event": event,
-                "url": f"https://github.com/Raven-Scout/Scout/actions/runs/{1000 + i}",
+                "url": f"https://github.com/Raven-Scout/Scout/actions/runs/{run_id}",
+                "_jobs": jobs,
             }
         )
     return runs
+
+
+def write_ci(directory: Path, prefix: str, runs: list[dict[str, object]]) -> None:
+    """Write what the stub's `gh run list` prints (PREFIX.json) and, for each run, what its
+    `gh run view` prints (PREFIX.jobs-ID.json)."""
+    (directory / f"{prefix}.json").write_text(json.dumps(runs), encoding="utf-8")
+    for run in runs:
+        jobs = {"jobs": run.get("_jobs", [])}
+        (directory / f"{prefix}.jobs-{run['databaseId']}.json").write_text(json.dumps(jobs), encoding="utf-8")
 
 
 _STUBBED = ("gh", "xcodebuild", "codesign", "xcrun", "spctl", "hdiutil", "ditto", "security", "shellcheck")
@@ -115,6 +163,16 @@ _STUB = dedent(
             else
               cat "$(dirname "$0")/runs.json"
             fi ;;
+          "run view")
+            # The jobs of run $3 as the latest `gh run list` call saw it.
+            n="$(grep -c '^gh run list' "$FAKE_LOG")"
+            if [ -n "${FAKE_RUNS_DIR:-}" ]; then
+              f="$FAKE_RUNS_DIR/$n.jobs-$3.json"
+              [ -f "$FAKE_RUNS_DIR/$n.json" ] || f="$FAKE_RUNS_DIR/last.jobs-$3.json"
+            else
+              f="$(dirname "$0")/runs.jobs-$3.json"
+            fi
+            if [ -f "$f" ]; then cat "$f"; else echo "HTTP 404: run $3 not found" >&2; exit 1; fi ;;
           "api repos/Raven-Scout/Scout/releases/latest")
             if [ -n "${FAKE_LATEST:-}" ]; then echo "$FAKE_LATEST"; else cat "$FAKE_LOG.latest"; fi ;;
         esac ;;
@@ -211,7 +269,7 @@ def make_repo(
     for name in _STUBBED:
         (stubs / name).write_text(_STUB, encoding="utf-8")
         (stubs / name).chmod(0o755)
-    (stubs / "runs.json").write_text(json.dumps(ci_runs() + ci_runs("pull_request")), encoding="utf-8")
+    write_ci(stubs, "runs", ci_runs() + ci_runs("pull_request"))
     for tool in _SAFE_TOOLS:
         found = shutil.which(tool)
         if found:
