@@ -1540,6 +1540,11 @@ def _hdiutil_images(words: list[str]) -> list[str | None]:
 _EXPANDS = re.compile(r"[$`{}\\*?\[\]]")
 
 
+# A jar call's text that the shell may turn into a word starting with `@` (an argfile): any expansion (`$a`, `$(…)`
+# and backquotes, which may also split into new words), or a word that starts with a brace or a glob (`{@l,}`, `?l`).
+_JAR_BUILT = re.compile(r"""[$`]|(?:^|\s)["']*[{*?\[]""")
+
+
 def _file_url_path(rest: str) -> str | None:
     """The file a ``file://`` URL names to hdiutil, given what follows ``file://``. hdiutil ignores the host
     (``file://foo/abs/kb.dmg`` and ``file://127.0.0.1/abs`` open ``/abs/kb.dmg``), drops a fragment
@@ -2335,7 +2340,7 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
     here = posixpath.normpath(cwd) if cwd else None
     for statement in _STATEMENTS.split(command):
         upstream_kb = False
-        for piece in _PIPE.split(statement):
+        for at, piece in enumerate(_PIPE.split(statement)):
             for segment in _SEGMENTS.split(piece):
                 raw = segment.split()
                 if raw and raw[0].rsplit("/", 1)[-1] == "scoutctl":
@@ -2393,8 +2398,12 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True  # fed by xargs: an archive, or files, the gate can't see (`… | xargs unzip -p`)
                     if tool_name == "jar" and any(w.startswith("@") for w in _plain_args(tool_args)):
                         return True  # `jar @args`, `jar cf x.jar @list`: options and files in a file the gate can't see
+                    if tool_name == "jar" and _JAR_BUILT.search(piece):
+                        return True  # `a=@list; jar cf x.jar $a`: a word the shell builds may be an @argfile
                     if tool_name == "hdiutil" and any(w.lower() == "-plistin" for w in _plain_args(tool_args)):
                         return True  # `hdiutil makehybrid -plistin < p.plist`: its source is in a plist, unseen here
+                    if tool_name == "hdiutil" and (at > 0 or "<" in statement) and _EXPANDS.search(piece):
+                        return True  # `o=-plistin; hdiutil makehybrid $o < p.plist`: a built word may be -plistin
                     if tool_name == "aa" and aa_unknown_option(_plain_args(tool_args)):
                         return True  # `aa archive -src -d -D . …`: an option it may take a value with, unknown here
                     _inputs, lists = _archive_inputs(tool_name, tool_args)

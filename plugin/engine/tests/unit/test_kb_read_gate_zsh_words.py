@@ -440,6 +440,23 @@ MUST_DENY += [
     ("cat p.plist | hdiutil makehybrid -plistin", "", False),
     ("hdiutil makehybrid -copyright-file knowledge-base/a.md -o /tmp/x.iso docs", "", False),
 ]
+# K4, review round 7: with stdin fed, a word the shell builds may be -plistin; a word it builds may be a jar @argfile.
+MUST_DENY += [
+    ("o=-plistin; hdiutil makehybrid $o < p.plist", "", False),
+    ("o=-plistin hdiutil makehybrid $o < p.plist", "", False),
+    ('export o=-plistin; hdiutil makehybrid "$o" < p.plist', "", False),
+    ("hdiutil makehybrid $(echo -plistin) < p.plist", "", False),
+    ("hdiutil makehybrid `printf %s -plistin` < p.plist", "", False),
+    ("hdiutil makehybrid -plist{in,in} < p.plist", "", False),
+    ("hdiutil makehybrid {-plistin,-quiet} < p.plist", "", False),
+    ("hdiutil makehybrid -plisti? < p.plist", "", False),
+    ("cat p.plist | hdiutil makehybrid $o", "", False),
+    ("hdiutil makehybrid $o <<< x", "", False),
+    ("a=@list; jar cf ../x.jar $a", "", False),
+    ("jar cf ../x.jar $(cat l)", "", False),
+    ("jar cf ../x.jar {@list,}", "", False),
+    ("jar cf ../x.jar x$a", "", False),  # unquoted, $a may split into a word of its own
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)

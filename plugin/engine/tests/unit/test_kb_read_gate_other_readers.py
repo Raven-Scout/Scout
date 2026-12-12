@@ -245,6 +245,10 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         # K4, review round 6
         "hdiutil makehybrid -plistin < p.plist",
         "cat p.plist | hdiutil makehybrid -plistin",
+        # K4, review round 7
+        "o=-plistin; hdiutil makehybrid $o < p.plist",
+        "hdiutil makehybrid -plist{in,in} < p.plist",
+        "a=@list; jar cf ../x.jar $a",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -396,11 +400,15 @@ HYBRID_ALLOWED = [
         )
     ),
     "hdiutil makehybrid -copyright-file docs/a.md -o ../x.iso docs",
+    # K4, review round 7: stdin fed with every word spelled out, and a jar glob no word of which can start with @
+    "hdiutil attach /tmp/x.dmg < /dev/null",
+    "cat ../p.plist | hdiutil attach ../outside.dmg",
+    "jar cf ../x.jar docs/*",
 ]  # fmt: skip
 
 
 @pytest.mark.parametrize("command", HYBRID_ALLOWED)
-def test_makehybrids_option_values_are_no_images(home: Path, command: str) -> None:
+def test_hdiutil_and_jar_forms_that_name_no_note_are_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
 
 
