@@ -187,6 +187,9 @@ def test_what_each_archives(name: str, args: list[str], inputs: list[str]) -> No
         ("hdiutil", ["makehybrid", "-o", "x.iso", "kb.dmg"], ["kb.dmg"]),
         ("hdiutil", ["makehybrid", "-o", "x.iso", "docs"], ["docs"]),  # the judge leaves a folder to _archive_inputs
         ("hdiutil", ["makehybrid", "-o", "x.iso", "kb.dat"], ["kb.dat"]),  # an image whatever its name
+        ("hdiutil", ["makehybrid", "-hfs-volume-name", "MyDisk", "-o", "x.iso", "docs"], ["docs"]),
+        ("hdiutil", ["makehybrid", "-copyright-file", "c.txt", "-o", "x.iso", "docs"], ["docs"]),  # packed, no image
+        ("hdiutil", ["attach", "-application", "kb.dmg"], ["kb.dmg"]),  # makehybrid's options are only its own
         # K4, review round 5: hdiutil ignores a file:// URL's host, drops its fragment and stops at a NUL; a URL the
         # shell may fill in or glob is placed nowhere (None).
         ("hdiutil", ["attach", "file://foo/v/kb.dmg"], ["/v/kb.dmg"]),

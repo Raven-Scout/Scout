@@ -432,6 +432,14 @@ MUST_DENY += [
     ("hdiutil makehybrid -o /tmp/x.iso kbnoext", "", False),
     ("hdiutil makehybrid -o /tmp/x.iso kb.sparsebundle", "", False),
 ]
+# K4, review round 6: makehybrid -plistin takes its source from a plist on stdin, which the gate can't see; a
+# path-valued option's file is copied in.
+MUST_DENY += [
+    ("hdiutil makehybrid -plistin < p.plist", "", False),
+    ("hdiutil makehybrid -PLISTIN < p.plist", "", False),
+    ("cat p.plist | hdiutil makehybrid -plistin", "", False),
+    ("hdiutil makehybrid -copyright-file knowledge-base/a.md -o /tmp/x.iso docs", "", False),
+]
 
 
 @pytest.mark.parametrize(("command", "where", "zsh_reads"), MUST_DENY)

@@ -1497,6 +1497,14 @@ _HDIUTIL_VALUES = {"-mountpoint", "-mountroot", "-mountrandom", "-format", "-typ
                    "-fs", "-srcimagekey", "-tgtimagekey", "-drivekey", "-section", "-cacert", "-certificate",
                    "-pubkey", "-recover", "-align", "-layout", "-partitiontype", "-uid", "-gid", "-mode",
                    "-fsargs", "-owners"}  # fmt: skip
+# makehybrid's own options that take a value: a name, a label, a number or a glob, never an image. Its path-valued
+# ones (`-copyright-file`, `-eltorito-boot`, …) name a file it copies in, which _hdiutil_inputs judges as packed.
+_HYBRID_VALUES = {"-hfs-volume-name", "-iso-volume-name", "-joliet-volume-name", "-udf-volume-name",
+                  "-default-volume-name", "-application", "-preparer", "-publisher", "-system-id", "-udf-version",
+                  "-hfs-startupfile-size", "-hide-hfs", "-hide-iso", "-hide-joliet", "-hide-udf", "-hide-all",
+                  "-only-hfs", "-only-iso", "-only-joliet", "-only-udf"}  # fmt: skip
+_HYBRID_FILES = {"-abstract-file", "-bibliography-file", "-copyright-file", "-eltorito-boot", "-hfs-blessed-directory",
+                 "-hfs-openfolder"}  # fmt: skip
 
 
 # `-encryption [AES-128|AES-256]`: its value is optional, so the next word is the image unless it names a cipher.
@@ -1509,13 +1517,14 @@ def _hdiutil_images(words: list[str]) -> list[str | None]:
     ``ram://``, ``http://`` and ``https://`` name no file; a URL of any other scheme is judged as the path it
     spells. None is an image the gate can't place."""
     out: list[str | None] = []
+    values = _HDIUTIL_VALUES | (_HYBRID_VALUES | _HYBRID_FILES if words and words[0].lower() == "makehybrid" else set())
     skip = False
     for i, w in enumerate(words[1:], 1):
         if skip:
             skip = False
         elif w.startswith("-"):
             nxt = words[i + 1].lower() if i + 1 < len(words) else ""
-            skip = w.lower() in _HDIUTIL_VALUES or (w.lower() == "-encryption" and nxt in _HDIUTIL_CIPHERS)
+            skip = w.lower() in values or (w.lower() == "-encryption" and nxt in _HDIUTIL_CIPHERS)
         else:
             scheme, sep, rest = w.partition("://")
             if not sep:
@@ -2384,6 +2393,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True  # fed by xargs: an archive, or files, the gate can't see (`… | xargs unzip -p`)
                     if tool_name == "jar" and any(w.startswith("@") for w in _plain_args(tool_args)):
                         return True  # `jar @args`, `jar cf x.jar @list`: options and files in a file the gate can't see
+                    if tool_name == "hdiutil" and any(w.lower() == "-plistin" for w in _plain_args(tool_args)):
+                        return True  # `hdiutil makehybrid -plistin < p.plist`: its source is in a plist, unseen here
                     if tool_name == "aa" and aa_unknown_option(_plain_args(tool_args)):
                         return True  # `aa archive -src -d -D . …`: an option it may take a value with, unknown here
                     _inputs, lists = _archive_inputs(tool_name, tool_args)

@@ -242,6 +242,9 @@ def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> N
         "hdiutil attach file:///v/kb.dmg%00/../../tmp/x",
         "hdiutil makehybrid -o /tmp/x.iso kb.dat",
         "hdiutil makehybrid -o /tmp/x.iso kbnoext",
+        # K4, review round 6
+        "hdiutil makehybrid -plistin < p.plist",
+        "cat p.plist | hdiutil makehybrid -plistin",
     ],
 )
 def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
@@ -378,6 +381,27 @@ def test_makehybrid_of_a_plain_folder_outside_the_kb_is_allowed(home: Path) -> N
     (home / "out").mkdir()
     for command in (f"hdiutil makehybrid -o /tmp/x.iso {home}/out", f"hdiutil attach file://h{home}/x.dmg#y"):
         assert _run(home, command) is None, command
+
+
+# K4, review round 6: makehybrid's options that take a name, a label, a number or a glob, run from the vault on a
+# folder outside the KB: the value is no image. A path-valued option's file outside the KB is only packed.
+HYBRID_ALLOWED = [
+    *(
+        f"hdiutil makehybrid -hfs {option} MyDisk -o ../x.iso docs"
+        for option in (
+            "-hfs-volume-name", "-iso-volume-name", "-joliet-volume-name", "-udf-volume-name",
+            "-default-volume-name", "-application", "-preparer", "-publisher", "-system-id", "-udf-version",
+            "-hfs-startupfile-size", "-hide-hfs", "-hide-iso", "-hide-joliet", "-hide-udf", "-hide-all",
+            "-only-hfs", "-only-iso", "-only-joliet", "-only-udf", "-HFS-VOLUME-NAME",
+        )
+    ),
+    "hdiutil makehybrid -copyright-file docs/a.md -o ../x.iso docs",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("command", HYBRID_ALLOWED)
+def test_makehybrids_option_values_are_no_images(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
 
 
 # Python's archive modules on folders and archives outside the KB. The fixture's PATH has no python3, so each call is
