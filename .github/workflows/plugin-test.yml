@@ -115,8 +115,15 @@ jobs:
     # on healthy runs and had to be rerun in full on a scarce runner. At 35 it
     # happened again on 2026-12-01: main's leg took 30.7 min and three pull
     # requests passed every test at 34-35 min and were cancelled. 50 is about
-    # twenty minutes over main's leg; the gate suites keep growing.
-    timeout-minutes: 50
+    # twenty minutes over main's leg; the gate suites keep growing. On
+    # 2026-12-11 50 was not enough for macOS either: main's leg ran 41-47 min,
+    # and the cap cancelled main itself (run 48897635377, parallel step 47:23,
+    # perf step done, job cancelled at 50:05) and one pull request three times
+    # with every test passed. macOS gets 80; the Ubuntu legs keep 50. The
+    # macOS figure is an expression on `matrix.os`, not a matrix key, because
+    # every matrix value is part of the job's name and a new key would rename
+    # `test (macos-latest, 3.12, dev, 6)`.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     defaults:
       run:
         working-directory: plugin/engine
