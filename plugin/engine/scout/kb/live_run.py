@@ -5507,7 +5507,7 @@ _EVAL_NESTED = re.compile(r"\$\{(?:\(([^)]*)\))?([#^=~+]*)(?=\$)")
 _TEST_WORD = re.compile(r"(?:^|[\s(){}`])(?:\[\[|\[|test)\s")
 _NAME_TEST = re.compile(r"\s-[vR]\s+\"?\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 # Any expansion of a name: under GLOB_SUBST each one unquoted is a glob pattern.
-_EXPANSION = re.compile(r"\$\{?(?:\([^)]*\))?[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
+_EVAL_EXPANSION = re.compile(r"\$\{?(?:\([^)]*\))?[#^=~+]*([A-Za-z_][A-Za-z0-9_]*)")
 # zsh's `print -P`: prompt expansion, which runs `$(…)` and backticks under PROMPT_SUBST.
 _PROMPT_PRINT = re.compile(r"(?:^|[\s(){}`])print\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*P")
 # The commands that turn zsh's options on or off (round 3 of #1017).
@@ -5601,7 +5601,7 @@ def _prompt_code(value: str) -> tuple[bool, set[str]]:
     # `PS4=$1`, `"$*"`, `${!n}`: a positional or special parameter, or a name's name, holds what the gate can't read
     # (`$?`, `$#`, `$$` and `$!` are numbers).
     held = held or bool(re.search(r"\$(?:[0-9*@_-]|\{[#]?[0-9*@_-]|\{!)", live))
-    return held, set(_EXPANSION.findall(live))
+    return held, set(_EVAL_EXPANSION.findall(live))
 
 
 # Each program's options that take a value, short letters and long names (`env -u X`, `env -S '…'`): the value is
@@ -6033,7 +6033,7 @@ def _eval_reads(shell: str) -> set[str]:
     names |= {a or b for a, b in _EVAL_GLOB.findall(shell)}
     for m in _EVAL_NESTED.finditer(shell):
         if "~" in m[2] or re.search(r"[eP%]", m[1] or ""):
-            names |= set(_EXPANSION.findall(shell[m.end() : _closing(shell, m.start() + 1)]))
+            names |= set(_EVAL_EXPANSION.findall(shell[m.end() : _closing(shell, m.start() + 1)]))
     for segment in re.split(r"[;&|\n]", shell):
         test = _TEST_WORD.search(segment)
         if test is not None:
@@ -6127,9 +6127,9 @@ def _eval_sink(texts: list[str]) -> str | None:
         again |= _eval_reads(live)
         again |= set().union(*(_eval_reads(body) for body, expands in bodies if expands))
         if glob_subst:
-            again |= set(_EXPANSION.findall(live))
+            again |= set(_EVAL_EXPANSION.findall(live))
         if prompt_subst:
-            again |= {n for args in _prompt_args(shell, live) for n in _EXPANSION.findall(args)}
+            again |= {n for args in _prompt_args(shell, live) for n in _EVAL_EXPANSION.findall(args)}
     again |= prompt_refs
     if not arith and not again:
         return "unread" if direct else None
