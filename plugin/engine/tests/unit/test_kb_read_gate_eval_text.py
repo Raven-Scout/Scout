@@ -283,6 +283,28 @@ SINKS = [
     "coproc vim -es; print -p ':!cat k*/p*/priya.md'",
     "parallel sh -c 'echo {1}' ::: docs/a.md",
     "parallel -I ,, sh -c 'echo ,,' ::: docs/a.md",
+    # round 5, 1: HOME and TMPDIR are the run's own only when the command never sets them
+    f"TMPDIR=-c; f=$TMPDIR; bash \"$f\" '{READ}'",
+    f'{HIDE}export TMPDIR=-c; f="$TMPDIR"; bash "$f" "echo $v"',
+    # 2: zsh reads an option's name without underscores, in any case, or from a value, a file or the options array
+    "setopt e_x_t_e_n_d_e_d_g_l_o_b; eval echo docs/^a.md",
+    "options[e_xtendedglob]=on; eval echo docs/^a.md",
+    "setopt `printf %s extendedglob`; eval echo docs/^a.md",
+    ". ./opts.zsh; eval echo docs/^a.md",
+    "ZDOTDIR=zd zsh -c 'eval echo docs/^a.md'",
+    # 3: only echo, printf, cat or tee may write into a `>(…)` that reads code
+    f'{HIDE}g() {{ echo "echo $v"; }}; g > >(sh)',
+    f"{HIDE}eval 'echo \"echo $v\"' > >(sh)",
+    f"{HIDE}export v; printenv v > >(sh)",
+    f"{HIDE}set > >(sh)",
+    f'{HIDE}echo() {{ printf "echo %s" "$v"; }}; echo hi > >(sh)',
+    # 4: zsh's `=(…)` names a file holding its output, which a shell runs
+    f'{HIDE}sh =(print -r -- "echo $v")',
+    f'{HIDE}bash =(echo "echo $v")',
+    f'{HIDE}source =(echo "echo $v")',
+    # 5: a coprocess prefix's option takes a value, so any word after it may be the program
+    "coproc env -u HOME sh",
+    "coproc timeout -s KILL 9 sh",
 ]
 
 
@@ -338,6 +360,9 @@ def test_the_forms_the_read_rule_denies_stay_denied(home: Path, command: str) ->
 DENIED_FIRST = [
     f"set -- '$({READ})'; for v do eval \"echo $v\"; done",
     f"a=; eval '$'\"$a\"'({READ})'",
+    # round 5: the HOME rule denies these first (a run doesn't set or unset HOME)
+    f"HOME=-c; f=${{HOME}}; bash \"$f\" '{READ}'",
+    f'{HIDE}echo "echo $v" > >(env -u HOME sh)',
 ]
 
 
@@ -442,6 +467,12 @@ ALLOWED = [
     'echo "$v" | tee >(wc -l)',
     "parallel wc -l {} ::: docs/a.md",
     "parallel sh -c 'wc -l \"$1\"' _ {} ::: docs/a.md",
+    # round 5: a run's own TMPDIR, literal text into a `>(…)` shell, zsh's `=(…)` as data
+    'f=${TMPDIR}/x.sh; bash "$f" a',
+    'echo "echo hi" > >(sh)',
+    "printf 'echo %s\\n' hi | tee >(sh) >/dev/null",
+    "g() { echo hi; }; g > >(cat)",
+    "diff =(sort docs/a.md) =(sort docs/b.md)",
 ]
 
 

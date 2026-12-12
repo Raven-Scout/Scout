@@ -8828,17 +8828,20 @@ _SCRIPT_PATH_OPERAND = re.compile(r'"?[A-Za-z0-9_./~]')
 # such as `-c` or `-s`, so the words after it and its stdin may be code (:func:`_eval_text_sink`'s "operand").
 _ONE_EXPANSION = re.compile(r'"\$(?:\{([A-Za-z_0-9]\w*)\}|([A-Za-z_]\w*)|([0-9]))"')
 # A value a shell's `"$f"` operand may hold that can only be a script's path (:func:`_script_value`): its first
-# character is literal and no `-` or `+`, or it starts with a plain `$HOME`, `$TMPDIR` or another such variable,
-# followed by `/` or nothing (`${HOME:+-c}`, `${g#./x}` and `${g:2}` may be `-c`); never a device or /proc path
-# (`/dev/stdin`, `/dev/fd/0`), which reads code from stdin.
-_SCRIPT_VALUE = re.compile(r"""["']?(?:[A-Za-z0-9_./~]|\$(?:HOME|TMPDIR|\{(?:HOME|TMPDIR)\})(?=/|["']?$))""")
+# character is literal and no `-` or `+`, or it starts with a plain `$HOME`, `$TMPDIR` (never set by the command) or
+# another such variable, followed by `/` or nothing (`${HOME:+-c}`, `${g#./x}` and `${g:2}` may be `-c`); never a
+# device or /proc path (`/dev/stdin`, `/dev/fd/0`), which reads code from stdin.
+_SCRIPT_VALUE = re.compile(r"""["']?[A-Za-z0-9_./~]""")
 _SCRIPT_VALUE_REF = re.compile(r"""["']?\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=/|["']?$)""")
 _DEVICE_PATH = re.compile(r"(?:^|/)(?:dev|proc)(?:/|$)")
 # What find, xargs, parallel and fd put a file name or input line in place of in the words of the command they run.
 _FIND_RUNNERS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
 _FD_RUNNERS = frozenset(("-x", "--exec", "-X", "--exec-batch"))
-# What may print the literal input :func:`_literal_input` trusts, unless the command redefines it.
+# What may print the literal input :func:`_literal_input` trusts, unless the command redefines it; and what may
+# write into a `>(…)` that reads code (:func:`_procsub_out_sinks`): programs that print only their words or their
+# stdin. Anything else (a function, `eval`, `printenv`, `set`, `declare`) may print values the gate never sees.
 _PRINTERS = frozenset(("echo", "printf"))
+_PROCSUB_WRITERS = _PRINTERS | {"cat", "tee"}
 _FD_PLACEHOLDERS = frozenset(("{}", "{.}", "{/}", "{//}", "{/.}"))
 # GNU parallel's replacement strings: any `{…}` (`{}`, `{.}`, `{1}`, `{/}`, `{#}`, `{= perl =}`) in the program, and
 # the options that name another one.
@@ -8855,11 +8858,13 @@ _ANY_TEXT = "\0any"
 _MAY_SINK = re.compile(r"[$`*?\[^#~(]|xargs|parallel|coproc", re.I)
 _RUNNER_WORD = re.compile(r"(?<![\w-])(?:find|fd|fdfind|xargs|parallel)(?![\w-])")
 # What turns on zsh's extended globs, where `^`, `#` and `~` glob (:func:`_sink_expansions`): Claude Code's shell
-# runs with NO_EXTENDED_GLOB, and in bash they are literal. Options are spelled with any case and underscores, and
-# may be built from a value (`setopt $o`).
+# runs with NO_EXTENDED_GLOB, and in bash they are literal. It is read with quotes, backslashes and underscores taken
+# out, as zsh reads an option's name (`e_x_t_e_n_d_e_d_g_l_o_b`, any case): the option by name, `emulate`, the
+# `options[…]` array, and `setopt`/`set -o` given a value built at run time (`setopt $o`, `` setopt `…` ``). A
+# sourced file and ZDOTDIR (a planted `.zshenv`) turn it on too (:func:`_eval_text_sink`).
 _EXTENDED_GLOB = re.compile(
-    r"extended_*glob|ksh_*glob|(?<![\w-])emulate(?![\w-])|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*\$"
-    r"|(?<![\w-])set\s+[-+]o\s*\$",
+    r"extendedglob|kshglob|emulate|options\[|zdotdir|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*[$`]"
+    r"|(?<![\w-])set\s+[-+]o\s*[$`]",
     re.I,
 )
 # Programs a coprocess may be that run what is written to it as code (:func:`_coproc_runs_code`): a shell, an
@@ -8912,8 +8917,13 @@ def _simple_commands(shell: str) -> list[_Simple]:
         return b < len(words) and words[b][0] == words[a][0] + len(words[a][1])
 
     def procsub_end(k: int) -> tuple[str, int] | None:
-        """At a `<(` or `>(` starting at word k: its command and the index of the word after it."""
-        if words[k][1] in ("<", ">") and glued(k, k + 1) and words[k + 1][1] == "(":
+        """At a `<(`, `>(` or zsh's `=(` starting at word k: its command and the index of the word after it."""
+        if (
+            words[k][1] in ("<", ">", "=")
+            and glued(k, k + 1)
+            and words[k + 1][1] == "("
+            and (words[k][1] != "=" or k == 0 or not glued(k - 1, k))
+        ):
             start = words[k + 1][0]
             end = _closing(shell, start)
             j = k + 2
@@ -9099,7 +9109,7 @@ def _code_words(
     """The text in the simple command ``command`` that a shell parses as code once it has expanded it
     (:func:`_command_code_words`), and what it writes into a ``>(…)`` that runs code (:func:`_procsub_out_sinks`),
     which a lone ``}`` or ``exec`` does too."""
-    return _command_code_words(command, bodies, printers) + _procsub_out_sinks(command, bodies)
+    return _command_code_words(command, bodies, printers & _PRINTERS) + _procsub_out_sinks(command, bodies, printers)
 
 
 def _command_code_words(
@@ -9209,20 +9219,55 @@ def _command_code_words(
     return out
 
 
-def _procsub_out_sinks(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[str, str]]:
+def _procsub_out_sinks(
+    command: _Simple, bodies: list[tuple[str, bool]], writers: frozenset[str]
+) -> list[tuple[str, str]]:
     """What the simple command ``command`` writes into a ``>(…)`` that runs code from its stdin
     (:func:`_reads_code`): ``echo "$v" > >(sh)`` and ``echo "$v" | tee >(sh)`` feed that shell as a pipe would, so
-    every word but the first and all that feeds the command count (:func:`_stdin_sinks`). A compound command's
-    output (``{ …; } > >(bash)``), an ``exec`` that leaves it open (``exec 3> >(sh)``), and a command word the gate
-    can't read are "deny"."""
+    every word but the first and all that feeds the command count (:func:`_stdin_sinks`). Only a writer the gate
+    reads (``writers``: echo, printf, cat or tee the command leaves as they are) may write there, and only after one
+    such; any other (a function, ``eval``, ``printenv``, ``set``, a compound command, an ``exec`` that leaves it
+    open, a word the gate can't read) is "deny"."""
     if not any(_reads_code(inner) for inner in command.out_subs):
         return []
-    plains = [_plain_word(w) for w in command.words]
-    head = next((p for w, p in zip(command.words, plains, strict=True) if not _ASSIGN_WORD.match(w)), "")
-    if head is None or head in ("", "exec", *_COMPOUND_ENDS):
-        return [("", "deny")]
+    current: _Simple | None = command
+    while current is not None:
+        if current.fed_by_compound:
+            return [("", "deny")]
+        head = next((_plain_word(w) for w in current.words if not _ASSIGN_WORD.match(w)), "")
+        if head is None or head not in writers:
+            return [("", "deny")]  # `g > >(sh)`, `eval '…' > >(sh)`, `printenv v | tee >(sh)`
+        current = current.feeder
     words = [w for w in command.words[1:] if not w.startswith(_PROCSUB)]
     return [(w, "word") for w in words] + _stdin_sinks(command, bodies)
+
+
+def _run_words(words: list[str]) -> list[str | None]:
+    """What may be the program the simple command ``words`` runs (as plain words: None for one the gate can't
+    read), behind assignments, ``{`` and prefixes (:data:`_EVAL_PREFIXES`): the first other word; or, when a prefix
+    takes an option, every word after them, since the option's value can't be told from the program (``env -u HOME
+    sh``, ``timeout -s KILL 9 sh``)."""
+    plains = [_plain_word(w) for w in words]
+    k, optioned = 0, False
+    while (
+        k < len(plains)
+        and plains[k] is not None
+        and (_ASSIGN_WORD.match(words[k]) or _program(plains[k] or "") in _EVAL_PREFIXES or plains[k] == "{")
+    ):
+        k += 1
+        while k < len(plains) and plains[k] is not None and _PREFIX_VALUE.fullmatch(plains[k] or ""):
+            optioned = optioned or (plains[k] or "").startswith("-")
+            k += 1
+    return plains[k:] if optioned else plains[k : k + 1]
+
+
+def _runs_code(plain: str | None) -> bool:
+    """Whether the plain word ``plain`` (None: one the gate can't read) names a program that runs what it reads as
+    code: a shell, an interpreter or another code reader (:data:`_CODE_READERS`)."""
+    if plain is None:
+        return True
+    name = _program(plain)
+    return name in _SHELLS or name in _CODE_READERS or bool(_INTERPRETER.match(name))
 
 
 def _reads_code(inner: str) -> bool:
@@ -9233,23 +9278,18 @@ def _reads_code(inner: str) -> bool:
     for command in _simple_commands(_split_heredocs(inner)[0]):
         if any(_reads_code(sub) for sub in command.out_subs):
             return True
-        plains = [_plain_word(w) for w in command.words]
-        k = 0
-        while (
-            k < len(plains)
-            and plains[k] is not None
-            and (
-                _ASSIGN_WORD.match(command.words[k]) or _program(plains[k] or "") in _EVAL_PREFIXES or plains[k] == "{"
-            )
-        ):
-            k += 1
-            while k < len(plains) and plains[k] is not None and _PREFIX_VALUE.fullmatch(plains[k] or ""):
-                k += 1
-        if k >= len(plains):
+        run = _run_words(command.words)
+        if len(run) > 1:
+            if any(_runs_code(word) for word in run):
+                return True  # `env -u HOME sh`: any word after an option may be the program
             continue
-        head = plains[k]
+        if not run:
+            continue
+        head = run[0]
         if head is None:
             return True
+        plains = [_plain_word(w) for w in command.words]
+        k = len(plains) - len(run)
         name, args = _program(head), [p if p is not None else "\0" for p in plains[k + 1 :]]
         if name in _SHELLS:
             shell = name
@@ -9482,8 +9522,10 @@ def _script_value(
     operand is no option (``-c``, ``-s``): the command sets it, nothing else does, and every value it gives starts
     with a literal character but ``-`` or ``+``, or with a plain HOME, TMPDIR or another such variable followed by
     ``/`` or nothing, and names no device or /proc path (:data:`_DEVICE_PATH`)."""
-    if name in unsafe or name not in written or name in seen:
+    if name in unsafe or name in seen:
         return False
+    if name not in written:
+        return name in ("HOME", "TMPDIR")  # the run's own, when the command never sets them (`TMPDIR=-c`)
     for value in written[name]:
         if _DEVICE_PATH.search(value.strip("\"'")):
             return False  # `f=/dev/stdin`: a shell that reads its script from stdin
@@ -9556,24 +9598,11 @@ def _coproc_runs_code(commands: list[_Simple]) -> bool:
             rest = plains[plains.index("coproc") + 1 :]
         else:
             continue
-        k = 0
-        while k < len(rest) and rest[k] is not None:
-            word = rest[k] or ""
-            if word == "{" or (k == 0 and _IDENTIFIER.fullmatch(word) and rest[1:2] == ["{"]):
-                k += 1
-            elif _ASSIGN_WORD.match(word) or _program(word) in _EVAL_PREFIXES:
-                k += 1
-                while k < len(rest) and rest[k] is not None and _PREFIX_VALUE.fullmatch(rest[k] or ""):
-                    k += 1
-            else:
-                break
-        if k < len(rest):
-            plain = rest[k]
-            if plain is None:
-                return True
-            name = _program(plain)
-            if name in _SHELLS or name in _CODE_READERS or _INTERPRETER.match(name):
-                return True
+        words = command.words[len(command.words) - len(rest) :]
+        if rest[:1] and rest[0] is not None and _IDENTIFIER.fullmatch(rest[0]) and rest[1:2] == ["{"]:
+            words = words[1:]  # `coproc NAME { …`
+        if any(_runs_code(word) for word in _run_words(words)):
+            return True
         pending = all(p is not None and (p == "{" or _IDENTIFIER.fullmatch(p)) for p in rest)
     return False
 
@@ -9598,10 +9627,10 @@ def _eval_text_sink(texts: list[str]) -> bool:
     # make it so here: the walk reads eval's text as a text of its own, where a function or alias it defines is
     # named, and eval of text the gate can't read is denied before this (a command word built at run time).
     plain_texts = [_EVAL_WORD.sub(" ", text) for text in texts]
-    printers = _PRINTERS - _redefined_producers(plain_texts, _PRINTERS)
+    printers = _PROCSUB_WRITERS - _redefined_producers(plain_texts, _PROCSUB_WRITERS)
     # A sourced file, alias or the like may set any variable to anything: no `"$f"` is then known to be a script.
     sourced = bool(_STATE.get("sourced")) or any(_RENAMES_PROGRAMS.search(text) for text in plain_texts)
-    extended = any(_EXTENDED_GLOB.search(re.sub(r"[\\'\"]", "", text)) for text in texts)
+    extended = sourced or any(_EXTENDED_GLOB.search(re.sub(r"[\\'\"_]", "", text)) for text in texts)
     sinks: list[tuple[str, str]] = []
     for text in texts:
         if _MAY_SINK.search(text) or ("{" in text and _RUNNER_WORD.search(text)):

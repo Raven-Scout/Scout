@@ -274,8 +274,8 @@ def _deny_built_command(form: str) -> str:
 def _deny_eval_text(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, text a shell parses again (`eval`'s words, a nested shell's `-c` program or "
-        "stdin, a here-string, unquoted here-document or `>(…)` that feeds a shell, `trap`, `emulate -c`, `env -S`; a "
-        "`coproc` "
+        "stdin, a here-string, unquoted here-document or `>(…)` that feeds a shell, written only by echo, printf, cat "
+        "or tee, `trap`, `emulate -c`, `env -S`; a `coproc` "
         "can't be a shell or an interpreter) expands only "
         "numbers, HOME, USER, TMPDIR and variables the command sets to plain literal text, with no quote, operator, "
         f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
