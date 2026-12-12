@@ -1379,6 +1379,21 @@ def _check_kb_search_rg(*, home: Path) -> list[str]:
     ]
 
 
+def _check_engine_errors(*, vault: Path, now: datetime | None) -> list[str]:
+    """Exceptions the engine caught and went on from in the last days (``scout.error_log``, #941): a note with how
+    many, and when, where and what the newest was. Never the exception's text: the log keeps none."""
+    from scout import error_log
+
+    found = error_log.summary(vault, now=now)
+    if not found.recent or found.newest is None:
+        return []
+    newest = found.newest
+    return [
+        f"engine: {count(found.recent, 'caught error')} in the last {error_log.RECENT_DAYS} days "
+        f"(.scout-logs/{error_log.FILENAME}); the newest at {newest['ts']}, a {newest['type']} in {newest['where']}"
+    ]
+
+
 def _check_fact_check_skips(*, vault: Path, now: datetime | None) -> list[str]:
     """The dreaming fact-check pass skipped (``kb check-fact-check --skipped``) again and again:
     a connector the pass needs is probably down. A note, not a warning."""
@@ -1966,6 +1981,10 @@ def run_doctor(
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_kb_search_rg(home=home))
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
+    try:
+        notes.extend(_check_engine_errors(vault=vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not read the engine error log: {type(e).__name__}")
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
     warnings.extend(delegate_warnings)
     notes.extend(delegate_notes)

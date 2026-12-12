@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from scout import paths, safe_write
+from scout import error_log, paths, safe_write
 from scout.config import resolve_timezone
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
@@ -564,6 +564,7 @@ def run(
             label, details = classify(f, now, scout_dir, tz=zone)
         except Exception:
             # One bad file must not block the rest. Treat as NO_DATE.
+            error_log.record("hook:kb-pre-filter:classify", vault=scout_dir)
             label = "NO_DATE"
             details = {"rel": f.relative_to(scout_dir).as_posix()}
         details["visibility"] = labels.get(details["rel"], "private")
@@ -619,7 +620,6 @@ def main(argv: list[str] | None = None) -> int:
                 f"({payload['stale']} stale, {payload['fresh']} fresh, "
                 f"{payload['no_date']} undated)"
             )
-    except Exception:
-        # Hooks must never break a session.
-        pass
+    except Exception:  # hooks must never break a session
+        error_log.record("hook:kb-pre-filter")
     return 0
