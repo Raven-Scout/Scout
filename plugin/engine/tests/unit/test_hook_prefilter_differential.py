@@ -1774,6 +1774,10 @@ GH_FORMS = (
     "gh -R {a..c}opilot pr list",
     "gh -R * pr list",
     "gh -R [c]opilot pr list",
+    "gh -R *(N) pr list",
+    "gh -R ?opilot(N) pr list",
+    "gh -R **/c* pr list",
+    "gh -R (cop|x)ilot pr list",
 )
 # gh's other calls, and words that only hold the letters, stay in the shell.
 GH_NEIGHBOURS = (

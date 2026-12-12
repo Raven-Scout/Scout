@@ -2031,7 +2031,10 @@ def _gh_may_spell_copilot(word: str) -> bool:
     """Whether ``word``, before gh's command word, may supply ``copilot``, which runs with any words after it: a
     word that spells it, a brace list one of whose words does (``{x,cop}ilot``), or a glob that matches the name
     (``*``, ``c*``, ``[c]opilot``: a file of that name in the folder). A glob that can't (``x*``, a jq ``.[0]``) is
-    no such word, quoted or not (the gate sees both alike). What a variable or substitution holds can't be read:
+    no such word, quoted or not (the gate sees both alike). A zsh qualifier may follow a glob (``*(N)``, ``c*(/)``),
+    and :func:`_zsh_groups` glues it on as text (``*N``), so a glob any of whose beginnings matches the name counts;
+    so does one with a group or a ``**`` (``**/c*`` matches in the folder itself), which fnmatch doesn't know.
+    What a variable or substitution holds can't be read:
     ``gh -R "$REPO" pr list`` stays a run's (the run sandbox refuses the Copilot CLI's download into gh's data
     folder)."""
     import fnmatch
@@ -2045,8 +2048,14 @@ def _gh_may_spell_copilot(word: str) -> bool:
         folded = raw_read.fold(alt)
         if "copilot" in folded:
             return True
-        if not _dynamic(alt) and any(c in alt for c in "*?[") and fnmatch.fnmatchcase("copilot", python_glob(folded)):
+        if _dynamic(alt):
+            continue
+        if "(" in alt or "**" in alt:
             return True
+        if any(c in alt for c in "*?["):
+            pattern = python_glob(folded)
+            if any(fnmatch.fnmatchcase("copilot", pattern[:end]) for end in range(1, len(pattern) + 1)):
+                return True
     return False
 
 

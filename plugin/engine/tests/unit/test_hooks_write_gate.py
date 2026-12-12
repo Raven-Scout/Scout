@@ -1387,6 +1387,19 @@ GH_HIDDEN_WRITERS = [
     "gh -R * pr list",
     "gh -R c* pr list",
     "gh -R [c]opilot pr list",
+    # round 2: a zsh glob qualifier or group, or a `**`, that may make `copilot` (a folder of that name)
+    "gh -R *(N) pr list",
+    "gh -R c*(N) pr list",
+    "gh -R ?opilot(N) pr list",
+    "gh -R [c]opilot(N) pr list",
+    "gh -R *(/) pr list",
+    "gh -R c*(om[1]) pr list",
+    "gh -R **/c* pr list",
+    "gh -R **/?opilot pr list",
+    "gh --remove *(N) pr list",
+    "gh --hostname c*(N) pr list",
+    "gh -R (cop|x)ilot pr list",
+    "gh -R (c)opilot pr list",
 ]
 
 
@@ -1461,6 +1474,8 @@ def test_a_run_cant_install_skills_set_the_default_repo_or_run_copilot_through_g
         "gh -R example-org/repo --jq '.[0]' pr list",
         "gh -R 'x*' pr list",
         "gh -R x* pr list",
+        "gh -R x*(N) pr list",
+        "gh -R (x|y) pr list",
         "gh pr comment 3 --body 'gh copilot and gh skill install later'",
         "gh issue list --label copilot",
         "gh search repos 'copilot skills'",

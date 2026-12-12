@@ -11,5 +11,6 @@
   pass: `gh skill list|ls`, `search`, `preview|show`, `update`/`publish --dry-run`, `gh repo set-default --view`,
   `gh repo view|list`, `--help` on any of them, and `gh copilot --help` and `gh help copilot`. An option's value
   written as the next word is no flag (`gh skill publish --tag --dry-run` publishes). A word before gh's command
-  word that may make `copilot` (spelling it, a brace list that does, or a glob that matches the name) is now
+  word that may make `copilot` (spelling it, a brace list or zsh group that does, or a glob that may match the name, a zsh
+  qualifier or `**/` included) is now
   refused too, since copilot runs with whatever words follow it.
