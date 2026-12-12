@@ -247,6 +247,15 @@ SINKS = [
     f"sudo 'PS4=$({READ})' bash -xc ':'",
     f"E=env; $E 'PS4=$({READ})' bash -xc ':'",
     f"ln -s /usr/bin/env /tmp/e; /tmp/e 'PS4=$({READ})' bash -xc ':'",
+    # review round 10: env fed by xargs whenever its command reads input; an exported bash function, set by any
+    # program; an `arch -e` value built as the command runs
+    "printf 'PS4=x\\0' | xargs -0 env",
+    "printf 'PS4=x\\n' | xargs -n1 env",
+    "printf 'PS4=x\\n' | xargs -L1 env 2>/dev/null",
+    f"x='PS4=$({READ})'; arch -e \"$x\" -arm64 bash -xc ':'",
+    "arch -e 'BASH_FUNC_x%%=() { date; }' -arm64 bash -c x",
+    "env 'BASH_FUNC_x%%=() { date; }' bash -c x",
+    "sudo 'BASH_FUNC_x%%=() { date; }' bash -c x",
 ]
 
 
@@ -354,6 +363,10 @@ OTHER_RULES = [
     f"taskpolicy -b env 'PROMPT_COMMAND={READ}' bash -i",
     # review round 9: a PROMPT_COMMAND set through env under another name, walked like a trap's command
     f"/tmp/e 'PROMPT_COMMAND={READ}' bash -i",
+    # review round 10: env fed by xargs from a file or a here-string, which the write rule refuses first (xargs's
+    # program may write a path the gate can't resolve); run_escape alone names the eval sink
+    "xargs env < docs/a.md",
+    "xargs env <<< \"'PS4=x' bash -xc :\"",
 ]
 
 
@@ -361,6 +374,11 @@ OTHER_RULES = [
 def test_the_forms_an_earlier_rule_denies_stay_denied(home: Path, command: str) -> None:
     _denied(_run(home, command))
     assert _reaches_python(command), command
+
+
+@pytest.mark.parametrize("command", ["xargs env < docs/a.md", "xargs env <<< \"'PS4=x' bash -xc :\""])
+def test_env_fed_by_xargs_from_a_file_is_an_eval_sink_too(command: str) -> None:
+    assert _escape(command) == live_run.EVAL_SINK_FORM
 
 
 # ----- ordinary arithmetic, and values with a substitution no arithmetic reads ---------------------------------
@@ -467,6 +485,21 @@ ALLOWED = [
     "command env | grep PATH",
     "printf '%s\\n' a b | xargs -I{} echo {}",
     "printf '%s\\n' docs/a.md | xargs -I{} env LC_ALL=C wc -l {}",
+    # review round 10: env as an operand (a virtualenv folder, a file, a name to look up) or a text program's word
+    "python3 -m venv env",
+    "ls env",
+    "du -sh env",
+    "ls -l /usr/bin/env",
+    "brew info env",
+    "which env",
+    "type env",
+    "man env | head",
+    "echo env 'PS4=hi'",
+    "printf '%s\\n' env 'A=$(date)'",
+    "git log --grep env -i | head",
+    "cat docs/a.md | grep env",
+    "arch -arm64 make test",
+    "arch -e FOO=1 -arm64 make test",
 ]
 
 

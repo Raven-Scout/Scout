@@ -9,9 +9,10 @@
   stores x's text, or `PS4=$1`), under any spelling of the name (`$'PS\x34'`, `env -u X 'PS4=…'`, and an `env`
   word the gate can't place, such as an `env -S '…'` that starts a shell, sets a prompt or expands, counts as one;
   `env -S 'FOO=1 ls'` passes; `env` counts by its path or escaped, and wherever it stands in a command,
-  behind `exec`, `timeout`, `arch`, `find -exec` or a word built as the command runs; an env fed its words by `xargs`
-  counts as one too, and so does a quoted `PS4=…`, `PROMPT_COMMAND=…` or other name a shell reads, whatever program
-  takes it: `sudo 'PS4=…' bash`); an interactive bash
+  behind `exec`, `timeout`, `arch`, `find -exec` or a word built as the command runs; an env `xargs` feeds its words
+  from input counts as one too (`env` as a folder or a name, `ls env`, `python3 -m venv env`, passes), and so do a
+  quoted `PS4=…`, `PROMPT_COMMAND=…` or other name a shell reads, whatever program takes it (`sudo 'PS4=…' bash`), an
+  exported bash function (`BASH_FUNC_x%%=…`) and an `arch -e` value built as the command runs); an interactive bash
   runs `PROMPT_COMMAND`, now walked like a trap's command; and zsh's `functions[precmd]=$v` and hook arrays built
   from values name code the gate never sees. A run can't start an interactive bash or zsh (`-i`, `-o interactive`)
   that reads commands from a here-string, a here-document, a pipe or a file: its prompts and hooks run around them.

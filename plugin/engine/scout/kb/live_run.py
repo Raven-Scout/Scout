@@ -5150,6 +5150,26 @@ def _replaced(word: str, before: list[str]) -> bool:
     return any(mark in bare for mark in marks)
 
 
+# A bash function exported as a variable (`BASH_FUNC_name%%=() { …; }`): bash defines it as it starts.
+_BASH_FUNC = re.compile(r"BASH_FUNC_[^=\s]*=")
+
+
+def _reads_input(words: list[str], start: int) -> bool:
+    """Whether the command whose first word is ``words[start]`` reads input: it follows a pipe (not ``||``), or it
+    has a redirect from a file, a here-string or a here-document (``<``)."""
+    end = next((i for i in range(start, len(words)) if words[i] in _COMMAND_START), len(words))
+    piped = words[start - 1 : start] == ["|"] and words[start - 2 : start - 1] != ["|"]
+    return piped or "<" in words[start:end]
+
+
+def _ends_command(words: list[str], i: int) -> bool:
+    """Whether ``words[i]`` is past the end of its command's words: the end, a command separator or a redirect
+    (``2>/dev/null`` too)."""
+    if i >= len(words) or words[i] in _COMMAND_START or words[i] in ("<", ">"):
+        return True
+    return words[i].isdigit() and words[i + 1 : i + 2] in (["<"], [">"])
+
+
 def _env_unplaced(texts: list[str]) -> bool:
     """Whether some ``env`` has a word before its program the gate can't place (round 6 of #1017): one built as the
     command runs (``env $o 'PS4=…' bash``), or a ``-S``/``--split-string`` value env splits into assignments and a
@@ -5158,22 +5178,37 @@ def _env_unplaced(texts: list[str]) -> bool:
     wherever it stands (:func:`_env_end`), and an env that sets something is held too when a word before it in its
     command is built as the command runs (``timeout $t env 'PS4=…' bash``: rounds 7 and 8). An env that isn't its
     command's own program and has no program of its own, or one another program fills in (:func:`_replaced`), takes
-    its words from input: ``… | xargs env`` (round 9). ``env | grep X`` runs no program."""
+    its words from input: ``… | xargs env`` (round 9), when its command reads input (:func:`_reads_input`) or another
+    program fills in its program word (:func:`_replaced`); ``env | grep X``, ``ls env`` and ``python3 -m venv env``
+    run no program from input (round 10). A word in a command whose program never runs its words
+    (:data:`_TEXT_PROGRAMS`) is text. Two more setters are held: an exported bash function (:data:`_BASH_FUNC`, any
+    program: ``arch -e 'BASH_FUNC_x%%=…'``) and an ``arch -e`` value built as the command runs (round 10)."""
     for text in texts:
         words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
-        start = 0
+        start, program = 0, ""
         for k, word in enumerate(words):
             if word in _COMMAND_START:
-                start = k + 1
+                start, program = k + 1, ""
                 continue
+            if not program and not _ASSIGN_WORD.match(word):
+                program = _runner_name(word)
+            if program in _TEXT_PROGRAMS:
+                continue  # `echo env 'PS4=hi'`, `git log --grep env`: text, not a program run
+            if _BASH_FUNC.match(re.sub(r"[\\'\"]", "", _ansi_c(word))):
+                return True  # `arch -e 'BASH_FUNC_x%%=() { …; }' bash -c x`: bash imports the function (round 10)
+            if (
+                program == "arch"
+                and _bare_word(word) == "-e"
+                and k + 1 < len(words)
+                and _bare_word(words[k + 1]) is None
+            ):
+                return True  # `arch -e "$x" bash`: a variable set from a value built as the command runs (round 10)
             if _runner_name(word) != "env":
                 continue
             end, before = _env_end(words, k), words[start:k]
             if not all(_ASSIGN_WORD.match(w) or w in _COMMAND_START_WORDS or w == "exec" for w in before) and (
-                end >= len(words)
-                or words[end] in _COMMAND_START
-                or words[end] in ("<", ">")
-                or _replaced(words[end], before)
+                (end < len(words) and _replaced(words[end], before))
+                or (_reads_input(words, start) and _ends_command(words, end))
             ):
                 return True  # `… | xargs env`, `xargs -I{} env {} bash`: env's words come from input (round 9)
             if end == k + 1:
