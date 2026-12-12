@@ -157,8 +157,9 @@ jobs:
       # broken down by file afterwards, not only by the 30 slowest tests.
       #
       # On a pull request the macOS leg runs only the tests that can come out
-      # differently on a Mac (on 2026-12-11, 6,532 of 31,700 tests and about
-      # 35% of the macOS test time); .github/scripts/macos_pr_tests.py says
+      # differently on a Mac: 5,589 of 31,700 on 2026-12-12, about 35% of the
+      # summed per-test time; with collection and worker start-up the leg took
+      # about 45% of main's (22 min). .github/scripts/macos_pr_tests.py says
       # which and why. Both Ubuntu legs
       # run everything on every pull request, and the push to main after the
       # merge runs everything on macOS too (see `on.push.paths`). The whole
@@ -168,22 +169,32 @@ jobs:
       # required check red with no test run: 39 such jobs in the 200 runs to
       # 2026-12-11, 12 of them on main (#921, #933).
       #
-      # Accepted knowingly: a release candidate is gated on the release pull
-      # request's `pull_request` runs, so an rc goes out on this macOS subset.
-      # The release itself is gated on the push to main, which runs it all.
+      # A release pull request (`release/...`) runs everything on macOS: a
+      # release candidate is gated on its `pull_request` runs.
+      #
+      # On the push to main the plugin deselects nothing (`--macos-pr-report`)
+      # and only writes down what a pull request would have run; the step
+      # after this one names any macOS failure outside that set, which is a
+      # line EXTRA lacks.
       #
       # The plugin is copied into the venv, not put on PYTHONPATH: the
       # suite's subprocesses would inherit that, and the read gate judges
-      # Python commands by it. It fails the leg if it keeps fewer tests than
-      # its floor; the check after pytest fails it if the plugin never ran.
+      # Python commands by it. On a pull request it fails the leg if it keeps
+      # fewer tests than its floors; the check after pytest fails it if the
+      # plugin never ran.
       - name: Pytest (parallel)
         env:
-          MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' }}
+          MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
+          MACOS_PUSH: ${{ runner.os == 'macOS' && github.event_name == 'push' }}
         run: |
           set --
-          if [ "$MACOS_PR" = true ]; then
+          if [ "$MACOS_PR" = true ] || [ "$MACOS_PUSH" = true ]; then
             cp ../../.github/scripts/macos_pr_tests.py "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/"
+          fi
+          if [ "$MACOS_PR" = true ]; then
             set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt"
+          elif [ "$MACOS_PUSH" = true ]; then
+            set -- -p macos_pr_tests --macos-pr-report --macos-pr-explain="$RUNNER_TEMP/macos-pr-explain.tsv"
           fi
           .venv/bin/pytest tests/ "$@" -n ${{ matrix.workers }} -m "not perf" --durations=30 --junitxml="$RUNNER_TEMP/junit/parallel.xml" ${{ matrix.coverage && '--cov --cov-report= --cov-fail-under=0' || '' }}
           if [ "$MACOS_PR" = true ] && [ ! -s "$RUNNER_TEMP/macos-pr-tests.txt" ]; then
@@ -191,7 +202,7 @@ jobs:
             exit 1
           fi
       - name: Say what the macOS leg left to Ubuntu
-        if: ${{ !cancelled() && runner.os == 'macOS' && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
         run: |
           read -r kept collected < "$RUNNER_TEMP/macos-pr-tests.txt" || { kept='?'; collected='?'; }
           {
@@ -200,6 +211,9 @@ jobs:
             echo "Ran $kept of $collected tests: the ones that can come out differently on a Mac (\`.github/scripts/macos_pr_tests.py\`)."
             echo "The others ran on both Ubuntu legs of this run, and run on macOS in the push to main after the merge."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Name macOS failures a pull request would not have run
+        if: ${{ failure() && runner.os == 'macOS' && github.event_name == 'push' }}
+        run: .venv/bin/python ../../.github/scripts/macos_pr_tests.py misses "$RUNNER_TEMP/macos-pr-explain.tsv" "$RUNNER_TEMP/junit/parallel.xml"
       # `--basetemp`: without it this session ends by deleting the parallel
       # step's temp tree. pytest keeps only the three newest pytest-N folders
       # under the system temp dir and removes older ones when a session ends;

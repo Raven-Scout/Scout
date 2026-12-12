@@ -1,23 +1,26 @@
 """pytest plugin: on a pull request, plugin-test's macOS leg runs only the tests
 that can come out differently on a Mac.
 
-Loaded by `.github/workflows/plugin-test.yml` on the macOS leg of a pull
-request only: the step copies this file into the venv's site-packages and runs
+Loaded by `.github/workflows/plugin-test.yml` on plugin-test's macOS leg: the
+step copies this file into the venv's site-packages and runs
 `pytest -p macos_pr_tests`. Not through PYTHONPATH: the suite's subprocesses
-would inherit it, and the read gate judges Python commands by it. Ubuntu runs
-the whole suite on every pull request, and the push to main after a merge runs
-the whole suite on macOS too (the push trigger's `paths:` cover every path the
-pull request filter runs this workflow for).
+would inherit it, and the read gate judges Python commands by it.
 
-Accepted knowingly: a release candidate is gated on the release pull request's
-`pull_request` runs, so an rc is published on this subset of the macOS tests.
-The release itself (`release.sh finalize`) is gated on the push to main, which
-runs everything.
+- On a pull request (not a release branch's) it deselects everything the rules
+  below don't keep. Ubuntu runs the whole suite on every pull request.
+- On the push to main after a merge, `--macos-pr-report` keeps every test and
+  only writes down which ones a pull request would have run. A test that then
+  fails on macOS outside that set is a platform difference the rules missed:
+  `python macos_pr_tests.py misses` names it and the line to add to EXTRA.
+  The push trigger's `paths:` cover every path the pull request filter runs
+  this workflow for, so that push always happens.
+- A release pull request (`release/...`) runs everything on macOS: a release
+  candidate is gated on its `pull_request` runs.
 
 Why: GitHub's free macOS arm64 runners are scarce. A macOS job that waits too
 long for one is cancelled ("The job was not acquired by Runner of type hosted
 even after multiple attempts") and the required check goes red although no
-test ran. The whole suite held a macOS runner for 20 to 44 minutes on every
+test ran. The whole suite held a macOS runner for 20 to 47 minutes on every
 pull request, and the next pull request waited behind it (#921, #933).
 
 A test is kept when any of these holds:
@@ -28,7 +31,7 @@ A test is kept when any of these holds:
 - its file, or the test itself, is listed in EXTRA: everything that has failed
   on macOS alone, and files whose subject only ever runs on a Mac;
 - a `skipif` on it names the platform in its condition or reason;
-- its parameters do (`/bin/bash`, `python3-intel64`, ...);
+- its parameters do (`/bin/bash`, a zsh command line, ...);
 - its own source (decorators included), its class's, or that of a fixture it
   asks for (from its module or a conftest.py; autouse fixtures apply to every
   test alike and are not counted) names the platform, or uses a module-level
@@ -46,10 +49,12 @@ keychain. A test that skips on Linux says why in those words, so a new one is
 kept without anyone listing it.
 
 Everything else is deselected. With `--macos-pr-counts PATH` the plugin writes
-"<kept> <collected>" to PATH for the job summary. Fewer than
-`--macos-pr-min-kept` kept tests (MIN_KEPT by default) is an error: a rule that
-stopped matching must not turn the leg green by running nothing.
-tests/unit/test_ci_macos_pr_tests.py pins the rules.
+"<kept> <collected>" to PATH for the job summary. Two floors make a selection
+that stopped working an error rather than a green leg that ran little: fewer
+than MIN_KEPT tests kept in all (`--macos-pr-min-kept`), or fewer than
+MIN_RULE_KEPT kept by the skipif, parameter and source rules
+(`--macos-pr-min-rule-kept`), which the folders and EXTRA alone would never
+reach. tests/unit/test_ci_macos_pr_tests.py pins the rules.
 """
 
 from __future__ import annotations
@@ -60,6 +65,8 @@ import functools
 import inspect
 import os
 import re
+import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -77,7 +84,6 @@ PLATFORM = re.compile(
     r"|\bzsh\b"
     r"|/bin/bash|\bbash ?3\b|BASH_VERSINFO"
     r"|\bBSD\b|\bGNU\b"
-    r"|intel64"
     r"|\bpty\b|openpty|termios|\btty\b"
     r"|case.(?:in)?sensitive"
     r"|/private/(?:var|tmp)"
@@ -88,23 +94,33 @@ PLATFORM = re.compile(
 
 # Run on macOS whatever their text says: a file (relative to plugin/engine),
 # or one test in it ("file::test_name", every parametrization). Every test
-# that failed on macOS alone in the 150 failed plugin-test runs to 2026-12-11
+# that failed on macOS alone in the 300 failed plugin-test runs to 2026-12-11
 # is here, and so are files whose subject only ever runs on a Mac. Add one
-# when a platform difference shows up that PLATFORM misses. Several of
-# these failed on a time budget, not a behaviour (a slow runner, not a
-# different OS); they stay, because a budget that only a Mac runner blows is
-# still a pull request's to fix.
+# when a platform difference shows up that PLATFORM misses: the push to main
+# names it (`misses` below). Several of these failed on a time budget, not a
+# behaviour (a slow runner, not a different OS); they stay, because a budget
+# that only a Mac runner blows is still a pull request's to fix, but only the
+# test that blew it, not its whole file.
 EXTRA: tuple[str, ...] = (
     # failed on macOS alone
     "tests/unit/test_kb_read_gate_clobber_negation_links.py",
     "tests/unit/test_kb_read_gate_zsh_words.py",
     "tests/unit/test_kb_read_gate_git.py::test_the_engine_change_flow_is_allowed",
     "tests/unit/test_claude_sign_in.py",
-    "tests/unit/test_eval_runner.py",
-    "tests/unit/test_kb_read_gate_expansions.py",
-    "tests/unit/test_hooks_write_gate.py",
-    "tests/unit/test_lab_robustness.py",
-    "tests/unit/test_symlink_write_gate.py",
+    "tests/unit/test_eval_runner.py::test_a_runner_that_overruns_is_killed_with_its_session_and_not_scored",
+    "tests/unit/test_kb_read_gate_expansions.py::test_a_glob_that_runs_out_of_time_is_refused",
+    "tests/unit/test_hooks_write_gate.py::test_a_command_under_the_cap_is_checked_path_by_path_and_quickly",
+    "tests/unit/test_lab_robustness.py::test_long_single_line_parses_quickly",
+    "tests/unit/test_symlink_write_gate.py::test_copies_of_wide_folders_share_one_scan",
+    "tests/unit/test_cli_kb_read.py::test_torn_or_foreign_index_is_rebuilt",
+    "tests/unit/test_cli_kb_read.py::test_index_rebuilds_after_a_classifier_or_engine_change",
+    "tests/unit/test_cli_kb_read.py::test_tampered_stored_parse_is_parsed_again",
+    "tests/unit/test_cli_kb_read.py::test_rg_json_output_is_parsed_safely",
+    "tests/unit/test_cli_kb_read.py::test_rg_and_fallback_agree",
+    "tests/unit/test_cli_kb_read.py::test_rg_and_fallback_agree_on_odd_files",
+    "tests/unit/test_cli_kb_read.py::test_rg_failure_without_matches_is_an_error",
+    "tests/unit/test_cli_kb_read.py::test_rg_drops_matches_in_binary_files",
+    "tests/unit/test_kb_hook.py::test_install_writes_executable_marked_hook",
     # shell and date behaviour that differs between macOS's and Linux's tools
     "tests/unit/test_prefilter_payload_cwd.py",
     "tests/unit/test_bootstrap_scout_tz.py",
@@ -115,9 +131,11 @@ EXTRA: tuple[str, ...] = (
     "tests/unit/test_release_script.py",
 )
 
-# The current tree keeps about 6,500 tests. Far fewer means a rule stopped
-# matching, not that the suite shrank.
-MIN_KEPT = 2000
+# About 80% of what the tree keeps (5,589 in all and 3,798 by the skipif,
+# parameter and source rules, on 2026-12-12). Far fewer means a rule stopped
+# matching, not that the suite shrank. Raise them as the suite grows.
+MIN_KEPT = 4400
+MIN_RULE_KEPT = 3000
 
 _AUTOUSE = re.compile(r"autouse\s*=\s*True")
 _source_cache: dict[Any, str] = {}
@@ -369,15 +387,32 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=f"fail when fewer than N tests are kept (macos_pr_tests; default {MIN_KEPT})",
     )
     parser.addoption(
+        "--macos-pr-min-rule-kept",
+        type=int,
+        default=MIN_RULE_KEPT,
+        metavar="N",
+        help=f"fail when the skipif, parameter and source rules keep fewer than N (default {MIN_RULE_KEPT})",
+    )
+    parser.addoption(
         "--macos-pr-explain",
         default=None,
         metavar="PATH",
         help="write each kept test's id and why it was kept to PATH (macos_pr_tests)",
     )
+    parser.addoption(
+        "--macos-pr-report",
+        action="store_true",
+        help="deselect nothing and check no floor; only write the counts and explain files (macos_pr_tests)",
+    )
+
+
+def _by_rule(reason: str) -> bool:
+    return reason not in ("folder", "EXTRA")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     root = Path(str(config.rootpath)).resolve()
+    report_only = config.getoption("--macos-pr-report")
     # EXTRA naming a file or test that is gone is caught by
     # tests/unit/test_ci_macos_pr_tests.py, which every leg runs.
     kept, dropped, reasons = [], [], []
@@ -387,15 +422,19 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             dropped.append(item)
         else:
             kept.append(item)
-            reasons.append(f"{item.nodeid}\t{reason}")
-    floor = config.getoption("--macos-pr-min-kept")
-    if len(kept) < floor:
-        # Raised in every xdist worker alike, so the run fails whichever reports first.
-        raise pytest.UsageError(
-            f"macos_pr_tests: kept {len(kept)} of {len(items)} tests, under the floor of {floor}: "
-            "a selection rule stopped matching"
-        )
-    if dropped:
+            reasons.append((item.nodeid, reason))
+    by_rule = sum(_by_rule(r) for _, r in reasons)
+    for got, floor, what in (
+        (len(kept), config.getoption("--macos-pr-min-kept"), "tests"),
+        (by_rule, config.getoption("--macos-pr-min-rule-kept"), "tests by the skipif, parameter and source rules"),
+    ):
+        if got < floor and not report_only:
+            # Raised in every xdist worker alike, so the run fails whichever reports first.
+            raise pytest.UsageError(
+                f"macos_pr_tests: kept {got} {what} of {len(items)}, under the floor of {floor}: "
+                "a selection rule stopped matching"
+            )
+    if dropped and not report_only:
         config.hook.pytest_deselected(items=dropped)
         items[:] = kept
     # Under xdist every worker collects and decides alike; one of them (or the
@@ -407,4 +446,80 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         Path(out).write_text(f"{len(kept)} {len(kept) + len(dropped)}\n", encoding="utf-8")
     explain = config.getoption("--macos-pr-explain")
     if explain:
-        Path(explain).write_text("".join(f"{r}\n" for r in reasons), encoding="utf-8")
+        Path(explain).write_text("".join(f"{n}\t{r}\n" for n, r in reasons), encoding="utf-8")
+
+
+def _junit_failures(junit: Path) -> list[tuple[str, str]]:
+    """(classname, name) of every test in a JUnit file that failed or errored."""
+    out = []
+    for case in ET.parse(junit).getroot().iter("testcase"):
+        if case.find("failure") is not None or case.find("error") is not None:
+            out.append((case.get("classname", ""), case.get("name", "")))
+    return out
+
+
+def _junit_key(nodeid: str) -> tuple[str, str]:
+    """A node id as pytest's JUnit writer names it: dotted module and classes, then the test."""
+    parts = nodeid.split("::")
+    module = parts[0].removesuffix(".py").replace("/", ".")
+    return ".".join([module, *parts[1:-1]]), parts[-1]
+
+
+def _test_file(classname: str, root: Path) -> str:
+    parts = classname.split(".")
+    for n in range(len(parts), 0, -1):
+        rel = "/".join(parts[:n]) + ".py"
+        if (root / rel).is_file():
+            return rel
+    return classname
+
+
+def misses(explain: Path, junit: Path, root: Path) -> list[str]:
+    """The tests that failed in ``junit`` but that a pull request's macOS leg would not have run.
+
+    ``explain`` is what ``--macos-pr-report --macos-pr-explain`` wrote on the same run. Each line
+    is the EXTRA entry that would have caught the failure.
+    """
+    kept = {_junit_key(line.split("\t", 1)[0]) for line in explain.read_text(encoding="utf-8").splitlines()}
+    out = []
+    for classname, name in _junit_failures(junit):
+        if (classname, name) in kept:
+            continue
+        # EXTRA matches a test by file and name, whatever class it is in.
+        entry = f"{_test_file(classname, root)}::{name.split('[')[0]}"
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
+def main(argv: list[str]) -> int:
+    """``misses EXPLAIN JUNIT``: name each macOS failure a pull request would not have run.
+
+    Run from plugin/engine after a `--macos-pr-report` run. Prints a GitHub `::error::` line per
+    test and appends the list to $GITHUB_STEP_SUMMARY when set. Exits 0 either way: the failing
+    test already fails the job; this only says which line EXTRA lacks.
+    """
+    if len(argv) != 3 or argv[0] != "misses":
+        print("usage: macos_pr_tests.py misses EXPLAIN JUNIT", file=sys.stderr)
+        return 2
+    explain, junit = Path(argv[1]), Path(argv[2])
+    if not explain.is_file() or not junit.is_file():
+        print(f"::warning::macos_pr_tests: no {explain if not explain.is_file() else junit}; nothing to compare")
+        return 0
+    found = misses(explain, junit, Path.cwd())
+    for entry in found:
+        print(
+            f"::error::{entry} failed on macOS, and a pull request's macOS leg would not have run it: "
+            "add it to EXTRA in .github/scripts/macos_pr_tests.py"
+        )
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and found:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write("### macOS failures a pull request would not have run\n\n")
+            fh.write("Add each to `EXTRA` in `.github/scripts/macos_pr_tests.py`:\n\n")
+            fh.writelines(f"- `{entry}`\n" for entry in found)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
