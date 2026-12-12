@@ -953,9 +953,11 @@ _PWD_UNFOLLOWED = re.compile(
 # A command word that is an expansion (`c=cd; $c dir`): it may be a `cd` the gate doesn't follow. Places a
 # command word starts: the command's start, after an operator, `!`, a subshell's or group's opening, a keyword or
 # runner, or a nested shell's `-c` (review of #1027, round 4).
+# Round 5: `if`/`while`/`until`, a case pattern's `)`, and prefix values quoted with spaces (`x="a b" $c dir`).
 _EXPANDED_COMMAND_WORD = re.compile(
-    r"(?:^|[;&|\n!]|(?<![\w$])\(|(?<!\$)\{|\b(?:then|do|else|elif|time|exec|command|builtin|env|nohup|xargs)\s"
-    r"|(?<=\s)-[A-Za-z]*c\s+)\s*(?:[A-Za-z_]\w*=\S*\s+)*[\"']?[$`]"
+    r"(?:^|[;&|\n!)]|(?<![\w$])\(|(?<!\$)\{"
+    r"|\b(?:if|while|until|then|do|else|elif|time|exec|command|builtin|env|nohup|xargs)\s"
+    r"|(?<=\s)-[A-Za-z]*c\s+)\s*(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|\S)*\s+)*[\"']?[$`]"
 )
 _DEFINES_FUNCTION = re.compile(r"\bfunction\s+[\w.:-]+|[\w.:-]+\s*\(\s*\)\s*[{(]")
 
@@ -968,7 +970,8 @@ def _pwd_value(cwd: str) -> str | None:
         return None
     text = _STATE["command"]
     if (
-        _PWD_UNFOLLOWED.search(text)
+        _STATE.get("built_command_word")
+        or _PWD_UNFOLLOWED.search(text)
         or _EXPANDED_COMMAND_WORD.search(text)
         or (_DEFINES_FUNCTION.search(text) and re.search(r"\bcd\b", text))
     ):
@@ -2580,7 +2583,7 @@ _STATE: dict[str, Any] = {
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
-    "filled_strings": None,
+    "built_command_word": False, "filled_strings": None,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin.
@@ -9534,6 +9537,7 @@ def run_escape(
             hashed={},
             found=[],
             plain_only={},
+            built_command_word=False,
             fill_cwd="",
             filled_strings=None,
         )
@@ -10224,6 +10228,13 @@ def _segment_escape(
     """One segment's verdict, its command words filled in (see :func:`_command_word_variants`): its writes and
     escapes as written, then its reads once for each way the shell may build an interpreter's program in it
     (:func:`_program_fillings`)."""
+    from scout.kb import raw_read
+
+    first = raw_read._strip(literal_words).words[:1]
+    if first and ("$" in first[0] or "`" in first[0]):
+        # A command word the shell builds may be a `cd` the gate doesn't follow: $PWD is no longer known for the
+        # segments after it (_pwd_value; the whole command's text is searched too, for a loop's earlier ones).
+        _STATE["built_command_word"] = True
     found = _segment_checks(words, literal_words, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth,
                             next_op)  # fmt: skip
     if found is not None or (_SECRET is None and _KB_READ is None) or _UNKNOWN_READER in words:

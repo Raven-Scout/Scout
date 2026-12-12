@@ -624,3 +624,33 @@ def test_round4_bypasses_are_denied(linked_vault: Path, command: str) -> None:
 def test_round4_neighbours_are_allowed(linked_vault: Path, command: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("USER", "alex")
     assert _decide(linked_vault, command) is None
+
+
+# Round 6 (review of #1027, round 5): a command word the shell builds in every place a command starts.
+_CD_CODE = "\"docs/x');print(1);('\""
+_PRINT_PWD = "python3 -c \"print('$PWD')\""
+R6_MUST_DENY = [
+    f"c=cd; if $c {_CD_CODE}; then {_PRINT_PWD}; fi",
+    f"c=cd; while $c {_CD_CODE}; do {_PRINT_PWD}; break; done",
+    f"c=cd; until $c {_CD_CODE}; do :; done; {_PRINT_PWD}",
+    f"c=cd; case x in x) $c {_CD_CODE};; esac; {_PRINT_PWD}",
+    f'c=cd; x="a b" $c {_CD_CODE}; {_PRINT_PWD}',
+    f"c=cd; x='a b' \"${{c}}\" {_CD_CODE}; {_PRINT_PWD}",
+    f"c=cd; while true; do {_PRINT_PWD}; $c {_CD_CODE}; done",
+]
+
+R6_MUST_PASS = [
+    f"if true; then {_PRINT_PWD}; fi",
+    f'x="a b" {_PRINT_PWD}',
+    f'echo "$x" && {_PRINT_PWD}',
+]
+
+
+@pytest.mark.parametrize("command", R6_MUST_DENY)
+def test_round5_command_word_places_are_denied(linked_vault: Path, command: str) -> None:
+    assert _decide(linked_vault, command) is not None
+
+
+@pytest.mark.parametrize("command", R6_MUST_PASS)
+def test_round5_neighbours_are_allowed(linked_vault: Path, command: str) -> None:
+    assert _decide(linked_vault, command) is None
