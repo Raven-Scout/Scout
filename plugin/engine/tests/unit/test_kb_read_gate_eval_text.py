@@ -305,6 +305,16 @@ SINKS = [
     # 5: a coprocess prefix's option takes a value, so any word after it may be the program
     "coproc env -u HOME sh",
     "coproc timeout -s KILL 9 sh",
+    # round 6, 2: a writer's own `<(…)` argument, which it copies into the reader
+    f'{HIDE}cat <(echo "echo $v") > >(sh)',
+    f'{HIDE}cat <(echo "echo $v") | tee >(sh)',
+    # 3: zsh's options array assigned any way, and an option name built at run time after any `-o`/`+o`
+    "k=extended; options+=([${k}glob]=on); eval echo docs/^a.md",
+    "options=(extendedglob on); eval echo docs/^a.md",
+    "set -A options extendedglob on; eval echo docs/^a.md",
+    "typeset -A options; eval echo docs/^a.md",
+    "o=extended; zsh -o ${o}glob -c 'eval echo docs/^a.md'",
+    "o=extended; set -o ${o}glob; eval echo docs/^a.md",
 ]
 
 
@@ -370,6 +380,29 @@ DENIED_FIRST = [
 def test_the_forms_another_rule_denies_first_stay_denied(home: Path, command: str) -> None:
     _denied(_run(home, command))
     assert _escape(command) is not None
+    assert _reaches_python(command), command
+
+
+# What a command writes into a `>(…)` that runs code is that reader's input, as if piped: `W > >(R)` and
+# `W | tee >(R)` are walked as `W | R`, so literal or encoded text (octal, `\x24`) is read as the program it is, and
+# the read rule denies the note it names (round 6, 1).
+OCTAL = "".join(f"\\{ord(c):03o}" for c in "cat")
+PIPED_INTO = [
+    f"printf '{READ}\\n' > >(sh)",
+    f"echo '{READ}' | tee >(bash)",
+    f"echo '{READ}' | tee >(bash) >/dev/null",
+    f"printf '{OCTAL} {GLOB} >&2\\n' > >(sh)",
+    f"printf '{OCTAL} {GLOB} >&2\\n' | tee >(sh) >/dev/null",
+    f"echo -e '\\x24(cat {GLOB} >&2)' > >(sh)",
+    f"echo '{READ}' 2> /dev/null > >(bash)",
+]
+
+
+@pytest.mark.parametrize("command", PIPED_INTO)
+def test_what_is_written_into_a_procsub_shell_is_read_as_its_program(home: Path, command: str) -> None:
+    assert "knowledge-base" in _denied(_run(home, command))
+    kb = lambda raw, _how: live_run.KB_READ if raw == GLOB else None  # noqa: E731
+    assert live_run.run_escape(command, kb_read=kb, run_path="/usr/bin:/bin") == live_run.KB_READ
     assert _reaches_python(command), command
 
 
@@ -473,6 +506,12 @@ ALLOWED = [
     "printf 'echo %s\\n' hi | tee >(sh) >/dev/null",
     "g() { echo hi; }; g > >(cat)",
     "diff =(sort docs/a.md) =(sort docs/b.md)",
+    # round 6: a `>(…)` that doesn't run code, and option values that are literal
+    "tee >(gzip > docs.gz) < docs/a.md",
+    "exec > >(tee run.log)",
+    "git log > >(head -5)",
+    "zsh -o extendedglob -c 'echo hi'",
+    "set -o pipefail; eval 'echo hi'",
 ]
 
 

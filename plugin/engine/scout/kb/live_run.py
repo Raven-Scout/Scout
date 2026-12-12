@@ -1996,11 +1996,10 @@ def _chain_gh_config(chain: list[str], value: str | None) -> str | None:
 
 
 # How _PROTECT is asked about a path: False, a write of that path; True, its removal (or a move away from it);
-# TREE, a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program writes files
-# that start with (split's ``x`` makes ``xaa``, ``xab``…); FOLLOWS, a TREE whose folder links the program writes
-# through (``ditto -x``). All three are truthy: a caller that knows only writes and removals takes them as the
-# stricter one.
-TREE = "tree"
+# TREE (defined above), a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program
+# writes files that start with (split's ``x`` makes ``xaa``, ``xab``…); FOLLOWS, a TREE whose folder links the
+# program writes through (``ditto -x``). All three are truthy: a caller that knows only writes and removals takes
+# them as the stricter one.
 PREFIX = "prefix"
 FOLLOWS = "follows"
 # HOLDS: a path an inline program that removes or moves something names, when the gate can't tell what it takes:
@@ -8859,12 +8858,14 @@ _MAY_SINK = re.compile(r"[$`*?\[^#~(]|xargs|parallel|coproc", re.I)
 _RUNNER_WORD = re.compile(r"(?<![\w-])(?:find|fd|fdfind|xargs|parallel)(?![\w-])")
 # What turns on zsh's extended globs, where `^`, `#` and `~` glob (:func:`_sink_expansions`): Claude Code's shell
 # runs with NO_EXTENDED_GLOB, and in bash they are literal. It is read with quotes, backslashes and underscores taken
-# out, as zsh reads an option's name (`e_x_t_e_n_d_e_d_g_l_o_b`, any case): the option by name, `emulate`, the
-# `options[…]` array, and `setopt`/`set -o` given a value built at run time (`setopt $o`, `` setopt `…` ``). A
+# out, as zsh reads an option's name (`e_x_t_e_n_d_e_d_g_l_o_b`, any case): the option by name, `emulate`, any
+# assignment to the `options` array (`options[…]=`, `options+=(…)`, `set -A options`, `typeset … options`), and
+# `setopt` or any `-o`/`+o` given a value built at run time (`setopt $o`, `zsh -o ${o}glob`, `` set -o `…` ``). A
 # sourced file and ZDOTDIR (a planted `.zshenv`) turn it on too (:func:`_eval_text_sink`).
 _EXTENDED_GLOB = re.compile(
-    r"extendedglob|kshglob|emulate|options\[|zdotdir|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*[$`]"
-    r"|(?<![\w-])set\s+[-+]o\s*[$`]",
+    r"extendedglob|kshglob|emulate|zdotdir|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*[$`]"
+    r"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|(?:typeset|declare|local)[^;&|\n]*\boptions\b"
+    r"|(?<![\w-])[-+]o\s*[^\s;&|]*[$`]",
     re.I,
 )
 # Programs a coprocess may be that run what is written to it as code (:func:`_coproc_runs_code`): a shell, an
@@ -8883,13 +8884,18 @@ class _Simple:
     and here-documents (by number); the command of each `< <(…)` that feeds its stdin, and of each `>(…)` it writes
     to (`> >(sh)`, `tee >(sh)`); what feeds it through a pipe: the command before it, or None, and whether that one
     ends a compound command (`{ …; } | sh`); and whether a `(` is glued to its last word (`docs/(a|b).md`, `@(a|b)`:
-    a zsh glob or bash extglob the tokenizer splits off)."""
+    a zsh glob or bash extglob the tokenizer splits off). ``start`` and ``end`` place it in the text, redirections
+    included, and ``out_spans`` each `>(…)` of ``out_subs`` (with its `>`, `2>` or `>>` when it is a redirection's
+    target)."""
 
     words: list[str] = field(default_factory=list)
     herestrings: list[str] = field(default_factory=list)
     heredocs: list[int] = field(default_factory=list)
     stdin_subs: list[str] = field(default_factory=list)
     out_subs: list[str] = field(default_factory=list)
+    out_spans: list[tuple[int, int]] = field(default_factory=list)
+    start: int = -1
+    end: int = -1
     feeder: _Simple | None = None
     fed_by_compound: bool = False
     glued_paren: bool = False
@@ -8915,6 +8921,10 @@ def _simple_commands(shell: str) -> list[_Simple]:
 
     def glued(a: int, b: int) -> bool:
         return b < len(words) and words[b][0] == words[a][0] + len(words[a][1])
+
+    def touch(current: _Simple, a: int, b: int) -> None:
+        current.start = a if current.start < 0 else current.start
+        current.end = max(current.end, b)
 
     def procsub_end(k: int) -> tuple[str, int] | None:
         """At a `<(`, `>(` or zsh's `=(` starting at word k: its command and the index of the word after it."""
@@ -8950,14 +8960,19 @@ def _simple_commands(shell: str) -> list[_Simple]:
             continue
         sub = procsub_end(k)
         if sub is not None:
+            close = _closing(shell, words[k + 1][0])
+            touch(current, at, close)
             current.words.append(_PROCSUB + sub[0])
             if word == ">":
                 current.out_subs.append(sub[0])  # `tee >(sh)`
+                current.out_spans.append((at, close))
             k = sub[1]
             continue
         if word in ("<", ">") or (word == "&" and glued(k, k + 1) and words[k + 1][1] in ("<", ">")):
+            op_at = at
             if current.words and current.words[-1].isdigit() and k and glued(k - 1, k):
                 current.words.pop()  # `2>`
+                op_at = words[k - 1][0]
             op = word
             k += 1
             while k < len(words) and words[k][1] in ("<", ">", "&", "|") and glued(k - 1, k):
@@ -8965,12 +8980,16 @@ def _simple_commands(shell: str) -> list[_Simple]:
                 k += 1
             if k < len(words) and procsub_end(k) is not None:
                 inner, after = procsub_end(k)  # type: ignore[misc]
+                close = _closing(shell, words[k + 1][0])
+                touch(current, op_at, close)
                 if op == "<":
                     current.stdin_subs.append(inner)  # `< <(…)`
                 elif ">" in op:
                     current.out_subs.append(inner)  # `> >(sh)`, `3> >(sh)`
+                    current.out_spans.append((op_at, close))
                 k = after
             elif k < len(words) and words[k][1] not in (";", "&", "|", "(", ")", "\n", "<", ">"):
+                touch(current, op_at, words[k][0] + len(words[k][1]))
                 target = words[k][1]
                 if op == "<<<":
                     current.herestrings.append(target)
@@ -8997,6 +9016,7 @@ def _simple_commands(shell: str) -> list[_Simple]:
             last_word = word
             k += 1
             continue
+        touch(current, at, at + len(word))
         current.words.append(word)
         last_word = _plain_word(word) or word
         k += 1
@@ -9239,7 +9259,49 @@ def _procsub_out_sinks(
             return [("", "deny")]  # `g > >(sh)`, `eval '…' > >(sh)`, `printenv v | tee >(sh)`
         current = current.feeder
     words = [w for w in command.words[1:] if not w.startswith(_PROCSUB)]
-    return [(w, "word") for w in words] + _stdin_sinks(command, bodies)
+    subs = [sink for w in command.words[1:] if w.startswith(_PROCSUB) for sink in _procsub_sinks(w[len(_PROCSUB) :])]
+    return [(w, "word") for w in words] + subs + _stdin_sinks(command, bodies)
+
+
+def _procsub_pipes(text: str) -> list[str | None]:
+    """The command text ``text`` with each writer into a ``>(…)`` that runs code (:func:`_reads_code`) piped into
+    that reader instead, as the shell feeds it: ``W > >(R)`` (``2>``, ``>>``) as ``W | R``, and ``W | tee >(R)`` as
+    ``W | R`` (tee copies its stdin there), so the walk judges what ``W`` prints, literal text included, as it judges
+    any shell's piped input (:func:`run_escape`). None for one it can't rewrite: text with a here-document, a
+    compound command feeding the writer, or a ``tee`` the command doesn't pipe into."""
+    shell, bodies = _split_heredocs(text)
+    out: list[str | None] = []
+    for command in _simple_commands(shell):
+        readers = [(inner, span) for inner, span in zip(command.out_subs, command.out_spans, strict=True)]
+        readers = [(inner, span) for inner, span in readers if _reads_code(inner)]
+        if not readers:
+            continue
+        chain: list[_Simple] = []
+        current: _Simple | None = command
+        while current is not None:
+            chain.insert(0, current)
+            if current.fed_by_compound:
+                break
+            current = current.feeder
+        head = next((_plain_word(w) for w in command.words if not _ASSIGN_WORD.match(w)), None)
+        if bodies or chain[0].fed_by_compound or any(c.start < 0 for c in chain):
+            out += [None] * len(readers)
+            continue
+        if head == "tee":  # `W | tee >(R)`: W's output, which tee copies
+            chain = chain[:-1]
+            if not chain:
+                out += [None] * len(readers)
+                continue
+            start, end, cuts = chain[0].start, chain[-1].end, []
+        else:
+            start, end, cuts = chain[0].start, command.end, sorted(span for _inner, span in readers)
+        piece, at = "", start
+        for a, b in cuts:
+            piece += shell[at:a]
+            at = b
+        piece += shell[at:end]
+        out += [f"{piece} | {inner}" for inner, _span in readers]
+    return out
 
 
 def _run_words(words: list[str]) -> list[str | None]:
@@ -9912,6 +9974,31 @@ def run_escape(
         # read, nested shells' too.
         if outer and found is None and _eval_text_sink(_STATE["texts"] or [command]):
             return EVAL_TEXT_FORM
+        # What a command writes into a `>(…)` that runs code, judged as the same command piped into it: the walk
+        # reads a piped shell's input as code, literal or printf-encoded (`printf '\143…' > >(sh)`). Each is walked
+        # anew, as a command of its own; nothing here reads _STATE after.
+        if outer and found is None:
+            pipes = [pipe for text in (_STATE["texts"] or [command]) for pipe in _procsub_pipes(text)]
+            for pipe in pipes:
+                if pipe is None:
+                    return EVAL_TEXT_FORM
+                verdict = run_escape(
+                    pipe,
+                    protect=protect,
+                    secret=secret,
+                    kb_read=kb_read,
+                    git_read=git_read,
+                    embedded=embedded,
+                    home=home,
+                    command_word=command_word,
+                    run_path=run_path,
+                    folder=folder,
+                    session_cwd=session_cwd,
+                    place=place,
+                    makes=makes,
+                )
+                if verdict is not None:
+                    return verdict
         return found
     finally:
         if outer:
