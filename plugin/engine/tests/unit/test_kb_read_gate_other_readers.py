@@ -404,6 +404,7 @@ HYBRID_ALLOWED = [
     "hdiutil attach /tmp/x.dmg < /dev/null",
     "cat ../p.plist | hdiutil attach ../outside.dmg",
     "jar cf ../x.jar docs/*",
+    "n=x; hdiutil detach /Volumes/$n",  # a built word, but nothing feeds its stdin
 ]  # fmt: skip
 
 

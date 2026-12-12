@@ -1545,6 +1545,11 @@ _EXPANDS = re.compile(r"[$`{}\\*?\[\]]")
 _JAR_BUILT = re.compile(r"""[$`]|(?:^|\s)["']*[{*?\[]""")
 
 
+# What in a command may feed a program's stdin: a redirect or a pipe (`<`, `<<`, `<<<`, `|`, `|&`), a process
+# substitution written to (`cat p > >(hdiutil …)`), or a coprocess (`coproc hdiutil …; print -p …`).
+_FEEDS_STDIN = re.compile(r"[<|]|>\(|coproc")
+
+
 def _file_url_path(rest: str) -> str | None:
     """The file a ``file://`` URL names to hdiutil, given what follows ``file://``. hdiutil ignores the host
     (``file://foo/abs/kb.dmg`` and ``file://127.0.0.1/abs`` open ``/abs/kb.dmg``), drops a fragment
@@ -2402,7 +2407,7 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True  # `a=@list; jar cf x.jar $a`: a word the shell builds may be an @argfile
                     if tool_name == "hdiutil" and any(w.lower() == "-plistin" for w in _plain_args(tool_args)):
                         return True  # `hdiutil makehybrid -plistin < p.plist`: its source is in a plist, unseen here
-                    if tool_name == "hdiutil" and ("<" in command or "|" in command) and _EXPANDS.search(piece):
+                    if tool_name == "hdiutil" and _FEEDS_STDIN.search(command) and _EXPANDS.search(piece):
                         # `o=-plistin; hdiutil makehybrid $o < p.plist`: a built word may be -plistin. Stdin may be
                         # fed from another statement (`exec < p`, `{ …; } < p`, `f < p`), so the whole command counts.
                         return True

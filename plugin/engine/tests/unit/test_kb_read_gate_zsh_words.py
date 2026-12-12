@@ -457,6 +457,9 @@ MUST_DENY += [
     ("{ :; hdiutil makehybrid $o; } < p.plist", "", False),
     ("cat p.plist | { :; hdiutil makehybrid $o; }", "", False),
     ("f(){ hdiutil makehybrid $o; }; f < p.plist", "", False),
+    ("o=-plistin; cat p.plist > >(hdiutil makehybrid $o)", "", False),  # a process substitution's stdin
+    ('coproc hdiutil makehybrid $o; print -p "$(cat p.plist)"', "", False),  # a coprocess's stdin
+    ("coproc hdiutil makehybrid $o; cat p.plist >&${COPROC[1]}", "", False),
     ("a=@list; jar cf ../x.jar $a", "", False),
     ("jar cf ../x.jar $(cat l)", "", False),
     ("jar cf ../x.jar {@list,}", "", False),
