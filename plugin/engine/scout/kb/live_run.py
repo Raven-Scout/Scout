@@ -849,6 +849,8 @@ _SYSTEM_BIN = re.compile(r"^/(?:usr/(?:local/)?)?s?bin/[^/]+$|^/opt/homebrew/s?b
 # expanding here-document's body it is live (_TICK).
 _EXPANSION = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)|[{(0-9@*#?!$-])")
 _TICK = re.compile(r"`")
+# `${v:-word}`, `${v-word}`: filled when v is (_fill), with a word of plain characters only.
+_DEFAULTED = re.compile(r"\$\{([A-Za-z_]\w*)(:?)-([A-Za-z0-9_./-]*)\}")
 # A value the gate puts into a program as it is (_program_fillings): no quote, bracket, operator or space
 # (`docs/a.md`, `2026-12-11`). Code made of it is still code, so the read models judge the program it makes.
 _SAFE_VALUE = re.compile(r"[A-Za-z0-9_./-]*")
@@ -945,8 +947,15 @@ def _plain_only(name: str) -> bool:
 _PWD_UNFOLLOWED = re.compile(
     r"\b(?:builtin|command)\s+(?:-\S+\s+)*(?:cd|pushd|popd|chdir)\b|\b(?:pushd|popd|chdir|alias)\b"
     r"|\bcd\s+(?:-\S*\s+)*-[A-Za-z]*P|\bset\s+(?:[-+]\S+\s+)*-[A-Za-z]*P\b|\bset\s+[-+]o\s+physical"
-    r"|\b(?:setopt|unsetopt)\b[^;&|\n]*(?:chase|cdable|auto_?cd)|CDPATH",
+    r"|\b(?:setopt|unsetopt)\b[^;&|\n]*(?:chase|cdable|auto_?cd)|\bcdable_?vars\b|CDPATH",
     re.IGNORECASE,
+)
+# A command word that is an expansion (`c=cd; $c dir`): it may be a `cd` the gate doesn't follow. Places a
+# command word starts: the command's start, after an operator, `!`, a subshell's or group's opening, a keyword or
+# runner, or a nested shell's `-c` (review of #1027, round 4).
+_EXPANDED_COMMAND_WORD = re.compile(
+    r"(?:^|[;&|\n!]|(?<![\w$])\(|(?<!\$)\{|\b(?:then|do|else|elif|time|exec|command|builtin|env|nohup|xargs)\s"
+    r"|(?<=\s)-[A-Za-z]*c\s+)\s*(?:[A-Za-z_]\w*=\S*\s+)*[\"']?[$`]"
 )
 _DEFINES_FUNCTION = re.compile(r"\bfunction\s+[\w.:-]+|[\w.:-]+\s*\(\s*\)\s*[{(]")
 
@@ -958,7 +967,11 @@ def _pwd_value(cwd: str) -> str | None:
     if "$" in cwd or "`" in cwd or any(m in cwd for m in (MATCH, MATCH_FOLDER, MATCH_NAME, UNPLACED_CWD)):
         return None
     text = _STATE["command"]
-    if _PWD_UNFOLLOWED.search(text) or (_DEFINES_FUNCTION.search(text) and re.search(r"\bcd\b", text)):
+    if (
+        _PWD_UNFOLLOWED.search(text)
+        or _EXPANDED_COMMAND_WORD.search(text)
+        or (_DEFINES_FUNCTION.search(text) and re.search(r"\bcd\b", text))
+    ):
         return None
     session = _STATE.get("session_cwd")
     if cwd.startswith("/"):
@@ -986,6 +999,10 @@ def _fill_values(name: str, cwd: str) -> list[str] | None:
     values: list[str] | None = _STATE["vars"].get(name)
     if values is None:
         value: str | None = None
+        if re.search(rf"(?<![\w$]){re.escape(name)}=", _STATE["command"]):
+            # Handed down by the command (`USER=… bash -c …`, `env PWD=… sh -c`, `export TMPDIR=…`): a nested
+            # shell's program gets that value, not the hook's (review of #1027, round 4).
+            return None
         if name == "PWD":
             value = _pwd_value(_STATE.get("fill_cwd", ""))
         elif name == "HOME":
@@ -1014,6 +1031,13 @@ def _fill(text: str, values: dict[str, str]) -> str:
             return m[0]
         return values[name]
 
+    def defaulted(m: re.Match[str]) -> str:
+        if m[1] not in values or _escaped(text, m.start()):
+            return m[0]
+        value = values[m[1]]
+        return m[3] if m[2] and not value else value
+
+    text = _DEFAULTED.sub(defaulted, text)
     return re.sub(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))", one, text)
 
 
@@ -1123,7 +1147,12 @@ def _program_fillings(
         *(w for w in literal if w in program), *shielded_strings, *(bodies[i][0] for i in marks),
         *([shielded_fed] if shielded_fed is not None else []),
     ]  # fmt: skip
-    names = list(dict.fromkeys(m[1] or m[2] for t in texts for m in _EXPANSION.finditer(t) if m[1] or m[2]))
+    names = list(
+        dict.fromkeys(
+            [m[1] or m[2] for t in texts for m in _EXPANSION.finditer(t) if m[1] or m[2]]
+            + [m[1] for t in texts for m in _DEFAULTED.finditer(t)]
+        )
+    )
     _STATE["fill_cwd"] = cwd
     found = {n: v for n in names if (v := _fill_values(n, cwd)) is not None}
     if not found:
@@ -1239,6 +1268,8 @@ def _spelled_pieces(word: str) -> list[str]:
         if not bare:
             continue
         out.append(bare)
+        if "\\" in bare:
+            out.append(re.sub(r"\\(.)", r"\1", bare))  # `knowledge-base/my\ note.md` (review of #1027, round 4)
         if "%" in bare and (decoded := unquote(_unshield(bare))) != _unshield(bare):
             out.append(decoded)
     return out

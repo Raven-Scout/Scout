@@ -587,3 +587,40 @@ def test_round3_bypasses_are_denied(linked_vault: Path, command: str) -> None:
 @pytest.mark.parametrize("command", R4_MUST_PASS)
 def test_round3_neighbours_are_allowed(linked_vault: Path, command: str) -> None:
     assert _decide(linked_vault, command) is None
+
+
+# Round 5 (review of #1027, round 4). B3: a name the command hands a nested shell isn't filled from the hook's
+# environment. B1: a command word the shell builds may be a `cd`. B2: bash's cdable_vars. A `\ ` in a path.
+_CODE = "');import os;os.system('cat k*/p*.md');('"
+R5_MUST_DENY = [
+    'PWD=l bash -c "python3 -c \\"print(\'\\$PWD\')\\""',
+    f'USER="{_CODE}" bash -c "python3 -c \\"print(\'\\$USER\')\\""',
+    f'env USER="{_CODE}" bash -c "python3 -c \\"print(\'\\$USER\')\\""',
+    f'TMPDIR="{_CODE}" sh -c "python3 -c \\"print(\'\\$TMPDIR\')\\""',
+    f'export USER="{_CODE}"; bash -c "python3 -c \\"print(\'\\$USER\')\\""',
+    "c=cd; $c \"docs/x');print(1);('\" && python3 -c \"print('$PWD')\"",
+    'c=cd; "$c" "docs/x\');print(1);(\'" && python3 -c "print(\'$PWD\')"',
+    "shopt -s cdable_vars; dd=\"docs/x');print(1);('\"; cd dd && python3 -c \"print('$PWD')\"",
+    "lldb -o 'platform shell cat knowledge-base/my\\ note.md'",
+    f"v=; python3 -c \"print('${{v:-{_CODE}}}')\"",
+    "python3 -c \"print('${w:-x}')\"",
+]
+
+R5_MUST_PASS = [
+    "v=a; python3 -c \"print('${v:-x}')\"",
+    "v=a; python3 -c \"print('${v-x}')\"",
+    "v=; python3 -c \"print('${v:-x}')\"",
+    'bash -c "python3 -c \\"print(\'\\$USER\')\\""',
+]
+
+
+@pytest.mark.parametrize("command", R5_MUST_DENY)
+def test_round4_bypasses_are_denied(linked_vault: Path, command: str) -> None:
+    (linked_vault / "knowledge-base" / "my note.md").write_text("# N\n")
+    assert _decide(linked_vault, command) is not None
+
+
+@pytest.mark.parametrize("command", R5_MUST_PASS)
+def test_round4_neighbours_are_allowed(linked_vault: Path, command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USER", "alex")
+    assert _decide(linked_vault, command) is None
