@@ -152,7 +152,9 @@ SKIP_NOTARIZE=1 SKIP_RELEASE=1 scripts/release.sh rc v0.16.0-rc.1   # dry run on
 `plugin-lint` and `app-ci` to finish on it (up to 60 minutes) and refuse if one failed, didn't run
 to the end (cancelled, never started), or GitHub can't be asked. `--allow-failed-ci` covers only
 tests that ran and failed, and its reason goes into the release notes. A dry run (`SKIP_RELEASE=1`)
-doesn't check.
+doesn't check. Each workflow is judged by its jobs, not its run's conclusion: its required check
+(the aggregate job of the same name) and every other job except the non-blocking ones
+`ADVISORY_JOBS` in `plugin/engine/scout/scripts/release_ci.py` names, such as app-ci's Xcode 27 leg.
 
 The script calls [`scripts/sparkle-release.sh`](scripts/sparkle-release.sh) to sign Sparkle's nested helpers and to generate and sign the appcast ([Raven-Scout/Scout#317](https://github.com/Raven-Scout/Scout/pull/317)). The older app-only `scripts/release-app.sh` refuses any build that embeds Sparkle, so use the root script.
 
