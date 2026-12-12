@@ -8828,27 +8828,46 @@ _SCRIPT_PATH_OPERAND = re.compile(r'"?[A-Za-z0-9_./~]')
 # such as `-c` or `-s`, so the words after it and its stdin may be code (:func:`_eval_text_sink`'s "operand").
 _ONE_EXPANSION = re.compile(r'"\$(?:\{([A-Za-z_0-9]\w*)\}|([A-Za-z_]\w*)|([0-9]))"')
 # A value a shell's `"$f"` operand may hold that can only be a script's path (:func:`_script_value`): its first
-# character is literal and no `-` or `+`, or it starts with HOME or TMPDIR, or with another such variable.
-_SCRIPT_VALUE = re.compile(r"""["']?(?:[A-Za-z0-9_./~]|\$\{?(?:HOME|TMPDIR)\b)""")
-_SCRIPT_VALUE_REF = re.compile(r"""["']?\$\{?([A-Za-z_][A-Za-z0-9_]*)""")
+# character is literal and no `-` or `+`, or it starts with a plain `$HOME`, `$TMPDIR` or another such variable,
+# followed by `/` or nothing (`${HOME:+-c}`, `${g#./x}` and `${g:2}` may be `-c`); never a device or /proc path
+# (`/dev/stdin`, `/dev/fd/0`), which reads code from stdin.
+_SCRIPT_VALUE = re.compile(r"""["']?(?:[A-Za-z0-9_./~]|\$(?:HOME|TMPDIR|\{(?:HOME|TMPDIR)\})(?=/|["']?$))""")
+_SCRIPT_VALUE_REF = re.compile(r"""["']?\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=/|["']?$)""")
+_DEVICE_PATH = re.compile(r"(?:^|/)(?:dev|proc)(?:/|$)")
 # What find, xargs, parallel and fd put a file name or input line in place of in the words of the command they run.
 _FIND_RUNNERS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
 _FD_RUNNERS = frozenset(("-x", "--exec", "-X", "--exec-batch"))
 # What may print the literal input :func:`_literal_input` trusts, unless the command redefines it.
 _PRINTERS = frozenset(("echo", "printf"))
 _FD_PLACEHOLDERS = frozenset(("{}", "{.}", "{/}", "{//}", "{/.}"))
+# GNU parallel's replacement strings: any `{…}` (`{}`, `{.}`, `{1}`, `{/}`, `{#}`, `{= perl =}`) in the program, and
+# the options that name another one.
+_PARALLEL_BRACES = "\0braces"
+_PARALLEL_BRACE = re.compile(r"\{[^\s{}]*\}|\{=")
+_PARALLEL_REPLACE = re.compile(
+    r"-I.*|-i.*|--(?:replace|er|extensionreplace|bnr|basenamereplace|dnr|dirnamereplace|bner"
+    r"|basenameextensionreplace|seqreplace|slotreplace)(?:=.*)?"
+)
 _ANY_TEXT = "\0any"
 # A text :func:`_eval_text_sink` takes apart: one that may expand something into code, an expansion, a glob (zsh's
-# `^`, `#`, `~` and `(a|b)` too), or a program find, xargs, parallel or fd puts text in, whose `{}` may be spelled
-# with quotes (`{''}`, `{\}`).
+# `^`, `#`, `~` and `(a|b)` too), a process substitution, or a program find, xargs, parallel or fd puts text in,
+# whose `{}` may be spelled with quotes (`{''}`, `{\}`).
 _MAY_SINK = re.compile(r"[$`*?\[^#~(]|xargs|parallel|coproc", re.I)
 _RUNNER_WORD = re.compile(r"(?<![\w-])(?:find|fd|fdfind|xargs|parallel)(?![\w-])")
-# A `(` glued to the word before it, outside quotes and arithmetic: a zsh glob (`docs/(a|b).md`) or a bash extglob
-# (`@(a|b)`), which the gate's tokenizer splits off; not `$(`, `<(`, `>(`, `=(`, an escaped `\(` or a function's `()`.
-_GLUED_PAREN = re.compile(r"(?<=[^\s;&|()<>=$\\\0])\((?!\))")
+# What turns on zsh's extended globs, where `^`, `#` and `~` glob (:func:`_sink_expansions`): Claude Code's shell
+# runs with NO_EXTENDED_GLOB, and in bash they are literal. Options are spelled with any case and underscores, and
+# may be built from a value (`setopt $o`).
+_EXTENDED_GLOB = re.compile(
+    r"extended_*glob|ksh_*glob|(?<![\w-])emulate(?![\w-])|(?<![\w-])(?:un)?setopt(?![\w-])[^;&|\n]*\$"
+    r"|(?<![\w-])set\s+[-+]o\s*\$",
+    re.I,
+)
 # Programs a coprocess may be that run what is written to it as code (:func:`_coproc_runs_code`): a shell, an
 # interpreter (:data:`_INTERPRETER`), and these.
-_CODE_READERS = frozenset(("osascript", "awk", "gawk", "mawk", "nawk", "lua", "tclsh", "expect", "Rscript"))
+_CODE_READERS = frozenset(
+    ("osascript", "awk", "gawk", "mawk", "nawk", "lua", "tclsh", "expect", "Rscript", "ed", "ex", "vi", "vim", "nvim")
+    + ("gdb", "mysql", "psql", "sqlite3", "script", "ssh", "dc")
+)
 # A process substitution kept as one word by :func:`_simple_commands`: this mark, then its command.
 _PROCSUB = "\0procsub:"
 
@@ -8856,15 +8875,19 @@ _PROCSUB = "\0procsub:"
 @dataclass
 class _Simple:
     """A simple command (:func:`_simple_commands`): its words as written, without its redirections; its here-strings
-    and here-documents (by number); the command of each `< <(…)` that feeds its stdin; and what feeds it through a
-    pipe: the command before it, or None, and whether that one ends a compound command (`{ …; } | sh`)."""
+    and here-documents (by number); the command of each `< <(…)` that feeds its stdin, and of each `>(…)` it writes
+    to (`> >(sh)`, `tee >(sh)`); what feeds it through a pipe: the command before it, or None, and whether that one
+    ends a compound command (`{ …; } | sh`); and whether a `(` is glued to its last word (`docs/(a|b).md`, `@(a|b)`:
+    a zsh glob or bash extglob the tokenizer splits off)."""
 
     words: list[str] = field(default_factory=list)
     herestrings: list[str] = field(default_factory=list)
     heredocs: list[int] = field(default_factory=list)
     stdin_subs: list[str] = field(default_factory=list)
+    out_subs: list[str] = field(default_factory=list)
     feeder: _Simple | None = None
     fed_by_compound: bool = False
+    glued_paren: bool = False
 
 
 def _plain_word(raw: str) -> str | None:
@@ -8918,6 +8941,8 @@ def _simple_commands(shell: str) -> list[_Simple]:
         sub = procsub_end(k)
         if sub is not None:
             current.words.append(_PROCSUB + sub[0])
+            if word == ">":
+                current.out_subs.append(sub[0])  # `tee >(sh)`
             k = sub[1]
             continue
         if word in ("<", ">") or (word == "&" and glued(k, k + 1) and words[k + 1][1] in ("<", ">")):
@@ -8932,6 +8957,8 @@ def _simple_commands(shell: str) -> list[_Simple]:
                 inner, after = procsub_end(k)  # type: ignore[misc]
                 if op == "<":
                     current.stdin_subs.append(inner)  # `< <(…)`
+                elif ">" in op:
+                    current.out_subs.append(inner)  # `> >(sh)`, `3> >(sh)`
                 k = after
             elif k < len(words) and words[k][1] not in (";", "&", "|", "(", ")", "\n", "<", ">"):
                 target = words[k][1]
@@ -8949,6 +8976,10 @@ def _simple_commands(shell: str) -> list[_Simple]:
             last_word = word
             k += 1
             continue
+        if word == "(" and current.words and k and glued(k - 1, k):
+            before = words[k - 1][1]
+            if not (k + 1 < len(words) and words[k + 1][1] == ")") and before not in ("(", "$", "<", ">", "\\"):
+                current.glued_paren = current.glued_paren or not before.endswith("=")  # not `a=(…)` or `f()`
         if word in (";", "&", "|", "(", ")", "\n"):
             if word == "|":
                 k += 1  # `||`
@@ -9065,6 +9096,15 @@ def _env_split_strings(args: list[str]) -> list[tuple[str, str]]:
 def _code_words(
     command: _Simple, bodies: list[tuple[str, bool]], printers: frozenset[str] = frozenset()
 ) -> list[tuple[str, str]]:
+    """The text in the simple command ``command`` that a shell parses as code once it has expanded it
+    (:func:`_command_code_words`), and what it writes into a ``>(…)`` that runs code (:func:`_procsub_out_sinks`),
+    which a lone ``}`` or ``exec`` does too."""
+    return _command_code_words(command, bodies, printers) + _procsub_out_sinks(command, bodies)
+
+
+def _command_code_words(
+    command: _Simple, bodies: list[tuple[str, bool]], printers: frozenset[str] = frozenset()
+) -> list[tuple[str, str]]:
     """The text in the simple command ``command`` that a shell parses as code once it has expanded it, each with how
     it expands: "word" (a shell word as written), "body" (an expanding here-document), "env" (``env -S``'s string)
     or "deny" (text the gate can't take apart). That is ``eval``'s words, behind any prefix; a shell's ``-c``
@@ -9124,6 +9164,8 @@ def _code_words(
         out += [(w, "word") for w in args[plains.index("eval") + 1 :]]  # `sudo -u x eval`, `coproc NAME { eval`
     for k in range(i, len(words)):
         plain = _plain_word(words[k])
+        if plain is not None and (m := re.fullmatch(r"--exec(?:-batch)?=(.+)", plain, re.S)):
+            plain = m[1]  # fd's `--exec=sh -c …`
         if plain is None or not (_program(plain) in _SHELLS or (k == i and "/" in plain)):
             continue
         rest = words[k + 1 :]
@@ -9132,11 +9174,17 @@ def _code_words(
         at = _shell_script_at([p if p is not None else "\0" for p in plains], shell)
         if at is not None:
             out.append((rest[at], "word"))
-            replaced = _replace_strings(words[:k])
+            replaced = _replace_strings(words[: k + 1])
             program = _plain_word(rest[at])  # `'echo {''}'` and `echo\ {\}` hold `{}` too; `"echo {$e}"` may
             if (
                 replaced
-                and (program is None or any(r == _ANY_TEXT or r in program for r in replaced))
+                and (
+                    program is None
+                    or any(
+                        r == _ANY_TEXT or r in program or (r == _PARALLEL_BRACES and _PARALLEL_BRACE.search(program))
+                        for r in replaced
+                    )
+                )
                 and not _literal_input(command, words[:k], printers)
             ):
                 out.append(("", "deny"))  # `find … -exec sh -c 'echo {}' \;`: a file name put into the program
@@ -9151,13 +9199,67 @@ def _code_words(
         elif first is not None and plains[first] is None:
             operand = rest[first]
             if _ONE_EXPANSION.fullmatch(operand):  # `bash "$f" …`: a script, or `-c`/`-s` and code after it
-                fed = bool(rest[first + 1 :] or _stdin_sinks(command, bodies) or command.feeder is not None)
-                out.append((operand, "operand-fed" if fed else "operand"))
+                stdin = _stdin_sinks(command, bodies)  # judged even for a script: `f=./x.sh` may link to /dev/stdin
+                fed = bool(rest[first + 1 :] or stdin or command.feeder is not None)
+                out += [(operand, "operand-fed" if fed else "operand"), *stdin]
             elif not _SCRIPT_PATH_OPERAND.match(operand):  # `bash $f`: may split into `-c` and a program
                 out += [(w, "word") for w in rest] + _stdin_sinks(command, bodies)
         elif _stdin_args_at([p or "" for p in plains], shell) is not None:
             out += _stdin_sinks(command, bodies)
     return out
+
+
+def _procsub_out_sinks(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[str, str]]:
+    """What the simple command ``command`` writes into a ``>(…)`` that runs code from its stdin
+    (:func:`_reads_code`): ``echo "$v" > >(sh)`` and ``echo "$v" | tee >(sh)`` feed that shell as a pipe would, so
+    every word but the first and all that feeds the command count (:func:`_stdin_sinks`). A compound command's
+    output (``{ …; } > >(bash)``), an ``exec`` that leaves it open (``exec 3> >(sh)``), and a command word the gate
+    can't read are "deny"."""
+    if not any(_reads_code(inner) for inner in command.out_subs):
+        return []
+    plains = [_plain_word(w) for w in command.words]
+    head = next((p for w, p in zip(command.words, plains, strict=True) if not _ASSIGN_WORD.match(w)), "")
+    if head is None or head in ("", "exec", *_COMPOUND_ENDS):
+        return [("", "deny")]
+    words = [w for w in command.words[1:] if not w.startswith(_PROCSUB)]
+    return [(w, "word") for w in words] + _stdin_sinks(command, bodies)
+
+
+def _reads_code(inner: str) -> bool:
+    """Whether the command text ``inner`` (a process substitution's) runs what it reads on its stdin as code: a
+    shell with no ``-c`` program and no script (:func:`_stdin_args_at`), ``source``/``.`` of stdin, an interpreter
+    or another code reader (:data:`_CODE_READERS`), a command word the gate can't read, or another ``>(…)`` that
+    does."""
+    for command in _simple_commands(_split_heredocs(inner)[0]):
+        if any(_reads_code(sub) for sub in command.out_subs):
+            return True
+        plains = [_plain_word(w) for w in command.words]
+        k = 0
+        while (
+            k < len(plains)
+            and plains[k] is not None
+            and (
+                _ASSIGN_WORD.match(command.words[k]) or _program(plains[k] or "") in _EVAL_PREFIXES or plains[k] == "{"
+            )
+        ):
+            k += 1
+            while k < len(plains) and plains[k] is not None and _PREFIX_VALUE.fullmatch(plains[k] or ""):
+                k += 1
+        if k >= len(plains):
+            continue
+        head = plains[k]
+        if head is None:
+            return True
+        name, args = _program(head), [p if p is not None else "\0" for p in plains[k + 1 :]]
+        if name in _SHELLS:
+            shell = name
+            if _shell_script_at(args, shell) is None and _stdin_args_at(args, shell) is not None:
+                return True
+        elif name in ("source", ".") and (not args or args[0] in _STDIN_FILES):
+            return True
+        elif name in _CODE_READERS or _INTERPRETER.match(name):
+            return True
+    return False
 
 
 def _literal_input(command: _Simple, words: list[str], printers: frozenset[str]) -> bool:
@@ -9185,8 +9287,12 @@ def _replace_strings(words: list[str]) -> set[str]:
     out: set[str] = set()
     plains = [_plain_word(w) for w in words]
     for k, plain in enumerate(plains):
-        if plain in _FIND_RUNNERS or (plain is not None and _program(plain) == "parallel"):
+        if plain in _FIND_RUNNERS:
             out.add("{}")
+        if plain is not None and _program(plain) == "parallel":
+            out.add(_PARALLEL_BRACES)
+            if any(p is None or _PARALLEL_REPLACE.fullmatch(p) for p in plains[k + 1 :]):
+                out.add(_ANY_TEXT)  # `parallel -I ,, sh -c 'echo ,,'`, `--er`, `--seqreplace`
         if plain is not None and _program(plain) in _FD_NAMES:
             if any(
                 p is None or p in _FD_RUNNERS or p.startswith("--exec") or re.fullmatch(r"-[A-Za-z]*[xX]\w*", p)
@@ -9211,7 +9317,9 @@ def _replace_strings(words: list[str]) -> set[str]:
     return {r for r in out if r}
 
 
-def _sink_expansions(text: str, *, body: bool = False, glob: bool = False) -> tuple[set[str], bool]:
+def _sink_expansions(
+    text: str, *, body: bool = False, glob: bool = False, extended: bool = False
+) -> tuple[set[str], bool]:
     """The variables the text ``text`` expands where the shell then parses the result as code (:func:`_code_words`),
     and whether it expands anything the gate can't call safe there: a positional or special parameter (``$1``,
     ``$@``, ``$*``, ``$0``, ``$-``), a ``${…}`` with anything but a name (an operator, a flag, a subscript,
@@ -9219,8 +9327,9 @@ def _sink_expansions(text: str, *, body: bool = False, glob: bool = False) -> tu
     number; or an expansion that joins with the text beside it into one (a ``$``, backtick or backslash before it,
     a ``(`` or backtick after it: ``eval "echo \\$$a …"``). ``text`` is a shell word as written, or (``body``) an
     expanding here-document's body, where quotes are plain text. With ``glob`` (a shell word the outer shell
-    expands), an unquoted ``*``, ``?``, ``[…]``, and zsh's ``^``, ``#`` and ``~`` (but for a tilde) are unsafe too:
-    they put in file names, which the shell then parses (``eval echo docs/*`` once a run made ``docs/x$(…)``).
+    expands), an unquoted ``*``, ``?`` or ``[…]`` is unsafe too, and with ``extended`` (the command turns on zsh's
+    extended globs: :data:`_EXTENDED_GLOB`) a ``^``, ``#`` or ``~`` but for a tilde: they put in file names, which
+    the shell then parses (``eval echo docs/*`` once a run made ``docs/x$(…)``).
     Single-quoted and escaped text expands nothing; ``$?``, ``$#``, ``${#v}`` and arithmetic are numbers."""
     names: set[str] = set()
     unsafe = False
@@ -9252,7 +9361,11 @@ def _sink_expansions(text: str, *, body: bool = False, glob: bool = False) -> tu
         elif (
             glob
             and not quoted
-            and (c in "*?^#" or (c == "~" and i and text[i - 1] not in "=:") or (c == "[" and "]" in text[i + 1 :]))
+            and (
+                c in "*?"
+                or (c == "[" and "]" in text[i + 1 :])
+                or (extended and (c in "^#" or (c == "~" and i and text[i - 1] not in "=:")))
+            )
         ):
             unsafe = True  # `eval echo docs/*`, zsh's `docs/^a.md`: a file name the outer shell puts in, parsed again
             seq.append(c)
@@ -9367,14 +9480,17 @@ def _script_value(
 ) -> bool:
     """Whether the variable ``name`` can only hold a script's path (:data:`_SCRIPT_VALUE`), so a shell's ``"$name"``
     operand is no option (``-c``, ``-s``): the command sets it, nothing else does, and every value it gives starts
-    with a literal character but ``-`` or ``+``, with HOME or TMPDIR, or with another such variable."""
+    with a literal character but ``-`` or ``+``, or with a plain HOME, TMPDIR or another such variable followed by
+    ``/`` or nothing, and names no device or /proc path (:data:`_DEVICE_PATH`)."""
     if name in unsafe or name not in written or name in seen:
         return False
     for value in written[name]:
+        if _DEVICE_PATH.search(value.strip("\"'")):
+            return False  # `f=/dev/stdin`: a shell that reads its script from stdin
         if _SCRIPT_VALUE.match(value):
             continue
         ref = _SCRIPT_VALUE_REF.match(value)
-        if ref is None or not _script_value(ref[1], written, unsafe, seen | {name}):
+        if ref is None or not _script_value(ref[1] or ref[2], written, unsafe, seen | {name}):
             return False
     return True
 
@@ -9428,8 +9544,9 @@ def _without_judged_bodies(text: str) -> str:
 def _coproc_runs_code(commands: list[_Simple]) -> bool:
     """Whether a ``coproc`` among ``commands`` runs a shell or an interpreter (or a word the gate can't read): what
     the command then writes to it (zsh's ``print -p``, bash's ``>&"${COPROC[1]}"``) is code the gate never sees as
-    a command. Its program is the words after ``coproc`` (``coproc bash``, ``coproc NAME { bash; }``), or the next
-    command when only a name or ``{`` follows (``coproc (bash)``)."""
+    a command. Its program is the word after ``coproc``, a name and ``{``, and any assignment or prefix (``coproc
+    bash``, ``coproc NAME { bash; }``, ``coproc env X=1 bash``), or the next command's when only a name or ``{``
+    follows (``coproc (bash)``); ``coproc grep bash`` runs grep."""
     pending = False
     for command in commands:
         plains = [_plain_word(w) for w in command.words]
@@ -9439,7 +9556,19 @@ def _coproc_runs_code(commands: list[_Simple]) -> bool:
             rest = plains[plains.index("coproc") + 1 :]
         else:
             continue
-        for plain in rest:
+        k = 0
+        while k < len(rest) and rest[k] is not None:
+            word = rest[k] or ""
+            if word == "{" or (k == 0 and _IDENTIFIER.fullmatch(word) and rest[1:2] == ["{"]):
+                k += 1
+            elif _ASSIGN_WORD.match(word) or _program(word) in _EVAL_PREFIXES:
+                k += 1
+                while k < len(rest) and rest[k] is not None and _PREFIX_VALUE.fullmatch(rest[k] or ""):
+                    k += 1
+            else:
+                break
+        if k < len(rest):
+            plain = rest[k]
             if plain is None:
                 return True
             name = _program(plain)
@@ -9470,15 +9599,21 @@ def _eval_text_sink(texts: list[str]) -> bool:
     # named, and eval of text the gate can't read is denied before this (a command word built at run time).
     plain_texts = [_EVAL_WORD.sub(" ", text) for text in texts]
     printers = _PRINTERS - _redefined_producers(plain_texts, _PRINTERS)
+    # A sourced file, alias or the like may set any variable to anything: no `"$f"` is then known to be a script.
+    sourced = bool(_STATE.get("sourced")) or any(_RENAMES_PROGRAMS.search(text) for text in plain_texts)
+    extended = any(_EXTENDED_GLOB.search(re.sub(r"[\\'\"]", "", text)) for text in texts)
     sinks: list[tuple[str, str]] = []
     for text in texts:
         if _MAY_SINK.search(text) or ("{" in text and _RUNNER_WORD.search(text)):
             shell, bodies = _split_heredocs(text)
             commands = _simple_commands(shell)
-            found = [sink for command in commands for sink in _code_words(command, bodies, printers)]
-            if _coproc_runs_code(commands) or (any(how == "word" for _, how in found) and _glued_paren(shell)):
-                found.append(("", "deny"))
-            sinks += found
+            for command in commands:
+                found = _code_words(command, bodies, printers)
+                if command.glued_paren and any(how == "word" for _, how in found):
+                    found.append(("", "deny"))  # `eval echo docs/(a|b).md`: a glob the tokenizer split off
+                sinks += found
+            if _coproc_runs_code(commands):
+                sinks.append(("", "deny"))
     if not sinks:
         return False
     # The walk is over, but _number_body reads this from _STATE, so it is put back after: nothing later sees this
@@ -9494,12 +9629,12 @@ def _eval_text_sink(texts: list[str]) -> bool:
             if how in ("operand", "operand-fed"):  # `bash "$f"`: `f=-c` makes what follows a program
                 m = _ONE_EXPANSION.fullmatch(text)
                 name = (m[1] or m[2] or m[3]) if m else ""
-                if _script_value(name, written, unknown):
+                if not sourced and _script_value(name, written, unknown):
                     continue
                 if how == "operand-fed" or any(re.match(r"""["'\\]?[-+]""", v) for v in written.get(name, [])):
                     return True  # code after it or on its stdin, or `f=-s` alone: stdin the command may feed later
                 continue
-            names, unsafe = _sink_expansions(text, body=how == "body", glob=how == "word")
+            names, unsafe = _sink_expansions(text, body=how == "body", glob=how == "word", extended=extended)
             if how == "env":  # env -S puts `${NAME}` in itself, quoted or not
                 names |= set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", text))
             if unsafe:
@@ -9511,18 +9646,6 @@ def _eval_text_sink(texts: list[str]) -> bool:
         return not all(safe(name) for name in sorted(reached))
     finally:
         _STATE["redefined"] = before
-
-
-def _glued_paren(shell: str) -> bool:
-    """Whether the shell text ``shell`` glues a `(` to the word before it (:data:`_GLUED_PAREN`) outside quotes and
-    arithmetic: a zsh glob (``eval echo docs/(a|b).md``) or a bash extglob, which :func:`_simple_commands` splits."""
-    live = list(shell)
-    for a, b in _quoted_spans(shell):
-        live[a:b] = " " * (b - a)
-    masked = "".join(live)
-    for body in _arithmetic_bodies(masked):
-        masked = masked.replace(body, " " * len(body))
-    return _GLUED_PAREN.search(masked) is not None
 
 
 def _dq_unescape(text: str) -> str:

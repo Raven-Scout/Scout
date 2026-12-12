@@ -242,8 +242,9 @@ SINKS = [
     "function echo { ls docs; }; echo a | xargs -I{} sh -c 'echo {}'",
     # 4: zsh's extended globs and alternation, bash's extglob
     "setopt extendedglob; eval echo docs/^a.md",
-    "eval echo docs/a#.md",
-    "eval echo docs/b~a.md",
+    "setopt EXTENDED_GLOB; eval echo docs/a#.md",
+    "set -o extendedglob; eval echo docs/b~a.md",
+    "o=extendedglob; setopt $o; eval echo docs/^a.md",
     "eval echo docs/(a|b).md",
     "eval echo docs/@(a|b).md",
     # 5: fd's -x and -X put a path in place of its placeholders
@@ -253,6 +254,35 @@ SINKS = [
     "fd . docs --exec-batch sh -c 'echo {.}'",
     "fdfind . docs -x sh -c 'echo {/.}'",
     "fd . docs -x sh -c 'echo {''}'",
+    "fd . docs --exec=sh -c 'echo {}'",
+    # round 4, 1: an operator after $HOME, $TMPDIR or a script variable may make `"$f"` be `-c`
+    f'{HIDE}f=${{HOME:+-c}}; bash "$f" "echo $v"',
+    f"g=./x; f=${{g:+-c}}; bash \"$f\" '{READ}'",
+    f"f=${{TMPDIR:+-c}}; bash \"$f\" '{READ}'",
+    f"f=${{HOME:0:0}}-c; bash \"$f\" '{READ}'",
+    f"f=${{HOME/*/-c}}; bash \"$f\" '{READ}'",
+    f"g=./x-c; f=${{g#./x}}; bash \"$f\" '{READ}'",
+    f"g=./-c; f=${{g:2}}; bash \"$f\" '{READ}'",
+    f"f=./x.sh; . ./s.sh; bash \"$f\" '{READ}'",  # a sourced file may set f to anything
+    # 2: a stdin path is no script, and what a "$f" shell is fed stays judged even when f is one
+    f'{HIDE}f=/dev/stdin; bash "$f" <<< "echo $v"',
+    f'{HIDE}f=/dev/fd/0; bash "$f" <<< "echo $v"',
+    f'{HIDE}f=/dev/stdin; zsh "$f" <<< "echo $v"',
+    f'{HIDE}f=/dev/stdin; echo "echo $v" | bash "$f"',
+    f'{HIDE}ln -s /dev/stdin x.sh; f=./x.sh; bash "$f" <<< "echo $v"',
+    f"f=/dev/stdin; bash \"$f\" <<< '{READ}'",
+    # 3: a shell or interpreter in `>(…)` runs what the command writes into it
+    f'{HIDE}echo "echo $v" > >(sh)',
+    f'{HIDE}echo "echo $v" | tee >(sh)',
+    f'{HIDE}{{ echo "echo $v"; }} > >(bash)',
+    f'{HIDE}exec 3> >(sh); echo "echo $v" >&3',
+    f'{HIDE}echo "echo $v" >> >(bash -s)',
+    f'{HIDE}echo "print($v)" > >(python3)',
+    # smaller items: more code readers as a coprocess, parallel's other replacement strings
+    "coproc ed; print -p '!cat k*/p*/priya.md'",
+    "coproc vim -es; print -p ':!cat k*/p*/priya.md'",
+    "parallel sh -c 'echo {1}' ::: docs/a.md",
+    "parallel -I ,, sh -c 'echo ,,' ::: docs/a.md",
 ]
 
 
@@ -289,6 +319,10 @@ ALREADY_DENIED = [
     f"f() {{ eval \"echo $1\"; }}; f '$({READ})'",
     f"bash -c 'eval \"echo $1\"' _ '$({READ})'",  # the nested shell's eval of its own argument
     f'eval \'date() {{ echo "\\$({READ})"; }}\'; eval "echo $(date +%s)"',  # a "number" from a function eval defines
+    # round 4: the write rule denies these first (a pipe into `>(…)`, parallel writing through its program)
+    f'{HIDE}echo "echo $v" | tee >(cat | sh) >/dev/null',
+    "parallel sh -c 'echo {.}' ::: docs/a.md",
+    "parallel sh -c 'echo {= $_ =}' ::: docs/a.md",
 ]
 
 
@@ -394,6 +428,20 @@ ALLOWED = [
     "a=(1 2 3); eval 'echo ${a[@]}'",
     'x=$(( (3 + 4) * 2 )); eval "echo $x"',
     "git log --format='%h (%s)' | head",
+    # round 4's false denies: `^`, `#` and `~` glob only under zsh's extendedglob; a `(` glued in another command
+    "eval git show HEAD~1",
+    "eval git log -1 HEAD^",
+    "eval echo issue#12",
+    "[[ $x =~ ^(a|b)$ ]] && bash -c 'echo hi'",
+    "eval 'echo hi'; echo ${(j:,:)path}",
+    "echo foo(bar); eval 'echo hi'",
+    "coproc grep bash docs/a.md",  # coproc runs grep; `bash` is its argument
+    'f=${HOME}/x.sh; bash "$f" a',
+    'f=docs/x.sh; bash "$f" <<< "hello"',
+    "echo hi > >(cat)",
+    'echo "$v" | tee >(wc -l)',
+    "parallel wc -l {} ::: docs/a.md",
+    "parallel sh -c 'wc -l \"$1\"' _ {} ::: docs/a.md",
 ]
 
 
