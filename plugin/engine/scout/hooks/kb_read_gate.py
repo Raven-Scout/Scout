@@ -282,7 +282,9 @@ def _deny_eval_text(form: str) -> str:
         "stays data (`bash -c 'echo \"$v\"'`, `eval 'echo \"$v\"'`), pass the value as an argument "
         "(`bash -c '…' _ \"$v\"`; behind find or xargs, `sh -c '…\"$1\"' _ {}`, never `{}` in the program), quote "
         "a glob in `eval`'s words, quote a script's path (`bash \"$f\"`: unquoted, `$f` may split into `-c` and a "
-        "program), quote the here-document's word (`<<'EOF'`), or spell any command out where it runs."
+        "program) and set it in the command to a path (`f=scripts/x.sh`) before giving it arguments or stdin, since "
+        "`\"$f\"` may be `-c` or `-s`; quote the here-document's word (`<<'EOF'`), or spell any command out where it "
+        "runs."
     )
 
 

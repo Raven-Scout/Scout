@@ -2084,7 +2084,7 @@ _STATE: dict[str, Any] = {
     "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
-    "glob_options": None, "home": None, "engine_clones": [], "texts": [],
+    "glob_options": None, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
@@ -4540,18 +4540,18 @@ _RENAMES_PROGRAMS = re.compile(
 )
 
 
-def _redefined_producers(texts: list[str]) -> frozenset[str]:
+def _redefined_producers(texts: list[str], producers: frozenset[str] = _PRODUCERS) -> frozenset[str]:
     """The producers (:data:`_PRODUCERS`) the command defines as functions or aliases, in any text the walk read:
     all of them once it sources a file or aliases, loads or remaps any name (:data:`_RENAMES_PROGRAMS`), since a
     ``cut() { printf 'PATH=1'; }`` prints what it likes."""
     if _STATE.get("sourced") or any(_RENAMES_PROGRAMS.search(text) for text in texts):
-        return _PRODUCERS
+        return producers
     named = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
     for text in texts:
-        for name in _PRODUCERS:
+        for name in producers:
             if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text):
                 named.add(name)
-    return frozenset(named & _PRODUCERS)
+    return frozenset(named & producers)
 
 
 def _number_body(body: str) -> bool:
@@ -8825,14 +8825,27 @@ _ARITHMETIC_TEXT = re.compile(r"[\w\s$+\-*/%<>=!&|^~?:,.\[\]#(){}]*")
 # its first character is literal and no `-`. A script file is #840's.
 _SCRIPT_PATH_OPERAND = re.compile(r'"?[A-Za-z0-9_./~]')
 # A shell's first operand that is one quoted expansion (`"$f"`, `"${1}"`): one word, the script's path or an option
-# such as `-c`, so the words after it may be a program.
-_ONE_EXPANSION = re.compile(r'"\$(?:\{[A-Za-z_0-9]\w*\}|[A-Za-z_]\w*|[0-9])"')
-# What find, xargs and parallel put a file name or input line in place of in the words of the command they run.
+# such as `-c` or `-s`, so the words after it and its stdin may be code (:func:`_eval_text_sink`'s "operand").
+_ONE_EXPANSION = re.compile(r'"\$(?:\{([A-Za-z_0-9]\w*)\}|([A-Za-z_]\w*)|([0-9]))"')
+# A value a shell's `"$f"` operand may hold that can only be a script's path (:func:`_script_value`): its first
+# character is literal and no `-` or `+`, or it starts with HOME or TMPDIR, or with another such variable.
+_SCRIPT_VALUE = re.compile(r"""["']?(?:[A-Za-z0-9_./~]|\$\{?(?:HOME|TMPDIR)\b)""")
+_SCRIPT_VALUE_REF = re.compile(r"""["']?\$\{?([A-Za-z_][A-Za-z0-9_]*)""")
+# What find, xargs, parallel and fd put a file name or input line in place of in the words of the command they run.
 _FIND_RUNNERS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
+_FD_RUNNERS = frozenset(("-x", "--exec", "-X", "--exec-batch"))
+# What may print the literal input :func:`_literal_input` trusts, unless the command redefines it.
+_PRINTERS = frozenset(("echo", "printf"))
+_FD_PLACEHOLDERS = frozenset(("{}", "{.}", "{/}", "{//}", "{/.}"))
 _ANY_TEXT = "\0any"
-# A text :func:`_eval_text_sink` takes apart: one that may expand something into code, an expansion, a glob, or a
-# program find, xargs or parallel puts text in.
-_MAY_SINK = re.compile(r"[$`*?\[]|\{\}|xargs|parallel|coproc", re.I)
+# A text :func:`_eval_text_sink` takes apart: one that may expand something into code, an expansion, a glob (zsh's
+# `^`, `#`, `~` and `(a|b)` too), or a program find, xargs, parallel or fd puts text in, whose `{}` may be spelled
+# with quotes (`{''}`, `{\}`).
+_MAY_SINK = re.compile(r"[$`*?\[^#~(]|xargs|parallel|coproc", re.I)
+_RUNNER_WORD = re.compile(r"(?<![\w-])(?:find|fd|fdfind|xargs|parallel)(?![\w-])")
+# A `(` glued to the word before it, outside quotes and arithmetic: a zsh glob (`docs/(a|b).md`) or a bash extglob
+# (`@(a|b)`), which the gate's tokenizer splits off; not `$(`, `<(`, `>(`, `=(`, an escaped `\(` or a function's `()`.
+_GLUED_PAREN = re.compile(r"(?<=[^\s;&|()<>=$\\\0])\((?!\))")
 # Programs a coprocess may be that run what is written to it as code (:func:`_coproc_runs_code`): a shell, an
 # interpreter (:data:`_INTERPRETER`), and these.
 _CODE_READERS = frozenset(("osascript", "awk", "gawk", "mawk", "nawk", "lua", "tclsh", "expect", "Rscript"))
@@ -9049,7 +9062,9 @@ def _env_split_strings(args: list[str]) -> list[tuple[str, str]]:
     return out
 
 
-def _code_words(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[str, str]]:
+def _code_words(
+    command: _Simple, bodies: list[tuple[str, bool]], printers: frozenset[str] = frozenset()
+) -> list[tuple[str, str]]:
     """The text in the simple command ``command`` that a shell parses as code once it has expanded it, each with how
     it expands: "word" (a shell word as written), "body" (an expanding here-document), "env" (``env -S``'s string)
     or "deny" (text the gate can't take apart). That is ``eval``'s words, behind any prefix; a shell's ``-c``
@@ -9057,7 +9072,10 @@ def _code_words(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[
     run by its path (``./mysh -c``: a link to a shell); ``trap``'s command; ``emulate -c``'s code; what a shell,
     ``source`` or ``.`` runs from its stdin or a process substitution (:func:`_stdin_sinks`); ``env -S``'s string.
     A head word the gate can't read (``$c "echo $v"``, ``$'eval'``) may be any of these: all its words count, and
-    its stdin too; so do all a shell's words when an option or its script is such a word (``bash $'-c' …``)."""
+    its stdin too; so do all a shell's words when an option or its script is such a word (``bash $'-c' …``). A
+    shell's ``"$f"`` operand is an "operand" ("operand-fed" when words follow it or something feeds its stdin): ``f``
+    may be ``-c`` or ``-s``. ``printers`` are the ``echo`` and ``printf`` the command leaves as they are
+    (:func:`_literal_input`)."""
     words = command.words
     out: list[tuple[str, str]] = []
     i, after_prefix = 0, False
@@ -9115,7 +9133,12 @@ def _code_words(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[
         if at is not None:
             out.append((rest[at], "word"))
             replaced = _replace_strings(words[:k])
-            if any(r == _ANY_TEXT or r in rest[at] for r in replaced) and not _literal_input(command, words[:k]):
+            program = _plain_word(rest[at])  # `'echo {''}'` and `echo\ {\}` hold `{}` too; `"echo {$e}"` may
+            if (
+                replaced
+                and (program is None or any(r == _ANY_TEXT or r in program for r in replaced))
+                and not _literal_input(command, words[:k], printers)
+            ):
                 out.append(("", "deny"))  # `find … -exec sh -c 'echo {}' \;`: a file name put into the program
             continue
         if _program(plain) not in _SHELLS or k != i:
@@ -9127,8 +9150,9 @@ def _code_words(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[
             out += [(w, "word") for w in rest] + _stdin_sinks(command, bodies)  # `bash $'-c' …`
         elif first is not None and plains[first] is None:
             operand = rest[first]
-            if _ONE_EXPANSION.fullmatch(operand):  # `bash "$f" …`: a script, or `-c` and a program after it
-                out += [(w, "word") for w in rest[first + 1 :]] + _stdin_sinks(command, bodies)
+            if _ONE_EXPANSION.fullmatch(operand):  # `bash "$f" …`: a script, or `-c`/`-s` and code after it
+                fed = bool(rest[first + 1 :] or _stdin_sinks(command, bodies) or command.feeder is not None)
+                out.append((operand, "operand-fed" if fed else "operand"))
             elif not _SCRIPT_PATH_OPERAND.match(operand):  # `bash $f`: may split into `-c` and a program
                 out += [(w, "word") for w in rest] + _stdin_sinks(command, bodies)
         elif _stdin_args_at([p or "" for p in plains], shell) is not None:
@@ -9136,13 +9160,13 @@ def _code_words(command: _Simple, bodies: list[tuple[str, bool]]) -> list[tuple[
     return out
 
 
-def _literal_input(command: _Simple, words: list[str]) -> bool:
+def _literal_input(command: _Simple, words: list[str], printers: frozenset[str]) -> bool:
     """Whether what xargs (among ``words``, the words before a shell in ``command``) puts in place of its replacement
-    string is known: no find or parallel there, and the pipe into the command starts with an ``echo`` or ``printf``
-    of plain literal words (:data:`_SAFE_PIECE`), nothing else feeding it (``echo docs/a.md | xargs -I{} sh -c
-    '… {}'``)."""
+    string is known: no find, parallel or fd there, and the pipe into the command starts with an ``echo`` or
+    ``printf`` the command leaves as it is (``printers``: no function or alias of that name) of plain literal words
+    (:data:`_SAFE_PIECE`), nothing else feeding it (``echo docs/a.md | xargs -I{} sh -c '… {}'``)."""
     plains = [_plain_word(w) for w in words]
-    if any(p in _FIND_RUNNERS or (p is not None and _program(p) == "parallel") for p in plains):
+    if any(p in _FIND_RUNNERS or (p is not None and _program(p) in ({"parallel"} | _FD_NAMES)) for p in plains):
         return False
     feeder = command.feeder
     if feeder is None or command.fed_by_compound or feeder.feeder is not None or feeder.fed_by_compound:
@@ -9150,20 +9174,25 @@ def _literal_input(command: _Simple, words: list[str]) -> bool:
     if feeder.herestrings or feeder.heredocs or feeder.stdin_subs or command.herestrings or command.stdin_subs:
         return False
     fed = [_plain_word(w) for w in feeder.words]
-    return (
-        bool(fed) and fed[0] in ("echo", "printf") and all(w is not None and _SAFE_PIECE.fullmatch(w) for w in fed[1:])
-    )
+    return bool(fed) and fed[0] in printers and all(w is not None and _SAFE_PIECE.fullmatch(w) for w in fed[1:])
 
 
 def _replace_strings(words: list[str]) -> set[str]:
     """What the words before a shell (``words``, as written) put a file name or an input line in place of in its
-    program: ``{}`` behind find's ``-exec``/``-execdir``/``-ok``/``-okdir`` and GNU parallel, and xargs' ``-I``/``-J``
-    string (``{}`` for ``-i``/``--replace``; :data:`_ANY_TEXT` for one the gate can't read)."""
+    program: ``{}`` behind find's ``-exec``/``-execdir``/``-ok``/``-okdir`` and GNU parallel, fd's placeholders behind
+    its ``-x``/``-X`` (``{}``, ``{.}``, ``{/}``, ``{//}``, ``{/.}``), and xargs' ``-I``/``-J`` string (``{}`` for
+    ``-i``/``--replace``; :data:`_ANY_TEXT` for one the gate can't read)."""
     out: set[str] = set()
     plains = [_plain_word(w) for w in words]
     for k, plain in enumerate(plains):
         if plain in _FIND_RUNNERS or (plain is not None and _program(plain) == "parallel"):
             out.add("{}")
+        if plain is not None and _program(plain) in _FD_NAMES:
+            if any(
+                p is None or p in _FD_RUNNERS or p.startswith("--exec") or re.fullmatch(r"-[A-Za-z]*[xX]\w*", p)
+                for p in plains[k + 1 :]
+            ):
+                out |= _FD_PLACEHOLDERS  # `fd -x sh -c 'echo {/}'`; `-Hx` too
         if plain is None or _program(plain) != "xargs":
             continue
         for j in range(k + 1, len(plains)):
@@ -9190,9 +9219,9 @@ def _sink_expansions(text: str, *, body: bool = False, glob: bool = False) -> tu
     number; or an expansion that joins with the text beside it into one (a ``$``, backtick or backslash before it,
     a ``(`` or backtick after it: ``eval "echo \\$$a …"``). ``text`` is a shell word as written, or (``body``) an
     expanding here-document's body, where quotes are plain text. With ``glob`` (a shell word the outer shell
-    expands), an unquoted ``*``, ``?`` or ``[…]`` is unsafe too: it puts in file names, which the shell then parses
-    (``eval echo docs/*`` once a run made ``docs/x$(…)``). Single-quoted and escaped text expands nothing;
-    ``$?``, ``$#``, ``${#v}`` and arithmetic are numbers."""
+    expands), an unquoted ``*``, ``?``, ``[…]``, and zsh's ``^``, ``#`` and ``~`` (but for a tilde) are unsafe too:
+    they put in file names, which the shell then parses (``eval echo docs/*`` once a run made ``docs/x$(…)``).
+    Single-quoted and escaped text expands nothing; ``$?``, ``$#``, ``${#v}`` and arithmetic are numbers."""
     names: set[str] = set()
     unsafe = False
     seq: list[str | None] = []  # the text as the shell hands it on: characters, and None for an expansion
@@ -9220,8 +9249,12 @@ def _sink_expansions(text: str, *, body: bool = False, glob: bool = False) -> tu
             unsafe = unsafe or not _number_body(text[i + 1 : end])
             seq.append(None)
             i = end + 1
-        elif glob and not quoted and (c in "*?" or (c == "[" and "]" in text[i + 1 :])):
-            unsafe = True  # `eval echo docs/*`: a file name the outer shell puts in, parsed again
+        elif (
+            glob
+            and not quoted
+            and (c in "*?^#" or (c == "~" and i and text[i - 1] not in "=:") or (c == "[" and "]" in text[i + 1 :]))
+        ):
+            unsafe = True  # `eval echo docs/*`, zsh's `docs/^a.md`: a file name the outer shell puts in, parsed again
             seq.append(c)
             i += 1
         elif c != "$":
@@ -9315,12 +9348,10 @@ def _named_words(shell: str) -> set[str]:
     return out
 
 
-def _safe_values(texts: list[str]) -> Callable[[str], bool]:
-    """Whether a variable's value is safe to expand into code (:data:`_SAFE_PIECE`): every value the command gives it,
-    in any text the walk read, is literal text of safe characters, plain references to safe values and numbers; and
-    nothing else sets it (``read``, ``for v;``, a builtin naming it: :func:`_input_targets`, :func:`_named_words`).
-    A variable the command never sets is safe only if it is HOME, USER or TMPDIR: PWD, OLDPWD and DIRSTACK follow
-    folders the run may have named, and the positional parameters its input."""
+def _value_facts(texts: list[str]) -> tuple[dict[str, list[str]], set[str]]:
+    """Each variable's values as written (assignments, ``for`` items, ``${v:=…}``) in any text the walk read, and the
+    variables something else sets (``read``, ``for v;``, a builtin naming it: :func:`_input_targets`,
+    :func:`_named_words`), whose values are unknown."""
     written: dict[str, list[str]] = {}
     unsafe: set[str] = set(_INPUT_NAMES)
     for text in texts:
@@ -9328,6 +9359,32 @@ def _safe_values(texts: list[str]) -> Callable[[str], bool]:
         for name, values in _arith_facts(text)[6].items():
             written.setdefault(name, []).extend(values)
         unsafe |= _input_targets(shell) | _named_words(shell) | {m[1] for m in _FLAGGED_ASSIGN.finditer(shell)}
+    return written, unsafe
+
+
+def _script_value(
+    name: str, written: dict[str, list[str]], unsafe: set[str], seen: frozenset[str] = frozenset()
+) -> bool:
+    """Whether the variable ``name`` can only hold a script's path (:data:`_SCRIPT_VALUE`), so a shell's ``"$name"``
+    operand is no option (``-c``, ``-s``): the command sets it, nothing else does, and every value it gives starts
+    with a literal character but ``-`` or ``+``, with HOME or TMPDIR, or with another such variable."""
+    if name in unsafe or name not in written or name in seen:
+        return False
+    for value in written[name]:
+        if _SCRIPT_VALUE.match(value):
+            continue
+        ref = _SCRIPT_VALUE_REF.match(value)
+        if ref is None or not _script_value(ref[1], written, unsafe, seen | {name}):
+            return False
+    return True
+
+
+def _safe_values(written: dict[str, list[str]], unsafe: set[str]) -> Callable[[str], bool]:
+    """Whether a variable's value is safe to expand into code (:data:`_SAFE_PIECE`): every value the command gives it
+    (``written``, :func:`_value_facts`) is literal text of safe characters, plain references to safe values and
+    numbers; and nothing else sets it (``unsafe``). A variable the command never sets is safe only if it is HOME,
+    USER or TMPDIR: PWD, OLDPWD and DIRSTACK follow folders the run may have named, and the positional parameters
+    its input."""
     known: dict[str, bool] = {}
 
     def safe(name: str, seen: frozenset[str] = frozenset()) -> bool:
@@ -9408,28 +9465,40 @@ def _eval_text_sink(texts: list[str]) -> bool:
     # The walk reads `$(( … ))` as a substitution of a subshell; when it is arithmetic, that text is no command.
     arithmetic = {body for text in texts for body in _arithmetic_bodies(text)}
     texts = [_without_judged_bodies(text) for text in texts if text not in arithmetic]
+    # What a "number" substitution runs, or the echo feeding xargs, may be the command's own. An `eval` alone doesn't
+    # make it so here: the walk reads eval's text as a text of its own, where a function or alias it defines is
+    # named, and eval of text the gate can't read is denied before this (a command word built at run time).
+    plain_texts = [_EVAL_WORD.sub(" ", text) for text in texts]
+    printers = _PRINTERS - _redefined_producers(plain_texts, _PRINTERS)
     sinks: list[tuple[str, str]] = []
     for text in texts:
-        if _MAY_SINK.search(text):
+        if _MAY_SINK.search(text) or ("{" in text and _RUNNER_WORD.search(text)):
             shell, bodies = _split_heredocs(text)
             commands = _simple_commands(shell)
-            for command in commands:
-                sinks += _code_words(command, bodies)
-            if _coproc_runs_code(commands):
-                sinks.append(("", "deny"))
+            found = [sink for command in commands for sink in _code_words(command, bodies, printers)]
+            if _coproc_runs_code(commands) or (any(how == "word" for _, how in found) and _glued_paren(shell)):
+                found.append(("", "deny"))
+            sinks += found
     if not sinks:
         return False
-    # What a "number" substitution runs may be the command's own. An `eval` alone doesn't make it so here: the walk
-    # reads eval's text as a text of its own, where a function or alias it defines is named, and eval of text the gate
-    # can't read is denied before this (a command word built at run time). The walk is over, but _number_body reads
-    # this from _STATE, so it is put back after: nothing later sees this narrower set.
+    # The walk is over, but _number_body reads this from _STATE, so it is put back after: nothing later sees this
+    # narrower set.
     before = _STATE.get("redefined", frozenset())
-    _STATE["redefined"] = _redefined_producers([_EVAL_WORD.sub(" ", text) for text in texts])
+    _STATE["redefined"] = _redefined_producers(plain_texts)
     try:
+        written, unknown = _value_facts(texts)
         reached: set[str] = set()
         for text, how in sinks:
             if how == "deny":
                 return True
+            if how in ("operand", "operand-fed"):  # `bash "$f"`: `f=-c` makes what follows a program
+                m = _ONE_EXPANSION.fullmatch(text)
+                name = (m[1] or m[2] or m[3]) if m else ""
+                if _script_value(name, written, unknown):
+                    continue
+                if how == "operand-fed" or any(re.match(r"""["'\\]?[-+]""", v) for v in written.get(name, [])):
+                    return True  # code after it or on its stdin, or `f=-s` alone: stdin the command may feed later
+                continue
             names, unsafe = _sink_expansions(text, body=how == "body", glob=how == "word")
             if how == "env":  # env -S puts `${NAME}` in itself, quoted or not
                 names |= set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", text))
@@ -9438,10 +9507,22 @@ def _eval_text_sink(texts: list[str]) -> bool:
             reached |= names
         if not reached:
             return False
-        safe = _safe_values(texts)
-        return not all(safe(name) for name in reached)
+        safe = _safe_values(written, unknown)
+        return not all(safe(name) for name in sorted(reached))
     finally:
         _STATE["redefined"] = before
+
+
+def _glued_paren(shell: str) -> bool:
+    """Whether the shell text ``shell`` glues a `(` to the word before it (:data:`_GLUED_PAREN`) outside quotes and
+    arithmetic: a zsh glob (``eval echo docs/(a|b).md``) or a bash extglob, which :func:`_simple_commands` splits."""
+    live = list(shell)
+    for a, b in _quoted_spans(shell):
+        live[a:b] = " " * (b - a)
+    masked = "".join(live)
+    for body in _arithmetic_bodies(masked):
+        masked = masked.replace(body, " " * len(body))
+    return _GLUED_PAREN.search(masked) is not None
 
 
 def _dq_unescape(text: str) -> str:
@@ -9567,6 +9648,7 @@ def run_escape(
             gone=[],
             makes=makes,
             mktemp_nonce=secrets.token_hex(8),
+            redefined=frozenset(),  # set per command (_arith_through_value): never the last command's
             mktemps=set(),
             mktemp_calls=0,
             links=[],

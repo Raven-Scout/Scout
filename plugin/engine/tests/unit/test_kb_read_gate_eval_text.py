@@ -219,6 +219,40 @@ SINKS = [
     # a shell's operand that may split into `-c` and a program, or a quoted one that may be `-c`
     "f=$(ls docs | head -1); bash $f",
     f'v=\'{READ}\'; f=-c; bash "$f" "$v"',
+    # round 3, 1: `"$f"` may be `-c` or `-s`, so a literal program after it, or code on its stdin, runs
+    f"f=$(printf %s -c); bash \"$f\" '{READ}'",
+    f"f=-c; bash \"$f\" '{READ}'",
+    f"f=-c; bash -x \"$f\" '{READ}'",
+    f"f=-c; zsh \"$f\" '{READ}'",
+    f"f=-c; sh \"${{f}}\" '{READ}'",
+    f"bash \"$1\" '{READ}'",
+    f"f=-s; bash \"$f\" <<< '{READ}'",
+    f"f=-s; echo '{READ}' | bash \"$f\"",
+    f"f=docs/x.sh; unset f; : ${{f:=-c}}; bash \"$f\" '{READ}'",
+    f"for f in -c; do bash \"$f\" '{READ}'; done",
+    'f=-s; bash "$f"',
+    # 2: `{}` spelled with quotes or a backslash is `{}` to find; an expansion may make one (`{$e}`)
+    "find docs -name '*.md' -exec sh -c 'echo {''}' \\;",
+    'find docs -name \'*.md\' -exec sh -c "echo {""}" \\;',
+    "find docs -name '*.md' -exec sh -c echo\\ {\\} \\;",
+    'e=; find docs -exec sh -c "echo {$e}" \\;',
+    # 3: an echo or printf the command redefines prints what it likes into xargs
+    "echo() { ls docs; }; echo a | xargs -I{} sh -c 'echo {}'",
+    "printf() { ls docs; }; printf a | xargs -I{} sh -c 'echo {}'",
+    "function echo { ls docs; }; echo a | xargs -I{} sh -c 'echo {}'",
+    # 4: zsh's extended globs and alternation, bash's extglob
+    "setopt extendedglob; eval echo docs/^a.md",
+    "eval echo docs/a#.md",
+    "eval echo docs/b~a.md",
+    "eval echo docs/(a|b).md",
+    "eval echo docs/@(a|b).md",
+    # 5: fd's -x and -X put a path in place of its placeholders
+    "fd . docs -x sh -c 'echo {}'",
+    "fd . docs --exec sh -c 'echo {/}'",
+    "fd . docs -X sh -c 'echo {//}'",
+    "fd . docs --exec-batch sh -c 'echo {.}'",
+    "fdfind . docs -x sh -c 'echo {/.}'",
+    "fd . docs -x sh -c 'echo {''}'",
 ]
 
 
@@ -346,6 +380,20 @@ ALLOWED = [
     'for f in docs/*.sh; do bash "$f"; done',
     's=a; bash "docs/$s.sh"',
     "s=a; bash docs/$s.sh",
+    # a `"$f"` operand that can only be a script's path takes arguments; an unknown one alone reads no code
+    'f=docs/run.sh; bash "$f" --verbose',
+    'f="$HOME/bin/x.sh"; bash "$f" a b',
+    's=docs/x.sh; f="$s"; bash "$f" a',
+    'for f in docs/*.sh; do bash "$f" a; done',
+    'bash "$1"',
+    # `{}` passed as an argument by fd; a tilde and an array aren't globs; a `(` that isn't glued
+    "fd . docs -x wc -l {}",
+    "fd . docs -x sh -c 'wc -l \"$1\"' _ {}",
+    "eval echo ~/docs",
+    "eval a=~/docs",
+    "a=(1 2 3); eval 'echo ${a[@]}'",
+    'x=$(( (3 + 4) * 2 )); eval "echo $x"',
+    "git log --format='%h (%s)' | head",
 ]
 
 

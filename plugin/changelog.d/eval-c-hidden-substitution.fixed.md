@@ -9,10 +9,12 @@
   or to other such values. Anything else is denied: a command's output but for a number, `read` input, a positional
   parameter, `PWD`, a loop over a glob, a value a builtin sets, `${…}` with an operator or flag, and an expansion that
   joins with the text beside it into a substitution. So are an unquoted glob in a word the shell parses again
-  (`eval echo docs/*`), `{}` or xargs' `-I` string inside a `-c` program behind find, xargs or parallel (a file name
-  put into code), a `((` that isn't arithmetic (bash and zsh run it as nested subshells), and an unquoted script
-  operand (`bash $f`, which may split into `-c` and a program). A coprocess that is a shell or an interpreter
-  (`coproc bash; print -p '…'`) is denied outright: what the command writes to it runs as code. A single-quoted
-  program (`bash -c 'echo "$v"'`), an escaped `\$v`, a value passed as an argument (`bash -c '…' _ "$v"`,
-  `-exec sh -c '…"$1"' _ {}`), a script's path (`bash "$f"`, `bash scripts/$s.sh`), a quoted here-document and values
-  such as `v=docs` or `d="$HOME/x"` stay allowed.
+  (`eval echo docs/*`, and zsh's `^`, `#`, `~` and `(a|b)` globs), `{}` or xargs' `-I` string inside a `-c` program
+  behind find, xargs, parallel or fd's `-x`/`-X` (a file name put into code, however the `{}` is quoted), a `((` that
+  isn't arithmetic (bash and zsh run it as nested subshells), an unquoted script operand (`bash $f`, which may split
+  into `-c` and a program), and a quoted one followed by words or fed on stdin unless the command sets it to a path
+  (`f=-c; bash "$f" '…'`). A coprocess that is a shell or an interpreter (`coproc bash; print -p '…'`) is denied
+  outright: what the command writes to it runs as code. A single-quoted program (`bash -c 'echo "$v"'`), an escaped
+  `\$v`, a value passed as an argument (`bash -c '…' _ "$v"`, `-exec sh -c '…"$1"' _ {}`), a script's path
+  (`bash "$f"`, `f=scripts/x.sh; bash "$f" arg`, `bash scripts/$s.sh`), literal xargs input from an `echo` the command
+  doesn't redefine, a quoted here-document and values such as `v=docs` or `d="$HOME/x"` stay allowed.
