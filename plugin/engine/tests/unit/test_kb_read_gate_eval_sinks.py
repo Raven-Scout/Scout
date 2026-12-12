@@ -267,6 +267,12 @@ SINKS = [
     f"o=-arm64; x='PS4=$({READ})'; arch \"$o\" -e \"$x\" bash -xc ':'",
     f"a=arch; x='PS4=$({READ})'; $a -e \"$x\" -arm64 bash -xc ':'",
     f"a=arch; x='PS4=$({READ})'; timeout 5 ${{a}} -e \"$x\" -arm64 bash -xc ':'",
+    # review round 13: a program word built from variables any other way may be arch or env (pieces, a loop, a value
+    # built from an empty variable, an array)
+    f"x='PS4=$({READ})'; a=ar; b=ch; $a$b -e \"$x\" -arm64 bash -xc ':'",
+    f"x='PS4=$({READ})'; for a in arch; do $a -e \"$x\" -arm64 bash -xc ':'; done",
+    f"x='PS4=$({READ})'; b=; a=arch$b; $a -e \"$x\" -arm64 bash -xc ':'",
+    f"x='PS4=$({READ})'; a=(arch -e); \"${{a[@]}}\" \"$x\" -arm64 bash -xc ':'",
 ]
 
 
@@ -357,6 +363,9 @@ FED_ENV = [
     f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env -S 'xargs env'",
     f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env -S 'nice xargs env'",
     f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env --split-string='nice xargs env'",
+    # review round 13: more `env -S` values than the walk follows are held, and a loop's literal words name the runner
+    "env -S true; " * 70 + f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env -S 'xargs env'",
+    f"for e in env; do printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | xargs $e; done",
 ]
 
 # Denied by an earlier rule, and still: a name built from such a value is a target the gate can't read (a dynamic
@@ -541,6 +550,10 @@ ALLOWED = [
     'g=git; $g log -n 5 -- "$f"',
     'PY=python3; $PY -c "print(1)"',
     "env -S 'nice ls' docs",
+    # review round 13: a loop over literal names; a command substitution in arithmetic
+    'for c in ls wc; do $c "$f"; done',
+    "n=$(( $(date +%s) - 5 )); echo $n",
+    "x=$(( ( $(date +%s) - $(date +%s) ) / 86400 ))",
 ]
 
 

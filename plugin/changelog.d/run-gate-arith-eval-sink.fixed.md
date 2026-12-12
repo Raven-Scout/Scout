@@ -15,7 +15,9 @@
   function called later; `env` as a folder or a name, `ls env`, `sudo env | grep X`, `python3 -m venv env`, passes), and so do a
   quoted `PS4=…`, `PROMPT_COMMAND=…` or other name a shell reads, whatever program takes it (`sudo 'PS4=…' bash`), an
   exported bash function (`BASH_FUNC_x%%=…`) and an `arch -e` value built as the command runs, wherever `arch` stands, after an option
-  built as the command runs, or named by a variable (`a=arch; $a -e "$x"`)); an interactive bash
+  built as the command runs, or named by a variable (`a=arch; $a -e "$x"`), a loop, pieces of variables or an array;
+  a command whose program is built from variables counts as possibly env or arch, and `for c in ls wc; do $c "$f"`
+  passes); an interactive bash
   runs `PROMPT_COMMAND`, now walked like a trap's command; and zsh's `functions[precmd]=$v` and hook arrays built
   from values name code the gate never sees. A run can't start an interactive bash or zsh (`-i`, `-o interactive`)
   that reads commands from a here-string, a here-document, a pipe or a file: its prompts and hooks run around them.

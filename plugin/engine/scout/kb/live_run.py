@@ -5216,7 +5216,7 @@ def _arch_unplaced(words: list[str], k: int) -> bool:
         bare = _bare_word(words[i])
         if bare is None:
             return True
-        if not bare.startswith("-"):
+        if not re.match(r"-[A-Za-z0-9-]", bare):
             return False
         if bare in ("-e", "-d", "-arch"):
             if bare == "-e" and i + 1 < len(words) and _bare_word(words[i + 1]) is None:
@@ -5233,26 +5233,54 @@ _MAX_SPLIT_TEXTS = 64
 _WHOLE_VARIABLE = re.compile(r'"?\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"?')
 
 
-def _literal_values(all_words: list[list[str]]) -> dict[str, set[str]]:
+def _literal_values(all_words: list[list[str]]) -> tuple[dict[str, set[str]], set[str]]:
     """Every literal value each name is given in an assignment word anywhere in the command's texts (``a=arch``,
-    ``export a=arch``). Used only to find more runners (:func:`_runner_names`), never fewer, so a value set in a
-    subshell or replaced later can only add a check."""
+    ``export a=arch``), and the names set any other way too: by a value built as the command runs, ``+=``, an array
+    or an element, or a word that names them (``for a in …``, ``read a``, ``printf -v a``, ``declare a``). The
+    values only ever add runners (:func:`_runner_names`), so one set in a subshell or replaced later can only add a
+    check; a name set any other way is never settled by them (round 13 of #1017)."""
     values: dict[str, set[str]] = {}
+    unsettled: set[str] = set()
     for words in all_words:
-        for word in words:
-            match = _ASSIGN_WORD.match(word)
-            bare = _bare_word(word[match.end() :]) if match else None
-            if match and bare:
-                values.setdefault(re.sub(r"[\[+=].*", "", match.group(0)), set()).add(bare)
-    return values
+        for i, word in enumerate(words):
+            if words[i - 1 : i] == ["for"] and re.fullmatch(r"[A-Za-z_]\w*", word):
+                # `for a in arch ls; do $a …`: a loop over literal words gives the name those values, as `a=arch` does
+                end = next((j for j in range(i + 1, len(words)) if words[j] in _COMMAND_START), len(words))
+                items = [_bare_word(w) for w in words[i + 2 : end]] if words[i + 1 : i + 2] == ["in"] else [None]
+                if all(item and not re.search(r"[*?\[]", item) for item in items):
+                    values.setdefault(word, set()).update(item for item in items if item)
+                    continue
+            match = re.match(r"([A-Za-z_]\w*)(\[[^\]]*\])?(\+?)=", word)
+            rest = word[match.end() :] if match else word
+            if match:
+                bare = _bare_word(rest)
+                if match.group(2) or match.group(3) or not bare or bare.startswith("("):
+                    unsettled.add(match.group(1))
+                if bare:
+                    values.setdefault(match.group(1), set()).add(bare)
+            unsettled.update(re.findall(r"(?<![\w$])(?<!\$\{)(?<!\$\{#)([A-Za-z_]\w*)(?!\w)", rest))
+    return values, unsettled
 
 
-def _runner_names(word: str, values: dict[str, set[str]]) -> set[str]:
+# A program word that is a positional parameter (`"$@"`, `$1`, `"$@[1]"`): a wrapper the walk follows through its
+# calls, where the words it runs are written out.
+_POSITIONAL = re.compile(r'"?\$\{?[@*0-9]')
+
+
+def _runner_names(word: str, values: tuple[dict[str, set[str]], set[str]], program: bool) -> set[str]:
     """The programs ``word`` may run: its own name, and when it is one variable's value, the name of each literal
-    value that variable is given (``a=arch; $a -e "$x"``: round 12 of #1017)."""
+    value that variable is given (``a=arch; $a -e "$x"``: round 12 of #1017). A command's own program built as the
+    command runs from variables any other way (``$a$b``, ``"${a[@]}"``, ``read a``, ``a=arch$b``) may be arch or env,
+    so both checks judge it (round 13); those checks hold only on what may set a variable unseen, so ``$cmd "$f"``
+    passes. One built by a command substitution (``$(…)``, a backquote) is the built-command-word rule's."""
+    literal, unsettled = values
     match = _WHOLE_VARIABLE.fullmatch(word)
-    given = values.get(match.group(1) or match.group(2), set()) if match else set()
-    return {_runner_name(word)} | {_runner_name(value) for value in given}
+    name = (match.group(1) or match.group(2)) if match else None
+    names = {_runner_name(word)} | {_runner_name(value) for value in literal.get(name or "", set())}
+    settled = name is not None and name in literal and name not in unsettled
+    if program and not settled and _bare_word(word) is None and not _POSITIONAL.match(word) and "$(" not in word:
+        names |= {"arch", "env"}
+    return names
 
 
 def _ends_command(words: list[str], i: int) -> bool:
@@ -5285,22 +5313,25 @@ def _env_unplaced(texts: list[str]) -> bool:
 
     def walk_split(value: str) -> None:
         # An `env -S` value is a command line of its own (`… | env -S 'nice xargs env'`, round 12): walk it like one.
-        if len(all_words) < _MAX_SPLIT_TEXTS:
-            all_words.append([w for _at, w in _shell_words(value)])
+        all_words.append([w for _at, w in _shell_words(value)])
 
     for at, words in enumerate(all_words):  # grows as split values are found
-        start, program = 0, ""
+        if at >= len(texts) + _MAX_SPLIT_TEXTS:
+            return True  # more `env -S` values than the walk follows: held, never skipped (round 13)
+        start, program, head = 0, "", True
         for k, word in enumerate(words):
             if word in _COMMAND_START:
-                start, program = k + 1, ""
+                start, program, head = k + 1, "", True
                 continue
+            is_program = head and not _ASSIGN_WORD.match(word) and word not in _COMMAND_START_WORDS and word != "exec"
+            head = head and not is_program
             if not program and not _ASSIGN_WORD.match(word):
                 program = _runner_name(word)
             if program in _TEXT_PROGRAMS:
                 continue  # `echo env 'PS4=hi'`, `git log --grep env`: text, not a program run
             if _BASH_FUNC.match(re.sub(r"[\\'\"]", "", _ansi_c(word))):
                 return True  # `arch -e 'BASH_FUNC_x%%=() { …; }' bash -c x`: bash imports the function (round 10)
-            names = _runner_names(word, values)
+            names = _runner_names(word, values, is_program)
             if "arch" in names and _arch_unplaced(words, k):
                 return True  # `command arch -e "$x" bash`: a variable set from a value built as the command runs
             if "env" not in names:
