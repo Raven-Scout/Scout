@@ -3959,8 +3959,9 @@ def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 
     The runners call `resolve --slot "$MODE"`, then `check`, then launch through
-    `exec` (by way of claude-with-retry.sh). Only `claude-code` is registered in
-    Phase 1, and `exec` launches it exactly as the runners did.
+    `exec` (by way of claude-with-retry.sh). `exec` launches `claude-code` exactly as
+    the runners did; `claude-code-local` is the same CLI on a model server on this
+    machine (spec 2026-12-12).
     """
     import json as _json
     import os as _os
@@ -3976,6 +3977,12 @@ def _register_agent_runtime() -> None:
         except KeyError as e:
             typer.echo(f"error: {e.args[0]}", err=True)
             raise typer.Exit(2) from e
+
+    def _default_model(adapter: AgentRuntime) -> str | None:
+        try:
+            return adapter.default_model()
+        except ConfigError:  # a runtime whose model the owner must name (claude-code-local)
+            return None
 
     @agent_runtime_app.command("list")
     def cli_agent_runtime_list(
@@ -4002,7 +4009,7 @@ def _register_agent_runtime() -> None:
                     "binary": str(binary) if binary else None,
                     "version": adapter.version(binary) if binary else None,
                     "consented": consented,
-                    "default_model": adapter.default_model(),
+                    "default_model": _default_model(adapter),
                     "models": list(adapter.known_models()),
                 }
             )
@@ -4233,6 +4240,9 @@ def _register_agent_runtime() -> None:
             timeout_s = None if caps_own_spend(adapter) else _limits.default_timeout_minutes(kind) * 60
         try:
             code = _exec.run(adapter, _dataclasses.replace(req, timeout_s=timeout_s))
+        except (ConfigError, ValueError) as e:  # the runtime's settings, or an environment exec refuses
+            typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+            raise typer.Exit(78) from e
         except FileNotFoundError as e:
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(127) from e

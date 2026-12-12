@@ -10,7 +10,11 @@
 - ``provider_not_consented``: the runtime's provider isn't one the owner consented
   to (rule 3, §8.4).
 - ``local_only_unenforced``: a non-Anthropic run on the vault, before the read gate
-  can keep local-only paths from it (§8.4; lifted in Phase 2).
+  can keep local-only paths from it (§8.4; lifted in Phase 2). Not a local runtime
+  (``registry.LOCAL_RUNTIMES``, spec 2026-12-12): its model is on this machine, so
+  there is nothing to keep back; it still needs the owner's consent (provider ``local``).
+- ``endpoint_unavailable``: a local runtime's settings are wrong, or its model server
+  isn't answering (the adapter's ``preflight``). Scheduled runs only.
 - ``token_ceiling``: the runtime used its daily token ceiling (§8.6). The runner
   records it as ``skipped_budget``, not as a refused runtime.
 - ``check_failed``: anything above couldn't be evaluated (rule 5). Fail closed.
@@ -27,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scout.agent_runtimes import consent, limits
+from scout.agent_runtimes import consent, limits, registry
 from scout.agent_runtimes.base import AgentRuntime, Capability, Tier, tier_for
 
 EXIT_ALLOW = 0
@@ -40,6 +44,7 @@ REFUSAL_CODES = (
     "restrict_tools_unenforceable",
     "provider_not_consented",
     "local_only_unenforced",
+    "endpoint_unavailable",
     "token_ceiling",
     "check_failed",
 )
@@ -135,17 +140,22 @@ def evaluate(
                     f"the owner hasn't consented to sending this vault to {runtime.provider} "
                     f"(scoutctl privacy consent-provider {runtime.provider})",
                 )
-            # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
-            return _report(
-                runtime,
-                found,
-                version,
-                tier,
-                "local_only_unenforced",
-                f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
-            )
+            # By registered id, never by what the adapter says of itself (as exec.is_anthropic).
+            if runtime.id not in registry.LOCAL_RUNTIMES:
+                # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
+                return _report(
+                    runtime,
+                    found,
+                    version,
+                    tier,
+                    "local_only_unenforced",
+                    f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
+                )
 
         if not interactive:
+            preflight = getattr(runtime, "preflight", None) if runtime.id in registry.LOCAL_RUNTIMES else None
+            if preflight is not None and (why := preflight(vault)) is not None:
+                return _report(runtime, found, version, tier, "endpoint_unavailable", why)
             lim = limits.limits_for(vault, runtime, mode)
             if (why := limits.over_ceiling(lim, vault, now=now)) is not None:
                 return _report(runtime, found, version, tier, "token_ceiling", why)

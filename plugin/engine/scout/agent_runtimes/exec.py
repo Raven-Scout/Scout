@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from scout.agent_runtimes import awake, registry
+from scout.agent_runtimes import awake, local_endpoint, registry
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
 
 TIMEOUT_EXIT = 124
@@ -66,6 +66,17 @@ def is_anthropic(runtime: AgentRuntime) -> bool:
     return runtime.id in registry.ANTHROPIC_RUNTIMES
 
 
+def is_local(runtime: AgentRuntime) -> bool:
+    """Whether the runtime's model runs on this machine, by its registered id (``registry.LOCAL_RUNTIMES``)."""
+    return runtime.id in registry.LOCAL_RUNTIMES
+
+
+# What a local runtime never gets of the runner's environment: every Anthropic setting (a credential, an
+# endpoint, a model override), the Claude token and every provider switch. Its adapter's ``Launch.env`` sets
+# the ones a local session needs.
+LOCAL_ENV_DROP: tuple[str, ...] = ("ANTHROPIC_*", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_*")
+
+
 def _matches(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
@@ -76,10 +87,19 @@ def launch_env(runtime: AgentRuntime, launch: Launch, base: Mapping[str, str]) -
     Claude Code's is the runner's, minus the adapter's ``env_unset``, plus its ``env``, as before. Any other
     runtime gets only :data:`base.NON_ANTHROPIC_ENV_ALLOW` of the runner's, minus its ``env_unset``, plus its
     ``env`` minus every :data:`base.ANTHROPIC_ENV` name: no adapter can hand it the Claude token.
+
+    A local runtime (spec 2026-12-12) is Claude Code itself, so it keeps the runner's environment as Claude
+    Code does, minus :data:`LOCAL_ENV_DROP`, plus the adapter's ``env``. The result must send the session to
+    loopback with the dummy key (``local_endpoint.check_session_env``), else ``ValueError``: nothing starts.
     """
     if is_anthropic(runtime):
         env = {k: v for k, v in base.items() if not _matches(k, launch.env_unset)}
         env.update(launch.env)
+        return env
+    if is_local(runtime):
+        env = {k: v for k, v in base.items() if not _matches(k, (*LOCAL_ENV_DROP, *launch.env_unset))}
+        env.update(launch.env)
+        local_endpoint.check_session_env(env)
         return env
     env = {k: v for k, v in base.items() if _matches(k, NON_ANTHROPIC_ENV_ALLOW) and not _matches(k, launch.env_unset)}
     env.update({k: v for k, v in launch.env.items() if not _matches(k, ANTHROPIC_ENV)})
@@ -238,11 +258,13 @@ def run(
 
 __all__ = [
     "KILL_GRACE_S",
+    "LOCAL_ENV_DROP",
     "TIMEOUT_EXIT",
     "build_request",
     "spent_s",
     "exec_launch",
     "is_anthropic",
+    "is_local",
     "launch_env",
     "run",
     "run_with_timeout",

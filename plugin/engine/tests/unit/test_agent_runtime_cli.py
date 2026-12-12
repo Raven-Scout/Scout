@@ -309,7 +309,7 @@ def test_check_exit_codes(vault: Path) -> None:
 def test_list_and_show(vault: Path) -> None:
     code, out, _ = _cli("agent-runtime", "list", "--json")
     rows = json.loads(out)
-    assert code == 0 and [r["id"] for r in rows] == ["claude-code"]
+    assert code == 0 and [r["id"] for r in rows] == ["claude-code", "claude-code-local"]
     assert rows[0]["provider"] == "anthropic" and rows[0]["consented"] is True
     code, out, _ = _cli("agent-runtime", "show", "--json")
     payload = json.loads(out)

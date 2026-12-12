@@ -1,0 +1,432 @@
+"""The ``claude-code-local`` runtime: Claude Code on a model server on this machine (spec 2026-12-12)."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from scout.agent_runtimes import check as rt_check
+from scout.agent_runtimes import claude_code_local as local
+from scout.agent_runtimes import consent, local_endpoint, registry
+from scout.agent_runtimes import exec as rt_exec
+from scout.agent_runtimes.base import AgentRuntime, Capability, Launch, RunRequest, caps_own_spend
+from scout.agent_runtimes.claude_code import FULL_CAPABILITIES, ClaudeCode
+from scout.agent_runtimes.claude_code_local import ClaudeCodeLocal
+from scout.errors import ConfigError
+from tests._agent_runtimes import DummyRuntime, registered
+
+C = Capability
+PROMPT = "You are Scout. Step 1: Read SKILL.md"
+
+
+class _Server(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - http.server's name
+        if self.path == "/v1/models":
+            body = {"object": "list", "data": [{"id": "inkling-2-mini", "object": "model"}]}
+        elif self.path == "/props":
+            body = {"default_generation_settings": {"n_ctx": 40960}}
+        else:
+            self.send_error(404)
+            return
+        raw = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - http.server's name
+        pass
+
+
+@pytest.fixture
+def server() -> Iterator[str]:
+    """A stand-in model server on loopback: the two GETs Scout makes, nothing else."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Server)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.fixture
+def closed_port() -> str:
+    """A loopback URL nothing listens on."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Server)
+    port = httpd.server_address[1]
+    httpd.server_close()
+    return f"http://127.0.0.1:{port}"
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    v = tmp_path / "Scout"
+    (v / ".scout-state").mkdir(parents=True)
+    (v / ".scout-logs").mkdir()
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    monkeypatch.delenv("SCOUT_MODEL", raising=False)
+    return v
+
+
+def _configure(vault: Path, **block: object) -> None:
+    lines = ["agent_runtimes:", "  claude-code-local:"] + [f"    {k}: {json.dumps(v)}" for k, v in block.items()]
+    (vault / "scout-config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _req(vault: Path, *, model: str = "inkling-2-mini", cap: str | None = "5.00") -> RunRequest:
+    return RunRequest(vault, "dreaming", "scout-dreaming-1", PROMPT, model, cap, "autonomous", Path("/bin/true"))
+
+
+@pytest.fixture
+def proven(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A claude that is installed and whose gate probe passed."""
+    monkeypatch.setattr(ClaudeCode, "locate", lambda self, hint: hint or Path("/bin/true"))
+    monkeypatch.setattr(ClaudeCode, "version", lambda self, binary: "2.1.333")
+    monkeypatch.setattr(ClaudeCode, "capabilities", lambda self, vault, binary, version: FULL_CAPABILITIES)
+
+
+# -- who it is ---------------------------------------------------------------------------------------------------
+
+
+def test_it_is_registered_beside_claude_code() -> None:
+    assert registry.ids() == ("claude-code", "claude-code-local")
+    adapter = registry.get("claude-code-local")
+    assert isinstance(adapter, AgentRuntime) and isinstance(adapter, ClaudeCodeLocal)
+    assert (adapter.id, adapter.provider) == ("claude-code-local", "local")
+    assert registry.LOCAL_RUNTIMES == frozenset({"claude-code-local"})
+    assert "claude-code-local" not in registry.ANTHROPIC_RUNTIMES
+    registry.check_adapter(adapter)  # declares no hook capability: the gate probe proves those
+
+
+def test_its_id_cant_be_taken_or_removed() -> None:
+    with pytest.raises(ValueError, match="built in"):
+        registry.register(DummyRuntime("claude-code-local", provider="local"))
+    with pytest.raises(ValueError, match="built in"):
+        registry.unregister("claude-code-local")
+    assert isinstance(registry.get("claude-code-local"), ClaudeCodeLocal)
+
+
+def test_it_cant_cap_its_own_spend_so_the_run_limits_apply(proven: None, vault: Path) -> None:
+    adapter = ClaudeCodeLocal()
+    assert not caps_own_spend(adapter)
+    caps = adapter.capabilities(vault, Path("/bin/true"), "2.1.333")
+    assert caps == FULL_CAPABILITIES - {C.BUDGET_CAP, C.COST_ESTIMATE}
+    assert rt_check.tier_for(caps) is rt_check.Tier.F
+
+
+# -- its settings ------------------------------------------------------------------------------------------------
+
+
+def test_settings_need_an_endpoint(vault: Path) -> None:
+    with pytest.raises(ConfigError, match="endpoint is not set"):
+        local.settings(vault)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["https://127.0.0.1:9931", "http://192.168.1.20:9931", "http://example.com", "http://u:p@127.0.0.1:9931", 9931],
+)
+def test_an_endpoint_that_isnt_loopback_http_is_a_config_error(vault: Path, endpoint: object) -> None:
+    _configure(vault, endpoint=endpoint)
+    with pytest.raises(ConfigError, match="endpoint"):
+        local.settings(vault)
+
+
+@pytest.mark.parametrize("tokens", [0, 4096, "65536", 1.5, True])
+def test_context_tokens_must_be_a_usable_whole_number(vault: Path, tokens: object) -> None:
+    _configure(vault, endpoint="http://127.0.0.1:9931", context_tokens=tokens)
+    with pytest.raises(ConfigError, match="context_tokens"):
+        local.settings(vault)
+
+
+def test_settings_are_normalised(vault: Path) -> None:
+    _configure(vault, endpoint="http://localhost:9931/", context_tokens=65536)
+    assert local.settings(vault) == local.LocalSettings("http://localhost:9931", 65536)
+
+
+# -- models ------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["inkling-2-mini", " Inkling-2-Mini ", "qwen3:30b", "local_model.q8"])
+def test_a_local_model_name_is_free_form(name: str) -> None:
+    assert ClaudeCodeLocal().validate_model(name, where="x") == name.strip().lower()
+
+
+@pytest.mark.parametrize("name", ["opus", "sonnet", "haiku", "claude-sonnet-5-5", "", "two words", "a/b", None])
+def test_a_claude_model_or_a_non_name_is_refused(name: object) -> None:
+    with pytest.raises(ConfigError):
+        ClaudeCodeLocal().validate_model(name, where="x")
+
+
+def test_there_is_no_default_model() -> None:
+    adapter = ClaudeCodeLocal()
+    with pytest.raises(ConfigError, match="agent_runtimes.claude-code-local.model"):
+        adapter.default_model()
+    assert adapter.known_models() == ()
+
+
+# -- the launch --------------------------------------------------------------------------------------------------
+
+
+def test_the_launch_is_claude_codes_without_the_cap_pointed_at_the_server(vault: Path) -> None:
+    _configure(vault, endpoint="http://127.0.0.1:9931", context_tokens=65536)
+    launch = ClaudeCodeLocal().headless_argv(_req(vault))
+    assert launch.argv == (
+        "/bin/true",
+        "--permission-mode",
+        "auto",
+        "--model",
+        "inkling-2-mini",
+        "--name",
+        "scout-dreaming-1",
+        "-p",
+        PROMPT,
+    )
+    env = launch.env
+    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9931"
+    assert env["ANTHROPIC_API_KEY"] == local_endpoint.LOCAL_KEY
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "inkling-2-mini"
+    assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536"
+    assert env["CLAUDE_CODE_USE_BEDROCK"] == "0" and env["NO_PROXY"] == "*" and env["HTTPS_PROXY"] == ""
+    assert env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"  # live_run reads the argv from ps
+
+
+def test_the_probe_and_the_launch_use_the_same_permission_flags() -> None:
+    from scout.agent_runtimes import gate_probe
+
+    assert local.RUN_FLAGS == gate_probe.PROBE_FLAGS
+
+
+def test_the_context_window_comes_from_the_server_when_the_config_names_none(vault: Path, server: str) -> None:
+    _configure(vault, endpoint=server)
+    launch = ClaudeCodeLocal().headless_argv(_req(vault))
+    assert launch.env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "40960"
+
+
+def test_an_unreadable_context_window_is_left_unset(vault: Path, closed_port: str) -> None:
+    _configure(vault, endpoint=closed_port)
+    assert "CLAUDE_CODE_MAX_CONTEXT_TOKENS" not in ClaudeCodeLocal().headless_argv(_req(vault)).env
+
+
+def test_a_claude_model_never_reaches_the_launch(vault: Path) -> None:
+    _configure(vault, endpoint="http://127.0.0.1:9931")
+    with pytest.raises(ConfigError, match="Claude model"):
+        ClaudeCodeLocal().headless_argv(_req(vault, model="opus"))
+
+
+def test_live_run_can_tell_a_local_run() -> None:
+    from scout.kb import live_run
+
+    words = ClaudeCodeLocal().process_markers().argv_words
+    assert words in live_run.marker_sets() and "--max-budget-usd" not in words
+
+
+# -- the environment exec hands the session ----------------------------------------------------------------------
+
+_RUNNER_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/Users/alex",
+    "SCOUT_MODE": "dreaming",
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake",
+    "CLAUDE_CODE_USE_BEDROCK": "1",
+    "CLAUDE_PLUGIN_ROOT": "/opt/scout/plugin",
+    "CLAUDE_CONFIG_DIR": "/Users/alex/.claude",
+    "ANTHROPIC_API_KEY": "sk-ant-fake",
+    "ANTHROPIC_AUTH_TOKEN": "fake-token",
+    "ANTHROPIC_BASE_URL": "https://api.example.com",
+    "ANTHROPIC_MODEL": "opus",
+    "GH_TOKEN": "ghp_fake",
+}
+
+
+def test_the_session_keeps_the_runners_environment_but_no_claude_credential(vault: Path) -> None:
+    _configure(vault, endpoint="http://127.0.0.1:9931", context_tokens=65536)
+    adapter = ClaudeCodeLocal()
+    env = rt_exec.launch_env(adapter, adapter.headless_argv(_req(vault)), _RUNNER_ENV)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "ANTHROPIC_AUTH_TOKEN" not in env and "ANTHROPIC_MODEL" not in env
+    assert env["ANTHROPIC_API_KEY"] == local_endpoint.LOCAL_KEY
+    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9931"  # the runner's endpoint never wins
+    assert env["CLAUDE_CODE_USE_BEDROCK"] == "0"
+    # It is Claude Code, so what its hooks and connectors read stays (unlike another vendor's CLI).
+    assert env["CLAUDE_PLUGIN_ROOT"] == "/opt/scout/plugin" and env["CLAUDE_CONFIG_DIR"] == "/Users/alex/.claude"
+    assert env["GH_TOKEN"] == "ghp_fake" and env["SCOUT_MODE"] == "dreaming"
+    assert rt_exec.is_local(adapter) and not rt_exec.is_anthropic(adapter)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"ANTHROPIC_BASE_URL": "https://api.example.com"},
+        {"ANTHROPIC_BASE_URL": "http://10.0.0.5:9931"},
+        {"ANTHROPIC_BASE_URL": ""},
+        {"ANTHROPIC_API_KEY": "sk-ant-a-real-looking-key"},
+        {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-back"},
+        {"ANTHROPIC_AUTH_TOKEN": "back"},
+    ],
+)
+def test_exec_refuses_a_local_environment_that_could_leave_the_machine(vault: Path, bad: dict[str, str]) -> None:
+    """Whatever a local adapter's Launch.env says, exec's own check decides (as it does for the Claude token)."""
+    _configure(vault, endpoint="http://127.0.0.1:9931")
+    adapter = ClaudeCodeLocal()
+    good = adapter.headless_argv(_req(vault))
+    launch = Launch(argv=good.argv, env={**good.env, **bad})
+    with pytest.raises(ValueError):
+        rt_exec.launch_env(adapter, launch, _RUNNER_ENV)
+
+
+def test_an_adapter_calling_itself_local_isnt_trusted(tmp_path: Path) -> None:
+    """Only a registered local id keeps the runner's environment; another adapter gets the allowlist."""
+    dummy = DummyRuntime("d", provider="local", launch_env_add={"ANTHROPIC_BASE_URL": "http://127.0.0.1:1"})
+    req = RunRequest(tmp_path, "m", "r", "p", "dm-x", None, "autonomous", Path("/bin/true"))
+    env = rt_exec.launch_env(dummy, dummy.headless_argv(req), _RUNNER_ENV)
+    assert not rt_exec.is_local(dummy)
+    assert "GH_TOKEN" not in env and not [k for k in env if k.startswith(("CLAUDE_", "ANTHROPIC_"))]
+
+
+# -- the refusal rule --------------------------------------------------------------------------------------------
+
+
+def _check(vault: Path, runtime: object, **kw: object) -> rt_check.Refusal | None:
+    args: dict[str, object] = {"reader": "autonomous", "mode": "dreaming", "interactive": False}
+    args.update(kw)
+    return rt_check.check(vault, runtime, **args)  # type: ignore[arg-type]
+
+
+def test_a_run_needs_the_owners_consent_first(proven: None, vault: Path, server: str) -> None:
+    _configure(vault, endpoint=server)
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "provider_not_consented" and "consent-provider local" in r.reason
+
+
+def test_a_consented_run_with_the_server_up_is_allowed(proven: None, vault: Path, server: str) -> None:
+    _configure(vault, endpoint=server)
+    consent.consent(vault, "local")
+    assert _check(vault, ClaudeCodeLocal()) is None
+
+
+def test_a_stopped_server_skips_the_run(proven: None, vault: Path, closed_port: str) -> None:
+    _configure(vault, endpoint=closed_port)
+    consent.consent(vault, "local")
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "endpoint_unavailable" and closed_port in r.reason
+    assert r.exit_code == rt_check.EXIT_REFUSE and r.code in rt_check.REFUSAL_CODES
+
+
+def test_missing_settings_skip_the_run(proven: None, vault: Path) -> None:
+    consent.consent(vault, "local")
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "endpoint_unavailable" and "endpoint is not set" in r.reason
+
+
+def test_unproven_hooks_still_refuse(vault: Path, server: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.agent_runtimes.claude_code import DECLARED_CAPABILITIES
+
+    monkeypatch.setattr(ClaudeCode, "locate", lambda self, hint: Path("/bin/true"))
+    monkeypatch.setattr(ClaudeCode, "version", lambda self, binary: "2.1.333")
+    monkeypatch.setattr(ClaudeCode, "capabilities", lambda self, vault, binary, version: DECLARED_CAPABILITIES)
+    _configure(vault, endpoint=server)
+    consent.consent(vault, "local")
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "tier_too_low"
+
+
+def test_another_adapter_saying_local_still_meets_the_local_only_rule(vault: Path) -> None:
+    from scout.agent_runtimes.base import TIER_F_REQUIRES
+
+    consent.consent(vault, "local")
+    dummy = DummyRuntime("d", provider="local", caps=TIER_F_REQUIRES | {C.BUDGET_CAP}, binary=Path("/bin/true"))
+    r = _check(vault, dummy)
+    assert r is not None and r.code == "local_only_unenforced"
+
+
+def test_the_skills_own_session_isnt_checked(vault: Path) -> None:
+    assert _check(vault, ClaudeCodeLocal(), interactive=True) is None
+
+
+# -- the server --------------------------------------------------------------------------------------------------
+
+
+def test_ping_and_context_window(server: str, closed_port: str) -> None:
+    up = local_endpoint.ping(server)
+    assert up.up and up.models == ("inkling-2-mini",)
+    assert local_endpoint.served_context_tokens(server) == 40960
+    down = local_endpoint.ping(closed_port, timeout_s=2)
+    assert not down.up and down.models == ()
+    assert local_endpoint.served_context_tokens(closed_port, timeout_s=2) is None
+    assert not local_endpoint.ping("http://example.com").up  # refused before any request
+
+
+def test_auth_status_is_whether_the_server_answers(vault: Path, server: str) -> None:
+    adapter = ClaudeCodeLocal()
+    assert adapter.auth_status(Path("/bin/true")).signed_in is False  # no endpoint set
+    _configure(vault, endpoint=server)
+    status = adapter.auth_status(Path("/bin/true"))
+    assert status.signed_in is True and status.mode == "local" and status.detail == server
+
+
+# -- the commands the runners call -------------------------------------------------------------------------------
+
+
+def _cli(*args: str) -> tuple[int, str]:
+    from scout.cli import app
+
+    res = CliRunner().invoke(app, list(args))
+    return res.exit_code, res.output
+
+
+def test_list_names_it_without_a_default_model(vault: Path) -> None:
+    code, out = _cli("agent-runtime", "list", "--json")
+    rows = {r["id"]: r for r in json.loads(out)}
+    assert code == 0 and rows["claude-code-local"]["provider"] == "local"
+    assert rows["claude-code-local"]["default_model"] is None and rows["claude-code-local"]["consented"] is False
+
+
+def test_model_resolve_needs_the_configured_model(vault: Path) -> None:
+    code, out = _cli("model", "resolve", "--runtime", "claude-code-local")
+    assert code == 1 and "agent_runtimes.claude-code-local.model" in out
+    _configure(vault, endpoint="http://127.0.0.1:9931", model="inkling-2-mini")
+    code, out = _cli("model", "resolve", "--runtime", "claude-code-local")
+    assert code == 0 and out.strip() == "inkling-2-mini"
+
+
+def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path) -> None:
+    args = ["agent-runtime", "exec", "--runtime", "claude-code-local", "--bin", "/bin/true", "--model"]
+    tail = ["--max-budget-usd", "5.00", "--name", "scout-x", "-p", PROMPT]
+    _configure(vault, endpoint="http://127.0.0.1:9931", context_tokens=65536)
+    code, out = _cli(*args, "inkling-2-mini", *tail, "--print-argv")
+    assert code == 0
+    assert json.loads(out) == [
+        "/bin/true",
+        "--permission-mode",
+        "auto",
+        "--model",
+        "inkling-2-mini",
+        "--name",
+        "scout-x",
+        "-p",
+        PROMPT,
+    ]
+    _configure(vault, endpoint="http://203.0.113.9:9931")
+    code, out = _cli(*args, "inkling-2-mini", *tail)
+    assert code == 78 and "can't start Claude Code (local model)" in out
+
+
+def test_a_slot_can_name_the_runtime_and_its_model(vault: Path) -> None:
+    from scout.agent_runtimes.resolve import resolve_model_for, validate_runtime
+
+    assert validate_runtime("claude-code-local", where="slot 'x'") == "claude-code-local"
+    with registered(DummyRuntime("dummy")):  # the registry still takes test runtimes beside the two built in
+        assert registry.ids() == ("claude-code", "claude-code-local", "dummy")
+    resolved = resolve_model_for(vault, None, "claude-code-local", environ={"SCOUT_MODEL": "qwen3:30b"})
+    assert (resolved.model, resolved.source) == ("qwen3:30b", "env")

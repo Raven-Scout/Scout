@@ -422,6 +422,7 @@ def run_sample(
     arm: str = "head",
     cli_version: str = "",
     checkout: Checkout | None = None,
+    endpoint: str | None = None,  # a local model server (loopback) the session talks to instead of Anthropic
 ) -> SampleResult:
     started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     result_dir = results_root / f"{scenario.name}-{arm}-{time.strftime('%Y%m%d-%H%M%S')}-{rep}"
@@ -462,6 +463,7 @@ def run_sample(
         timeout_s=timeout_s,
         pythonpath=checkout.pythonpath if checkout else None,
         linear_api_url=stage_linear_api(scenario, result_dir, today),
+        endpoint=endpoint,
     )
     runner_timed_out = False
     with (result_dir / "runner.log").open("w", encoding="utf-8") as log:
@@ -524,6 +526,8 @@ def run_sample(
         "checkout": {"label": checkout.label, "commit": checkout.commit} if checkout else None,
         "budget_usd": effective_budget,
         "aborted": aborted,
+        "endpoint": endpoint,
+        "timeout_s": timeout_s,
     }
     (result_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return SampleResult(
