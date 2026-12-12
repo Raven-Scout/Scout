@@ -33,35 +33,37 @@ expansion, or convention-aware ``[[wikilink]]`` resolution:
 
 from __future__ import annotations
 
-import bisect
 import hashlib
 import json
 import os
 import re
 import subprocess
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import FULL_READERS, Label, load_policy, reads_any, visible_to
+from scout.kb.wikilinks import (  # noqa: F401 (re-exported: the export's callers import them from here)
+    HEADING_RE,
+    ISSUE_ID_RE,
+    MEMORY_SLUG_RE,
+    WIKILINK_RE,
+    LinkAggregate,
+    body_links,
+    is_ambiguous,
+    norm_target,
+    path_keys_for_attachment,
+    path_keys_for_md,
+    resolve_target,
+    split_target,
+    stem_keys,
+    strip_code,
+)
+from scout.kb.wikilinks import frontmatter_head_info as _frontmatter_head_info
 
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
-INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
-WIKILINK_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
-NEWLINE_RE = re.compile(r"\n")
-HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
-ISSUE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]{1,7}-\d{1,6}$")
-MEMORY_SLUG_RE = re.compile(r"^(project|feedback|user|reference)_[a-z0-9_]+$")
-
-_FM_SCALAR_RE = re.compile(r"^(last_verified|as_of|date|status|visibility):\s*(.+)$")
-_FM_NAME_KEYS_RE = re.compile(r"^(name|aka|title|aliases):\s*(.*)$")
-_FM_LIST_ITEM_RE = re.compile(r"^\s*-\s+(.+?)\s*$")
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _REL_TYPE_RE = re.compile(r"[^A-Za-z0-9]+")
 
 
@@ -74,46 +76,6 @@ class PropertyGraph:
     edges: list[dict[str, Any]]
     labels: list[Mapping[str, Any]]
     entity_keys: dict[str, str]
-
-
-@lru_cache(maxsize=65536)
-def norm_target(value: str) -> str:
-    """Normalized lookup key matching Scout's dangling-link convention.
-
-    Cached: a compile asks for the same link targets and stems tens of thousands of times.
-    """
-    decomposed = unicodedata.normalize("NFKD", value.strip().lower())
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return _NON_ALNUM_RE.sub("-", stripped).strip("-")
-
-
-def strip_code(text: str) -> str:
-    """Strip fenced code blocks and inline code spans while preserving line numbers."""
-    out: list[str] = []
-    in_fence = False
-    fence_tok = ""
-    for line in text.split("\n"):
-        m = FENCE_RE.match(line)
-        if m:
-            tok = m.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_tok = tok
-                out.append("")
-                continue
-            if tok == fence_tok:
-                in_fence = False
-                fence_tok = ""
-                out.append("")
-                continue
-        out.append("" if in_fence else INLINE_CODE_RE.sub("", line))
-    return "\n".join(out)
-
-
-def split_target(raw: str) -> str:
-    """Extract target from ``[[target#anchor|alias]]`` (including table ``\\|`` pipes)."""
-    target = raw.replace("\\|", "|").split("|", 1)[0]
-    return target.split("#", 1)[0].strip()
 
 
 def layer_of(rel: str) -> str:
@@ -130,90 +92,6 @@ def layer_of(rel: str) -> str:
     if len(parts) >= 3 and stem == parts[-2]:
         return "front-page"
     return parts[1]
-
-
-def _clean_scalar(raw: str) -> str:
-    val = raw.strip()
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
-        return val[1:-1].strip()
-    return val.split(" #", 1)[0].strip()
-
-
-def _frontmatter_head_info(text: str) -> tuple[dict[str, str], list[str]]:
-    """Extract scalar properties, first H1 title, and resolvable frontmatter names."""
-    props: dict[str, str] = {}
-    names: list[str] = []
-    lines = text.split("\n")
-    if lines and lines[0].strip() == "---":
-        in_list = False
-        for line in lines[1:80]:
-            if line.strip() == "---":
-                break
-            if in_list:
-                item = _FM_LIST_ITEM_RE.match(line)
-                if item:
-                    cleaned = _clean_scalar(item.group(1))
-                    if cleaned:
-                        names.append(cleaned)
-                    continue
-                in_list = False
-            sm = _FM_SCALAR_RE.match(line)
-            if sm and sm.group(1) not in props:
-                cleaned = _clean_scalar(sm.group(2))
-                if cleaned:
-                    props[sm.group(1)] = cleaned
-            nm = _FM_NAME_KEYS_RE.match(line)
-            if nm:
-                val = nm.group(2).strip()
-                if not val or val.startswith("#"):
-                    in_list = True
-                elif val.startswith("[") and "]" in val:
-                    inner = val[1 : val.index("]")]
-                    for part in inner.split(","):
-                        cleaned = _clean_scalar(part)
-                        if cleaned:
-                            names.append(cleaned)
-                else:
-                    cleaned = _clean_scalar(val)
-                    if cleaned and cleaned not in ("null", "~", "[]", "|", ">"):
-                        names.append(cleaned)
-    for line in lines:
-        if line.startswith("# "):
-            props["title"] = line[2:].strip()
-            break
-    return props, names
-
-
-def _path_keys_for_md(rel: str, extra_names: list[str]) -> set[str]:
-    """Every spelling by which a markdown note at ``rel`` can be linked."""
-    no_ext = rel[:-3]
-    stem = os.path.basename(no_ext)
-    keys: set[str] = {rel, no_ext, stem, norm_target(stem)}
-    parts_no_ext = no_ext.split("/")
-    parts_full = rel.split("/")
-    for i in range(len(parts_no_ext)):
-        sub_no_ext = "/".join(parts_no_ext[i:])
-        sub_full = "/".join(parts_full[i:])
-        keys.add(sub_no_ext)
-        keys.add(norm_target(sub_no_ext))
-        keys.add(sub_full)
-        keys.add(norm_target(sub_full))
-    for nm in extra_names:
-        keys.add(nm)
-        keys.add(norm_target(nm))
-    keys.discard("")
-    return keys
-
-
-def _path_keys_for_attachment(rel: str) -> set[str]:
-    parts = rel.split("/")
-    keys: set[str] = set()
-    for i in range(len(parts)):
-        sub = "/".join(parts[i:])
-        keys.add(sub)
-        keys.add(norm_target(sub))
-    keys.discard("")
-    return keys
 
 
 def _git_head_sha(vault: Path) -> str:
@@ -291,7 +169,7 @@ def build_property_graph(
             raw_text = raw_bytes.decode("utf-8", errors="replace")
             fm_props, fm_names = _frontmatter_head_info(raw_text)
             if not is_vis:
-                hidden_keys.update(_path_keys_for_md(rel, fm_names))
+                hidden_keys.update(path_keys_for_md(rel, fm_names))
                 continue
 
             texts[rel] = raw_text
@@ -315,16 +193,15 @@ def build_property_graph(
                 "props": props,
                 "_label": lbl_json,
             }
-            for k in _path_keys_for_md(rel, fm_names):
+            for k in path_keys_for_md(rel, fm_names):
                 visible_md_index.setdefault(k, rel)
-            for sk in (stem, norm_target(stem)):
-                if sk:
-                    stem_candidates[sk].add(rel)
+            for sk in stem_keys(rel):
+                stem_candidates[sk].add(rel)
         else:
             if not is_vis:
-                hidden_keys.update(_path_keys_for_attachment(rel))
+                hidden_keys.update(path_keys_for_attachment(rel))
             else:
-                for k in _path_keys_for_attachment(rel):
+                for k in path_keys_for_attachment(rel):
                     visible_att_index.setdefault(k, rel)
 
     # Enrich Note nodes with KnowledgeGraph entities
@@ -383,42 +260,33 @@ def build_property_graph(
 
     # Body wikilink edges
     buckets: Counter[str] = Counter()
-    agg: dict[tuple[str, str], dict[str, Any]] = {}
+    agg: dict[tuple[str, str], LinkAggregate] = {}
+
+    def md_owner(key: str) -> str | None:
+        return visible_md_index.get(key)
+
+    def att_owner(key: str) -> str | None:
+        return visible_att_index.get(key)
+
+    def stems(key: str) -> set[str]:
+        return stem_candidates.get(key, set())
 
     for rel, raw_text in texts.items():
-        stripped = strip_code(raw_text)
-        line_starts = [0] + [m.end() for m in NEWLINE_RE.finditer(stripped)]
-        headings_by_line: list[str] = []
-        current_heading = ""
-        for ln in stripped.split("\n"):
-            hm = HEADING_RE.match(ln)
-            if hm:
-                current_heading = hm.group(2)[:120]
-            headings_by_line.append(current_heading)
-
-        for m in WIKILINK_RE.finditer(stripped):
-            lineno = bisect.bisect_right(line_starts, m.start())
-            section = headings_by_line[lineno - 1] if lineno >= 1 else ""
-            target = split_target(m.group(1))
+        for link in body_links(raw_text):
+            target = link.target
             if not target:
                 buckets["anchor-only"] += 1
                 continue
 
             norm_t = norm_target(target)
-            md_hit = visible_md_index.get(target) or (visible_md_index.get(norm_t) if norm_t else None)
-            att_hit = (
-                None
-                if md_hit
-                else (visible_att_index.get(target) or (visible_att_index.get(norm_t) if norm_t else None))
-            )
+            md_hit = resolve_target(target, md_owner)
+            att_hit = None if md_hit else resolve_target(target, att_owner)
 
             ambiguous = False
             if md_hit is not None:
                 buckets["resolved"] += 1
                 dst_key = md_hit
-                if "/" not in target:
-                    cands = set(stem_candidates.get(target, ())) | set(stem_candidates.get(norm_t, ()))
-                    ambiguous = len(cands) > 1
+                ambiguous = is_ambiguous(target, stems)
             elif att_hit is not None:
                 buckets["resolved"] += 1
                 dst_key = placeholder("Attachment", att_hit)
@@ -436,19 +304,11 @@ def build_property_graph(
                 buckets["real"] += 1
                 dst_key = placeholder("Unresolved", target)
 
-            rec = agg.setdefault(
-                (rel, dst_key),
-                {"count": 0, "lines": [], "sections": [], "ambiguous": False},
-            )
-            rec["count"] += 1
-            if len(rec["lines"]) < 20:
-                rec["lines"].append(lineno)
-            if section and section not in rec["sections"] and len(rec["sections"]) < 10:
-                rec["sections"].append(section)
-            rec["ambiguous"] = rec["ambiguous"] or ambiguous
+            agg.setdefault((rel, dst_key), LinkAggregate()).add(link.line, link.section, ambiguous)
 
     body_edge_count = 0
-    for (src_rel, dst_key), rec in sorted(agg.items()):
+    for (src_rel, dst_key), link_agg in sorted(agg.items(), key=lambda kv: kv[0]):
+        rec = link_agg.to_json()
         edges.append(
             {
                 "kind": "edge",

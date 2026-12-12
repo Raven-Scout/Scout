@@ -1,0 +1,488 @@
+"""The note index (``.scout-cache/note-index.sqlite``, #940): backlinks and graph snapshots.
+
+Every answer from the index is checked against the uncached path it replaces (the property-graph
+export for backlinks, ``KnowledgeGraph.load`` for the graph), for the owner and for a reader that
+doesn't see private notes.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from scout.cli import app
+from scout.errors import KBError, KBSchemaError
+from scout.kb import note_index, timing
+from scout.kb.backend import FilesBackend
+from scout.kb.ontology import clear_frontmatter_cache
+from scout.kb.read import load_graph
+
+OWNER = "owner"
+ELSEWHERE = "elsewhere"
+PRIVATE = "knowledge-base/people/sam.md"  # private by frontmatter: nothing in its name says so
+SETTLED = time.time() - 86_400
+
+
+def _write(vault: Path, rel: str, text: str, *, settled: bool = True) -> Path:
+    path = vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    if settled:
+        os.utime(path, (SETTLED, SETTLED))
+    return path
+
+
+def _settle(vault: Path) -> None:
+    for p in (vault / "knowledge-base").rglob("*"):
+        if p.is_file():
+            os.utime(p, (SETTLED, SETTLED))
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Path:
+    clear_frontmatter_cache()
+    v = tmp_path / "vault"
+    notes = {
+        "knowledge-base/people/priya.md": (
+            "---\nname: Priya\ntype: person\naliases:\n  - P. R.\nrelationships:\n"
+            '  - type: works_with\n    target: "[[Sam]]"\n---\n# Priya\n\n## Work\n'
+            "With [[sam]] and [[Widgets]] and [[projects/widgets/widgets#Plan|the plan]].\n"
+            "```\n[[sam]] in code\n```\n`[[sam]]` inline, [[#anchor]] alone.\n"
+        ),
+        PRIVATE: (
+            "---\nname: Sam\ntype: person\nvisibility: private\naliases: [Samuel]\n---\n# Sam\n\n"
+            "Private notes: [[priya]], [[widgets]], [[shared]], [[PROJ-1234]], [[diagram.png]].\n"
+        ),
+        "knowledge-base/projects/widgets/widgets.md": (
+            "---\nname: Widgets\ntype: project\nstatus: Active\n---\n# Widgets\n\n## Team\n"
+            "[[priya]] leads; [[P. R.]] again; [[Samuel]] helps.\n## Notes\n[[shared]] | [[ghost]]\n"
+        ),
+        "knowledge-base/notes/shared.md": "# Shared (notes)\n[[priya\\|in a table]]\n",
+        "knowledge-base/topics/shared.md": "# Shared (topics)\n[[knowledge-base/people/priya.md]]\n",
+        "knowledge-base/topics/binary.md": "",
+    }
+    for rel, text in notes.items():
+        _write(v, rel, text)
+    (v / "knowledge-base/topics/binary.md").write_bytes(b"x\x00[[priya]]")
+    (v / "knowledge-base/notes/diagram.png").write_bytes(b"\x89PNG stand-in")
+    _settle(v)
+    return v
+
+
+def _all_notes(vault: Path) -> list[str]:
+    return sorted(p.relative_to(vault).as_posix() for p in vault.rglob("*.md"))
+
+
+def _uncached(vault: Path, reader: str, rel: str) -> list[dict[str, Any]]:
+    backend = FilesBackend(vault, reader)
+    backend._ensure_property_graph()  # a built graph answers instead of the index
+    return backend.backlinks(rel)
+
+
+def _indexed(vault: Path, reader: str, rel: str) -> list[dict[str, Any]]:
+    rows = note_index.backlinks(vault.resolve(), reader, rel)
+    assert rows is not None, "the index should have answered"
+    return rows
+
+
+def _assert_parity(vault: Path) -> None:
+    for reader in (OWNER, ELSEWHERE):
+        for rel in [*_all_notes(vault), "knowledge-base/notes/diagram.png", "knowledge-base/missing.md"]:
+            assert _indexed(vault, reader, rel) == _uncached(vault, reader, rel), (reader, rel)
+
+
+def _reread(vault: Path, rel: str = "knowledge-base/people/priya.md") -> int:
+    with timing.recording() as t:
+        _indexed(vault, OWNER, rel)
+    value = t.counts["note_index_reread"]
+    assert isinstance(value, int)
+    return value
+
+
+# ----- backlinks -------------------------------------------------------------------
+
+
+def test_backlinks_match_the_uncached_path_for_every_note_and_reader(vault: Path) -> None:
+    _assert_parity(vault)
+    rows = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    assert [r["source"] for r in rows] == [
+        "knowledge-base/notes/shared.md",
+        PRIVATE,
+        "knowledge-base/projects/widgets/widgets.md",
+        "knowledge-base/topics/shared.md",
+    ]
+    widgets = next(r for r in rows if r["source"].endswith("widgets.md"))
+    assert widgets["count"] == 2 and widgets["sections"] == ["Team"]  # [[priya]] and the alias [[P. R.]]
+    # [[shared]] names two notes: the first by path wins, and the link says it is ambiguous.
+    to_shared = _indexed(vault, OWNER, "knowledge-base/notes/shared.md")
+    assert to_shared and all(r["ambiguous"] for r in to_shared)
+    assert _indexed(vault, OWNER, "knowledge-base/topics/shared.md") == []
+
+
+def test_a_private_note_is_no_backlink_for_a_reader_who_cant_see_it(vault: Path) -> None:
+    owner_rows = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    private_row = next(r for r in owner_rows if r["source"] == PRIVATE)
+    assert private_row["label"]["visibility"] == "private"
+    sources = {r["source"] for r in _indexed(vault, ELSEWHERE, "knowledge-base/people/priya.md")}
+    assert PRIVATE not in sources and sources
+    assert _indexed(vault, ELSEWHERE, PRIVATE) == []
+    # Links through a private note's alias resolve to nothing for that reader.
+    widgets = _indexed(vault, ELSEWHERE, "knowledge-base/projects/widgets/widgets.md")
+    assert all(r["source"] != PRIVATE for r in widgets)
+
+
+def test_cli_backlinks_marks_a_private_source_and_hides_it_from_others(vault: Path) -> None:
+    runner = CliRunner()
+    args = ["kb", "backlinks", "knowledge-base/people/priya.md", "--repo", str(vault)]
+    owner = runner.invoke(app, args)
+    assert owner.exit_code == 0, owner.output
+    assert f"[private] {PRIVATE} (1 link in Sam)" in owner.stdout
+    other = runner.invoke(app, [*args, "--reader", ELSEWHERE])
+    assert other.exit_code == 0, other.output
+    assert PRIVATE not in other.stdout and "sam" not in other.stdout.lower()
+    assert (vault / ".scout-cache" / note_index.FILENAME).is_file()
+
+
+def test_a_note_that_shares_a_key_with_a_hidden_note_answers_a_narrowed_reader(vault: Path) -> None:
+    # The private note is first by path for the key "sam-notes"; for a reader who can't see it,
+    # the visible one is the link's target.
+    _write(vault, "knowledge-base/a/sam-notes.md", "---\nvisibility: private\n---\n# A\n")
+    _write(vault, "knowledge-base/b/sam-notes.md", "# B\n")
+    _write(vault, "knowledge-base/c/linker.md", "# C\n[[sam-notes]]\n")
+    _assert_parity(vault)
+    assert _indexed(vault, OWNER, "knowledge-base/b/sam-notes.md") == []
+    assert [r["source"] for r in _indexed(vault, ELSEWHERE, "knowledge-base/b/sam-notes.md")] == [
+        "knowledge-base/c/linker.md"
+    ]
+
+
+def test_edit_rename_and_delete_refresh_only_what_changed(vault: Path) -> None:
+    assert _reread(vault) == len(_all_notes(vault))
+    assert _reread(vault) == 0
+
+    widgets = vault / "knowledge-base/projects/widgets/widgets.md"
+    _write(vault, "knowledge-base/projects/widgets/widgets.md", widgets.read_text() + "More [[priya]].\n")
+    os.utime(widgets, (SETTLED + 60, SETTLED + 60))
+    assert _reread(vault) == 1
+    _assert_parity(vault)
+
+    shared = vault / "knowledge-base/notes/shared.md"
+    renamed = vault / "knowledge-base/notes/common.md"
+    shared.rename(renamed)
+    assert _reread(vault) == 1  # the new path; the old one's rows are dropped
+    _assert_parity(vault)
+    assert _indexed(vault, OWNER, "knowledge-base/notes/shared.md") == []
+
+    renamed.unlink()
+    assert _reread(vault) == 0
+    _assert_parity(vault)
+    with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
+        paths = {p for (p,) in con.execute("SELECT path FROM notes")}
+        sources = {p for (p,) in con.execute("SELECT DISTINCT src FROM links")}
+    assert "knowledge-base/notes/common.md" not in paths | sources
+    assert "knowledge-base/notes/shared.md" not in paths | sources
+
+
+def test_a_note_written_in_the_last_seconds_is_read_again_next_time(vault: Path) -> None:
+    _reread(vault)
+    _write(vault, "knowledge-base/notes/fresh.md", "# Fresh\n[[priya]]\n", settled=False)
+    assert _reread(vault) == 1
+    assert _reread(vault) == 1  # still inside the racy window: not trusted yet
+    _assert_parity(vault)
+
+
+def test_deleting_the_index_is_safe(vault: Path) -> None:
+    before = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    for p in (vault / ".scout-cache").glob(note_index.FILENAME + "*"):
+        p.unlink()
+    assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == before
+
+
+def test_a_corrupt_index_is_rebuilt(vault: Path) -> None:
+    before = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    for p in path.parent.glob(note_index.FILENAME + "-*"):
+        p.unlink()
+    path.write_bytes(b"not a database, just bytes" * 100)
+    assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == before
+    with sqlite3.connect(path) as con:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == note_index.SCHEMA_VERSION
+
+
+def test_an_index_of_another_schema_version_is_rebuilt(vault: Path) -> None:
+    path = note_index.index_path(vault.resolve())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE notes (path TEXT, stale INTEGER)")
+        con.execute("CREATE TABLE counter (id INTEGER PRIMARY KEY AUTOINCREMENT)")  # makes sqlite_sequence
+        con.execute("INSERT INTO counter DEFAULT VALUES")
+        con.execute("CREATE VIEW old_view AS SELECT path FROM notes")
+        con.execute("INSERT INTO notes VALUES ('knowledge-base/people/priya.md', 1)")
+        con.execute("PRAGMA user_version = 99")
+    _assert_parity(vault)
+    with sqlite3.connect(path) as con:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == note_index.SCHEMA_VERSION
+        assert not con.execute("SELECT name FROM sqlite_master WHERE name = 'old_view'").fetchall()
+
+
+def test_an_index_found_corrupt_mid_query_is_rebuilt(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    want = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    real = note_index._backlinks
+    calls: list[int] = []
+
+    def once_malformed(*args: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return real(*args)
+
+    monkeypatch.setattr(note_index, "_backlinks", once_malformed)
+    with timing.recording() as t:
+        assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == want
+    assert len(calls) == 2 and t.counts["note_index_reread"] == len(_all_notes(vault))
+
+
+def test_a_corrupt_index_that_stays_corrupt_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(path: Path) -> Any:
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(note_index, "_connect", broken)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+    assert rows == _uncached(vault, OWNER, "knowledge-base/people/priya.md") and rows
+
+
+def test_a_busy_index_falls_back_without_waiting_long(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    monkeypatch.setattr(note_index, "BUSY_TIMEOUT_MS", 50)
+    _write(vault, "knowledge-base/notes/new.md", "# New\n[[priya]]\n")  # a change: the call must write
+    holder = sqlite3.connect(note_index.index_path(vault.resolve()), isolation_level=None)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+        assert time.monotonic() - start < 5
+        rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+        assert "knowledge-base/notes/new.md" in {r["source"] for r in rows}
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == rows
+
+
+def test_readers_and_writers_at_once_all_get_the_right_answer(vault: Path) -> None:
+    for i in range(30):
+        _write(vault, f"knowledge-base/bulk/n{i:02d}.md", f"# N{i}\n[[priya]] [[n{(i + 1) % 30:02d}]]\n")
+    want = _uncached(vault, OWNER, "knowledge-base/people/priya.md")
+    results: list[Any] = []
+
+    def ask() -> None:
+        results.append(FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md"))
+
+    threads = [threading.Thread(target=ask) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [want] * 6
+
+
+def test_the_index_is_owner_only_and_never_written_through_a_symlink(vault: Path, tmp_path: Path) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    assert path.stat().st_mode & 0o777 == 0o600
+    for p in path.parent.glob(note_index.FILENAME + "*"):
+        p.unlink()
+    elsewhere = tmp_path / "elsewhere.sqlite"
+    elsewhere.write_bytes(b"")
+    path.symlink_to(elsewhere)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    assert elsewhere.read_bytes() == b""
+    rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+    assert rows == _uncached(vault, OWNER, "knowledge-base/people/priya.md")
+
+
+def test_an_unwritable_cache_folder_falls_back(vault: Path) -> None:
+    (vault / ".scout-cache").write_text("a file where the folder should be", encoding="utf-8")
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+
+
+def test_a_placeholder_key_is_left_to_the_export(vault: Path) -> None:
+    assert note_index.backlinks(vault.resolve(), OWNER, "issueref:PROJ-1234") is None
+    rows = FilesBackend(vault, OWNER).backlinks("issueref:PROJ-1234")
+    assert [r["source"] for r in rows] == [PRIVATE]
+
+
+def test_an_unreadable_note_has_no_rows_and_is_tried_again(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = Path.read_bytes
+
+    def flaky(self: Path) -> bytes:
+        if self.name == "widgets.md":
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    rows = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    assert all(not r["source"].endswith("widgets.md") for r in rows)
+    monkeypatch.setattr(Path, "read_bytes", real)
+    assert _reread(vault) == 1
+    _assert_parity(vault)
+
+
+# ----- graph snapshots -------------------------------------------------------------
+
+
+def _graph_state(graph: Any) -> tuple[Any, ...]:
+    return (
+        graph.entities,
+        graph.relationships,
+        graph.parse_errors,
+        graph._slug_index,
+        graph._alias_index,
+        graph.reader,
+        str(graph.vault),
+        graph.kb_root,
+        graph.schema,
+    )
+
+
+def _load(vault: Path, reader: str = OWNER) -> tuple[Any, str]:
+    clear_frontmatter_cache()
+    with timing.recording() as t:
+        graph = load_graph(vault, reader)
+    return graph, str(t.counts.get("graph", "loaded"))
+
+
+def test_a_full_readers_graph_comes_from_the_snapshot_until_a_note_changes(vault: Path) -> None:
+    _write(vault, "knowledge-base/topics/broken.md", "---\nname: [unclosed\n---\n# Broken\n")
+    _write(vault, "knowledge-base/topics/dated.md", "---\nname: Dated\ntype: topic\nsince: 2026-01-02\n---\n")
+    first, how = _load(vault)
+    assert how == "loaded" and first.parse_errors and "Dated" in first.entities
+    assert _load(vault)[1] == "loaded"  # the second load with the same inputs stores the graph
+    second, how = _load(vault)
+    assert how == "snapshot"
+    assert _graph_state(second) == _graph_state(first)
+    assert second.related("Priya") == first.related("Priya") and second.related("Priya")
+
+    _write(vault, "knowledge-base/people/priya.md", "---\nname: Priya\ntype: person\n---\n# Priya\n")
+    os.utime(vault / "knowledge-base/people/priya.md", (SETTLED + 60, SETTLED + 60))
+    third, how = _load(vault)
+    assert how == "loaded" and third.related("Priya") == []
+    _load(vault)
+    assert _load(vault)[1] == "snapshot"
+
+
+def test_a_vault_edited_before_every_load_never_stores_a_graph(vault: Path) -> None:
+    priya = vault / "knowledge-base/people/priya.md"
+    for i in range(4):
+        _write(vault, "knowledge-base/people/priya.md", priya.read_text() + f"\nEdit {i}.\n")
+        os.utime(priya, (SETTLED + i, SETTLED + i))
+        assert _load(vault)[1] == "loaded"
+    with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
+        assert con.execute("SELECT name FROM graphs").fetchall() == [("seen",)]
+
+
+def test_a_schema_or_policy_change_misses_the_snapshot(vault: Path) -> None:
+    _load(vault)
+    _load(vault)
+    assert _load(vault)[1] == "snapshot"
+    schema = vault / "knowledge-base/ontology/schema.yaml"
+    _write(vault, "knowledge-base/ontology/schema.yaml", (Path(note_index.__file__).parent / "schema.yaml").read_text())
+    assert _load(vault)[1] == "loaded"
+    assert _load(vault)[1] == "loaded"
+    assert _load(vault)[1] == "snapshot"
+    _write(vault, "knowledge-base/ontology/schema.yaml", schema.read_text() + "\n# an edit\n")
+    os.utime(schema, (SETTLED + 60, SETTLED + 60))
+    assert _load(vault)[1] == "loaded"
+    _write(
+        vault,
+        "scout-config.yaml",
+        'privacy:\n  visibility_defaults:\n    - {glob: "knowledge-base/projects/**", visibility: private}\n',
+    )
+    graph, how = _load(vault)
+    assert how == "loaded" and graph.entities["Widgets"]["_label"]["visibility"] == "private"
+
+
+def test_a_narrowed_reader_never_uses_or_stores_a_snapshot(vault: Path) -> None:
+    owner, _ = _load(vault)
+    other, how = _load(vault, ELSEWHERE)
+    assert how == "loaded" and "Sam" not in other.entities and "Sam" in owner.entities
+    again, how = _load(vault, ELSEWHERE)
+    assert how == "loaded" and _graph_state(again) == _graph_state(other)
+
+
+def test_a_snapshot_is_not_stored_while_a_note_is_being_written(vault: Path) -> None:
+    _write(vault, "knowledge-base/notes/fresh.md", "---\nname: Fresh\ntype: topic\n---\n", settled=False)
+    for _ in range(3):
+        assert _load(vault)[1] == "loaded"
+
+
+def test_a_graph_without_an_exact_stored_form_is_loaded_each_time(vault: Path) -> None:
+    _write(vault, "knowledge-base/topics/odd.md", "---\nname: Odd\ntype: topic\nratio: .nan\n---\n")
+    for _ in range(3):
+        assert _load(vault)[1] == "loaded"
+
+
+def test_a_broken_snapshot_is_replaced(vault: Path) -> None:
+    first, _ = _load(vault)
+    _load(vault)
+    with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
+        broken = '{"entities": [], "relationships": [], "parse_errors": []}'
+        con.execute("UPDATE graphs SET data = ? WHERE name = 'full'", (broken,))
+    graph, how = _load(vault)
+    assert how == "loaded" and _graph_state(graph) == _graph_state(first)
+    assert _load(vault)[1] == "snapshot"
+
+
+def test_a_graph_loads_when_the_index_cant_be_used(vault: Path) -> None:
+    (vault / ".scout-cache").write_text("a file where the folder should be", encoding="utf-8")
+    first, how = _load(vault)
+    assert how == "loaded" and "Priya" in first.entities
+    assert _load(vault)[1] == "loaded"
+
+
+def test_a_graph_store_with_no_exact_form_is_skipped(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import read as kb_read
+
+    graph, _ = _load(vault)
+    monkeypatch.setattr(kb_read, "_dec", lambda value: {})  # a lossy round trip
+    note_index.save_graph_snapshot(vault.resolve(), ("fingerprint",), graph)
+    with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
+        assert con.execute("SELECT fingerprint FROM graphs WHERE name = 'full'").fetchall() == []
+
+
+def test_a_kb_root_outside_the_vault_or_a_missing_schema_still_fails_as_before(vault: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside-kb"
+    outside.mkdir()
+    with pytest.raises(KBError):
+        load_graph(vault, OWNER, kb_root=str(outside))
+    with pytest.raises(KBSchemaError):
+        load_graph(vault, OWNER, schema=str(tmp_path / "missing-schema.yaml"))
+
+
+def test_a_snapshot_miss_walks_the_kb_once_and_a_reload_walks_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import ontology
+
+    real = ontology.notes_under
+    walks: list[str] = []
+
+    def counted(*args: Any, **kwargs: Any) -> list[str]:
+        walks.append("walk")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ontology, "notes_under", counted)
+    graph, how = _load(vault)
+    assert how == "loaded" and walks == []  # the load used the snapshot check's walk
+    _write(vault, "knowledge-base/notes/later.md", "---\nname: Later\ntype: topic\n---\n")
+    graph.load()
+    assert walks == ["walk"] and "Later" in graph.entities

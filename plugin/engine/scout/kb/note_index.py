@@ -1,0 +1,465 @@
+"""The note index: one derived SQLite file, ``<vault>/.scout-cache/note-index.sqlite`` (#940).
+
+Before it, ``kb backlinks`` read and parsed every note in the vault on each call, and every graph
+command (``kb related``, ``traverse``, ``entity``, ``query`` ...) rebuilt the ontology from the
+frontmatter of every KB note. The index keeps what those calls derive, so a call reads only the
+notes that changed since the last one.
+
+**What it holds.**
+
+- ``notes``: every markdown note the vault's file walk lists, keyed by its path and its stat key
+  (mtime, ctime, size, inode: the privacy index's key), and whether it is linkable (readable, no NUL
+  byte).
+- ``keys``: every spelling a ``[[link]]`` can name a note by (:func:`~scout.kb.wikilinks.path_keys_for_md`),
+  with the ones that make a bare ``[[stem]]`` ambiguous marked.
+- ``links``: each note's body wikilinks as written (target, normalized target, line, section).
+  They are resolved when queried, against the notes the reader sees, by
+  :func:`~scout.kb.wikilinks.resolve_target`: the resolver the property-graph export uses, so the two
+  always agree.
+- ``graphs``: the ontology a full reader (``owner``, ``autonomous``) loads, entities and resolved
+  relationships, under a fingerprint of every input the load reads: each KB note's path and stat key,
+  the schema's bytes, the privacy policy, and the engine's version. It is stored by the second load
+  in a row that sees the same inputs, so a vault edited between every call never pays to store one.
+
+**Privacy.** Labels are not stored here: every query takes them from
+:func:`~scout.kb.read.all_labels` (the privacy index), exactly as the uncached path does, and filters
+sources, targets and candidate notes by what the reader sees. A narrowed reader's graph is never
+stored. The file holds private notes' link targets and frontmatter, so it is created owner-only and
+never through a symlink; ``.scout-cache/`` is local-only plumbing and gitignored in vaults.
+
+**Freshness and failure.** Rows are refreshed on each query for the notes whose stat key changed, and
+dropped for notes that are gone. A note modified in the last two seconds is re-read on the next call
+too (the privacy index's racy window). The file is derived data: deleting it is always safe. One
+written by another schema version is rebuilt; a corrupt one is deleted and rebuilt once, and if that
+fails too the caller gets ``None`` and computes the answer without the index. Several runs and the
+app may query at once: the file is in WAL mode, so readers don't wait for a writer, and a writer waits
+at most :data:`BUSY_TIMEOUT_MS` for another before the call falls back to the uncached path.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import time
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from scout import __version__
+from scout.kb import timing
+from scout.kb.privacy import CLASSIFIER_VERSION, FULL_READERS, Label, Policy, visible_to
+from scout.kb.wikilinks import (
+    LinkAggregate,
+    body_links,
+    frontmatter_head_info,
+    is_ambiguous,
+    norm_target,
+    path_keys_for_md,
+    resolve_target,
+    stem_keys,
+)
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from scout.kb.ontology import KnowledgeGraph
+
+FILENAME = "note-index.sqlite"
+# PRAGMA user_version of the tables below; a file holding another is emptied and rebuilt.
+SCHEMA_VERSION = 1
+# How long a writer waits for another process's write before the call computes its answer uncached.
+BUSY_TIMEOUT_MS = 1500
+# A note modified this recently is re-read on the next call too (as the privacy index does).
+RACY_WINDOW_NS = 2_000_000_000
+# Bump when what a graph snapshot holds, or how load() builds it, changes without an engine release.
+GRAPH_FORMAT = 1
+# Stat key stored for a note read inside the racy window: it never matches, so the note is read again.
+_UNSETTLED = (-1, -1, -1, -1)
+# SQLite's default limit on bound parameters is 999 in older builds.
+_CHUNK = 500
+
+_TABLES = (
+    "CREATE TABLE notes (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL,"
+    " size INTEGER NOT NULL, ino INTEGER NOT NULL, ok INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE keys (key TEXT NOT NULL, path TEXT NOT NULL, stem INTEGER NOT NULL,"
+    " PRIMARY KEY (key, path)) WITHOUT ROWID",
+    "CREATE INDEX keys_path ON keys (path)",
+    "CREATE TABLE links (src TEXT NOT NULL, ord INTEGER NOT NULL, target TEXT NOT NULL, norm TEXT NOT NULL,"
+    " line INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY (src, ord)) WITHOUT ROWID",
+    "CREATE INDEX links_target ON links (target)",
+    "CREATE INDEX links_norm ON links (norm)",
+    "CREATE TABLE graphs (name TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID",
+)
+
+StatKey = tuple[int, int, int, int]
+
+
+class Unavailable(Exception):
+    """The index can't be used for this call (busy, unwritable, a symlink in the way): compute uncached."""
+
+
+def index_path(vault: Path) -> Path:
+    return vault / ".scout-cache" / FILENAME
+
+
+def stat_key(st: os.stat_result) -> StatKey:
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
+def _busy(e: Exception) -> bool:
+    text = str(e).lower()
+    return "locked" in text or "busy" in text
+
+
+def _remove(path: Path) -> None:
+    for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+        with contextlib.suppress(FileNotFoundError):
+            p.unlink()
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    """An open connection to an index of this schema version, made or emptied as needed."""
+    import sqlite3
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    side = (path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm"))
+    if any(p.is_symlink() for p in (path, path.parent, *side)):
+        raise Unavailable("symlink")
+    # Owner-only from the start (private notes' links and frontmatter); never through a symlink.
+    # SQLite gives the -wal and -shm files the database's permissions.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+    con = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+    try:
+        con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        con.execute("PRAGMA journal_mode = WAL")
+        con.execute("PRAGMA synchronous = NORMAL")
+        if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            con.execute("BEGIN IMMEDIATE")
+            # Another process may have rebuilt it while this one waited for the lock.
+            if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:  # pragma: no branch
+                names = con.execute("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
+                for kind, name in names:
+                    if not str(name).startswith("sqlite_"):
+                        con.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
+                for stmt in _TABLES:
+                    con.execute(stmt)
+                con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            con.execute("COMMIT")
+    except BaseException:
+        con.close()
+        raise
+    return con
+
+
+@contextlib.contextmanager
+def _opened(vault: Path) -> Iterator[sqlite3.Connection]:
+    con = _connect(index_path(vault))
+    try:
+        yield con
+    finally:
+        with contextlib.suppress(Exception):
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+        con.close()
+
+
+def _with_index(vault: Path, what: str, run: Any) -> Any:
+    """``run(connection)``, or None when the index can't answer.
+
+    A corrupt file (anything SQLite reports but a lock) is deleted and rebuilt once; a busy or
+    unwritable one, or a second failure, gives None, and the caller answers without the index.
+    """
+    import sqlite3
+
+    rebuilt = False
+    while True:
+        try:
+            with timing.phase(what), _opened(vault) as con:
+                return run(con)
+        except Unavailable:
+            return None
+        except sqlite3.DatabaseError as e:
+            if _busy(e) or rebuilt:
+                return None
+            _remove(index_path(vault))
+            rebuilt = True
+        except OSError:
+            return None
+
+
+# ----- notes, keys and links -----------------------------------------------------------
+
+
+def _parse(path: Path, rel: str) -> tuple[bool, set[str], set[str], list[tuple[int, str, str, int, str]]] | None:
+    """``(linkable, keys, stem keys, links)`` of one note; None when it can't be read (no row is kept)."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw:  # the export leaves such a file out: no node, no keys, no links
+        return False, set(), set(), []
+    text = raw.decode("utf-8", errors="replace")
+    _props, names = frontmatter_head_info(text)
+    links = [
+        (i, link.target, norm_target(link.target), link.line, link.section)
+        for i, link in enumerate(body_links(text))
+        if link.target
+    ]
+    return True, path_keys_for_md(rel, names), stem_keys(rel), links
+
+
+def _refresh(con: sqlite3.Connection, vault: Path, stats: Mapping[str, os.stat_result]) -> int:
+    """Bring the rows in line with ``stats`` (every markdown note the walk listed); the number re-read.
+
+    Returns inside a transaction, so the caller's query reads the rows this call left: the write
+    transaction that applied the changes, else a read transaction. Changed notes are parsed before
+    the write lock is taken, so a writer holds it only to apply them and run the query.
+    """
+    stored = {row[0]: tuple(row[1:]) for row in con.execute("SELECT path, mtime_ns, ctime_ns, size, ino FROM notes")}
+    want = {rel: stat_key(st) for rel, st in stats.items() if rel.endswith(".md")}
+    changed = [rel for rel, key in want.items() if stored.get(rel) != key]
+    gone = [rel for rel in stored if rel not in want]
+    if not changed and not gone:
+        con.execute("BEGIN")
+        return 0
+    now = time.time_ns()
+    parsed = [(rel, want[rel], _parse(vault / rel, rel)) for rel in changed]
+    con.execute("BEGIN IMMEDIATE")
+    for rel in [*gone, *changed]:
+        con.execute("DELETE FROM notes WHERE path = ?", (rel,))
+        con.execute("DELETE FROM keys WHERE path = ?", (rel,))
+        con.execute("DELETE FROM links WHERE src = ?", (rel,))
+    for rel, key, result in parsed:
+        if result is None:
+            continue
+        ok, keys, stems, links = result
+        row_key = key if now - key[0] > RACY_WINDOW_NS else _UNSETTLED
+        con.execute("INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?)", (rel, *row_key, int(ok)))
+        con.executemany("INSERT INTO keys VALUES (?, ?, ?)", [(k, rel, int(k in stems)) for k in keys])
+        con.executemany("INSERT INTO links VALUES (?, ?, ?, ?, ?, ?)", [(rel, *link) for link in links])
+    return len(changed)
+
+
+def _in_chunks(con: sqlite3.Connection, sql: str, values: Sequence[str]) -> list[tuple[Any, ...]]:
+    rows: list[tuple[Any, ...]] = []
+    for i in range(0, len(values), _CHUNK):
+        chunk = values[i : i + _CHUNK]
+        marks = ",".join("?" * len(chunk))
+        rows.extend(con.execute(sql.format(marks=marks), chunk).fetchall())
+    return rows
+
+
+def _backlinks(
+    con: sqlite3.Connection,
+    rel: str,
+    labels: Mapping[str, Label],
+    reader: str,
+    policy: Policy,
+) -> list[dict[str, Any]]:
+    full = reader in FULL_READERS
+
+    def sees(path: str) -> bool:
+        label = labels.get(path)
+        return label is not None and (full or visible_to(label, reader, policy))
+
+    row = con.execute("SELECT ok FROM notes WHERE path = ?", (rel,)).fetchone()
+    if row is None or not row[0] or not sees(rel):
+        return []
+    own_keys = [k for (k,) in con.execute("SELECT key FROM keys WHERE path = ?", (rel,))]
+    sql = "SELECT src, ord, target, norm, line, section FROM links WHERE {col} IN ({{marks}})"
+    found = {(r[0], r[1]): r for col in ("target", "norm") for r in _in_chunks(con, sql.format(col=col), own_keys)}
+    candidates = [found[k] for k in sorted(found)]
+    asked = sorted({s for r in candidates for s in (r[2], r[3]) if s})
+    owners: dict[str, str] = {}
+    stems: dict[str, set[str]] = {}
+    for key, path, stem in _in_chunks(con, "SELECT key, path, stem FROM keys WHERE key IN ({marks})", asked):
+        if not sees(path):  # a hidden note answers to no link of this reader's
+            continue
+        if key not in owners or path < owners[key]:
+            owners[key] = path
+        if stem:
+            stems.setdefault(key, set()).add(path)
+
+    agg: dict[str, LinkAggregate] = {}
+    for src, _ord, target, _norm, line, section in candidates:
+        if not sees(src) or resolve_target(target, owners.get) != rel:
+            continue
+        ambiguous = is_ambiguous(target, lambda k: stems.get(k, set()))
+        agg.setdefault(src, LinkAggregate()).add(line, section, ambiguous)
+    return [{"source": src, **a.to_json(), "label": labels[src].to_json()} for src, a in sorted(agg.items())]
+
+
+def backlinks(vault: Path, reader: str, rel: str) -> list[dict[str, Any]] | None:
+    """``FilesBackend.backlinks`` rows for the note ``rel`` from the index; None when the index can't answer.
+
+    ``vault`` is resolved and ``rel`` normalized by the caller, and ``reader`` reads something.
+    The rows equal the uncached property-graph path's: the same notes are listed (by the same file
+    walk, with the same labels), and links resolve by the same function against the same keys.
+    """
+    from scout.kb.read import all_labels, load_policy
+
+    policy = load_policy(vault)
+    stats: dict[str, os.stat_result] = {}
+    labels = all_labels(vault, policy, stats=stats)
+    if rel not in labels and ":" in rel:
+        # A placeholder key of the export (``issueref:PROJ-1``, ``unresolved:x``): only the export knows those.
+        return None
+
+    def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
+        reread = _refresh(con, vault, stats)
+        rows = _backlinks(con, rel, labels, reader, policy)
+        con.execute("COMMIT")
+        timing.note(note_index_reread=reread)
+        return rows
+
+    result: list[dict[str, Any]] | None = _with_index(vault, "note-index", run)
+    return result
+
+
+# ----- graph snapshots --------------------------------------------------------------
+
+
+def _graph_fingerprint(
+    vault: Path,
+    given: Path,
+    kb: str,
+    schema: str,
+    schema_bytes: bytes,
+    policy: Policy,
+    notes: Sequence[tuple[str, StatKey]],
+) -> str:
+    from scout.kb.read import policy_hash
+
+    material = [
+        GRAPH_FORMAT,
+        __version__,
+        CLASSIFIER_VERSION,
+        str(vault),
+        str(given),
+        kb,
+        schema,
+        hashlib.sha256(schema_bytes).hexdigest(),
+        policy_hash(policy),
+        notes,
+    ]
+    return hashlib.sha256(json.dumps(material, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _kb_notes(vault: Path, kb: str, policy: Policy) -> list[tuple[str, StatKey]] | None:
+    """Each markdown note under the KB root as ``KnowledgeGraph.load`` walks it, with its stat key."""
+    from scout.kb.file_walk import Scope, walk
+    from scout.kb.privacy import normalize_rel
+
+    kb_real = Path(kb).resolve()
+    try:
+        under = normalize_rel(vault, kb_real)
+    except ValueError:
+        return None
+    return sorted((rel, stat_key(st)) for rel, st in walk(vault, Scope(policy), under, kb_real) if rel.endswith(".md"))
+
+
+def _settled(notes: Sequence[tuple[str, StatKey]], schema_mtime_ns: int) -> bool:
+    now = time.time_ns()
+    return now - schema_mtime_ns > RACY_WINDOW_NS and all(now - key[0] > RACY_WINDOW_NS for _rel, key in notes)
+
+
+def load_graph_snapshot(
+    vault: Path, reader: str, given: Path, kb: str, schema: str, policy: Policy
+) -> tuple[Any, Any, list[str] | None]:
+    """``(graph or None, store, listing)`` for a full reader: the stored graph when nothing it was built from changed.
+
+    ``vault`` is resolved; ``given`` is the vault as the caller spelled it (the graph keeps it), and
+    ``kb`` the KB root as the load is given it (entities' ``_source_path`` start with it).
+
+    ``store`` is what :func:`save_graph_snapshot` needs to store the graph the caller then loads; None
+    when it shouldn't be stored (a narrowed reader, a note still being written, an unusable index).
+    ``listing`` is the KB's notes as this check walked them, for the load to use instead of walking
+    again (``KnowledgeGraph(listing=...)``); None when it made no walk.
+    """
+    if reader not in FULL_READERS:
+        return None, None, None
+    notes = _kb_notes(vault, kb, policy)
+    try:
+        schema_mtime_ns = os.stat(schema).st_mtime_ns  # stat before read, as for notes
+        schema_bytes = Path(schema).read_bytes()
+    except OSError:
+        return None, None, None  # the load reports it
+    if notes is None:
+        return None, None, None  # a KB root outside the vault: the load reports it
+    listing = [rel for rel, _key in notes]
+    fingerprint = _graph_fingerprint(vault, given, kb, schema, schema_bytes, policy, notes)
+
+    settled = _settled(notes, schema_mtime_ns)
+
+    def run(con: sqlite3.Connection) -> tuple[str | None, bool]:
+        """``(stored graph, whether to store this load)``.
+
+        A graph is stored only when the previous load saw the same inputs ("seen"): a vault edited
+        between every call (a run writing notes) then never pays for encoding a graph no call reads.
+        """
+        con.execute("BEGIN")
+        marks = dict(con.execute("SELECT name, fingerprint FROM graphs WHERE name IN ('full', 'seen')").fetchall())
+        if marks.get("full") == fingerprint:
+            data = con.execute("SELECT data FROM graphs WHERE name = 'full'").fetchone()[0]
+            con.execute("COMMIT")
+            return data, True
+        con.execute("COMMIT")
+        if marks.get("seen") == fingerprint:
+            return None, True
+        if settled:
+            con.execute("INSERT OR REPLACE INTO graphs VALUES ('seen', ?, '')", (fingerprint,))
+        return None, False
+
+    data, again = _with_index(vault, "graph-snapshot", run) or (None, False)
+    store = (fingerprint,) if settled and again else None
+    if data is None:
+        return None, store, listing
+    try:
+        graph = _restore(data, given, reader, kb, schema)
+    except (ValueError, TypeError, KeyError):
+        return None, store, listing  # written by a broken build: replaced once this load is stored
+    timing.note(graph="snapshot")
+    return graph, None, None
+
+
+def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> KnowledgeGraph:
+    from scout.kb.ontology import KnowledgeGraph
+    from scout.kb.read import _dec
+
+    doc = json.loads(data)
+    graph = KnowledgeGraph(schema, kb, reader=reader, vault=vault)
+    entities = _dec(doc["entities"])
+    if not isinstance(entities, dict) or not isinstance(doc["relationships"], list):
+        raise ValueError("malformed graph snapshot")
+    graph.entities = entities
+    graph.relationships = doc["relationships"]
+    graph.parse_errors = doc["parse_errors"]
+    graph._build_indexes()
+    return graph
+
+
+def save_graph_snapshot(vault: Path, store: Any, graph: KnowledgeGraph) -> None:
+    """Store ``graph`` (just loaded) under ``store``'s fingerprint; a graph with no exact JSON form isn't stored."""
+    from scout.kb.read import _dec, _enc, _NotJSON
+
+    if store is None:
+        return
+    (fingerprint,) = store
+    try:
+        entities = _enc(graph.entities)
+        if _dec(entities) != graph.entities:
+            return
+        data = json.dumps(
+            {"entities": entities, "relationships": graph.relationships, "parse_errors": graph.parse_errors},
+            separators=(",", ":"),
+        )
+    except (_NotJSON, RecursionError, ValueError, TypeError, KeyError):
+        return
+
+    def run(con: sqlite3.Connection) -> None:
+        con.execute("INSERT OR REPLACE INTO graphs VALUES ('full', ?, ?)", (fingerprint, data))
+
+    _with_index(vault, "graph-snapshot", run)
