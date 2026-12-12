@@ -5207,12 +5207,16 @@ def _reads_input(texts: list[list[str]], at: int, k: int) -> bool:
 
 
 def _arch_unplaced(words: list[str], k: int) -> bool:
-    """Whether the ``arch`` at ``words[k]`` sets a variable from a value built as the command runs (``arch -e "$x"
-    bash``: rounds 10 and 11), wherever arch stands (``command arch``, ``exec arch``, ``timeout 5 arch``)."""
+    """Whether the ``arch`` at ``words[k]`` may set a variable from a value built as the command runs (``arch -e "$x"
+    bash``: rounds 10 and 11), wherever arch stands (``command arch``, ``exec arch``, ``timeout 5 arch``). A word
+    built as the command runs among its options may be ``-e`` and its value, so it counts too (``arch $o -e "$x"``,
+    round 12)."""
     i = k + 1
     while i < len(words) and not _ends_command(words, i):
         bare = _bare_word(words[i])
-        if bare is None or not bare.startswith("-"):
+        if bare is None:
+            return True
+        if not bare.startswith("-"):
             return False
         if bare in ("-e", "-d", "-arch"):
             if bare == "-e" and i + 1 < len(words) and _bare_word(words[i + 1]) is None:
@@ -5220,6 +5224,35 @@ def _arch_unplaced(words: list[str], k: int) -> bool:
             i += 1
         i += 1
     return False
+
+
+# The most `env -S` values one command's walk splits into command lines of their own (round 12 of #1017).
+_MAX_SPLIT_TEXTS = 64
+
+# A word that is one variable's value and nothing else: `$a`, `${a}`, `"$a"`, `"${a}"`.
+_WHOLE_VARIABLE = re.compile(r'"?\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"?')
+
+
+def _literal_values(all_words: list[list[str]]) -> dict[str, set[str]]:
+    """Every literal value each name is given in an assignment word anywhere in the command's texts (``a=arch``,
+    ``export a=arch``). Used only to find more runners (:func:`_runner_names`), never fewer, so a value set in a
+    subshell or replaced later can only add a check."""
+    values: dict[str, set[str]] = {}
+    for words in all_words:
+        for word in words:
+            match = _ASSIGN_WORD.match(word)
+            bare = _bare_word(word[match.end() :]) if match else None
+            if match and bare:
+                values.setdefault(re.sub(r"[\[+=].*", "", match.group(0)), set()).add(bare)
+    return values
+
+
+def _runner_names(word: str, values: dict[str, set[str]]) -> set[str]:
+    """The programs ``word`` may run: its own name, and when it is one variable's value, the name of each literal
+    value that variable is given (``a=arch; $a -e "$x"``: round 12 of #1017)."""
+    match = _WHOLE_VARIABLE.fullmatch(word)
+    given = values.get(match.group(1) or match.group(2), set()) if match else set()
+    return {_runner_name(word)} | {_runner_name(value) for value in given}
 
 
 def _ends_command(words: list[str], i: int) -> bool:
@@ -5244,9 +5277,18 @@ def _env_unplaced(texts: list[str]) -> bool:
     (:data:`_TEXT_PROGRAMS`) is text. Two more setters are held: an exported bash function (:data:`_BASH_FUNC`, any
     program: ``arch -e 'BASH_FUNC_x%%=…'``) and an ``arch -e`` value built as the command runs (round 10), wherever
     arch stands (:func:`_arch_unplaced`, round 11). Input is judged on the whole command (round 11): ``… |& xargs env``,
-    ``… | { xargs env; }``."""
+    ``… | { xargs env; }``. Round 12: an ``env -S`` value is walked as a command line of its own (``… | env -S 'nice
+    xargs env'``), a word a variable names counts as each literal value it is given (:func:`_runner_names`: ``a=arch;
+    $a -e "$x"``; a program word built any other way is the built-command-word rule's)."""
     all_words = [[w for _at, w in _shell_words(_split_heredocs(text)[0])] for text in texts]
-    for at, words in enumerate(all_words):
+    values = _literal_values(all_words)
+
+    def walk_split(value: str) -> None:
+        # An `env -S` value is a command line of its own (`… | env -S 'nice xargs env'`, round 12): walk it like one.
+        if len(all_words) < _MAX_SPLIT_TEXTS:
+            all_words.append([w for _at, w in _shell_words(value)])
+
+    for at, words in enumerate(all_words):  # grows as split values are found
         start, program = 0, ""
         for k, word in enumerate(words):
             if word in _COMMAND_START:
@@ -5258,9 +5300,10 @@ def _env_unplaced(texts: list[str]) -> bool:
                 continue  # `echo env 'PS4=hi'`, `git log --grep env`: text, not a program run
             if _BASH_FUNC.match(re.sub(r"[\\'\"]", "", _ansi_c(word))):
                 return True  # `arch -e 'BASH_FUNC_x%%=() { …; }' bash -c x`: bash imports the function (round 10)
-            if _runner_name(word) == "arch" and _arch_unplaced(words, k):
+            names = _runner_names(word, values)
+            if "arch" in names and _arch_unplaced(words, k):
                 return True  # `command arch -e "$x" bash`: a variable set from a value built as the command runs
-            if _runner_name(word) != "env":
+            if "env" not in names:
                 continue
             end, before = _env_end(words, k), words[start:k]
             if not all(_ASSIGN_WORD.match(w) or w in _COMMAND_START_WORDS or w == "exec" for w in before) and (
@@ -5284,6 +5327,8 @@ def _env_unplaced(texts: list[str]) -> bool:
                     value = False
                     if split and (bare is None or _split_unplaced(bare)):
                         return True
+                    if split and bare:
+                        walk_split(bare)
                     continue
                 if bare is None:
                     return True
@@ -5295,6 +5340,7 @@ def _env_unplaced(texts: list[str]) -> bool:
                 if held:
                     if _split_unplaced(held):
                         return True
+                    walk_split(held)
                     continue
                 split = held is not None
                 value = split or _takes_value(bare, "env")

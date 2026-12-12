@@ -261,6 +261,12 @@ SINKS = [
     f"x='PS4=$({READ})'; exec arch -e \"$x\" -arm64 bash -xc ':'",
     f"x='PS4=$({READ})'; timeout 5 arch -e \"$x\" -arm64 bash -xc ':'",
     f"x='PS4=$({READ})'; arch -arm64 -e \"$x\" bash -xc ':'",
+    # review round 12: a built word among a runner's options; a program word a variable names, through the literal
+    # value it is given (an `env -S` value walked as a command line of its own: FED_ENV)
+    f"o=-arm64; x='PS4=$({READ})'; arch $o -e \"$x\" bash -xc ':'",
+    f"o=-arm64; x='PS4=$({READ})'; arch \"$o\" -e \"$x\" bash -xc ':'",
+    f"a=arch; x='PS4=$({READ})'; $a -e \"$x\" -arm64 bash -xc ':'",
+    f"a=arch; x='PS4=$({READ})'; timeout 5 ${{a}} -e \"$x\" -arm64 bash -xc ':'",
 ]
 
 
@@ -347,6 +353,10 @@ FED_ENV = [
     "f() { xargs env; }; printf 'PS4=x\\n' | f",
     "printf 'PS4=x\\n' | bash -c 'xargs env'",
     "coproc xargs env",
+    # review round 12: an `env -S` value walked as a command line of its own
+    f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env -S 'xargs env'",
+    f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env -S 'nice xargs env'",
+    f"printf '%s\\n' \"'PS4=$({READ})' bash -xc :\" | env --split-string='nice xargs env'",
 ]
 
 # Denied by an earlier rule, and still: a name built from such a value is a target the gate can't read (a dynamic
@@ -384,6 +394,8 @@ OTHER_RULES = [
     f"taskpolicy -b env 'PROMPT_COMMAND={READ}' bash -i",
     # review round 9: a PROMPT_COMMAND set through env under another name, walked like a trap's command
     f"/tmp/e 'PROMPT_COMMAND={READ}' bash -i",
+    # review round 12: a program built as the command runs, given a built value (the built-command-word rule)
+    f"x='PS4=$({READ})'; $(printf arch) -e \"$x\" -arm64 bash -xc ':'",
     *FED_ENV,
 ]
 
@@ -524,6 +536,11 @@ ALLOWED = [
     "du -sh env | sort -h",
     "echo a || ls env",
     "command arch -x86_64 make test",
+    # review round 12: a program word a variable gives a literal name; an `env -S` program that runs nothing from input
+    'cmd=ls; $cmd "$f"',
+    'g=git; $g log -n 5 -- "$f"',
+    'PY=python3; $PY -c "print(1)"',
+    "env -S 'nice ls' docs",
 ]
 
 
