@@ -180,35 +180,64 @@ scout_record_skip() {
 # (it is removed and made again), a row that starts its own line when the file ends partway through
 # one, and the file moved to run-events.1.jsonl once it reaches 2 MB. Best effort: no python3, or a
 # write that fails, loses the event and never the run.
+#
+# A run writes some 45 of these, so each must start fast: `-S` skips site (and its .pth files) and the
+# program imports nothing but os and time, building its one JSON line by hand. With site, json and re
+# it cost about three times as much, and doubled a short run's time (#941, macOS CI timeouts).
 _scout_event() {
     # <start|end> <step> [<status> <start ms> <exit code>]. A start prints its time in ms.
-    python3 -I - "$LOG_DIR/run-events.jsonl" "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${SCOUT_RUN_ID:-}" \
+    python3 -I -S - "$LOG_DIR/run-events.jsonl" "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${SCOUT_RUN_ID:-}" \
         "${RUNNER_KIND:-}" "${MODE:-}" "$$" 2>/dev/null <<'PY' || true
-import json, os, re, stat, sys, time
+import os, sys, time
 path, event, step, status, started, code, run_id, runner, mode, pid = sys.argv[1:11]
 MAX_BYTES = 2 * 1024 * 1024  # run_steps.MAX_BYTES
 FLAGS = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
 ms = time.time_ns() // 1_000_000
-row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + ".%03dZ" % (ms % 1000),
-       "event": event, "step": step}
-if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,63}", run_id):
-    row["run_id"] = run_id
+
+SHORT = {"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+def text(value):
+    # A JSON string, as json.dumps writes it.
+    out = []
+    for c in value:
+        if c in '"\\':
+            out.append("\\" + c)
+        elif c in SHORT:
+            out.append(SHORT[c])
+        elif c < " " or c > "~":
+            n = ord(c)
+            if n > 0xFFFF:
+                n -= 0x10000
+                out.append("\\u%04x\\u%04x" % (0xD800 + (n >> 10), 0xDC00 + (n & 0x3FF)))
+            else:
+                out.append("\\u%04x" % n)
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
+row = [("ts", text(time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + ".%03dZ" % (ms % 1000))),
+       ("event", text(event)), ("step", text(step))]
+# run_id.RUN_ID_RE: [A-Za-z0-9][A-Za-z0-9._:-]{7,63}
+if 8 <= len(run_id) <= 64 and run_id[0].isascii() and run_id[0].isalnum() and set(run_id) <= ID_CHARS:
+    row.append(("run_id", text(run_id)))
 if runner:
-    row["runner"] = runner
+    row.append(("runner", text(runner)))
 if mode:
-    row["mode"] = mode
-row["pid"] = int(pid)
+    row.append(("mode", text(mode)))
+row.append(("pid", str(int(pid))))
 if event == "end":
     if status:
-        row["status"] = status
-    if code.isdigit():
-        row["exit_code"] = int(code)
-    if started.isdigit():
-        row["duration_ms"] = max(0, ms - int(started))
+        row.append(("status", text(status)))
+    if code.isascii() and code.isdigit():
+        row.append(("exit_code", str(int(code))))
+    if started.isascii() and started.isdigit():
+        row.append(("duration_ms", str(max(0, ms - int(started)))))
+line = "{" + ",".join(text(k) + ":" + v for k, v in row) + "}\n"
 
 def plain(fd):
     st = os.fstat(fd)
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+    return (st.st_mode & 0o170000) == 0o100000 and st.st_nlink == 1  # S_ISREG, one link
 
 def opened():
     try:
@@ -239,7 +268,7 @@ try:
             fd = opened()
             size = os.fstat(fd).st_size
         data = (b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b"")
-        data += (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
+        data += line.encode("utf-8")
         while data:
             data = data[os.write(fd, data):]
     finally:
