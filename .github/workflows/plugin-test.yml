@@ -157,7 +157,7 @@ jobs:
       # broken down by file afterwards, not only by the 30 slowest tests.
       #
       # On a pull request the macOS leg runs only the tests that can come out
-      # differently on a Mac: 5,589 of 31,700 on 2026-12-12, about 35% of the
+      # differently on a Mac: 5,694 of 31,700 on 2026-12-12, about 35% of the
       # summed per-test time; with collection and worker start-up the leg took
       # about 45% of main's (22 min). .github/scripts/macos_pr_tests.py says
       # which and why. Both Ubuntu legs
