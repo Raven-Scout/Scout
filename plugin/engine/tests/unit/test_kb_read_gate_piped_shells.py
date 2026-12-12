@@ -93,6 +93,28 @@ _OCTAL = r"\143\141\164\040\156\056\155\144\040\076\046\062\n"
         # ... from each folder a refused `cd` may have left the shell in
         "cd knowledge-base/projects; cd /nonexistent 2>/dev/null; x=$(printf 'cat n.md' | sh)",
         "cd knowledge-base/projects; cd /nonexistent 2>/dev/null; printf 'cat n.md' | (true; sh)",
+        # ... and for the code `sh -c`, `eval` and `emulate` run (round 2 of #1034's review)
+        "cd knowledge-base/projects && printf 'cat n.md\\n' | sh -c 'sh'",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' | eval sh",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' | eval 'true; sh'",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' | { true; eval sh; }",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' | (true; sh -c 'sh')",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' | emulate sh -c sh",
+        "printf 'cat n.md\\n' | (cd k*/p* && sh -c sh)",
+        "printf 'cat n.md\\n' | (cd k*/p* && eval sh)",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' > >(sh -c sh)",
+        "cd knowledge-base/projects && eval \"printf 'cat n.md' | sh\"",
+        # a line break (a blank or comment line too) after `|`: the next line is the pipe's reader
+        "printf 'cat k*/p*/n.md\\n' |\nsh",
+        f"cd knowledge-base/projects; printf '{_OCTAL}' |\nsh",
+        "printf 'cat k*/p*/n.md\\n' |\n\nsh",
+        "printf 'cat k*/p*/n.md\\n' | # then\nsh",
+        "printf 'cat k*/p*/n.md\\n' |\nsh -s",
+        "printf 'cat k*/p*/n.md\\n' |\n    bash",
+        "printf 'cat k*/p*/n.md\\n' |&\nsh",
+        "printf 'cat k*/p*/n.md\\n' |\n(true; sh)",
+        "cd knowledge-base/projects && printf 'cat n.md\\n' |\nsh",
+        "printf 'knowledge-base/top.md\\n' |\nxargs cat",
     ],
 )
 def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> None:
@@ -129,7 +151,43 @@ def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> 
         'cd docs && git log | while read l; do echo "$l"; done',
         "f() { cat a.md; }; cd docs && f",
         "cd docs && printf 'ls\\n' | sh",
+        "cd docs && eval 'cat a.md'",
+        "cd docs && sh -c 'cat a.md'",
+        "cd docs && printf 'cat a.md\\n' | sh -c sh",
+        "echo 'ls docs' |\nsh",
+        "git log |\n  head -3",
+        "ls docs &&\n  cat docs/a.md",
+        "cd docs &&\ncat a.md",
     ],
 )
 def test_a_harmless_pipe_is_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
+
+
+def test_nested_substitutions_after_refused_cds_are_walked_once_each(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each body is walked once, from every folder the shell may be in at once, not once per folder per level:
+    4 levels of `$(…)` after 3 refused `cd`s each took 14 s (and 5 levels minutes) when every level walked its
+    body again from each folder."""
+    import time
+
+    from scout.kb import live_run
+
+    cds = "".join(f"cd /nonexistent{i} 2>/dev/null; " for i in range(3))
+
+    def nest(n: int) -> str:
+        return "true" if n == 0 else f'{cds}x=$({nest(n - 1)}); echo "$x"'
+
+    walk = live_run._run_escape_walk
+    walks = []
+
+    def counted(*args, **kwargs):
+        walks.append(1)
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(live_run, "_run_escape_walk", counted)
+    start = time.monotonic()
+    assert _run(home, nest(4)) is None
+    assert time.monotonic() - start < 1.0
+    assert len(walks) <= 10  # one per level and the command's own, not 4 ** 4
