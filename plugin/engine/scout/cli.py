@@ -9345,8 +9345,8 @@ def delegate_write_refusal(argv: list[str], env: Mapping[str, str]) -> str | Non
 
     None for any other reader. Only the commands in ``_DELEGATE_COMMANDS`` (and
     the ``hook`` group) pass, and ``--help`` right after the command words
-    (``scoutctl kb share --help``), where it can't be another option's value;
-    anything else, a bare group included, is refused. ``-h`` isn't help here:
+    (``scoutctl kb share --help``), where it can't be another option's value,
+    and a bare ``scoutctl --version``; anything else, a bare group included, is refused. ``-h`` isn't help here:
     on some commands it is ``--hours``.
     """
     from scout.kb.reader import delegate_id, resolve_reader
@@ -9360,6 +9360,8 @@ def delegate_write_refusal(argv: list[str], env: Mapping[str, str]) -> str | Non
             break
         words.append(arg)
     if argv[len(words) : len(words) + 1] == ["--help"]:
+        return None
+    if argv == ["--version"]:  # the root option, like `scoutctl version`
         return None
     if words and (words[0] in _DELEGATE_GROUPS or tuple(words[:1]) in _DELEGATE_COMMANDS):
         return None

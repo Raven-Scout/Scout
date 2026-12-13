@@ -642,6 +642,7 @@ def test_pre_session_data_for_a_delegate_has_no_private_path(tmp_path: Path, mon
         ["bootstrap", "doctor", "--json"],
         ["hook", "kb-read-gate"],
         ["version"],
+        ["--version"],
         ["--help"],
         ["action-items", "--help"],
         ["action-items", "mark-done", "--help"],
@@ -691,3 +692,16 @@ def test_main_refuses_a_delegate_write_with_exit_3(
         cli.main()
     assert exc.value.code == 3
     assert "delegate" in capsys.readouterr().err
+
+
+def test_main_lets_a_delegate_print_the_version(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scout import __version__
+
+    monkeypatch.setenv("SCOUT_READER", NORMAL_ONLY)
+    monkeypatch.setattr("sys.argv", ["scoutctl", "--version"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code in (0, None)
+    assert capsys.readouterr().out.strip() == __version__
