@@ -707,13 +707,13 @@ def cli_check_continuity(
 
     Counts the unique open `[#TAG]` rows in today's file plus the working
     backlog.md against the latest earlier daily file plus the committed
-    backlog, less the rows closed today, those auto-archived today and those
-    dropped on the user's committed `//==<<` directive (recorded as a
-    `- Dropped [#TAG] — <the directive>` line in today's Run notes), and lists the ids open before but not now, for the
-    dropoff audit. Run it before committing. Exit codes: 0 = the count holds,
-    1 = it dropped (expand the collapsed items), 2 = cannot check.
+    backlog, less the rows closed today (open before, checked today) and
+    those auto-archived today, and
+    lists the ids open before but not now, for the dropoff audit. Run it
+    before committing. Exit codes: 0 = the count holds, 1 = it dropped
+    (expand the collapsed items), 2 = cannot check.
     """
-    from scout.action_items.continuity import DROP_FORMAT, ContinuityError, check_continuity
+    from scout.action_items.continuity import ContinuityError, check_continuity
 
     name = "check-continuity"
     day = _check_day(name, date, data_dir)
@@ -730,22 +730,12 @@ def cli_check_continuity(
         sys.stdout.write(f"{name}: no earlier daily file to compare with\n")
     else:
         verdict = "dropped" if result.dropped else "holds"
-        on_directive = f", {result.dropped_today} dropped on a directive" if result.dropped_today else ""
         sys.stdout.write(
             f"{name}: open rows {result.prev_open} ({result.previous}) → {result.today_open} today, "
-            f"{result.closed_today} closed, {result.archived_today} auto-archived{on_directive}: the count {verdict}\n"
+            f"{result.closed_today} closed, {result.archived_today} auto-archived: the count {verdict}\n"
         )
         if result.dropped:
-            sys.stdout.write(
-                "Items were collapsed: expand them back into individual rows before committing. Only an item the "
-                "user dropped with a `//==<<` directive they committed is not counted, and only once this run's "
-                f"🪵 Run notes entry records it as `{DROP_FORMAT}`.\n"
-            )
-        if result.unproven_drops:
-            sys.stdout.write(
-                "Recorded as dropped, but no `//==<<` directive of the user's on it is in git since the earlier file, "
-                "so the drop doesn't count: " + " ".join(result.unproven_drops) + "\n"
-            )
+            sys.stdout.write("Items were collapsed: expand them back into individual rows before committing.\n")
         if result.missing:
             sys.stdout.write("Open before, not open now (account for each): " + " ".join(result.missing) + "\n")
     if result.dropped:

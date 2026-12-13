@@ -12,7 +12,6 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -97,68 +96,31 @@ def test_closed_and_auto_archived_rows_account_for_the_drop(vault: Path) -> None
 RUN_NOTES = "\n## 🪵 Run notes & connector availability\n\n- **2026-04-18 07:40 UTC** (morning-briefing) — ok\n"
 
 
-DROPPED_CCC3 = "  - Dropped [#CCC3] — drop this, not needed\n"
-
-
-def _directive(vault: Path, tag: str, subject: str) -> None:
-    """Commit a `//==<<` line under ``tag``'s row in the earlier daily file, with ``subject``."""
+def test_a_carried_closure_excuses_no_drop(vault: Path) -> None:
+    """Only a task open before and ticked today is closed today: a ✅ row carried from an earlier day, or ticked
+    twice, closes nothing more (#931)."""
     prev = vault / "action-items" / f"action-items-{PREV}.md"
-    row = f"- [ ] [#{tag}] **task {tag}** body\n"
-    lines = "  - Alex asked about it Monday\n  - //==<< drop this, not needed >>==//\n"
-    prev.write_text(prev.read_text(encoding="utf-8").replace(row, row + lines), encoding="utf-8")
-    _git(vault, "commit", "-q", "-am", subject)
-
-
-def test_a_recorded_drop_without_the_users_directive_in_git_counts_for_nothing(vault: Path) -> None:
-    """The Run notes line is the run's record, not the proof: a run can't pass by writing it."""
-    _today(vault, _rows("AAA1", "BBB2"))
-    code, out = _check(vault)
-    assert code == 1 and "a `//==<<` directive they committed" in out
-    _today(vault, _rows("AAA1", "BBB2") + RUN_NOTES + DROPPED_CCC3)
-    code, out = _check(vault)
-    assert code == 1
-    assert (
-        "no `//==<<` directive of the user's on it is in git since the earlier file, so the drop doesn't count: CCC3"
-        in out
-    )
-    assert json.loads(_check(vault, "--json")[1])["unproven_drops"] == ["CCC3"]
-
-
-def test_a_drop_counts_with_the_users_committed_directive_on_that_task(vault: Path) -> None:
-    _today(vault, _rows("AAA1", "BBB2") + RUN_NOTES + DROPPED_CCC3)
-    _directive(vault, "BBB2", "notes")  # the owner's directive, but on another task
-    assert _check(vault)[0] == 1
-    _directive(vault, "CCC3", "notes from the phone")
-    code, out = _check(vault)
-    assert code == 0, out
-    assert "0 auto-archived, 1 dropped on a directive: the count holds" in out
-    assert out.rstrip().endswith("Open before, not open now (account for each): CCC3")
-
-
-def test_a_directive_a_run_committed_is_not_the_users(vault: Path) -> None:
-    """A run's marker line never counts, even when the owner later adds the same text under another task."""
-    _today(vault, _rows("AAA1", "BBB2") + RUN_NOTES + DROPPED_CCC3)
-    _directive(vault, "CCC3", "consolidation [2026-04-18 12:00]: carry the list")
-    _directive(vault, "BBB2", "notes")
-    code, out = _check(vault)
-    assert code == 1 and "drop doesn't count: CCC3" in out
-
-
-def test_the_run_commit_ledger_outranks_an_owner_looking_subject(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from scout.changes import scan
-
-    _today(vault, _rows("AAA1", "BBB2") + RUN_NOTES + DROPPED_CCC3)
-    _directive(vault, "CCC3", "notes")
-    monkeypatch.setattr(scan._Runs, "get", lambda self, sha: SimpleNamespace(by="run", mode="consolidation"))
-    assert _check(vault)[0] == 1
-
-
-def test_a_drop_line_counts_only_for_a_vanished_tag_in_run_notes(vault: Path) -> None:
-    drops = "  - Dropped [#AAA1] — still open, so it accounts for nothing\n"
-    _today(vault, "- Dropped [#CCC3] — above the run notes, not a record\n" + _rows("AAA1", "BBB2") + RUN_NOTES + drops)
+    prev.write_text(_rows("AAA1", "BBB2", "CCC3", done=("OLD9",)), encoding="utf-8")
+    _today(vault, _rows("AAA1", "BBB2", done=("OLD9", "NEW5")))
     code, out = _check(vault, "--json")
     assert code == 1
-    assert json.loads(out)["dropped_today"] == 0
+    got = json.loads(out)
+    assert got["closed_today"] == 0 and got["missing"] == ["CCC3"] and got["dropped"] is True
+    _today(vault, _rows("AAA1", done=("OLD9", "BBB2", "BBB2", "CCC3")))
+    got = json.loads(_check(vault, "--json")[1])
+    assert got["closed_today"] == 2 and got["dropped"] is False
+
+
+def test_a_drop_is_a_closure_and_nothing_else_excuses_one(vault: Path) -> None:
+    """A line a run writes about a drop is no closure: the user's drop is ticked into ✅ Recently Completed."""
+    _today(vault, _rows("AAA1", "BBB2") + RUN_NOTES + "  - Dropped [#CCC3] — Alex: //==<< drop this, not needed\n")
+    code, out = _check(vault, "--json")
+    assert code == 1
+    assert "dropped_today" not in json.loads(out)
+    _today(vault, _rows("AAA1", "BBB2", done=("CCC3",)) + RUN_NOTES)
+    code, out = _check(vault)
+    assert code == 0, out
+    assert "1 closed, 0 auto-archived: the count holds" in out
 
 
 def test_the_committed_backlog_counts_before_and_the_working_one_now(vault: Path) -> None:
