@@ -180,6 +180,11 @@ nonisolated enum HealthPlainWords {
                                       line: "Scout couldn't confirm that tool keeps your notes private. Claude can find out why.",
                                       offer: .fixWithClaude),
 
+        // Scout's instructions, against the version Scout tests (#929).
+        "brain.drift": Form(title: "Much of what your runs follow was changed in place, so Scout's tests don't cover it",
+                            line: "Runs still work and keep those changes. Claude can sort them into rules to keep and ones to drop.",
+                            offer: .fixWithClaude),
+
         // Scout's record of its own changes.
         "changes.shallow_vault": Form(title: "Scout can't read the full history of your notes folder, so it can't list or undo its own changes",
                                       line: "Claude can fetch the missing history.", offer: .fixWithClaude),

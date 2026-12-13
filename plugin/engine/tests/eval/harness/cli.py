@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .build import EVAL_ROOT, build_vault
+from .build import EVAL_ROOT, build_vault, parse_brain_files
 
 if TYPE_CHECKING:
     from .scenario import Scenario
@@ -46,7 +46,12 @@ def _cmd_build(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
-    print(build_vault(Path(args.dest).resolve(), today=today, scenario_dir=scenario))
+    try:
+        brain_files = parse_brain_files(args.brain_file)
+    except ValueError as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print(build_vault(Path(args.dest).resolve(), today=today, scenario_dir=scenario, brain_files=brain_files))
     return 0
 
 
@@ -64,7 +69,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         scenarios = [load_scenario(n) for n in args.scenarios]
         plan = session_plan(scenarios, reps=args.reps, opus=args.opus, many=args.many)
-    except (FileNotFoundError, PlanRefused) as exc:
+        brain_files = parse_brain_files(args.brain_file)
+    except (FileNotFoundError, PlanRefused, ValueError) as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
     weekday_only = [s.name for s in scenarios if s.weekdays_only]
@@ -80,6 +86,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
         return 2
     print(plan.describe())
+    if brain_files:
+        named = ", ".join(f"{name} from {path}" for name, path in sorted(brain_files.items()))
+        print(f"Brain: {named}, in place of the assembled one (results are labelled 'brain').")
     if not args.yes:
         input("Press Enter to start, Ctrl-C to cancel: ")
     results_root = Path(args.results).resolve()
@@ -96,6 +105,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                         model=plan.model,
                         results_root=results_root,
                         real_claude=real_claude,
+                        arm="brain" if brain_files else "head",
+                        brain_files=brain_files or None,
                     )
                 )
     except LoginRequired as exc:
@@ -685,6 +696,12 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("dest", help="an empty or missing directory")
     build.add_argument("--scenario", help="overlay a scenario from tests/eval/scenarios/")
     build.add_argument("--today", help="render dates as if today were YYYY-MM-DD")
+    build.add_argument(
+        "--brain-file",
+        action="append",
+        help="run against this brain file instead of the assembled one: PATH (named SKILL.md etc.) or NAME=PATH; "
+        "repeatable. Its BASE_DIR vault is rewritten to the fixture's",
+    )
     build.set_defaults(func=_cmd_build)
     run = sub.add_parser("run", help="run scenarios as real sessions on your Claude login (prints the plan first)")
     run.add_argument("scenarios", nargs="+", help="scenario names from tests/eval/scenarios/")
@@ -696,6 +713,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
     run.add_argument("--results", default=str(REPO_ROOT / ".eval-results"), help="where result dirs go")
     run.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
+    run.add_argument(
+        "--brain-file",
+        action="append",
+        help="run against this brain file instead of the assembled one: PATH (named SKILL.md etc.) or NAME=PATH; "
+        "repeatable. Its BASE_DIR vault is rewritten to the fixture's",
+    )
     run.set_defaults(func=_cmd_run)
     cmp = sub.add_parser("compare", help="score the working tree against a base ref (reuses cached base samples)")
     cmp.add_argument("scenarios", nargs="+", help="scenario names from tests/eval/scenarios/")
