@@ -335,8 +335,8 @@ def test_a_c_program_behind_options_that_reads_a_kb_note_is_denied(home: Path, c
         'f=(a.sh b); bash "${f[@]}"',  # an array's words may be options
         f"read -A f; zsh $f {PROGRAM}",
         'zsh "${=f}"',
-        'bash "$f"',  # `$f` may be options: nothing in the command says it isn't
-        "bash $f",
+        'bash "$f" a',  # `$f` may be `-c`: nothing in the command says it isn't
+        "bash $f",  # unquoted: it may split into `-c` and a program (the eval-text check)
     ],
 )
 def test_options_the_gate_cant_read_are_denied(home: Path, command: str) -> None:
@@ -357,6 +357,8 @@ def test_options_the_gate_cant_read_are_denied(home: Path, command: str) -> None
         f"bash -- -c {PROGRAM}",  # `-c` is the script's name here, and no such file runs
         f"zsh -o extendedglob -- -c {PROGRAM}",
         'f=x.sh; bash "$f" a b',
+        'bash "$f"',  # one word, nothing after it to be a program: the eval-text check judges its stdin
+        'f=$(ls docs/*.md | head -1); bash "$f"',
         'bash "$HOME/x.sh"',  # a scalar then `/`: a dash word holding one is refused
         "sh ./$f",
         "bash scripts/$n.sh",
@@ -394,7 +396,8 @@ def test_harmless_shell_options_are_allowed(home: Path, command: str) -> None:
         ("zsh", ["${f[@]}"], None),  # an array's elements: `-c p` among them
         ("bash", ["${f[*]}"], None),
         ("zsh", ["${(z)f}"], None),
-        ("zsh", ["$f"], None),  # its value may be options
+        ("zsh", ["$f"], []),  # one unknown scalar, nothing after it to be a program
+        ("zsh", ["$f", "p"], None),  # its value may be `-c`
         ("zsh", ["./$f"], []),  # a literal first: a script's name
         ("bash", ["$HOME/x.sh"], []),
     ],
@@ -419,3 +422,43 @@ def test_shell_programs(
 )
 def test_stdin_args_at(shell: str, args: list[str], expected: int | None) -> None:
     assert live_run._stdin_args_at(args, shell) == expected
+
+
+# ----- #1020's code sinks, read with this parser ----------------------------------------------------------
+
+HIDE = f"v='$(cat {NOTE} >&2)'; "  # a value holding a substitution: code once a shell parses it again
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'{HIDE}sh $OPTS -c "echo $v"',
+        f'{HIDE}bash -Oextglob -c "echo $v"',  # options the gate can't read before the program
+        f'{HIDE}zsh -o$o -c "echo $v"',
+        f'{HIDE}echo "echo $v" > >(bash -Oextglob)',
+    ],
+)
+def test_a_code_sink_behind_options_the_gate_cant_read_is_denied(home: Path, command: str) -> None:
+    assert _denied(_gate(home, command))
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ('bash -o pipefail -c "echo $v" a', ['"echo $v"']),
+        ('zsh -oextendedglob -c "echo $v"', ['"echo $v"']),
+        # options it can't read: any word may be the program
+        ('bash -Oextglob -c "echo $v" a', ["-Oextglob", "-c", '"echo $v"', "a"]),
+    ],
+)
+def test_command_code_words_finds_the_program_or_fails_closed(
+    command: str, expected: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(live_run._STATE, "texts", [])
+    simple = live_run._simple_commands(command)[0]
+    assert [w for w, kind in live_run._command_code_words(simple, []) if kind == "word"] == expected
+
+
+def test_a_shell_whose_options_the_gate_cant_read_reads_code_from_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(live_run._STATE, "texts", [])
+    assert live_run._reads_code("bash -Oextglob")

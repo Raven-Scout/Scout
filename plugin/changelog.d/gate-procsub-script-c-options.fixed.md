@@ -21,8 +21,9 @@
     options as each shell does (zsh takes the rest of `-oNAME` as the name; bash and dash take the next word
     for each `o`/`O`; `sh` and `ksh` both ways), and refuses the call when a word before the program holds an
     expansion it can't fill in (`-o$o`, `--${o}glob`, a backquote or `$(…)`), or when the word in its script's
-    place holds one that may expand to options: an unknown `$f`, an array's or the arguments' words (`f=(-c
-    …); zsh $f[@]`, `${f:-x}`, `${(Q)f}`, `set -- -c …; zsh "$@"`), zsh's splitting forms (`$=x`, `${(s:,:)x}`)
+    place holds one that may expand to options: an unknown `$f` with words after it, an array's or the
+    arguments' words (`f=(-c …); zsh $f[@]`, `${f:-x}`, `${(Q)f}`, `set -- -c …; zsh "$@"`), zsh's splitting
+    forms (`$=x`, `${(s:,:)x}`)
     or a command substitution's output (`zsh $(printf -- '-c …')`). A script word that starts with a literal
     (`./$f`) or a variable and a `/` (`"$HOME/x.sh"`) is still read as a script, a variable the command set is
     read with its values (`f=x.sh; bash "$f"`, `o=extendedglob; zsh -o$o -c 'echo hi'` stay allowed), and so is
