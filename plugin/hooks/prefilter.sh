@@ -189,8 +189,8 @@ bash_pattern() {
     alt '[Aa][Gg][Ee][Nn][Tt][Ss]/'
     alt 'inbox([[:space:]]|\\[nt])+(pull|apply|revert|sync|review)'
 
-    # -- A shell that runs a quoted program or its stdin.
-    alt "$word"'((ba|z|da|k)?sh|eval|source)([^A-Za-z0-9_.-]|$)'
+    # -- A shell that runs a quoted program or its stdin, by a versioned name too (`bash5`, `zsh-5.9`).
+    alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)([^A-Za-z0-9_.-]|$)'
 
     # -- git forms that reach the hooks another way.
     alt 'cd [^;&|]*\.git'
@@ -293,6 +293,9 @@ case_pattern() {
     word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
     alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
     alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
+    #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
+    alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
     alt "$word"'scoutctl kb .*(xargs|while |mapfile|readarray)'
     alt '(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb '
     alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'
@@ -300,7 +303,7 @@ case_pattern() {
     alt "$word"'ls[^;&|]* -[A-Za-z]*R'
     alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
     alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
-    alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
     alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'

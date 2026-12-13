@@ -5,6 +5,19 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.35] - 2026-12-13
+
+### Added
+- **The Health panel words the engine's new `brain.drift` finding** (#929): when much of what scheduled runs follow was changed in place rather than assembled from Scout's tested instructions, the card says so plainly and offers to fix it with Claude.
+
+### Changed
+- **Health sorts what it finds by what it asks of you.** The Health page groups problems under "Scout
+  isn't working", "Waiting for you", "Quick fixes", "Stopped by Scout's safety checks" and "For your
+  information", from the engine's new groups, and an item's button opens the screen that fixes it.
+  Settings ▸ Engine no longer lists the doctor's raw messages: it shows one line about Scout's health and
+  an "Open Health" button. A card's title is always in plain words; the engine's own text is under
+  Technical details.
+
 ## [0.18.34] - 2026-12-11
 
 ### Fixed

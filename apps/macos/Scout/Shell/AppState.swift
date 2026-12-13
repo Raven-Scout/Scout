@@ -23,6 +23,8 @@ final class AppState: ObservableObject {
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
+    /// A schedule something asked the Schedules page to open (`openSchedule(slot:)`); the page clears it.
+    @Published var pendingScheduleSlot: String? = nil
     /// The sign-in sheet over the main window (#894): the health banner, the Health page, a failed run and
     /// the login notification open it through `requestClaudeSignIn(_:)`.
     @Published var showsClaudeSignIn = false
@@ -1587,6 +1589,19 @@ final class AppState: ObservableObject {
     func openRun(id: Run.ID) {
         requestedSidebar = .health
         pendingRunToOpen = id
+        showMainWindow()
+    }
+
+    /// Front the main window on Health: Settings ▸ Engine's "Open Health".
+    func openHealth() {
+        requestedSidebar = .health
+        showMainWindow()
+    }
+
+    /// The schedule editor, open on `slot`: a Health card's "Edit schedule".
+    func openSchedule(slot: String) {
+        pendingScheduleSlot = slot
+        requestedSidebar = .schedules
         showMainWindow()
     }
 

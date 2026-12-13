@@ -370,9 +370,19 @@ def test_a_read_inside_a_linked_folder_is_allowed(logical: Path) -> None:
 def test_an_unplaced_cd_makes_a_later_relative_read_unresolved(home: Path) -> None:
     from tests.unit.test_kb_read_gate_expansions import _events
 
-    assert _gate(home, "pushd docs >/dev/null; pushd >/dev/null; cat a.md") is None  # recorded, not denied
+    # A name no KB path ends with: recorded, not denied (one a KB note has may be that note: kb_tail).
+    assert _gate(home, 'cd "$(echo docs)"; cat list.txt') is None
     (row,) = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
     assert row["payload"]["categories"] == ["command_output"]
+
+
+def test_a_bare_pushd_swaps_with_the_stacks_top(home: Path) -> None:
+    from tests.unit.test_kb_read_gate_expansions import _events
+
+    # Back in the session's folder, with docs on the stack: a.md there is no KB note.
+    assert _gate(home, "pushd docs >/dev/null; pushd >/dev/null; cat a.md") is None
+    assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert _denied(_gate(home, "pushd knowledge-base >/dev/null; pushd >/dev/null; popd >/dev/null; cat a.md"))
 
 
 def test_data_heredoc_bodies_are_not_walked_as_commands(home: Path) -> None:

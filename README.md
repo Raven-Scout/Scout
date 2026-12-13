@@ -479,7 +479,10 @@ because they spend model usage. `release.sh prepare` prints each step.
    without starting a session.
 2. **Agent-behaviour eval (a reminder, not a gate).** `plugin/scripts/eval.sh run <scenarios>`, or
    `plugin/scripts/eval.sh compare <scenarios> --base <last tag>` when `plugin/phases/` changed. Paste the summary
-   into the release PR.
+   into the release PR. On a minor release (`X.Y.0`), also re-baseline: `plugin/scripts/eval.sh baseline record
+   --many` writes `plugin/engine/tests/eval/baselines/vX.Y.json` and compares it with the previous minor release's.
+   Commit the file and paste the comparison into the release PR. See
+   [`plugin/engine/tests/eval/README.md`](plugin/engine/tests/eval/README.md).
 3. **Headless self-update rehearsal (not a gate).** `scripts/e2e/self-update/run.sh --from <last tag> --to
    release/vX.Y.Z` in a throwaway Linux container, or the manual **e2e-self-update** workflow. The release PR has a
    checkbox for it. See [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).

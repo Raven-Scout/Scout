@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from scout.errors import ConfigError
+from scout.kb import note_index
 from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import HEADING_RE, PropertyGraph, build_property_graph, layer_of
 from scout.kb.lint_config import glob_match
@@ -531,6 +532,10 @@ class FilesBackend:
             rel = normalize_rel(self._vault, path)
         except ValueError:
             return []
+        if self._prop_graph is None:  # a graph already built answers at no cost
+            indexed = note_index.backlinks(self._vault.resolve(), self._reader, rel)
+            if indexed is not None:
+                return indexed
         pg = self._ensure_property_graph()
         if rel not in pg.nodes:
             return []

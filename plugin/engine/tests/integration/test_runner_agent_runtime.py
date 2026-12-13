@@ -436,6 +436,7 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
         for noise in (
             "_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE",
             "SCOUT_AGENT_RUNTIME_FALLBACK", "SCOUT_RUN_LOG",
+            "SCOUT_RUN_ID",  # minted per run (#941)
         ):  # fmt: skip
             env.pop(noise, None)
         env.pop("CLAUDE_OUT")
