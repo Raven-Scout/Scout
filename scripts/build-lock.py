@@ -41,10 +41,11 @@ When the helper holds the flock and finds ``.build-lock`` already there:
    so its writer is gone (killed before it could clean up).
 2. Anything else (an old-style ``mkdir`` holder, owner unknown): it is taken
    over only if it is at least ``--legacy-grace`` seconds old (default 60) AND
-   no running process other than this one and its ancestors has the legacy path
-   in its command line. Every old-style holder and waiter does (the ``mkdir``
-   and ``rmdir`` sit in its shell command), so no such process means nobody is
-   left to remove it. As a backstop it is also taken over once it is older
+   no running shell other than this one's ancestors has the legacy path in its
+   command line. Every old-style holder and waiter is such a shell (the
+   ``mkdir`` and ``rmdir`` sit in its ``sh -c``/``zsh -c`` command), so none
+   left means nobody is left to remove it. Other processes that merely quote
+   the path (an agent's prompt) don't count. As a backstop it is also taken over once it is older
    than ``--legacy-max-age`` seconds (default 10800 = 3 h; 0 turns it off),
    which covers a dead holder whose waiters are still spinning.
    Otherwise it waits, re-checking every poll.
@@ -198,8 +199,21 @@ def mention_patterns(path: Path) -> list[re.Pattern[str]]:
     return [re.compile(re.escape(s) + r"(?![\w.-])") for s in spellings]
 
 
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"})
+
+
+def _is_shell(command: str) -> bool:
+    first = command.split(None, 1)[0] if command.strip() else ""
+    return os.path.basename(first).lstrip("-") in SHELLS
+
+
 def processes_mentioning(path: Path) -> list[int]:
-    """PIDs (other than us and our ancestors) whose command line names `path`."""
+    """Shell PIDs (other than us and our ancestors) whose command line names `path`.
+
+    Only shells count: an old-style holder or waiter is always a shell running
+    the `mkdir`/`rmdir` line, while other long-lived processes (an agent whose
+    prompt quotes the path, say) would otherwise keep a dead lock alive.
+    """
     try:
         res = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
@@ -224,7 +238,7 @@ def processes_mentioning(path: Path) -> list[int]:
         mine.add(pid)
         pid = parents.get(pid, 0)
     pats = mention_patterns(path)
-    return [p for p, cmd in commands.items() if p not in mine and any(r.search(cmd) for r in pats)]
+    return [p for p, cmd in commands.items() if p not in mine and _is_shell(cmd) and any(r.search(cmd) for r in pats)]
 
 
 class Legacy:

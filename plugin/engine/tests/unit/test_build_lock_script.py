@@ -333,3 +333,20 @@ def test_usage_errors(env: dict[str, str]) -> None:
     assert "after --" in res.stderr
     missing = _run(env, "--", "/nonexistent/command-xyz")
     assert missing.returncode == 127
+
+
+def test_only_shells_naming_the_legacy_path_count_as_owners(
+    lock_dir: Path, env: dict[str, str], procs: list[subprocess.Popen[str]]
+) -> None:
+    legacy = lock_dir / ".build-lock"
+    legacy.mkdir()
+    old = time.time() - 120
+    os.utime(legacy, (old, old))
+    # Not a shell: e.g. an agent process whose prompt quotes the path.
+    quoter = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(legacy)], start_new_session=True, text=True
+    )
+    procs.append(quoter)
+    res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
+    assert res.returncode == 0, res.stderr
+    assert "no running process names it" in res.stderr
