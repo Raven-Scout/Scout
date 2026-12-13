@@ -14,10 +14,10 @@ SUMMARY_MAX = 120
 CHANGE_KINDS = frozenset({"brain-edit", "driver", "phase", "kb-structure", "wishlist-done", "upgrade", "rollback"})
 WHY_TYPES = frozenset({"pattern", "owner-ask", "wishlist", "research", "verdict", "unknown"})
 # ``run``: a Scout run whose mode names no other lane (manual, respond, a custom slot); see scout.changes.run_commits.
-# "inbox" (scout.changes.scan.INBOX_PREFIX) is never written to a row; it is read, so a row from a later engine that
-# did write one still parses.
+# "agent_accepted" (a delegate-inbox commit, scout.changes.scan.INBOX_PREFIX) is never written to a row; it is
+# read, so a row from a later engine that did write one still parses. (An engine older than it drops such a row.)
 LANES = frozenset(
-    {"briefing", "consolidation", "dreaming", "research", "work", "run", "interactive", "update", "inbox"}
+    {"briefing", "consolidation", "dreaming", "research", "work", "run", "interactive", "update", "agent_accepted"}
 )
 OWNER_KINDS = frozenset({"session-reliance", "app-edit", "inline-comment", "approval", "verdict-wrong"})
 RUN_KINDS = frozenset({"dm-reply", "dm-reaction", "dm-sent", "red-carried", "recurrence", "owner-away"})

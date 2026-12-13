@@ -28,8 +28,10 @@ A ``delegate:<id>`` reader (#550 §4.1) sees only the paths ``visible_to``
 shows it, and a commit subject only when every path the commit touched is one
 of them: a run's subject summarises what it did, hidden notes included, so
 the subject of a commit that also touched a hidden path reads
-:data:`WITHHELD_SUBJECT`. A shallow-clone boundary commit, whose paths are
-unknown, is left out for a delegate.
+:data:`WITHHELD_SUBJECT`. A delegate-inbox commit (``inbox: …``) reads
+:data:`INBOX_SUBJECT`: never the proposal or the owner's decision. A
+shallow-clone boundary commit, whose paths are unknown, is left out for a
+delegate.
 
 Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 ``scout/kb/read.py`` from growing further.
@@ -205,6 +207,11 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 
 
 WITHHELD_SUBJECT = "(subject withheld)"
+# What any reader but a full one sees for a delegate-inbox commit ("inbox: …"; scout.changes.scan.INBOX_PREFIX):
+# its subject names the proposal and the owner's decision on it, which no agent learns (delegate inbox Phase 0,
+# H7; #1039 D7). Its visible paths are listed as for any commit.
+INBOX_SUBJECT = "edited"
+_INBOX_PREFIX = "inbox:"
 
 
 def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]:
@@ -278,6 +285,8 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
                 continue
             shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
             subject = commit.subject if shown else WITHHELD_SUBJECT
+            if not full and commit.subject.startswith(_INBOX_PREFIX):
+                subject = INBOX_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
             yield Commit(
                 sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date

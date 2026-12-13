@@ -14,7 +14,9 @@ are listed too, while still within a week, so the owner can reject one.
   - a comment through ``add_comment``, author ``delegate-<id>``, with apply's checks (today's file, seen in the
     delegate's mirror, still visible to it, a plain committed file), in one commit; ``inbox revert`` undoes it;
   - an observation as ``knowledge-base/from-agents/<id>/<ULID>.md``: frontmatter from ``yaml.safe_dump``
-    (``title``, ``source: delegate:<id>``, ``visibility: private``, ``accepted_at``, ``agent_source``), a line
+    (a neutral ``title: Observation <ULID>``, ``source: delegate:<id>``, ``visibility: private``,
+    ``accepted_at``, the agent's ``about`` and ``agent_source``; never ``about`` as the title, which would make
+    it a private term), a line
     saying whose text it is, and the text as a block quote, in one commit. It stays private and hidden from
     every delegate, its author included (``Label.delegate_source``). ``inbox revert`` removes it while
     unchanged.
@@ -372,12 +374,18 @@ def _dump(fm: Mapping[str, Any]) -> str:
 
 def _note_text(proposal: dp.Proposal, at: str) -> str:
     body = proposal.body
+    # A neutral title, and the agent's ``about`` under its own key (Phase 0 H10): a private note's title is a
+    # private search term (scout.kb.outbound.note_from_text), so an ``about`` there would redact that entity from
+    # every delegate's mirror and refuse outbound text naming it. note_from_text skips the name, aliases and
+    # title of every delegate-source note too, so notes accepted before this keep their bytes, hash and undo.
     fm: dict[str, Any] = {
-        "title": body.get("about") or f"Observation from {proposal.delegate}",
+        "title": f"Observation {proposal.id}",
         "source": f"delegate:{proposal.delegate}",
         "visibility": "private",
         "accepted_at": at,
     }
+    if body.get("about"):
+        fm["about"] = body["about"]
     if "source" in body:
         fm["agent_source"] = body["source"]
     intro = (
@@ -512,7 +520,7 @@ def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
         here = b
     after = "".join([*out, text[here:]])
     try:
-        markup.check_edits(text, start, [(a, b) for a, b, _new in spans], after)
+        markup.check_edits(text, start, spans, after)
     except markup.MarkupError as e:
         raise _refuse(str(e), rel) from e
     return after
@@ -655,7 +663,7 @@ def readers_text(readers: Sequence[str] | None) -> str:
     """Who reads a note, as the owner reads it: you, and each delegate."""
     if readers is None:
         return "unknown (the note can't be read)"
-    return ", ".join(["you", *(f"delegate-{r}" for r in readers)])
+    return ", ".join(["you", "Scout's runs", *(f"delegate-{r}" for r in readers)])
 
 
 def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mapping[str, str] | None = None) -> Decision:
@@ -786,11 +794,21 @@ def audience(vault: Path, rel: str, data: bytes) -> list[str]:
     return [d.id for d in policy.delegates if is_delegate_id(d.id) and visible_to(label, f"delegate:{d.id}", policy)]
 
 
+def _about(fm: Mapping[str, Any], ulid: str) -> str | None:
+    """The agent's ``about`` as accepted note ``ulid`` carries it: its ``about`` key, or, in a note accepted
+    before Phase 0 (H10), its ``title``; never the neutral title Phase 0 writes."""
+    about, title = fm.get("about"), fm.get("title")
+    if isinstance(about, str) or "about" in fm:
+        return about if isinstance(about, str) else None
+    return title if isinstance(title, str) and title != f"Observation {ulid}" else None
+
+
 def _previewed(delegate: str, ulid: str, status: str, data: bytes, body: str) -> Item:
     """A preview of the note's bytes: its body, and the agent's ``about`` and ``source`` as the note carries them
-    (``title`` and ``agent_source``), each shown and checked for look-alikes, as promote publishes all three."""
+    (``about``, or an older note's ``title``, and ``agent_source``), each shown and checked for look-alikes, as
+    promote publishes all three."""
     fm, _body = _split(data.decode("utf-8"))
-    about = fm.get("title") if isinstance(fm.get("title"), str) else None
+    about = _about(fm, ulid)
     source = fm.get("agent_source") if isinstance(fm.get("agent_source"), str) else None
     item = Item(delegate=delegate, ulid=ulid, kind="observation", status=status,
                 proposed=di._stamp(dp.ulid_time(ulid)), made_at="", text=shown(body), sha256=_sha(data),
@@ -1095,9 +1113,26 @@ class TextAudit:
     unreadable: int = 0  # accepted items whose text is gone, changed past reading, or not UTF-8
     by_kind: dict[str, int] = field(default_factory=dict)  # markup kind -> accepted items holding it
     items: list[dict[str, Any]] = field(default_factory=list)  # {delegate, ulid, kind, markup}: flagged ones only
+    # Accepted observations whose title is the agent's ``about`` (accepted before Phase 0, H10): no longer private
+    # terms (scout.kb.outbound.note_from_text skips an agent note's title), and left as they are, hashes and undo
+    # intact. Counted so the owner knows how many the fix reaches.
+    about_titles: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _about_title(vault: Path, entry: Mapping[str, Any], delegate: str, ulid: str) -> int:
+    """1 when accepted observation ``ulid``'s note is titled with its agent's ``about`` (before Phase 0, H10)."""
+    rel = str(entry.get("note"))
+    if not rel.startswith(FROM_AGENTS) or not da._plain(vault, rel):
+        return 0
+    try:
+        fm, _body = _split((vault / rel).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, RepoSyncError):
+        return 0
+    title = fm.get("title")
+    return int(isinstance(title, str) and title not in (f"Observation {ulid}", f"Observation from {delegate}"))
 
 
 def _observation_text(vault: Path, entry: Mapping[str, Any]) -> str | None:
@@ -1110,7 +1145,7 @@ def _observation_text(vault: Path, entry: Mapping[str, Any]) -> str | None:
     except (OSError, UnicodeDecodeError, RepoSyncError):
         return None
     quoted = [line[2:] if line.startswith("> ") else "" for line in body.split("\n") if line.startswith(">")]
-    extra = [v for v in (fm.get("title"), fm.get("agent_source")) if isinstance(v, str)]
+    extra = [v for v in (fm.get("title"), fm.get("about"), fm.get("agent_source")) if isinstance(v, str)]
     return "\n".join([*quoted, *extra])
 
 
@@ -1142,6 +1177,7 @@ def audit_accepted(vault: Path) -> TextAudit:
             if kind == "observation":
                 text = _observation_text(vault, entry)
                 found = None if text is None else markup_in(text)
+                out.about_titles += _about_title(vault, entry, who, ulid)
             elif kind == "comment":
                 before, after = entry.get("before"), entry.get("after")
                 if isinstance(before, list) and isinstance(after, list):

@@ -94,10 +94,12 @@ def lane_of(subject: str, run: RunCommit | None = None) -> str | None:
     with no ledger row, or one an owner worktree vouched for, is classified by its subject prefix: history from
     before the ledger existed, and the owner's own commits.
 
-    ``inbox`` is the delegate inbox's lane (:data:`INBOX_PREFIX`): agent text and agent ops, even once the owner
-    accepted them, never the owner's own engagement. A subject can only move a commit out of ``interactive`` this
-    way, never into it. An engine that predates the lane calls these commits ``interactive``; nothing stores the
-    lane (:func:`_change_from_commit` writes no row for it), so no older reader meets it."""
+    ``agent_accepted`` is the delegate inbox's lane (:data:`INBOX_PREFIX`): agent text and agent ops, even once
+    the owner accepted them, never the owner's own engagement. The ledger check above comes first, so a run's
+    commit titled ``inbox:`` stays in its run's lane, judged and undoable (#1039 H11). A subject can only move a
+    commit out of ``interactive`` this way, never into it. An engine that predates the lane calls these commits
+    ``interactive``; nothing stores the lane (:func:`_change_from_commit` writes no row for it), so no older
+    reader meets it."""
     if run is not None and run.by in ("broker", "run"):
         lane = run_commits.mode_lane(run.mode)
         if lane == "run":
@@ -111,7 +113,7 @@ def lane_of(subject: str, run: RunCommit | None = None) -> str | None:
     if subject.startswith(_UPDATE_PREFIXES):
         return "update"
     if subject.startswith(INBOX_PREFIX):
-        return "inbox"
+        return "agent_accepted"
     return "interactive"
 
 
@@ -547,7 +549,7 @@ def _change_from_commit(
     """The row the scanner writes for one commit, or None when it is not a self-change. ``runs`` is the run-commit
     ledger (scout.changes.run_commits)."""
     lane = lane_of(subject, runs.get(sha))
-    if lane is None or lane == "inbox":  # an agent's change the owner reviewed item by item: not a self-change
+    if lane is None or lane == "agent_accepted":  # an agent's change the owner reviewed item by item: not a self-change
         return None
 
     def diff_of(path: str) -> str:

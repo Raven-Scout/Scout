@@ -92,6 +92,8 @@ from scout.kb.privacy import (
     FULL_READERS,
     Policy,
     classifier_block,
+    facts_from_frontmatter,
+    holds_delegate,
     load_frontmatter_yaml,
     load_policy,
     read_head,
@@ -356,7 +358,12 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     proper = _names_a_proper_noun(rel, data)
     names = [slug]
     named = [slug] if proper or not _ordinary(slug) else []
-    for key in ("name", "aliases", "title"):
+    # An agent's note (a delegate source, or one under from-agents/ not promoted) is named by the agent, not
+    # the owner: its name, aliases and title (an older accepted note's title is the agent's ``about``) are no
+    # private terms, or one agent could redact an entity from every delegate's mirror and get the owner's sends
+    # naming it refused (delegate inbox Phase 0, H10). Its path terms stay.
+    agents = name.lower().endswith(".md") and holds_delegate(rel, facts_from_frontmatter(data))
+    for key in () if agents else ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)
             if key == "aliases" or proper or not _ordinary(n):

@@ -9055,6 +9055,7 @@ def _register_inbox() -> None:
             typer.echo(_json.dumps({"ok": True, **found.to_json()}, indent=2, sort_keys=True))
             return
         typer.echo(f"Accepted agent text read: {found.scanned}; unreadable: {found.unreadable}")
+        typer.echo(f"Accepted notes titled with the agent's about (no longer private terms): {found.about_titles}")
         for kind, n in sorted(found.by_kind.items()):
             typer.echo(f"  {n} with {kind}")
         for item in found.items:

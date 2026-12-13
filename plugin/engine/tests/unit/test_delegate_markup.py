@@ -70,6 +70,9 @@ def _refused(*edits: tuple[str, str]) -> str:
         "［［full-width wikilink]]",
         "- [-] an Obsidian task state",
         "//==\n<< across a line break",
+        '[x]: https://example.com "hidden when rendered"',  # a link definition (H9)
+        "   [ref]: /some/path",
+        "> [^1]: a footnote",
     ],
 )
 def test_new_markup_is_refused_in_every_text_field(value: str) -> None:
@@ -151,7 +154,7 @@ def test_markup_made_with_the_notes_own_bytes_is_refused(edits: tuple) -> None:
     if edits[0][1].endswith("\n"):
         _apply(*edits)
         return
-    assert "add or remove markup" in _refused(*edits)
+    assert "add, move or remove markup" in _refused(*edits)
 
 
 def test_plain_edits_apply() -> None:
@@ -161,9 +164,75 @@ def test_plain_edits_apply() -> None:
 
 
 def test_check_edits_names_no_note_text() -> None:
+    at = NOTE.index("keep this")
     with pytest.raises(markup.MarkupError) as e:
-        markup.check_edits(NOTE, 0, [(NOTE.index("keep this"), NOTE.index("keep this") + 4)], NOTE)
+        markup.check_edits(NOTE, 0, [(at, at + 4, "")], NOTE)
     assert "keep" not in str(e.value) and e.value.edit == 1
+
+
+# ----- regions (the #1039 second review) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        " >>==//\n\nSome owner prose",  # deleting the closer would stretch the directive over the prose
+        "agrees.\n\n//==<< keep this note short >>==//\n\nSome",  # containing a whole directive deletes it
+        "short >>==//",  # cutting the closer
+        "aside -->",  # cutting a comment's closer
+        "budget\n\n```\ncode",  # a fence's opener
+    ],
+)
+def test_an_old_around_or_across_a_region_is_refused(old: str) -> None:
+    assert "touches markup" in _refused((old, "x"))
+
+
+def test_a_lone_closer_is_a_construct() -> None:
+    note = NOTE.replace("//==<< keep this note short >>==//", "keep it >>==// short")
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(note, [{"old": "keep it >>==// short", "new": "keep it short"}], REL)
+    assert "touches markup" in e.value.message
+
+
+def test_the_frontmatter_is_a_region() -> None:
+    at = NOTE.index("Alpha")
+    with pytest.raises(markup.MarkupError) as e:
+        markup.check_edits(NOTE, NOTE.index("# Alpha"), [(at, at + 5, "Beta")], NOTE.replace("Alpha", "Beta", 1))
+    assert "frontmatter" in str(e.value)
+
+
+def test_a_full_width_marker_in_the_note_is_a_region_where_it_stands() -> None:
+    note = NOTE.replace("//==<< keep this note short >>==//", "／／==<< keep this note short >>==／／")
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(note, [{"old": "keep this note short", "new": "drop it"}], REL)
+    assert "touches markup" in e.value.message
+    dr.apply_note_edits(note, [{"old": "Budget is fine.", "new": "Budget is tight."}], REL)
+
+
+def test_a_token_moved_by_an_edit_is_refused_even_when_the_kinds_match() -> None:
+    """``[~[[x]]`` minus the ``~`` reads ``[[[x]]``: the same kinds in the same order, the opener one place
+    early. A multiset (or a kind sequence) can't tell; the positional check can."""
+    note = "---\ntitle: t\n---\n\nab [~[[x]] c\n"
+    after = note.replace("~", "")
+    assert markup.tokens(after) == markup.tokens(note)
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(note, [{"old": "~", "new": ""}], REL)
+    assert "add, move or remove markup" in e.value.message
+
+
+def test_a_link_definition_made_with_the_notes_own_bytes_is_refused() -> None:
+    note = "---\ntitle: t\n---\n\n[ref] then more\n"
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(note, [{"old": " then more", "new": ": https://example.com"}], REL)
+    assert "add, move or remove markup" in e.value.message
+
+
+def test_a_link_definition_line_in_the_note_is_a_region() -> None:
+    note = "---\ntitle: t\n---\n\nText.\n\n[1]: https://example.com\n"
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(note, [{"old": "example.com", "new": "example.org"}], REL)
+    assert "a link definition" in e.value.message
+    dr.apply_note_edits(note, [{"old": "Text.", "new": "Other text."}], REL)
 
 
 def test_constructs_pair_comments_and_skip_what_is_inside() -> None:

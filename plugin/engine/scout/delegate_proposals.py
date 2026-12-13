@@ -45,7 +45,7 @@ task), ``<!--``, ``-->``, ``![``, ``](``, ``%%`` (an Obsidian comment, or a
 ``%%privacy:allow%%`` marker), ``[from-agent`` (Scout's own mark), ``[!`` (a
 callout), a raw HTML tag or autolink (``<`` before a letter, ``/``, ``!`` or
 ``?``), ``` or ~~~, ``scout: user:`` (the owner's inline comment), a task
-checkbox at a line's start, or the owner-directive marker ``//==<<`` or
+checkbox or a ``[label]:`` link definition at a line's start, or the owner-directive marker ``//==<<`` or
 ``>>==//``, any case, with whitespace inside or not. A note edit's ``old``
 holds none of it either: an edit changes plain text only. No key may repeat, and no float
 may be NaN or infinite. Every pattern is anchored with ``\\Z``, so a trailing
@@ -107,6 +107,22 @@ NOTE_EDIT_FOLDERS: tuple[tuple[str, ...], ...] = (
     ("topics",),
     ("sources",),
     ("ontology", "entities"),
+)
+# Scout's record files, which runs read as their state: refused by name at any depth, even inside an allowed
+# folder (a part's stem, NFC and case-folded, so "Session-Log.md" or "projects/x/review-queue/" too).
+RECORD_STEMS = frozenset(
+    {
+        "scout-mistake-audit",
+        "mistake-audit",
+        "review-queue",
+        "research-queue",
+        "session-log",
+        "connector-health",
+        "channels",
+        "change-map",
+        "lab",
+        "from-agents",
+    }
 )
 # Characters that can hide or forge text: every control (Cc; ``text`` alone keeps \n and \t), format (Cf: bidi,
 # zero-width, soft hyphen, the tag characters U+E0000-E007F), surrogate (Cs), private-use (Co) and unassigned (Cn)
@@ -196,7 +212,7 @@ def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 
         raise ProposalError(
             "bad_field",
             f"{field} holds markup ({markup.name(found)}): no [[, [#, [!, <!--, -->, ![, ](, %%, [from-agent, HTML "
-            "tags, ``` or ~~~, scout: user:, task checkboxes or owner-directive markers",
+            "tags, ``` or ~~~, scout: user:, task checkboxes, [label]: link definitions or owner-directive markers",
         )
     return value
 
@@ -270,6 +286,9 @@ def _note_path(value: Any) -> str:
             "path isn't a note a delegate may edit: only notes under knowledge-base/ "
             + ", ".join("/".join(f) + "/" for f in NOTE_EDIT_FOLDERS),
         )
+    names = [unicodedata.normalize("NFC", p).casefold() for p in [*parts[1:-1], stem]]
+    if any(n in RECORD_STEMS or n.rsplit(".", 1)[0] in RECORD_STEMS for n in names):
+        raise ProposalError("bad_field", "path names one of Scout's record files, which agents can't edit")
     return value
 
 

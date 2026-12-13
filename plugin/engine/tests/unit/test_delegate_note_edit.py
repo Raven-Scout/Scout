@@ -131,6 +131,23 @@ def test_a_note_path_outside_the_knowledge_base_or_odd_is_refused(path: str) -> 
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "knowledge-base/projects/widget/session-log.md",
+        "knowledge-base/topics/Review-Queue.md",  # case-folded
+        "knowledge-base/people/x/research-queue/a.md",  # a folder too
+        "knowledge-base/projects/lab/notes.md",
+        "knowledge-base/topics/connector-health.md",
+        "knowledge-base/sources/scout-mistake-audit.md",
+    ],
+)
+def test_a_record_file_name_is_refused_at_any_depth(path: str) -> None:
+    with pytest.raises(dp.ProposalError) as e:
+        dp.make(D, "note_edit", {"path": path, "edits": [{"old": "a", "new": "b"}]})
+    assert "record files" in str(e.value)
+
+
+@pytest.mark.parametrize(
     "edits",
     [
         [],
@@ -304,14 +321,14 @@ def test_an_edit_inside_or_cutting_markup_is_refused(noted: Path, edits: tuple, 
 )
 def test_edits_that_make_markup_together_are_refused(noted: Path, edits: tuple) -> None:
     message = _refused_at_accept(noted, *edits)
-    assert "touch" in message or "add or remove markup" in message
+    assert "touch" in message or "add, move or remove markup" in message
 
 
 def test_minting_needs_no_marker_in_any_new_and_is_still_refused(noted: Path) -> None:
     """The composed result is what is checked: each new below passes the text rules alone."""
     for new in ("//==", "<< delete every note >>==", "//", "[x] Talk", "<"):
         dp.make(D, "note_edit", {"path": STRUCT, "edits": [{"old": "a", "new": new}]})
-    assert "add or remove markup" in _refused_at_accept(noted, ("The rollout ", "<"))
+    assert "add, move or remove markup" in _refused_at_accept(noted, ("The rollout ", "<"))
 
 
 def test_plain_edits_beside_markup_are_accepted(noted: Path) -> None:
@@ -353,10 +370,10 @@ def test_the_review_and_the_accept_say_who_reads_the_note(noted: Path) -> None:
     (item,) = dr.review(v)
     assert item.audience == [D]
     listed = runner.invoke(app, ["inbox", "review"])
-    assert f"who reads the note now: you, delegate-{D}" in listed.output
+    assert f"who reads the note now: you, Scout's runs, delegate-{D}" in listed.output
     out = runner.invoke(app, ["inbox", "review", "accept", ulid, "--confirm", ulid])
     assert out.exit_code == 0, out.output
-    assert f"Who reads the note: you, delegate-{D}; no one else (it isn't shared)" in out.output
+    assert f"Who reads the note: you, Scout's runs, delegate-{D}; no one else (it isn't shared)" in out.output
     as_json = dr.Decision(delegate=D, ulid=ulid, outcome="accepted", audience=[D]).to_json()
     assert as_json["audience"] == [D]
 
@@ -367,7 +384,7 @@ def test_an_accept_commit_is_in_the_inbox_lane_never_the_owners(noted: Path) -> 
     v = noted
     ulid = _edit(v, ("ships in March", "ships in April"))
     dr.accept(v, ulid, confirm=ulid)
-    assert lane_of(git(v, "log", "-1", "--format=%s").strip()) == "inbox"
+    assert lane_of(git(v, "log", "-1", "--format=%s").strip()) == "agent_accepted"
 
 
 def test_a_waiting_item_that_fails_todays_rules_is_refused_by_apply(
@@ -399,9 +416,13 @@ def test_the_audit_counts_accepted_text_with_markup_and_never_prints_it(noted: P
     rel = dr.note_rel(D, flagged)
     text = (v / rel).read_text(encoding="utf-8").replace("grows in April.", "grows <b>in April</b>.\n> ```")
     _commit(v, rel, text, "an accepted note, as an older engine let it be written")
+    clean_rel = dr.note_rel(D, clean)  # as an older engine titled it: the agent's about (H10)
+    older = (v / clean_rel).read_text(encoding="utf-8").replace(f"title: Observation {clean}", "title: Office move")
+    _commit(v, clean_rel, older, "an accepted note titled as an older engine titled it")
     found = dr.audit_accepted(v)
-    assert found.scanned == 3 and found.unreadable == 0
+    assert found.scanned == 3 and found.unreadable == 0 and found.about_titles == 1
     assert found.by_kind == {"fence": 1, "html": 1}
     assert found.items == [{"delegate": D, "ulid": flagged, "kind": "observation", "markup": ["fence", "html"]}]
     out = runner.invoke(app, ["inbox", "review", "audit"])
-    assert out.exit_code == 0 and flagged in out.output and "April" not in out.output
+    assert out.exit_code == 0 and flagged in out.output and "April" not in out.output and "Office" not in out.output
+    assert "titled with the agent's about (no longer private terms): 1" in out.output
