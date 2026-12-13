@@ -2055,11 +2055,8 @@ def _group_feeds(command: str) -> str:
     feeds: dict[int, tuple[list[int], list[str]]] = {}  # the compound command's start -> where to feed, the inputs
     for m in redirects:
         k = back(m.start())
-        while k in starts:  # back over the command's other redirects (`{ sh; } 2>/dev/null <<< x`, `> >(cat)`)
-            if starts[k] in passed:
-                k = passed[starts[k]]
-                break
-            k = back(starts[k])
+        if k in starts:  # back over the command's other redirects (`{ sh; } 2>/dev/null <<< x`, `> >(cat)`),
+            k = passed[starts[k]]  # each passed already: they come first
         passed[m.start()] = k
         cut = re.match(r"[^;&()`]*", masked[m.start(2) : m.end(2)])  # the word ends at a separator (`<<< x; …`)
         word = command[m.start(2) : m.start(2) + (len(cut[0]) if cut else 0)]
@@ -2106,12 +2103,11 @@ def _group_feeds(command: str) -> str:
             feeder = "cat " + inputs[0]  # one here-document: its body is the fed segment's (_stdin_programs)
             edits += [(o, o, feeder + " | ") for o in points]
             continue
-        if texts:
-            edits += [(o, o, "printf '%s\\n' " + " ".join(texts) + " | ") for o in points]
-    at = len(command)
+        edits += [(o, o, "printf '%s\\n' " + " ".join(texts) + " | ") for o in points]
+    # From the end, so each edit's place still holds. None overlap: a producer replaced holds no separator, so no
+    # compound command starts inside it.
     for a, b, text in sorted(edits, reverse=True):
-        if b <= at:
-            command, at = command[:a] + text + command[b:], a
+        command = command[:a] + text + command[b:]
     return command
 
 

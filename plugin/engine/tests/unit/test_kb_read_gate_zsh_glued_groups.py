@@ -329,6 +329,8 @@ def test_glued_groups_are_written_apart(command: str, written: str) -> None:
         ("f() ( sh ) <<< x", "f() ( sh ) <<< x"),
         ("function f { sh; } <<< x", "function f { sh; } <<< x"),
         ("{ sh; } > out", "{ sh; } > out"),
+        ("a{ sh; } <<< x", "a{ sh; } <<< x"),
+        ("x always { sh; } <<< y", "x always printf '%s\\n' y | { sh; } <<< y"),
         ("cat f | { sh; } <<< x", "cat f | { sh; } <<< x"),
         ("echo done <<< x", "echo done <<< x"),
     ],
@@ -360,10 +362,18 @@ def test_the_run_escape_reads_glued_groups_too(command: str, form: str) -> None:
         ("case a in a) b;; esac", {21: 0}),
         ("for i (1) { a; }; until b; do c; done", {37: 18}),  # a short form has no `done`
         ("echo if; echo fi", {}),  # arguments, not keywords
+        ("do a; done; fi; esac", {}),  # nothing open to close
+        ("repeat 3 do a; done", {19: 0}),
     ],
 )
 def test_compound_commands_are_paired_by_their_closing_words(command: str, opens: dict[int, int]) -> None:
     assert live_run._compound_openers(command) == opens
+
+
+def test_too_many_open_compound_commands_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(live_run._STATE, "unparsed", False)
+    assert live_run._compound_openers("if a; then " * (live_run.MAX_GROUP_INPUTS * 8 + 1)) == {}
+    assert live_run._STATE["unparsed"]
 
 
 def test_a_compound_command_fed_past_the_limit_is_denied_unchecked_and_fast(home: Path) -> None:
