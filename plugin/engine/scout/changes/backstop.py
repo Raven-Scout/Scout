@@ -65,6 +65,18 @@ if TYPE_CHECKING:
 BRAIN_FILES = ("DREAMING.md", "RESEARCH.md", "RESPOND.md", "SKILL.md")
 CONFIG_FILE = "scout-config.yaml"
 PATHS = (*BRAIN_FILES, CONFIG_FILE)
+# The vault's own brain rules (#929): judged like a brain file, since an upgrade (a lane never judged) folds them
+# into one. Git pathspecs: the files above, and this folder.
+OVERLAY_DIR = "phases.local"
+PATHSPECS = (*PATHS, OVERLAY_DIR)
+
+
+def governed(path: str) -> bool:
+    """A path the backstop judges: a brain file, ``scout-config.yaml`` or a ``phases.local/`` rule."""
+    from scout.changes.scan import is_overlay_path
+
+    return path in PATHS or is_overlay_path(path)
+
 
 # Heading text (the `#`s and spacing stripped, placeholders rendered) → the surface it governs.
 SECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -313,7 +325,7 @@ def _log_records(raw: str) -> dict[str, tuple[datetime, str, tuple[str, ...]]]:
             ts = datetime.fromisoformat(when)
         except ValueError:
             continue
-        files = tuple(sorted({p for p in rest.splitlines() if p in PATHS}))
+        files = tuple(sorted({p for p in rest.splitlines() if governed(p)}))
         if files:
             out[sha] = (ts, subject, files)
     return out
@@ -359,7 +371,7 @@ def bypasses(
     from scout.changes.commit_cache import MISSING
     from scout.changes.scan import _git, _Runs, derive, known_name_status, lane_of, name_statuses
 
-    raw = _git(vault, "log", *_LOG_ARGS, f"--since={since.isoformat()}", "--", *PATHS)
+    raw = _git(vault, "log", *_LOG_ARGS, f"--since={since.isoformat()}", "--", *PATHSPECS)
     if raw is None:
         return None
     records = _log_records(raw)
@@ -368,7 +380,14 @@ def bypasses(
     recorded = [sha for sha in runs.recent(since) if sha not in records]
     for k in range(0, len(recorded), 500):
         more = _git(
-            vault, "log", "--no-walk=unsorted", "--ignore-missing", *_LOG_ARGS, *recorded[k : k + 500], "--", *PATHS
+            vault,
+            "log",
+            "--no-walk=unsorted",
+            "--ignore-missing",
+            *_LOG_ARGS,
+            *recorded[k : k + 500],
+            "--",
+            *PATHSPECS,
         )
         if more is None:
             return None
@@ -473,13 +492,13 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
 
     from scout.changes.scan import _decode, _git
 
-    listed = _git(vault, "ls-files", "-v", "--", *PATHS)
+    listed = _git(vault, "ls-files", "-v", "--", *PATHSPECS)
     if listed is None:
         return None
     flags: dict[str, str | None] = {}
     for line in listed.splitlines():
         tag, _, path = line.partition(" ")
-        if path in PATHS:
+        if governed(path):
             flags[path] = "skip-worktree" if tag.upper() == "S" else "assume-unchanged" if tag.islower() else None
     heads = _blobs(vault, [f"HEAD:{path}" for path in flags])
     if heads is None:

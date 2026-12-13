@@ -1354,6 +1354,41 @@ def shallow_vault_findings(*, vault: Path) -> list[Finding]:
     ]
 
 
+BRAIN_DRIFT_FINDING_ID = "brain.drift"
+
+
+def brain_drift_findings(*, vault: Path) -> list[Finding]:
+    """Brain files whose runs follow mostly rules edited into the file itself rather than assembled from the
+    plugin's phases and the vault's ``phases.local/`` (#929): at or above ``brain_overlay.DRIFT_WARN_SHARE`` of
+    their bytes. Those rules are ones no eval tests. Yellow, never red: runs still work."""
+    from scout.scripts import brain_overlay
+
+    try:
+        report = brain_overlay.brain_drift(vault)
+    except (OSError, UnicodeDecodeError):
+        return []
+    drifted = [d for d in report if d.warns]
+    if not drifted:
+        return []
+    figures = ", ".join(f"{d.name} {d.percent()}" for d in drifted)
+    return [
+        Finding(
+            id=BRAIN_DRIFT_FINDING_ID,
+            severity="yellow",
+            since=None,
+            summary=(
+                f"Runs follow rules edited into the brain file itself rather than assembled from Scout's tested "
+                f"phases or this vault's local rules ({figures} of the file), so evals don't test them."
+            ),
+            fix=(
+                "Run `scoutctl phases drift`, move the rules to keep into phases.local/<KIND>/*.md and run "
+                "`scoutctl phases apply-local`; offer general fixes upstream with `scoutctl phases backport`."
+            ),
+            source="state",
+        )
+    ]
+
+
 def unbrokered_attribution_findings(*, vault: Path, now: datetime) -> list[Finding]:
     """Runs in the last week whose commits the changes map had to work out from git, without the run broker's exact
     record (scout.changes.run_commits): best effort, not sound against a run that rewrites the vault's git dir.
@@ -3015,7 +3050,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     )
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
-    config = config_findings(vault) + runtime_auth_findings(vault)
+    config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)

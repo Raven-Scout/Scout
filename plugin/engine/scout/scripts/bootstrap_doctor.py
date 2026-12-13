@@ -1166,6 +1166,42 @@ def _check_plugin_drift(*, vault: Path) -> tuple[list[str], list[str]]:
     return warnings, notes
 
 
+def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
+    """How far each live brain file has drifted from its assembly plus ``phases.local/`` (#929), as (warnings, notes).
+
+    One note with every known figure, when any file has drifted at all; a warning per file at or above
+    ``brain_overlay.DRIFT_WARN_SHARE``; a warning when ``phases.local/`` holds rules its brain file doesn't carry
+    yet, or a local rule file was left out.
+    """
+    from scout.scripts import brain_overlay
+
+    warnings: list[str] = []
+    notes: list[str] = []
+    report = brain_overlay.brain_drift(vault)
+    known = [d for d in report if d.share is not None]
+    if any(d.drift_bytes for d in known):
+        figures = ", ".join(f"{d.name} {d.percent()}" for d in known)
+        notes.append(
+            f"brain drift (share of each brain file not from its assembly plus phases.local/): {figures} — "
+            "`scoutctl phases drift` for the figures"
+        )
+    for d in report:
+        if d.warns:
+            warnings.append(
+                f"{d.name}: {d.percent()} of it ({d.drift_bytes} of {d.live_bytes} bytes) was edited in place, not "
+                f"assembled from the plugin's phases or phases.local/, so runs follow rules no eval tests — move the "
+                f"rules to keep into phases.local/{d.name.removesuffix('.md')}/ (then `scoutctl phases apply-local`) "
+                "and offer the rest upstream with `scoutctl phases backport`"
+            )
+        if d.overlay_pending:
+            warnings.append(
+                f"phases.local/{d.name.removesuffix('.md')}/ has rules {d.name} doesn't carry yet — "
+                "run `scoutctl phases apply-local`"
+            )
+        warnings += [f"{p} — it is left out of {d.name}" for p in d.problems]
+    return warnings, notes
+
+
 def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
     """A warning when a lab thread holds comments attributed to the owner that the owner's record doesn't vouch for
     (:mod:`scout.lab.vouch`, review of #831): a line a run wrote by hand, or one the owner typed in an editor. Runs
@@ -1929,6 +1965,13 @@ def run_doctor(
     # vault can still hold ones an older engine left.
     for bak in vault.glob("run-*.sh.bak.*"):
         warnings.append(f"runner backup present: {bak.name} (hand-edit detected on prior update)")
+
+    try:  # brain drift and the phases.local/ overlay (#929)
+        brain_warnings, brain_notes = _check_brain_drift(vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        brain_warnings, brain_notes = [], [f"could not measure brain drift: {e}"]
+    warnings.extend(brain_warnings)
+    notes.extend(brain_notes)
 
     warnings.extend(_check_custom_connectors(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))

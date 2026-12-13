@@ -31,6 +31,15 @@ DERIVE_CHUNK = 500
 FALLBACK_WINDOW = timedelta(days=14)
 
 BRAIN_FILES = frozenset({"SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md"})
+# The vault's own brain rules, folded into the brain files at assembly (scout.scripts.brain_overlay, #929).
+OVERLAY_PREFIX = "phases.local/"
+
+
+def is_overlay_path(path: str) -> bool:
+    """A file of the ``phases.local/`` overlay: a brain change, whether or not its brain file was reassembled."""
+    return path.startswith(OVERLAY_PREFIX) and path.endswith(".md")
+
+
 _PHASE_LANES = ("briefing", "consolidation", "dreaming", "research", "work")
 _UPDATE_PREFIXES = ("scout-update:", "upgrade", "chore(scout-update)")
 _PREFIX_RE = re.compile(r"^(?:(?:briefing|consolidation|dreaming|research|work|trading) \[[^\]]*\]|scout):\s*")
@@ -61,11 +70,12 @@ def parse_trailers(message: str) -> dict[str, str]:
 
 
 def is_self_path(status: str, path: str) -> bool:
-    """A path a self-change is made of, and so what undoing one restores: a brain file, anything under ``scripts/``
-    or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never session logs, the mistake
-    audit or action items: a later run's own bookkeeping there is not part of the change."""
+    """A path a self-change is made of, and so what undoing one restores: a brain file or ``phases.local/`` rule,
+    anything under ``scripts/`` or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never
+    session logs, the mistake audit or action items: a later run's own bookkeeping there is not part of the change."""
     return (
         path in BRAIN_FILES
+        or is_overlay_path(path)
         or path.startswith(("scripts/", "docs/wishlist/"))
         or (status[:1] == "R" and path.startswith("knowledge-base/"))
     )
@@ -123,6 +133,8 @@ def classify(
         return "rollback"
     if any(p in BRAIN_FILES and s[:1] in ("A", "M") for s, p in paths):
         return "brain-edit"
+    if any(is_overlay_path(p) and s[:1] in ("A", "M", "D", "R") for s, p in paths):
+        return "brain-edit"  # a local rule added, changed or dropped: what runs follow once it is applied
     if any(p.startswith("scripts/") and s[:1] in ("A", "M") for s, p in paths):
         return "driver"
     if any(s[:1] == "R" and p.startswith("knowledge-base/") for s, p in paths):

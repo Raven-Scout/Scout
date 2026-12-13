@@ -7,7 +7,10 @@ Three layers, built fresh for every sample:
 2. the hand-written base overlay in ``tests/eval/vault/``;
 3. the scenario's own ``vault/`` overlay;
 4. the scenario's ``brain/<KIND>.md``, appended to that built brain file (a
-   vault-local brain edit, such as a Telegram copy of the wrap);
+   vault-local brain edit, such as a Telegram copy of the wrap). With
+   ``brain_files`` (``eval run --brain-file``), a named brain file (a vault's
+   actual ``SKILL.md``, say) replaces the built one first, so a scenario runs
+   against the brain a mature install follows rather than the assembled one (#929);
 5. the scenario's ``scout-config.add.yaml``, top-level keys added to the vault's
    ``scout-config.yaml`` (a key it already has is an error). Such a scenario also gets the
    kb-lint pre-commit hook, installed after the fixture commit, so its ``kb_lint`` rules
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,6 +97,52 @@ def _append_brain(src: Path, dest: Path, today: date) -> None:
         target.write_text(target.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + text, encoding="utf-8")
 
 
+BRAIN_NAMES = ("SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md")
+_BASE_DIR_RE = re.compile(r"^\*\*BASE_DIR:\*\* `([^`\n]+)`", re.MULTILINE)
+
+
+def parse_brain_files(values: list[str] | None) -> dict[str, Path]:
+    """``--brain-file`` values (``PATH``, or ``NAME=PATH`` when the file isn't named like a brain file) →
+    {brain file name: path}. Raises ValueError for an unknown name, a missing file or a name given twice."""
+    out: dict[str, Path] = {}
+    for value in values or []:
+        name, sep, path_text = value.partition("=")
+        if not sep:
+            name, path_text = Path(value).name, value
+        name = name if name.endswith(".md") else f"{name}.md"
+        name = name.upper().removesuffix(".MD") + ".md"
+        if name not in BRAIN_NAMES:
+            raise ValueError(
+                f"--brain-file {value}: say which brain file it stands for (e.g. SKILL.md={path_text}); "
+                f"one of {', '.join(BRAIN_NAMES)}"
+            )
+        path = Path(path_text).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"--brain-file {value}: no such file")
+        if name in out:
+            raise ValueError(f"--brain-file names {name} twice")
+        out[name] = path
+    return out
+
+
+def use_brain_file(dest: Path, name: str, src: Path) -> None:
+    """Put ``src`` in place of the fixture vault's built ``name``. Its ``**BASE_DIR:**`` folder (the vault it came
+    from) is rewritten to the fixture vault wherever it appears, so the session works in the fixture and never in
+    the vault the file came from."""
+    text = src.read_text(encoding="utf-8")
+    m = _BASE_DIR_RE.search(text)
+    if m is None:
+        raise ValueError(f"--brain-file {src}: no **BASE_DIR:** line, so its vault paths can't be rewritten")
+    source_vault = m.group(1).rstrip("/")
+    if not source_vault.startswith("/") or len(source_vault) < 2:
+        raise ValueError(f"--brain-file {src}: its BASE_DIR {source_vault!r} isn't an absolute folder")
+    text = text.replace(source_vault, str(dest))
+    home = str(Path.home())
+    if source_vault.startswith(home + "/"):  # the same folder written as ~/…
+        text = text.replace("~" + source_vault[len(home) :], str(dest))
+    (dest / name).write_text(text, encoding="utf-8")
+
+
 def _git_env(today: date) -> dict[str, str]:
     """Fixed identity and config, and no inherited GIT_* (a hook's GIT_DIR would redirect the commit)."""
     stamp = f"{today.isoformat()}T06:00:00+00:00"
@@ -125,9 +175,11 @@ def build_vault(
     checkout: Checkout | None = None,
     scheduler_tick: datetime | None = None,
     arm_spec: ArmSpec | None = None,
+    brain_files: dict[str, Path] | None = None,
 ) -> Path:
     """Build the fixture vault. ``checkout`` (a comparison's base arm) installs from that
-    checkout's own engine and phases instead of this one's."""
+    checkout's own engine and phases instead of this one's. ``brain_files`` ({``SKILL.md``: path})
+    replace built brain files (see :func:`use_brain_file`)."""
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"eval vault destination is not empty: {dest}")
     inputs = {
@@ -141,6 +193,8 @@ def build_vault(
         _install_from(checkout, dest, connectors, inputs)
     else:
         _install_here(dest, connectors, inputs, today)
+    for name, src in sorted((brain_files or {}).items()):
+        use_brain_file(dest, name, src)
     _overlay(BASE_OVERLAY, dest, today)
     if scenario_dir is not None and (scenario_dir / "vault").is_dir():
         _overlay(scenario_dir / "vault", dest, today)
