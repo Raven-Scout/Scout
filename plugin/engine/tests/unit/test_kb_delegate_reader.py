@@ -445,12 +445,11 @@ def test_a_delegate_may_not_point_the_graph_elsewhere(vault: Path, flag: str, ta
     assert "aren't available to a delegate reader" in result.output
 
 
-def test_delta_drops_private_paths_and_withholds_mixed_subjects(vault: Path) -> None:
+def test_delta_drops_private_paths_and_shows_a_delegate_no_subject_or_author(vault: Path) -> None:
     commits = kb_json(vault, "delta", "--since", "52w", reader=NORMAL_ONLY)
-    subjects = [c["subject"] for c in commits]
-    assert "normal only" in subjects
-    assert "private only" not in subjects and "private and normal" not in subjects
-    assert "(subject withheld)" in subjects
+    assert commits
+    # A delegate reads through its view: every subject is the generic one and no author, as MCP `changes` shows it.
+    assert {c["subject"] for c in commits} == {"edited"} and {c["author"] for c in commits} == {None}
     seen = {p["path"] for c in commits for p in c["paths"]}
     assert not seen & set(CANARIES)
     owner = [c["subject"] for c in kb_json(vault, "delta", "--since", "52w", reader="owner")]

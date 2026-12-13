@@ -48,6 +48,7 @@ import os
 import posixpath
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -121,20 +122,85 @@ def view_for(vault: Path, reader: str) -> View | None:
 
 
 def held_as_delegate(vault: Path, delegate: str) -> bool:
-    """Whether the ``scout-config.yaml`` committed at ``vault``'s ``HEAD`` lists ``delegate``. False when there
-    is no such commit or file: then only the live config can say."""
+    """Whether anything but the live config says ``delegate`` is (or was) a delegate of ``vault``, so it may
+    never read as ``elsewhere`` (the working tree): a ``scout-config.yaml`` committed at any point of ``HEAD``'s
+    history listed it (removing a delegate never widens what its token reads), or the one at ``HEAD`` is missing
+    or can't be read whole (nothing can say it isn't one). False only when the history says it never was one,
+    or there is no history (a vault with no commits, or no repository): then the live config alone decides."""
+    history = _config_history(vault)
+    return history is not None and (history.unreadable or delegate in history.delegates)
+
+
+@dataclass(frozen=True)
+class _History:
+    head: str
+    delegates: frozenset[str]  # every id any committed scout-config.yaml up to head listed
+    unreadable: bool  # head's scout-config.yaml is missing or doesn't load whole
+
+
+_HISTORY: dict[str, _History] = {}
+_HISTORY_LOCK = threading.Lock()
+
+
+def _git_out(vault: Path, *args: str, stdin: bytes | None = None) -> bytes | None:
+    proc = subprocess.run(["git", "-C", str(vault), *args], input=stdin, capture_output=True, check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _config_history(vault: Path) -> _History | None:
+    """:class:`_History` of ``vault``'s ``HEAD``; None when there is none. Kept per vault in this process and
+    extended from the last ``HEAD`` it saw, so a long-running server reads each config commit once."""
     from scout import paths
     from scout.kb.privacy import policy_from_config_text
 
-    proc = subprocess.run(
-        ["git", "-C", str(vault), "cat-file", "blob", f"HEAD:{paths.VAULT_MARKER}"],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return False
-    committed = policy_from_config_text(proc.stdout.decode("utf-8", errors="replace"))
-    return committed.delegate(f"delegate:{delegate}") is not None
+    out = _git_out(vault, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+    if out is None:
+        return None
+    head = out.decode().strip()
+    key = str(vault.resolve())
+    with _HISTORY_LOCK:
+        known = _HISTORY.get(key)
+        if known is not None and known.head == head:
+            return known
+        since = [f"^{known.head}"] if known is not None else []  # an unrelated old head only adds ids: safe
+        revs = _git_out(vault, "rev-list", head, *since, "--", paths.VAULT_MARKER)
+        if revs is None:
+            return None
+        wanted = [r for r in revs.decode().split() if r]
+        ids = set(known.delegates) if known is not None else set()
+        texts = _blobs(vault, [*wanted, head], paths.VAULT_MARKER)
+        for rev in wanted:
+            text = texts.get(rev)
+            if text is not None:
+                ids.update(d.id for d in policy_from_config_text(text).delegates)
+        at_head = texts.get(head)
+        unreadable = at_head is None or "privacy-overlay-unreadable" in policy_from_config_text(at_head).warnings
+        history = _History(head, frozenset(ids), unreadable)
+        _HISTORY[key] = history
+        return history
+
+
+def _blobs(vault: Path, revs: list[str], rel: str) -> dict[str, str]:
+    """``rev -> text`` of ``rel`` at each of ``revs`` (one ``git cat-file --batch``); a rev without it is left out."""
+    if not revs:
+        return {}
+    out = _git_out(vault, "cat-file", "--batch", stdin="".join(f"{r}:{rel}\n" for r in revs).encode())
+    texts: dict[str, str] = {}
+    if out is None:
+        return texts
+    pos = 0
+    for rev in revs:
+        nl = out.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = out[pos:nl].split()
+        pos = nl + 1
+        if len(header) != 3 or header[1] != b"blob":
+            continue  # "<rev>:<rel> missing": no such file at that commit
+        size = int(header[2])
+        texts[rev] = out[pos : pos + size].decode("utf-8", errors="replace")
+        pos += size + 1
+    return texts
 
 
 # ----- building ----------------------------------------------------------------------------------

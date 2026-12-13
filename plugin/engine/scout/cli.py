@@ -1682,8 +1682,9 @@ def kb_policy(
 ) -> None:
     """Print the effective privacy policy: engine default plus the vault's scout-config.yaml overlay.
 
-    Every reader gets the same output: it is configuration (globs, surface ids),
-    not note content. --reader is still resolved, so a widening flag is refused.
+    It is configuration (globs, surface ids), not note content. --reader is still resolved, so a widening
+    flag is refused. A delegate reader gets its view's policy (what its mirror's config says), never the
+    vault's: that names the other delegates and the folders kept from them.
     """
     args = _kb_args("policy", dict(locals()))
 
@@ -1717,7 +1718,8 @@ def kb_policy(
         ]
         return Output(data=data, lines=lines)
 
-    _kb_run(args, reader, repo, as_json, body, live=True)  # configuration, not notes
+    # A delegate is shown its view's config: the live one names every delegate and the folders kept from it.
+    _kb_run(args, reader, repo, as_json, body)
 
 
 # ----- Shared Areas (Agnes #6090 §4, slice S1a): logic in scout/kb/share.py -------

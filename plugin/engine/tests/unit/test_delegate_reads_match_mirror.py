@@ -379,12 +379,31 @@ def test_delta_as_a_delegate_lists_only_mirrored_paths_and_no_diff(vault: Path) 
     listed = kb(vault, "delta", "--since", "1d", "--json")
     assert listed.exit_code == 0, listed.output
     view = set(mirrored(vault, "gemini"))
-    for commit in json.loads(listed.stdout):
+    commits = json.loads(listed.stdout)
+    assert commits
+    for commit in commits:
         assert {p["path"] for p in commit["paths"]} <= view
+        assert commit["subject"] == aq.DELEGATE_SUBJECT and commit["author"] is None  # as `changes` shows it
+    assert COMMIT_SUBJECT not in listed.stdout
     diff = kb(vault, "delta", "--since", "1d", "--diff")
     assert diff.exit_code == 2 and "Sammy" not in diff.output and "subject:" not in diff.output
     owner = runner.invoke(app, ["kb", "delta", "--since", "1d", "--diff", "--repo", str(vault)], env={})
     assert owner.exit_code == 0 and "Sammy" in owner.stdout
+
+
+def test_policy_as_a_delegate_is_its_views_not_the_vaults(vault: Path) -> None:
+    config = vault / "scout-config.yaml"
+    secret = "knowledge-base/clients/example-deal/**"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("  local_only_add:\n", f"  local_only_add:\n    - {secret}\n"),
+        encoding="utf-8",
+    )
+    owner = runner.invoke(app, ["kb", "policy", "--json", "--repo", str(vault)], env={})
+    assert owner.exit_code == 0 and secret in owner.stdout and "duet" in owner.stdout
+    shown = kb(vault, "policy", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert secret not in shown.stdout  # not committed, and a folder kept from it besides
+    assert "duet" not in shown.stdout  # the other delegates aren't its business
 
 
 def test_classify_as_a_delegate_answers_from_the_mirror(vault: Path) -> None:
@@ -461,6 +480,29 @@ def test_a_live_config_that_no_longer_lists_a_committed_delegate_refuses_it(vaul
     result = runner.invoke(app, ["query", "get", PLAN, "--as", "gemini", "--repo", str(vault)])
     assert result.exit_code == 3, result.output
     assert DRAFT not in result.output
+
+
+def test_a_delegate_removed_in_a_commit_is_never_read_as_elsewhere(vault: Path) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text(_dropped(config.read_text(encoding="utf-8")), encoding="utf-8")
+    git(vault, "add", "scout-config.yaml")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "drop a delegate")
+    out = tool(server(vault), "get", "gemini", ref=PLAN)  # its token is still on the server, with no inbox
+    assert out["ok"] is False and out["error"]["kind"] == "view_unavailable", out
+    result = runner.invoke(app, ["query", "get", PLAN, "--as", "gemini", "--repo", str(vault)])
+    assert result.exit_code == 3 and DRAFT not in result.output
+    assert tool(server(vault), "get", "antigravity", ref=PLAN)["reader"] == "elsewhere"  # never a delegate
+
+
+def test_a_committed_config_that_cant_be_read_refuses_every_unlisted_agent(vault: Path) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text(_unparseable(config.read_text(encoding="utf-8")), encoding="utf-8")
+    git(vault, "add", "scout-config.yaml")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "a broken config")
+    for agent in ("gemini", "antigravity"):  # nothing can say either one isn't a delegate
+        out = tool(server(vault), "get", agent, ref=PLAN)
+        assert out["ok"] is False and out["error"]["kind"] == "view_unavailable", (agent, out)
+        assert DRAFT not in json.dumps(out)
 
 
 def test_an_agent_with_an_inbox_on_the_server_is_never_read_as_elsewhere(vault: Path, tmp_path: Path) -> None:

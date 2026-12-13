@@ -82,7 +82,7 @@ SINCE_FORMS = "a duration such as 8h, 2d or 1w, a date such as 2026-12-01, or a 
 class Commit:
     sha: str
     subject: str
-    author: str
+    author: str | None
     paths: list[tuple[str, Label]]
     diff: str | None
     shallow_boundary: bool = False  # a shallow clone cut its parent off: its changes are unknown
@@ -205,6 +205,9 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 
 
 WITHHELD_SUBJECT = "(subject withheld)"
+# A delegate reading through its view (``shown``) gets this for every commit, and no author, as the MCP ``changes``
+# verb gives it: a subject or an author can name what its view leaves out.
+DELEGATE_SUBJECT = "edited"
 
 
 def delta(
@@ -212,8 +215,8 @@ def delta(
 ) -> list[Commit]:
     """The vault's commits since ``since`` that touch a path ``reader`` may see, labelled (module docstring).
 
-    ``shown``: list only these paths besides (a delegate's view, :mod:`scout.delegate_view`); a commit that
-    touched another has its subject withheld, as one that touched a hidden path does.
+    ``shown``: list only these paths besides (a delegate's view, :mod:`scout.delegate_view`), every subject as
+    :data:`DELEGATE_SUBJECT` and no author.
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
@@ -295,12 +298,13 @@ def _labelled(
             ]
             if not paths:
                 continue
-            whole = len(paths) == len(touched) and subjects.may_show(commit.subject)
-            subject = commit.subject if whole else WITHHELD_SUBJECT
+            if shown is not None:
+                subject, author = DELEGATE_SUBJECT, None
+            else:
+                whole = len(paths) == len(touched) and subjects.may_show(commit.subject)
+                subject, author = (commit.subject if whole else WITHHELD_SUBJECT), commit.author
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
-            yield Commit(
-                sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
-            )
+            yield Commit(sha=commit.sha, subject=subject, author=author, paths=paths, diff=diff, date=commit.date)
 
 
 class _SubjectCheck:

@@ -40,6 +40,7 @@ from typing import Any
 
 import yaml
 
+from scout.kb.delta import DELEGATE_SUBJECT as DELTA_DELEGATE_SUBJECT
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.privacy import Label, load_frontmatter_yaml, load_policy
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id, resolve_reader
@@ -89,8 +90,8 @@ MAX_EXAMINED = 2000
 MAX_LIST = 500
 MAX_LINKS = 200
 # The subject a delegate is shown for every commit (#1039 H7): a vault commit's subject never reaches its mirror,
-# and may name a hidden note, a proposal or an outcome.
-DELEGATE_SUBJECT = "edited"
+# and may name a hidden note, a proposal or an outcome. One word with `kb delta`'s.
+DELEGATE_SUBJECT = DELTA_DELEGATE_SUBJECT
 _FRESHNESS_KEYS = ("last_updated", "last_verified", "verified_against")
 
 
@@ -145,10 +146,12 @@ def reader_for(agent: str, vault: Path, env: Mapping[str, str], *, known_delegat
     """The reader ``agent``'s query runs as (module docstring). ``QueryError`` (3) when the ambient
     reader can't be narrowed to it.
 
-    An agent the live policy doesn't list reads as ``elsewhere`` only when nothing says it is a delegate: not
-    the config committed at ``HEAD`` (the live one may be unparseable, have ``privacy:`` renamed or the entry
-    dropped) and not the caller (``known_delegate``: the server holds its inbox clone). Else it is refused
-    (``view_unavailable``), as its view would be: ``elsewhere`` reads the working tree, which no delegate may.
+    An agent the live policy doesn't list reads as ``elsewhere`` only when nothing says it is or was a delegate:
+    the live config loads whole, no committed version of it ever listed the agent and the one at ``HEAD`` loads
+    whole (:func:`scout.delegate_view.held_as_delegate`), and the caller doesn't know it as one
+    (``known_delegate``: the server holds its inbox clone). Else it is refused (``view_unavailable``), as its view
+    would be: ``elsewhere`` reads the working tree, which no delegate may, and removing a delegate never widens
+    what its token reads.
     """
     import typer
 
@@ -157,12 +160,14 @@ def reader_for(agent: str, vault: Path, env: Mapping[str, str], *, known_delegat
     base = resolve_reader(None, env)
     if delegate_id(base) == agent:  # an adapter pinned this agent already
         return base
-    listed = load_policy(vault).delegate(f"delegate:{agent}") is not None
-    if not listed and (known_delegate or held_as_delegate(vault, agent)):
+    live = load_policy(vault)
+    listed = live.delegate(f"delegate:{agent}") is not None
+    unreadable = "privacy-overlay-unreadable" in live.warnings  # it can't say who isn't a delegate
+    if not listed and (known_delegate or unreadable or held_as_delegate(vault, agent)):
         raise QueryError(
             "view_unavailable",
             f"Scout can't show {agent} the vault as its mirror would: the live scout-config.yaml doesn't list it "
-            "as a delegate, but its committed version or this server does",
+            "as a delegate (or can't be read), but its committed history or this server says it is (or was) one",
             3,
         )
     wanted = f"delegate:{agent}" if listed else ELSEWHERE_READER
