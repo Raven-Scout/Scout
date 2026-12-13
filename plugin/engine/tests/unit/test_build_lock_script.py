@@ -7,9 +7,11 @@ SCOUT_BUILD_LOCK_DIR, so nothing here touches a real lock on the machine.
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -220,14 +222,12 @@ def test_live_legacy_lock_is_respected(
 ) -> None:
     legacy = lock_dir / ".build-lock"
     holder = _old_style_holder(procs, legacy)
-    # Old enough to pass the grace period, but its owner is still running.
+    # Old, but under --legacy-max-age, and its owner is still running.
     old = time.time() - 600
     os.utime(legacy, (old, old))
 
     b_err = tmp_path / "b.err"
-    b = _start(
-        procs, env, "--legacy-grace", "0", "--", sys.executable, "-c", f"open({str(tmp_path / 'b')!r},'w')", err=b_err
-    )
+    b = _start(procs, env, "--", sys.executable, "-c", f"open({str(tmp_path / 'b')!r},'w')", err=b_err)
     _wait_for(_said(b_err, "legacy mkdir lock"), what="waiter to report the legacy lock")
     time.sleep(0.3)
     assert b.poll() is None
@@ -249,8 +249,6 @@ def test_live_legacy_lock_times_out(
     _old_style_holder(procs, lock_dir / ".build-lock")
     res = _run(
         env,
-        "--legacy-grace",
-        "0",
         "--timeout",
         "0.4",
         "--",
@@ -265,32 +263,110 @@ def test_live_legacy_lock_times_out(
     assert _flock_free(lock_dir)  # and the flock is not kept after giving up
 
 
-def test_ownerless_legacy_lock_is_taken_over_after_grace(lock_dir: Path, env: dict[str, str]) -> None:
+def _gives_up(env: dict[str, str], tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    res = _run(env, *args, "--timeout", "0.4", "--", sys.executable, "-c", f"open({str(tmp_path / 'ran')!r},'w')")
+    assert res.returncode == 75, res.stderr
+    assert not (tmp_path / "ran").exists()
+    return res
+
+
+def test_legacy_lock_from_a_script_file_is_respected(
+    lock_dir: Path, env: dict[str, str], tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    """An old-style holder whose command line doesn't name the lock path still counts."""
+    legacy = lock_dir / ".build-lock"
+    script = tmp_path / "run-tests.sh"
+    script.write_text(f"mkdir {legacy} || exit 1\nsleep 60\nrmdir {legacy}\n")
+    holder = subprocess.Popen(["/bin/sh", str(script)], start_new_session=True, text=True)
+    procs.append(holder)
+    _wait_for(legacy.is_dir, what="old-style holder to take the directory")
+    old = time.time() - 600
+    os.utime(legacy, (old, old))
+
+    res = _gives_up(env, tmp_path)
+    assert "legacy mkdir lock" in res.stderr and "--force-legacy" in res.stderr
+    assert legacy.is_dir()  # still its owner's to remove
+    assert holder.poll() is None
+
+
+def test_ownerless_legacy_lock_waits_until_max_age(lock_dir: Path, env: dict[str, str], tmp_path: Path) -> None:
+    legacy = lock_dir / ".build-lock"
+    legacy.mkdir()  # nothing running names it, as when acquire and rmdir are separate shell calls
+    old = time.time() - 3000
+    os.utime(legacy, (old, old))
+    _gives_up(env, tmp_path, "--legacy-max-age", "3600")
+    assert legacy.is_dir()
+
+
+def test_force_legacy_takes_over_an_ownerless_lock(lock_dir: Path, env: dict[str, str]) -> None:
     legacy = lock_dir / ".build-lock"
     legacy.mkdir()
-    old = time.time() - 120
-    os.utime(legacy, (old, old))
-    res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
+    res = _run(env, "--force-legacy", "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
     assert res.returncode == 0, res.stderr
-    assert "no running process names it" in res.stderr
+    assert "--force-legacy was given" in res.stderr
     assert not legacy.exists()
 
 
-def test_fresh_ownerless_legacy_lock_waits_for_grace(lock_dir: Path, env: dict[str, str], tmp_path: Path) -> None:
-    (lock_dir / ".build-lock").mkdir()
-    res = _run(
-        env,
-        "--legacy-grace",
-        "60",
-        "--timeout",
-        "0.3",
-        "--",
-        sys.executable,
-        "-c",
-        f"open({str(tmp_path / 'ran')!r},'w')",
-    )
-    assert res.returncode == 75
-    assert not (tmp_path / "ran").exists()
+def test_legacy_record_of_a_running_helper_is_not_taken_over(
+    lock_dir: Path, env: dict[str, str], tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    """If the flock file was deleted under a live helper, don't run beside it."""
+    other = tmp_path / "other-locks"
+    other.mkdir()
+    a = _start(procs, {**env, "SCOUT_BUILD_LOCK_DIR": str(other)}, "--", *_hold_until(tmp_path, "a"))
+    _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
+    legacy = lock_dir / ".build-lock"
+    legacy.mkdir()
+    (legacy / "holder.json").write_text(json.dumps({"pid": a.pid, "host": socket.gethostname()}))
+
+    res = _gives_up(env, tmp_path)
+    assert "a running helper without the flock" in res.stderr
+    assert (legacy / "holder.json").exists()
+    (tmp_path / "a.release").write_text("")
+    assert a.wait(timeout=15) == 0
+
+
+def test_legacy_record_with_a_reused_pid_is_taken_over(
+    lock_dir: Path, env: dict[str, str], procs: list[subprocess.Popen[str]]
+) -> None:
+    unrelated = subprocess.Popen(["sleep", "60"], start_new_session=True, text=True)
+    procs.append(unrelated)
+    legacy = lock_dir / ".build-lock"
+    legacy.mkdir()
+    (legacy / "holder.json").write_text(json.dumps({"pid": unrelated.pid, "host": socket.gethostname()}))
+    res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
+    assert res.returncode == 0, res.stderr
+    assert "no longer running" in res.stderr
+
+
+def _load_script():  # type: ignore[no-untyped-def]
+    spec = importlib.util.spec_from_file_location("build_lock_script", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_takeover_loses_cleanly_to_an_old_style_mkdir_in_between(lock_dir: Path) -> None:
+    """An old-style session that wins the directory between our rmdir and mkdir keeps it."""
+    mod = _load_script()
+    path = lock_dir / ".build-lock"
+    path.mkdir()
+    (path / "holder.json").write_text(json.dumps({"command": "a helper that was killed"}))
+    legacy = mod.Legacy(path, max_age=0)
+    remove = legacy._remove
+
+    def racing_remove() -> bool:
+        ok = remove()
+        path.mkdir()  # the old-style `until mkdir …` loop gets in here
+        return ok
+
+    legacy._remove = racing_remove
+    assert legacy.try_claim({"pid": os.getpid()}) is not None
+    assert not legacy.owned
+    legacy.release()
+    assert path.is_dir()
+    assert list(path.iterdir()) == []  # we wrote nothing into its directory
 
 
 def test_legacy_lock_past_max_age_is_taken_over_even_if_named(
@@ -312,8 +388,7 @@ def test_signal_stops_the_command_and_releases(
     a = _start(procs, env, "--", *_hold_until(tmp_path, "a"))
     _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
     os.kill(a.pid, sig)  # the helper only, as a parent shell or Ctrl-C would
-    code = a.wait(timeout=20)
-    assert code != 0
+    assert a.wait(timeout=20) == 128 + sig
     assert not (tmp_path / "a.ended").exists()  # the command was stopped, not finished
     assert not (lock_dir / ".build-lock").exists()
     assert _flock_free(lock_dir)
@@ -345,18 +420,38 @@ def test_usage_errors(env: dict[str, str]) -> None:
     assert missing.returncode == 127
 
 
-def test_only_shells_naming_the_legacy_path_count_as_owners(
-    lock_dir: Path, env: dict[str, str], procs: list[subprocess.Popen[str]]
+def test_a_command_that_ignores_the_signal_is_killed(
+    lock_dir: Path, env: dict[str, str], tmp_path: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
-    legacy = lock_dir / ".build-lock"
-    legacy.mkdir()
-    old = time.time() - 120
-    os.utime(legacy, (old, old))
-    # Not a shell: e.g. an agent process whose prompt quotes the path.
-    quoter = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)", str(legacy)], start_new_session=True, text=True
+    stubborn = (
+        "import pathlib,signal,time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(tmp_path / 'started')!r}).write_text('')\n"
+        "time.sleep(60)\n"
     )
-    procs.append(quoter)
-    res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
+    err = tmp_path / "err"
+    a = _start(procs, {**env, "SCOUT_BUILD_LOCK_KILL_AFTER": "0.5"}, "--", sys.executable, "-c", stubborn, err=err)
+    _wait_for(lambda: (tmp_path / "started").exists(), what="command to start")
+    os.kill(a.pid, signal.SIGTERM)
+    assert a.wait(timeout=15) == 128 + signal.SIGTERM
+    assert "killing it" in err.read_text()
+    assert not (lock_dir / ".build-lock").exists()
+    assert _flock_free(lock_dir)
+
+
+def test_sigkill_of_the_helper_alone_keeps_the_lock_until_the_command_ends(
+    lock_dir: Path, env: dict[str, str], tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    a = _start(procs, env, "--", *_hold_until(tmp_path, "a"))
+    _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
+    try:
+        os.kill(a.pid, signal.SIGKILL)  # the helper only; its command keeps running
+        a.wait(timeout=10)
+        assert not _flock_free(lock_dir)  # the command still holds it
+        _gives_up(env, tmp_path)
+    finally:
+        (tmp_path / "a.release").write_text("")
+    _wait_for(lambda: (tmp_path / "a.ended").exists(), what="command to finish")
+    res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('b ran')")
     assert res.returncode == 0, res.stderr
-    assert "no running process names it" in res.stderr
+    assert "b ran" in res.stdout

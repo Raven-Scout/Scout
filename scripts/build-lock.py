@@ -27,8 +27,13 @@ How it works
   directory (with a ``holder.json`` in it), so sessions still using the old
   ``mkdir`` line wait for it, and it waits for them. See "Legacy lock" below.
 * The command runs as a child. SIGINT, SIGTERM and SIGHUP are forwarded to it;
-  once it exits the legacy directory is removed and the lock released. The
-  exit status is the command's (128+N if a signal N ended it).
+  one that ignores the signal for 10 s (``SCOUT_BUILD_LOCK_KILL_AFTER``) is
+  killed. Once it exits the legacy directory is removed and the lock released.
+  The exit status is the command's, or 128+N if the helper got signal N.
+* The command inherits the flock's file descriptor, so if the helper alone is
+  killed with SIGKILL the lock stays held until the command exits too.
+* Never delete ``.build-lock.flock``: a helper that opens a new file locks a
+  new inode and can't see the holder of the old one.
 * ``--timeout`` bounds the wait. On expiry it prints who holds the lock and
   exits 75 (EX_TEMPFAIL) without running the command.
 
@@ -36,26 +41,27 @@ Legacy lock (the bare ``mkdir`` directory)
 ------------------------------------------
 When the helper holds the flock and finds ``.build-lock`` already there:
 
-1. It contains this helper's ``holder.json``: stale, taken over at once. A
-   helper only writes it while holding the flock, and we hold the flock now,
-   so its writer is gone (killed before it could clean up).
-2. Anything else (an old-style ``mkdir`` holder, owner unknown): it is taken
-   over only if it is at least ``--legacy-grace`` seconds old (default 60) AND
-   no running shell other than this one's ancestors has the legacy path in its
-   command line. Every old-style holder and waiter is such a shell (the
-   ``mkdir`` and ``rmdir`` sit in its ``sh -c``/``zsh -c`` command), so none
-   left means nobody is left to remove it. Other processes that merely quote
-   the path (an agent's prompt) don't count. As a backstop it is also taken over once it is older
-   than ``--legacy-max-age`` seconds (default 10800 = 3 h; 0 turns it off),
-   which covers a dead holder whose waiters are still spinning.
-   Otherwise it waits, re-checking every poll.
+1. It contains a helper's ``holder.json`` and the helper named there is no
+   longer running: stale, taken over at once. A helper only writes that file
+   while holding the flock, and we hold the flock now, so its writer was
+   killed before it could clean up. If the named helper IS still running on
+   this host, someone deleted the flock file under it: we wait instead.
+2. Anything else is an old-style ``mkdir`` holder, and we wait for it. Its
+   owner can't be told apart from a dead one (the ``mkdir`` may sit in a
+   script file, or in a different shell call from its ``rmdir``), so it is
+   taken over only
+   * with ``--force-legacy``, for a person who has checked it is dead, or
+   * once it is older than ``--legacy-max-age`` seconds (default 10800 = 3 h;
+     0 turns it off), a backstop for an old-style holder that died.
 
 Taking over means ``rmdir`` then ``mkdir`` again, so an old-style waiter that
-grabs the directory in between wins fairly and we keep waiting.
+grabs the directory in between wins fairly: we keep waiting and leave its
+directory alone.
 
-Environment: ``SCOUT_BUILD_LOCK_DIR`` (default ``~/.scout-worktrees``) and
-``SCOUT_BUILD_LOCK_POLL`` (seconds between checks, default 1) override the
-defaults; tests use both.
+Environment: ``SCOUT_BUILD_LOCK_DIR`` (default ``~/.scout-worktrees``),
+``SCOUT_BUILD_LOCK_POLL`` (seconds between checks, default 1) and
+``SCOUT_BUILD_LOCK_KILL_AFTER`` (seconds, default 10) override the defaults;
+tests use them.
 
 Stdlib only, Python 3.9+, macOS and Linux. Dev tooling: not shipped with the
 plugin.
@@ -68,7 +74,6 @@ import errno
 import fcntl
 import json
 import os
-import re
 import shlex
 import signal
 import socket
@@ -100,6 +105,13 @@ def poll_interval() -> float:
         return max(0.01, float(os.environ.get("SCOUT_BUILD_LOCK_POLL", "1")))
     except ValueError:
         return 1.0
+
+
+def kill_after() -> float:
+    try:
+        return max(0.0, float(os.environ.get("SCOUT_BUILD_LOCK_KILL_AFTER", "10")))
+    except ValueError:
+        return 10.0
 
 
 def fmt_time(epoch: float) -> str:
@@ -184,70 +196,32 @@ def read_record(path: Path) -> dict[str, Any] | None:
 # ---- legacy mkdir lock -------------------------------------------------------
 
 
-def mention_patterns(path: Path) -> list[re.Pattern[str]]:
-    """Ways a shell command line can spell the legacy lock path."""
-    spellings = {str(path)}
-    home = os.path.expanduser("~")
+def helper_still_running(rec: dict[str, Any] | None) -> bool:
+    """Whether the helper a legacy ``holder.json`` names is still running."""
+    if not rec:
+        return False
+    pid = rec.get("pid")
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    if rec.get("host") not in (None, socket.gethostname()):
+        return True  # another machine's helper: can't check, so don't touch it
+    if not pid_alive(pid):
+        return False
     try:
-        rel = path.relative_to(home)
-    except ValueError:
-        rel = None
-    if rel is not None:
-        for prefix in ("~/", "$HOME/", "${HOME}/"):
-            spellings.add(prefix + str(rel))
-    # Not followed by more of a path name, so `.build-lock.flock` doesn't match.
-    return [re.compile(re.escape(s) + r"(?![\w.-])") for s in spellings]
-
-
-SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"})
-
-
-def _is_shell(command: str) -> bool:
-    first = command.split(None, 1)[0] if command.strip() else ""
-    return os.path.basename(first).lstrip("-") in SHELLS
-
-
-def processes_mentioning(path: Path) -> list[int]:
-    """Shell PIDs (other than us and our ancestors) whose command line names `path`.
-
-    Only shells count: an old-style holder or waiter is always a shell running
-    the `mkdir`/`rmdir` line, while other long-lived processes (an agent whose
-    prompt quotes the path, say) would otherwise keep a dead lock alive.
-    """
-    try:
-        res = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=10)
+        res = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return [-1]  # can't tell: assume someone might
-    if res.returncode != 0:
-        return [-1]
-    parents: dict[int, int] = {}
-    commands: dict[int, str] = {}
-    for line in res.stdout.splitlines():
-        bits = line.strip().split(None, 2)
-        if len(bits) < 2:
-            continue
-        try:
-            pid, ppid = int(bits[0]), int(bits[1])
-        except ValueError:
-            continue
-        parents[pid] = ppid
-        commands[pid] = bits[2] if len(bits) > 2 else ""
-    mine = set()
-    pid = os.getpid()
-    while pid > 0 and pid not in mine:
-        mine.add(pid)
-        pid = parents.get(pid, 0)
-    pats = mention_patterns(path)
-    return [p for p, cmd in commands.items() if p not in mine and _is_shell(cmd) and any(r.search(cmd) for r in pats)]
+        return True  # can't tell: assume it is
+    # A reused PID belongs to some other program.
+    return res.returncode == 0 and "build-lock" in res.stdout
 
 
 class Legacy:
     """The old `mkdir` lock directory, claimed alongside the flock."""
 
-    def __init__(self, path: Path, grace: float, max_age: float) -> None:
+    def __init__(self, path: Path, max_age: float, force: bool = False) -> None:
         self.path = path
-        self.grace = grace
         self.max_age = max_age
+        self.force = force
         self.owned = False
 
     def try_claim(self, record: dict[str, Any]) -> str | None:
@@ -282,15 +256,21 @@ class Legacy:
         age = time.time() - st.st_mtime
         if names == [HOLDER_FILE]:
             rec = read_record(self.path / HOLDER_FILE)
-            return f"stale: left by {describe(rec)}, which no longer holds the flock"
+            if helper_still_running(rec):
+                return (
+                    f"legacy lock {self.path} held by {describe(rec)}, a running helper without the flock"
+                    f" (was {FLOCK_NAME} deleted?)"
+                )
+            return f"stale: left by {describe(rec)}, which is no longer running"
         since = fmt_time(st.st_mtime)
+        if self.force:
+            return f"stale: owner unknown, created {since}, and --force-legacy was given"
         if self.max_age > 0 and age >= self.max_age:
             return f"stale: owner unknown, created {since}, older than --legacy-max-age ({fmt_age(age)})"
-        if age >= self.grace:
-            mentions = processes_mentioning(self.path)
-            if not mentions:
-                return f"stale: owner unknown, created {since}, and no running process names it"
-        return f"legacy mkdir lock {self.path} (owner unknown) since {since}"
+        return (
+            f"legacy mkdir lock {self.path} (owner unknown) since {since};"
+            " if its owner is gone, rerun with --force-legacy"
+        )
 
     def _mkdir(self) -> bool:
         try:
@@ -336,15 +316,51 @@ class Interrupted(Exception):
         self.signum = signum
 
 
-def _raise_interrupted(signum: int, _frame: Any) -> None:
-    raise Interrupted(signum)
+class Signals:
+    """SIGINT/SIGTERM/SIGHUP, caught from before the wait until after release.
+
+    The handler only records the signal and passes it on to the command if one
+    is running. It never raises, so a signal can't land half-way through
+    claiming or releasing the lock; the wait loop and the command loop check
+    ``received`` at safe points instead.
+    """
+
+    def __init__(self) -> None:
+        self.received: list[int] = []
+        self.child: subprocess.Popen | None = None  # type: ignore[type-arg]
+        self.pending = False  # arrived while no child was there to get it
+        self._old: dict[int, Any] = {}
+
+    def install(self) -> None:
+        self._old = {s: signal.signal(s, self._handle) for s in FORWARDED}
+
+    def restore(self) -> None:
+        for s, h in self._old.items():
+            signal.signal(s, h)
+        self._old = {}
+
+    def _handle(self, signum: int, _frame: Any) -> None:
+        self.received.append(signum)
+        child = self.child
+        if child is None:
+            self.pending = True
+            return
+        if child.returncode is None:
+            try:
+                child.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    def check(self) -> None:
+        if self.received:
+            raise Interrupted(self.received[0])
 
 
 class BuildLock:
-    def __init__(self, directory: Path, grace: float, max_age: float) -> None:
+    def __init__(self, directory: Path, max_age: float, force_legacy: bool = False) -> None:
         self.dir = directory
         self.flock_path = directory / FLOCK_NAME
-        self.legacy = Legacy(directory / LEGACY_NAME, grace, max_age)
+        self.legacy = Legacy(directory / LEGACY_NAME, max_age, force_legacy)
         self.fd: int | None = None
         self.held = False
 
@@ -373,12 +389,15 @@ class BuildLock:
     def current_holder(self) -> dict[str, Any] | None:
         return read_record(self.flock_path)
 
-    def acquire(self, record: dict[str, Any], timeout: float | None) -> bool:
+    def acquire(self, record: dict[str, Any], timeout: float | None, signals: Signals | None = None) -> bool:
+        """Wait for the lock. False on timeout; raises Interrupted on a signal."""
         start = time.monotonic()
         poll = poll_interval()
         last_said: str | None = None
         last_said_at = 0.0
         while True:
+            if signals:
+                signals.check()
             if self._try_flock():
                 self._write_holder(record)
                 blocker = self.legacy.try_claim(record)
@@ -421,37 +440,37 @@ class BuildLock:
 # ---- running the command -----------------------------------------------------
 
 
-def run_child(command: list[str]) -> int:
-    received: list[int] = []
-    child: subprocess.Popen | None = None  # type: ignore[type-arg]
-
-    def forward(signum: int, _frame: Any) -> None:
-        received.append(signum)
-        if child is not None and child.poll() is None:
-            try:
-                child.send_signal(signum)
-            except ProcessLookupError:
-                pass
-
-    old = {s: signal.signal(s, forward) for s in FORWARDED}
+def run_child(command: list[str], signals: Signals, keep_fd: int | None = None) -> int:
+    """Run the command, passing signals on. 128+N if signal N reached the helper."""
+    if signals.received:  # a signal came while we were claiming the lock
+        return 128 + signals.received[0]
     try:
+        # The command inherits the flock: if the helper is SIGKILLed, the lock
+        # stays held until the command is gone too.
+        child = subprocess.Popen(command, pass_fds=() if keep_fd is None else (keep_fd,))
+    except OSError as exc:
+        log(f"cannot run {command[0]!r}: {exc.strerror}")
+        return 127
+    signals.child = child
+    if signals.pending:  # it arrived while the child was being started
+        child.send_signal(signals.received[0])
+    kill_at: float | None = None
+    while True:
+        # Short waits, so a signal is noticed even if the command ignores it.
         try:
-            child = subprocess.Popen(command)
-        except OSError as exc:
-            log(f"cannot run {command[0]!r}: {exc.strerror}")
-            return 127
-        if received:  # a signal arrived before the child existed
-            child.send_signal(received[0])
-        while True:
-            try:
-                code = child.wait(timeout=10 if received else None)
-                break
-            except subprocess.TimeoutExpired:
-                log("command ignored the signal for 10s; killing it")
-                child.kill()
-    finally:
-        for s, h in old.items():
-            signal.signal(s, h)
+            code = child.wait(timeout=0.1)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if signals.received and kill_at is None:
+            kill_at = time.monotonic() + kill_after()
+        if kill_at is not None and time.monotonic() >= kill_at:
+            log(f"command ignored the signal for {fmt_age(kill_after())}; killing it")
+            child.kill()
+            kill_at = float("inf")
+    signals.child = None
+    if signals.received:
+        return 128 + signals.received[0]
     if code < 0:
         return 128 - code
     return code
@@ -466,47 +485,45 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="scripts/build-lock.py",
         description="Run a command under the shared local build lock (see the module docstring).",
-        usage="%(prog)s [--timeout S] [--legacy-grace S] [--legacy-max-age S] -- COMMAND...\n       %(prog)s --status",
+        usage="%(prog)s [--timeout S] [--legacy-max-age S] [--force-legacy] -- COMMAND...\n       %(prog)s --status",
     )
     p.add_argument("--timeout", type=float, default=None, help="give up after S seconds of waiting (exit 75)")
-    p.add_argument(
-        "--legacy-grace",
-        type=float,
-        default=60.0,
-        help="min age before an ownerless legacy dir may be taken over (default 60)",
-    )
     p.add_argument(
         "--legacy-max-age",
         type=float,
         default=10800.0,
         help="take over any legacy dir older than this (default 10800; 0 = never)",
     )
+    p.add_argument(
+        "--force-legacy",
+        action="store_true",
+        help="take over an old-style legacy dir now (only once you know its owner is gone)",
+    )
     p.add_argument("--status", action="store_true", help="print who holds the lock and exit")
     args = p.parse_args(argv)
 
-    lock = BuildLock(lock_dir(), args.legacy_grace, args.legacy_max_age)
+    lock = BuildLock(lock_dir(), args.legacy_max_age, args.force_legacy)
     if args.status:
         return status(lock)
     if not command:
         p.error("give the command to run after --")
 
     record = holder_record(command)
-    # A signal while waiting (or between claiming and starting the command)
-    # must still clean up: the legacy directory is not released by the kernel.
-    old = {s: signal.signal(s, _raise_interrupted) for s in FORWARDED}
+    # One set of handlers from before the wait until after the release, so no
+    # signal can slip between them and leave the legacy directory behind (the
+    # kernel releases only the flock).
+    signals = Signals()
+    signals.install()
     try:
-        if not lock.acquire(record, args.timeout):
-            return EX_TEMPFAIL
-    except Interrupted as exc:
-        lock.release()
-        return 128 + exc.signum
-    finally:
-        for s, h in old.items():
-            signal.signal(s, h)
-    try:
-        return run_child(command)
+        try:
+            if not lock.acquire(record, args.timeout, signals):
+                return EX_TEMPFAIL
+        except Interrupted as exc:
+            return 128 + exc.signum
+        return run_child(command, signals, lock.fd)
     finally:
         lock.release()
+        signals.restore()
 
 
 def status(lock: BuildLock) -> int:
