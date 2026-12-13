@@ -18,7 +18,7 @@ Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER
 - **Otherwise** (`linear_own_activity` is null; `linear_own_activity_status` says why), build it from Linear: issues updated since `linear_own_activity_since`, keeping only {{USER_NAME}}'s own actions. If it comes back empty for a normally-active window, re-fetch before writing `- None since <when>`. If Linear can't be read, write `- Linear unavailable: <error>`.
 - **Dated issues assigned to {{USER_NAME}}** are pre-fetched with the same key as `linear_assigned_due` (each open one with a due date, whoever touched it). Each needs a task line in a tier, with `due <date>` and `Refs: <identifier>`, not only a digest line; `check-tier-ceiling` (*Deadline-Distance Ceiling*) names any that has none.
 - **Re-fetch fast-moving issues at compose time:** any issue you're about to cite with a state framing ("In Review", "blocked") must be re-read at compose time, not carried from cache (mirrors the Gmail/Pattern #43 rule).
-- **Before committing**, run `scripts/scoutctl action-items check-linear-delta --data-dir {{SCOUT_DIR}}`. Exit 1 names what's missing: add it and run it again. Exit 2 (it couldn't check): note `linear-delta check could not run: <its message>` in this run's 🪵 Run notes entry.
+- **Before committing**, the action-items phase's `scoutctl action-items precommit` runs the `linear-delta` check. A FAIL names what's missing: add it and run it again.
 
 ### Project-Update Polling for {{USER_NAME}}-Led Projects (leadership pings)
 

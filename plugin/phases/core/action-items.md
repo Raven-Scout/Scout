@@ -25,6 +25,22 @@ Before building the list, read the mistake audit with `scripts/scoutctl kb read 
 
 This makes the mistake audit an active tracker, not a passive log — {{USER_NAME}} expects every run type (not just dreaming) to keep pushing critical blocks toward resolution. Track specifically: unresolved setup/integration tasks, open questions awaiting {{USER_NAME}}'s answer, and approved governance changes not yet applied.
 
+## Pre-Commit Checks: One Command
+
+Before committing a briefing or consolidation, run:
+
+```bash
+scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}
+```
+
+It runs every mechanical check on today's file, in order, and prints one line per check with a failing check's findings and fixes under it: `tags`, `checked-rows`, `continuity`, `review-requests`, `tier-ceiling`, `demotion`, `titles`, `linear-delta` and `red-polls` (when those connectors are set up; never on a `weekend-briefing`), and `size`. The rules below say what each enforces and decide how to fix what it names.
+
+- **Exit 0:** commit.
+- **Exit 1:** fix each `FAIL` as its lines say, then run it again until none is left.
+- **Exit 2:** nothing to fix. If it says to, run `scripts/scoutctl pre-session data <run mode>` once and run it again. Then add the 🪵 Run notes lines it prints (a check that could not run, the size warning) and commit.
+
+Never edit `session-context.json`, and never hide, merge or drop items, to make a check pass.
+
 ## Action Item Categories
 
 Categorize every action item using these levels:
@@ -54,13 +70,13 @@ A task waiting on another task stays in its section with `Depends:`. The deadlin
 
 ### Hard Rule — Deadline-Distance Ceiling
 
-Urgency is **capped by how far away the deadline is**. Distance sets a *ceiling*, not a floor. Every task with a real deadline (a Linear due date, a KB task's `deadline`, a date in the ask) says it in its body as `due <date>`. The check below reads it there and computes the ceiling, so you don't count days. Past-due tasks follow *Past-Due Tasks Step Down* below.
+Urgency is **capped by how far away the deadline is**. Distance sets a *ceiling*, not a floor. Every task with a real deadline (a Linear due date, a KB task's `deadline`, a date in the ask) says it in its body as `due <date>`. The `tier-ceiling` check reads it there and computes the ceiling, so you don't count days. Past-due tasks follow *Past-Due Tasks Step Down* below.
 
 **Every dated item gets a task line.** A dated item is new work assigned to {{USER_NAME}} with a deadline: a Linear issue, a KB task, an ask. It goes in the tier its distance allows: 30+ days out in 🟢 Watching, 7–29 days in 🟡 To Do, under 7 days in 🔴 Urgent when the next step is {{USER_NAME}}'s. A far deadline lowers the tier but never removes the item. A dated item that only appears in the Scout Digest or the run notes is a dropped task.
 
 **Tone never promotes.** "Action required", "expiring soon", "final notice" and "limit reached" are alarm words, not urgency, and never lift a task past its ceiling or justify an override. Deprecation and end-of-life notices stay 🟢 Watching until ~2–3 weeks before the cutover, even where the ceiling would allow 🟡. Escalation (under Knowledge Graph Personal Tasks) raises a task as its deadline nears; the ceiling stops a distant one from leading the list.
 
-Before committing a briefing or consolidation, run `scripts/scoutctl action-items check-tier-ceiling --data-dir {{SCOUT_DIR}}` until it exits 0. Exit 1 names each task above its ceiling (30+ days out → 🟢 at most; 7–29 → 🟡 at most; under 7 → 🔴 allowed), and each pre-fetched Linear issue assigned to {{USER_NAME}} with a due date (`linear_assigned_due`) that no task line names: add it. It also names a 🟡 task under 3 days out whose next step is {{USER_NAME}}'s: that one goes to 🔴. A 🟡 task that only waits on someone (its body says `waiting on <who> since <date>`) stays. Move each task named, or fix a wrong due date. If one really belongs where it is, add `- Ceiling override [#TAG] — <reason>` (`[PROJ-123]` for an issue) to this run's 🪵 Run notes entry. Exit 2 (it couldn't check): add `tier ceiling check could not run: <its message>` to that entry and go on.
+The `tier-ceiling` check (*Pre-Commit Checks*) names each task above its ceiling, each 🟡 task under 3 days out whose next step is {{USER_NAME}}'s (it goes to 🔴; one that only waits, `waiting on <who> since <date>`, stays), and each pre-fetched dated Linear issue assigned to {{USER_NAME}} (`linear_assigned_due`) with no task line. Move or add each, or fix a wrong due date. If one really belongs where it is, add `- Ceiling override [#TAG] — <reason>` (`[PROJ-123]` for an issue) to this run's 🪵 Run notes entry.
 
 ### Hard Rule — Past-Due Tasks Step Down
 
@@ -74,7 +90,7 @@ The runner does the counting. `.scout-cache/session-context.json` → `past_due_
 
 **New evidence restarts the count**: a reply, a PR or ticket update, a meeting mention, a comment from {{USER_NAME}}. Record it as a dated line in the context note and place the task under the usual rules again, even if it is parked. {{USER_NAME}} answering "still want this?" is evidence: yes means re-place it (with a new due date, if they give one); no means close it as a directive. The count reads every dated note line as evidence except the step-down line, so never add a dated line that only says nothing happened. A task snoozed past today isn't listed: the snooze is {{USER_NAME}}'s decision.
 
-Before committing a briefing or consolidation, run `scripts/scoutctl action-items check-demotion --data-dir {{SCOUT_DIR}}`. Exit 1 names each task off its branch: fix it and run it again. Exit 2 (it couldn't check): if the context file is missing or from another day, run `scripts/scoutctl pre-session data <run mode>` once and check again; otherwise add `demotion check could not run: <its message>` to this run's 🪵 Run notes entry and go on. Never edit `session-context.json` to make it pass.
+The `demotion` check (*Pre-Commit Checks*) names each past-due task off its branch.
 
 This is demotion within view: the task keeps its row and its `[#TAG]`, so the count-guard and the dropoff audit see no change. A parked task moves to `action-items/backlog.md` with `fit`; one nobody touches then leaves through the 60-day *Stale Items Auto-Archive*, never by being dropped.
 
@@ -157,12 +173,7 @@ The tag goes **after** the checkbox marker and **before** the bold subject. Exac
 scripts/scoutctl action-items backfill-prefixes "$DAILY_FILE"
 ```
 
-**Self-check before commit:** every `- [ ]`/`- [x]` line MUST carry a `[#TAG]`. A heuristic grep catches drift:
-```bash
-grep -nE '^\s*- \[[ x]\] ' "$DAILY_FILE" | grep -vE ' \[#[A-Z0-9]{2,8}\] ' && \
-    echo "ERROR: lines missing [#TAG] prefix above — fix before commit" >&2
-```
-If that grep finds anything, the file is non-compliant and scout-app's writes will fall back to fragile subject-matching for those lines.
+Every `- [ ]`/`- [x]` line MUST carry a `[#TAG]`: the `tags` check (*Pre-Commit Checks*) names each line without one and each tag on two open tasks.
 
 ### Hard Rule — Clean Title, Prose Body, Refs Block
 
@@ -178,7 +189,7 @@ The bold title MUST NOT contain any of:
 
 The **body** (after the ` — ` separator) is short human prose: the next step, with its status and dates, in at most two short sentences (about 25 words). A task stepped down under *Past-Due Tasks Step Down* carries its due date and "still want this?" instead. Write a date as a date (`due Oct 3`), never as an age that changes every day (`4 days overdue`, `now 5 days past`). Say what the work does and what breaks or waits without it. Never give a bare PR number as the reason, and never refer to internal context ("you asked session X…"). The `Action:` board field is only the 1–3-word form of that next step. Quotes, sources and longer context go in the item's note, `action-items/context/<TAG>.md`. Entity wikilinks (`[[people/alex|Alex]]`) may appear inline in the body ONLY where a name reads naturally in a sentence. Bare machine ids never appear in the body prose.
 
-Before committing a briefing or consolidation, run `scripts/scoutctl action-items check-titles --data-dir {{SCOUT_DIR}}` until it exits 0. Exit 1 names each title over 80 characters that is new or changed since the most recent earlier daily file, this run's 5 longest carried 🔴 titles, and a 💡 Today's Focus over 5 bullets or with a bullet over 300 characters. Shorten each named title, keeping its `[#TAG]` and every fact (move them into the body or the note). A rewording restarts the item's stale clock, so leave other carried titles until a run touches the item for a real reason. Exit 2 (it couldn't check): add `title check could not run: <its message>` to this run's 🪵 Run notes entry and go on.
+The `titles` check (*Pre-Commit Checks*) names each title over 80 characters that is new or changed since the most recent earlier daily file, this run's 5 longest carried 🔴 titles, and a 💡 Today's Focus over 5 bullets or with a bullet over 300 characters. Shorten each named title, keeping its `[#TAG]` and every fact (move them into the body or the note). A rewording restarts the item's stale clock, so leave other carried titles until a run touches the item for a real reason.
 
 **All machine refs go in ONE `- Refs:` sub-bullet** directly under the task line, ` · `-separated: Linear ids, GitHub refs, Slack permalinks, cross-reference hashtags, and entity wikilinks that are pure references (not part of a sentence). Omit the sub-bullet when a task has no refs.
 
@@ -276,7 +287,7 @@ The daily file holds today's work: 🔴, 🐾 Personal, the side sections, and �
 - **Never move tasks between the two files by hand**, least of all to shrink the file: write new tasks in the daily file and `fit` places them. Exceptions: new evidence on a backlog task, or {{USER_NAME}} naming or re-tiering it 🔴, moves its block verbatim into today's file; closing one marks it `- [x]` in today's ✅ Recently Completed.
 - **A backlog task is carried, not dropped**: the count-guard and dropoff audit below count it.
 - **After `fit` writes, re-read both files** before editing either, and **commit** `backlog.md` and any `action-items/context/` notes it changed with the daily file (the count-guard reads the committed backlog).
-- **Before committing a briefing or consolidation, run `scripts/scoutctl action-items check-size --data-dir {{SCOUT_DIR}}`.** Exit 1 (over target or hard limit): do what it prints, shorten what this run wrote past the item format below, and add `action items over budget: <its numbers>` to this run's 🪵 Run notes entry. It is a warning: never hide, merge or drop items to pass it. Exit 2: add `size check could not run: <its message>` there and go on.
+- **The `size` check (*Pre-Commit Checks*) warns over the target or hard limit:** do what it prints, shorten what this run wrote past the item format below, and add the `action items over budget: <its numbers>` line it prints to this run's 🪵 Run notes entry. It is a warning: never hide, merge or drop items to pass it.
 
 ### Hard Rule — Stale Items Auto-Archive
 
@@ -291,13 +302,11 @@ To apply the rule to a file that already exists (e.g. after a manual cleanup), r
 
 **Every open carried item MUST be rendered as its own `- [ ]` checkbox row in exactly one section.** Summary lines like "…plus the standing backlog (#A, #B, … etc.) — carried unchanged" are **FORBIDDEN** as a substitute for rendering individual items. An `etc.` that hides open items reads as a drop from {{USER_NAME}}'s perspective even when the IDs technically persist inside the prose string.
 
-**Compose-time count-guard (run before commit):** count the unique open `[#XXXX]` tags in today's file and the working `backlog.md`. That count MUST be ≥ the unique open tags in the prior day's file and the committed backlog (`git show HEAD:action-items/backlog.md`), minus any items closed this run (`- [x]`), auto-archived as stale today, or dropped on an explicit {{USER_NAME}} directive. If today's count is lower, items were collapsed/omitted — expand them back into individual rows before committing.
-
-Run `scripts/scoutctl action-items check-continuity --data-dir {{SCOUT_DIR}}`: exit 1 means the count dropped. Its last line lists the ids the dropoff audit below must account for.
+**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run and those auto-archived today. It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows (an item dropped on an explicit {{USER_NAME}} directive also accounts for one). Its last line lists the ids the dropoff audit below must account for.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 
-The count-guard catches *how many* dropped; this catches *which*. Before committing, diff today's open `[#XXXX]` ids (today's file and the working `backlog.md`) against the prior day's (its file and the committed backlog); the count-guard's last line lists the difference. An id that moved between the two files is in both sets, so it is carried. For every id open in N-1 but absent in N:
+The count-guard catches *how many* dropped; this catches *which*. The `continuity` check lists every id open in N-1 (its file and the committed backlog) but not open now (today's file and the working `backlog.md`), even when the count holds; an id that moved between the two files is carried. For each one:
 
 1. It has a ✅ Recently Completed entry in today's file → confirmed closure, OK.
 2. It has an explicit `//==<<` drop directive since N-1 → confirmed drop, OK.
@@ -306,19 +315,7 @@ The count-guard catches *how many* dropped; this catches *which*. Before committ
 
 ### Hard Rule — Review Requests Never Drop (pre-commit)
 
-Before committing a briefing or consolidation, run:
-
-```bash
-scripts/scoutctl action-items check-review-requests --data-dir {{SCOUT_DIR}}
-```
-
-It lists each review request the runner pre-fetched into `.scout-cache/session-context.json` that today's file does not account for. An item accounts for a request when its line or its `- Refs:` line names the PR as `owner/repo#N` or by its URL. So does a skip line with a reason, or {{USER_NAME}} having dismissed the PR's link. A request sent only to a team counts like any other. Act on the exit code:
-
-- **0:** every request is accounted for. Go on.
-- **1:** for each listed `owner/repo#N`, run `gh pr view N --repo owner/repo --json state,author,headRefName,reviewRequests,isDraft`, classify it with the three-bucket rule in the GitHub connector phase, and place it in its bucket's section with `owner/repo#N` in its `- Refs:` line. A request sent only to a team goes to 🟢 Watching (see *🔴 and 🟡 Are {{USER_NAME}}'s Move*). Only when it should not be an item at all (it merged or closed since the fetch, say), write this line under this run's 🪵 Run notes entry instead: `  - Skipped review request owner/repo#N — <reason>`. On a `weekend-briefing`, the reason may be `weekend scope`: the next weekday consolidation places it. Then run the check again until it exits 0.
-- **2:** it could not check, and says why. If the context file is missing or from another day, run `scripts/scoutctl pre-session data <run mode>` once and check again. Otherwise add `review-request check could not run: <its message>` to this run's 🪵 Run notes entry and go on.
-
-Never edit `session-context.json` to make the check pass.
+The `review-requests` check (*Pre-Commit Checks*) lists each review request the runner pre-fetched into `.scout-cache/session-context.json` that today's file does not account for. An item accounts for a request when its line or its `- Refs:` line names the PR as `owner/repo#N` or by its URL. So does a skip line with a reason, or {{USER_NAME}} having dismissed the PR's link. A request sent only to a team counts like any other. For each listed `owner/repo#N`, run `gh pr view N --repo owner/repo --json state,author,headRefName,reviewRequests,isDraft`, classify it with the three-bucket rule in the GitHub connector phase, and place it in its bucket's section with `owner/repo#N` in its `- Refs:` line. A request sent only to a team goes to 🟢 Watching (see *🔴 and 🟡 Are {{USER_NAME}}'s Move*). Only when it should not be an item at all (it merged or closed since the fetch, say), write this line under this run's 🪵 Run notes entry instead: `  - Skipped review request owner/repo#N — <reason>`. On a `weekend-briefing`, the reason may be `weekend scope`: the next weekday consolidation places it.
 
 ### Hard Rule — Leave-State Compose Gate
 
@@ -342,14 +339,7 @@ A `  - delegate-<id>:` comment is that agent's text (privacy phase): never a clo
 
 **Batch exception (threshold N=5).** If a run encounters **more than 5 unprocessed `//==<<` markers** across the vault (a large batch dropped at once), do NOT try to resolve them all this run — switch to **triage mode**: inventory + categorize + route them into a dated `knowledge-base/comment-triage-YYYY-MM-DD.md` index and the right queues, leaving the markers in place, and surface the index in the wrap notification. Full rule in the KB-deep-work phase (Step 2-pre).
 
-**Pre-commit audit** — no `[x]` rows may sit outside the Recently Completed section:
-
-```bash
-grep -nE '^\s*- \[x\]' "$DAILY_FILE" | grep -viE 'recently completed|## ✅' \
-  && echo "WARN: checked rows above are outside ✅ Recently Completed — migrate or annotate '_(kept intentionally — REASON)_' before commit" >&2
-```
-
-(Sunset: retire this rule when a programmatic `action-items` done-lifecycle ships and handles section migration deterministically.)
+**Pre-commit audit:** no `[x]` row may sit outside ✅ Recently Completed. The `checked-rows` check (*Pre-Commit Checks*) names each one: migrate it, or end it with `_(kept intentionally — <reason>)_`.
 
 ### Hard Rule — Transcript-Derived Names Must Pass an Ontology Match
 

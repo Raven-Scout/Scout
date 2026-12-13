@@ -1181,6 +1181,47 @@ def _list_long_titles(name: str, day: str, data_dir: Path | None, json_out: bool
         )
 
 
+@app.command("precommit")
+def cli_precommit(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    context: Path | None = typer.Option(
+        None, "--context", help="Pre-fetched context (default: <vault>/.scout-cache/session-context.json)."
+    ),
+    mode: str | None = typer.Option(
+        None,
+        "--mode",
+        envvar="SCOUT_MODE",
+        help="This run's mode (default: $SCOUT_MODE). A weekend-briefing skips the Linear and Slack checks.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """Run every pre-commit check on today's action items, in order, and list what passed and failed.
+
+    In order: tags (every task line has a [#TAG], none on two open tasks),
+    checked-rows (checked rows only in ✅ Recently Completed), check-continuity,
+    check-review-requests, check-tier-ceiling, check-demotion, check-titles,
+    check-linear-delta (Linear connected) and check-red-polls (Slack connected),
+    both skipped on a weekend-briefing, and check-size (a warning). A failing
+    check's own findings and fix instructions are printed under it. Run it
+    before committing a briefing or consolidation. Exit codes: 0 = all passed,
+    1 = some failed (fix them, run it again), 2 = none failed but some warned
+    or could not run (add the 🪵 Run notes lines it prints, then commit).
+    """
+    from scout.action_items.precommit import render, run_precommit
+
+    day = _check_day("precommit", date, data_dir)
+    report = run_precommit(data_dir=data_dir, day=day, context=context, mode=mode or None)
+    if json_out:
+        sys.stdout.write(_json.dumps(report.to_json(), ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write(render(report))
+    if report.exit_code:
+        raise typer.Exit(code=report.exit_code)
+
+
 @app.command("retitle")
 def cli_retitle(
     date: str | None = typer.Option(

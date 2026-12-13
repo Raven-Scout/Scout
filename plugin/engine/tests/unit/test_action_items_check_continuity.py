@@ -118,5 +118,7 @@ def test_no_daily_file_cannot_check(vault: Path) -> None:
 
 def test_the_phase_runs_it_in_place_of_the_script() -> None:
     text = (Path(__file__).resolve().parents[3] / "phases" / "core" / "action-items.md").read_text(encoding="utf-8")
-    assert "`scripts/scoutctl action-items check-continuity --data-dir {{SCOUT_DIR}}`" in text
+    # `precommit` runs it (#931); the phase names the check by its precommit name.
+    assert "scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}" in text
+    assert "the `continuity` check (*Pre-Commit Checks*)" in text
     assert "open_tags()" not in text and "PREV=$(" not in text
