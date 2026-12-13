@@ -1,13 +1,110 @@
 {
   "errors": [],
-  "notes": [],
+  "items": [
+    {
+      "action": null,
+      "check": "privacy.blocked",
+      "covered_by": null,
+      "group": "guarded",
+      "id": "protection.90742a4d3a52",
+      "items": [],
+      "review": {
+        "fingerprint": "d8b00c86080b1191",
+        "reviewable": false,
+        "reviewed_at": null
+      },
+      "severity": "note",
+      "source": "warning",
+      "text": "privacy: 1 blocked outbound check or denied read in the last 7 days (.scout-logs/kb-reads.jsonl) \u2014 a run reached for a shared surface with private content; the content was held back, but check what the runs were trying to send"
+    },
+    {
+      "action": {
+        "kind": "investigate",
+        "target": null
+      },
+      "check": "privacy.script-raw-kb-read",
+      "covered_by": null,
+      "group": "waiting",
+      "id": "privacy.script-raw-kb-read:scripts/weekly-digest.py",
+      "items": [
+        "scripts/weekly-digest.py"
+      ],
+      "review": {
+        "fingerprint": "3b80e6d1fdf7835d",
+        "reviewable": true,
+        "reviewed_at": null
+      },
+      "severity": "yellow",
+      "source": "warning",
+      "text": "privacy: scripts/weekly-digest.py reads the knowledge base directly, not through `scoutctl kb`, so what it produces carries no privacy labels. Read it through `scoutctl kb files` (and `scoutctl kb read`), and tag each item it produces with its source file's visibility; send an item from a private file only to an owner-only channel (the daily file, Telegram to your private chat), never Slack (#453)."
+    },
+    {
+      "action": null,
+      "check": "install.runner_backup",
+      "covered_by": null,
+      "group": "fyi",
+      "id": "warning.69242de3f041",
+      "items": [],
+      "review": {
+        "fingerprint": "9baddaf0ba04dade",
+        "reviewable": true,
+        "reviewed_at": "2026-10-10T12:00:00Z"
+      },
+      "severity": "note",
+      "source": "warning",
+      "text": "runner backup present: run-scout.sh.bak.1 (hand-edit detected on prior update)"
+    },
+    {
+      "action": null,
+      "check": "privacy.script-raw-kb-read.internal",
+      "covered_by": null,
+      "group": "fyi",
+      "id": "privacy.script-raw-kb-read.internal",
+      "items": [
+        "scripts/link-check.py",
+        "scripts/tag-audit.py"
+      ],
+      "review": {
+        "fingerprint": "9a72f0bb3d4e7fb5",
+        "reviewable": true,
+        "reviewed_at": null
+      },
+      "severity": "note",
+      "source": "warning",
+      "text": "privacy: 2 vault scripts read the knowledge base directly, not through `scoutctl kb`, but mention no way to send what they read and no other vault script runs them, so their output likely stays in the vault: scripts/link-check.py, scripts/tag-audit.py. To fix, check they only feed checks inside the vault, then mark this warning reviewed; or make them read through `scoutctl kb files`; `scoutctl bootstrap drift` lists them all."
+    },
+    {
+      "action": {
+        "kind": "review_drift",
+        "target": null
+      },
+      "check": "install.vault_edits",
+      "covered_by": null,
+      "group": "fyi",
+      "id": "note.00c2072aabbf",
+      "items": [],
+      "review": null,
+      "severity": "note",
+      "source": "note",
+      "text": "1 plugin-owned file carries vault edits that upgrades keep: scripts/heartbeat.sh \u2014 `scoutctl bootstrap drift --patch` turns them into a plugin PR"
+    }
+  ],
+  "notes": [
+    "1 plugin-owned file carries vault edits that upgrades keep: scripts/heartbeat.sh \u2014 `scoutctl bootstrap drift --patch` turns them into a plugin PR"
+  ],
   "run_health": {
     "evaluated_at": "2026-10-11T12:00:00Z",
     "findings": [
       {
+        "action": {
+          "kind": "sign_in",
+          "target": null
+        },
         "cause": null,
+        "check": "auth.expired",
         "detail": "OAuth token has expired",
         "fix": "Open Terminal and run: claude auth login (or scoutctl auth setup-token for unattended runs)",
+        "group": "broken",
         "id": "auth.expired",
         "log": "/Users/alex/Scout/.scout-logs/scout-2026-10-09_06-00.log",
         "severity": "red",
@@ -17,33 +114,33 @@
         "until": null
       },
       {
+        "action": {
+          "kind": "review_engine_branch",
+          "target": "fix-typo"
+        },
         "cause": null,
+        "check": "engine.review_pending",
         "detail": null,
-        "fix": "The run was killed or ended before recording an outcome; see .scout-logs/failures.log. If this vault's runners predate skip recording, run /scout-update",
-        "id": "slot.fired_silent:weekly-research",
+        "fix": "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it.",
+        "group": "waiting",
+        "id": "engine.review_pending",
         "log": null,
         "severity": "yellow",
-        "since": "2026-10-07T14:00:00Z",
-        "source": "ledger",
-        "summary": "weekly-research fired at 2026-10-07T14:00:00Z but no run outcome was recorded.",
+        "since": "2026-10-10T16:00:00Z",
+        "source": "state",
+        "summary": "1 engine branch a run made waits for your review: scout/fix-typo (1 commit, +2 lines). Nothing reaches Scout's repository until you promote it.",
         "until": null
       },
       {
-        "cause": "asleep_skip",
-        "detail": null,
-        "fix": "Keep the Mac awake at this schedule's time, or set the schedule to Run late.",
-        "id": "slot.stale:dreaming-evening",
-        "log": null,
-        "severity": "yellow",
-        "since": "2026-10-06T18:30:58Z",
-        "source": "schedule",
-        "summary": "dreaming-evening last fired 4 d ago. Its runs since were skipped: the Mac was asleep or off at their time, and it is set to Skip.",
-        "until": null
-      },
-      {
+        "action": {
+          "kind": "check_again",
+          "target": null
+        },
         "cause": null,
+        "check": "slot.stale",
         "detail": null,
         "fix": "Check that the Mac was awake and the schedule-tick job is loaded: scoutctl bootstrap doctor",
+        "group": "fix",
         "id": "slot.stale:morning-briefing",
         "log": null,
         "severity": "yellow",
@@ -53,9 +150,30 @@
         "until": null
       },
       {
+        "action": null,
+        "cause": "vault_words",
+        "check": "engine.push_refused",
+        "detail": null,
+        "fix": "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the broker makes. Never run git in the clone itself: the run wrote its config, so git there can run the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts.",
+        "group": "guarded",
+        "id": "engine.push_refused",
+        "log": null,
+        "severity": "note",
+        "since": "2026-10-10T12:00:00Z",
+        "source": "state",
+        "summary": "1 engine push a run asked for in the last 7 days was refused (by check: names 1). A vault_content, names or secrets refusal means the branch held the vault's words or a credential.",
+        "until": null
+      },
+      {
+        "action": {
+          "kind": "edit_schedule",
+          "target": "dreaming-evening"
+        },
         "cause": "asleep_skip",
+        "check": "slot.asleep_skipped",
         "detail": null,
         "fix": "Nothing to fix. To have it run when the Mac wakes instead, set the schedule to Run late.",
+        "group": "fyi",
         "id": "slot.asleep_skipped:dreaming-evening",
         "log": null,
         "severity": "note",
@@ -65,9 +183,45 @@
         "until": null
       },
       {
+        "action": null,
         "cause": null,
+        "check": "slot.fired_silent",
+        "detail": null,
+        "fix": "The run was killed or ended before recording an outcome; see .scout-logs/failures.log. If this vault's runners predate skip recording, run /scout-update",
+        "group": "fyi",
+        "id": "slot.fired_silent:weekly-research",
+        "log": null,
+        "severity": "note",
+        "since": "2026-10-07T14:00:00Z",
+        "source": "ledger",
+        "summary": "weekly-research fired at 2026-10-07T14:00:00Z but no run outcome was recorded.",
+        "until": null
+      },
+      {
+        "action": {
+          "kind": "edit_schedule",
+          "target": "dreaming-evening"
+        },
+        "cause": "asleep_skip",
+        "check": "slot.stale",
+        "detail": null,
+        "fix": "Keep the Mac awake at this schedule's time, or set the schedule to Run late.",
+        "group": "fyi",
+        "id": "slot.stale:dreaming-evening",
+        "log": null,
+        "severity": "note",
+        "since": "2026-10-06T18:30:58Z",
+        "source": "schedule",
+        "summary": "dreaming-evening last fired 4 d ago. Its runs since were skipped: the Mac was asleep or off at their time, and it is set to Skip.",
+        "until": null
+      },
+      {
+        "action": null,
+        "cause": null,
+        "check": "update.last",
         "detail": null,
         "fix": "Run: scoutctl self-update run --dry-run",
+        "group": "fyi",
         "id": "update.last",
         "log": null,
         "severity": "note",

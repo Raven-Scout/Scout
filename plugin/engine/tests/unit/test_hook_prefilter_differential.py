@@ -145,7 +145,7 @@ CASE_RULES = (
     r"|ipython[0-9.]*"
     r"|node|nodejs|ruby|php|deno|bun)"
     r"([^A-Za-z0-9_.-]|$)",
-    _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
+    _W + r"((ba|z|da|k)?sh(-?[0-9][0-9.]*)?)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
     _W + r"git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n",
     # The decompressing reads of ADDED_ALTERNATIVES (ZGREP, GREP -Z).
@@ -162,7 +162,7 @@ CASE_RULES = (
     r"([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
-    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
+    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)",
     # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
     _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
     # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
@@ -366,6 +366,10 @@ CREDENTIALS_ALT = (
     r"|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])|[Gg][Cc][Ll][Oo][Uu][Dd]"
     r"|[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]"
 )
+SHELL_VERSION_REASON = (
+    "a shell by a versioned name (bash5, zsh-5.9) runs a quoted program or its stdin as bash and zsh do"
+    " (review of #1017, round 6)"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -390,7 +394,10 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         PYTHON_SUFFIX_REASON,
     ),
     ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
+    ("((ba|z|da|k)?sh|eval|source)", "((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)", SHELL_VERSION_REASON),
 )
+# A command that runs a shell by a versioned name.
+SHELL_VERSION_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ba|z|da|k)?sh-?[0-9]", re.IGNORECASE)
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
 # A command that runs a python whose name has a d, m, t or w or a build suffix (python3-intel64, python3.13t), one
@@ -464,6 +471,8 @@ def _intended(case: Case) -> str | None:
         re.sub(r"[\'\"\\\\]", "", case.payload)
     ):
         return CREDENTIALS_REASON
+    if case.entry == "kb-read-gate" and SHELL_VERSION_WORD.search(case.payload):
+        return SHELL_VERSION_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
         return NO_CWD_TO_READ
     return None
@@ -1755,6 +1764,29 @@ GH_FORMS = (
     "V='github.com auth'; gh --hostname $V login",
     "gh --hostname ${=V} login",
     "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
+    # gh 2.10x's other writers that name no path: skills, the default repository, the Copilot CLI
+    "gh skill install example-org/skills code-review",
+    "gh skills add example-org/skills code-review",
+    "gh skill update --all",
+    "gh skill publish --tag v1.0.0",
+    "gh Skill Install example-org/skills x",
+    "gh repo set-default example-org/repo",
+    "gh repo set-default --unset",
+    "gh copilot",
+    "gh copilot -p 'summarize this week'",
+    "gh copilot --remove",
+    "G''H copilot",
+    "gh pr list; gh repo set-default origin",
+    # review of #1033: copilot made by a brace list or a glob before the command word
+    "gh -R {x,cop}ilot pr list",
+    "gh --remove {x,cop}ilot pr list",
+    "gh -R {a..c}opilot pr list",
+    "gh -R * pr list",
+    "gh -R [c]opilot pr list",
+    "gh -R *(N) pr list",
+    "gh -R ?opilot(N) pr list",
+    "gh -R **/c* pr list",
+    "gh -R (cop|x)ilot pr list",
 )
 # gh's other calls, and words that only hold the letters, stay in the shell.
 GH_NEIGHBOURS = (
@@ -1820,7 +1852,12 @@ def test_every_security_form_reaches_python_in_a_run(world: World, shell: str) -
 def test_the_old_filter_let_gh_settings_writes_through() -> None:
     """What the gh rule is for: before it, a plain `gh alias set` never left the shell. (`gh extension install`
     did already: `install` is a program word of the write rule.)"""
-    plain = [c for c in GH_FORMS if c.startswith(("gh alias", "gh config", "gh auth", "gh ext upgrade"))]
+    plain = [
+        c
+        for c in GH_FORMS
+        if c.startswith(("gh alias", "gh config", "gh auth", "gh ext upgrade", "gh skills add", "gh skill update"))
+        or c.startswith(("gh skill publish", "gh repo set-default", "gh copilot"))
+    ]
     values = ['"command": ' + json.dumps(c) for c in plain]
     assert _matching_lines(_new_pattern(), values) == set()
 

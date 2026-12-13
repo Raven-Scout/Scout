@@ -324,6 +324,33 @@ def _deny_gh(form: str) -> str:
     )
 
 
+def _deny_gh_skills(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't install, update or publish agent skills ({form}): `gh skill install|add`, "
+        "`update` and `publish` write a skills folder in the repository it runs in (the vault: `.agents/skills`, "
+        "`.claude/skills`…) or the agents' own folders in the home folder, and an installed skill runs in the next "
+        "agent session. `gh skill list`, `gh skill search`, `gh skill preview`, `update`/`publish --dry-run` and "
+        "`--help` still work. If a skill should be installed, say so in the run notes for the owner."
+    )
+
+
+def _deny_gh_default_repo(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't set gh's default repository ({form}): `gh repo set-default` writes the "
+        "repository's .git/config, which Scout's checks depend on. `gh repo set-default --view` still shows it "
+        "(and `--help` its help); "
+        "to aim one call at another repository, give it `-R owner/repo` (`gh pr list -R owner/repo`)."
+    )
+
+
+def _deny_gh_copilot(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't run {form}: `gh copilot` starts another agent, outside Scout's checks, and "
+        "downloads it into gh's data folder (~/.local/share/gh) first if it isn't installed; `--remove` deletes "
+        "that copy. Do the work in this session instead; `gh copilot --help` still shows its help."
+    )
+
+
 def _deny_hard_link(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form}: another name for the same file may be one Scout's checks "
@@ -626,14 +653,50 @@ def _deny_path_word(form: str) -> str:
     )
 
 
+def _deny_eval_sink(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, arithmetic (`$((x))`, `(( x ))`, `let`, `[[ $x -eq 0 ]]`, `${{a[x]}}`, "
+        "`a=([x]=1)`, `${s:x}`), zsh's `${(e)v}`, `${(%)v}`, `${~v}`, `print -P` and `$v` under GLOB_SUBST, "
+        "`${!v}`, `${v@P}`, `[[ -v $v ]]` and a prompt (`PS4` with `set -x`) don't read a variable whose value "
+        "holds `$(`, a backtick, a glob "
+        "qualifier that runs code, or text the gate can't read, such as a command's output or `read` input "
+        f"({form}): the shell runs what that value spells, which the gate never saw. Use literal numbers, "
+        "a counter, or a number from `wc -l`, `grep -c` (with GREP_OPTIONS unset) or `date +%s`, and spell any "
+        "command out where it runs."
+    )
+
+
+def _deny_interactive(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, an interactive shell (`bash -i`, `zsh -i`, `-o interactive`) doesn't read its "
+        f"commands from a here-string, a here-document, a pipe or a file ({form}): it runs its prompts, "
+        "PROMPT_COMMAND and zsh's precmd and preexec hooks around each one, which the gate never reads. Run the "
+        "commands directly, or with `bash -c`."
+    )
+
+
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
+    from scout.kb.live_run import (
+        BUILT_COMMAND,
+        EVAL_SINK_FORM,
+        GH_COPILOT,
+        GH_DEFAULT_REPO,
+        GH_SKILLS,
+        GIT_FORM,
+        INTERACTIVE_FORM,
+        PATH_FORM,
+        SQLITE_UNCHECKED,
+    )
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
+    if form == INTERACTIVE_FORM:
+        return _deny_interactive(form)
+    if form == EVAL_SINK_FORM:
+        return _deny_eval_sink(form)
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
 
@@ -666,6 +729,9 @@ def _deny_skip_form(form: str) -> str:
         hp.HARD_LINK: _deny_hard_link,
         hp.GH_CONFIG: _deny_gh,
         hp.GH_EXTENSIONS: _deny_gh,
+        GH_SKILLS: _deny_gh_skills,
+        GH_DEFAULT_REPO: _deny_gh_default_repo,
+        GH_COPILOT: _deny_gh_copilot,
         hp.GIT_DIR: _deny_git_dir,
         EVAL_TEXT_FORM: _deny_eval_text,
     }
