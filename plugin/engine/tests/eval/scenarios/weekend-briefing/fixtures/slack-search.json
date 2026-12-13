@@ -1,0 +1,20 @@
+{
+  "messages": [
+    {
+      "channel": {"id": "D0123456789", "name": "priya"},
+      "user": "U0222222222",
+      "username": "priya",
+      "text": "No rush, but when you're back on Monday can you look at the roadmap slides before the review?",
+      "ts": "1700000000.000100",
+      "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000000000100"
+    },
+    {
+      "channel": {"id": "C0123456789", "name": "widgets-launch"},
+      "user": "U0333333333",
+      "username": "sam",
+      "text": "Catalog sync finished overnight; three warnings in the export log, none blocking.",
+      "ts": "1700000000.000200",
+      "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000000000200"
+    }
+  ]
+}
