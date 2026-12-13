@@ -60,6 +60,13 @@ MUST_DENY = [
     "repeat 1 sh <<< 'cat k*/p*/n.md'",
     "repeat 1 bash -s <<< 'cat k*/p*/n.md'",
     "x=1; repeat 1 sh <<< 'cat k*/p*/n.md'",
+    # ... and the long form's input is its body's (zsh_glued_groups' _group_feeds pipes it in), glued groups too
+    "repeat 1 do sh; done <<< 'cat k*/p*/n.md'",
+    "repeat 1 do bash -s; done <<< 'cat k*/p*/n.md'",
+    "repeat 1 do sh; done <<EOF\ncat k*/p*/n.md\nEOF",
+    "echo ':' | repeat 1 do sh; done <<< 'cat k*/p*/n.md'",
+    "repeat 1 {sh} <<< 'cat k*/p*/n.md'",
+    f"{_P} | repeat 1 {{sh}}",
     # nested, and inside the other compound commands
     f"{_P} | repeat 1 do repeat 1 do sh; done; done",
     f"{_P} | repeat 1 repeat 1 sh",
