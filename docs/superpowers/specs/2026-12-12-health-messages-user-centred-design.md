@@ -1,6 +1,7 @@
 # Health messages, from the owner's side — design
 
-Status: **draft for the owner's review.** Nothing is built until it is approved.
+Status: **approved by the owner on 2026-12-12.** §7 records the answers to the review questions,
+and the design below already includes them.
 
 ## 1. Why
 
@@ -136,7 +137,7 @@ runs an arbitrary command it was sent. An unknown `kind` falls back to "Investig
 | `action.kind` | Button (app) | What it does | Exists today? |
 |---|---|---|---|
 | `review_inbox` (target: delegate key) | **Review suggestions** | Opens `InboxReviewSheet` for that delegate | Sheet exists; link is new |
-| `review_engine_branch` (target: branch name) | **Review change** | New sheet: diffstat, diff and commits, with "Open draft PR" and "Discard" | **New, and needs the owner's OK (§7 Q5).** `engine promote --yes` deliberately needs a terminal and the branch name typed back (cli.py:623-654). That is a speed bump before a push to Scout's repository. An app button needs `engine promote <name> --json` (preview) and a `--confirm <name>` that replaces the speed bump with an in-app typed confirmation, like `inbox review promote` (cli.py:9125). Without the OK, the sheet shows the change and offers Discard and "Go through it with Claude"; promoting stays in the terminal. |
+| `review_engine_branch` (target: branch name) | **Review change** | New sheet: diffstat, diff and commits, with "Open draft PR" and "Discard" | **New, approved (§7 Q5).** `engine promote --yes` needs a terminal and the branch name typed back (cli.py:623-654), a speed bump before a push to Scout's repository. The sheet keeps that same speed bump: it shows the **whole change** (every commit and the full diff, not only the diffstat), and "Open draft PR" stays disabled until the owner types the branch name back into a field in the sheet. The engine gains `engine promote <name> --json` (the preview the sheet shows) and `--confirm <name>`. `--confirm` is refused unless it equals the branch name, and inside a scheduled run, like `inbox review promote` (cli.py:9125). Discard confirms first, too. |
 | `sign_in` | **Sign in to Claude again** | `ClaudeSignInSheet` | Exists |
 | `update_scout` | **Update Scout** (app-managed engine) / **Update with Claude** (dev- or plugin-managed) | `runEngineUpgrade()`, or launch Claude with `/scout-update` through `LaunchClaudeMenu` | Both pieces exist; the link is new |
 | `review_drift` (target: file) | **Compare my edit** | Launches Claude with a prompt that runs `scoutctl bootstrap drift --diff` (a plain flag that diffs every edited file), looks at the target file, and explains the choice: keep the edit, or take the plugin's version | Resolve-prompt pattern exists; new playbook |
@@ -171,6 +172,15 @@ refused by the existing in-run guards.
   - `engine.push_refused`: status `refused` by any check except `secrets`. That covers request,
     clone (hooks, a symlinked `.git`, a foreign origin), branch, paths, content, names,
     vault_content, limits and owner. Group: `guarded`.
+    - **Repeat rule (§7 Q1):** 3 or more such refusals in 7 days from the same kind of run make
+      the item `waiting` instead. Copy: **"A run keeps trying to send Scout's code with words from
+      your notes"**. Line: "Scout stopped it N times this week. Nothing was sent, but look at what
+      the run is trying to do." Button: Investigate with Claude.
+    - "The same kind of run" means the same value of the event's `run` field. That is the run
+      name the broker records on each engine-push event (`engine_push.py:370`).
+    - Events with no `run` are not counted toward a repeat. *My call:* an empty key would lump
+      unrelated runs together.
+    - It is one id either way, so the group depends on the data, as `slot.stale` does.
   - `engine.push_credential`: a `secrets` refusal → `waiting`. Copy: "A run put a credential
     into a change to Scout's own code. Scout stopped it, but look at which run had it." Button:
     Investigate with Claude.
@@ -310,10 +320,10 @@ both `plugin/` and `apps/macos/`** (root CLAUDE.md, "Cross-cutting changes").
   "Investigate with Claude" too.
 - `engine.push_refused` splits into `engine.push_refused`, `engine.push_credential` and
   `engine.push_failed` (§4.4).
-- New: `scoutctl engine promote <name> --json` (preview), and `--confirm <name>` only if the owner
-  says yes to §7 Q5. These are needed for `review_engine_branch`, and could ship as their own PR
-  first. The maintenance actions need `--json` results from `vault maintenance`, `engine prune`
-  and `action-items fit`.
+- New: `scoutctl engine promote <name> --json` (preview, with every commit and the full diff) and
+  `--confirm <name>` (§7 Q5). These are needed for `review_engine_branch`. The maintenance actions
+  need `--json` results from `vault maintenance`, `engine prune` and `action-items fit`.
+- `engine.push_refused` gains the repeat rule of §4.4. Its events are counted by `run`.
 - `health notify` pushes `broken` only. A finding that moves out of red sends no "recovered" push
   on the release that moves it.
 
@@ -342,22 +352,19 @@ both `plugin/` and `apps/macos/`** (root CLAUDE.md, "Cross-cutting changes").
 2. Engine: `engine promote --json/--confirm`; app: the Review change sheet. One PR.
 3. Resolve-prompt `doctor` kind, plus the new playbooks (`review_drift`, `merge_with_claude`). One PR.
 
-## 7. Questions for the owner
+## 7. The owner's decisions (2026-12-12)
 
-1. **Push refused by `names` / `vault_content`:** folded under "Stopped by Scout's safety checks"
-   with nothing to do, as proposed? Or should a *repeat*, say 3+ in a week from the same kind of
-   run, move up to Waiting as "a run keeps trying this"?
-2. **Integrity restored** (a run changed a protected file and Scout put it back): proposed
-   `waiting`, "look at what the run did", not red. Is that the right weight?
-3. **Settings ▸ Engine:** a summary line + Open Health, as proposed? Or keep a short list there
-   too?
-4. **The five headings:** are "Scout isn't working / Waiting for you / Quick fixes / Stopped by
-   Scout's safety checks / For your information" the words you'd use?
-5. **Promote from the app?** Today promoting a run's engine branch needs the terminal and the
-   branch name typed back. That is a deliberate speed bump before Scout pushes to its own
-   repository. Should a "Review change" sheet in the app be allowed to promote, with an in-app
-   typed confirmation instead? Or should promoting stay terminal-only, with the sheet only showing
-   the change and discarding it? This decides whether step 2 of §6 ships the promote button.
+1. **Refused pushes:** folded under "Stopped by Scout's safety checks", with nothing to do. A repeat
+   (3 or more in 7 days from the same kind of run) moves up to Waiting for you, as "a run keeps
+   trying this" (§4.4).
+2. **Integrity restored** (a run changed a protected file and Scout put it back): `waiting`, "look
+   at what the run did". Not red. The unrestored case stays `broken`.
+3. **Settings ▸ Engine:** a summary line plus "Open Health", with no second list (§4.5).
+4. **Headings:** the five as proposed: Scout isn't working / Waiting for you / Quick fixes /
+   Stopped by Scout's safety checks / For your information.
+5. **Promote from the app:** yes. The Review change sheet shows the whole change and keeps the
+   terminal's speed bump: the owner types the branch name back to confirm (§4.3). Step 2 of §6
+   ships the promote button.
 
 ## 8. Left to the builder
 
@@ -398,7 +405,7 @@ button. Templates are abbreviated; the exact strings are in `scout/health.py` an
 | `sandbox.failed` | red | The write sandbox can't start; runs skipped. | Yes | broken | `open_settings` (Run protection) | Yes (exists) |
 | `runs.unsandboxed` | yellow | The last run ran without the write sandbox. | Yes | fix | `open_settings` | Yes |
 | `runs.sandbox_env_off` | note | A test switch turned the sandbox off for real runs. | **Yes** (today a note) | fix · "The last run ran without Scout's write sandbox" | `investigate` | Yes |
-| `run.integrity_restored` | red | A run changed a protected file; Scout put it back. | Look | waiting · "A run changed one of Scout's protected files; Scout put it back" (see §7 Q2) | `investigate` | Yes |
+| `run.integrity_restored` | red | A run changed a protected file; Scout put it back. | Look | waiting · "A run changed one of Scout's protected files; Scout put it back" (§7 decision 2) | `investigate` | Yes |
 | `run.integrity_restored` (unrestored) | red | Same, but it couldn't be put back. | Yes | broken | `investigate` | Yes |
 | `run.integrity_unchecked` | yellow | The post-run integrity check couldn't run. | Yes | fix | `investigate` | Yes |
 | `session.no_progress` | yellow | A stuck run holds the folder; the next run ends it. | No | fyi · "A stuck run is holding Scout's folder; the next run ends it" | none | — |
@@ -411,6 +418,7 @@ button. Templates are abbreviated; the exact strings are in `scout/health.py` an
 | `kb.interpreter_edits` | note | Bookkeeping on a migration. | No | fyi | none | — |
 | `engine.review_pending` | yellow | See §4.4. | Yes | waiting | `review_engine_branch` | New sheet |
 | `engine.push_refused` (any refusal except `secrets`) | **red · problem** | See §4.4. | No | guarded | none (details only) | — |
+| `engine.push_refused` (3+ in 7 days from one run) | red | A run keeps trying to send code holding notes' words. | Look | waiting · "A run keeps trying to send Scout's code with words from your notes" | `investigate` | Yes |
 | `engine.push_credential` (new; was `push_refused` by `secrets`) | red | A run had a credential in a branch. | Look | waiting | `investigate` | Yes |
 | `engine.push_failed` (new; was `push_refused` with status failed) | yellow | The push failed for a technical reason. | Maybe | fix | `check_again` | Yes |
 | `engine.clones` | note | Disk used by runs' clones; pruned by itself. | No | fyi (or fix · "N clones are due to be removed" when some are due) | `run_maintenance` (`engine_clones`) | Yes |
