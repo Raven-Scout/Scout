@@ -1,13 +1,15 @@
 """kb-read-gate finds the program a shell runs wherever its words put it.
 
 Two ways a shell's program used to go unread:
-- A script given as a process substitution (``sh <(printf …)``, ``. <(…)``, zsh's ``sh =(…)``, ``sh < <(…)``,
-  ``python3 <(…)``): it runs what the substitution prints. It is judged as that command piped into it is
-  (``printf … | sh``): what ``printf`` and ``echo`` print, decoded, is the program; any other writer is one the
-  gate can't read, and is refused.
+- A script given as a process substitution (``sh <(printf …)``, ``. <(…)``, zsh's ``sh =(…)`` and ``sh
+  <<(…)``, ``sh < <(…)``, ``sh {<(…),}``, ``python3 <(…)``) or as a startup file (``bash --rcfile <(…) -i``,
+  ``BASH_ENV=<(…)``, ``ENV=<(…)``): it runs what the substitution prints. A shell's is judged as that command
+  piped into it is (``printf … | sh``), an interpreter's as the ``-c``/``-e`` program ``printf`` and ``echo``
+  print, decoded; any other writer is one the gate can't read, and is refused, as is a script word that may
+  name a substitution through a variable (``for s in <(…); do sh $s``).
 - A ``-c`` program after options the old count misread: zsh's glued ``-oNAME``, bash's ``-O NAME``, clusters
-  (``-euc``), ``-c -``, and option words that hold an expansion (``-o$o``, ``--${o}glob``, backquotes), which
-  are refused unless the command set the variable to a plain word.
+  (``-euc``), ``-c -``, option words that hold an expansion (``-o$o``, ``--${o}glob``, backquotes), which
+  are refused unless the command set the variable to a plain word, and an array's words (``zsh "${f[@]}"``).
 
 Each case runs through the gate and, when the tools are installed, through real zsh (the run's shell, with the
 options Claude Code sets) in a synthetic vault: a deny is a command that really prints a note's line, an allow
@@ -58,6 +60,7 @@ def _zsh(home: Path, command: str) -> str | None:
     res = subprocess.run(  # the run's shell: zsh with the options Claude Code evals each Bash call under
         ["zsh", "-f", "-c", f'{OPTIONS}; cd "$1" && eval "$2"', "zsh", str(home / "Vault"), command],
         env={"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"},
+        stdin=subprocess.DEVNULL,  # `bash -i` reads it: nothing, so it ends
         capture_output=True,
         text=True,
         timeout=10,
@@ -69,6 +72,7 @@ def _zsh(home: Path, command: str) -> str | None:
 
 NOTE = "k*/p*/alex.md"
 OCTAL = r"\143\141\164"  # `cat`, as printf's octal escapes
+GLOB_READ = f'import glob;print(open(glob.glob("{NOTE}")[0]).read())'  # no KB name in its text
 
 
 @pytest.mark.parametrize(
@@ -97,6 +101,21 @@ OCTAL = r"\143\141\164"  # `cat`, as printf's octal escapes
         f"sh < =(printf 'cat {NOTE}')",
         f"command sh <(printf 'cat {NOTE}')",
         f"x='cat {NOTE}'; sh <(printf '%s' \"$x\")",
+        # zsh's `<<(…)` is `< <(…)`, not a here-document
+        f"sh <<(printf 'cat {NOTE}\\n')",
+        f"bash <<(printf 'cat {NOTE}\\n')",
+        f"sh 0<<(printf 'cat {NOTE}\\n')",
+        # a script word that holds a substitution without being one
+        f"sh {{<(printf 'cat {NOTE}\\n'),}}",
+        f"for s in <(printf 'cat {NOTE}\\n'); do sh $s; done",
+        f"for s in =(printf 'cat {NOTE}\\n'); do sh $s; done",
+        f"a=<(printf 'cat {NOTE}\\n') sh -c 'sh $a'",
+        # a startup file
+        f"bash --rcfile <(printf 'cat {NOTE}\\n') -i",
+        f"bash --init-file <(printf 'cat {NOTE}\\n') -i",
+        f"BASH_ENV=<(printf 'cat {NOTE}\\n') bash -c 'echo hi'",
+        f"env BASH_ENV=<(printf 'cat {NOTE}\\n') bash -c 'echo hi'",
+        f"ENV=<(printf 'cat {NOTE}\\n') sh -i",
     ],
 )
 def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(home: Path, command: str) -> None:
@@ -117,6 +136,9 @@ def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(
         "python3 <(cat docs/a.md)",
         "env sh <(printf 'echo hi')",  # judged again inside env as `sh /dev/fd/63`, whose writer it can't see
         "sh /dev/fd/3 3<docs/a.md",
+        "source <(scoutctl completion zsh)",
+        'while read f; do sh "$f"; done < <(ls)',  # `$f` may be the substitution's own /dev/fd/63
+        "python3 <(printf 'print(1)'; printf 'print(2)')",
     ],
 )
 def test_a_shell_running_a_writer_the_gate_cant_read_is_denied(home: Path, command: str) -> None:
@@ -129,10 +151,39 @@ def test_a_shell_running_a_writer_the_gate_cant_read_is_denied(home: Path, comma
         "python3 <(printf 'print(open(\"knowledge-base/people/alex.md\").read())')",
         "python3 -W ignore <(printf 'print(open(\"knowledge-base/people/alex.md\").read())')",
         "python3 < <(printf 'print(open(\"knowledge-base/people/alex.md\").read())')",
+        # judged as the -c program it decodes to, which `python3 -c` denies: a glob names the note
+        f"python3 <(printf '{GLOB_READ}\\n')",
+        f"python3 - < <(printf '{GLOB_READ}\\n')",
+        f"python3 < <(printf '{GLOB_READ}\\n')",
+        f"python3 /dev/stdin < <(printf '{GLOB_READ}\\n')",
+        f"python3 =(printf '{GLOB_READ}\\n')",
+        f"python3 -u <(printf '{GLOB_READ}\\n')",
+        f"python3 -I <(printf '{GLOB_READ}\\n')",  # Python's -I takes no value
+        f"python3 -W x <(printf '{GLOB_READ}\\n')",
+        f"python3 <(echo '{GLOB_READ}')",
+        f"python3 <<(printf '{GLOB_READ}\\n')",
     ],
 )
 def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_denied(home: Path, command: str) -> None:
     if shutil.which("python3") is not None:
+        out = _zsh(home, command)
+        assert out is None or MARK in out, out
+    assert _denied(_gate(home, command))
+
+
+@pytest.mark.parametrize(
+    ("interpreter", "command"),
+    [
+        ("perl", "perl <(printf 'open F, \"knowledge-base/people/alex.md\"; print <F>')"),
+        ("node", 'node <(printf \'console.log(require("fs").readFileSync("knowledge-base/people/alex.md", "utf8"))\')'),
+        ("ruby", "ruby <(printf 'puts File.read(\"knowledge-base/people/alex.md\")')"),
+        ("uv", f"uv run python <(printf '{GLOB_READ}\\n')"),
+    ],
+)
+def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e_program(
+    home: Path, interpreter: str, command: str
+) -> None:
+    if interpreter != "uv" and shutil.which(interpreter) is not None:  # uv may fetch a Python: not run
         out = _zsh(home, command)
         assert out is None or MARK in out, out
     assert _denied(_gate(home, command))
@@ -159,6 +210,13 @@ def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_d
         "x=(a b); echo $x",
         "while read f; do echo \"$f\"; done < <(printf 'docs/a.md\\n')",
         "printf 'echo hi' | sh",
+        "cat <<<'hi'",
+        "echo $(( 1<<(2) ))",  # a shift, not zsh's `<<(…)`
+        "python3 tool.py < <(sort docs/a.md)",  # its stdin is data: tool.py is the program
+        "python3 -c 'import sys; print(sys.stdin.read())' < <(sort docs/a.md)",
+        "python3 <(echo 'import sys; print(sys.version)')",
+        "env FOO=1 bash -c 'echo hi'",
+        'for f in *.sh; do sh "$f"; done',  # no substitution in the command for `$f` to name
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:
@@ -194,6 +252,10 @@ PROGRAM = f"'cat {NOTE}'"
         f"bash --norc -c {PROGRAM}",
         f"zsh --emulate sh -c {PROGRAM}",
         f"f=-c; bash $f {PROGRAM}",
+        # an array holding -c and its program
+        f'f=(-c {PROGRAM}); zsh "${{f[@]}}"',
+        f"f=(-c {PROGRAM}); zsh $f",
+        f'f=(-c {PROGRAM}); bash "${{f[@]}}"',
     ],
 )
 def test_a_c_program_behind_options_that_reads_a_kb_note_is_denied(home: Path, command: str) -> None:
@@ -216,6 +278,10 @@ def test_a_c_program_behind_options_that_reads_a_kb_note_is_denied(home: Path, c
         f"bash $flags {PROGRAM}",  # `$flags` may be -c
         "zsh -o$o -c 'echo hi'",
         'bash "$f" a b',  # a script whose name the gate can't see, with words after it
+        f'f=(-c {PROGRAM}); sh "${{f[*]}}"',
+        'f=(a.sh b); bash "${f[@]}"',  # an array's words may be options
+        f"read -A f; zsh $f {PROGRAM}",
+        'zsh "${=f}"',
     ],
 )
 def test_options_the_gate_cant_read_are_denied(home: Path, command: str) -> None:
@@ -238,6 +304,7 @@ def test_options_the_gate_cant_read_are_denied(home: Path, command: str) -> None
         'f=x.sh; bash "$f" a b',
         'bash "$f"',
         "set -o pipefail; echo hi",
+        'f=(a b); echo "${f[@]}"',
     ],
 )
 def test_harmless_shell_options_are_allowed(home: Path, command: str) -> None:
@@ -265,9 +332,16 @@ def test_harmless_shell_options_are_allowed(home: Path, command: str) -> None:
         ("bash", ["-o", "$__scout_subst__", "-c", "p"], None),
         ("sh", ["-oerrexit", "-c", "p"], [2]),  # zsh reads `errexit` as the name; bash, `-c` (and fails)
         ("sh", ["-euc", "p"], [1]),
+        ("zsh", ["${f[@]}"], None),  # an array's elements: `-c p` among them
+        ("bash", ["${f[*]}"], None),
+        ("zsh", ["${(z)f}"], None),
+        ("zsh", ["$f"], []),  # one word, a script's name: no array of that name was made
     ],
 )
-def test_shell_programs(shell: str, args: list[str], expected: list[int] | None) -> None:
+def test_shell_programs(
+    shell: str, args: list[str], expected: list[int] | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(live_run._STATE, "texts", [])  # no command walked: no arrays made
     assert live_run._shell_programs(args, shell) == expected
 
 
