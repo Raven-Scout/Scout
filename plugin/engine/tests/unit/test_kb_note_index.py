@@ -1,4 +1,4 @@
-"""The note index (``.scout-cache/note-index.sqlite``, #940): backlinks and graph snapshots.
+"""The note index (one SQLite file per vault in the owner's own folder, #940): backlinks and graph snapshots.
 
 Every answer from the index is checked against the uncached path it replaces (the property-graph
 export for backlinks, ``KnowledgeGraph.load`` for the graph), for the owner and for a reader that
@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from scout.cli import app
 from scout.errors import KBError, KBSchemaError
-from scout.kb import note_index, timing
+from scout.kb import hook_paths, note_index, owner_folder, timing
 from scout.kb.backend import FilesBackend
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.read import load_graph
@@ -147,7 +147,7 @@ def test_cli_backlinks_marks_a_private_source_and_hides_it_from_others(vault: Pa
     other = runner.invoke(app, [*args, "--reader", ELSEWHERE])
     assert other.exit_code == 0, other.output
     assert PRIVATE not in other.stdout and "sam" not in other.stdout.lower()
-    assert (vault / ".scout-cache" / note_index.FILENAME).is_file()
+    assert note_index.index_path(vault.resolve()).is_file()
 
 
 def test_a_note_that_shares_a_key_with_a_hidden_note_answers_a_narrowed_reader(vault: Path) -> None:
@@ -241,7 +241,8 @@ def test_a_note_written_in_the_last_seconds_is_read_again_next_time(vault: Path)
 
 def test_deleting_the_index_is_safe(vault: Path) -> None:
     before = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
-    for p in (vault / ".scout-cache").glob(note_index.FILENAME + "*"):
+    path = note_index.index_path(vault.resolve())
+    for p in path.parent.glob(path.name + "*"):
         p.unlink()
     assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == before
 
@@ -249,8 +250,6 @@ def test_deleting_the_index_is_safe(vault: Path) -> None:
 def test_a_corrupt_index_is_rebuilt(vault: Path) -> None:
     before = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     path = note_index.index_path(vault.resolve())
-    for p in path.parent.glob(note_index.FILENAME + "-*"):
-        p.unlink()
     path.write_bytes(b"not a database, just bytes" * 100)
     assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == before
     with sqlite3.connect(path) as con:
@@ -335,22 +334,31 @@ def test_readers_and_writers_at_once_all_get_the_right_answer(vault: Path) -> No
     assert results == [want] * 6
 
 
-def test_the_index_is_owner_only_and_never_written_through_a_symlink(vault: Path, tmp_path: Path) -> None:
+def test_the_index_is_outside_the_vault_in_an_owner_only_folder(vault: Path, tmp_path: Path) -> None:
     _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     path = note_index.index_path(vault.resolve())
+    home = Path(os.environ["HOME"])
+    assert path.parent == home / ".local" / "state" / "scout" / hook_paths.NOTE_INDEX_NAME
+    assert path.is_file() and not path.is_relative_to(vault.resolve())
+    assert not [p for p in vault.rglob("*") if p.suffix == ".sqlite" or "note-index" in p.name]
+    assert path.parent.stat().st_mode & 0o777 == 0o700
     assert path.stat().st_mode & 0o777 == 0o600
-    path.chmod(0o644)  # made before the rule, or by another umask
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]  # no journal left beside it
+    path.chmod(0o644)  # made by another umask
+    path.parent.chmod(0o755)
     _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     assert path.stat().st_mode & 0o777 == 0o600
-    for p in path.parent.glob(note_index.FILENAME + "*"):
-        p.unlink()
-    elsewhere = tmp_path / "elsewhere.sqlite"
-    elsewhere.write_bytes(b"")
-    path.symlink_to(elsewhere)
-    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
-    assert elsewhere.read_bytes() == b""
-    rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
-    assert rows == _uncached(vault, OWNER, "knowledge-base/people/priya.md")
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    other = tmp_path / "other-vault"
+    other.mkdir()
+    assert note_index.index_path(other.resolve()) != path  # one file per vault
+
+
+def test_the_note_index_folder_is_protected_from_runs(vault: Path) -> None:
+    folder = note_index.index_path(vault.resolve()).parent
+    assert hook_paths.NOTE_INDEX_NAME in hook_paths.OWNER_STATE_NAMES
+    assert hook_paths.protected_write(folder / "x.sqlite", vault, os.environ) == hook_paths.OWNER_STATE
+    assert hook_paths.protected_token(f"ln victim ~/.local/state/scout/{hook_paths.NOTE_INDEX_NAME}/x")
 
 
 def _falls_back_uncached(vault: Path) -> None:
@@ -361,10 +369,56 @@ def _falls_back_uncached(vault: Path) -> None:
 
 def _clear_index(vault: Path) -> Path:
     path = note_index.index_path(vault.resolve())
-    path.parent.mkdir(exist_ok=True)
-    for p in path.parent.glob(note_index.FILENAME + "*"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for p in path.parent.glob(path.name + "*"):
         p.unlink()
     return path
+
+
+def test_the_index_is_never_written_through_a_symlink(vault: Path, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere.sqlite"
+    elsewhere.write_bytes(b"")
+    _clear_index(vault).symlink_to(elsewhere)
+    _falls_back_uncached(vault)
+    assert elsewhere.read_bytes() == b""
+
+
+def test_a_symlink_in_place_of_the_folder_is_not_followed(vault: Path, tmp_path: Path) -> None:
+    folder = _clear_index(vault).parent
+    folder.rmdir()
+    attacker = tmp_path / "attacker"
+    attacker.mkdir()
+    folder.symlink_to(attacker)
+    _falls_back_uncached(vault)
+    assert list(attacker.iterdir()) == []
+
+
+def test_a_folder_of_another_user_on_the_way_is_refused(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(note_index.owner_folder.os, "geteuid", lambda: os.getuid() + 1)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    monkeypatch.undo()
+    assert not note_index.index_path(vault.resolve()).exists()
+
+
+def test_a_journal_of_its_own_left_beside_the_index_is_used(vault: Path) -> None:
+    before = _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    journal = path.with_name(path.name + "-journal")
+    journal.write_bytes(b"")  # as a crash can leave it: the index's own, empty
+    journal.chmod(0o600)
+    assert _indexed(vault, OWNER, "knowledge-base/people/priya.md") == before
+
+
+def test_a_folder_that_is_gone_is_not_the_same_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "gone"
+    folder.mkdir()
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert owner_folder.same_folder(fd, folder)
+        folder.rmdir()
+        assert not owner_folder.same_folder(fd, folder)
+    finally:
+        os.close(fd)
 
 
 def test_a_script_hard_linked_at_the_index_keeps_its_mode_and_bytes(vault: Path, tmp_path: Path) -> None:
@@ -401,12 +455,10 @@ def test_another_database_hard_linked_at_the_index_keeps_its_tables(vault: Path,
         con.close()
 
 
-@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
-def test_a_file_hard_linked_at_the_wal_or_shm_is_left_alone(vault: Path, tmp_path: Path, suffix: str) -> None:
-    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_a_file_hard_linked_at_a_journal_name_is_left_alone(vault: Path, tmp_path: Path, suffix: str) -> None:
     path = note_index.index_path(vault.resolve())
-    for side in path.parent.glob(note_index.FILENAME + "-*"):
-        side.unlink()
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     config = tmp_path / "settings.conf"
     config.write_bytes(b"key = value\n" * 10)
     os.link(config, path.with_name(path.name + suffix))
@@ -414,35 +466,74 @@ def test_a_file_hard_linked_at_the_wal_or_shm_is_left_alone(vault: Path, tmp_pat
     assert config.read_bytes() == b"key = value\n" * 10
 
 
-def test_a_wal_linked_after_its_check_is_caught_by_the_open(
+def test_a_journal_linked_after_its_check_is_caught_by_the_open(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     path = note_index.index_path(vault.resolve())
-    for side in path.parent.glob(note_index.FILENAME + "-*"):
-        side.unlink()
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     config = tmp_path / "settings.conf"
     config.write_bytes(b"key = value\n")
-    wal = path.with_name(path.name + "-wal")
-    os.link(config, wal)
-    real_lstat = os.lstat
+    os.link(config, path.with_name(path.name + "-journal"))
+    real_stat = os.stat
 
-    def before_the_link(p: Any) -> os.stat_result:
-        return real_lstat(path) if str(p) == str(wal) else real_lstat(p)
+    def before_the_link(p: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if kwargs.get("dir_fd") is not None and str(p).endswith("-journal"):
+            return real_stat(path)
+        return real_stat(p, *args, **kwargs)
 
-    monkeypatch.setattr(os, "lstat", before_the_link)
+    monkeypatch.setattr(os, "stat", before_the_link)
     assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
     monkeypatch.undo()
     assert config.read_bytes() == b"key = value\n"
 
 
-def test_a_fifo_at_the_wal_is_never_opened(vault: Path) -> None:
-    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+def test_a_fifo_at_a_journal_name_is_never_opened(vault: Path) -> None:
     path = note_index.index_path(vault.resolve())
-    for side in path.parent.glob(note_index.FILENAME + "-*"):
-        side.unlink()
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     os.mkfifo(path.with_name(path.name + "-wal"))
     _falls_back_uncached(vault)
+
+
+def _swap_folder_when(monkeypatch: pytest.MonkeyPatch, vault: Path, attacker: Path, *, after_check: bool) -> None:
+    """Replace the index folder with a symlink to ``attacker``: as the folder is opened, or once the file is checked."""
+    folder = note_index.index_path(vault.resolve()).parent
+
+    def swap() -> None:
+        os.rename(folder, folder.with_name("moved"))
+        folder.symlink_to(attacker)
+
+    if after_check:
+        real = note_index._check_sides
+
+        def then_swap(fd: int, name: str) -> None:
+            real(fd, name)
+            swap()
+
+        monkeypatch.setattr(note_index, "_check_sides", then_swap)
+        return
+    real_open = os.open
+
+    def opener(p: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if str(p) == hook_paths.NOTE_INDEX_NAME and not folder.is_symlink():
+            swap()
+        return real_open(p, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", opener)
+
+
+@pytest.mark.parametrize("after_check", [False, True], ids=["as-the-folder-opens", "after-the-checks"])
+def test_a_folder_swapped_for_a_symlink_gets_no_rows(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_check: bool
+) -> None:
+    """Review of #1031: a folder swapped for a symlink between the check and the open made the index, private rows
+    included, in a folder of the swapper's choosing."""
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    attacker = tmp_path / "attacker"
+    attacker.mkdir()
+    _swap_folder_when(monkeypatch, vault, attacker, after_check=after_check)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    monkeypatch.undo()
+    assert all(p.stat().st_size == 0 for p in attacker.iterdir())  # at most the empty file SQLite's open makes
 
 
 def test_an_index_swapped_after_its_check_is_not_used(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -450,8 +541,8 @@ def test_an_index_swapped_after_its_check_is_not_used(vault: Path, monkeypatch: 
     path = note_index.index_path(vault.resolve())
     real = note_index._check_sides
 
-    def swap(side: Any) -> None:
-        real(side)
+    def swap(fd: int, name: str) -> None:
+        real(fd, name)
         swapped = path.with_name("swapped")
         swapped.write_bytes(path.read_bytes())
         os.replace(swapped, path)
@@ -460,50 +551,41 @@ def test_an_index_swapped_after_its_check_is_not_used(vault: Path, monkeypatch: 
     assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
 
 
-def test_an_unwritable_cache_folder_falls_back(vault: Path) -> None:
-    (vault / ".scout-cache").write_text("a file where the folder should be", encoding="utf-8")
-    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
-    assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
-@pytest.mark.parametrize("damaged", [False, True])
-def test_a_read_only_cache_folder_holding_an_index_falls_back(vault: Path, damaged: bool) -> None:
-    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
-    folder = vault / ".scout-cache"
-    if damaged:  # a damaged file that can't be deleted to rebuild it
-        note_index.index_path(vault.resolve()).write_bytes(b"not a database at all " * 64)
-    for side in folder.glob(note_index.FILENAME + "-*"):
-        side.unlink()
-    want = _uncached(vault, OWNER, "knowledge-base/people/priya.md")
-    folder.chmod(0o555)
+def test_an_owner_folder_that_cant_be_made_falls_back(vault: Path) -> None:
+    """As in a sandboxed run, which may not write the owner's folder: every call answers uncached."""
+    parent = note_index.index_path(vault.resolve()).parent.parent
+    parent.mkdir(parents=True)
+    parent.chmod(0o555)
     try:
-        assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
-        assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md") == want
+        _falls_back_uncached(vault)
         assert "Priya" in load_graph(vault, OWNER).entities
     finally:
-        folder.chmod(0o755)
-    assert note_index.index_path(vault.resolve()).is_file()
+        parent.chmod(0o755)
+
+
+def test_a_file_in_place_of_the_folder_falls_back(vault: Path) -> None:
+    folder = note_index.index_path(vault.resolve()).parent
+    folder.parent.mkdir(parents=True)
+    folder.write_text("a file where the folder should be", encoding="utf-8")
+    _falls_back_uncached(vault)
 
 
 def test_a_damaged_index_that_cannot_be_deleted_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     path = note_index.index_path(vault.resolve())
-    for side in path.parent.glob(note_index.FILENAME + "-*"):
-        side.unlink()
     path.write_bytes(b"not a database at all " * 64)
-    real_unlink = Path.unlink
+    real_unlink = os.unlink
 
-    def refuse(self: Path, missing_ok: bool = False) -> None:
-        if self == path:
-            raise PermissionError(13, "Permission denied", str(self))
-        real_unlink(self, missing_ok)
+    def refuse(p: Any, *args: Any, **kwargs: Any) -> None:
+        if str(p) == path.name:
+            raise PermissionError(13, "Permission denied", str(p))
+        real_unlink(p, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(os, "unlink", refuse)
+    want = _uncached(vault, OWNER, "knowledge-base/people/priya.md")
     assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
-    assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md") == _uncached(
-        vault, OWNER, "knowledge-base/people/priya.md"
-    )
+    assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md") == want
     assert path.read_bytes().startswith(b"not a database")
 
 
@@ -661,7 +743,9 @@ def test_a_broken_snapshot_is_replaced(vault: Path, broken: str) -> None:
 
 
 def test_a_graph_loads_when_the_index_cant_be_used(vault: Path) -> None:
-    (vault / ".scout-cache").write_text("a file where the folder should be", encoding="utf-8")
+    folder = note_index.index_path(vault.resolve()).parent
+    folder.parent.mkdir(parents=True)
+    folder.write_text("a file where the folder should be", encoding="utf-8")
     first, how = _load(vault)
     assert how == "loaded" and "Priya" in first.entities
     assert _load(vault)[1] == "loaded"

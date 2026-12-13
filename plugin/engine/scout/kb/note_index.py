@@ -1,4 +1,4 @@
-"""The note index: one derived SQLite file, ``<vault>/.scout-cache/note-index.sqlite`` (#940).
+"""The note index: one derived SQLite file per vault, outside it, in the owner's own folder (#940).
 
 Before it, ``kb backlinks`` read and parsed every note in the vault on each call, and every graph
 command (``kb related``, ``traverse``, ``entity``, ``query`` ...) rebuilt the ontology from the
@@ -26,17 +26,24 @@ notes that changed since the last one.
 sources, targets and candidate notes by what the reader sees. A stored graph does keep each entity's
 ``_label`` as its load computed it; the fingerprint covers what that label is derived from (the
 notes' stat keys, the policy, the classifier's version), and only a full reader, who sees every
-label, is ever given one. A narrowed reader's graph is never stored. The file holds private notes'
-link targets and frontmatter, so it is created owner-only and never opened through a symlink or a
-hard link; ``.scout-cache/`` is local-only plumbing and gitignored in vaults.
+label, is ever given one. A narrowed reader's graph is never stored.
+
+**Where it is.** The file holds private notes' link targets and frontmatter, and the owner's engine
+writes it, so it is never in the vault, where a run could link, swap or plant the files it opens.
+It is ``~/.local/state/scout/scout-note-index/<key>.sqlite`` under the account's home (:func:`index_path`;
+the key is a hash of the vault's real path), a folder both of the run gate's layers protect
+(:data:`~scout.kb.hook_paths.NOTE_INDEX_NAME`). A run's own engine can't write it either: inside a
+sandboxed run every call answers uncached, as before the index. The folder and the file are opened
+without following a link and must be the owner's (the file with no other name), the file is 0600,
+and there is no WAL: SQLite opens a WAL's ``-wal`` and ``-shm`` by name at every statement.
 
 **Freshness and failure.** Rows are refreshed on each query for the notes whose stat key changed, and
 dropped for notes that are gone. A note modified in the last two seconds is re-read on the next call
 too (the privacy index's racy window). The file is derived data: deleting it is always safe. One
 written by another schema version is rebuilt; a corrupt one is deleted and rebuilt once, and if that
-fails too the caller gets ``None`` and computes the answer without the index. Several runs and the
-app may query at once: the file is in WAL mode, so readers don't wait for a writer, and a writer waits
-at most :data:`BUSY_TIMEOUT_MS` for another before the call falls back to the uncached path.
+fails too the caller gets ``None`` and computes the answer without the index. The owner's commands and
+the app may query at once: SQLite's file locks order them, and a call waits at most
+:data:`BUSY_TIMEOUT_MS` for another before it falls back to the uncached path.
 """
 
 from __future__ import annotations
@@ -53,7 +60,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from scout import __version__
-from scout.kb import timing
+from scout.kb import owner_folder, timing
 from scout.kb.privacy import CLASSIFIER_VERSION, FULL_READERS, Label, Policy, visible_to
 from scout.kb.wikilinks import (
     LinkAggregate,
@@ -71,7 +78,8 @@ if TYPE_CHECKING:
 
     from scout.kb.ontology import KnowledgeGraph
 
-FILENAME = "note-index.sqlite"
+# The journal files SQLite may make beside the index: the rollback journal, and a WAL's (never made: no WAL).
+_SIDES = ("-journal", "-wal", "-shm")
 # PRAGMA user_version of the tables below; a file holding another is emptied and rebuilt.
 SCHEMA_VERSION = 1
 # How long a writer waits for another process's write before the call computes its answer uncached.
@@ -106,7 +114,14 @@ class Unavailable(Exception):
 
 
 def index_path(vault: Path) -> Path:
-    return vault / ".scout-cache" / FILENAME
+    """Where ``vault``'s (resolved) index is: in the owner's own folder (:mod:`scout.kb.owner_folder`)."""
+    from scout.kb.hook_paths import NOTE_INDEX_NAME
+
+    return owner_folder.folder_path(NOTE_INDEX_NAME) / _file_name(vault)
+
+
+def _file_name(vault: Path) -> str:
+    return f"{owner_folder.vault_key(vault)}.sqlite"
 
 
 def stat_key(st: os.stat_result) -> StatKey:
@@ -130,12 +145,19 @@ def _corrupt(e: Exception) -> bool:
     return "malformed" in text or "not a database" in text
 
 
-def _remove(path: Path) -> bool:
-    """Delete the index and its -wal/-shm; False when one of them can't be deleted."""
+def _remove(vault: Path) -> bool:
+    """Delete the index and any journal beside it; False when one of them can't be deleted."""
+    from scout.kb.hook_paths import NOTE_INDEX_NAME
+
+    name = _file_name(vault)
     try:
-        for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
-            with contextlib.suppress(FileNotFoundError):
-                p.unlink()
+        fd, _path = owner_folder.open_owner_folder(NOTE_INDEX_NAME)
+        try:
+            for n in (name, *(name + s for s in _SIDES)):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(n, dir_fd=fd)
+        finally:
+            os.close(fd)
     except OSError:
         return False
     return True
@@ -151,14 +173,14 @@ def _own(st: os.stat_result) -> bool:
     return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
 
 
-def _check_sides(side: Sequence[Path]) -> None:
-    """Raise :class:`Unavailable` unless each existing -wal/-shm file is the index's own."""
-    nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    for p in side:
+def _check_sides(folder: int, name: str) -> None:
+    """Raise :class:`Unavailable` unless each journal file beside the index (:data:`_SIDES`) is its own."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    for side in (name + s for s in _SIDES):
         try:
-            if not _own(os.lstat(p)):  # a symlink, FIFO or folder is never opened
+            if not _own(os.stat(side, dir_fd=folder, follow_symlinks=False)):  # a link, FIFO or folder: never opened
                 raise Unavailable("not the index's own file")
-            fd = os.open(p, os.O_RDONLY | nofollow)
+            fd = os.open(side, flags, dir_fd=folder)
         except FileNotFoundError:
             continue
         try:
@@ -168,42 +190,50 @@ def _check_sides(side: Sequence[Path]) -> None:
             os.close(fd)
 
 
-def _connect(path: Path) -> sqlite3.Connection:
-    """An open connection to an index of this schema version, made or emptied as needed.
+def _connect(vault: Path) -> sqlite3.Connection:
+    """An open connection to ``vault``'s index, of this schema version, made or emptied as needed.
 
-    The file and its -wal and -shm are checked to be the index's own (:func:`_own`) before SQLite
-    opens them, and the file again once it has: anything else is :class:`Unavailable`.
+    The folder is the owner's own, reached without following a link (:func:`~scout.kb.owner_folder.open_owner_folder`),
+    so a run can't write in it; the file is opened through it, must be the index's own (:func:`_own`), and is
+    narrowed to 0600 before SQLite opens it by name. Once SQLite has, the name must still lead to the folder and
+    the file that were checked. Anything else is :class:`Unavailable`.
     """
     import sqlite3
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    side = (path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm"))
-    if any(p.is_symlink() for p in (path, path.parent, *side)):
-        raise Unavailable("symlink")
-    # Owner-only from the start (private notes' links and frontmatter); never through a symlink.
-    # SQLite gives the -wal and -shm files the database's permissions.
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+    from scout.kb.hook_paths import NOTE_INDEX_NAME
+
+    name = _file_name(vault)
+    folder, where = owner_folder.open_owner_folder(NOTE_INDEX_NAME)
     try:
-        held = os.fstat(fd)
-        if not _own(held):
-            raise Unavailable("not the index's own file")
-        os.fchmod(fd, 0o600)  # an index made before this rule, or by another umask, is narrowed too
-        _check_sides(side)
-        con = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(name, flags, 0o600, dir_fd=folder)
         try:
-            # The name may have been pointed elsewhere between the check and SQLite's open.
-            now = os.lstat(path)
-            if (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino) or not _own(now):
-                raise Unavailable("the index was replaced")
-        except BaseException:
-            con.close()
-            raise
+            held = os.fstat(fd)
+            if not _own(held):
+                raise Unavailable("not the index's own file")
+            os.fchmod(fd, 0o600)  # one made by another umask is narrowed too
+            _check_sides(folder, name)
+            path = where / name
+            con = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+            try:
+                # The names may have been pointed elsewhere between the checks and SQLite's open.
+                now = os.stat(path)
+                if not owner_folder.same_folder(folder, where) or (now.st_dev, now.st_ino) != (
+                    held.st_dev,
+                    held.st_ino,
+                ):
+                    raise Unavailable("the index was replaced")
+            except BaseException:
+                con.close()
+                raise
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(folder)
     try:
         con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        con.execute("PRAGMA journal_mode = WAL")
-        con.execute("PRAGMA synchronous = NORMAL")
+        # No WAL: its -wal and -shm are opened by name at every statement, past any check (review of #1031).
+        con.execute("PRAGMA journal_mode = DELETE")
         if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             con.execute("BEGIN IMMEDIATE")
             # Another process may have rebuilt it while this one waited for the lock.
@@ -224,7 +254,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 @contextlib.contextmanager
 def _opened(vault: Path) -> Iterator[sqlite3.Connection]:
-    con = _connect(index_path(vault))
+    con = _connect(vault)
     try:
         yield con
     finally:
@@ -249,7 +279,7 @@ def _with_index(vault: Path, what: str, run: Any) -> Any:
             with timing.phase(what), _opened(vault) as con:
                 return run(con)
         except sqlite3.DatabaseError as e:
-            if rebuilt or not _corrupt(e) or not _remove(index_path(vault)):
+            if rebuilt or not _corrupt(e) or not _remove(vault):
                 return None
             rebuilt = True
         except Exception:
