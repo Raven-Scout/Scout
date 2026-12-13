@@ -64,18 +64,32 @@ def _helper_args(*args: str) -> list[str]:
     return [sys.executable, str(SCRIPT), *args]
 
 
-def _start(procs: list[subprocess.Popen[str]], env: dict[str, str], *args: str) -> subprocess.Popen[str]:
-    """Start the helper in its own process group so a test can kill the whole tree."""
-    p = subprocess.Popen(
-        _helper_args(*args),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
+def _start(
+    procs: list[subprocess.Popen[str]], env: dict[str, str], *args: str, err: Path | None = None
+) -> subprocess.Popen[str]:
+    """Start the helper in its own process group so a test can kill the whole tree.
+
+    With `err`, its stderr goes to that file, so a test can wait for a line
+    while it runs (a waiter reports before it waits; CI can be slow to start it).
+    """
+    if err is None:
+        p = subprocess.Popen(_helper_args(*args), env=env, stdout=subprocess.DEVNULL, text=True, start_new_session=True)
+    else:
+        with err.open("w") as fh:
+            p = subprocess.Popen(
+                _helper_args(*args),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=fh,
+                text=True,
+                start_new_session=True,
+            )
     procs.append(p)
     return p
+
+
+def _said(err: Path, text: str) -> Callable[[], bool]:
+    return lambda: err.exists() and text in err.read_text()
 
 
 def _run(env: dict[str, str], *args: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
@@ -132,18 +146,19 @@ def test_waiter_blocks_until_holder_finishes(
 ) -> None:
     a = _start(procs, env, "--", *_hold_until(tmp_path, "a"))
     _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
-    b = _start(procs, env, "--", *_hold_until(tmp_path, "b"))
+    b_err = tmp_path / "b.err"
     (tmp_path / "b.release").write_text("")  # b may finish as soon as it runs
+    b = _start(procs, env, "--", *_hold_until(tmp_path, "b"), err=b_err)
+    _wait_for(_said(b_err, f"waiting on pid {a.pid}"), what="waiter to report the holder")
 
-    time.sleep(0.6)
+    time.sleep(0.3)
     assert b.poll() is None
     assert not (tmp_path / "b.started").exists()
 
     (tmp_path / "a.release").write_text("")
     assert a.wait(timeout=15) == 0
     assert b.wait(timeout=15) == 0
-    err = b.stderr.read() if b.stderr else ""
-    assert f"waiting on pid {a.pid}" in err
+    err = b_err.read_text()
     assert "a.started" in err  # the holder's command is shown
     assert " since " in err
     assert float((tmp_path / "b.started").read_text()) >= float((tmp_path / "a.ended").read_text())
@@ -209,8 +224,12 @@ def test_live_legacy_lock_is_respected(
     old = time.time() - 600
     os.utime(legacy, (old, old))
 
-    b = _start(procs, env, "--legacy-grace", "0", "--", sys.executable, "-c", f"open({str(tmp_path / 'b')!r},'w')")
-    time.sleep(0.8)
+    b_err = tmp_path / "b.err"
+    b = _start(
+        procs, env, "--legacy-grace", "0", "--", sys.executable, "-c", f"open({str(tmp_path / 'b')!r},'w')", err=b_err
+    )
+    _wait_for(_said(b_err, "legacy mkdir lock"), what="waiter to report the legacy lock")
+    time.sleep(0.3)
     assert b.poll() is None
     assert not (tmp_path / "b").exists()
 
@@ -219,8 +238,7 @@ def test_live_legacy_lock_is_respected(
     holder.wait(timeout=10)
     legacy.rmdir()
     assert b.wait(timeout=15) == 0
-    err = b.stderr.read() if b.stderr else ""
-    assert "legacy mkdir lock" in err and "owner unknown" in err
+    assert "owner unknown" in b_err.read_text()
     assert (tmp_path / "b").exists()
     assert not legacy.exists()
 
@@ -306,18 +324,10 @@ def test_signal_while_waiting_leaves_the_queue_cleanly(
 ) -> None:
     a = _start(procs, env, "--", *_hold_until(tmp_path, "a"))
     _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
-    err_path = tmp_path / "b.err"
-    with err_path.open("w") as err:
-        b = subprocess.Popen(
-            _helper_args("--", sys.executable, "-c", f"open({str(tmp_path / 'b')!r},'w')"),
-            env=env,
-            stderr=err,
-            text=True,
-            start_new_session=True,
-        )
-    procs.append(b)
+    b_err = tmp_path / "b.err"
+    b = _start(procs, env, "--", sys.executable, "-c", f"open({str(tmp_path / 'b')!r},'w')", err=b_err)
     # Once it says it is waiting, its signal handling is in place.
-    _wait_for(lambda: "waiting on" in err_path.read_text(), what="waiter to report")
+    _wait_for(_said(b_err, "waiting on"), what="waiter to report")
     os.kill(b.pid, signal.SIGTERM)
     assert b.wait(timeout=10) == 128 + signal.SIGTERM
     # The holder is untouched.
