@@ -214,9 +214,10 @@ def test_the_doctor_counts_recent_errors_and_names_the_newest(vault: Path) -> No
         {"ts": _at(2), "where": "hook:pre-tool", "type": "OSError"},
         {"ts": "not a time", "where": "x", "type": "x"},
         {"ts": _at(1), "where": "sessions.index:head", "type": "UnicodeDecodeError"},
+        {"ts": _at(3), "where": "written late", "type": "ValueError"},  # older than the newest: counted only
     )
     (note,) = bootstrap_doctor._check_engine_errors(vault=vault, now=NOW)
-    assert note.startswith("engine: 2 caught errors in the last 7 days")
+    assert note.startswith("engine: 3 caught errors in the last 7 days")
     assert f"the newest at {_at(1)}, a UnicodeDecodeError in sessions.index:head" in note
 
 

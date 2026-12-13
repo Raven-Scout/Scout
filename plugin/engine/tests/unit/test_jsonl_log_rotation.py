@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,7 @@ LOCK_TMPL = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "sco
 WRITER = """
 import sys
 from pathlib import Path
+from typing import Any
 from scout import jsonl_log
 path, who, n, cap = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 failed = 0
@@ -174,6 +176,121 @@ def test_a_lone_surrogate_is_written_as_its_escape(tmp_path: Path) -> None:
     path = tmp_path / "engine-errors.jsonl"
     jsonl_log.append(path, {"f": "/x/\udc80.py"}, max_bytes=CAP)
     assert list(jsonl_log.read(path)) == [{"f": "/x/\udc80.py"}]
+
+
+# ----- the name changing under a writer, and the reader's limits ---------------------------------------------
+
+
+def _open_then(monkeypatch: pytest.MonkeyPatch, path: Path, after: Any, times: int) -> list[int]:
+    """Make ``jsonl_log``'s open of ``path`` run ``after()`` right after each of its first ``times`` opens:
+    another writer moving or replacing the name between our open and fstat."""
+    real_open = os.open
+    calls: list[int] = []
+
+    def opener(p: Any, flags: int, mode: int = 0o777) -> int:
+        fd = real_open(p, flags, mode)
+        if Path(p) == path and len(calls) < times:
+            calls.append(fd)
+            after()
+        return fd
+
+    monkeypatch.setattr(jsonl_log.os, "open", opener)
+    return calls
+
+
+def test_a_file_deleted_after_the_open_is_opened_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.write_text('{"old": 1}\n')
+    calls = _open_then(monkeypatch, path, lambda: path.unlink(), times=1)
+    jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert len(calls) == 1
+    assert list(jsonl_log.read(path)) == [{"a": 1}]  # written to the file made again, not the deleted one
+
+
+def test_a_name_that_never_holds_a_file_fails_after_its_tries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "run-events.jsonl"
+    calls = _open_then(monkeypatch, path, lambda: path.unlink(), times=1000)
+    with pytest.raises(OSError, match="no plain file after"):
+        jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert len(calls) == jsonl_log._TRIES
+
+
+def test_a_non_file_replaced_by_another_writer_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "run-events.jsonl"
+    os.mkfifo(path)
+
+    def another_writer_makes_the_file() -> None:
+        path.unlink()
+        path.write_text('{"theirs": 1}\n')
+
+    _open_then(monkeypatch, path, another_writer_makes_the_file, times=1)
+    jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert list(jsonl_log.read(path)) == [{"theirs": 1}, {"a": 1}]  # their file is written to, not removed
+
+
+def test_rotation_leaves_a_name_that_no_longer_holds_the_full_file(tmp_path: Path) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.write_text("x" * CAP + "\n")
+    fd = os.open(path, os.O_RDWR)
+    try:
+        os.replace(path, tmp_path / "elsewhere.jsonl")  # another writer moved it: the name is gone
+        jsonl_log._rotate(path, fd, CAP)
+        assert not path.exists() and not jsonl_log.rotated(path).exists()
+        path.write_text("y" * CAP + "\n")  # and now a different file holds the name
+        jsonl_log._rotate(path, fd, CAP)
+        assert path.read_text().startswith("y") and not jsonl_log.rotated(path).exists()
+    finally:
+        os.close(fd)
+
+
+def test_rotation_leaves_a_file_another_writer_already_emptied(tmp_path: Path) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.write_text('{"a": 1}\n')
+    fd = os.open(path, os.O_RDWR)
+    try:
+        jsonl_log._rotate(path, fd, CAP)  # under the cap once the lock is held: nothing to move
+    finally:
+        os.close(fd)
+    assert path.read_text() == '{"a": 1}\n' and not jsonl_log.rotated(path).exists()
+
+
+@pytest.mark.parametrize("at_copy", ["file", "fifo"])
+def test_a_failed_move_is_tried_once_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_copy: str) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.write_text("x" * CAP + "\n")
+    copy = jsonl_log.rotated(path)
+    if at_copy == "file":
+        copy.write_text("old copy\n")
+    else:
+        os.mkfifo(copy)
+    real_replace = os.replace
+    failures: list[str] = []
+
+    def flaky_replace(src: Any, dst: Any) -> None:
+        if not failures:
+            failures.append(str(dst))
+            raise OSError(errno.EBUSY, "busy")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(jsonl_log.os, "replace", flaky_replace)
+    jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert failures == [str(copy)]
+    assert copy.read_text().startswith("x")  # moved on the second try
+    assert list(jsonl_log.read(path)) == [{"a": 1}]
+
+
+def test_the_reader_skips_a_non_file_and_rows_that_are_not_objects(tmp_path: Path) -> None:
+    path = tmp_path / "run-events.jsonl"
+    os.mkfifo(jsonl_log.rotated(path))
+    path.write_text('[1, 2]\n"text"\n{"a": 1}\n')
+    assert list(jsonl_log.read(path)) == [{"a": 1}]
+
+
+def test_the_reader_stops_at_its_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.write_text("".join(json.dumps({"i": i}) + "\n" for i in range(10)))
+    monkeypatch.setattr(jsonl_log, "MAX_READ_BYTES", 30)
+    assert [r["i"] for r in jsonl_log.read(path)] == [0, 1, 2]
 
 
 # ----- the runner's writer: the same rules -------------------------------------------------------------------

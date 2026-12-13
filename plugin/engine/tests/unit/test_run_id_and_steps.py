@@ -246,6 +246,9 @@ def test_pairs_reads_rows_without_a_run_id_and_starts_without_an_end() -> None:
         {"event": "end", "step": "lock", "pid": 1, "status": "ok", "duration_ms": 5},
         {"event": "start", "step": "session", "run_id": RUN_ID, "pid": 2},  # killed: never ended
         "not a row",
+        {"event": "start", "step": 7, "pid": 1},  # a step that isn't a name
+        {"event": "end", "step": "fetch", "pid": 1, "status": "ok"},  # an end whose start was rotated away
+        {"event": "paused", "step": "run", "pid": 1},  # an event this reader doesn't know
     ]
     steps = run_steps.pairs(r for r in rows if isinstance(r, dict))
     assert [(s.run, s.name, s.status, s.duration_ms) for s in steps] == [
