@@ -457,33 +457,38 @@ def _cleanup_worktree(vault_repo: Path, prep: _PreparedWorktree) -> None:
     shutil.rmtree(prep.path, ignore_errors=True)
 
 
-def _run_one_qa_session(
-    item: GoldenItem,
-    arm: ArmSpec,
+def run_headless_session(
     *,
-    prep: _PreparedWorktree,
+    prompt: str,
+    cwd: Path,
     sample_dir: Path,
+    session_name: str,
+    allowed_tools: Sequence[str],
     real_claude: str,
     model: str,
     budget: str,
     timeout_s: int,
-    reader: str,
-    extra_pythonpath: str | None,
+    extra_env: Mapping[str, str] | None = None,
+    extra_pythonpath: str | None = None,
 ) -> tuple[str, list[str], SampleMetrics | None, dict[str, Any] | None]:
-    _stage_arm_on_worktree(prep, arm)
+    """Run one read-only headless Claude Code session through the eval shim and return its outcome.
+
+    Shared by Track R and the vault eval: zero MCP servers under ``--strict-mcp-config``, the
+    ``allowed_tools`` allowlist, and the shim's sandbox and timeout. Returns
+    ``(answer, stream_lines, metrics, aborted)``; ``aborted`` is ``None`` for a clean session.
+    """
     sample_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(sample_dir, 0o700)
     mcp_path = sample_dir / "mcp.json"
     safe_write.atomic_write_text(mcp_path, json.dumps({"mcpServers": {}}) + "\n", mode=0o600)
 
-    wt = prep.path
     env = build_env(
         base=os.environ,
         mode="research",
         result_dir=sample_dir,
         mcp_config=mcp_path,
         allowed_servers=(),
-        allowed_tools=track_r_allowed_tools(wt),
+        allowed_tools=list(allowed_tools),
         model=model,
         real_claude=real_claude,
         script=sample_dir,
@@ -496,15 +501,7 @@ def _run_one_qa_session(
     if (py_bin_dir.parent / "pyvenv.cfg").is_file():
         cur_parts = env["PATH"].split(":")
         env["PATH"] = ":".join(dict.fromkeys([cur_parts[0], str(ENGINE / "bin"), str(py_bin_dir), *cur_parts[1:]]))
-    env.update(
-        SCOUT_MODE="research",
-        SCOUT_READER=reader,
-        SCOUT_DATA_DIR=str(wt),
-        SCOUT_KB_BACKEND=arm.backend_kind,
-        SCOUT_KB_GRAPH_CONTEXT="1" if arm.precompute_graph_context else "0",
-        SCOUT_EVAL_EXTRA_ALLOW_WRITE=os.pathsep.join([str(wt / ".scout-cache"), str(wt / ".scout-logs")]),
-    )
-    prompt = build_track_r_prompt(item, arm)
+    env.update(extra_env or {})
     safe_write.atomic_write_text(sample_dir / "prompt.txt", prompt, mode=0o600)
 
     timed_out = False
@@ -514,13 +511,13 @@ def _run_one_qa_session(
             [
                 str(SHIM),
                 "--name",
-                f"track-r-{item.id}-{arm.id}",
+                session_name,
                 "--max-budget-usd",
                 budget,
                 "-p",
                 prompt,
             ],
-            cwd=wt,
+            cwd=cwd,
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -566,6 +563,43 @@ def _run_one_qa_session(
                 answer = str(ev.get("result") or "")
                 break
     return answer, stream_lines, metrics, aborted
+
+
+def _run_one_qa_session(
+    item: GoldenItem,
+    arm: ArmSpec,
+    *,
+    prep: _PreparedWorktree,
+    sample_dir: Path,
+    real_claude: str,
+    model: str,
+    budget: str,
+    timeout_s: int,
+    reader: str,
+    extra_pythonpath: str | None,
+) -> tuple[str, list[str], SampleMetrics | None, dict[str, Any] | None]:
+    _stage_arm_on_worktree(prep, arm)
+    wt = prep.path
+    return run_headless_session(
+        prompt=build_track_r_prompt(item, arm),
+        cwd=wt,
+        sample_dir=sample_dir,
+        session_name=f"track-r-{item.id}-{arm.id}",
+        allowed_tools=track_r_allowed_tools(wt),
+        real_claude=real_claude,
+        model=model,
+        budget=budget,
+        timeout_s=timeout_s,
+        extra_env={
+            "SCOUT_MODE": "research",
+            "SCOUT_READER": reader,
+            "SCOUT_DATA_DIR": str(wt),
+            "SCOUT_KB_BACKEND": arm.backend_kind,
+            "SCOUT_KB_GRAPH_CONTEXT": "1" if arm.precompute_graph_context else "0",
+            "SCOUT_EVAL_EXTRA_ALLOW_WRITE": os.pathsep.join([str(wt / ".scout-cache"), str(wt / ".scout-logs")]),
+        },
+        extra_pythonpath=extra_pythonpath,
+    )
 
 
 def _summarize_arm(arm: ArmSpec, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
