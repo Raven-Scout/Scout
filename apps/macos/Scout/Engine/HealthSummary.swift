@@ -105,9 +105,13 @@ nonisolated struct HealthSummary: Equatable, Sendable {
             return issue
         }
 
-        // A line run health already reports (its item's `covered_by`, spec §4.6.1) is shown once, as
-        // the finding: never a card, a count or a headline of its own. Its index stays its id.
-        for (i, text) in (doctor?.errors ?? []).enumerated() where item("error", text)?.coveredBy == nil {
+        // A line the run health shown here already reports (its item's `covered_by` is one of these
+        // findings' checks, spec §4.6.1) is shown once, as the finding: never a card, a count or a
+        // headline of its own. Without that finding here (no run health, a ledger that lags) the line
+        // shows. Its index stays its id.
+        let shown = RunHealth.checks(runHealth ?? doctor?.runHealth)
+        func covered(_ item: DoctorReport.DoctorItem?) -> Bool { item?.coveredBy.map(shown.contains) ?? false }
+        for (i, text) in (doctor?.errors ?? []).enumerated() where !covered(item("error", text)) {
             let issue = Issue(id: "error.\(i)", severity: .problem, source: .install, title: text)
             issues.append(classified(issue, item("error", text), engineID: nil, text: text))
         }
@@ -116,7 +120,7 @@ nonisolated struct HealthSummary: Equatable, Sendable {
         let open = Dictionary(triage.filter { $0.reviewedAt == nil }.map { ($0.summary, $0) },
                               uniquingKeysWith: { a, _ in a })
         for (i, text) in (doctor?.warnings ?? []).enumerated()
-        where item("warning", text, id: open[text]?.id)?.coveredBy == nil {
+        where !covered(item("warning", text, id: open[text]?.id)) {
             var issue: Issue
             var engineID: String?
             if let entry = open[text] {
@@ -134,7 +138,7 @@ nonisolated struct HealthSummary: Equatable, Sendable {
             }
             issues.append(classified(issue, item("warning", text, id: open[text]?.id), engineID: engineID, text: text))
         }
-        for (i, text) in (doctor?.notes ?? []).enumerated() where item("note", text)?.coveredBy == nil {
+        for (i, text) in (doctor?.notes ?? []).enumerated() where !covered(item("note", text)) {
             let issue = Issue(id: "note.\(i)", severity: .note, source: .install, title: text)
             issues.append(classified(issue, item("note", text), engineID: nil, text: text))
         }
@@ -145,7 +149,7 @@ nonisolated struct HealthSummary: Equatable, Sendable {
                 < (b.element.group.rawValue, order(b.element.source), rank(b.element), b.offset)
         }.map(\.element)
         self.reviewed = triage.enumerated().compactMap { i, entry in
-            guard let at = entry.reviewedAt, item("warning", entry.summary, id: entry.id)?.coveredBy == nil else { return nil }
+            guard let at = entry.reviewedAt, !covered(item("warning", entry.summary, id: entry.id)) else { return nil }
             var issue = Self.issue(kind: entry.kind, summary: entry.summary, items: entry.items, id: "reviewed.\(i)")
             issue.risk = entry.risk
             issue.riskReason = entry.reason

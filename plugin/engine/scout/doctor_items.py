@@ -296,18 +296,24 @@ class Overlap:
 
 
 # The line's own key, and the key a run-health delegate finding names ("Delegate mirror <key> failed ...").
-_LINE_KEY = re.compile(r"^delegate (?:mirror|inbox) (\S+?): ")
+def _line(kind: str, condition: str) -> re.Pattern[str]:
+    """A delegate line of one condition (``delegate mirror <key>: the last sync failed ...``); group 1 is the key."""
+    return re.compile(rf"^delegate {kind} (\S+?): {condition}")
+
+
 _FINDING_KEY = re.compile(r"^Delegate (?:mirror|inbox) (\S+?)(?::|\s)")
 
 OVERLAPS: tuple[Overlap, ...] = (
     Overlap("gates.probe", re.compile(r"^gate probe failed"), ("gates.probe_unsafe", "gates.not_loaded")),
+    # A delegate's line, condition by condition, for the same delegate only. A mirror push that didn't finish
+    # has no run-health finding of its own, so nothing covers it.
+    Overlap("delegate.sync", _line("mirror", "the last sync failed"), ("delegate.sync_failed",), keyed=True),
+    Overlap("delegate.sync", _line("mirror", "behind HEAD"), ("delegate.sync_stalled",), keyed=True),
+    Overlap("delegate.inbox", _line("inbox", "the last pull failed"), ("delegate.inbox_failed",), keyed=True),
+    Overlap("delegate.inbox", _line("inbox", "not pulled for over a day"), ("delegate.inbox_stalled",), keyed=True),
     Overlap(
-        "delegate.inbox",
-        _LINE_KEY,
-        ("delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_untaken"),
-        keyed=True,
+        "delegate.inbox", _line("inbox", r"\d+ files? in its copies folder"), ("delegate.inbox_untaken",), keyed=True
     ),
-    Overlap("delegate.sync", _LINE_KEY, ("delegate.sync_failed", "delegate.sync_stalled"), keyed=True),
     Overlap("auth.token_expiry", re.compile(r"^the long-lived Claude token"), ("auth.token_expiring",)),
     # The sandbox's lines are told apart by their words: a conflict or a check that couldn't run is its own item.
     Overlap(

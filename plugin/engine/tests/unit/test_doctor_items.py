@@ -453,6 +453,27 @@ def test_a_line_run_health_also_reports_is_marked_covered() -> None:
 
 
 @pytest.mark.parametrize(
+    ("line", "check", "covered"),
+    [
+        ("delegate mirror x: the last sync failed (net); retry", "delegate.sync_failed", True),
+        ("delegate mirror x: the last sync failed (net); retry", "delegate.sync_stalled", False),
+        ("delegate mirror x: a push didn't finish; the next sync checks the remote", "delegate.sync_failed", False),
+        ("delegate mirror x: a push didn't finish; the next sync checks the remote", "delegate.sync_stalled", False),
+        ("delegate mirror x: behind HEAD, and no sync has tried for over an hour", "delegate.sync_stalled", True),
+        ("delegate inbox x: the last pull failed (net); see why", "delegate.inbox_failed", True),
+        ("delegate inbox x: the last pull failed (net); see why", "delegate.inbox_untaken", False),
+        ("delegate inbox x: not pulled for over a day; is the tick running?", "delegate.inbox_stalled", True),
+        ("delegate inbox x: not pulled for over a day; is the tick running?", "delegate.inbox_failed", False),
+        ("delegate inbox x: 3 files in its copies folder no pull took", "delegate.inbox_untaken", True),
+        ("delegate inbox x: 1 file in its copies folder no pull took", "delegate.inbox_untaken", True),
+    ],
+)
+def test_a_delegate_line_is_covered_only_by_its_own_condition(line: str, check: str, covered: bool) -> None:
+    finding = f"Delegate {'mirror' if 'mirror' in line else 'inbox'} x: something"
+    assert _covered([_entry(line, wid="w")], [(check, finding)]) == {"w": check if covered else None}
+
+
+@pytest.mark.parametrize(
     ("line", "finding", "covered"),
     [
         ("delegate mirror agent-b: the last sync failed (x)", "Delegate mirror agent-b failed to sync (x)", True),

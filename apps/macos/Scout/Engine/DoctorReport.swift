@@ -198,17 +198,20 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
         return items.first { $0.source == source && $0.text == text }
     }
 
-    /// Whether run health already reports this line's condition (spec §4.6.1, the item's
-    /// `covered_by`): then the line is no card and no count of its own anywhere, only the finding.
+    /// Whether the run health a surface shows already reports this line's condition (spec §4.6.1):
+    /// the item's `covered_by` names a check among `shown` (`RunHealth.checks`). Then the line is no
+    /// card and no count of its own, only the finding. The doctor saying so is not enough: when the
+    /// surface's run health lacks that finding (a ledger that failed to load or lags), the line shows.
     /// A line with no item (an older engine) is never covered.
-    func isCovered(_ source: String, _ text: String) -> Bool {
+    func isCovered(_ source: String, _ text: String, shown: Set<String>) -> Bool {
         let id = source == "warning" ? warningTriage.first { $0.summary == text && $0.reviewedAt == nil }?.id : nil
-        return item(source, text, id: id)?.coveredBy != nil
+        return item(source, text, id: id)?.coveredBy.map(shown.contains) ?? false
     }
 
-    /// The errors and warnings that are the owner's to see: those run health doesn't already report.
-    var openErrors: [String] { errors.filter { !isCovered("error", $0) } }
-    var openWarnings: [String] { warnings.filter { !isCovered("warning", $0) } }
+    /// The errors and warnings that are the owner's to see beside the doctor's own run health: those
+    /// it doesn't already report.
+    var openErrors: [String] { errors.filter { !isCovered("error", $0, shown: RunHealth.checks(runHealth)) } }
+    var openWarnings: [String] { warnings.filter { !isCovered("warning", $0, shown: RunHealth.checks(runHealth)) } }
 
     private nonisolated struct LossyTriage: Decodable, Sendable {
         let value: TriageEntry?
@@ -321,6 +324,12 @@ nonisolated struct RunHealth: Equatable, Sendable, Decodable {
 
     /// The first finding worth showing; `note`s are informational.
     var firstActionable: Finding? { findings.first { $0.severity != "note" } }
+
+    /// The checks these findings report: each finding's `check`, else its id up to the first ":".
+    /// Empty with no run health at all.
+    static func checks(_ health: RunHealth?) -> Set<String> {
+        Set((health?.findings ?? []).map { $0.check ?? String($0.id.prefix { $0 != ":" }) })
+    }
 }
 
 /// What fixes a Health item, as the engine names it: a verb (`review_inbox`, `sign_in`, `update_scout`, …)

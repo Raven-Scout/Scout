@@ -102,7 +102,9 @@ struct HealthSummaryTests {
                           source: "error", coveredBy: "gates.probe_unsafe"),
                     .init(id: "warning.a", check: "gates.probe", group: "broken", severity: "yellow", text: probe,
                           source: "warning", coveredBy: "gates.probe_unsafe")])
-        #expect(doctor.isCovered("error", skipped) && doctor.isCovered("warning", probe))
+        let shown = RunHealth.checks(doctor.runHealth)
+        #expect(shown == ["gates.probe_unsafe"])
+        #expect(doctor.isCovered("error", skipped, shown: shown) && doctor.isCovered("warning", probe, shown: shown))
         #expect(doctor.openErrors.isEmpty && doctor.openWarnings.isEmpty)
         let shared = HealthSummary(doctor: doctor)
         #expect(shared.issues.map(\.id) == ["gates.probe_unsafe.0"])
@@ -121,6 +123,37 @@ struct HealthSummaryTests {
         #expect(status.kind == .needsAttention)
     }
 
+    /// The doctor saying a line is covered isn't enough: the run health the surface shows must hold
+    /// that finding. A ledger that failed to load, or lags behind the doctor, leaves the line showing.
+    @Test func aCoveredLineShowsWhenTheShownRunHealthLacksItsFinding() throws {
+        let probe = "gate probe failed: Scout couldn't check its write protection"
+        let doctor = DoctorReport(
+            severity: .yellow, errors: [], warnings: [probe],
+            runHealth: runs(.red, [finding("gates.probe_unsafe", "red", "The last scheduled run was skipped.")]),
+            items: [.init(id: "warning.a", check: "gates.probe", group: "broken", severity: "yellow", text: probe,
+                          source: "warning", coveredBy: "gates.probe_unsafe")])
+        // The ledger lags: its run health has no gates.probe_unsafe.
+        let lagging = runs(.yellow, [finding("runs.failed_today", "yellow", "A run failed today.")])
+        let page = HealthPanelModel(ledger: RunLedger(runs: [], health: lagging), doctor: doctor, now: Date())
+        let broken = try #require(page.cardGroups.first { $0.group == .broken })
+        #expect(broken.cards.map(\.id) == ["issue:warning.0"])
+        #expect(HealthSummary(doctor: doctor, runHealth: .some(lagging)).count(.broken) == 1)
+        // The ledger failed to load: no run health, so nothing is covered.
+        let failed = HealthPanelModel(ledger: nil, doctor: doctor, now: Date())
+        #expect(failed.cardGroups.map(\.group) == [.broken])
+        #expect(failed.cardGroups.first?.cards.map(\.id) == ["issue:warning.0"])
+        #expect(HealthSummary(doctor: doctor, runHealth: .some(nil)).issues.map(\.id) == ["warning.0"])
+        // A finding's check counts, not just its id.
+        let byCheck = RunHealth(severity: .red, evaluatedAt: "x", lastOkAt: nil,
+                                findings: [.init(id: "gates.probe_unsafe:morning-briefing", severity: "red", since: nil,
+                                                 summary: "s", fix: "", source: "ledger")], slots: [])
+        #expect(RunHealth.checks(byCheck) == ["gates.probe_unsafe"])
+        #expect(HealthSummary(doctor: doctor, runHealth: .some(byCheck)).issues.map(\.id) == ["gates.probe_unsafe:morning-briefing.0"])
+        // Settings and the menu bar use the doctor's own run health, which has the finding: hidden there.
+        #expect(doctor.openWarnings.isEmpty)
+        #expect(HealthSummary(doctor: doctor).issues.map(\.id) == ["gates.probe_unsafe.0"])
+    }
+
     /// `covered_by: null`, and an item from an older engine with no `covered_by` at all: the line shows.
     @Test func anUncoveredLineStillShows() throws {
         let json = #"""
@@ -132,7 +165,8 @@ struct HealthSummaryTests {
         """#
         let doctor = try #require(DoctorReport.parse(stdout: Data(json.utf8), stderr: Data()))
         #expect(doctor.items?.map(\.coveredBy) == [nil, nil])
-        #expect(!doctor.isCovered("warning", "gate probe failed: x") && !doctor.isCovered("warning", "repo sync: y"))
+        #expect(!doctor.isCovered("warning", "gate probe failed: x", shown: ["gates.probe_unsafe"]))
+        #expect(!doctor.isCovered("warning", "repo sync: y", shown: ["gates.probe_unsafe"]))
         let shared = HealthSummary(doctor: doctor)
         #expect(shared.issues.map(\.id) == ["warning.0", "warning.1"])
         #expect(shared.issues.map(\.group) == [.broken, .fix])
@@ -141,7 +175,9 @@ struct HealthSummaryTests {
                                                                                            with: #""covered_by": "sandbox.failed""#).utf8),
                                                       stderr: Data()))
         #expect(covered.items?.first?.coveredBy == "sandbox.failed")
-        #expect(HealthSummary(doctor: covered).issues.map(\.id) == ["warning.1"])
+        let sandbox = RunHealth(severity: .red, evaluatedAt: "2026-11-17T12:00:00Z", lastOkAt: nil,
+                                findings: [finding("sandbox.failed", "red", "The run sandbox failed.")], slots: [])
+        #expect(HealthSummary(doctor: covered, runHealth: .some(sandbox)).issues.map(\.id) == ["sandbox.failed.0", "warning.1"])
     }
 
     /// What the engine files as broken stays broken from an older engine that sends no group: never

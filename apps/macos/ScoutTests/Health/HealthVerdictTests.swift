@@ -334,7 +334,10 @@ struct HealthVerdictTests {
                                        doctor: H.green, now: H.now)
         #expect(failing.verdict.level == .problem)
         #expect(failing.verdict.sentence.hasPrefix("Scout isn't working: "))
-        #expect(failing.verdict.detail?.hasPrefix("Last finished run: Morning briefing, yesterday at 8:00") == true)
+        // The model words the time in the machine's own zone (CI runs in UTC):
+        // theLastFinishedRunIsTheNewestThatFinished pins the words in a fixed one.
+        #expect(failing.verdict.detail?.hasPrefix(HealthVerdict.lastFinished(runs, now: H.now) ?? "-") == true)
+        #expect(failing.verdict.detail?.hasPrefix("Last finished run: Morning briefing, ") == true)
 
         // A short streak the engine still calls a warning doesn't stop Scout.
         let early = HealthPanelModel(ledger: H.ledger([H.finding("runs.failing")], severity: .yellow), doctor: H.green, now: H.now)
