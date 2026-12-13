@@ -312,10 +312,12 @@ case_pattern() {
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
-    #    login`, `gh extension install`): they spell no path, so only Python's command rules see them. Any
+    #    login`, `gh extension install`), or another writer that names no path (`gh skill add` writes the
+    #    vault's skills folder, `gh repo set-default` its .git/config, `gh copilot` runs and downloads the
+    #    Copilot CLI): they spell no path, so only Python's command rules see them. Any
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
-    alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)'
+    alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)'
     # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
     #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
     alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
