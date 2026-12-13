@@ -9,6 +9,12 @@ partway through one (a writer killed mid-row), so a torn row costs that row and 
 A file at :data:`max_bytes` or more is moved to ``<name>.1.jsonl`` before the next row, replacing the
 one there, so each log holds at most about twice its cap (#939). Readers read the older file first.
 ``scripts/scout-lock.sh`` appends ``run-events.jsonl`` rows from the runner's shell the same way.
+
+:func:`read` gives every row, oldest first, from the start of each file. :func:`since` and :func:`newest_first`
+read from the end, keeping the newest rows within the read budget; ``since`` can also stop at a time, which only a
+reader that gates nothing may use (see there). Both read the rotated copy too, so a rotation never hides recent rows
+from them, and both open only plain files, never through a link and never waiting on a FIFO, as the writer does
+(#939).
 """
 
 from __future__ import annotations
@@ -19,7 +25,8 @@ import json
 import os
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -200,4 +207,157 @@ def read(path: Path) -> Iterator[dict[str, Any]]:
                 yield row
 
 
-__all__ = ["MAX_READ_BYTES", "append", "read", "rotated"]
+# ----- reading from the end (#939) ------------------------------------------------------------------------------
+
+_BLOCK = 64 * 1024
+# A reader that stops at a time keeps going past it by this much, and stops only after this many dated rows in a
+# row are older still: rows from several writers land a little out of order, and one stray old row (a wrong clock,
+# a run's hand-written line) must not hide the rows above it.
+SLACK = timedelta(hours=6)
+RUN_OF_OLDER = 64
+
+
+def parse_ts(value: object) -> datetime | None:
+    """An ISO 8601 ``ts`` (``Z`` or an offset; none means UTC) as an aware datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+
+
+def _open_read(path: Path) -> int | None:
+    """A read descriptor on the plain file at ``path``, or None: never through a link, never waiting on a FIFO."""
+    try:
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+    except OSError:
+        return None
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return fd
+    os.close(fd)
+    return None
+
+
+def _pread(fd: int, start: int, end: int) -> bytes:
+    chunks: list[bytes] = []
+    at = start
+    while at < end:
+        chunk = os.pread(fd, end - at, at)
+        if not chunk:  # the file got shorter under us
+            break
+        chunks.append(chunk)
+        at += len(chunk)
+    return b"".join(chunks)
+
+
+def _lines_backward(fd: int, size: int, budget: int) -> Iterator[bytes]:
+    """The lines in the first ``size`` bytes of ``fd``, last first, within its last ``budget`` bytes. A last line
+    with no newline (a row being written, or torn) comes too, for the caller to judge; a first line the budget
+    cuts does not."""
+    floor = max(0, size - budget)
+    end = size
+    carry = b""
+    while end > floor:
+        start = max(floor, end - _BLOCK)
+        chunk = _pread(fd, start, end)
+        if len(chunk) < end - start:  # the file got shorter under us: stop at what was whole
+            return
+        end = start
+        parts = (chunk + carry).split(b"\n")
+        carry = parts[0]
+        for line in reversed(parts[1:]):
+            if line.strip():
+                yield line
+    if floor == 0 and carry.strip():
+        yield carry
+
+
+def _row(raw: bytes) -> dict[str, Any] | None:
+    try:
+        # replace: a byte that isn't UTF-8 spoils at most a string in its own row
+        row = json.loads(raw.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):  # RecursionError: a line nested deeper than the decoder goes
+        return None
+    return row if isinstance(row, dict) else None
+
+
+def newest_first(path: Path, *, budget: int = MAX_READ_BYTES) -> Generator[dict[str, Any], None, None]:
+    """The log's rows from the newest back: the file from its end, then ``<name>.1.jsonl``. A line that isn't a
+    JSON object is skipped, a byte that isn't UTF-8 is replaced. At most ``budget`` bytes in all, the newest
+    kept; never through a link or a non-file; nothing when unreadable.
+
+    The file is opened before the copy, so a rotation between the two opens finds the copy to be the file just
+    opened, which is then read once. Rows written after a file is opened are not read."""
+    fds: list[int] = []
+    try:
+        for p in (path, rotated(path)):
+            if (fd := _open_read(p)) is not None:
+                fds.append(fd)
+        if len(fds) == 2 and _same(os.fstat(fds[0]), os.fstat(fds[1])):
+            os.close(fds.pop())
+        left = budget
+        for fd in fds:
+            if left <= 0:
+                return
+            size = os.fstat(fd).st_size
+            for raw in _lines_backward(fd, size, left):
+                if (row := _row(raw)) is not None:
+                    yield row
+            left -= size
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def since(
+    path: Path,
+    cutoff: datetime | None,
+    *,
+    ts_key: str = "ts",
+    slack: timedelta = SLACK,
+    budget: int = MAX_READ_BYTES,
+) -> list[dict[str, Any]]:
+    """The log's rows back to ``cutoff``, oldest first (the order they were written), across ``<name>.1.jsonl``.
+
+    Reads from the end and stops after :data:`RUN_OF_OLDER` dated rows in a row older than ``cutoff`` less
+    ``slack``, so some rows older than ``cutoff`` come too: the caller still checks each row's time. Rows with no
+    readable ``ts_key`` never stop it. With ``cutoff`` None it reads every row, within ``budget``. A ``cutoff``
+    with no offset is UTC, as a ``ts`` with none is.
+
+    A cutoff trusts the file's order: rows dated long ago appended at the end (a clock that went back, or a run,
+    which may write ``.scout-logs``) stop the read there and hide everything above them. So a reader that gates
+    anything (the budget check, the token ceiling, the heartbeat) passes None and checks times itself; the logs it
+    reads are bounded, which keeps that cheap (#939 review).
+    """
+    if cutoff is not None and cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=UTC)
+    rows: list[dict[str, Any]] = []
+    floor = cutoff - slack if cutoff is not None else None
+    older = 0
+    for row in newest_first(path, budget=budget):
+        rows.append(row)
+        if floor is None or (ts := parse_ts(row.get(ts_key))) is None:
+            continue
+        older = older + 1 if ts < floor else 0
+        if older >= RUN_OF_OLDER:
+            break
+    rows.reverse()
+    return rows
+
+
+__all__ = [
+    "MAX_READ_BYTES",
+    "RUN_OF_OLDER",
+    "SLACK",
+    "append",
+    "newest_first",
+    "parse_ts",
+    "read",
+    "rotated",
+    "since",
+]

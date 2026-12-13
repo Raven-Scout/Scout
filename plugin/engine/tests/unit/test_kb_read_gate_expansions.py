@@ -358,7 +358,7 @@ def test_an_even_dollar_quote_is_read_the_bash_way_too(home: Path) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["cat docs/[a$]*.md", "ls ~+/docs", "cat ${PWD%/}/docs/a.md", "cat ${HOME:-/x}/notes.txt", "cat ~-/a.md"],
+    ["cat docs/[a$]*.md", "ls ~+/docs", "cat ${PWD%/}/docs/a.md", "cat ${HOME:-/x}/notes.txt", "cat ~-/zz.txt"],
 )
 def test_a_read_that_resolves_records_nothing(home: Path, command: str) -> None:
     assert _run(home, command) is None

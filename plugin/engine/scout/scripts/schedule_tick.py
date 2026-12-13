@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, paths, run_steps, safe_write
+from scout import events, jsonl_log, paths, run_steps, safe_write
 from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
@@ -284,38 +284,23 @@ def _read_last_fire_index(tracker_path: Path) -> dict[str, _dt.datetime]:
     """
     out: dict[str, _dt.datetime] = {}
     log_dir = tracker_path.parent
-    candidates = [tracker_path, log_dir / SESSION_TOKENS_FILENAME]
-    for path in candidates:
-        if not path.exists():
-            continue
-        try:
-            with path.open("r", encoding="utf-8") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    raw_key = row.get("scout_mode") or row.get("slot_key")
-                    if not isinstance(raw_key, str) or not raw_key:
-                        continue
-                    slot_key = _LEGACY_MODE_RENAME.get(raw_key, raw_key)
-                    ts_str = row.get("ts")
-                    if not isinstance(ts_str, str) or not ts_str:
-                        continue
-                    try:
-                        ts = _parse_iso_z(ts_str)
-                    except ValueError:
-                        continue
-                    prev = out.get(slot_key)
-                    if prev is None or ts > prev:
-                        out[slot_key] = ts
-        except OSError:
-            continue
+    # Through scout.jsonl_log: usage-tracker.1.jsonl, where the tracker moves at its cap, is read too (#939).
+    for path in (tracker_path, log_dir / SESSION_TOKENS_FILENAME):
+        for row in jsonl_log.newest_first(path):
+            raw_key = row.get("scout_mode") or row.get("slot_key")
+            if not isinstance(raw_key, str) or not raw_key:
+                continue
+            slot_key = _LEGACY_MODE_RENAME.get(raw_key, raw_key)
+            ts_str = row.get("ts")
+            if not isinstance(ts_str, str) or not ts_str:
+                continue
+            try:
+                ts = _parse_iso_z(ts_str)
+            except ValueError:
+                continue
+            prev = out.get(slot_key)
+            if prev is None or ts > prev:
+                out[slot_key] = ts
     return out
 
 

@@ -253,10 +253,14 @@ def test_the_index_is_empty_when_no_log_exists(logs: Path) -> None:
 def test_the_index_skips_an_unreadable_log(logs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tracker = _tracker(logs, json.dumps({"ts": "2026-05-28T08:30:00Z", "slot_key": "morning-briefing"}))
 
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
+    real = os.open
 
-    monkeypatch.setattr(Path, "open", boom)
+    def boom(path: object, *a: object, **k: object) -> int:
+        if Path(str(path)).name.startswith(tracker.stem):
+            raise PermissionError("permission denied")
+        return real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", boom)
     assert st._read_last_fire_index(tracker) == {}
 
 
