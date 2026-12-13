@@ -41,6 +41,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 
 from __future__ import annotations
 
+import fnmatch
 import itertools
 import os
 import posixpath
@@ -54,7 +55,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from scout.kb import shell_prefixes
 from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
@@ -1645,7 +1646,8 @@ def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
 
 
 def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, int]]:
-    """The outermost ``$( … )``, backtick and ``<( … )`` / ``>( … )`` in ``s``: (start, end, body start, body end).
+    """The outermost ``$( … )``, backtick, ``<( … )`` / ``>( … )`` and zsh's ``=( … )`` in ``s``: (start, end, body
+    start, body end).
 
     Found outside single quotes, and inside double quotes too: ``"$(…)"`` runs its command all the same.
     ``quotes=False`` for an unquoted here-document's body, where quotes and ``#`` are only text.
@@ -1685,6 +1687,12 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             spans.append((i, min(end + 1, n), i + 1, end))
             i = end + 1
         elif quotes and not in_dq and c in "<>" and s.startswith("(", i + 1) and (i == 0 or s[i - 1] not in "<>"):
+            end = _close(s, i + 2, ")")
+            spans.append((i, min(end + 1, n), i + 2, end))
+            i = end + 1
+        elif quotes and not in_dq and c == "=" and s.startswith("(", i + 1) and (i == 0 or s[i - 1] in " \t\n;&|(<"):
+            # zsh's `=(…)` starting a word: a file holding the command's output (`sh =(printf …)`); `a=(…)` is
+            # an array.
             end = _close(s, i + 2, ")")
             spans.append((i, min(end + 1, n), i + 2, end))
             i = end + 1
@@ -6631,7 +6639,10 @@ def _shell_stdin_program(words: list[str]) -> bool:
         words = words[1:]
     if words and words[0] in ("source", ".") and len(words) > 1:
         # `source /dev/stdin <<EOF`, `. /dev/fd/0`: the shell runs its stdin (review of #817, round 7)
-        return words[1] in ("/dev/stdin", "/dev/fd/0", "-") or words[1].startswith("/proc/self/fd/0")
+        # (`/dev//stdin`, `d=/dev; source "$d/stdin"`, `source -- /dev/stdin` too)
+        operand = words[2] if words[1] == "--" and len(words) > 2 else words[1]
+        values = [operand, *_substitute(operand)]
+        return _positional_word(operand) or any(map(_stdin_named, values)) or any(map(_may_glob_device, values))
     if not words or _program(words[0]) not in _SHELLS:
         return False
     return _stdin_args_at(words[1:], _program(words[0])) is not None
@@ -6646,35 +6657,17 @@ def _stdin_args_at(args: list[str], shell: str = "sh") -> int | None:
     None: no ``-c`` and no script file, or ``-s`` (alone or in a cluster: ``-es``), or the script ``/dev/stdin``.
     Options that take a value are passed with it: ``-o NAME``, ``-O NAME`` (bash), ``--rcfile FILE``,
     ``--init-file FILE`` (review of #855, round 3: ``bash --rcfile /dev/null -s ~/.zshrc`` gave ``$1`` as
-    ``/dev/null``)."""
-    i, values, stdin = 0, 0, False
-    while i < len(args):
-        a = args[i]
-        if values:  # `-o pipefail`, `-eo pipefail`, `+O extglob`: each o/O in a cluster takes the next word
-            values -= 1
-            i += 1
+    ``/dev/null``). Each way the shell may read its options counts (:func:`_shell_readings`): zsh's
+    ``-oshwordsplit`` names an option, and holds no ``-s``. A word the gate can't read there is
+    :func:`_shell_programs`' to refuse."""
+    for reading in _shell_readings(args, shell):
+        i = reading.at
+        if reading.command:
             continue
-        if a == "--" or a == "-":
-            i += 1
-            break
-        if a in ("--rcfile", "--init-file", "--emulate"):
-            i += 2
-            continue
-        if a.startswith("--"):
-            i += 1  # `--norc`, `--login`, `--emulate=sh`
-            continue
-        if a.startswith(("-", "+")) and len(a) > 1:
-            if "c" in a[1:]:
-                return None
-            stdin = stdin or (a[0] == "-" and "s" in a[1:])
-            values = sum(ch in ("o" if shell == "zsh" else "oO") for ch in a[1:])  # zsh's -O takes none
-            i += 1
-            continue
-        break
-    if stdin or i >= len(args):
-        return i
-    if args[i] in _STDIN_FILES or args[i].startswith("/proc/self/fd/0"):
-        return i + 1  # `sh /dev/stdin a b`: its arguments follow the script
+        if reading.stdin or i >= len(args):
+            return i
+        if any(map(_stdin_named, [args[i], *_substitute(args[i])])):
+            return i + 1  # `sh /dev/stdin a b`, `sh /dev//stdin`, `d=/dev; sh "$d/stdin"`: the arguments follow it
     return None
 
 
@@ -9369,18 +9362,24 @@ def _command_escape(words: list[str], depth: int, gh_config: str | None = None) 
 
 def _shell_script(args: list[str], shell: str = "sh") -> str | None:
     """The program a shell is given with ``-c``, alone or in a cluster (``-c``, ``-fc``, ``-lc``, ``-ec``): the first
-    word after its options (``-o``/``-O`` take a value), or None."""
-    at = _shell_script_at(args, shell)
-    return None if at is None else args[at]
+    word after its options (see :func:`_shell_programs`), each it may be on its own line; UNSEEN_INPUT when the
+    gate can't read its options; else None."""
+    found = _shell_programs(args, shell)
+    if found is None:
+        return UNSEEN_INPUT
+    return "\n".join(args[at] for at in found) if found else None
 
 
 def _bound_script(args: list[str], shell: str = "sh") -> str | None:
     """A shell's ``-c`` program as it runs: the words after it are its ``$0``, ``$1``… (``sh -c 'cp x "$1"' _
-    FILE`` writes FILE), put in where :func:`_put_args` can."""
-    at = _shell_script_at(args, shell)
-    if at is None:
+    FILE`` writes FILE), put in where :func:`_put_args` can. UNSEEN_INPUT when the gate can't read its options
+    (:func:`_shell_programs`): a program it can't find is one it can't see."""
+    found = _shell_programs(args, shell)
+    if found is None:
+        return UNSEEN_INPUT
+    if not found:
         return None
-    return _bind_script(_dq_unescape(args[at]), args[at + 1 :])
+    return "\n".join(_bind_script(_dq_unescape(args[at]), args[at + 1 :]) for at in found)
 
 
 # A script's `shift` (`shift`, `shift 2`): it moves its arguments, so each may become `$1`.
@@ -9492,31 +9491,220 @@ def _sets_args(body: str) -> bool:
     return False
 
 
-def _shell_script_at(args: list[str], shell: str = "sh") -> int | None:
-    """Where in ``args`` the program a shell is given with ``-c`` is (see :func:`_shell_script`), or None."""
-    given, i, values = False, 0, 0
+class _ShellArgs(NamedTuple):
+    """How one shell reads its words (:func:`_shell_reading`)."""
+
+    at: int  # where its operands start: the -c program, else the script file (len(args) when there are none)
+    command: bool  # given -c, alone or in a cluster
+    stdin: bool  # given -s
+    unread: bool  # a word before its operands holds an expansion, or one its parser would refuse
+
+
+# How each shell reads a cluster's `o` (and bash's `O`): zsh takes the rest of the word as the option's name
+# (`-oextendedglob`), else the next word; bash and dash take the next word for each, and read the rest of the
+# cluster as more options (`-xo pipefail`). `sh` may be either (macOS's /bin/sh runs what /private/var/select/sh
+# names), and so may ksh: each is read both ways.
+_SHELL_READINGS = {"zsh": ("zsh",), "bash": ("bash",), "dash": ("bash",)}
+# The letters bash's and dash's own option parsers take in a cluster: `set`'s, the invocation's (c, i, l, r, s, D,
+# O, o) and dash's (I, q, V). Any other letter is one they refuse, and the gate can't say what runs.
+_SH_LETTERS = frozenset("abefhkmnptuvxBCEHPTcilrsDOoIqV")
+# A word the shell rewrites before the shell it starts reads it: it may become any option (`-o$o`, `--${o}glob`,
+# ``-o`echo x` ``), or more words than one (bash splits an unquoted `$o`).
+_OPTION_EXPANDS = re.compile(r"[$`*?\[{]")
+# A word that is one expansion and nothing else (`$f`, `"${f}"`, `$(…)`): after `-s`, it may be options.
+_WHOLE_EXPANSION = re.compile(r"\$\w+|\$\{[^}]*\}|\$\(.*\)|`.*`", re.S)
+# The name each expansion in a word reads, past zsh's flags and modifiers (`$f`, `${f:-x}`, `${^f}`, `${(Q)f}`).
+_EXPANDED_NAME = re.compile(r"\$\{?(?:\([^)]*\))?[#!^=~+]*([A-Za-z_]\w*)")
+
+
+# What makes a name an array: `f=(…)`, `f+=(…)`, an element set (`f[1]=-c`), `declare -a f`, `typeset -A f`, zsh's
+# `set -A f`, `read -a f` (bash) and `read -A f` (zsh), `mapfile f`, `readarray f`.
+_ARRAY_DECLARED = re.compile(
+    r"(?<![\w$])([A-Za-z_]\w*)(?:\[[^\]\s]*\])?\+?=\(|(?<![\w$])([A-Za-z_]\w*)\[[^\]\s]*\]\+?="
+    r"|\b(?:declare|typeset|local|readonly|export)\s+(?:-\w+\s+)*-\w*[aA]\w*\s+(?:-\w+\s+)*([A-Za-z_]\w*)"
+    r"|\bset\s+[-+]A\s+([A-Za-z_]\w*)"
+    r"|\bread\b[^;&|\n]*?\s-\w*[aA]\s*([A-Za-z_]\w*)"
+    r"|\b(?:mapfile|readarray)\b(?:\s+-\S+(?:\s+(?!-)\S+)?)*\s+([A-Za-z_]\w*)"
+)
+
+
+def _assigned_arrays() -> set[str]:
+    """The names of the arrays the commands walked so far make (:data:`_ARRAY_DECLARED`)."""
+    return {name for m in _ARRAY_DECLARED.finditer("\n".join(_STATE["texts"])) for name in m.groups() if name}
+
+
+def _operand_word(word: str) -> bool:
+    """Whether a shell's word that holds an expansion is an operand however it expands: it starts with a literal
+    that isn't ``-`` or ``+`` (``./$f``, ``scripts/$n.sh``: the words an array adds come after it), or with one
+    scalar the command didn't make an array, followed by a ``/`` before any other expansion (``"$DIR/x.sh"``):
+    every shell refuses a dash word holding ``/`` as options (``-c/x.sh``). A command substitution's output is
+    never one: zsh splits it into words."""
+    if word[:1] not in ("$", "`", "-", "+"):
+        return True
+    m = re.match(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))([^$`/]*/)", word)
+    if m is None:
+        return False
+    name = m[1] or m[2]
+    return not name.startswith("__scout_") and name not in _assigned_arrays()
+
+
+# A device or /proc path, once its slashes and `.`/`..` steps are folded: never a script file (`/dev/stdin`).
+_DEVICE_START = re.compile(r"/(?:dev|proc)(?:/|$)")
+# A function definition (`f() {`, `function f`), `set`, or `source`/`.`: what may give `$1`… a value.
+_SETS_POSITIONALS = re.compile(
+    r"(?:^|[\s;&|(){}])(?:function\s+\S+|[^\s;&|(){}=]+\s*\(\s*\))"  # `f() {`, `"f"() {`, `function f`
+    r"|(?:^|[\s;&|{])\(\s*\)\s*\{"  # zsh's anonymous function: `() { bash "$1"; } -s`
+    r"|(?:^|[\s;&|(){}])source\s"  # `source x.sh -s`
+    r"|(?:^|[;&|(){}\n]|\b(?:then|do|else|elif|if|while|until|time|exec|command|builtin|eval)\s)"
+    r"\s*(?:[A-Za-z_]\w*=\S*\s+)*\.\s"  # `. x.sh -s`, in a command's place
+    r"|(?:^|[\s;&|(){}])set(?:\s+(?:[-+][A-Za-z]*o\s+[^\s;&|()<>\0]+|[-+][A-Za-z]+))*+\s+(?:--?(?:\s|$)|[^-+\s;&|()<>\0])"
+    # ^ `set -- -s`, `set a`; not `set -e`, `set -o pipefail`
+    r"|(?:^|[\s;&|(){}/])[a-z]*sh\s+(?:[^;&|\n\0]*\s)?-[A-Za-z]*c(?:\s|$)"  # a `-c` program: `bash -c … _ -s`
+)
+# `for x; do`, `for x do`: a loop over the positionals, so its variable is one.
+_POSITIONAL_LOOP = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s*(?:;|\n|\s+do\b)")
+
+
+def _positionals_settable() -> bool:
+    """Whether the commands walked so far may set ``$1``…: a function (its calls' words), ``set``, or a sourced file
+    given words."""
+    return any(_SETS_POSITIONALS.search(_mask_quoted(text)) for text in _STATE["texts"])
+
+
+def _positional_word(word: str) -> bool:
+    """Whether ``word`` is one positional the commands may set (:func:`_positionals_settable`): ``$1``, ``${0}``,
+    zsh's ``$argv``, or a ``for x;`` loop's variable."""
+    m = re.fullmatch(r"\$\{?([0-9]+|argv|[A-Za-z_]\w*)\}?", word)
+    if m is None:
+        return False
+    name = m[1]
+    if name == "argv":
+        return True
+    if not name[0].isdigit():
+        return any(name in _POSITIONAL_LOOP.findall(text) for text in _STATE["texts"])
+    return _positionals_settable()
+
+
+def _operand_value(value: str) -> bool:
+    """Whether a value a shell's word may take is an operand (its script), not options, however the shell splits and
+    globs it: its first word starts with a literal that isn't ``-``, ``+`` or a pattern, or holds a ``.`` or ``/``
+    outside a bracket or brace (``*.sh``): every shell refuses an option word holding one (``-c.sh``, ``--x.sh``),
+    and runs nothing. A value still holding an expansion counts only as :func:`_operand_word` does
+    (``f="$HOME/bin/x.sh"``)."""
+    if _DEVICE_START.match(_fd_normal(value)):
+        return False  # `/dev/stdin`, `/proc/self/fd/0`: not a script file
+    if re.search(r"[$`]", value):
+        return not re.search(r"\s", value) and _operand_word(value)
+    if not value.split():
+        return False
+    first = value.split()[0]
+    if re.match(r"[^-+*?\[{]", first):
+        return True
+    return re.search(r"[./]", re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", first)) is not None
+
+
+def _shell_reading(args: list[str], reading: str) -> _ShellArgs:
+    """How a shell that reads its options as ``reading`` ("zsh" or "bash", see :data:`_SHELL_READINGS`) takes
+    ``args``, its words: where its operands start, whether it was given ``-c`` or ``-s``, and whether any word
+    before them is one the gate can't read (an expansion, or a cluster the shell would refuse). An expansion of a
+    variable the command set (``o=extendedglob; zsh -o$o -c …``) is read with each value it may hold."""
+    i, command, stdin, values = 0, False, False, 0
+
+    def filled(at: int, *, whole: bool = False) -> _ShellArgs:
+        # The reading with args[at] filled in, when each value the gate knows for it is one plain word (of no array
+        # the command made) and every one reads the same; else unread.
+        found = _substitute(args[at])
+        plain = all(v and not _OPTION_EXPANDS.search(v) and not re.search(r"\s", v) for v in found)
+        arrays = _assigned_arrays() & set(_EXPANDED_NAME.findall(args[at])) if "$" in args[at] else set()
+        if not plain or arrays or len(found) > 8 or (whole and not all(found)):
+            return _ShellArgs(at, command, stdin, True)
+        readings = {_shell_reading([*args[:at], v, *args[at + 1 :]], reading) for v in found}
+        return readings.pop() if len(readings) == 1 else _ShellArgs(at, command, stdin, True)
+
     while i < len(args):
         a = args[i]
-        if values:  # `-eo pipefail`, `-co errexit`, `-cO extglob`: each o/O in a cluster takes the next word
+        if values:  # `-o pipefail`, `-eo pipefail`, `-cO extglob`: the option's name
+            if _OPTION_EXPANDS.search(a):
+                return filled(i)
             values -= 1
             i += 1
             continue
-        if a == "--":
-            i += 1
+        if a in ("--", "-"):
+            i += 1  # the end of its options: `bash -c -- 'prog'`, `zsh -c - 'prog'`
             break
+        if a.startswith(("-", "+")) and re.search(r"\s", a):
+            return _ShellArgs(i, command, stdin, True)  # `zsh $(printf -- '-c\nprog')`: zsh splits the output
+        if a.startswith(("-", "+")) and _OPTION_EXPANDS.search(a):
+            return filled(i)  # `-o$o`, `--${o}glob`, ``-o`echo x` ``
         if a in ("--rcfile", "--init-file", "--emulate"):
-            i += 2
+            values = 1
+            i += 1
             continue
         if a.startswith("--"):
-            i += 1  # `--norc`, `--login`, `--emulate=sh`
+            i += 1  # `--norc`, `--login`, `--emulate=sh`, zsh's `--extendedglob`
             continue
         if a.startswith(("-", "+")) and len(a) > 1:
-            given = given or "c" in a[1:]
-            values = sum(ch in ("o" if shell == "zsh" else "oO") for ch in a[1:])  # zsh's -O takes none
+            for k, ch in enumerate(a[1:], start=1):
+                if ch == "c":
+                    command = True
+                elif ch == "s" and a[0] == "-":
+                    stdin = True
+                if reading == "zsh":
+                    if ch == "o":
+                        values = 0 if a[k + 1 :] else 1  # `-oextendedglob`: the rest of the word is the name
+                        break
+                elif ch not in _SH_LETTERS:
+                    return _ShellArgs(i, command, stdin, True)  # `bash -Oextglob`: bash refuses `g`
+                elif ch in "oO":
+                    values += 1  # each takes the next word
             i += 1
             continue
+        expands = not (command or stdin) and ("$" in a or "`" in a)
+        if not (command or stdin) and any(map(_may_glob_device, [a, *(_substitute(a) if expands else [])])):
+            return _ShellArgs(i, command, stdin, True)  # `bash /dev/std?n`: maybe stdin, maybe another file
+        if expands and any(_DEVICE_START.match(_fd_normal(v)) and not _stdin_named(v) for v in _substitute(a)):
+            # `d=/dev/fd/; bash "${d}3" 3<<< …`: a device other than its stdin (that one, `d=/dev; bash "$d/stdin"`,
+            # is _stdin_args_at's), whose text the gate can't see
+            return _ShellArgs(i, command, stdin, True)
+        if expands and not _operand_word(a):
+            # Its script, unless the word expands to options: one that may (`$f`, `"${f[@]}"`, `$(…)`, `${(z)x}`) is
+            # read only with values the command gave it, of no array it made, each one its script however it splits
+            # (_operand_value: `f=x.sh`, `for f in *.sh`); else read with them as words (`f=-c; bash $f …`).
+            found = _substitute(a)
+            arrays = _assigned_arrays() & set(_EXPANDED_NAME.findall(a))
+            if 0 < len(found) <= 8 and not arrays and all(map(_operand_value, found)):
+                break
+            scalar = r"\$\{?(?:[A-Za-z_]\w*|[0-9])\}?"
+            lone = i == len(args) - 1 and re.fullmatch(scalar, a) is not None and not _positional_word(a)
+            if lone and not arrays and all(re.fullmatch(scalar, v) and not _positional_word(v) for v in found):
+                # `bash "$f"`, `bash "$1"`: one scalar the command didn't set, and no word after it to be a program.
+                # Whether it is quoted (`bash $f` may split) and what feeds its stdin are the eval-text check's
+                # (_command_code_words), which sees the quotes. Not `$1` where the command may set it (a function's
+                # call, `set --`): `f() { bash "$1"; }; f -s <<< …`.
+                break
+            return filled(i, whole=True)
+        elif _WHOLE_EXPANSION.fullmatch(a) and i + 1 < len(args):
+            return filled(i, whole=True)  # `bash -s $flags 'prog'`: `$flags` may be options
         break
-    return i if given and i < len(args) else None
+    return _ShellArgs(i, command, stdin, False)
+
+
+def _shell_readings(args: list[str], shell: str) -> list[_ShellArgs]:
+    """:func:`_shell_reading` for each way ``shell`` may read its options."""
+    return [_shell_reading(args, reading) for reading in _SHELL_READINGS.get(shell, ("bash", "zsh"))]
+
+
+def _shell_programs(args: list[str], shell: str = "sh") -> list[int] | None:
+    """Where in ``args`` the program a shell is given with ``-c`` is, once for each place it may be (``sh``'s
+    readings may differ: see :data:`_SHELL_READINGS`), or none; None when the gate can't read the words before
+    it (``zsh -o$o -c …``, ``bash -O$(…) -c …``): a program the gate can't find, not one that isn't there."""
+    found: list[int] = []
+    for reading in _shell_readings(args, shell):
+        if reading.unread:
+            return None
+        if reading.command and reading.at < len(args) and reading.at not in found:
+            found.append(reading.at)
+    return found
 
 
 def _emulate_code(args: list[str]) -> str | None:
@@ -9929,7 +10117,7 @@ def _command_code_words(
         operand = args[0] if args else ""
         if operand.startswith(_PROCSUB):
             out += _procsub_sinks(operand[len(_PROCSUB) :])
-        if operand.startswith(_PROCSUB) or _plain_word(operand) in _STDIN_FILES:
+        if operand.startswith(_PROCSUB) or _stdin_named(_plain_word(operand) or "") or _positional_word(operand):
             out += _stdin_sinks(command, bodies)
     elif after_prefix and "eval" in (plains := [_plain_word(w) for w in args]):
         out += [(w, "word") for w in args[plains.index("eval") + 1 :]]  # `sudo -u x eval`, `coproc NAME { eval`
@@ -9942,8 +10130,9 @@ def _command_code_words(
         rest = words[k + 1 :]
         plains = [_plain_word(a) for a in rest]
         shell = _program(plain) if _program(plain) in _SHELLS else "sh"
-        at = _shell_script_at([p if p is not None else "\0" for p in plains], shell)
-        if at is not None:
+        ats = _shell_programs([p if p is not None else "\0" for p in plains], shell)
+        # Its -c program's word; any word, when the gate can't read the options before it (`sh $OPTS -c "$x"`).
+        for at in range(len(rest)) if ats is None else ats:
             out.append((rest[at], "word"))
             replaced = _replace_strings(words[: k + 1])
             program = _plain_word(rest[at])  # `'echo {''}'` and `echo\ {\}` hold `{}` too; `"echo {$e}"` may
@@ -9959,6 +10148,9 @@ def _command_code_words(
                 and not _literal_input(command, words[:k], printers)
             ):
                 out.append(("", "deny"))  # `find … -exec sh -c 'echo {}' \;`: a file name put into the program
+        if ats is None and _program(plain) in _SHELLS and k == i:
+            out += _stdin_sinks(command, bodies)  # and its stdin: the options may be `-s`
+        if ats is None or ats:
             continue
         if _program(plain) not in _SHELLS or k != i:
             continue  # a program by its path reads its stdin as it likes; a shell named later is an argument
@@ -10098,9 +10290,10 @@ def _reads_code(inner: str) -> bool:
         name, args = _program(head), [p if p is not None else "\0" for p in plains[k + 1 :]]
         if name in _SHELLS:
             shell = name
-            if _shell_script_at(args, shell) is None and _stdin_args_at(args, shell) is not None:
+            programs = _shell_programs(args, shell)  # None: options it can't read, so maybe stdin's code
+            if programs is None or (not programs and _stdin_args_at(args, shell) is not None):
                 return True
-        elif name in ("source", ".") and (not args or args[0] in _STDIN_FILES):
+        elif name in ("source", ".") and (not args or _stdin_named(args[0]) or _positional_word(args[0])):
             return True
         elif name in _CODE_READERS or _INTERPRETER.match(name):
             return True
@@ -10898,6 +11091,22 @@ def _merge(results: list[str | None], detach: bool = False) -> str | None:
     return form or ("detach" if detach or "detach" in results else None)
 
 
+def _glued_procsub_reads(command: str) -> str:
+    """zsh's ``<<(…)`` as zsh reads it: ``< <(…)``, stdin from a process substitution (``sh <<(printf …)``,
+    ``sh 0<<(…)``), not a here-document. ``<<<`` stays a here-string. Every one outside quotes is rewritten, in an
+    arithmetic shift (``$(( 1<<(2) ))``) or a here-document's body too: telling those apart from the text is a guess
+    (a body or comment holding ``((`` fooled a count), and read as a substitution its command is only judged the
+    more, as a command."""
+    if "<<(" not in command:
+        return command
+    masked = _mask_quoted(command)
+    out, at = [], 0
+    for m in re.finditer(r"(?<!<)<<\(", masked):
+        out += [command[at : m.start()], "< <("]
+        at = m.end()
+    return "".join([*out, command[at:]])
+
+
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     # This walk's only, not its nested ones'.
@@ -10909,6 +11118,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
 
         return TOO_MANY if _PROTECT is not None else None
     bodies: list[tuple[str, bool]] = []
+    command = _glued_procsub_reads(command)
     if split:
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
@@ -10928,14 +11138,19 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     spans = _substitutions(command)
     pending: list[tuple[int, str, bool, bool]] = []
     rebuilt, at, shift = [], 0, 0
+    # Where each `<(…)` and `=(…)` is in the rebuilt command, and its command: what a shell or interpreter given it
+    # as its script runs (_procsub_script_escape).
+    readable: list[tuple[int, str]] = []
     for start, end, a, b in spans:
-        # A process substitution becomes the pipe the shell hands over (its own command is judged too).
+        # A process substitution becomes the pipe the shell hands over (its own command is judged too). zsh's
+        # `=(…)` is a file holding the output: read the same way.
         body = command[a:b]
-        if command[start] in "<>":
+        if command[start] in "<>=":
             _STATE["reorders"] = True  # a process substitution runs beside the command, in no set order
-            known: str | None = "/dev/fd/63"
-            if command[start] == "<":
+            known: str | None = _PROCESS_FD
+            if command[start] in "<=":
                 _STATE["procsubs"].append(body)  # what a sender reading /dev/fd/63 gets (_sender_stdin_read)
+                readable.append((start - shift, body))
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
@@ -11009,6 +11224,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     for k, (segment, op) in enumerate(segments):
         position += len(op)
         here, position = position, position + len(segment)
+        scripts = [body for at_, body in readable if here <= at_ < position]  # this segment's `<(…)`, `=(…)`
         fed = previous if op in ("|", "|&") else None  # the segment piped into this one
         # The `{ …; }` or `( … )` piped into it whole (`fed` is only its last segment): _sender_stdin_read's.
         _STATE["fed_group"] = _group_before(command[: here - len(op)]) if fed is not None else None
@@ -11121,8 +11337,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                 _record_listed_reads(words_, fed)
             _STATE["no_program"] = skip  # its first word names no program: no UNMODELLED operands (_kb_read)
             found = _segment_escape(
-                words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
-            )
+                words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op,
+                procsubs=scripts,
+            )  # fmt: skip
             _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
                 found = _path_word_form(words_)
@@ -11139,8 +11356,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             for words_, literal_ in inner:
                 literal_ = literal_words[j:] if literal_ == word_literals[j:] else literal_
                 found = _segment_escape(
-                    words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
-                )
+                    words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op,
+                    procsubs=scripts,
+                )  # fmt: skip
                 if found is None and _KB_READ is not None:
                     found = _path_word_form(words_)
                 if found is not None:
@@ -11154,7 +11372,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                 for words_, literal_ in variants:
                     found = _segment_escape(
                         words_, literal_, segment, targets, literal_reads, strings, fed, other_cwd, other_old, depth,
-                        next_op,
+                        next_op, procsubs=scripts,
                     )  # fmt: skip
                     if found is not None:
                         break
@@ -11432,10 +11650,15 @@ def _segment_escape(
     oldpwd: str | None,
     depth: int,
     next_op: str,
+    procsubs: list[str] | None = None,
 ) -> str | None:
     """One segment's verdict, its command words filled in (see :func:`_command_word_variants`): its writes and
     escapes as written, then its reads once for each way the shell may build an interpreter's program in it
-    (:func:`_program_fillings`)."""
+    (:func:`_program_fillings`). ``procsubs``: the commands of its ``<(…)`` and ``=(…)``, in order, for one given
+    as a script (:func:`_procsub_script_escape`), judged first."""
+    found = _procsub_script_escape(words, literal_reads, procsubs or [], cwd, depth)
+    if found is not None:
+        return found
     found = _segment_checks(words, literal_words, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth,
                             next_op)  # fmt: skip
     if found is not None or (_SECRET is None and _KB_READ is None) or _UNKNOWN_READER in words:
@@ -11507,6 +11730,15 @@ def _segment_checks(
             found = _program_escape(program, cwd, depth, _program_argv(words, program))
             if found is not None:
                 break
+    lead = words  # past assignments and keywords (`{ . "$1"; }`), as _shell_stdin_program reads them
+    while lead and (_ASSIGN.match(lead[0]) or lead[0] in _KEYWORDS or _program(lead[0]) in _PREFIX):
+        lead = lead[1:]
+    if found is None and _PROTECT is not None and lead[:1] in (["source"], ["."]) and len(lead) > 1:
+        operand = lead[2] if lead[1] == "--" and len(lead) > 2 else lead[1]
+        if _positional_word(operand):
+            from scout.kb.hook_paths import UNRESOLVED
+
+            return UNRESOLVED  # `f() { . "$1"; }; f /dev/stdin <<< …`: a script a call names, maybe its stdin
     if found is None and _shell_stdin_program(words):
         found = _shell_stdin_escape(segment, strings, fed, depth, _stdin_args(words), cwd)
     return found
@@ -11631,6 +11863,298 @@ def _stdin_args(words: list[str]) -> list[str]:
         return []
     at = _stdin_args_at(words[1:], _program(words[0]))
     return [words[0], *words[1 + at :]] if at is not None and 1 + at < len(words) else []
+
+
+# A script named by a file descriptor: what `<(…)` and `=(…)` become (/dev/fd/63), or one spelt out. fd 0 is stdin.
+# Matched in a word with its slashes and `.` steps folded (_fd_normal): `/dev/fd//3`, `/dev/./fd/3`.
+_FD_SCRIPT = re.compile(r"/dev/fd/(?!0+$)[0-9]+|/proc/(?:self|[0-9]+)/fd/(?!0+$)[0-9]+")
+# The startup files a shell runs before its program: bash's `--rcfile`/`--init-file` (an interactive shell's), and
+# what `BASH_ENV` (bash's, non-interactive) and `ENV` (sh's and dash's, interactive) name.
+_STARTUP_FILES = ("--rcfile", "--init-file")
+# Python's options that take no value; `-W` and `-X` take one (the rest of the word, else the next), `-c` ends the
+# options with a program and `-m` with a module.
+_PY_NO_VALUE = frozenset("bBdEhiIOPqRsSuvVx?")
+# Modules that run a script named in what follows, after options of their own (`-m cProfile -o out x.py`,
+# `-m trace --count x.py`): what they run can't be placed among their words.
+_SCRIPT_MODULES = frozenset({
+    "cProfile", "profile", "trace", "pdb", "runpy", "doctest", "pytest", "unittest", "coverage", "IPython", "ipdb",
+    "pudb", "pyinstrument", "scalene", "viztracer", "kernprof", "line_profiler", "memory_profiler",
+})  # fmt: skip
+# Each other interpreter's inline-program options (they take the next word), and the option words it takes that
+# change nothing about where its script is (`perl -n`, `ruby -w`). Any other option is one the gate doesn't model.
+_INLINE_FLAGS = {
+    "perl": ("-e", "-E"), "ruby": ("-e",), "node": ("-e", "-p", "--eval", "--print"),
+    "bun": ("-e", "-p", "--eval", "--print"), "php": ("-r",),
+}  # fmt: skip
+_SAFE_FLAGS = {
+    "perl": re.compile(r"-[nplawsWtTUuXc]+[0-9]*|-0[0-7]*|-[iF]\S*"),
+    "ruby": re.compile(r"-[nplawsvdc]+|-W[0-2]?"),
+    "node": re.compile(r"--(?:no-warnings|no-deprecation|trace-warnings|enable-source-maps)"),
+    "bun": re.compile(r"--(?:silent|bun)"),
+    "php": re.compile(r"-[nqH]+"),
+}  # fmt: skip
+# The options of theirs that take a value, the next word or the rest of their own (`ruby -Ilib`, `node
+# --require=mod`), and change nothing about where the script is.
+_INTERP_VALUES = {
+    "ruby": ("-I", "-r", "-C", "-E", "--encoding"),
+    "node": ("-r", "--require", "--import", "--loader", "--experimental-loader", "--title"),
+    "perl": ("-I", "-M", "-m"),
+}  # fmt: skip
+
+
+def _fd_normal(word: str) -> str:
+    """``word`` with runs of ``/`` made one and ``/./`` and ``x/../`` steps taken, as the kernel reads a path:
+    ``/dev/fd//3`` and ``/dev/./fd/3`` are ``/dev/fd/3``."""
+    word = re.sub(r"/+", "/", word)
+    while True:
+        folded = re.sub(r"/[^/]+/\.\.(?=/|$)", "", re.sub(r"/\.(?=/|$)", "", word))
+        folded = re.sub(r"^/\.\.(?=/)", "", folded)  # `/../dev/stdin`: the root's parent is the root
+        if folded == word:
+            return word
+        word = folded
+
+
+def _may_glob_device(word: str) -> bool:
+    """Whether ``word``, a glob or brace word, may name a path under ``/dev`` or ``/proc`` once expanded, stdin
+    or another fd: ``/dev/std?n``, ``/de?/stdin``, ``/dev/**/stdin``, ``/dev/fd/[3]``, ``/dev/{stdin,}``. A
+    script the gate can't read. Its first folder is matched on its own, so ``*`` and ``*/*`` aren't one."""
+    if not re.search(r"[*?\[{]", word):
+        return False
+    from scout.kb import raw_read
+
+    for each in raw_read.brace_expand(word) or [_brace_superset(word)]:
+        path = _fd_normal(each)
+        if path.startswith("/") and any(fnmatch.fnmatchcase(top, path.split("/")[1]) for top in ("dev", "proc")):
+            return True
+    return False
+
+
+def _stdin_named(word: str) -> bool:
+    """Whether a script word names stdin: ``-``, ``/dev/stdin``, ``/dev/fd/0``, ``/proc/self/fd/0``."""
+    word = _fd_normal(word)
+    return word in _STDIN_FILES or re.fullmatch(r"/dev/fd/0+|/proc/(?:self|[0-9]+)/fd/0+", word) is not None
+
+
+def _interpreter_operands(interpreter: str, args: list[str]) -> tuple[int | None, int | None]:
+    """How an interpreter reads ``args``: where its script is (``len(args)`` when it reads its program from stdin,
+    None when it runs an inline program or a module), and where the words the gate doesn't model start (None when
+    it models them all). Python's options are modelled whole; another interpreter's only as far as its inline
+    programs and :data:`_SAFE_FLAGS` go. Past an option it doesn't model, any word may be a script it runs (`ruby
+    -E UTF-8 x.rb`, `node --title t x.js`, `php -d x=y x.php`), so a caller judges each from there as one."""
+    n = len(args)
+    if interpreter == "deno":
+        if args[:1] == ["eval"]:
+            return None, None
+        if args[:1] == ["run"] and (n == 1 or not args[1].startswith("-")):
+            return (2, None) if n > 1 and args[1] == "--" else (1, None) if n > 1 else (n, None)
+        return None, 0
+    if interpreter == "bun":  # `bun run x.js`, `bun --silent run <(…)`: as `bun x.js`
+        k = next((j for j, a in enumerate(args) if not _SAFE_FLAGS["bun"].fullmatch(a)), n)
+        if args[k : k + 1] == ["run"]:
+            at, unmodelled = _interpreter_operands(interpreter, args[k + 1 :])
+            return (None if at is None else at + k + 1), (None if unmodelled is None else unmodelled + k + 1)
+    lang = next((k for k in _INLINE_FLAGS if interpreter.startswith(k)), "node" if interpreter == "nodejs" else "")
+    python = interpreter.startswith(("python", "pypy"))
+    inline = False
+    i = 0
+    while i < n:
+        a = args[i]
+        if a == "--":
+            return (None if inline else min(i + 1, n)), None
+        if a == "-" or not a.startswith("-"):
+            return (None if inline else i), None
+        if not python:
+            cluster = r"-[nplaws]*[eE]" if lang == "perl" else r"-[nplaws]*e" if lang == "ruby" else r"(?!)"
+            if a in _INLINE_FLAGS.get(lang, ()) or re.fullmatch(cluster, a):
+                inline, i = True, i + 2
+                continue
+            if lang in _SAFE_FLAGS and _SAFE_FLAGS[lang].fullmatch(a):
+                i += 1
+                continue
+            values = _INTERP_VALUES.get(lang, ())
+            if a in values and not (i + 1 < n and _may_name_fd(args[i + 1])):
+                i += 2  # `ruby -I lib`, `node -r mod`: the next word is its value
+                continue
+            if any(a.startswith(f"{v}=" if v.startswith("--") else v) for v in values) and not _may_name_fd(a):
+                i += 1  # `-Ilib`, `--require=mod`
+                continue
+            # Not one it models, or a value that may be a substitution (`node -r <(…)`, `--require=<(…)`): code
+            # the interpreter loads, so a script it runs.
+            return None, i
+        if a.startswith("--"):
+            name, eq, _value = a.partition("=")
+            if name == "--check-hash-based-pycs":
+                i += 1 if eq else 2
+                continue
+            if a in ("--help", "--version", "--help-env", "--help-xoptions", "--help-all"):
+                return None, None
+            return None, i
+        step = 1
+        for j, ch in enumerate(a[1:], start=1):
+            if ch == "c":
+                return None, None  # an inline program: the words after it are its argv
+            if ch == "m":
+                from scout.kb.program_reads import STDIN_MODULES
+
+                module = a[j + 1 :] or (args[i + 1] if i + 1 < n else "")
+                after = i + 1 if a[j + 1 :] else i + 2
+                if module in STDIN_MODULES:
+                    return n, None  # `-m code`: a REPL that runs what stdin holds
+                return None, (after if module.split(".")[0] in _SCRIPT_MODULES else None)
+            if ch in "WX":
+                step = 1 if a[j + 1 :] else 2
+                break
+            if ch not in _PY_NO_VALUE:
+                return None, i
+        i += step
+    return (None if inline else n), None
+
+
+def _inline_program_command(prefix: list[str], name: str, args: list[str], at: int, text: str) -> list[str]:
+    """An interpreter's call with the script at ``args[at]`` (``len(args)``: none) given as an inline program
+    instead: ``python3 -c TEXT a``, ``perl -e TEXT``, ``deno eval TEXT``, with the script's own arguments after it.
+    What the gate judges a decoded script as, so it gets the ``-c`` analysis. Its options are dropped: they change
+    nothing about what the program reads, and an inline-program parser may misread them (``python3 -IX dev``, a
+    value that ends a cluster)."""
+    if name == "deno":
+        return [*prefix, "eval", text]
+    flag = "-c" if name.startswith(("python", "pypy")) else "-r" if name == "php" else "-e"
+    return [*prefix, flag, text, *args[at + 1 :]]
+
+
+def _may_name_fd(word: str) -> bool:
+    """Whether a script word may name a file descriptor a process substitution made: it spells one (``/dev/fd/63``,
+    ``{/dev/fd/63,}``), or, in a command with one, it is an expansion whose value may be one (``for s in <(…); do sh
+    $s``, ``a=<(…) sh -c 'sh $a'``) or isn't known."""
+    if _FD_SCRIPT.search(_fd_normal(word)):
+        return True
+    if not _STATE["procsubs"] or not re.search(r"[$`]", word):
+        return False
+    return any(_FD_SCRIPT.search(_fd_normal(v)) or re.search(r"[$`]", v) for v in _substitute(word))
+
+
+def _procsub_writer(body: str) -> str:
+    """A process substitution's command as the writer of a pipe: itself when it is one command or a pipeline (its
+    last member writes), else grouped (``{ printf a; printf b; }``), which the gate can't read as one text."""
+    ops = [op for _, op in _segments_with_ops(body)[1:]]
+    if all(op in ("|", "|&") for op in ops):
+        return body
+    return "{ " + body + "\n}"
+
+
+def _procsub_script_escape(words: list[str], reads: list[str], procsubs: list[str], cwd: str, depth: int) -> str | None:
+    """A shell, ``.``/``source`` or an interpreter given a process substitution as its script (``sh <(printf
+    …)``, ``. <(…)``, ``bash -x <(…) a``, zsh's ``sh =(…)``, ``python3 <(…)``, ``sh {<(…),}``), its stdin (``sh <
+    <(…)``, ``python3 - < <(…)``) or a startup file (``bash --rcfile <(…) -i``, ``BASH_ENV=<(…) bash -c …``,
+    ``ENV=<(…) sh -i``): it runs what the substitution's command prints. A shell's is judged as that command piped
+    into it is (``W | sh /dev/stdin a``, :func:`_shell_stdin_escape`); an interpreter's as the inline program
+    ``printf``/``echo`` print, decoded (``python3 -c TEXT a``, ``perl -e TEXT``), so it gets the ``-c`` analysis.
+    Any other writer is one the gate can't read, and refused. So is a script named by a file descriptor with no
+    substitution in the segment to read it from (``env sh <(…)`` judged again as ``sh /dev/fd/63``), or through a
+    variable (``for s in <(…); do sh $s``), where which substitution it is isn't known."""
+    from scout.kb import raw_read
+    from scout.kb.hook_paths import UNRESOLVED
+
+    def runs_scripts(word: str) -> bool:
+        return _INTERPRETER.match(_program(word)) is not None or _program(word) in (*_SHELLS, ".", "source")
+
+    lead = 0
+    while lead < len(words) and (
+        _ASSIGN.match(words[lead]) or words[lead] in _KEYWORDS or _program(words[lead]) in _PREFIX
+    ):
+        lead += 1
+    assignments = [(w.partition("=")[0], w.partition("=")[2]) for w in words[:lead] if _ASSIGN.match(w)]
+    if lead < len(words) and not runs_scripts(words[lead]):
+        # A launcher the loop doesn't know (`uv run python3 <(…)`, `env -i BASH_ENV=… bash -c …`): the first shell
+        # or interpreter up to where raw_read's strip ends (which goes past a shell to its -c program).
+        stripped = raw_read._strip(words)
+        end = len(words) - len(stripped.words)
+        if not stripped.words or words[end:] == stripped.words:
+            lead = next((k for k in range(lead, min(end + 1, len(words))) if runs_scripts(words[k])), len(words))
+            assignments += stripped.assignments
+    if lead >= len(words) or not runs_scripts(words[lead]):
+        return None
+    name, args = _program(words[lead]), words[lead + 1 :]
+    interpreter = _INTERPRETER.match(name) is not None
+    piped = _PROCESS_FD in reads
+    at: int | None = None
+    operand: int | None = None  # its first operand: its script, unless an option said otherwise
+    loose = False  # an interpreter's words the gate doesn't model, with a substitution among them or its stdin one
+    startup: list[str] = []
+    if name in (".", "source"):
+        at = operand = 1 if args[:1] == ["--"] else 0
+    elif name in _SHELLS:
+        # Each way it may read its options (`sh -o x <(…)`): the first operand, without -c or -s, is its script.
+        readings = _shell_readings(args, name)
+        operand = next((r.at for r in readings if not (r.command or r.stdin) and r.at < len(args)), None)
+        at = next(
+            (r.at for r in readings if not (r.command or r.stdin) and r.at < len(args) and _may_name_fd(args[r.at])),
+            None,
+        )
+        startup = [value for key, value in assignments if key in ("BASH_ENV", "ENV")]
+        for k, a in enumerate(args[: min(r.at for r in readings)]):
+            if a in _STARTUP_FILES and k + 1 < len(args):
+                startup.append(args[k + 1])
+            elif a.startswith(tuple(f"{f}=" for f in _STARTUP_FILES)):
+                startup.append(a.partition("=")[2])
+        startup = [value for value in startup if _may_name_fd(value)]
+    else:
+        at, unmodelled = _interpreter_operands(name, args)
+        operand = at if at is not None and at < len(args) else None
+        loose = unmodelled is not None and (piped or any(_may_name_fd(w) for w in args[unmodelled:]))
+    unread = UNRESOLVED if _PROTECT is not None else None
+    if piped and operand is not None and re.search(r"[$`]", args[operand]):
+        return unread  # `x=/dev/fd/0; sh $x < <(…)`: its script may be its stdin
+    if interpreter:
+        # Its stdin is its program only when it runs no other (`python3 x.py < <(…)` reads it as data).
+        piped = piped and at is not None and (at == len(args) or _stdin_named(args[at]))
+    script = at is not None and at < len(args) and _may_name_fd(args[at])
+    if not (script or piped or startup or loose):
+        return None
+
+    def spelt(word: str) -> bool:
+        return _FD_SCRIPT.search(_fd_normal(word)) is not None and not re.search(r"[$`]", word)
+
+    if not procsubs or (script and at is not None and not spelt(args[at])) or not all(map(spelt, startup)):
+        return unread
+    keep = [w for w in words[:lead] if not _FD_SCRIPT.search(_fd_normal(w))]  # not `BASH_ENV=/dev/fd/63` again
+    # (the command a shell is judged as, the substitutions that may feed it, an interpreter's words and where its
+    # script is among them)
+    jobs: list[tuple[list[str], list[str], list[str], int]] = []
+    if loose:  # any of them may be a script it runs: each one's program on its own (`ruby -E x <(…)`)
+        jobs.append(([], procsubs, [], 0))
+    elif script and at is not None:  # its script becomes its stdin: `sh /dev/stdin a`
+        writers = procsubs
+        # Its own substitution, where each word's /dev/fd/63 is one of them in order (`sh <(…) <(…)`: the first);
+        # else any of them.
+        fds = [k for k, w in enumerate(words) if w == _PROCESS_FD]
+        if not piped and len(fds) == len(procsubs) and lead + 1 + at in fds:
+            writers = [procsubs[fds.index(lead + 1 + at)]]
+        jobs.append(([*keep, words[lead], *args[:at], "/dev/stdin", *args[at + 1 :]], writers, args, at))
+    if piped and not loose:
+        given = list(args)
+        if operand is not None and _stdin_named(args[operand]):
+            given[operand] = "/dev/stdin"  # as the pipe's judge knows it: not `/dev//stdin`
+        jobs.append(([*keep, words[lead], *given], procsubs, given, len(args) if at is None else at))
+    if startup:  # what it runs first, whatever its program: `W | bash`
+        jobs.append(([words[lead]], procsubs, [], 0))
+    verdicts: list[str | None] = []
+    for command, writers, given, script_at in jobs:
+        for body in writers:
+            if not interpreter:
+                text = f"{_procsub_writer(body)} | {shlex.join(command)}"
+                verdicts.append(_run_escape(f"cd {shlex.quote(cwd)} && {text}" if cwd else text, depth + 1))
+                continue
+            # An interpreter's program: what one `printf`/`echo` of single-quoted or plain text prints.
+            outside = re.sub(r"'[^']*'", "''", body)
+            plain = re.match(r"\s*(?:echo|printf)\s", body) and not re.search(r"[|;&`\n$]", outside)
+            texts = _fed_texts(body) if plain else []
+            if not texts:
+                verdicts.append(unread)
+            for text in texts:
+                inline = shlex.join(_inline_program_command([*keep, words[lead]], name, given, script_at, text))
+                verdicts.append(_run_escape(f"cd {shlex.quote(cwd)} && {inline}" if cwd else inline, depth + 1))
+    return _merge(verdicts)
 
 
 def _shell_stdin_escape(
