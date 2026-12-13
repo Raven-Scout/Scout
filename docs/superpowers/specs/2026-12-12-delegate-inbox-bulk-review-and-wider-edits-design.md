@@ -1,7 +1,8 @@
 # Delegate inbox: bulk review and wider edits — design
 
-Status: **draft, revision 3, for the maintainer's review.** Calls the spec author made are marked
-*(author's call)*; the choices only the maintainer can make are in §15.
+Status: **revision 3, decisions recorded.** The maintainer accepted every recommendation (§15, D1–D12).
+Phase 0 (§3) is being built first; P1 onward waits until it has merged. Calls the spec author made are
+marked *(author's call)*.
 Builds on: the vault-access spec (`2026-10-31-vault-access-for-agents-design.md`, §7.1a and §7.1b, on the
 spec branch) and #718, #725, #735, #738, #739, #740, #741, plus the `note_edit` kind and the MCP propose
 tools that shipped with `scoutctl mcp serve` (v0.18.28).
@@ -232,7 +233,7 @@ an agent can already do today through `note_edit`, `observation` and the MCP pro
      anything (H9).
 4. **Note folders by allowlist, not denylist** (H5).
    - **Allowed:** a note edit (and a filing subject, §9) must sit under `knowledge-base/projects/`,
-     `people/`, `topics/`, `ontology/entities/` or `sources/` *(author's call; §15 D10)*.
+     `people/`, `topics/`, `ontology/entities/` or `sources/` *(decided: §15 D10)*.
    - **Also refused**, compared NFC and case-folded at any depth: a file whose stem names one of
      Scout's record files.
    - **Unchanged:** `from-agents/` stays refused.
@@ -398,7 +399,7 @@ A held item can always be bulk-*rejected*.
 |---|---|---|---|
 | observation | `private_note`: `from-agents/<id>/<ULID>.md`, as today | yes | private, hidden from every delegate, never shared, revertible, changes no existing text |
 | observation with a subject | `filed`: the same agent note, with a `subject:` link (§9.2) | yes, when the subject is explicit (§9.3) | the same file and label as `private_note`, plus a link |
-| held `add-comment` | `comment`: a `delegate-<id>:` comment in today's daily file | §15 D3: if allowed, at most 10 a batch, full text shown, and any `<` holds it | short and marked by author, but sending runs read the daily file, which is why #725 held it |
+| held `add-comment` | `comment`: a `delegate-<id>:` comment in today's daily file | yes (§15 D3): at most 10 a batch, full text shown, and any `<` holds it | short and marked by author, but sending runs read the daily file, which is why #725 held it |
 | `limited` op | `op`: applied now by the owner (§6.1) | yes, at most 5 of one op a batch | fixed commands by id, revertible; the digest shows each task's title |
 | `note_edit` | `edit`: replacements adopted as the note's text | **never** | changes the owner's prose and publishes under the note's label |
 | promote | (not an item) | **never** | widens who reads it |
@@ -593,7 +594,7 @@ This chapter gathers in one place how runs treat text from every landing.
     counts in MCP `get`, search, related or links, or in a mirror. A test pins this for each path.
 - **Fact-checking.** Deep work's fact-check skips `from-agents/` (`kb-management.md`), so claims in
   agent notes are never checked against sources. That is named as a residual (§11), and P3 asks the
-  maintainer whether fact-check should read agent notes *as claims* (§15 D12).
+  maintainer decided fact-check reads agent notes *as claims* in P3 (§15 D12).
 - **An adopted edit** is the note's text. Its note carries `agent_edits` (§9.7), so `kb read` prints
   `[agent-edited: delegate-a ×2, last 2026-12-12]` with the data-not-instructions notice. `kb delta`
   labels a diff from an `agent_accepted` commit the same way.
@@ -885,7 +886,7 @@ the block lives. **P0** marks the rows Phase 0 closes in shipped code.
 | T9 | Injecting runs through filed text | Filed notes are agent notes: marked on every read, the data-not-instructions notice, skipped by deep work; the subject's footer and the front-page count line never carry their text | kb read, hooks, session context, phases |
 | T10 | Laundering: a run paraphrasing a filed note into the subject's prose, unmarked | Filed notes sit in a protected tree runs can't write; the privacy phase's rule; paraphrase is the known residual | sandbox, hooks, phases |
 | T11 | Crowding: many filed notes about one subject, so agent text drowns out the owner's | The footer lists paths and dates, at most 10, then "and N more"; filed notes are never inlined into what runs read about the subject | kb read |
-| T12 | Bulk comments reaching sending runs through the daily file (D3) | Only if D3 allows: at most 10 a batch, full text in the digest, any `<` holds the item; otherwise comments stay per item | engine, app |
+| T12 | Bulk comments reaching sending runs through the daily file (D3) | D3: at most 10 a batch, full text in the digest, any `<` holds the item | engine, app |
 
 **Reaching other agents and people**
 
@@ -947,7 +948,7 @@ the block lives. **P0** marks the rows Phase 0 closes in shipped code.
   stops it is the owner-only gate and the run gate's refusal, so a gap in the gate's shell modelling
   is the residual (T26).
 - **Claims in agent notes are never fact-checked.** Deep work's fact-check skips `from-agents/`.
-  They stay labelled, but nothing tests them against sources unless the maintainer chooses it (D12).
+  They stay labelled, and nothing tests them against sources until P3 lets fact-check read them as claims (D12).
 
 ## 12. Contract changes
 
@@ -1002,47 +1003,42 @@ locally; CI is the gate.
 | **P0 Shipped holes** (engine; §3) | no-touch spans, untouchable regions and the positional token check, the new bans (link-reference definitions included), the folder allowlist, shared-note refusals, one propose refusal, trailers, the `agent_accepted` lane behind the run ledger, delegate `changes` without subjects, an audience on accept, `about` out of the private terms | §3.2's done-when |
 | **P1 Batches** (engine + contract) | landings, holds, `apply now`, the digest, `accept`/`reject --all`, `show`, `batches`, `undo`, `batches.json`, crash reconciliation, health wording, `delegate_changes` review entries, expiry in the owner store; the contract additions with app byte copies and decoder pins | a 50-item batch accepts in one confirmation, one commit each; a changed set refuses; a crash between commit and save reconciles; batch undo skips a changed item |
 | **P2 The app digest** (app) | the digest sheet, selection, filters, bulk confirmation, Recently accepted with undo, the `note_edit` diff view and accept | the app clears a backlog without a terminal; the source scans pass |
-| **P3 Filing** (engine + app + contract) | proposal v2 `subject`/`base`, the MCP `subject`, `--file-under` and suggestions, the `filed_observation` kind, the subject index, the `kb read` footer, `subject:` dropped from every delegate path, promote's subject-aware audience, `refile` | a filed note is invisible to every delegate (mirror, MCP `get`, search, related, links), stays out of sharing, shows on its subject's `kb read`, and undoes cleanly; no delegate or elsewhere reader ever sees `subject:` or a footer |
+| **P3 Filing** (engine + app + contract) | proposal v2 `subject`/`base`, the MCP `subject`, `--file-under` and suggestions, the `filed_observation` kind, the subject index, the `kb read` footer, `subject:` dropped from every delegate path, promote's subject-aware audience, `refile`, fact-check reading agent notes as claims (D12), with its eval seed | a filed note is invisible to every delegate (mirror, MCP `get`, search, related, links), stays out of sharing, shows on its subject's `kb read`, and undoes cleanly; no delegate or elsewhere reader ever sees `subject:` or a footer |
 | **P4 Adopted provenance** (engine) | `agent_edits`, `kb provenance`, the `[agent-edited]` mark and its lint, the phase rule with its eval seed, the optional backfill | an accepted edit is traceable from the note, from git and from `kb read` |
 | **P5 Later, only if wanted** | the agent feedback channel (D7), new-note proposals (D8), `meetings/` subjects, shared subjects with an explicit people audience | — |
 
 P0 closes holes in shipped code and is worth doing whatever is decided below. P1 and P2 deliver the
 backlog fix; P3 and P4 the wider reach.
 
-## 15. Decisions for the maintainer
+## 15. Decisions (recorded 2026-12-12)
 
-1. **D1: the approach.** A2 (batches) plus B2 (linked agent notes, and `note_edit` kept per item),
-   accepting §4's residual? *Recommended.*
-2. **D2: filing in bulk.** May a batch file observations under subjects, or only make private notes?
-   *Recommended:* yes, when the agent or the owner named the subject. Suggested subjects go in a batch
-   only by an explicit switch, they come only from notes that delegate can see, and the digest lists
-   each one.
+The maintainer accepted the spec's recommendation for every decision.
+
+1. **D1: the approach.** A2 (batches) plus B2 (linked agent notes, and `note_edit` kept per item).
+   **Decided:** yes, with §4's residual accepted.
+2. **D2: filing in bulk.** **Decided:** a batch may file observations under subjects when the agent
+   or the owner named the subject. Suggested subjects go in a batch only by an explicit switch,
+   they come only from notes that delegate can see, and the digest lists each one.
 3. **D3: comments in bulk.** This reverses #725's reason for holding comments: sending runs read the
-   daily file, and a batch vouches for text read quickly. If allowed: at most 10 a batch, the full
-   text in the digest, and any `<` holds the item. *Recommended:* allow it with those limits, or keep
-   comments per item if the reversal isn't wanted; it is the owner's call.
-4. **D4: expiry.** Off, or reject after N days per delegate, from the owner store? *Recommended:* 30
-   days, reject only. Never accept.
-5. **D5: adopted edits.** A note-level `agent_edits` key and trailers only, or inline marks around the
-   adopted text too? *Recommended:* note-level only. Inline marks fragment prose and bring back
-   revision 1's body-block problems.
-6. **D6: warm-up.** Should a delegate's first 10 per-item decisions gate its bulk eligibility?
-   *Recommended:* yes.
-7. **D7: telling the agent.** Should the agent learn outcomes (ids and codes) through its mirror?
-   *Recommended:* later (P5). Phase 0 also stops the leak through `changes`.
-8. **D8: new notes.** *Recommended:* later, and only as a private draft the owner turns into a note.
-9. **D9: shared targets.** Keep shared, federated, `shared_files_add` and `local_only` notes
-   off-limits for every agent change, edits included (this closes H4 in shipped code)?
-   *Recommended:* yes.
-10. **D10: the note-folder allowlist.** `projects/`, `people/`, `topics/`, `ontology/entities/` and
-    `sources/`: add or remove any? Vaults with other folders get none until listed. An owner-store
-    setting could widen it later.
-11. **D11: is linking enough?** B2a attaches agent text to its subject without writing the subject
-    note. Text inside the note itself comes only from adopted edits. Is that the "wider reach" wanted?
-    *Recommended:* yes. Body blocks (B3) would need four more safety mechanisms.
-12. **D12: fact-checking agent notes.** Deep work's fact-check skips `from-agents/` today, so a filed
-    claim is never tested against sources. Should fact-check read agent notes *as claims*: check
-    them and report, never rewrite them? *Recommended:* yes, in P3. Until then this is a named
+   daily file, and a batch vouches for text read quickly. **Decided:** allowed, with the limits: at
+   most 10 a batch, the full text in the digest, and any `<` holds the item.
+4. **D4: expiry.** **Decided:** reject after 30 days, per delegate, set in the owner store. Expiry
+   never accepts.
+5. **D5: adopted edits.** **Decided:** the note-level `agent_edits` key and trailers only; no inline
+   marks around adopted text.
+6. **D6: warm-up.** **Decided:** a delegate needs 10 per-item owner decisions before its items can be
+   bulk-accepted.
+7. **D7: telling the agent.** **Decided:** later (P5). Phase 0 also stops the leak through `changes`.
+8. **D8: new notes.** **Decided:** later, and only as a private draft the owner turns into a note.
+9. **D9: shared targets.** **Decided:** shared, federated, `shared_files_add` and `local_only` notes
+   stay off-limits for every agent change, edits included (closes H4 in shipped code).
+10. **D10: the note-folder allowlist.** **Decided:** `projects/`, `people/`, `topics/`,
+    `ontology/entities/` and `sources/`, as proposed. Vaults with other folders get none until listed;
+    an owner-store setting could widen it later.
+11. **D11: is linking enough?** **Decided:** yes. B2a attaches agent text to its subject without
+    writing the subject note; text inside the note itself comes only from adopted edits.
+12. **D12: fact-checking agent notes.** **Decided:** yes, in P3. Fact-check reads agent notes *as
+    claims*: it checks them and reports, and never rewrites them. Until P3 ships this is a named
     residual (§11).
 
 ## 16. Left to the builder
@@ -1056,7 +1052,7 @@ backlog fix; P3 and P4 the wider reach.
 
 ## 17. Calls made in this spec (check while reading)
 
-- **Bulk accept** covers private and filed agent notes, limited ops, and (if D3) comments; never edits
+- **Bulk accept** covers private and filed agent notes, limited ops, and comments (D3); never edits
   or promotes (§6).
 - **Limits:**
   - a batch cap of 50 and a 90 s budget;
