@@ -1162,7 +1162,7 @@ def load_token(vault: Path) -> str:
 
 def _test_vault(vault: Path, env: Mapping[str, str]) -> bool:
     named = env.get(TEST_VAULT_ENV, "")
-    live = (Path.home() / paths.DEFAULT_DATA_DIR_NAME).resolve()
+    live = paths.default_vault().resolve()
     return bool(named) and Path(named).expanduser().resolve() == vault.resolve() != live
 
 
