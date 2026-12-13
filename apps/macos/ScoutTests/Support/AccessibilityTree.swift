@@ -143,15 +143,23 @@ enum AccessibilityTree {
     /// Reads `window`'s content as an assistive client does; nil when the
     /// client can't reach the window. A client only lists windows that are
     /// ordered in, so the window is, for the read alone: behind every other
-    /// window, never key, so it covers no other test's window. (Below the
-    /// normal level it wasn't listed at all.)
+    /// window, never key, so it covers no other test's window.
     fileprivate static func read(_ window: NSWindow) async -> [Node]? {
         let id = window.accessibilityIdentifier()
         let orderedIn = !window.isVisible
         if orderedIn { window.orderBack(nil) }
         defer { if orderedIn { window.orderOut(nil) } }
-        return await Task.detached(operation: { remoteNodes(windowIdentifier: id) }).value
+        return await withCheckedContinuation { done in
+            client.async { done.resume(returning: remoteNodes(windowIdentifier: id)) }
+        }
     }
+
+    /// Where every read runs, one at a time. A read blocks its thread on the
+    /// app's main thread for each element, so it stays off Swift's
+    /// cooperative pool (a few threads on a CI runner, which parallel reads
+    /// could fill), and two reads never use the accessibility client at once.
+    /// With reads on the pool, CI's test run froze twice.
+    private static let client = DispatchQueue(label: "AccessibilityTree.client", qos: .userInitiated)
 
     /// The window's content as `AXUIElement` reads it, depth first, without
     /// the window's own title bar; nil when no window has the identifier.
