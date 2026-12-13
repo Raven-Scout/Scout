@@ -3508,6 +3508,14 @@ def mcp_serve(
     print(
         f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
+    from scout import mcp_handshake
+
+    # The engine-version handshake (#946): this server's engine against the vault's, in the log and for the doctor.
+    shake = mcp_handshake.handshake(vault)
+    print(f"scoutctl mcp serve: {shake.summary()}", file=sys.stderr, flush=True)
+    status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
+    if why:
+        print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
     from scout.kb.read import find_rg
 
     if find_rg() is None:
@@ -3523,6 +3531,8 @@ def mcp_serve(
         pass
     finally:
         server.server_close()
+        if status_file is not None:
+            mcp_handshake.remove_status(Path.home(), int(bound_port))
 
 
 @mcp_app.command("token")

@@ -178,6 +178,11 @@ Running it again updates the engine and keeps the token and the inbox clone. Oth
   every kind of proposal the server makes, even before your scheduled runs' engine is updated.
 
 - **Log:** `~/.scout-mcp/serve.log`.
+- **Engine version:** at startup the server logs whether its engine is the one the vault was last
+  upgraded with (`plugin.version_at_last_update` in `scout-config.yaml`). It records what it found in
+  `~/.local/state/scout/mcp-server-<port>.json`, and `scoutctl bootstrap doctor` warns while a running
+  server's engine isn't the vault's. To fix that, run the script again with `SCOUT_REF=v<the vault's
+  version>`, or upgrade the vault when the server is the newer one.
 - **Stop it for now:** `launchctl bootout gui/$(id -u)/com.raven-scout.mcp`. Start it again by running
   the script again.
 - **Remove it:** `sh /tmp/scout-mcp-setup.sh --uninstall`, then `tailscale funnel --https=443 off`.
