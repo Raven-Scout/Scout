@@ -290,7 +290,9 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     if errors:
         return errors, []
     data_dirs = [line.split("=", 1)[1] for line in block if line.startswith("SCOUT_DATA_DIR=")]
-    scheduled = Path(data_dirs[-1]) if data_dirs else home / "Scout"
+    from scout.paths import default_vault  # the one ~/Scout fallback (#946)
+
+    scheduled = Path(data_dirs[-1]) if data_dirs else default_vault(home)
     if scheduled.resolve() != vault.resolve():
         errors.append(f"cron: the scout jobs run the vault at {scheduled}, not {vault}. {fix}")
     return errors, []
@@ -1447,6 +1449,21 @@ def _check_kb_search_rg(*, home: Path) -> list[str]:
     ]
 
 
+def _check_engine_errors(*, vault: Path, now: datetime | None) -> list[str]:
+    """Exceptions the engine caught and went on from in the last days (``scout.error_log``, #941): a note with how
+    many, and when, where and what the newest was. Never the exception's text: the log keeps none."""
+    from scout import error_log
+
+    found = error_log.summary(vault, now=now)
+    if not found.recent or found.newest is None:
+        return []
+    newest = found.newest
+    return [
+        f"engine: {count(found.recent, 'caught error')} in the last {error_log.RECENT_DAYS} days "
+        f"(.scout-logs/{error_log.FILENAME}); the newest at {newest['ts']}, a {newest['type']} in {newest['where']}"
+    ]
+
+
 def _check_fact_check_skips(*, vault: Path, now: datetime | None) -> list[str]:
     """The dreaming fact-check pass skipped (``kb check-fact-check --skipped``) again and again:
     a connector the pass needs is probably down. A note, not a warning."""
@@ -2020,6 +2037,14 @@ def run_doctor(
         warnings.extend(vault_maintenance.doctor_warnings(vault, now=now))
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the size of the vault's git store and Scout's state folders: {e}")
+    try:  # each JSONL log under .scout-logs and .scout-state against a threshold (#939)
+        from scout import log_retention
+
+        log_warnings, log_notes = log_retention.doctor_report(vault, now=now)
+        warnings.extend(log_warnings)
+        notes.extend(log_notes)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the size of Scout's logs: {e}")
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
@@ -2040,7 +2065,19 @@ def run_doctor(
         notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_kb_search_rg(home=home))
+    try:  # the MCP server's engine against the vault's (#946)
+        from scout import mcp_handshake
+
+        mcp_warnings, mcp_notes = mcp_handshake.doctor_check(home=home, vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        mcp_warnings, mcp_notes = [], [f"MCP server: could not compare its engine with the vault's: {e}"]
+    warnings.extend(mcp_warnings)
+    notes.extend(mcp_notes)
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
+    try:
+        notes.extend(_check_engine_errors(vault=vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not read the engine error log: {type(e).__name__}")
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
     warnings.extend(delegate_warnings)
     notes.extend(delegate_notes)

@@ -67,7 +67,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from scout import paths
+from scout import error_log, paths
 from scout.kb.live_run import (
     _DIGIT_PARAMS,
     _PARAM,
@@ -820,6 +820,7 @@ def _first_in_run(
             path.parent.mkdir(parents=True, exist_ok=True)
             safe_write.atomic_write_text(path, json.dumps({"runs": runs}, sort_keys=True) + "\n", fsync=False)
         except Exception:  # noqa: BLE001 - it can't keep what it recorded: record every one this time and next
+            error_log.record("hook:kb-read-gate:scripts-seen")
             return set(scripts)
     return fresh | always
 
@@ -855,8 +856,8 @@ def flush_audit() -> None:
         vault, kind, payload = _PENDING_AUDIT.pop(0)
         try:
             append_event(paths.logs_dir(vault), kind=kind, source=f"hook:{GATE}", payload=payload)
-        except Exception:  # noqa: BLE001, S110 - the deny stands without the event
-            pass
+        except Exception:  # noqa: BLE001 - the deny stands without the event
+            error_log.record("hook:kb-read-gate:audit", vault=vault)
 
 
 def _deny_delegate_read() -> str:
@@ -893,6 +894,7 @@ def _decide_bash(
         HOME_FORM,
         IS_DIR,
         KB_READ,
+        KB_TAIL,
         LAB_OWNER_FORM,
         MODULE,
         PLANTED,
@@ -1181,6 +1183,8 @@ def _decide_bash(
                 return None
             rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
             return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
+        if how == KB_TAIL:  # a read from a folder the gate can't place (live_run.KB_TAIL)
+            return KB_READ if _kb_tail_read(vault, raw, kb_paths) else None
         if how == IS_DIR:  # whether a word names a folder (live_run.IS_DIR)
             return IS_DIR if target is not None and os.path.isdir(target) else None
         if how == TREE:  # a folder a command copies or links whole (live_run.TREE)
@@ -1394,6 +1398,7 @@ def _decide_bash(
         return KB_READ if found == "kb" else None
 
     memo: dict[str, list[str] | None] = {}
+    kb_paths: dict[str, list[tuple[str, str]]] = {}  # the KB's paths by name, listed once (_kb_tail_read)
     unresolved: set[str] = set()
     whole_repo: set[str] = set()
     scripts: dict[str, set[str]] = {}  # category -> the scripts it runs, resolved (_judge_script)
@@ -2336,6 +2341,83 @@ def _decide_write(
     return _deny_skip_form(form)
 
 
+def _kb_tail_read(vault: Path, raw: str, kb_paths: dict[str, list[tuple[str, str]]]) -> bool:
+    """Whether a read from a folder the gate can't place (live_run.KB_TAIL: the reader's kind, NUL, what it names
+    past that folder) may read the KB: some path in it ends with that tail, its globs matched part by part (``**``
+    any number of folders), case-folded as the disk compares names. That folder may be any, so the tail is all the
+    gate knows. A "file" reader counts a KB note, a "folder" reader a KB folder too, and a "covers" reader the vault
+    and the folders above it as well. ``kb_paths`` holds the KB's paths by their folded last name (each tagged
+    "file", "folder" or "above"), listed the first time a call needs them."""
+    kind, _, tail = raw.partition("\0")
+    if not kb_paths:
+        _list_kb(vault, kb_paths)
+    tail = fold(tail)
+    pattern = re.compile("(?:^|/)" + _tail_glob(tail) + "$", re.DOTALL)
+    last = tail.rsplit("/", 1)[-1]
+    names = [last] if not re.search(r"[*?\[]", last) else list(kb_paths)
+    counted = {"file": ("file",), "folder": ("file", "folder")}.get(kind, ("file", "folder", "above"))
+    return any(
+        tag in counted and pattern.search(path) is not None for name in names for path, tag in kb_paths.get(name, [])
+    )
+
+
+def _list_kb(vault: Path, kb_paths: dict[str, list[tuple[str, str]]]) -> None:
+    """Fill ``kb_paths`` (see :func:`_kb_tail_read`): every file and folder below the KB's folders, the index note,
+    and the vault and the folders above it (a "covers" reader's). A link is listed, not followed."""
+    kb_paths[""] = []  # listed, even when the KB is empty
+
+    def add(path: str, tag: str) -> None:
+        kb_paths.setdefault(fold(os.path.basename(path)), []).append((fold(path), tag))
+
+    for root in [*(vault / d for d in KB_DIRS), vault / "knowledge-base.md"]:
+        if root.is_file():
+            add(str(root), "file")
+        for top, dirs, files in os.walk(root):
+            add(top, "folder")
+            for name in files:
+                add(os.path.join(top, name), "file")
+            for name in dirs:
+                if os.path.islink(os.path.join(top, name)):
+                    add(os.path.join(top, name), "file")  # os.walk doesn't go into it
+    for above in [vault, *vault.parents]:
+        if above.name:
+            add(str(above), "above")
+
+
+def _tail_glob(tail: str) -> str:
+    """A regex for a path's tail as the shell globs it, part by part: ``*`` and ``?`` within one name, a bracket
+    as one character, ``**`` any number of folders (zsh's), anything else as itself. A run of ``**`` parts is one
+    (``**/**/`` matches what ``**/`` does), as each more would multiply the regex's backtracking (review of #1046)."""
+    parts = [p for k, p in enumerate(tail.split("/")) if not (p == "**" and tail.split("/")[k - 1 : k] == ["**"])]
+    if parts.count("**") > 4:
+        parts = ["**", parts[-1]]  # more apart (`**/a*/**/a*/…`): any path ending in its last part, a superset
+    out: list[str] = []
+    for k, part in enumerate(parts):
+        last = k == len(parts) - 1
+        if part == "**":
+            out.append("[^/]*(?:/[^/]*)*" if last else "(?:[^/]*/)*")
+            continue
+        piece: list[str] = []
+        i = 0
+        while i < len(part):
+            c = part[i]
+            close = part.find("]", i + 2) if c == "[" else -1
+            if c == "*":
+                piece.append("[^/]*")
+            elif c == "?":
+                piece.append("[^/]")
+            elif close != -1:
+                body = part[i + 1 : close]
+                body = "^" + body[1:] if body[:1] in ("!", "^") else body
+                piece.append("[" + body.replace("\\", "\\\\") + "]")
+                i = close
+            else:
+                piece.append(re.escape(c))
+            i += 1
+        out.append("".join(piece) + ("" if last else "/"))
+    return "".join(out)
+
+
 def _vault_rel(vault: Path, target: Path) -> str | None:
     """``target``'s canonical vault-relative path, ``"."`` for the vault itself, None when outside it.
 
@@ -2420,6 +2502,7 @@ def _run(*, stdin: IO[str] | None, env: Mapping[str, str] | None) -> dict[str, A
         reader = resolve_reader(None, env)
         reason = decide(payload, reader=reader, mode=env.get("SCOUT_MODE") or reader, env=env)
     except Exception as exc:  # noqa: BLE001 — a run fails closed
+        error_log.record("hook:kb-read-gate", exc)
         reason = (
             f"{MARK} Scout's KB read gate could not check this call ({type(exc).__name__}), so it is blocked in "
             f"this scheduled run. {_REPLACEMENT}"

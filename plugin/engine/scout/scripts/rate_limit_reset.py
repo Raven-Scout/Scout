@@ -169,9 +169,7 @@ def write_runtime_limit_row(
     The shape ``rate-limit-detect.sh`` writes, plus the runtime (``agent_runtime``, ``provider``), so the budget
     check backs off only that runtime's slots (plan 2F.2).
     """
-    import json
-
-    from scout import paths, safe_write
+    from scout import log_retention, paths
     from scout.agent_runtimes import registry
     from scout.config import resolve_timezone
 
@@ -192,10 +190,7 @@ def write_runtime_limit_row(
         pass
     if resets_at is not None:
         row["resets_at"] = resets_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    tracker = paths.logs_dir(target) / "usage-tracker.jsonl"
-    tracker.parent.mkdir(parents=True, exist_ok=True)
-    with safe_write.open_append(tracker) as f:
-        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+    log_retention.append_tracker(target, row)  # moved aside at the vault's log cap (#939)
     return row
 
 
