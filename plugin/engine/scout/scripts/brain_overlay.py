@@ -49,10 +49,6 @@ DRIFT_WARN_SHARE = 0.20
 _MARKER = "<!-- scout:phases.local {kind} -->"
 
 
-def overlay_dir(vault: Path, kind: str) -> Path:
-    return vault / OVERLAY_DIR / kind
-
-
 def marker(kind: str) -> str:
     """The first line of the overlay block in an assembled ``<KIND>.md``."""
     return _MARKER.format(kind=kind)
@@ -100,7 +96,8 @@ def read_overlay(vault: Path, kind: str) -> Overlay:
         rel = f"{OVERLAY_DIR}/{kind}/{name}"
         path = folder / name
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            # O_NONBLOCK: a FIFO named *.md must be refused below, not hang the open waiting for a writer.
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         except OSError as e:
             if _is_link(path):
                 problems.append(f"{rel} is a symlink; local rules must be plain files in the vault")

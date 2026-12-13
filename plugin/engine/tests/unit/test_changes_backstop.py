@@ -450,6 +450,13 @@ def test_a_file_hidden_from_git_or_edited_and_left_uncommitted_is_listed(repo, t
     assert unstaged(tmp_path / "missing") is None
 
 
+def test_a_hidden_local_rule_is_listed_and_other_files_beside_it_are_not(repo):
+    _commit(repo, "add local rules", AT, {"phases.local/SKILL/10-x.md": "A rule.\n", "phases.local/notes.txt": "x\n"})
+    _git(repo, "update-index", "--skip-worktree", "phases.local/SKILL/10-x.md", "phases.local/notes.txt")
+    [hidden] = unstaged(repo)
+    assert (hidden.path, hidden.flag) == ("phases.local/SKILL/10-x.md", "skip-worktree")
+
+
 def test_blobs_reads_each_distinct_blob_once_and_reports_missing_files_as_empty(repo, monkeypatch):
     sha = _git(repo, "rev-parse", "HEAD")
     calls = []

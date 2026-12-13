@@ -443,3 +443,145 @@ def test_cli_apply_local_inside_the_run_that_holds_the_lock(tmp_path: Path, monk
     assert result.exit_code == 0, result.output
     assert (vault / "SKILL.md").read_text(encoding="utf-8").rstrip("\n").endswith("A local rule.")
     assert lock.read_text(encoding="utf-8") == f"{os.getpid()}\n"  # the run's lock is left alone
+
+
+def test_cli_apply_local_waits_for_a_run_it_is_not_part_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.cli import app
+    from scout.kb import live_run
+
+    vault = _cli_vault(tmp_path)
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    lock = vault / ".scout-logs" / ".scout-session.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(f"{os.getppid()}\n", encoding="utf-8")  # another live process: the run
+    monkeypatch.setattr(live_run, "commit_source_now", lambda _v: None)
+    waited: list[Path] = []
+
+    def _wait(path: Path, *_a: object, **_k: object) -> None:
+        waited.append(path)  # the run finished and the lock is ours now
+        path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    monkeypatch.setattr("scout.scripts.bootstrap_lock.acquire_lock_with_wait", _wait)
+    _rule(vault, "SKILL", "10-x.md", "A local rule.\n")
+    result = CliRunner().invoke(app, ["phases", "apply-local"])
+    assert result.exit_code == 0, result.output
+    assert waited == [lock] and not lock.exists()
+
+
+def test_cli_text_for_every_outcome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.cli import app
+    from scout.errors import ConfigError
+    from scout.scripts.bootstrap import LocalApplyResult
+
+    vault = _cli_vault(tmp_path)
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    runner = CliRunner()
+    unchanged = runner.invoke(app, ["phases", "apply-local"])
+    assert unchanged.exit_code == 0 and "unchanged: every brain file" in unchanged.output
+
+    deferred = LocalApplyResult(
+        status="deferred",
+        waiting=["RESEARCH.md"],
+        drifted=["DREAMING.md"],
+        refused=["SKILL.md"],
+        problems=["phases.local/SKILL/x.md is a symlink"],
+    )
+    monkeypatch.setattr("scout.scripts.bootstrap.apply_local_overlay", lambda _cfg: deferred)
+    out = runner.invoke(app, ["phases", "apply-local"])
+    assert out.exit_code == 1
+    for line in (
+        "left out: phases.local/SKILL/x.md is a symlink",
+        "waiting: DREAMING.md — the plugin's phases changed since",
+        "waiting: RESEARCH.md — a pending sidecar",
+        "waiting: SKILL.md — its rules don't merge cleanly",
+    ):
+        assert line in out.output
+
+    def _bad(_cfg: object) -> LocalApplyResult:
+        raise ConfigError("scout-config.yaml is unreadable")
+
+    monkeypatch.setattr("scout.scripts.bootstrap.apply_local_overlay", _bad)
+    bad = runner.invoke(app, ["phases", "apply-local"])
+    assert bad.exit_code == ConfigError.exit_code and "scout-config.yaml is unreadable" in bad.output
+
+    (vault / ".scout-state" / "last-assembled" / "DREAMING.md").unlink()
+    (vault / "phases.local").mkdir()
+    (vault / "phases.local" / "SKILL").symlink_to(tmp_path)
+    drift = runner.invoke(app, ["phases", "drift"])
+    assert "DREAMING.md: drift unknown (no snapshot of the last assembly)" in drift.output
+    assert "  left out: phases.local/SKILL is a symlink" in drift.output
+
+
+# ----- what can't be read, and the figures' edges ---------------------------------------------------------------
+
+
+def test_a_kind_folder_that_is_not_a_folder_is_reported(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    (vault / "phases.local").mkdir(parents=True)
+    (vault / "phases.local" / "SKILL").write_text("not a folder\n", encoding="utf-8")
+    overlay = brain_overlay.read_overlay(vault, "SKILL")
+    assert overlay.files == () and overlay.problems[0].startswith("phases.local/SKILL: can't be listed")
+
+
+def test_a_fifo_is_refused_and_a_folder_named_md_is_ignored(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _rule(vault, "SKILL", "30-last.md", "Kept.\n")
+    (vault / "phases.local" / "SKILL" / "10-folder.md").mkdir()
+    os.mkfifo(vault / "phases.local" / "SKILL" / "20-pipe.md")
+    overlay = brain_overlay.read_overlay(vault, "SKILL")  # must not hang waiting for a writer
+    assert [f.rel for f in overlay.files] == ["phases.local/SKILL/30-last.md"]
+    assert overlay.problems == ("phases.local/SKILL/20-pipe.md is not a regular file",)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+def test_an_unreadable_rule_is_left_out_and_reported(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    path = _rule(vault, "SKILL", "10-x.md", "A local rule.\n")
+    path.chmod(0)
+    try:
+        overlay = brain_overlay.read_overlay(vault, "SKILL")
+    finally:
+        path.chmod(0o644)
+    assert overlay.files == () and overlay.problems[0].startswith("phases.local/SKILL/10-x.md: can't be read")
+
+
+def test_percent_and_share_at_their_edges() -> None:
+    assert brain_overlay.BrainDrift("SKILL.md").percent() == "unknown"
+    empty = brain_overlay.BrainDrift("SKILL.md", live_bytes=0, drift_bytes=0)
+    assert (empty.share, empty.percent(), empty.warns) == (0.0, "0%", False)
+    assert brain_overlay.BrainDrift("SKILL.md", live_bytes=1000, drift_bytes=1).percent() == "<1%"
+    assert brain_overlay.BrainDrift("SKILL.md", live_bytes=100, drift_bytes=20).warns
+
+
+def test_run_health_says_nothing_when_drift_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*_a: object, **_k: object) -> list[brain_overlay.BrainDrift]:
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(brain_overlay, "brain_drift", _boom)
+    assert brain_drift_findings(vault=tmp_path) == []
+
+
+def test_a_bug_in_the_drift_check_never_breaks_the_doctor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault, _ = _installed(tmp_path)
+
+    def _boom(**_k: object) -> tuple[list[str], list[str]]:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor._check_brain_drift", _boom)
+    report = run_doctor(vault=vault, check_jobs=False, home=tmp_path / "home")
+    assert "could not measure brain drift: a bug" in report.notes
+
+
+def test_apply_local_leaves_a_brain_file_the_engine_did_not_write(tmp_path: Path) -> None:
+    vault, plugin = _installed(tmp_path)
+    before = (vault / "SKILL.md").read_bytes()
+    (vault / ".scout-state" / "last-assembled" / "SKILL.md").unlink()
+    prov = vault / ".scout-state" / "last-assembled" / PROVENANCE_FILE
+    data = json.loads(prov.read_text(encoding="utf-8"))
+    data["files"]["DREAMING.md"]["snapshot"] = "seeded"
+    prov.write_text(json.dumps(data), encoding="utf-8")
+    _rule(vault, "SKILL", "10-x.md", "A local rule.\n")
+    _rule(vault, "DREAMING", "10-x.md", "A local rule.\n")
+    result = apply_local_overlay(_config(vault, plugin))
+    assert (result.status, sorted(result.drifted), result.updated) == ("deferred", ["DREAMING.md", "SKILL.md"], [])
+    assert (vault / "SKILL.md").read_bytes() == before
