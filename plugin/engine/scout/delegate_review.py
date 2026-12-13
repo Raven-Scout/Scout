@@ -523,6 +523,8 @@ def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
         markup.check_edits(text, start, spans, after)
     except markup.MarkupError as e:
         raise _refuse(str(e), rel) from e
+    if _body_start(after) != start:  # #1043 N1: text before the body that becomes a frontmatter, say
+        raise _refuse("the edits would change where the note's frontmatter ends", rel)
     return after
 
 
@@ -642,6 +644,10 @@ def _accept_note_edit(
         dp._note_path(rel)  # the folder allowlist again: a proposal taken by an older engine never passed it
     except dp.ProposalError as e:
         raise _refuse("the note isn't in a folder agents may edit", rel) from e
+    from scout.kb.lint_config import load_lint_config
+
+    if dp.record_path(rel, load_lint_config(vault).log_globs):  # the vault's own log_globs too
+        raise _refuse("the note is one of Scout's record files, which agents can't edit", rel)
     readers = edit_audience(vault, delegate, rel, text)
     if edit_audience(vault, delegate, rel, after) != readers:  # pragma: no cover - the label is unchanged
         raise _refuse("the edit would change who reads the note", rel)

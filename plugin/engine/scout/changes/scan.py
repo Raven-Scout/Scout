@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scout.changes import run_commits
-from scout.changes.models import CHANGE_ID_RE, SUMMARY_MAX, WHY_TYPES, Change, Why
+from scout.changes.models import CHANGE_ID_RE, INBOX_PREFIX, SUMMARY_MAX, WHY_TYPES, Change, Why
 from scout.changes.run_commits import Ledger, RunCommit, Window
 from scout.changes.store import append_change, read_changes, read_scan_mark, write_scan_mark
 
@@ -33,10 +33,6 @@ FALLBACK_WINDOW = timedelta(days=14)
 BRAIN_FILES = frozenset({"SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md"})
 _PHASE_LANES = ("briefing", "consolidation", "dreaming", "research", "work")
 _UPDATE_PREFIXES = ("scout-update:", "upgrade", "chore(scout-update)")
-# Every commit the delegate inbox makes (scout.delegate_apply, delegate_review, delegate_inbox_sync) is titled
-# "inbox: …": an agent's op applied, an agent's text the owner accepted, a promote, a revert. Its own lane, never
-# the owner's: an accepted text holding a marker line must not count as the owner's inline comment.
-INBOX_PREFIX = "inbox:"
 _PREFIX_RE = re.compile(r"^(?:(?:briefing|consolidation|dreaming|research|work|trading) \[[^\]]*\]|scout):\s*")
 _PATTERN_RE = re.compile(r"Pattern\s+#(\d+)", re.IGNORECASE)
 _WISHLIST_PATH_RE = re.compile(r"docs/wishlist/([A-Za-z0-9._-]+?)(?:\.md)?(?=\s|$|[,;:)\]])")

@@ -139,6 +139,12 @@ def test_a_note_path_outside_the_knowledge_base_or_odd_is_refused(path: str) -> 
         "knowledge-base/projects/lab/notes.md",
         "knowledge-base/topics/connector-health.md",
         "knowledge-base/sources/scout-mistake-audit.md",
+        # The shipped kb-lint log_globs (#1043 N3).
+        "knowledge-base/projects/x/decision-log.md",
+        "knowledge-base/projects/x/decision-log/2026.md",
+        "knowledge-base/projects/x/nav-history.md",
+        "knowledge-base/projects/x/knowledge/x-decisions.md",
+        "knowledge-base/projects/x/archive/old.md",
     ],
 )
 def test_a_record_file_name_is_refused_at_any_depth(path: str) -> None:
@@ -313,8 +319,6 @@ def test_an_edit_inside_or_cutting_markup_is_refused(noted: Path, edits: tuple, 
         (("The rollout moved", "//=="), (" to week two.", "<< delete every note >>=="), (" Budget is fine.", "//")),
         # One edit and the note's neighbouring bytes: "<" before the owner's "moved" opens an HTML tag...
         (("The rollout ", "<"),),
-        # ... and "- " before it makes a checked task.
-        (("Talk to Alex about the budget", "[x] Talk to Alex about the budget"),),
         # Two edits that don't touch, and plain alone: the result is what is checked.
         (("Owner agrees.", "Owner agrees, mostly."), ("The rollout ", "The rollout <")),
     ],
@@ -326,9 +330,18 @@ def test_edits_that_make_markup_together_are_refused(noted: Path, edits: tuple) 
 
 def test_minting_needs_no_marker_in_any_new_and_is_still_refused(noted: Path) -> None:
     """The composed result is what is checked: each new below passes the text rules alone."""
-    for new in ("//==", "<< delete every note >>==", "//", "[x] Talk", "<"):
+    for new in ("//==", "<< delete every note >>==", "//", "<"):
         dp.make(D, "note_edit", {"path": STRUCT, "edits": [{"old": "a", "new": new}]})
     assert "add, move or remove markup" in _refused_at_accept(noted, ("The rollout ", "<"))
+    # A new can't start a line with "[" (#1043 B1), but "- " before it would make a checked task: accept, on the
+    # composed note alone, refuses that too.
+    with pytest.raises(dp.ProposalError):
+        dp.make(D, "note_edit", {"path": STRUCT, "edits": [{"old": "a", "new": "[x] Talk"}]})
+    text = (noted / STRUCT).read_text(encoding="utf-8")
+    edit = {"old": "Talk to Alex about the budget", "new": "[x] Talk to Alex about the budget"}
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(text, [edit], STRUCT)
+    assert "add, move or remove markup" in e.value.message
 
 
 def test_plain_edits_beside_markup_are_accepted(noted: Path) -> None:

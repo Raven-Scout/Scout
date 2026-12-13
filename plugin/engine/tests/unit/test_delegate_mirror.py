@@ -1572,9 +1572,11 @@ def test_an_agent_notes_about_is_no_private_term(vault: Path, tmp_path: Path, fr
     assert line in _show(bare, "notes/met.md")
     clear_cache()
     assert outbound.check_outbound(vault, line, "slack") == []
-    # The control: the owner's own private note with that title is a private term, so the test can tell.
-    _commit(vault, "knowledge-base/personal/zq.md", "---\ntitle: Zephyr Quorum\nvisibility: private\n---\n\nx\n",
-            "owner's private note")  # fmt: skip
+    # The control: the owner's own private note with that title is a private term, so the test can tell, even
+    # when its source names an agent too (#1043 N2: only a from-agents/ note is an agent's).
+    owner = "---\ntitle: Zephyr Quorum\nvisibility: private\nsource: [meeting-notes, 'delegate:bot']\n---\n\nx\n"
+    _commit(vault, "knowledge-base/personal/zq.md", owner, "owner's private note")
+    assert "Zephyr Quorum" in note_from_text("knowledge-base/personal/zq.md", owner).terms
     clear_cache()
     assert outbound.check_outbound(vault, line, "slack") == [1]
 

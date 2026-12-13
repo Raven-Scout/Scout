@@ -45,6 +45,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from scout.changes.models import INBOX_PREFIX
 from scout.kb.git_io import (
     BlobHeads,
     BlobUnreadable,
@@ -207,11 +208,10 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 
 
 WITHHELD_SUBJECT = "(subject withheld)"
-# What any reader but a full one sees for a delegate-inbox commit ("inbox: …"; scout.changes.scan.INBOX_PREFIX):
+# What any reader but a full one sees for a delegate-inbox commit ("inbox: …"; scout.changes.models.INBOX_PREFIX):
 # its subject names the proposal and the owner's decision on it, which no agent learns (delegate inbox Phase 0,
 # H7; #1039 D7). Its visible paths are listed as for any commit.
 INBOX_SUBJECT = "edited"
-_INBOX_PREFIX = "inbox:"
 
 
 def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]:
@@ -285,7 +285,7 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
                 continue
             shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
             subject = commit.subject if shown else WITHHELD_SUBJECT
-            if not full and commit.subject.startswith(_INBOX_PREFIX):
+            if not full and commit.subject.startswith(INBOX_PREFIX):
                 subject = INBOX_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
             yield Commit(

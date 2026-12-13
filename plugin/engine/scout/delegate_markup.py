@@ -32,14 +32,17 @@ Tokens (case-insensitive; the owner-directive markers and ``scout: user:`` match
 ``fence``           a line opening with ``` or ~~~ (in a quote or a list item too)
 ``checkbox``        a list item's ``[ ]``, ``[x]`` (any one character) at a line's start
 ``linkref``         ``[label]:`` at a line's start: a link (or footnote) definition, hidden when rendered
+``ref_colon``       ``]:`` anywhere, and ``ref_link`` ``][``: labels may span lines or escape a bracket
 ==================  =========================================================================
 
 Agent text also may not hold ``` or ~~~ anywhere (:data:`_FENCE_RUN`), where a note would only count them at a
-line's start.
+line's start, nor start a line with ``[`` (:data:`_LINE_BRACKET`). In a note, a CommonMark parser's code and HTML
+blocks are regions besides the ones below. A lone CR counts as a line break throughout.
 """
 
 from __future__ import annotations
 
+import bisect
 import re
 import unicodedata
 from collections.abc import Iterator, Sequence
@@ -62,6 +65,8 @@ _TOKENS: tuple[tuple[str, str], ...] = (
     ("wikilink_open", r"\[\["),
     ("wikilink_close", r"\]\]"),
     ("link_target", r"\]\("),
+    ("ref_link", r"\]\["),
+    ("ref_colon", r"\]:"),
     ("tag", r"\[#"),
     ("callout", r"\[!"),
     ("html", r"<[a-z/!?]"),
@@ -72,6 +77,15 @@ _TOKENS: tuple[tuple[str, str], ...] = (
 TOKEN_RE = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in _TOKENS), re.IGNORECASE | re.MULTILINE)
 KINDS = tuple(name for name, _ in _TOKENS)
 _FENCE_RUN = re.compile(r"`{3}|~{3}")
+# Agent text never starts a line with "[": a link (or footnote) definition's label may hold an escaped "\]" or a
+# line break (CommonMark), so no pattern for the label is safe; with ``]:`` and ``][`` tokens, a label can't be
+# finished either (#1043 B1).
+_LINE_BRACKET = re.compile(rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[", re.MULTILINE)
+_LONE_CR = re.compile(r"\r(?!\n)")
+# Past this many tokens a note's structure isn't checked: every edit is refused (fail closed, and bounded).
+MAX_TOKENS = 10_000
+# How far a link's target is followed for its closing ")"; past it, the target runs to the end of its line.
+_MAX_TARGET = 1_000
 # A construct a token opens and its closer ends: everything between is the construct's.
 _PAIRS = {"directive_open": "directive_close", "comment_open": "comment_close", "obsidian_comment": "obsidian_comment"}
 # A construct that is its whole line: an edit may not touch the line, nor the line breaks around it.
@@ -90,6 +104,7 @@ class _Folded:
     stands."""
 
     def __init__(self, raw: str) -> None:
+        raw = _LONE_CR.sub("\n", raw)  # a lone CR ends a line (CommonMark); same length, so positions hold
         parts: list[str] = []
         self.start: list[int] = []
         for i, ch in enumerate(raw):
@@ -121,12 +136,14 @@ def tokens(text: str) -> list[str]:
 def banned(text: str) -> str | None:
     """The first kind of markup ``text`` holds (a :data:`KINDS` name, or ``fence`` for ``` or ~~~ anywhere), or
     None when it holds none. Folded whole and one character at a time, so neither way hides a token."""
-    for folded in (fold(text), _Folded(text).text):
+    for folded in (_LONE_CR.sub("\n", fold(text)), _Folded(text).text):
         found = TOKEN_RE.search(folded)
         if found is not None:
             return found.lastgroup
         if _FENCE_RUN.search(folded):
             return "fence"
+        if _LINE_BRACKET.search(folded):
+            return "linkref"
     return None
 
 
@@ -155,18 +172,44 @@ def constructs(body: str) -> Iterator[tuple[int, int, str]]:
         yield (*f.raw(a, b), kind)
 
 
-def _constructs(body: str) -> Iterator[tuple[int, int, str]]:
-    """``(start, end, kind)`` of each construct in ``body`` (folded). A pair
-    (directive, comment, ``%%``, code fence) spans its opener to its closer, or to the end of the body when it
-    never closes; tokens between them belong to it and open nothing. Line-based tokens (a fence, a checkbox, a
-    whole-line construct) take the line break before them, so an ``old`` can't join their line to the one above."""
-    found = list(TOKEN_RE.finditer(body))
+def _block_regions(body: str, line_starts: Sequence[int]) -> Iterator[tuple[int, int, str]]:
+    """The code blocks (fenced or indented) and HTML blocks a CommonMark parser finds in ``body``, from the line
+    break before their first line through their last line's break (#1043 B2: a closer's indent, a tab or a
+    ``>`` decide where a fence ends, which no regex here models). A note this can't parse is refused whole."""
+    try:
+        from markdown_it import MarkdownIt  # rich's own dependency
+    except ImportError as e:  # pragma: no cover - rich always brings it
+        raise MarkupError("the note's structure can't be read here, so no edit to it can be checked") from e
     end = len(body)
+    for tok in MarkdownIt("commonmark").parse(body):
+        if tok.type in ("fence", "code_block", "html_block") and tok.map:
+            first, last = tok.map
+            start = line_starts[first] - 1 if 0 < first < len(line_starts) else 0
+            stop = line_starts[last] if last < len(line_starts) else end
+            yield max(start, 0), stop, ("html" if tok.type == "html_block" else "fence")
+
+
+def _constructs(body: str) -> Iterator[tuple[int, int, str]]:
+    """``(start, end, kind)`` of each construct in ``body`` (folded). A pair (directive, comment, ``%%``, code
+    fence) spans its opener to its closer, or to the end of the body when it never closes; tokens between them
+    belong to it and open nothing. Line-based tokens (a fence, a checkbox, a whole-line construct) take the line
+    break before them, so an ``old`` can't join their line to the one above. A CommonMark parser's code and HTML
+    blocks are regions too (:func:`_block_regions`): where it and the fence pairing here disagree, both regions
+    stand, so the union is never smaller than either. Linear in ``body`` (bisected line breaks and closers)."""
+    found = list(TOKEN_RE.finditer(body))
+    if len(found) > MAX_TOKENS:
+        raise MarkupError(f"the note holds more than {MAX_TOKENS} markup tokens: edits to it aren't checked")
+    end = len(body)
+    breaks = [i for i, ch in enumerate(body) if ch == "\n"]
+    closes = [m.start() for m in re.finditer(r"(?=\]\])", body)]
+    angles = [i for i, ch in enumerate(body) if ch == ">"]
+    # The parser's blocks come after the constructs found here, so an edit is refused under its own name first.
+    blocks = list(_block_regions(body, [0, *(i + 1 for i in breaks)]))
 
     def line(a: int, b: int) -> tuple[int, int]:
-        start = body.rfind("\n", 0, a)
-        stop = body.find("\n", b)
-        return max(start, 0), end if stop < 0 else stop + 1
+        k = bisect.bisect_left(breaks, a)
+        stop = bisect.bisect_left(breaks, b)
+        return (breaks[k - 1] if k else 0), (breaks[stop] + 1 if stop < len(breaks) else end)
 
     i = 0
     while i < len(found):
@@ -176,7 +219,7 @@ def _constructs(body: str) -> Iterator[tuple[int, int, str]]:
             j = next((k for k in range(i + 1, len(found)) if found[k].lastgroup == _PAIRS[kind]), None)
             if j is None:
                 yield a, end, kind
-                return
+                break
             yield a, found[j].end(), kind
             i = j + 1
             continue
@@ -186,31 +229,34 @@ def _constructs(body: str) -> Iterator[tuple[int, int, str]]:
             j = next((k for k in range(i + 1, len(found)) if _closes(body, found[k], run)), None)
             if j is None:
                 yield start, end, kind
-                return
+                break
             yield start, line(*found[j].span())[1], kind
             i = j + 1
             continue
         if kind == "wikilink_open" or (kind == "embed" and m.group().endswith("[[")):
-            _start, line_end = line(a, b)
-            close = body.find("]]", b, line_end)
+            line_end = line(a, b)[1]
+            k = bisect.bisect_left(closes, b)
+            close = closes[k] if k < len(closes) and closes[k] + 2 <= line_end else -1
             yield a, (close + 2 if close >= 0 else line_end), kind
         elif kind == "link_target":
-            _start, line_end = line(a, b)
+            line_end = line(a, b)[1]
+            limit = min(line_end, b + _MAX_TARGET)
             depth, at = 1, b
-            while at < line_end and depth:
+            while at < limit and depth:
                 depth += {"(": 1, ")": -1}.get(body[at], 0)
                 at += 1
             yield a, at if depth == 0 else line_end, kind
         elif kind == "html":
-            close = body.find(">", b)
-            yield a, (close + 1 if close >= 0 else end), kind
+            k = bisect.bisect_left(angles, b)
+            yield a, (angles[k] + 1 if k < len(angles) else end), kind
         elif kind in _WHOLE_LINE:
             yield *line(a, b), kind
         elif kind == "checkbox":
             yield line(a, b)[0], b, kind
-        else:  # a closer with no opener, an image's ![
+        else:  # a closer with no opener, an image's ![, a reference's ][ or ]:
             yield a, b, kind
         i += 1
+    yield from blocks
 
 
 class MarkupError(ValueError):
@@ -233,9 +279,15 @@ def check_edits(text: str, body_start: int, edits: Sequence[tuple[int, int, str]
       comment or code block from its opener to its closer, or to the end of the note when it never closes; a
       ``scout: user:``, tag, callout or link-definition line; a link, an HTML tag, a checkbox, a lone closer);
     - a result whose tokens, in order, aren't the original's, each at the place the edits moved it to, of the
-      same kind and text. Compared by position, never as a multiset, so a token can't be swapped for another of
-      its kind; and since no ``new`` holds a token, any token the edits make with each other or the note's own
-      neighbouring bytes (a ``[x]`` after an existing ``- ``) shows here."""
+      same kind and text, and backslash-escaped only if it was. Compared by position, never as a multiset, so a
+      token can't be swapped for another of its kind; and since no ``new`` holds a token, any token the edits
+      make with each other or the note's own neighbouring bytes (a ``[x]`` after an existing ``- ``, a ``]:``
+      after an owner's ``[label``) shows here.
+
+    Left to rendering, never to what a run reads (#1043 N4/N5): an edit's text holds no backtick or backslash
+    (scout.delegate_proposals), but deleting text between two of the owner's backtick runs can still join them
+    into a code span; and a bare ``[label]`` (a shortcut reference) links only where the owner's note defines
+    that label, a bare URL or ``www.`` shows as the text it is."""
     ordered = sorted((a, b, len(new), n) for n, (a, b, new) in enumerate(edits, 1))
     for a, _b, _len, n in ordered:
         if a < body_start:
@@ -249,14 +301,20 @@ def check_edits(text: str, body_start: int, edits: Sequence[tuple[int, int, str]
         for s, e, kind in found:
             if a - body_start < e and s < b - body_start:
                 raise MarkupError(f"edit {n} touches markup ({_NAMES.get(kind, kind)}); edit plain text only", n)
-    expected: list[tuple[int, str, str]] = []
+    after = result[body_start:]
+    expected: list[tuple[int, str, str, bool]] = []
     for s, _e, kind, token in located(body):
         shift = sum(size - (b - a) for a, b, size, _n in ordered if b - body_start <= s)
-        expected.append((s + shift, kind, token))
-    if [(s, kind, token) for s, _e, kind, token in located(result[body_start:])] != expected:
+        expected.append((s + shift, kind, token, _escaped(body, s)))
+    if [(s, kind, token, _escaped(after, s)) for s, _e, kind, token in located(after)] != expected:
         raise MarkupError(
             "the edits together would add, move or remove markup (a directive, comment, link, task or tag)"
         )
+
+
+def _escaped(text: str, at: int) -> bool:
+    """Whether the token at ``at`` follows a backslash, which makes CommonMark read it as text."""
+    return at > 0 and text[at - 1] == "\\"
 
 
 _NAMES = {
@@ -277,6 +335,8 @@ _NAMES = {
     "fence": "a code block",
     "checkbox": "a task checkbox",
     "linkref": "a link definition",
+    "ref_link": "a reference link",
+    "ref_colon": "a link definition",
 }
 
 

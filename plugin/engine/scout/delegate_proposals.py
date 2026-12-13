@@ -58,9 +58,11 @@ anything but :class:`ProposalError`.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -109,7 +111,10 @@ NOTE_EDIT_FOLDERS: tuple[tuple[str, ...], ...] = (
     ("ontology", "entities"),
 )
 # Scout's record files, which runs read as their state: refused by name at any depth, even inside an allowed
-# folder (a part's stem, NFC and case-folded, so "Session-Log.md" or "projects/x/review-queue/" too).
+# folder (each part's stem, NFC and case-folded: "Session-Log.md", "projects/x/review-queue/"). The kb-lint
+# ``log_globs`` the engine ships (scout/defaults/scout-config.yaml: session log, mistake audit, the queues, a
+# project's decision log, nav history and ``knowledge/*-decisions*``) are matched too, case-folded, and their
+# names join this list (:func:`record_path`); a vault's own config may add more, checked at accept.
 RECORD_STEMS = frozenset(
     {
         "scout-mistake-audit",
@@ -122,10 +127,13 @@ RECORD_STEMS = frozenset(
         "change-map",
         "lab",
         "from-agents",
+        "decisions-log",
+        "decision-log",
+        "nav-history",
+        "kg-audits",
+        "archive",
     }
 )
-# Characters that can hide or forge text: every control (Cc; ``text`` alone keeps \n and \t), format (Cf: bidi,
-# zero-width, soft hyphen, the tag characters U+E0000-E007F), surrogate (Cs), private-use (Co) and unassigned (Cn)
 # character, the line and paragraph separators (Zl, Zp), and invisible marks that aren't in those categories.
 _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _INVISIBLE = frozenset(
@@ -286,10 +294,36 @@ def _note_path(value: Any) -> str:
             "path isn't a note a delegate may edit: only notes under knowledge-base/ "
             + ", ".join("/".join(f) + "/" for f in NOTE_EDIT_FOLDERS),
         )
-    names = [unicodedata.normalize("NFC", p).casefold() for p in [*parts[1:-1], stem]]
-    if any(n in RECORD_STEMS or n.rsplit(".", 1)[0] in RECORD_STEMS for n in names):
+    if record_path(value):
         raise ProposalError("bad_field", "path names one of Scout's record files, which agents can't edit")
     return value
+
+
+@functools.cache
+def _shipped_log_globs() -> tuple[str, ...]:
+    """The kb-lint ``log_globs`` the engine ships, case-folded: Scout's dated records. Never a vault's config,
+    which a run can write; an unreadable default refuses nothing more than :data:`RECORD_STEMS` does."""
+    from scout.config import _read_packaged_defaults
+
+    try:
+        globs = (_read_packaged_defaults().get("kb_lint") or {}).get("log_globs") or ()
+    except Exception:  # noqa: BLE001 - the stems below still hold
+        return ()
+    return tuple(g.casefold() for g in globs if isinstance(g, str))
+
+
+def record_path(rel: str, extra_globs: Sequence[str] = ()) -> bool:
+    """Whether ``rel`` is (or sits in) one of Scout's record files: a part whose stem, NFC and case-folded, is a
+    :data:`RECORD_STEMS` name or holds ``-decisions``, or a path a shipped (or ``extra_globs``) ``log_globs``
+    glob matches, case-folded."""
+    from scout.kb.lint_config import glob_match
+
+    folded = unicodedata.normalize("NFC", rel).casefold()
+    parts = folded.split("/")
+    names = [p[: -len(".md")] if p.endswith(".md") else p for p in parts[1:]]
+    if any(n in RECORD_STEMS or "-decisions" in n for n in names):
+        return True
+    return any(glob_match(g.casefold(), folded) for g in (*_shipped_log_globs(), *extra_globs))
 
 
 def _edits(value: Any) -> list[dict[str, str]]:
@@ -315,6 +349,10 @@ def _edits(value: Any) -> list[dict[str, str]]:
             _text(new, "new", NEW_LIMIT, one_line=False)
         if new == old:
             raise ProposalError("bad_field", "an edit's new is its old: it changes nothing")
+        if any(ch in text for text in (old, new) for ch in "`\\"):
+            # A backslash escapes the note's markup next to it and a backtick can make it code (#1043 N4): an
+            # edit's text holds neither, so it never changes how the owner's links, comments or directives render.
+            raise ProposalError("bad_field", "an edit's old and new may hold no backtick or backslash")
         out.append({"old": old, "new": new})
     return out
 

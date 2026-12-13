@@ -7,13 +7,16 @@
   reword the owner's directive, delete it, or delete its closer, or make a checked task out of the note's own
   `- `.
 - Agent text (observations, comments, note edits) may no longer hold raw HTML tags or autolinks, ``` or ~~~,
-  `scout: user:`, a callout's `[!`, or a `[label]:` link definition line, which is hidden when rendered but read
-  raw by runs. Full-width forms count too. A proposal taken before this rule that breaks it is recorded refused
+  `scout: user:`, a callout's `[!`, `]:` or `][` anywhere, or a line starting with `[`. Link definitions are
+  hidden when rendered but read raw by runs, and their labels may span lines or escape a bracket. A note edit's
+  text also holds no backtick or backslash, and fenced code, indented code and HTML blocks end where a
+  CommonMark parser ends them. Full-width forms count too. A proposal taken before this rule that breaks it is recorded refused
   by the next `inbox apply`, never accepted. `scoutctl inbox review audit` counts accepted agent text that holds
   such markup, as ids and kinds only, never the text.
 - A note edit may target only notes under `knowledge-base/` `projects/`, `people/`, `topics/`, `sources/` and
   `ontology/entities/`. Notes named like Scout's own record files (session log, review and research queues,
-  mistake audit, connector health, channels, lab, change map) are refused at any depth. So is any note that
+  mistake audit, connector health, channels, lab, change map, decision logs, nav history, archives, and the
+  files kb-lint's `log_globs` lists) are refused at any depth. So is any note that
   anyone but you and that agent reads: a shared file, a federation scope, someone else's note, an agent's own
   note, or a note another agent reads. The review list and the accept output say who reads the note.
 - An accepted observation's `about` is no longer a private search term. Before, it became the private note's
