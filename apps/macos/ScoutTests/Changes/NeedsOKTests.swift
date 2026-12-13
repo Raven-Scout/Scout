@@ -61,30 +61,40 @@ struct NeedsOKTests {
         runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "--json"] }.count
     }
 
-    // MARK: - The strip
+    // MARK: - The rows in "Needs you"
 
-    @Test func stripHiddenWithNothingAwaiting() async throws {
+    private func section(_ items: [NeedsOKItem], service: ChangesService) -> some View {
+        NeedsYouSection(items: items.map(NeedsYouItem.waiting), vaultDirectory: nil,
+                        decisions: LoadedChangesService.decisions(), service: service, onOpen: { _ in })
+            .frame(width: 700)
+    }
+
+    @Test func sectionHiddenWithNothingAwaiting() async throws {
         let service = try await LoadedChangesService.make()
         let all = try #require(service.snapshot).changes.needsOK
         #expect(all.count == 2)
-        #expect(NeedsOKStrip.awaiting(all).map(\.id) == ["gov-skip-carried-red"])   // the approved one is not shown
-        #expect(NeedsOKStrip.awaiting(all.filter { $0.state != "awaiting-ok" }).isEmpty)
-        #expect(NeedsOKStrip.awaiting([]).isEmpty)
-        let strip = NeedsOKStrip(items: all.filter { $0.state != "awaiting-ok" }, vaultDirectory: nil,
-                                 decisions: LoadedChangesService.decisions(), service: service)
-        let nodes = await AccessibilityTree.nodes(of: strip.frame(width: 700), size: CGSize(width: 700, height: 400))
-        #expect(!nodes.contains { $0.label.contains("Needs your OK") })
+        #expect(NeedsYou.awaiting(all).map(\.id) == ["gov-skip-carried-red"])   // the approved one is not shown
+        #expect(NeedsYou.awaiting(all.filter { $0.state != "awaiting-ok" }).isEmpty)
+        #expect(NeedsYou.awaiting([]).isEmpty)
+        let items = NeedsYou.items(snapshot: nil, consent: .yes)
+        #expect(items.isEmpty)
+        let nodes = await AccessibilityTree.nodes(
+            of: NeedsYouSection(items: items, vaultDirectory: nil, decisions: LoadedChangesService.decisions(),
+                                service: service, onOpen: { _ in }).frame(width: 700),
+            size: CGSize(width: 700, height: 400))
+        #expect(!nodes.contains { $0.label.contains(NeedsYou.heading) })
     }
 
-    @Test func stripShowsSummaryAndWhyNeverTheId() async throws {
+    @Test func sectionShowsSummaryAndWhyNeverTheId() async throws {
         let service = try await LoadedChangesService.make()
-        let all = try #require(service.snapshot).changes.needsOK
-        let strip = NeedsOKStrip(items: all, vaultDirectory: nil, decisions: LoadedChangesService.decisions(), service: service)
-        let nodes = await AccessibilityTree.nodes(of: strip.frame(width: 700), size: CGSize(width: 700, height: 400))
+        let waiting = NeedsYou.awaiting(try #require(service.snapshot).changes.needsOK)
+        let nodes = await AccessibilityTree.nodes(of: section(waiting, service: service), size: CGSize(width: 700, height: 400))
         let shown = nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }
         let text = shown.joined(separator: "\n")
-        #expect(text.contains("Needs your OK (1)"), "\(text)")
+        #expect(text.contains(NeedsYou.heading), "\(text)")
         #expect(text.contains("Let the briefing drop a red item nobody answered for six days"))
+        #expect(text.contains(NeedsYouSection.reviewPill), "\(text)")
+        #expect(!text.contains("Governance change"), "\(text)")
         for line in shown { #expect(!line.contains("gov-"), "bare id in: \(line)") }
     }
 

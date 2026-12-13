@@ -1,7 +1,7 @@
 import SwiftUI
 
-// The thread page's rows: a question, an experiment, a timeline entry and an
-// evidence entry, plus the small pieces they share. `LabThreadView` lays them out.
+// The thread page's rows: a question, an experiment, an entry of "What changed" and a
+// source, plus the small pieces they share. `LabThreadView` lays them out.
 
 /// A section's heading on the thread page.
 struct LabSectionHeading: View {
@@ -42,33 +42,106 @@ struct LabDisclosure: View {
     }
 }
 
+/// "Technical details": the engine's own words, closed until asked for. Used wherever the
+/// Lab says something went wrong in plain words and the exact text may still help.
+struct LabTechnicalDetails: View {
+    static let title = "Technical details"
+
+    let lines: [String]
+    /// A lesser action that belongs with the details (open the file, say).
+    var action: ProblemAction? = nil
+    @State private var isOpen = false
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                LabDisclosure(title: Self.title, isOpen: $isOpen)
+                if isOpen {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(DS.font(.label, .mono))
+                            .foregroundStyle(DS.Ink.p2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    if let action {
+                        DSBannerActions(actions: [action])
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One owner verb as a small button. With no action (a write is in flight) it
 /// shows disabled.
 struct LabVerbButton: View {
     let verb: LabVerb
     /// What VoiceOver reads: the verb and its target ("Veto E2").
     let accessibilityText: String
+    /// Drawn as the primary button (Approve on a proposal).
+    var prominent: Bool = false
     let action: (() -> Void)?
 
     var body: some View {
         Button(verb.title) { action?() }
-            .buttonStyle(.ds(.secondary, size: .small))
+            .buttonStyle(.ds(prominent ? .primary : .secondary, size: .small))
             .disabled(action == nil)
             .accessibilityLabel(accessibilityText)
     }
 }
 
-/// An open or closed question: its QID, its text, the experiments aimed at it,
-/// Scout's reply count and its comments.
+/// "What Scout believes now" as paragraphs and list items (`LabThreadModel.blocks`).
+struct LabTextBlocksView: View {
+    let blocks: [LabTextBlock]
+    /// The thread's short standing, set apart from the longer understanding under it.
+    var emphasis = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .paragraph(let text):
+                    line(text)
+                case .bullet(let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•")
+                            .foregroundStyle(DS.Ink.p3)
+                            .accessibilityHidden(true)
+                        line(text)
+                    }
+                    .padding(.leading, 4)
+                case .numbered(let marker, let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(marker)
+                            .font(DS.font(.label))
+                            .foregroundStyle(DS.Ink.p3)
+                            .monospacedDigit()
+                        line(text)
+                    }
+                    .padding(.leading, 4)
+                }
+            }
+        }
+    }
+
+    private func line(_ text: String) -> some View {
+        InlineMarkdownText(text)
+            .dsFont(emphasis ? .headline : .body, .serif)
+            .foregroundStyle(emphasis ? DS.Ink.p1 : DS.Ink.p2)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+}
+
+/// An open or closed question: its QID, its text, the experiments aimed at it, Scout's
+/// replies and the comments on it. Comments are written in the thread's one composer.
 struct LabQuestionRow: View {
     let question: LabQuestion
     let experimentIDs: [String]
     /// The thread's status, for the comments' waiting line.
     let threadStatus: String
-    /// A write is in flight: the composer's Send waits.
-    var writing: Bool = false
-    /// Writes a comment on this question; nil shows no composer.
-    var onComment: ((String) async -> Bool)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -81,28 +154,29 @@ struct LabQuestionRow: View {
                     .foregroundStyle(DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                ForEach(experimentIDs, id: \.self) { eid in
-                    Text("⚗ \(eid)")
-                        .font(DS.font(.caption, .mono))
-                        .foregroundStyle(DS.Ink.p2)
-                        .accessibilityLabel("Experiment \(eid)")
-                }
-                let replies = LabThreadModel.replyCount(question.comments)
-                if replies > 0 {
-                    Text("💬 \(replies)")
-                        .font(DS.font(.caption, .mono))
-                        .foregroundStyle(DS.Ink.p2)
-                        .accessibilityLabel("\(replies) repl\(replies == 1 ? "y" : "ies") from Scout")
-                }
+            }
+            let marks = LabQuestionRow.marks(experimentIDs: experimentIDs,
+                                             replies: LabThreadModel.replyCount(question.comments))
+            if !marks.isEmpty {
+                Text(marks)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
             }
             if question.status != "open" {
                 closedLine
             }
             LabCommentList(comments: question.comments, status: threadStatus)
-            if let onComment {
-                LabCommentComposer(target: .question(question.qid), writing: writing, onSubmit: onComment)
-            }
         }
+    }
+
+    /// "experiment E2 · 1 reply from Scout": what used to be marks, in words.
+    nonisolated static func marks(experimentIDs: [String], replies: Int) -> String {
+        var parts: [String] = []
+        if !experimentIDs.isEmpty {
+            parts.append("experiment\(experimentIDs.count == 1 ? "" : "s") " + experimentIDs.joined(separator: ", "))
+        }
+        if replies > 0 { parts.append("\(replies) repl\(replies == 1 ? "y" : "ies") from Scout") }
+        return parts.joined(separator: " · ")
     }
 
     /// "answered 2026-11-20 — no: it missed …" for an answered or dropped question.
@@ -124,15 +198,6 @@ struct LabExperimentRow: View {
     let onAction: ((LabVerb) -> Void)?
     /// The thread's status, for the comments' waiting line.
     let threadStatus: String
-    /// A write is in flight: the composer's Send waits.
-    var writing: Bool = false
-    /// Writes a comment on this experiment. When set, its composer takes the place of
-    /// the Comment button.
-    var onComment: ((String) async -> Bool)? = nil
-
-    private var buttons: [LabVerb] {
-        onComment == nil ? actions : actions.filter { $0 != .comment }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -156,25 +221,22 @@ struct LabExperimentRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 6) {
-                ForEach(buttons, id: \.title) { verb in
+                ForEach(actions, id: \.title) { verb in
                     LabVerbButton(
                         verb: verb,
-                        accessibilityText: verb == .comment ? "Comment on \(experiment.eid)" : "\(verb.title) \(experiment.eid)",
+                        accessibilityText: "\(verb.title) \(experiment.eid)",
                         action: onAction.map { act in { act(verb) } })
                 }
             }
             LabCommentList(comments: experiment.comments, status: threadStatus)
-            if let onComment, actions.contains(.comment) {
-                LabCommentComposer(target: .experiment(experiment.eid), writing: writing, onSubmit: onComment)
-            }
         }
     }
 }
 
-/// One finished result in "Latest results": its day, label, verdict and headline. With a
-/// `ref` the label opens that note in the Knowledge Base.
-struct LabFeedRow: View {
-    let item: LabFeedItem
+/// One entry of "What changed": its day, what happened, a verdict when it has one, and what
+/// it found. With a `ref` the label opens that note in the Knowledge Base.
+struct LabChangeRow: View {
+    let line: LabChangeLine
     let now: Date
     let open: (String) -> Void
 
@@ -190,34 +252,36 @@ struct LabFeedRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(LabListModel.relativeDay(item.date, now: now) ?? LabThreadCopy.undated)
+            Text(LabListModel.relativeDay(line.date, now: now) ?? LabThreadCopy.undated)
                 .font(DS.font(.caption, .mono))
                 .foregroundStyle(DS.Ink.p4)
                 .frame(minWidth: 84, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     label
-                    if let verdict = item.verdict {
+                    if let verdict = line.verdict {
                         DSPill(verdict, tone: Self.tone(for: verdict))
                     }
                 }
-                InlineMarkdownText(item.headline)
-                    .font(DS.font(.label))
-                    .foregroundStyle(DS.Ink.p2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let headline = line.headline {
+                    InlineMarkdownText(headline)
+                        .font(DS.font(.label))
+                        .foregroundStyle(DS.Ink.p2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
         }
     }
 
     @ViewBuilder
     private var label: some View {
-        let text = LabThreadModel.feedLabel(item)
-        if let ref = item.ref {
-            Button(text) { open(LabThreadModel.noteName(ref)) }
+        if let ref = line.ref {
+            Button(line.label) { open(LabThreadModel.noteName(ref)) }
                 .buttonStyle(.ds(.link, size: .small))
-                .accessibilityLabel("Open \(text) in the Knowledge Base")
+                .accessibilityLabel("Open \(line.label) in the Knowledge Base")
         } else {
-            Text(text)
+            InlineMarkdownText(line.label)
                 .font(DS.font(.body, weight: .medium))
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
@@ -225,7 +289,7 @@ struct LabFeedRow: View {
     }
 }
 
-/// One running item in "Latest results": the running marker, its title and `started <day>`.
+/// One running item in "What changed": the running marker, what it is and `started <day>`.
 struct LabRunningRow: View {
     let item: LabRunningItem
     let open: (String) -> Void
@@ -234,12 +298,13 @@ struct LabRunningRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             DSPill(LabThreadCopy.running, tone: .info)
                 .frame(minWidth: 84, alignment: .leading)
+            let label = LabThreadModel.runningLabel(item)
             if let ref = item.ref {
-                Button("\(item.id) · \(item.title)") { open(LabThreadModel.noteName(ref)) }
+                Button(label) { open(LabThreadModel.noteName(ref)) }
                     .buttonStyle(.ds(.link, size: .small))
                     .accessibilityLabel("Open \(item.title) in the Knowledge Base")
             } else {
-                Text("\(item.id) · \(item.title)")
+                Text(label)
                     .font(DS.font(.body, weight: .medium))
                     .foregroundStyle(DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
@@ -252,38 +317,25 @@ struct LabRunningRow: View {
     }
 }
 
-/// One timeline entry: its stamp and "<tag> — <first bullet>".
-struct LabTimelineRow: View {
-    let entry: LabTimelineEntry
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(LabThreadModel.stampText(entry.stamp))
-                .font(DS.font(.caption, .mono))
-                .foregroundStyle(DS.Ink.p4)
-                .frame(minWidth: 84, alignment: .leading)
-            InlineMarkdownText(LabThreadModel.timelineLine(entry))
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-/// One evidence entry: the note, which opens in the Knowledge Base, and why it counts.
-struct LabEvidenceRow: View {
+/// One source: the note by a readable name, which opens it in the Knowledge Base, and why
+/// it counts.
+struct LabSourceRow: View {
     let evidence: LabEvidence
     let open: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Button(evidence.target, action: open)
+        let name = LabThreadModel.sourceName(evidence.target)
+        VStack(alignment: .leading, spacing: 2) {
+            Button(name, action: open)
                 .buttonStyle(.ds(.link, size: .small))
-                .accessibilityLabel("Open \(evidence.target) in the Knowledge Base")
-            Text("— \(evidence.why)")
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Open \(name) in the Knowledge Base")
+                .help(evidence.target)
+            if !evidence.why.trimmingCharacters(in: .whitespaces).isEmpty {
+                InlineMarkdownText(evidence.why)
+                    .font(DS.font(.label))
+                    .foregroundStyle(DS.Ink.p3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

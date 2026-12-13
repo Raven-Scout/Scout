@@ -7,6 +7,7 @@ all gates into a pure decide() function for testability.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -109,14 +110,14 @@ def test_read_tracker_stats_walks_file_exactly_once(monkeypatch: pytest.MonkeyPa
     tracker.write_text(_row(_now() - timedelta(minutes=5), type="dreaming"))
 
     open_calls = {"count": 0}
-    original_open = Path.open
+    original_open = os.open
 
-    def counting_open(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-        if self == tracker:
+    def counting_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if Path(path) == tracker:
             open_calls["count"] += 1
-        return original_open(self, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", counting_open)
+    monkeypatch.setattr(os, "open", counting_open)
     read_tracker_stats(tracker, now=_now())
     assert open_calls["count"] == 1
 

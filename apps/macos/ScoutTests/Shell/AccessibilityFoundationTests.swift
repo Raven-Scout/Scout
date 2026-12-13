@@ -95,17 +95,20 @@ struct AccessibilityFoundationTests {
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's Scout section, in the order it draws them.
-        for (index, item) in SidebarItem.allCases.enumerated() {
+        // Down the sidebar, both groups counted, in the order it draws them.
+        let drawn = SidebarItem.groups.flatMap(\.items)
+        #expect(drawn == SidebarItem.allCases)
+        for (index, item) in drawn.enumerated() {
             #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
         }
         // Settings isn't a page: it is the ⌘, window only (UI audit #10).
         #expect(!SidebarItem.allCases.map(\.title).contains("Settings"))
-        // Eight pages, keys 1…8; Changes sits at ⌘6, the Lab at ⌘7.
+        // Eight pages, keys 1…8: Today first, the pages about Scout itself last.
         #expect(SidebarItem.allCases.count == 8)
-        #expect(SidebarItem.changes.goShortcutKey == "6")
-        #expect(SidebarItem.lab.goShortcutKey == "7")
-        #expect(SidebarItem.knowledgeBase.goShortcutKey == "8")
+        #expect(SidebarItem.controlCenter.goShortcutKey == "1")
+        #expect(SidebarItem.knowledgeBase.goShortcutKey == "4")
+        #expect(SidebarItem.lab.goShortcutKey == "5")
+        #expect(SidebarItem.changes.goShortcutKey == "8")
         #expect(SidebarItem.changes.title == "Changes")
         #expect(SidebarItem.changes.systemImage == "chart.xyaxis.line")
     }
@@ -119,14 +122,13 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
-    @Test("the Lab row replaces Research at ⌘7")
+    @Test("the Lab row replaces Research, beside the Knowledge Base")
     func labRowReplacesResearch() {
         #expect(SidebarItem.lab.title == "Lab")
         #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
-        #expect(SidebarItem.lab.goShortcutKey == "7")
+        #expect(SidebarItem.lab.goShortcutKey == "5")
         #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
         #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
-        #expect(SidebarItem.lab.statusLabel == "lab")
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {
             switch item {

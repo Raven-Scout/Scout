@@ -162,6 +162,7 @@ def default_daily_token_ceiling(data_dir: Path | None, runtime_id: str, *, now: 
 
     Any error (an unreadable schedule or tracker) gives FLOOR, so the ceiling stays on.
     """
+    from scout.jsonl_log import rotated
     from scout.scripts.budget_check import iter_tracker_rows, row_ts
 
     try:
@@ -172,7 +173,7 @@ def default_daily_token_ceiling(data_dir: Path | None, runtime_id: str, *, now: 
         own: dict[str | None, list[float]] = {}
         boot: dict[str | None, list[float]] = {}
         oldest_own: datetime | None = None
-        if tracker.exists():
+        if tracker.exists() or rotated(tracker).exists():
             for row in iter_tracker_rows(tracker):
                 if not isinstance(row, dict):
                     continue
@@ -551,10 +552,11 @@ def _row_tokens(row: dict[str, Any]) -> int:
 
 def tokens_used(data_dir: Path | None, runtime_id: str, *, now: datetime | None = None) -> int:
     """Tokens the usage tracker records for *runtime_id* in the last 24 hours."""
+    from scout.jsonl_log import rotated
     from scout.scripts.budget_check import iter_tracker_rows, row_ts
 
     tracker = paths.logs_dir(data_dir) / "usage-tracker.jsonl"
-    if not tracker.exists():
+    if not tracker.exists() and not rotated(tracker).exists():
         return 0
     now = now or datetime.now(UTC)
     since, until = now - CEILING_WINDOW, now + CLOCK_SKEW
@@ -577,11 +579,12 @@ def future_rows(data_dir: Path | None, *, now: datetime | None = None) -> int:
     The tracker isn't protected, so a run can append one; counted, it would never age out of the 24 hours and
     would skip every later run (review of #654). The doctor warns about them. Never raises.
     """
+    from scout.jsonl_log import rotated
     from scout.scripts.budget_check import iter_tracker_rows, row_ts
 
     try:
         tracker = paths.logs_dir(data_dir) / "usage-tracker.jsonl"
-        if not tracker.exists():
+        if not tracker.exists() and not rotated(tracker).exists():
             return 0
         until = (now or datetime.now(UTC)) + CLOCK_SKEW
         return sum(

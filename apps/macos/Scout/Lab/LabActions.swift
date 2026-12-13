@@ -1,5 +1,11 @@
 import Foundation
 
+/// How one owner write went: the engine took it, or refused it and nothing changed.
+enum LabWriteOutcome: Equatable {
+    case done
+    case refused(WriteProblem)
+}
+
 /// The thread page's writes: runs one owner verb through `LabWriter`, refreshes the
 /// list, and registers Edit ▸ Undo (or says why there is none). Failures land in the
 /// window's `VaultUndoController.problem`, which `WriteFeedbackOverlay` shows, the same
@@ -22,6 +28,12 @@ struct LabActions {
 
     /// Run `op`. True when the engine took it (even if the git commit then failed).
     func perform(_ op: LabOp, undoManager: UndoManager?) async -> Bool {
+        await attempt(op, undoManager: undoManager) == .done
+    }
+
+    /// Run `op` and say how it went. A refusal is reported in the window's problem banner
+    /// unless `reportProblem` is false: a proposal card says it in place instead.
+    func attempt(_ op: LabOp, undoManager: UndoManager?, reportProblem: Bool = true) async -> LabWriteOutcome {
         let result: LabWriteResult
         do {
             result = try await writer.submit(op)
@@ -29,8 +41,9 @@ struct LabActions {
             // A refusal leaves the files alone, but the thread may have moved on (a run
             // changed its status): show what's there now.
             await service.refresh()
-            undo.problem = WriteProblem.from(error, action: op.actionName.lowercased())
-            return false
+            let problem = WriteProblem.from(error, action: op.actionName.lowercased())
+            if reportProblem { undo.problem = problem }
+            return .refused(problem)
         }
         await service.refresh()
         if let change = result.change {
@@ -49,10 +62,10 @@ struct LabActions {
         if let note = result.note {
             onNote(note)
         }
-        return true
+        return .done
     }
 
-    /// The op a verb button runs, for the verbs that need no text. Edit and Open open the
+    /// The op a verb button runs, for the verbs that need no text. Open opens the
     /// Knowledge Base and Comment has its own composer, so they are nil; so is an
     /// experiment verb without its experiment.
     nonisolated static func op(for verb: LabVerb, slug: String, eid: String?) -> LabOp? {
@@ -65,7 +78,7 @@ struct LabActions {
         case .reopen:  return .reopen(slug: slug)
         case .veto:    return eid.map { .veto(slug: slug, eid: $0) }
         case .stop:    return eid.map { .stop(slug: slug, eid: $0) }
-        case .edit, .open, .comment: return nil
+        case .open, .comment: return nil
         }
     }
 

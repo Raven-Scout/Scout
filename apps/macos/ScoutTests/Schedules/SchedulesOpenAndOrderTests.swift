@@ -276,10 +276,11 @@ struct SchedulesHeaderTextTests {
                 == "Nothing is scheduled to run.")
     }
 
-    @Test("the one-off run buttons stay hidden until the engine can start such a run")
+    @Test("the one-off run buttons show on a loaded schedule, and only once the engine can start such a run")
     func oneOffRunsAreGated() {
-        #expect(!OneOffRuns.engineCanStartThem)
-        #expect(!SchedulesView.showsOneOffRuns(loadState: .loaded))
+        #expect(OneOffRuns.engineCanStartThem)
+        #expect(SchedulesView.showsOneOffRuns(loadState: .loaded))
+        #expect(!SchedulesView.showsOneOffRuns(loadState: .loaded, engineCanStartThem: false))
         #expect(SchedulesView.showsOneOffRuns(loadState: .loaded, engineCanStartThem: true))
         #expect(!SchedulesView.showsOneOffRuns(loadState: .notLoaded, engineCanStartThem: true))
         #expect(!SchedulesView.showsOneOffRuns(loadState: .failed("no engine"), engineCanStartThem: true))

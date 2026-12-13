@@ -1,3 +1,0 @@
-- **The Sessions table, search, project filter and state chips are gone**, with the Board/Table switch and the "other sessions" line (`Scout/Sessions/`).
-- **The Action Items Board and Topics views are gone**, with the List/Board/Topics switch, the status tabs, the section chips and the View menu (`Scout/ActionItems/`). Settings > Action Items no longer has "Default view", "Group" or "Done range".
-- **The Schedules table, cards and timeline views and the filter chips are gone** (`Scout/Schedules/`). "Run now" is no longer on a schedule's edit form; Today and the menu bar still have it.

@@ -53,17 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         false
     }
 
-    /// Unsaved KB drafts (`KBDraftStore`) and slot-form drafts
-    /// (`SlotDraftStore`) live in memory, so quitting would lose them. Ask
-    /// first.
+    /// Slot-form drafts (`SlotDraftStore`) live in memory, so quitting would
+    /// lose them. Ask first. (Knowledge-base notes keep no drafts: a fix
+    /// saves itself as it is finished.)
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
-        let notes = KBDraftStore.shared.unsavedFileNames
         let slots = SlotDraftStore.shared.unsavedSlotNames
-        guard !notes.isEmpty || !slots.isEmpty else { return .terminateNow }
+        guard !slots.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "You have unsaved changes"
-        alert.informativeText = Self.unsavedDraftsMessage(notes: notes, slots: slots)
+        alert.informativeText = Self.unsavedDraftsMessage(notes: [], slots: slots)
         alert.addButton(withTitle: "Keep Editing")   // first = default, Return
         alert.addButton(withTitle: "Quit Anyway")
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel

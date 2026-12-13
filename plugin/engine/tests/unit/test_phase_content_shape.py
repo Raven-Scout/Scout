@@ -34,13 +34,16 @@ def test_action_items_phase_states_the_title_limit_the_check_enforces() -> None:
     assert f"≤ {TITLE_MAX} chars" in text  # the file-format template
     assert f"this run's {LEGACY_PER_RUN} longest carried 🔴 titles" in text
     assert "new or changed since the most recent earlier daily file" in text
-    assert "`check-titles` (*Clean Title, Prose Body, Refs Block*)" in _text(RUN_MODES)
+    assert "`scoutctl action-items precommit` (*Pre-Commit Checks*)" in _text(RUN_MODES)
+    assert "*Clean Title, Prose Body, Refs Block*" in _text(RUN_MODES)
     assert f"over {FOCUS_MAX_BULLETS} bullets" in text and f"over {FOCUS_MAX_CHARS} characters" in text
 
 
 def test_action_items_phase_runs_check_titles_before_commit() -> None:
+    """`precommit` runs `check-titles` (#931); the phase names the check and says what to do with it."""
     text = _text(ACTION_ITEMS)
-    assert "scripts/scoutctl action-items check-titles --data-dir {{SCOUT_DIR}}` until it exits 0" in text
+    assert "scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}" in text
+    assert "The `titles` check (*Pre-Commit Checks*) names each title over 80 characters" in text
     # Carried titles are left alone: a rewording with no news would restart the stale clock.
     assert "A rewording restarts the item's stale clock, so leave other carried titles until a run touches" in text
 

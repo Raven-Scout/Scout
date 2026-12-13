@@ -30,7 +30,6 @@ hours and dirty-tree toggle under ``heartbeat:``, the window under ``off_peak:``
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -233,44 +232,30 @@ def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> Tr
 
     Replaces the three separate ``python3 -c`` calls in heartbeat.sh — each of
     which opened the same JSONL and iterated every line. Malformed rows are
-    silently skipped, same as bash.
+    silently skipped, same as bash. The pass covers ``usage-tracker.1.jsonl``
+    too, where the tracker moves at its size cap; every row of both is read,
+    which the cap keeps cheap, so backdated rows appended at the end can't cut
+    it short (#939).
     """
-    if not tracker_path.exists():
+    from scout import jsonl_log
+
+    if not tracker_path.exists() and not jsonl_log.rotated(tracker_path).exists():
         return TrackerStats.empty()
     n = now or datetime.now(UTC)
     last_any: datetime | None = None
     last_dreaming: datetime | None = None
     last_research: datetime | None = None
-    try:
-        with tracker_path.open("r", encoding="utf-8") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                ts_str = row.get("ts")
-                if not isinstance(ts_str, str):
-                    continue
-                try:
-                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                except ValueError:
-                    continue
-                if ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=UTC)
-                if last_any is None or ts > last_any:
-                    last_any = ts
-                row_type = row.get("type")
-                if row_type == "dreaming" and (last_dreaming is None or ts > last_dreaming):
-                    last_dreaming = ts
-                elif row_type == "research" and (last_research is None or ts > last_research):
-                    last_research = ts
-    except OSError:
-        return TrackerStats.empty()
+    for row in jsonl_log.newest_first(tracker_path):
+        ts = jsonl_log.parse_ts(row.get("ts"))
+        if ts is None:
+            continue
+        if last_any is None or ts > last_any:
+            last_any = ts
+        row_type = row.get("type")
+        if row_type == "dreaming" and (last_dreaming is None or ts > last_dreaming):
+            last_dreaming = ts
+        elif row_type == "research" and (last_research is None or ts > last_research):
+            last_research = ts
     return TrackerStats(
         minutes_since_last_session=(int((n - last_any).total_seconds() / 60) if last_any else 9999),
         hours_since_dreaming=(int((n - last_dreaming).total_seconds() / 3600) if last_dreaming else 99),
@@ -535,12 +520,16 @@ def launch_runner(runner: Path, *, vault: Path, log_path: Path) -> int:
     makes the run read the vault as the owner's unattended reader (#453, spec
     §6.2), whatever runner it is. Returns the child's PID.
     """
+    from scout import run_id as run_ids
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "SCOUT_TRIGGER": "heartbeat", "SCOUT_READER": "autonomous"}
+    run_ids.for_spawn(env)  # the run's own id (#941)
     with safe_write.open_append(log_path, on_unsafe=_on_unsafe(log_path)) as log_fh:
         proc = subprocess.Popen(
             [str(runner)],
             cwd=str(vault),
-            env={**os.environ, "SCOUT_TRIGGER": "heartbeat", "SCOUT_READER": "autonomous"},
+            env=env,
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
