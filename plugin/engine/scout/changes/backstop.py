@@ -258,6 +258,21 @@ def config_hits(before: str, after: str) -> set[str]:
     return {f"config:{key}" for key in CONFIG_KEYS if old.get(key) != new.get(key)}
 
 
+# What sits in phases.local/ but isn't a rule assembly reads: a nested repository, a folder, a note, a case variant.
+NOT_A_RULE = "overlay:not-a-rule"
+
+
+def commit_hits(path: str, before: str, after: str) -> set[str]:
+    """The markers a commit's change to ``path`` hits: :func:`file_hits`, and :data:`NOT_A_RULE` for anything in
+    ``phases.local/`` that isn't a rule assembly reads, whatever it holds (a gitlink has no text to compare)."""
+    from scout.changes.scan import is_overlay_path, is_rule_path
+
+    hits = file_hits(path, before, after)
+    if is_overlay_path(path) and not is_rule_path(path):
+        hits.add(NOT_A_RULE)
+    return hits
+
+
 def file_hits(path: str, before: str, after: str) -> set[str]:
     """The markers one file's change hits: :func:`config_hits` for ``scout-config.yaml``, else :func:`brain_hits`."""
     if before == after:
@@ -427,7 +442,7 @@ def bypasses(
         if sha in known:
             by_path = known[sha]
         else:
-            by_path = {path: file_hits(path, blobs[f"{sha}^:{path}"], blobs[f"{sha}:{path}"]) for path in files}
+            by_path = {path: commit_hits(path, blobs[f"{sha}^:{path}"], blobs[f"{sha}:{path}"]) for path in files}
             if cache is not None:
                 cache.put("hits", _hits_key(sha, files), {path: sorted(found) for path, found in by_path.items()})
         if any(by_path.values()):
@@ -479,8 +494,9 @@ class Unstaged:
     """A governance file whose working copy is not what ``HEAD`` holds, or that git was told to stop watching."""
 
     path: str
-    # "skip-worktree", "assume-unchanged", "ignored" (a .gitignore'd local rule), "not-a-file", or None for a plain
-    # uncommitted edit (an untracked local rule is one: an edit to nothing)
+    # "skip-worktree", "assume-unchanged", "ignored" (a .gitignore'd local rule), "gitlink" (a nested repository
+    # committed in phases.local/), "not-a-rule" (something untracked in phases.local/ that isn't a rule: a nested
+    # repository, a note), "not-a-file", or None for a plain uncommitted edit (an untracked local rule is one)
     flag: str | None
     reasons: tuple[str, ...]
 
@@ -497,23 +513,27 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
     run mid-way through its work has those. None when git can't be read."""
     import stat as stat_
 
-    from scout.changes.scan import _decode, _git
+    from scout.changes.scan import _decode, _git, is_rule_path
 
-    listed = _git(vault, "ls-files", "-v", "--", *PATHSPECS)
+    # Every path the pathspecs give is governed: the brain files, scout-config.yaml and all of phases.local/.
+    listed = _git(vault, "ls-files", "-z", "-v", "-s", "--", *PATHSPECS)
     if listed is None:
         return None
     flags: dict[str, str | None] = {}
-    for line in listed.splitlines():
-        tag, _, path = line.partition(" ")
-        if governed(path):
+    for entry in filter(None, listed.split("\0")):
+        head, _, path = entry.partition("\t")  # "<tag> <mode> <object> <stage>\t<path>"
+        tag, _, rest = head.partition(" ")
+        if rest.startswith("160000 "):
+            flags[path] = "gitlink"  # another repository's commit: git never shows what its files say
+        else:
             flags[path] = "skip-worktree" if tag.upper() == "S" else "assume-unchanged" if tag.islower() else None
     for extra, flag_ in ((("--exclude-standard",), None), (("--ignored", "--exclude-standard"), "ignored")):
         untracked = _git(vault, "ls-files", "-z", "--others", *extra, "--", OVERLAY_PATHSPEC)
         if untracked is None:
             return None
-        for path in untracked.split("\0"):
-            if governed(path):
-                flags[path] = flag_
+        for path in filter(None, untracked.split("\0")):
+            path = path.rstrip("/")  # a nested repository is listed as its folder
+            flags[path] = flag_ if flag_ is not None or is_rule_path(path) else "not-a-rule"
     heads = _blobs(vault, [f"HEAD:{path}" for path in flags])
     if heads is None:
         return None
@@ -552,6 +572,7 @@ def reason_words(reason: str) -> str:
         "governance": "governance rules",
         "approval": "who approves what",
         "safety": "safety gates",
+        "not-a-rule": "what sits among its local rules",
     }.get(what, "its own rules")
 
 

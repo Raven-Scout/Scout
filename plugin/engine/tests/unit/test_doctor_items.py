@@ -333,7 +333,7 @@ CASES = [
     ),
     (
         "warning",
-        "2 phases.local/ rule files not committed (phases.local/SKILL/10-x.md, x) — assembly folds them in",
+        "2 phases.local/ paths not committed (phases.local/SKILL/10-x.md, x) — assembly folds a rule in",
         "brain.overlay_uncommitted",
         hg.FIX,
         hg.INVESTIGATE,

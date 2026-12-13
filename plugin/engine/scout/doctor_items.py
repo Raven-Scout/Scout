@@ -99,7 +99,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule("brain.drift", W, r"^\S+\.md: \S+ of it \(.*\) was edited in place", hg.FIX, hg.INVESTIGATE),
     _rule("brain.overlay_pending", W, r"^phases\.local/\S+/ has rules .* doesn't carry yet", hg.FIX, hg.INVESTIGATE),
-    _rule("brain.overlay_uncommitted", W, r"phases\.local/ rule files? not committed", hg.FIX, hg.INVESTIGATE),
+    _rule("brain.overlay_uncommitted", W, r"phases\.local/ paths? not committed", hg.FIX, hg.INVESTIGATE),
     _rule("brain.overlay_refused", W, r" — it is left out of \S+\.md$", hg.FIX, hg.INVESTIGATE),
     _rule("install.scout_tz", W, r"^scripts/scout-tz\.sh", hg.FIX, hg.UPDATE_SCOUT),
     _rule("install.undo_leftovers", W, r"leftover undo temp file", hg.FIX, hg.INVESTIGATE),

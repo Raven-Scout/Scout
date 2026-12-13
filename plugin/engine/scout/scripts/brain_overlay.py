@@ -90,6 +90,16 @@ def _spelled(parent: Path, name: str) -> str | None:
     return next((n for n in sorted(names) if fold(n) == fold(name)), None)
 
 
+def _holds_git(folder: Path) -> bool:
+    """Whether ``folder`` has a ``.git`` entry of any kind (a folder, a ``gitdir:`` file, a link), in any case: git
+    in the vault then sees the folder as another repository (untracked, or a gitlink once added) and never the
+    files in it, so the changes map and the governance backstop would never judge a rule there."""
+    try:
+        return any(fold(n) == ".git" for n in os.listdir(folder))
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class OverlayFile:
     rel: str  # vault-relative, e.g. phases.local/SKILL/20-wrap.md
@@ -118,9 +128,11 @@ def read_overlay(vault: Path, kind: str) -> Overlay:
             seen = spelled if parent == vault else f"{OVERLAY_DIR}/{spelled}"
             return Overlay(kind, problems=(f"{seen} is not spelled {rel}; local rules go in {OVERLAY_DIR}/{kind}/",))
     for d in (root, folder):
+        rel = d.relative_to(vault).as_posix()
         if _is_link(d):
-            rel = d.relative_to(vault).as_posix()
             return Overlay(kind, problems=(f"{rel} is a symlink; local rules must be plain files in the vault",))
+        if _holds_git(d):  # a repository of its own: what it holds, git in the vault never sees
+            return Overlay(kind, problems=(f"{rel} holds a git repository (.git); local rules must be plain files",))
     try:
         entries = sorted(os.listdir(folder))
     except FileNotFoundError:
