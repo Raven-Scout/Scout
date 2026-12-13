@@ -323,17 +323,40 @@ def test_n6_a_lone_cr_ends_a_line() -> None:
     assert "add, move or remove markup" in e.value.message
 
 
-def test_n7_a_long_line_is_checked_in_bounded_time() -> None:
+def _work(note: str) -> int:
+    """Python function calls made checking an edit to ``note``: the work done, whatever the runner's speed."""
+    import sys
+
+    calls = 0
+
+    def count(frame: object, event: str, arg: object) -> None:  # noqa: ARG001
+        nonlocal calls
+        if event == "call":
+            calls += 1
+
+    sys.setprofile(count)
+    try:
+        dr.apply_note_edits(note, [{"old": "head words", "new": "h"}], REL)
+    finally:
+        sys.setprofile(None)
+    return calls
+
+
+def test_n7_a_long_line_is_checked_in_linear_work() -> None:
+    """A long line of open brackets, links or tags costs work in proportion to its length (twice the line, at
+    most 2.5 times the calls: quadratic would be 4), and :data:`markup.MAX_TOKENS` caps the length, so a check
+    is bounded. Measured: 1.82-2.00 for each of these, at 100 to 2000 units and, timed, at 2250 to 9000."""
     import time
 
     started = time.monotonic()
-    for unit in ("[[a ", "](a ", "<a "):
-        note = "---\nt: 1\n---\nhead words\n" + unit * 9000 + "\n"
-        dr.apply_note_edits(note, [{"old": "head words", "new": "h"}], REL)
-    with pytest.raises(RepoSyncError) as e:
+    for unit in ("[[a ", "](a ", "<a ", "![a "):
+        one, two = (_work("---\nt: 1\n---\nhead words\n" + unit * n + "\n") for n in (100, 200))
+        assert two < 2.5 * one, (unit, one, two)
+    with pytest.raises(RepoSyncError) as e:  # past the cap: refused, not parsed
         dr.apply_note_edits("head words\n" + "[[a " * 80000, [{"old": "head words", "new": "h"}], REL)
     assert "more than" in e.value.message
-    assert time.monotonic() - started < 10
+    # A backstop only: the work count is the check. Shared CI runners ran a 4 s check in 19-54 s.
+    assert time.monotonic() - started < 60
 
 
 # ----- round 4 (#1043 review of 845cfa34) ----------------------------------------------------------------
