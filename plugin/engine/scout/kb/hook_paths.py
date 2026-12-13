@@ -34,7 +34,7 @@ Protected (each with the form name a deny and the audit row use):
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
   brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
-  agent runtimes' sign-in record and when the Claude login ends);
+  agent runtimes' sign-in record, when the Claude login ends, and the note index);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -158,6 +158,10 @@ AGENT_AUTH_NAME = "scout-agent-auth.json"
 # (scout.claude_auth.record_login_state): health warns from it before the login lapses, so a run that could write it
 # could silence that warning. Also a protected token. Keep in step with claude_auth.LOGIN_STATE_NAME.
 CLAUDE_LOGIN_NAME = "scout-claude-login.json"
+# The note index (scout.kb.note_index, #940): one derived SQLite file per vault, holding private notes' links and the
+# full readers' stored graphs. Outside the vault, so a run can't link, swap or plant the file the owner's engine then
+# opens and writes. Also a protected token.
+NOTE_INDEX_NAME = "scout-note-index"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -181,6 +185,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
+    NOTE_INDEX_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -2162,6 +2167,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
+    NOTE_INDEX_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

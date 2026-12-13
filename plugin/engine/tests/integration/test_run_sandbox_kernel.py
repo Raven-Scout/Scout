@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -986,3 +987,95 @@ def test_agy_cant_replace_itself_in_a_run(world: World, monkeypatch: pytest.Monk
         assert res.returncode != 0, (cmd, res.stderr)
     assert agy.read_text() == "#!/bin/sh\necho 1.5.9\n" and not (agy.parent / "agy.download").exists()
     assert sbx.decide(rules, str(agy)) == "deny"
+
+
+def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_path: Path) -> None:
+    """Review of #1031: in the vault, a run won both races against the owner's note index. It linked a victim at the
+    index's ``-wal`` in a loop (SQLite opens it by name at every statement, past any check), and it swapped the
+    folder for a symlink between the check and the open. The index now lives in the owner's protected folder: from a
+    run, neither the links nor the swap get in, even while the owner's engine is using the index."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    churn = vault / "notes" / "churn.md"
+    churn.write_text("# Churn\n[[seed]]\n")
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    folder = path.parent
+    victim = tmp_path / "victim.conf"
+    victim.write_text("precious\n" * 10)
+    attacker = tmp_path / "attacker"
+    attacker.mkdir()
+    for cmd in (
+        *(f'ln "{victim}" "{path}{side}"' for side in ("-wal", "-shm", "-journal")),
+        f'ln "{victim}" "{folder}/x.sqlite"',
+        f'mv "{folder}" "{folder}.moved"',
+        f'rm -r "{folder}"',  # not -f: with the folder unreadable too, -f hides rm's EPERM (and nothing goes)
+        f'printf x >> "{path}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert path.is_file() and folder.is_dir()
+    racer = subprocess.Popen(
+        [
+            "/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+            f'for i in $(seq 3000); do ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
+            f' mv "{folder}" "{folder}.x" 2>/dev/null && ln -s "{attacker}" "{folder}" 2>/dev/null; done; echo ran',
+        ],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        for n in range(30):
+            churn.write_text(f"# Churn {n}\n[[seed]]\n")
+            os.utime(churn, (1e9 + n, 1e9 + n))
+            assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    finally:
+        out, _ = racer.communicate(timeout=120)
+    assert out.strip() == "ran"
+    assert victim.read_text() == "precious\n" * 10
+    assert list(attacker.iterdir()) == [] and folder.is_dir() and not folder.is_symlink()
+    assert sorted(p.name for p in folder.iterdir()) == [path.name]
+
+
+def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) -> None:
+    """Review of #1031: a run that could read the index saw every note's links and frontmatter, private ones included,
+    past the KB read gate, and a read transaction it held stalled the owner's writes ("database is locked"). Runs
+    never use the index, so the profile denies every read in its folder, listing included."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    copy = tmp_path / "copy.sqlite"
+    program = (
+        f"import sqlite3; c = sqlite3.connect({str(path)!r}); c.execute('BEGIN'); "
+        "print(c.execute('SELECT * FROM notes').fetchall())"
+    )
+    for cmd in (
+        f'wc -c < "{path}"',
+        f'set -o pipefail; head -c 16 "{path}" | od -c',
+        f'cp "{path}" "{copy}"',
+        f'ls "{path.parent}"',
+        f'/usr/bin/sqlite3 "file:{path}?mode=ro" "SELECT path FROM notes"',
+        f'/usr/bin/python3 -c "{program}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stdout, res.stderr)
+        assert "S   Q   L" not in res.stdout and "seed" not in res.stdout, cmd
+    assert not copy.exists()
+    # A run trying to hold a read lock doesn't stall the owner's refresh.
+    (vault / "notes" / "late.md").write_text("# Late\n[[seed]]\n")
+    reader = subprocess.Popen(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+         f'for i in $(seq 200); do /usr/bin/sqlite3 "{path}" "BEGIN; SELECT count(*) FROM notes;" 2>/dev/null; done'],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        start = time.monotonic()
+        rows = note_index.backlinks(vault, "owner", "notes/seed.md")
+        took = time.monotonic() - start
+    finally:
+        out, _ = reader.communicate(timeout=120)
+    assert out == ""
+    assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
+    assert took < note_index.BUSY_TIMEOUT_MS / 1000

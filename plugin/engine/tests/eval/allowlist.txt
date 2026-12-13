@@ -379,3 +379,33 @@ From
 Model
 OK
 Useful
+
+# --- weekend-briefing, research-lab and respond-telegram scenarios (#945) ---
+# synthetic action-item tags
+VNDR
+SUPL
+# the Monday Preview and Weekend Scope rules, the scenarios' comments and fixture text
+Monday
+Friday
+Preview
+Weekend
+Scope
+Seeds
+Six
+Revisit
+# the lab thread format's headings and labels
+Lab
+Answered
+Approved
+Comments
+Did
+Experiments
+Needs
+Never
+Proposed
+Question
+Ranking
+Recent
+FORWARDED
+Forwarded
+MCP

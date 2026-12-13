@@ -17,7 +17,7 @@ from scout.cli import app, delegate_write_refusal
 from scout.kb import agent_query as aq
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.raw_read import raw_kb_read
-from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, commit_files
 
 runner = CliRunner()
 
@@ -38,6 +38,7 @@ def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
     vault = build_privacy_vault(tmp_path_factory.mktemp("query"))
     config = vault / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    commit_files(vault, "list the delegates")
     return vault
 
 
@@ -266,17 +267,19 @@ def test_get_cuts_a_long_body(vault: Path) -> None:
     assert "(cut at 10 bytes of" in text.stdout
 
 
-def test_get_reads_freshness_from_frontmatter(vault: Path) -> None:
-    note = vault / "knowledge-base" / "topics" / "misc" / "fresh.md"
-    note.write_text(
+def test_get_reads_freshness_from_frontmatter(tmp_path: Path) -> None:
+    clear_frontmatter_cache()
+    vault = build_privacy_vault(tmp_path)
+    config = vault / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    rel = "knowledge-base/topics/misc/fresh.md"
+    (vault / rel).write_text(
         "---\ntitle: Fresh\nlast_updated: 2026-11-20\nlast_verified: 2026-11-27\n"
         "verified_against: [slack]\n---\n\nBody.\n",
         encoding="utf-8",
     )
-    try:
-        out = ok(vault, "get", "knowledge-base/topics/misc/fresh.md", "--as", "gemini")["results"]
-    finally:
-        note.unlink()
+    commit_files(vault, "a fresh note", "scout-config.yaml", rel)  # a delegate reads what is committed
+    out = ok(vault, "get", rel, "--as", "gemini")["results"]
     assert out["freshness"] == {
         "last_updated": "2026-11-20",
         "last_verified": "2026-11-27",
@@ -507,7 +510,8 @@ def test_links_both_ways_within_what_the_agent_sees(vault: Path) -> None:
     assert [n["path"] for n in codex["links_to"]] == [SAM]
     assert "knowledge-base/personal/task-buy-gift.md" in [n["path"] for n in codex["linked_from"]]
     gemini = ok(vault, "links", "priya", "--as", "gemini")
-    assert gemini["results"]["links_to"] == [] and gemini["results"]["unresolved"] == ["sam"]
+    # The line that links sam is redacted from gemini's view, as from its mirror: no link, not even unresolved.
+    assert gemini["results"]["links_to"] == [] and gemini["results"]["unresolved"] == []
     assert [n["path"] for n in gemini["results"]["linked_from"]] == ["knowledge-base/personal/task-buy-gift.md"]
     no_canaries(json.dumps(gemini))
     widget = ok(vault, "links", WIDGET, "--as", "gemini")["results"]

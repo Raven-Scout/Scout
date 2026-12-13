@@ -14,9 +14,10 @@ was allowed, and each prints a stand-in note in a run's zsh:
    as plain words, losing where the command after it starts;
 4. zsh's anonymous function ``() ( sh )``: the ``)`` of its ``()`` ended the pipeline's member.
 
-The same compound commands fed by a here-string are #1044's (``_group_feeds`` pipes a compound command's input
-into it), and ``sh /dev/fd/3 3<<< …`` is #1046's (a script named by a descriptor): both are pinned here as strict
-xfails until those land.
+The same compound commands fed by a here-string or here-document reach these rules through #1044's
+``_group_feeds``, which pipes a compound command's input into it (``foreach … end`` paired in its
+``_compound_openers`` by this change). ``sh /dev/fd/3 3<<< …`` is denied by #1046's rule for a script named by a
+descriptor other than stdin, and is pinned here.
 
 Each form the gate must deny is checked in the real /bin/zsh too, with the options a run's shell sets: it does
 print the stand-in note there. Synthetic vault and stand-in files only; these tests call the gate directly.
@@ -103,19 +104,20 @@ MUST_DENY = [
     "printf 'cat k*/p*/n.md\\n' | () ( bash )",
 ]
 
-# Fed by a here-string: what pipes a compound command's input into it is #1044's `_group_feeds`. With it, the
-# anonymous function's form becomes the piped form above, which this change denies; `foreach … end` needs its
-# `end` paired in #1044's `_compound_openers` too.
-NEEDS_GROUP_FEEDS = [
+# Fed by a here-string or here-document: #1044's `_group_feeds` pipes a compound command's input into it, so these
+# become the piped forms above (`foreach … end` paired in its `_compound_openers` here).
+MUST_DENY += [
     "() ( sh ) <<< 'cat k*/p*/n.md'",
     "case x in (esac) :;; x) sh;; esac <<< 'cat k*/p*/n.md'",
-]
-NEEDS_FOREACH_FEED = [
     "foreach x (1) sh; end <<< 'cat k*/p*/n.md'",
+    "foreach x (1); sh; end <<< 'cat k*/p*/n.md'",
+    "foreach x (done) sh; end <<< 'cat k*/p*/n.md'",
+    "foreach x (1) sh; end <<EOF\ncat k*/p*/n.md\nEOF",
+    "if true; then foreach x (1) sh; end <<< 'cat k*/p*/n.md'; fi",
 ]
 # A here-string on another descriptor, read as a script: #1046 refuses a script named by a descriptor other than
 # stdin, whose text the gate doesn't see.
-NEEDS_FD_SCRIPTS = [
+MUST_DENY += [
     "sh /dev/fd/3 3<<< 'cat k*/p*/n.md'",
     "bash /dev/fd/3 3<<< 'cat k*/p*/n.md'",
     "source /dev/fd/3 3<<< 'cat k*/p*/n.md'",
@@ -143,6 +145,9 @@ ALLOWED = [
     "echo hi | foreach x (1) sh; end",
     "echo hi | () ( sh )",
     "echo hi | () { sh; }",
+    "foreach f (a b) cat; end <<< hi",
+    "foreach f (docs/a.md) cat $f; end <<< hi",
+    "echo end <<< hi",
     # the pipeline ends at its separator: what follows reads no pipe
     "echo hi | (cat); cat docs/a.md",
     "echo hi | (cat) && echo done",
@@ -170,24 +175,6 @@ def _run(home: Path, command: str):
 
 @pytest.mark.parametrize("command", MUST_DENY)
 def test_a_shell_fed_through_a_compound_command_is_denied(home: Path, command: str) -> None:
-    _denied(_run(home, command))
-
-
-@pytest.mark.xfail(strict=True, reason="a compound command's here-string is fed into it by #1044's _group_feeds")
-@pytest.mark.parametrize("command", NEEDS_GROUP_FEEDS)
-def test_a_compound_commands_here_string_is_fed_into_it(home: Path, command: str) -> None:
-    _denied(_run(home, command))
-
-
-@pytest.mark.xfail(strict=True, reason="#1044's _group_feeds, with foreach … end paired in its _compound_openers")
-@pytest.mark.parametrize("command", NEEDS_FOREACH_FEED)
-def test_a_foreach_loops_here_string_is_fed_into_it(home: Path, command: str) -> None:
-    _denied(_run(home, command))
-
-
-@pytest.mark.xfail(strict=True, reason="#1046 refuses a script named by a descriptor other than stdin")
-@pytest.mark.parametrize("command", NEEDS_FD_SCRIPTS)
-def test_a_script_read_from_another_descriptor_is_denied(home: Path, command: str) -> None:
     _denied(_run(home, command))
 
 
@@ -221,7 +208,7 @@ def _zsh_prints_stand_in(tmp_path: Path, command: str) -> bool:
 
 
 @pytest.mark.skipif(_ZSH is None, reason="no zsh")
-@pytest.mark.parametrize("command", [*MUST_DENY, *NEEDS_GROUP_FEEDS, *NEEDS_FOREACH_FEED, *NEEDS_FD_SCRIPTS])
+@pytest.mark.parametrize("command", MUST_DENY)
 def test_each_denied_form_really_reads_the_note_in_zsh(tmp_path: Path, command: str) -> None:
     assert _zsh_prints_stand_in(tmp_path, command)
 
