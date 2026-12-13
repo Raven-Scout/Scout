@@ -530,7 +530,7 @@ def _check_note_edit(vault: Path, agent: str, reader: str, body: Mapping[str, An
     edits = body["edits"]
     if not all(isinstance(e, dict) and isinstance(e.get("old"), str) and isinstance(e.get("new"), str) for e in edits):
         raise aq.QueryError("bad_arguments", "each edit is an object with `old` and `new` strings", 2)
-    _label, text = aq._read_text(vault, reader, rel)
+    text = aq.committed_text(vault, reader, rel)
     shown = shown_to(vault, agent, rel)
     if shown is None:
         raise aq.QueryError("edit_doesnt_apply", "this note can't be shown to you as it is committed; read it again", 2)
@@ -777,7 +777,7 @@ class ScoutMCP:
         """
         who: str | None
         try:
-            who = aq.reader_for(agent, self.vault, self.env)
+            who = aq.reader_for(agent, self.vault, self.env, known_delegate=agent in self.inboxes)
         except aq.QueryError:
             who = None  # refused: _read resolves it again and answers with the refusal, as it always has
         policy = _policy_fingerprint(self.vault)
@@ -903,7 +903,11 @@ class ScoutMCP:
         who: str | None = None
         try:
             body = _verb(name, args, deadline=started + self.search_budget)
-            who = reader if reader is not None else aq.reader_for(agent, self.vault, self.env)
+            who = (
+                reader
+                if reader is not None
+                else aq.reader_for(agent, self.vault, self.env, known_delegate=agent in self.inboxes)
+            )
             result = body(self.vault, who, agent)
         except (aq.QueryError, KBError) as e:
             err = e if isinstance(e, aq.QueryError) else aq.QueryError("kb_error", str(e), 2)

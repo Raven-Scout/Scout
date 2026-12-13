@@ -29,6 +29,8 @@ struct RawMarkupGuardTests {
         ("Health/HealthView.swift", #"Text\((model\.summary|note|issue\.title|reason|fix|concern)\)|Label\(concern"#,
          "Text(PlainText.codeSpans(…))"),
         ("Shell/SettingsComponents.swift", #"Text\(help\)"#, "Text(SettingsHelp.attributed(help))"),
+        ("Shell/EngineSettingsSection.swift", #"Text\(model\.(healthLabel|problemMessage)\)"#,
+         "Text(PlainText.codeSpans(…))"),
         ("KnowledgeBase/Views/KBLinkedFromView.swift", #"InlineMarkdownText\(bl\.excerpt\)|Text\(bl\.excerpt\)"#,
          "Text(PlainText.strippingMarkdown(bl.excerpt))"),
         ("ControlCenter/Detail/SummaryTab.swift", #"fallbackPreview = Self\.tail\("#,

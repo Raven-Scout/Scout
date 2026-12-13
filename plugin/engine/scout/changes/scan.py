@@ -10,6 +10,7 @@ import contextvars
 import os
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,35 @@ DERIVE_CHUNK = 500
 FALLBACK_WINDOW = timedelta(days=14)
 
 BRAIN_FILES = frozenset({"SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md"})
+# The vault's own brain rules, folded into the brain files at assembly (scout.scripts.brain_overlay, #929).
+OVERLAY_PREFIX = "phases.local/"
+
+
+_RULE_KINDS = frozenset(name.removesuffix(".md") for name in BRAIN_FILES)
+
+
+def is_overlay_path(path: str) -> bool:
+    """Anything in the ``phases.local/`` overlay, or the folder itself (a gitlink): a brain change, whether or not
+    its brain file was reassembled. Any case of it counts (``PHASES.LOCAL/skill/10-x.md``): on a case-insensitive
+    disk that is the same folder. So does what assembly never reads (a nested repository, a note, a subfolder):
+    it can hide a rule from git, so the guards judge it rather than skip it (:func:`is_rule_path`)."""
+    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", path).casefold())  # brain_overlay.fold
+    return folded.rstrip("/") == OVERLAY_PREFIX.rstrip("/") or folded.startswith(OVERLAY_PREFIX)
+
+
+def is_rule_path(path: str) -> bool:
+    """A local rule as assembly reads one: ``phases.local/<KIND>/<name>.md``, spelled exactly, directly in a brain
+    kind's folder and not a dotfile (scout.scripts.brain_overlay.read_overlay)."""
+    parts = path.split("/")
+    return (
+        len(parts) == 3
+        and parts[0] == OVERLAY_PREFIX.rstrip("/")
+        and parts[1] in _RULE_KINDS
+        and parts[2].endswith(".md")
+        and not parts[2].startswith(".")
+    )
+
+
 _PHASE_LANES = ("briefing", "consolidation", "dreaming", "research", "work")
 _UPDATE_PREFIXES = ("scout-update:", "upgrade", "chore(scout-update)")
 _PREFIX_RE = re.compile(r"^(?:(?:briefing|consolidation|dreaming|research|work|trading) \[[^\]]*\]|scout):\s*")
@@ -61,11 +91,12 @@ def parse_trailers(message: str) -> dict[str, str]:
 
 
 def is_self_path(status: str, path: str) -> bool:
-    """A path a self-change is made of, and so what undoing one restores: a brain file, anything under ``scripts/``
-    or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never session logs, the mistake
-    audit or action items: a later run's own bookkeeping there is not part of the change."""
+    """A path a self-change is made of, and so what undoing one restores: a brain file or ``phases.local/`` rule,
+    anything under ``scripts/`` or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never
+    session logs, the mistake audit or action items: a later run's own bookkeeping there is not part of the change."""
     return (
         path in BRAIN_FILES
+        or is_overlay_path(path)
         or path.startswith(("scripts/", "docs/wishlist/"))
         or (status[:1] == "R" and path.startswith("knowledge-base/"))
     )
@@ -132,6 +163,8 @@ def classify(
         return "rollback"
     if any(p in BRAIN_FILES and s[:1] in ("A", "M") for s, p in paths):
         return "brain-edit"
+    if any(is_overlay_path(p) and s[:1] in ("A", "M", "D", "R", "T") for s, p in paths):
+        return "brain-edit"  # a local rule added, changed or dropped: what runs follow once it is applied
     if any(p.startswith("scripts/") and s[:1] in ("A", "M") for s, p in paths):
         return "driver"
     if any(s[:1] == "R" and p.startswith("knowledge-base/") for s, p in paths):
