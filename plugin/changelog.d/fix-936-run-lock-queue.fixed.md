@@ -17,6 +17,10 @@
     when its slot's missed window closes, and a reply after 50 minutes, before the Telegram source sends its
     messages to a new reply run. An expired run records `skipped_lock` at its expiry, as a lost wait did
     before. A queued run whose slot or trigger was removed is dropped as `skipped_lock`.
+  - **Run ids** (#941). The tick starts a queued run as it starts a slot: with a run id of its own, a `spawn`
+    step, and the id on its `queue.fired` event. The queue keeps the id of the run that was queued, so an
+    expired or superseded run's row carries the same id as its `queued` row, and the events name it as
+    `queued_run_id`. The runner's call to `run-queue add` is a `queue` step in `run-events.jsonl`.
   - The tick starts one queued run per tick: replies first, then the schedule's order. A `queued` row with no
     queue entry behind it counts as `skipped_lock` for the slot's re-offer.
   - Run health's lock warning (`lock.skips`) counts `queued` rows as well as `skipped_lock`.
@@ -28,4 +32,5 @@
     without trouble otherwise.
 - **One answer to "is a run live, and which?"** (`engine/scout/run_state.py`). Run health, the weekly git upkeep,
   the self-update, the Telegram source, the tick and `schedule run-once` ask `run_state()` instead of reading the
-  session lock in their own ways. Behaviour is unchanged.
+  session lock in their own ways, and `phases apply-local` takes the lock at the path `run_state` names.
+  Behaviour is unchanged.

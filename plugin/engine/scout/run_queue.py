@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import paths, run_state, safe_write
+from scout import run_id as run_ids
 
 QUEUE_FILENAME = "run-queue.json"
 QUEUE_LOCK_FILENAME = "run-queue.lock"
@@ -109,6 +110,7 @@ class Entry:
     event_path: str = ""  # a trigger run's event file (SCOUT_TRIGGER_EVENT_PATH)
     times: int = 1  # how many times a run of it has been queued
     folded: bool = False  # queued under its kind: one run of the kind stands in for the others (#218 enforce)
+    run_id: str = ""  # the id of the run that was queued (SCOUT_RUN_ID, #941); its expired or superseded row keeps it
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Entry | None:
@@ -126,7 +128,7 @@ def _valid(e: Entry) -> bool:
         return False
     if not isinstance(e.folded, bool) or (e.folded and e.kind not in FOLDED_KINDS):
         return False
-    strs = (e.kind, e.runner, e.mode, e.slot, e.trigger, e.log, e.trigger_id, e.event_path)
+    strs = (e.kind, e.runner, e.mode, e.slot, e.trigger, e.log, e.trigger_id, e.event_path, e.run_id)
     if not all(isinstance(s, str) for s in strs):
         return False
     return (
@@ -138,6 +140,7 @@ def _valid(e: Entry) -> bool:
         and (not e.trigger_id or bool(_NAME_RE.fullmatch(e.trigger_id)))
         and (not e.log or bool(_NAME_RE.fullmatch(e.log)))
         and (not e.event_path or Path(e.event_path).is_absolute())
+        and (not e.run_id or run_ids.valid(e.run_id))
     )
 
 
@@ -351,6 +354,7 @@ def add(
         trigger_id=trigger_id,
         event_path=_event_path(vault, env.get("SCOUT_TRIGGER_EVENT_PATH", "")),
         folded=folded,
+        run_id=run_ids.current(env) or "",
     )
     if kind is None or not _valid(entry):
         return AddResult(
@@ -496,7 +500,15 @@ def drain(
 def spawn_env(vault: Path, entry: Entry, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment a queued run starts with: the tick's, as for a slot, plus what makes it the same run."""
     env = dict(os.environ if base is None else base)
-    for name in ("SCOUT_TRIGGER_ID", "SCOUT_TRIGGER_EVENT_PATH", "SCOUT_QUEUED_SINCE", "SCOUT_MODE"):
+    # The run id too: the run started again is a run of its own, and whatever starts it gives it one (#941).
+    for name in (
+        "SCOUT_TRIGGER_ID",
+        "SCOUT_TRIGGER_EVENT_PATH",
+        "SCOUT_QUEUED_SINCE",
+        "SCOUT_MODE",
+        run_ids.ENV,
+        run_ids.FRESH_ENV,
+    ):
         env.pop(name, None)
     env["SCOUT_FORCE_MODE"] = entry.slot or entry.mode
     env["SCOUT_DATA_DIR"] = str(vault)
@@ -537,6 +549,8 @@ def record_row(vault: Path, entry: Entry, outcome: str, why: str, *, finished: i
         env["SCOUT_TRIGGER_ID"] = entry.trigger_id
     if finished is not None:
         env["SCOUT_FINISHED_AT"] = str(finished)
+    if entry.run_id:  # the row joins the queued run's own `queued` row and its run events
+        env[run_ids.ENV] = entry.run_id
     with contextlib.suppress(OSError):
         subprocess.Popen(
             [str(writer), "record", entry.mode, "0", str(entry.requested_at), str(log or ""), outcome],

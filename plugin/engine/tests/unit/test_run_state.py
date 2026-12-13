@@ -133,3 +133,27 @@ def test_every_caller_asks_run_state():
         assert "is_lock_held_by_live_pid" not in text, rel
         assert "run_state" in text, rel
     assert os.path.exists(root / "run_state.py")
+
+
+def test_a_starting_run_in_words():
+    assert run_state.RunState(starting="morning-briefing").describe() == "a morning-briefing run is starting"
+    assert run_state.RunState(starting="").describe() == "another run is starting"
+
+
+def test_the_process_table_names_a_live_pid_and_nothing_for_a_gone_one():
+    assert "python" in (run_state._process_command(os.getpid()) or "").lower()
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    assert run_state._process_command(proc.pid) is None
+    with patch("scout.run_state.subprocess.run", side_effect=OSError("no ps")):
+        assert run_state._process_command(os.getpid()) is None
+
+
+def test_unreadable_logs_and_rows_are_passed_over(vault, live_pid):
+    (vault / ".scout-logs" / "schedule-events-2026-12-08.jsonl").mkdir()  # can't be read as a file
+    _spawned(vault, live_pid)
+    with (vault / ".scout-logs" / "schedule-events-2026-12-09.jsonl").open("a", encoding="utf-8") as f:
+        f.write("not json\n")
+        f.write(json.dumps({"kind": "slot.fired", "ts": "2026-12-09T14:59:00Z", "payload": {}}) + "\n")
+    with patch("scout.run_state._process_command", return_value="/bin/bash run-scout.sh"):
+        assert run_state.run_state(vault, now=NOW).starting == "morning-briefing"

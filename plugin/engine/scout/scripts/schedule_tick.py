@@ -56,14 +56,15 @@ import subprocess
 import sys
 import time as _time
 import traceback
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, paths, run_queue, run_state, safe_write
+from scout import events, paths, run_queue, run_state, run_steps, safe_write
+from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
@@ -1103,7 +1104,9 @@ def _network_ready(
 # ----- runner spawn -------------------------------------------------------
 
 
-def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None) -> int:
+def _spawn_runner(
+    vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None, run_id: str | None = None
+) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
 
     ``trigger`` goes to the run as ``SCOUT_TRIGGER``, which the run ledger's
@@ -1116,6 +1119,9 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
     disk. We deliberately do NOT pre-check existence so that mocked
     Popen calls in tests still see the call.
 
+    ``run_id`` is the run's id (``SCOUT_RUN_ID``, #941), which the caller puts in its event too; one
+    is minted when it passes none.
+
     Raises ``ConfigError`` if ``slot.runtime == SlotRuntime.REMOTE`` — remote
     routine integration is reserved for a future plan and cannot be
     dispatched until that work lands.
@@ -1127,15 +1133,30 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
-    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger)
+    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger, run_id=run_id)
 
 
-def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | None = None) -> int:
-    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID."""
+def _spawn(
+    vault: Path,
+    runner: str,
+    mode: str,
+    *,
+    where: str,
+    trigger: str | None = None,
+    run_id: str | None = None,
+    base_env: Mapping[str, str] | None = None,
+) -> int:
+    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID.
+
+    The run gets its id in ``SCOUT_RUN_ID`` (``run_id``, else a new one) with ``SCOUT_RUN_ID_FRESH=1``, which
+    tells the runner it is its own (:mod:`scout.run_id`), and the start is the run's ``spawn`` step in
+    ``run-events.jsonl``. ``base_env`` is the environment to start from instead of the tick's own (a queued
+    run's, ``run_queue.spawn_env``).
+    """
     from scout.schedule import check_runner
 
     runner_path = vault / check_runner(runner, where)  # again: a Slot can be built in code
-    env = os.environ.copy()
+    env = dict(os.environ if base_env is None else base_env)
     env["SCOUT_FORCE_MODE"] = mode
     env["SCOUT_DATA_DIR"] = str(vault)
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
@@ -1143,15 +1164,19 @@ def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | No
     env["SCOUT_READER"] = "autonomous"
     if trigger is not None:
         env["SCOUT_TRIGGER"] = trigger
-    proc = subprocess.Popen(
-        [str(runner_path)],
-        cwd=str(vault),
-        env=env,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    rid = run_id if run_id is not None and run_ids.valid(run_id) else run_ids.mint()
+    env[run_ids.ENV] = rid
+    env[run_ids.FRESH_ENV] = "1"
+    with run_steps.step(vault, "spawn", run_id=rid, mode=mode):
+        proc = subprocess.Popen(
+            [str(runner_path)],
+            cwd=str(vault),
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     return proc.pid
 
 
@@ -1626,8 +1651,9 @@ def _do_tick(
         winner_slot = schedule[winner_key]
         winner_target = cand_index[winner_key].target
         winner_attempt = cand_index[winner_key].attempt
+        run_id = run_ids.mint()
         try:
-            pid = _spawn_runner(vault, winner_key, winner_slot)
+            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
@@ -1638,6 +1664,7 @@ def _do_tick(
                     "slot_type": winner_slot.type.value,
                     "target_local": winner_target.isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
+                    "run_id": run_id,
                 },
             )
             result.skipped.append({"slot_key": winner_key, "reason": "fire_failed"})
@@ -1664,6 +1691,7 @@ def _do_tick(
                     "target_utc": _target_utc_iso(winner_target),
                     "runner": winner_slot.runner,
                     "pid_spawned": pid,
+                    "run_id": run_id,
                     # Only when the slot is offered again: its earlier run for this target did not happen.
                     **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
                 },
@@ -1682,25 +1710,22 @@ def _do_tick(
 _QUEUE_SOURCE = "cli:schedule_tick"
 
 
-def _spawn_queued(vault: Path, entry: run_queue.Entry) -> int:
-    """Start a queued run's runner again, detached, as the same run (``run_queue.spawn_env``)."""
-    from scout.schedule import check_runner
-
-    script = check_runner(run_queue.RUNNER_SCRIPTS[entry.runner], f"queued {entry.kind} run")
-    proc = subprocess.Popen(
-        [str(vault / script)],
-        cwd=str(vault),
-        env=run_queue.spawn_env(vault, entry),
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+def _spawn_queued(vault: Path, entry: run_queue.Entry, run_id: str) -> int:
+    """Start a queued run's runner again, detached, with what made it that run (``run_queue.spawn_env``) and
+    ``run_id`` as its own id: as the tick starts a slot's runner (``_spawn``)."""
+    return _spawn(
+        vault,
+        run_queue.RUNNER_SCRIPTS[entry.runner],
+        entry.slot or entry.mode,
+        where=f"queued {entry.kind} run",
+        trigger=entry.trigger,
+        run_id=run_id,
+        base_env=run_queue.spawn_env(vault, entry),
     )
-    return proc.pid
 
 
 def _queue_payload(entry: run_queue.Entry) -> dict[str, Any]:
-    return {
+    payload = {
         "kind": entry.kind,
         "mode": entry.mode,
         "slot_key": entry.slot or entry.mode,
@@ -1708,6 +1733,9 @@ def _queue_payload(entry: run_queue.Entry) -> dict[str, Any]:
         "trigger": entry.trigger,
         "requested_utc": _utc_iso(_dt.datetime.fromtimestamp(entry.requested_at, _dt.UTC)),
     }
+    if entry.run_id:  # the run that was queued; a queued run started again gets its own id (`run_id`)
+        payload["queued_run_id"] = entry.run_id
+    return payload
 
 
 def _queued_slots(vault: Path, now: _dt.datetime) -> frozenset[str]:
@@ -1756,13 +1784,14 @@ def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Sch
     """Settle the run queue and, when ``may_start`` and no run is going or starting, start one queued run
     (``run_queue.drain``). Each start, expiry and supersession is an event; the last two also get the ledger row
     the run's lost wait would have had. Never raises: the queue must not stop the schedule."""
+    run_id = run_ids.mint()  # a drain starts one run at most
     try:
         drained = run_queue.drain(
             vault,
             now=now,
             busy=lambda: not may_start or _run_busy(vault, log_dir, now),
             ready=lambda: _network_ready(retries=2),
-            spawn=lambda entry: _spawn_queued(vault, entry),
+            spawn=lambda entry: _spawn_queued(vault, entry, run_id),
             outcomes=lambda: _run_outcomes(vault),
             schedule=schedule,
             wanted=_queue_wanted(vault, schedule),
@@ -1785,7 +1814,10 @@ def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Sch
     for entry, error in drained.failed:
         run_queue.record_row(vault, entry, "skipped_lock", f"its runner couldn't be started ({error})")
         _emit_event(
-            log_dir, kind="queue.fire_failed", source=_QUEUE_SOURCE, payload={**_queue_payload(entry), "error": error}
+            log_dir,
+            kind="queue.fire_failed",
+            source=_QUEUE_SOURCE,
+            payload={**_queue_payload(entry), "error": error, "run_id": run_id},
         )
     if drained.started is not None and drained.pid is not None:
         # `pid_spawned` and `runner` make it a starting run until it takes the lock (run_state.starting_run).
@@ -1793,7 +1825,7 @@ def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Sch
             log_dir,
             kind="queue.fired",
             source=_QUEUE_SOURCE,
-            payload={**_queue_payload(drained.started), "pid_spawned": drained.pid},
+            payload={**_queue_payload(drained.started), "pid_spawned": drained.pid, "run_id": run_id},
         )
 
 
@@ -1909,10 +1941,11 @@ def fire_now(slot_key: str) -> Event:
         # when the fire happened, and a manual fire has no scheduled target.
         target_local = now.isoformat()
         target_utc = _target_utc_iso(now)
+        run_id = run_ids.mint()
         try:
             # A person started it: the ledger says `trigger: manual` while the
             # slot names the schedule, so the app can mark it "Started by you".
-            pid = _spawn_runner(vault, slot_key, slot, trigger="manual")
+            pid = _spawn_runner(vault, slot_key, slot, trigger="manual", run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _emit_event(
                 log_dir,
@@ -1923,6 +1956,7 @@ def fire_now(slot_key: str) -> Event:
                     "slot_type": slot.type.value,
                     "target_local": target_local,
                     "error": f"{type(exc).__name__}: {exc}",
+                    "run_id": run_id,
                 },
             )
         # Snapshot the index BEFORE _record_fire so we don't lose entries:
@@ -1948,6 +1982,7 @@ def fire_now(slot_key: str) -> Event:
                 "target_utc": target_utc,
                 "runner": slot.runner,
                 "pid_spawned": pid,
+                "run_id": run_id,
                 "manual": True,
             },
         )
@@ -2036,8 +2071,9 @@ def run_once(kind: str) -> Event:
             return _run_once_refused(
                 log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
             )
+        run_id = run_ids.mint()
         try:
-            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual")
+            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual", run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _run_once_refused(
                 log_dir, kind, "spawn_failed", f"couldn't start {run.runner}: {type(exc).__name__}: {exc}"
@@ -2053,6 +2089,7 @@ def run_once(kind: str) -> Event:
                 "runner": run.runner,
                 "started_local": now.isoformat(),
                 "pid_spawned": pid,
+                "run_id": run_id,
                 "manual": True,
             },
         )

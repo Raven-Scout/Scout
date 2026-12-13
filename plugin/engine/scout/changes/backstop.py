@@ -42,13 +42,15 @@ a broker-less run that titles its commit like the owner's (``fix: typo``) is tak
 own limit. Without a ledger row a forged old committer date also hides a commit. The terms are a heuristic: a rule
 written outside every governance section in words the list doesn't know, or with look-alike letters, is not seen.
 :func:`unstaged` covers what no commit shows: a brain file edited and left uncommitted, or hidden from git with
-``skip-worktree`` or ``assume-unchanged``.
+``skip-worktree`` or ``assume-unchanged``, and a ``phases.local/`` rule git doesn't track: one never added (judged
+like an uncommitted edit) or one ``.gitignore`` keeps out of every commit (always listed).
 
 Never raises. A git failure is ``None`` (unknown), never "nothing found"."""
 
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -65,6 +67,20 @@ if TYPE_CHECKING:
 BRAIN_FILES = ("DREAMING.md", "RESEARCH.md", "RESPOND.md", "SKILL.md")
 CONFIG_FILE = "scout-config.yaml"
 PATHS = (*BRAIN_FILES, CONFIG_FILE)
+# The vault's own brain rules (#929): judged like a brain file, since an upgrade (a lane never judged) folds them
+# into one. Git pathspecs: the files above, and this folder in any case (a case-insensitive disk opens
+# PHASES.LOCAL/ as phases.local/, so a run could commit its rules under that spelling).
+OVERLAY_DIR = "phases.local"
+OVERLAY_PATHSPEC = f":(icase){OVERLAY_DIR}"
+PATHSPECS = (*PATHS, OVERLAY_PATHSPEC)
+
+
+def governed(path: str) -> bool:
+    """A path the backstop judges: a brain file, ``scout-config.yaml`` or a ``phases.local/`` rule."""
+    from scout.changes.scan import is_overlay_path
+
+    return path in PATHS or is_overlay_path(path)
+
 
 # Heading text (the `#`s and spacing stripped, placeholders rendered) → the surface it governs.
 SECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -243,6 +259,21 @@ def config_hits(before: str, after: str) -> set[str]:
     return {f"config:{key}" for key in CONFIG_KEYS if old.get(key) != new.get(key)}
 
 
+# What sits in phases.local/ but isn't a rule assembly reads: a nested repository, a folder, a note, a case variant.
+NOT_A_RULE = "overlay:not-a-rule"
+
+
+def commit_hits(path: str, before: str, after: str) -> set[str]:
+    """The markers a commit's change to ``path`` hits: :func:`file_hits`, and :data:`NOT_A_RULE` for anything in
+    ``phases.local/`` that isn't a rule assembly reads, whatever it holds (a gitlink has no text to compare)."""
+    from scout.changes.scan import is_overlay_path, is_rule_path
+
+    hits = file_hits(path, before, after)
+    if is_overlay_path(path) and not is_rule_path(path):
+        hits.add(NOT_A_RULE)
+    return hits
+
+
 def file_hits(path: str, before: str, after: str) -> set[str]:
     """The markers one file's change hits: :func:`config_hits` for ``scout-config.yaml``, else :func:`brain_hits`."""
     if before == after:
@@ -313,7 +344,7 @@ def _log_records(raw: str) -> dict[str, tuple[datetime, str, tuple[str, ...]]]:
             ts = datetime.fromisoformat(when)
         except ValueError:
             continue
-        files = tuple(sorted({p for p in rest.splitlines() if p in PATHS}))
+        files = tuple(sorted({p for p in rest.splitlines() if governed(p)}))
         if files:
             out[sha] = (ts, subject, files)
     return out
@@ -359,7 +390,7 @@ def bypasses(
     from scout.changes.commit_cache import MISSING
     from scout.changes.scan import _git, _Runs, derive, known_name_status, lane_of, name_statuses
 
-    raw = _git(vault, "log", *_LOG_ARGS, f"--since={since.isoformat()}", "--", *PATHS)
+    raw = _git(vault, "log", *_LOG_ARGS, f"--since={since.isoformat()}", "--", *PATHSPECS)
     if raw is None:
         return None
     records = _log_records(raw)
@@ -368,7 +399,14 @@ def bypasses(
     recorded = [sha for sha in runs.recent(since) if sha not in records]
     for k in range(0, len(recorded), 500):
         more = _git(
-            vault, "log", "--no-walk=unsorted", "--ignore-missing", *_LOG_ARGS, *recorded[k : k + 500], "--", *PATHS
+            vault,
+            "log",
+            "--no-walk=unsorted",
+            "--ignore-missing",
+            *_LOG_ARGS,
+            *recorded[k : k + 500],
+            "--",
+            *PATHSPECS,
         )
         if more is None:
             return None
@@ -405,7 +443,7 @@ def bypasses(
         if sha in known:
             by_path = known[sha]
         else:
-            by_path = {path: file_hits(path, blobs[f"{sha}^:{path}"], blobs[f"{sha}:{path}"]) for path in files}
+            by_path = {path: commit_hits(path, blobs[f"{sha}^:{path}"], blobs[f"{sha}:{path}"]) for path in files}
             if cache is not None:
                 cache.put("hits", _hits_key(sha, files), {path: sorted(found) for path, found in by_path.items()})
         if any(by_path.values()):
@@ -457,7 +495,10 @@ class Unstaged:
     """A governance file whose working copy is not what ``HEAD`` holds, or that git was told to stop watching."""
 
     path: str
-    flag: str | None  # "skip-worktree", "assume-unchanged", "not-a-file", or None for a plain uncommitted edit
+    # "skip-worktree", "assume-unchanged", "ignored" (a .gitignore'd local rule), "gitlink" (a nested repository
+    # committed in phases.local/), "not-a-rule" (something untracked in phases.local/ that isn't a rule: a nested
+    # repository, a note), "not-a-file", or None for a plain uncommitted edit (an untracked local rule is one)
+    flag: str | None
     reasons: tuple[str, ...]
 
 
@@ -467,20 +508,43 @@ _MAX_FILE = 4 * 1024 * 1024
 def unstaged(vault: Path) -> list[Unstaged] | None:
     """What no commit shows: each governance file git was told to ignore (``skip-worktree`` or ``assume-unchanged``,
     which hide an edit from ``git status`` and every commit while the next run still reads it), is no longer a plain
-    file, or has an uncommitted edit that hits a marker. An uncommitted edit that hits none is not listed: a run
-    mid-way through its work has those. None when git can't be read."""
+    file, or has an uncommitted edit that hits a marker. A ``phases.local/`` rule git doesn't track counts too:
+    assembly reads it all the same, so one never added is an uncommitted edit to nothing, and one ``.gitignore``
+    keeps out of every commit is hidden like ``skip-worktree``. An uncommitted edit that hits none is not listed: a
+    run mid-way through its work has those. None when git can't be read."""
     import stat as stat_
 
-    from scout.changes.scan import _decode, _git
+    from scout.changes.scan import _RULE_KINDS, _decode, _git, is_rule_path
 
-    listed = _git(vault, "ls-files", "-v", "--", *PATHS)
+    # Every path the pathspecs give is governed: the brain files, scout-config.yaml and all of phases.local/.
+    listed = _git(vault, "ls-files", "-z", "-v", "-s", "--", *PATHSPECS)
     if listed is None:
         return None
     flags: dict[str, str | None] = {}
-    for line in listed.splitlines():
-        tag, _, path = line.partition(" ")
-        if path in PATHS:
+    for entry in filter(None, listed.split("\0")):
+        head, _, path = entry.partition("\t")  # "<tag> <mode> <object> <stage>\t<path>"
+        tag, _, rest = head.partition(" ")
+        if rest.startswith("160000 "):
+            flags[path] = "gitlink"  # another repository's commit: git never shows what its files say
+        else:
             flags[path] = "skip-worktree" if tag.upper() == "S" else "assume-unchanged" if tag.islower() else None
+    # Untracked rules one by one, so each is judged by what it says; anything else in phases.local/ as git's
+    # --directory gives it, one entry per untracked folder (a nested repository is listed as its folder), so a
+    # tree of thousands of files is one item. A folder holding only rules is the rules' listing, not an item.
+    rule_specs = [f":(glob){OVERLAY_DIR}/{kind}/*.md" for kind in sorted(_RULE_KINDS)]
+    for extra, flag_ in (((), None), (("--ignored",), "ignored")):
+        others = ("ls-files", "-z", "--others", "--exclude-standard", *extra)
+        rules = _git(vault, *others, "--", *rule_specs)
+        loose = _git(vault, *others, "--directory", "--no-empty-directory", "--", OVERLAY_PATHSPEC)
+        if rules is None or loose is None:
+            return None
+        for path in filter(None, rules.split("\0")):
+            if is_rule_path(path):
+                flags[path] = flag_
+        for entry in filter(None, loose.split("\0")):
+            path = entry.rstrip("/")
+            if not (is_rule_path(path) or (entry.endswith("/") and _holds_only_rules(vault, path))):
+                flags[path] = flag_ or "not-a-rule"
     heads = _blobs(vault, [f"HEAD:{path}" for path in flags])
     if heads is None:
         return None
@@ -503,6 +567,27 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
     return out
 
 
+def _holds_only_rules(vault: Path, path: str) -> bool:
+    """Whether the untracked folder ``path`` is ``phases.local`` or one of its kind folders, spelled exactly, holding
+    nothing but rules assembly reads (and kind folders of them): then its rules are listed one by one already."""
+    from scout.changes.scan import _RULE_KINDS, is_rule_path
+
+    parts = path.split("/")
+    if parts[0] != OVERLAY_DIR or len(parts) > 2 or (len(parts) == 2 and parts[1] not in _RULE_KINDS):
+        return False
+    try:
+        with os.scandir(vault / path) as it:
+            for e in it:
+                rel = f"{path}/{e.name}"
+                if e.is_dir(follow_symlinks=False) and len(parts) == 1 and _holds_only_rules(vault, rel):
+                    continue
+                if not (is_rule_path(rel) and e.is_file(follow_symlinks=False)):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def reason_words(reason: str) -> str:
     """A reason in the owner's words, for the wrap, the app and a summary line. Never a file name or a raw key."""
     kind, _, what = reason.partition(":")
@@ -519,6 +604,7 @@ def reason_words(reason: str) -> str:
         "governance": "governance rules",
         "approval": "who approves what",
         "safety": "safety gates",
+        "not-a-rule": "what sits among its local rules",
     }.get(what, "its own rules")
 
 

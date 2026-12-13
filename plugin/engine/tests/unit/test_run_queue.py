@@ -246,6 +246,84 @@ def test_a_hand_edited_entry_is_never_started(vault):
     assert run_queue.read(vault) == {}
 
 
+def _written_entry(vault: Path) -> tuple[str, dict]:
+    _add(vault, SCOUT_RUN_ID="first-run-0001")
+    data = json.loads((vault / ".scout-state" / "run-queue.json").read_text(encoding="utf-8"))
+    ((key, entry),) = data["entries"].items()
+    return key, entry
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"requested_at": True},  # a bool is not a time
+        {"times": -1},
+        {"folded": "yes"},
+        {"kind": "manual", "folded": True},  # only a scheduled kind is ever folded
+        {"slot": 7},
+        {"_drop": "kind"},  # a field missing: no entry can be built, and that is no error
+    ],
+)
+def test_an_entry_out_of_the_shape_add_writes_is_dropped(vault, change):
+    key, entry = _written_entry(vault)
+    if "_drop" in change:
+        del entry[change["_drop"]]
+    else:
+        entry.update(change)
+    (vault / ".scout-state" / "run-queue.json").write_text(json.dumps({"entries": {key: entry}}), encoding="utf-8")
+    assert run_queue.read(vault) == {}
+
+
+def test_a_queue_file_without_an_entries_map_reads_empty(vault):
+    (vault / ".scout-state" / "run-queue.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+    assert run_queue.read(vault) == {}
+
+
+def test_the_same_run_queued_twice_is_one_entry_with_the_later_expiry(vault):
+    first = _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond")
+    again = _add(
+        vault,
+        runner="respond",
+        mode="respond",
+        now=NOW + dt.timedelta(minutes=5),
+        SCOUT_TRIGGER_ID="telegram-respond",
+    )
+    assert again.code == run_queue.ADD_QUEUED and again.message.startswith("already queued: this run")
+    assert len(run_queue.read(vault)) == 1
+    assert first.entry is not None and again.entry is not None
+    assert again.entry.expires_at >= first.entry.expires_at
+
+
+def test_ancestry_is_just_the_caller_when_ps_cannot_run():
+    with patch("scout.run_queue.subprocess.run", side_effect=OSError("no ps")):
+        assert run_queue._ancestors(4242) == {4242}
+
+
+def test_a_vault_without_the_ledger_writer_gets_only_the_log_line(vault):
+    _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond")
+    entry = _one(vault, "respond")
+    with patch("scout.run_queue.subprocess.Popen") as popen:
+        run_queue.record_row(vault, entry, "skipped_lock", "it expired")
+    popen.assert_not_called()
+    assert "Queued run not started: it expired" in (vault / ".scout-logs" / "respond-x.log").read_text(encoding="utf-8")
+
+
+def test_a_trigger_runs_row_names_its_trigger(vault):
+    writer = vault / "scripts" / "run-outcome.sh"
+    writer.parent.mkdir()
+    writer.write_text("#!/bin/bash\n", encoding="utf-8")
+    writer.chmod(0o755)
+    _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond", SCOUT_RUN_ID="first-run-0001")
+    with patch("scout.run_queue.subprocess.Popen") as popen:
+        run_queue.record_row(vault, _one(vault, "respond"), "skipped_redundant", "superseded")
+    env = popen.call_args.kwargs["env"]
+    assert (env["SCOUT_TRIGGER_ID"], env["SCOUT_RUN_ID"], env["SCOUT_TRIGGER"]) == (
+        "telegram-respond",
+        "first-run-0001",
+        "event",
+    )
+
+
 def test_kinds_of_run():
     """Only the slot's type, a one-off mode or the runner says what a run is; nothing is guessed from a name."""
     assert run_queue.kind_of("scout", "morning-briefing", "morning-briefing", WITH_REVIEW) == "briefing"
@@ -494,7 +572,14 @@ def test_the_started_run_is_the_same_run(vault):
     )
     entry = _one(vault, "respond")
 
-    env = run_queue.spawn_env(vault, entry, base={"PATH": "/usr/bin", "SCOUT_QUEUED_SINCE": "1", "SCOUT_MODE": "x"})
+    base = {
+        "PATH": "/usr/bin",
+        "SCOUT_QUEUED_SINCE": "1",
+        "SCOUT_MODE": "x",
+        "SCOUT_RUN_ID": "tick-own-run-1",
+        "SCOUT_RUN_ID_FRESH": "1",
+    }
+    env = run_queue.spawn_env(vault, entry, base=base)
 
     assert env["SCOUT_FORCE_MODE"] == "scout-respond"
     assert env["SCOUT_TRIGGER"] == "event"
@@ -503,6 +588,8 @@ def test_the_started_run_is_the_same_run(vault):
     assert env["SCOUT_QUEUED_SINCE"] == str(T0)
     assert env["SCOUT_READER"] == "autonomous"
     assert "SCOUT_MODE" not in env
+    # Whatever starts it gives it an id of its own (#941): none is passed on from the tick's environment.
+    assert "SCOUT_RUN_ID" not in env and "SCOUT_RUN_ID_FRESH" not in env
 
 
 # --- the tick: lose the wait -> queued -> fires -----------------------------------------------------------------
@@ -516,7 +603,8 @@ def _events(vault: Path) -> list[dict]:
 
 
 def test_the_tick_starts_a_queued_run_and_names_it_as_starting(vault, monkeypatch):
-    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly", SCOUT_TRIGGER="schedule")
+    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly", SCOUT_TRIGGER="schedule", SCOUT_RUN_ID="first-run-0001")
+    assert _one(vault, "dreaming").run_id == "first-run-0001"
     monkeypatch.setattr(schedule_tick, "_run_busy", lambda *_a: False)
     monkeypatch.setattr(schedule_tick, "_network_ready", lambda **_k: True)
 
@@ -529,13 +617,41 @@ def test_the_tick_starts_a_queued_run_and_names_it_as_starting(vault, monkeypatc
         )
 
     (call,) = popen.call_args_list
+    env = call.kwargs["env"]
     assert call.args[0] == [str(vault / "run-dreaming.sh")]
-    assert call.kwargs["env"]["SCOUT_FORCE_MODE"] == "dreaming-nightly"
+    assert env["SCOUT_FORCE_MODE"] == "dreaming-nightly"
+    assert env["SCOUT_TRIGGER"] == "schedule"
     assert call.kwargs["start_new_session"] is True
     (fired,) = [e for e in _events(vault) if e["kind"] == "queue.fired"]
     assert fired["payload"]["pid_spawned"] == 31337
     assert fired["payload"]["runner"] == "run-dreaming.sh"
+    # Started as the tick starts a slot (#941): an id of its own, kept by the runner, on the event and the
+    # `spawn` step; the event also names the run that was queued.
+    run_id = fired["payload"]["run_id"]
+    assert run_id != "first-run-0001"
+    assert (env["SCOUT_RUN_ID"], env["SCOUT_RUN_ID_FRESH"]) == (run_id, "1")
+    assert fired["payload"]["queued_run_id"] == "first-run-0001"
+    steps = [json.loads(line) for line in (vault / ".scout-logs" / "run-events.jsonl").read_text().splitlines()]
+    assert [(s["event"], s["step"], s["run_id"]) for s in steps] == [
+        ("start", "spawn", run_id),
+        ("end", "spawn", run_id),
+    ]
     assert run_queue.read(vault) == {}
+
+
+def test_a_hand_edited_run_id_is_never_started(vault):
+    _add(vault, SCOUT_RUN_ID="first-run-0001")
+    path = vault / ".scout-state" / "run-queue.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for entry in data["entries"].values():
+        entry["run_id"] = "../../etc"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert run_queue.read(vault) == {}
+
+
+def test_a_run_without_a_valid_id_is_queued_without_one(vault):
+    _add(vault, SCOUT_RUN_ID="no")
+    assert _one(vault, "dreaming").run_id == ""
 
 
 def test_a_tick_that_fired_a_slot_starts_no_queued_run(vault, monkeypatch):
@@ -554,12 +670,12 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
     writer = vault / "scripts" / "run-outcome.sh"
     writer.parent.mkdir()
     writer.write_text(
-        f'#!/bin/bash\nprintf "%s|%s|%s|%s\\n" "$*" "${{SCOUT_FORCE_MODE:-}}" "${{SCOUT_QUEUED_SINCE:-}}" '
-        f'"${{SCOUT_FINISHED_AT:-}}" >> "{calls}"\n',
+        f'#!/bin/bash\nprintf "%s|%s|%s|%s|%s\\n" "$*" "${{SCOUT_FORCE_MODE:-}}" "${{SCOUT_QUEUED_SINCE:-}}" '
+        f'"${{SCOUT_FINISHED_AT:-}}" "${{SCOUT_RUN_ID:-}}" >> "{calls}"\n',
         encoding="utf-8",
     )
     writer.chmod(0o755)
-    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly")
+    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly", SCOUT_RUN_ID="first-run-0001")
     monkeypatch.setattr(schedule_tick, "_run_busy", lambda *_a: True)
 
     # Noticed three days later (the Mac slept): the row still ends at the expiry, not at this tick.
@@ -575,7 +691,7 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
     while not calls.exists():
         assert time.monotonic() < deadline, "the ledger writer was never run"
         time.sleep(0.05)
-    args, slot, since, finished = calls.read_text(encoding="utf-8").strip().split("|")
+    args, slot, since, finished, run_id = calls.read_text(encoding="utf-8").strip().split("|")
     assert args.split() == [
         "record",
         "dreaming-manual",
@@ -586,10 +702,12 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
     ]
     assert (slot, since) == ("dreaming-nightly", str(T0))
     assert finished == str(T0 + int(run_queue.QUEUE_TTL.total_seconds()))
+    assert run_id == "first-run-0001"  # the row joins the run's own `queued` row
     assert "Queued run not started: it expired" in (vault / ".scout-logs" / "dreaming-x.log").read_text(
         encoding="utf-8"
     )
-    assert [e["kind"] for e in _events(vault)] == ["queue.expired"]
+    (expired,) = _events(vault)
+    assert expired["kind"] == "queue.expired" and expired["payload"]["queued_run_id"] == "first-run-0001"
     assert run_queue.read(vault) == {}
 
 
