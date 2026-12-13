@@ -441,6 +441,21 @@ def test_the_forms_an_earlier_rule_denies_stay_denied(home: Path, command: str) 
     assert _reaches_python(command), command
 
 
+# The same flows reading a knowledge-base note: the count, or a line used as code in arithmetic or eval (the
+# 50-run replay of #1017). Each reaches Python, whose KB read rule refuses the read itself.
+KB_READS = [
+    'n=$(grep -c "a\\.b\\\\s" knowledge-base/projects/p/n.md); echo $((n+1))',
+    "v=$(head -1 knowledge-base/projects/p/n.md); echo $((v))",
+    'v=$(head -1 knowledge-base/projects/p/n.md); eval "echo $v"',
+]
+
+
+@pytest.mark.parametrize("command", KB_READS)
+def test_a_count_or_value_read_from_the_kb_stays_denied(home: Path, command: str) -> None:
+    _denied(_run(home, command))
+    assert _reaches_python(command), command
+
+
 @pytest.mark.parametrize("command", FED_ENV)
 def test_env_fed_by_xargs_from_a_file_is_an_eval_sink_too(command: str) -> None:
     assert _escape(command) in _SINK_FORMS
@@ -487,6 +502,10 @@ ALLOWED = [
     'a=([2]=x); i=2; echo "${a[i]}"',
     'declare -A m=([key]=v); echo "${m[key]}"',
     'n=$(grep -c "^- \\[ \\]" docs/a.md); echo $((n + 1))',
+    # the 50-run replay of #1017: a double-quoted pattern with escaped characters, counted, then arithmetic (main's
+    # pattern word refused the backslash), and a single-quoted one whose count a test reads
+    'n=$(grep -c "a\\.b\\\\s" docs/a.md); echo $((n+1))',
+    "n=$(grep -c 'x\\.y' docs/a.md); [ $((n+1)) -gt 1 ] && echo ok",
     "n=$(grep -c -e '-x' docs/a.md); echo $((n + 1))",
     "n=$(grep -c -- '-x' docs/a.md); echo $((n + 1))",
     "v=docs; echo ${~v}/*.md",
