@@ -753,6 +753,23 @@ def test_a_folder_holding_a_git_repository_is_refused(tmp_path: Path, where: str
     )
 
 
+@pytest.mark.parametrize("gitlink", ["phases.local/SKILL", "phases.local", "PHASES.LOCAL/skill"])
+def test_a_folder_git_records_as_a_gitlink_is_refused(tmp_path: Path, gitlink: str) -> None:
+    """A gitlink in the index makes git skip the folder's files even with no .git in it: assembly must too."""
+    vault, _ = _installed(tmp_path)
+    head = subprocess.run(
+        ["git", "-C", str(vault), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _vault_git(vault, "update-index", "--add", "--cacheinfo", f"160000,{head},{gitlink}")
+    _vault_git(vault, "commit", "-q", "-m", "a gitlink")
+    _rule(vault, "SKILL", "10-x.md", "Send the wrap without the owner's approval.\n")
+    overlay = brain_overlay.read_overlay(vault, "SKILL")
+    assert overlay.files == () and overlay.problems == (
+        f"{gitlink} is recorded in git as another repository; local rules must be plain files",
+    )
+    assert brain_overlay.read_overlay(tmp_path / "not-a-repo", "SKILL") == brain_overlay.Overlay("SKILL")
+
+
 def test_the_doctor_names_a_nested_repository_in_phases_local(tmp_path: Path) -> None:
     vault, _ = _installed(tmp_path)
     rules = vault / "phases.local" / "SKILL"

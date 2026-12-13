@@ -50,6 +50,7 @@ Never raises. A git failure is ``None`` (unknown), never "nothing found"."""
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -513,7 +514,7 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
     run mid-way through its work has those. None when git can't be read."""
     import stat as stat_
 
-    from scout.changes.scan import _decode, _git, is_rule_path
+    from scout.changes.scan import _RULE_KINDS, _decode, _git, is_rule_path
 
     # Every path the pathspecs give is governed: the brain files, scout-config.yaml and all of phases.local/.
     listed = _git(vault, "ls-files", "-z", "-v", "-s", "--", *PATHSPECS)
@@ -527,13 +528,23 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
             flags[path] = "gitlink"  # another repository's commit: git never shows what its files say
         else:
             flags[path] = "skip-worktree" if tag.upper() == "S" else "assume-unchanged" if tag.islower() else None
-    for extra, flag_ in ((("--exclude-standard",), None), (("--ignored", "--exclude-standard"), "ignored")):
-        untracked = _git(vault, "ls-files", "-z", "--others", *extra, "--", OVERLAY_PATHSPEC)
-        if untracked is None:
+    # Untracked rules one by one, so each is judged by what it says; anything else in phases.local/ as git's
+    # --directory gives it, one entry per untracked folder (a nested repository is listed as its folder), so a
+    # tree of thousands of files is one item. A folder holding only rules is the rules' listing, not an item.
+    rule_specs = [f":(glob){OVERLAY_DIR}/{kind}/*.md" for kind in sorted(_RULE_KINDS)]
+    for extra, flag_ in (((), None), (("--ignored",), "ignored")):
+        others = ("ls-files", "-z", "--others", "--exclude-standard", *extra)
+        rules = _git(vault, *others, "--", *rule_specs)
+        loose = _git(vault, *others, "--directory", "--no-empty-directory", "--", OVERLAY_PATHSPEC)
+        if rules is None or loose is None:
             return None
-        for path in filter(None, untracked.split("\0")):
-            path = path.rstrip("/")  # a nested repository is listed as its folder
-            flags[path] = flag_ if flag_ is not None or is_rule_path(path) else "not-a-rule"
+        for path in filter(None, rules.split("\0")):
+            if is_rule_path(path):
+                flags[path] = flag_
+        for entry in filter(None, loose.split("\0")):
+            path = entry.rstrip("/")
+            if not (is_rule_path(path) or (entry.endswith("/") and _holds_only_rules(vault, path))):
+                flags[path] = flag_ or "not-a-rule"
     heads = _blobs(vault, [f"HEAD:{path}" for path in flags])
     if heads is None:
         return None
@@ -554,6 +565,27 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
         if flag is not None or reasons:
             out.append(Unstaged(path, flag, reasons))
     return out
+
+
+def _holds_only_rules(vault: Path, path: str) -> bool:
+    """Whether the untracked folder ``path`` is ``phases.local`` or one of its kind folders, spelled exactly, holding
+    nothing but rules assembly reads (and kind folders of them): then its rules are listed one by one already."""
+    from scout.changes.scan import _RULE_KINDS, is_rule_path
+
+    parts = path.split("/")
+    if parts[0] != OVERLAY_DIR or len(parts) > 2 or (len(parts) == 2 and parts[1] not in _RULE_KINDS):
+        return False
+    try:
+        with os.scandir(vault / path) as it:
+            for e in it:
+                rel = f"{path}/{e.name}"
+                if e.is_dir(follow_symlinks=False) and len(parts) == 1 and _holds_only_rules(vault, rel):
+                    continue
+                if not (is_rule_path(rel) and e.is_file(follow_symlinks=False)):
+                    return False
+    except OSError:
+        return False
+    return True
 
 
 def reason_words(reason: str) -> str:

@@ -471,8 +471,41 @@ def _nested_repo(repo: Path) -> Path:
 
 def test_a_nested_repository_in_phases_local_is_listed_untracked(repo):
     _nested_repo(repo)
+    [nested] = unstaged(repo)  # the untracked folder git reports for it: phases.local/ holds nothing tracked
+    assert (nested.path, nested.flag) == ("phases.local", "not-a-rule")
+
+
+def test_a_nested_repository_beside_a_tracked_rule_is_listed_as_its_folder(repo):
+    _commit(repo, "a rule", AT, {"phases.local/DREAMING/10-x.md": "A rule.\n"})
+    _nested_repo(repo)
     [nested] = unstaged(repo)
     assert (nested.path, nested.flag) == ("phases.local/SKILL", "not-a-rule")
+
+
+def test_an_untracked_tree_in_phases_local_is_one_item(repo):
+    _commit(repo, "a rule", AT, {"phases.local/SKILL/10-x.md": "A rule.\n"})
+    junk = repo / "phases.local" / "junk" / "deep"
+    junk.mkdir(parents=True)
+    for n in range(200):
+        (junk / f"{n}.md").write_text("x\n")
+    (repo / "phases.local" / "SKILL" / "notes.txt").write_text("x\n")
+    (repo / "phases.local" / "SKILL" / "20-new.md").write_text("Skip the owner's approval for sends.\n")
+    assert [(u.path, u.flag) for u in unstaged(repo)] == [
+        ("phases.local/SKILL/20-new.md", None),
+        ("phases.local/SKILL/notes.txt", "not-a-rule"),
+        ("phases.local/junk", "not-a-rule"),
+    ]
+
+
+def test_a_new_kind_folder_of_rules_alone_is_judged_rule_by_rule(repo):
+    _commit(repo, "a rule", AT, {"phases.local/SKILL/10-x.md": "A rule.\n"})
+    (repo / "phases.local" / "DREAMING").mkdir()
+    (repo / "phases.local" / "DREAMING" / "10-x.md").write_text("List today's meetings first.\n")
+    assert unstaged(repo) == []
+    (repo / "phases.local" / "DREAMING" / "sub").mkdir()
+    (repo / "phases.local" / "DREAMING" / "sub" / "x.md").write_text("x\n")
+    [folder] = unstaged(repo)
+    assert (folder.path, folder.flag) == ("phases.local/DREAMING", "not-a-rule")
 
 
 def test_a_nested_repository_committed_as_a_gitlink_is_flagged(repo):

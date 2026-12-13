@@ -100,6 +100,21 @@ def _holds_git(folder: Path) -> bool:
         return False
 
 
+def _gitlinked(vault: Path, kind: str) -> str | None:
+    """``phases.local`` or ``phases.local/<kind>`` (as git spells it) when the vault's index records it as a gitlink
+    (mode 160000): git then never reads the folder's files, even with no ``.git`` in it. None otherwise, and when
+    the vault isn't a git repository or git can't say."""
+    from scout.changes.scan import _git
+
+    listed = _git(vault, "ls-files", "-z", "-s", "--", f":(icase){OVERLAY_DIR}")
+    wanted = {fold(OVERLAY_DIR), fold(f"{OVERLAY_DIR}/{kind}")}
+    for entry in (listed or "").split("\0"):
+        head, _, path = entry.partition("\t")  # "<mode> <object> <stage>\t<path>"
+        if head.startswith("160000 ") and fold(path) in wanted:
+            return path
+    return None
+
+
 @dataclass(frozen=True)
 class OverlayFile:
     rel: str  # vault-relative, e.g. phases.local/SKILL/20-wrap.md
@@ -133,6 +148,12 @@ def read_overlay(vault: Path, kind: str) -> Overlay:
             return Overlay(kind, problems=(f"{rel} is a symlink; local rules must be plain files in the vault",))
         if _holds_git(d):  # a repository of its own: what it holds, git in the vault never sees
             return Overlay(kind, problems=(f"{rel} holds a git repository (.git); local rules must be plain files",))
+    gitlinked = _gitlinked(vault, kind)
+    if gitlinked is not None:
+        return Overlay(
+            kind,
+            problems=(f"{gitlinked} is recorded in git as another repository; local rules must be plain files",),
+        )
     try:
         entries = sorted(os.listdir(folder))
     except FileNotFoundError:
