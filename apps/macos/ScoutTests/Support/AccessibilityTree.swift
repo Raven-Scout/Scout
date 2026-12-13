@@ -116,7 +116,11 @@ enum AccessibilityTree {
         var previous = -1
         for _ in 0..<15 {
             let started = clock.now
-            out = await read(window)
+            switch await read(window) {
+            case .read(let nodes): out = nodes
+            case .noWindow: out = nil
+            case .timedOut: return []
+            }
             let took = clock.now - started
             let count = out?.count ?? -1
             if count > 1 && count == previous { break }
@@ -136,30 +140,108 @@ enum AccessibilityTree {
     /// A read that can't reach its window is a test issue: never answered
     /// from the in-process methods instead.
     fileprivate static func unreachable() -> [Node] {
-        Issue.record("AccessibilityTree couldn't reach its window through the AXUIElement API")
+        // A locked screen does this to every read: the app logs "Not vending
+        // elements because elementWindow(0) is lower than shield(2001)".
+        Issue.record("AccessibilityTree couldn't reach its window through the AXUIElement API (is the screen locked?)")
         return []
     }
 
-    /// Reads `window`'s content as an assistive client does; nil when the
-    /// client can't reach the window. A client only lists windows that are
-    /// ordered in, so the window is, for the read alone: behind every other
-    /// window, never key, so it covers no other test's window.
-    fileprivate static func read(_ window: NSWindow) async -> [Node]? {
+    fileprivate enum ReadOutcome {
+        case read([Node])
+        /// The client lists no window with the reader's identifier (yet).
+        case noWindow
+        /// The read didn't come back within `readLimit`; already recorded.
+        case timedOut
+    }
+
+    /// Reads `window`'s content as an assistive client does. A client only
+    /// lists windows that are ordered in, so the window is, for the read
+    /// alone: behind every other window, never key, so it covers no other
+    /// test's window.
+    ///
+    /// Reads take turns, and each runs on a thread of its own, off Swift's
+    /// cooperative pool: a read blocks its thread on the app's main thread
+    /// for every element. A read that hasn't come back within `readLimit`
+    /// is recorded as a test issue, with a `sample` of the process in the
+    /// log, and its thread is left behind: on CI a read once never came
+    /// back, and every read waiting behind it froze the test run until the
+    /// job's time limit, with nothing in the log to say where.
+    fileprivate static func read(_ window: NSWindow) async -> ReadOutcome {
+        await clientTurn.acquire()
+        defer { clientTurn.release() }
         let id = window.accessibilityIdentifier()
         let orderedIn = !window.isVisible
         if orderedIn { window.orderBack(nil) }
         defer { if orderedIn { window.orderOut(nil) } }
-        return await withCheckedContinuation { done in
-            client.async { done.resume(returning: remoteNodes(windowIdentifier: id)) }
+        let outcome: ReadOutcome = await withCheckedContinuation { done in
+            let once = OnceResume(done)
+            let thread = Thread {
+                let nodes = remoteNodes(windowIdentifier: id)
+                once.resume(nodes.map(ReadOutcome.read) ?? .noWindow)
+            }
+            thread.name = "AccessibilityTree read"
+            thread.start()
+            DispatchQueue.global().asyncAfter(deadline: .now() + readLimit) {
+                if once.resume(.timedOut) { logSample(reason: "read of \(id) didn't return in \(Int(readLimit)) s") }
+            }
+        }
+        if case .timedOut = outcome {
+            Issue.record("AccessibilityTree's read didn't return within \(Int(readLimit)) s; a sample of the process is in the log")
+        }
+        return outcome
+    }
+
+    /// Far longer than any read has taken, on a loaded CI runner included.
+    private nonisolated static let readLimit: TimeInterval = 30
+
+    /// One read at a time, across one-shot and live readers.
+    private static let clientTurn = AsyncTurn()
+
+    /// Resumes a continuation once, from whichever thread gets there first.
+    private final class OnceResume: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<ReadOutcome, Never>?
+        init(_ continuation: CheckedContinuation<ReadOutcome, Never>) { self.continuation = continuation }
+        /// Whether this call was the one that resumed it.
+        @discardableResult
+        func resume(_ outcome: ReadOutcome) -> Bool {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(returning: outcome)
+            return pending != nil
         }
     }
 
-    /// Where every read runs, one at a time. A read blocks its thread on the
-    /// app's main thread for each element, so it stays off Swift's
-    /// cooperative pool (a few threads on a CI runner, which parallel reads
-    /// could fill), and two reads never use the accessibility client at once.
-    /// With reads on the pool, CI's test run froze twice.
-    private static let client = DispatchQueue(label: "AccessibilityTree.client", qos: .userInitiated)
+    /// Writes a 2-second `sample` of this process to stderr, which the test
+    /// log shows, so a hung read says which thread it waits on and what the
+    /// main thread is doing. Once per process: one sample tells the story.
+    private nonisolated(unsafe) static var sampled = false
+    private nonisolated static let sampledLock = NSLock()
+    private nonisolated static func logSample(reason: String) {
+        sampledLock.lock()
+        let first = !sampled
+        sampled = true
+        sampledLock.unlock()
+        guard first else { return }
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AccessibilityTree-sample-\(getpid()).txt")
+        let sample = Process()
+        sample.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        sample.arguments = ["\(getpid())", "2", "-mayDie", "-file", file.path]
+        sample.standardOutput = FileHandle.nullDevice
+        sample.standardError = FileHandle.nullDevice
+        var text = "AccessibilityTree: \(reason).\n"
+        do {
+            try sample.run()
+            sample.waitUntilExit()
+            text += (try? String(contentsOf: file, encoding: .utf8)) ?? "(sample wrote nothing)\n"
+        } catch {
+            text += "(couldn't run sample: \(error))\n"
+        }
+        FileHandle.standardError.write(Data(text.utf8))
+    }
 
     /// The window's content as `AXUIElement` reads it, depth first, without
     /// the window's own title bar; nil when no window has the identifier.
@@ -277,10 +359,15 @@ final class LiveAccessibilityTree {
             let started = clock.now
             host.layoutSubtreeIfNeeded()
             host.display()
-            out = await AccessibilityTree.read(window)
+            let outcome = await AccessibilityTree.read(window)
             lastRead = clock.now - started
             AccessibilityTree.switchOff()
             KeyWindowGate.release()
+            switch outcome {
+            case .read(let nodes): out = nodes
+            case .noWindow: out = nil
+            case .timedOut: return []
+            }
             if let out, out.count > 1 && condition(out) { return out }
         } while clock.now < deadline
         return out ?? AccessibilityTree.unreachable()
@@ -288,6 +375,23 @@ final class LiveAccessibilityTree {
 
     func close() {
         window.contentView = nil
+    }
+}
+
+/// A first-come, first-served turn for main-actor callers that await
+/// between taking it and giving it back.
+@MainActor
+final class AsyncTurn {
+    private var held = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !held { held = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty { held = false } else { waiters.removeFirst().resume() }
     }
 }
 
