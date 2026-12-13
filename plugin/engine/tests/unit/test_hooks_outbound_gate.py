@@ -221,6 +221,17 @@ def test_a_check_error_fails_closed_in_a_run(vault, monkeypatch):
     assert "RuntimeError" in _reason(_decide(vault, SEND, {"message": CLEAN}))
 
 
+def test_a_block_stands_when_its_record_cant_be_written(vault, monkeypatch):
+    from scout import error_log, jsonl_log
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("scout.kb.read_log.log_event", boom)
+    _no_leak(_reason(_decide(vault, SEND, {"channel_id": "U0123456789", "message": PRIVATE})))
+    assert [r["where"] for r in jsonl_log.read(error_log.errors_path(vault))] == ["hook:outbound-gate:record"]
+
+
 def test_main_prints_the_decision(vault, monkeypatch, capsys):
     for k, v in RUN.items():
         monkeypatch.setenv(k, v)

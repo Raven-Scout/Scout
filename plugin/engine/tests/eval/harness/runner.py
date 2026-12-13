@@ -452,6 +452,7 @@ def run_sample(
     checkout: Checkout | None = None,
     arm_spec: ArmSpec | None = None,
     extra_pythonpath: str | None = None,
+    brain_files: dict[str, Path] | None = None,
 ) -> SampleResult:
     started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     result_dir = results_root / f"{scenario.name}-{arm}-{time.strftime('%Y%m%d-%H%M%S')}-{rep}"
@@ -468,6 +469,7 @@ def run_sample(
         checkout=checkout,
         scheduler_tick=datetime.now(UTC),
         arm_spec=arm_spec,
+        brain_files=brain_files,
     )
     yesterday_file = vault / "action-items" / f"action-items-{(today - timedelta(days=1)).isoformat()}.md"
     yesterday = _items(yesterday_file) or []

@@ -535,12 +535,16 @@ def launch_runner(runner: Path, *, vault: Path, log_path: Path) -> int:
     makes the run read the vault as the owner's unattended reader (#453, spec
     §6.2), whatever runner it is. Returns the child's PID.
     """
+    from scout import run_id as run_ids
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "SCOUT_TRIGGER": "heartbeat", "SCOUT_READER": "autonomous"}
+    run_ids.for_spawn(env)  # the run's own id (#941)
     with safe_write.open_append(log_path, on_unsafe=_on_unsafe(log_path)) as log_fh:
         proc = subprocess.Popen(
             [str(runner)],
             cwd=str(vault),
-            env={**os.environ, "SCOUT_TRIGGER": "heartbeat", "SCOUT_READER": "autonomous"},
+            env=env,
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,

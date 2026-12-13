@@ -378,7 +378,10 @@ def test_a_runner_that_overruns_is_killed_with_its_session_and_not_scored(
     monkeypatch.setenv("EVAL_FAKE_PIDFILE", str(tmp_path / "fake.pid"))
     result = run_sample(
         busy, today=_utc_today(), rep=1, model="sonnet", results_root=tmp_path / "r", real_claude=str(_fake(tmp_path)),
-        timeout_s=60, hook_grace_s=-30,  # a 30 s runner budget: slow CI pre-hooks finish first
+        # a 45 s runner budget: slow CI pre-hooks finish first (30 s flaked on loaded macOS runners). The
+        # harness kills at 45 s, before the runner's own 75 s timeout and long before the session's 120 s
+        # sleep ends, so the kill is still the harness's runner_timeout.
+        timeout_s=75, hook_grace_s=-30,
     )  # fmt: skip
     assert result.aborted is not None and result.aborted["reason"] == "runner_timeout"
     assert result.checks == ()
