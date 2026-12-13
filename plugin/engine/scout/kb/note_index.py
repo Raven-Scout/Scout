@@ -32,10 +32,11 @@ label, is ever given one. A narrowed reader's graph is never stored.
 writes it, so it is never in the vault, where a run could link, swap or plant the files it opens.
 It is ``~/.local/state/scout/scout-note-index/<key>.sqlite`` under the account's home (:func:`index_path`;
 the key is a hash of the vault's real path), a folder both of the run gate's layers protect
-(:data:`~scout.kb.hook_paths.NOTE_INDEX_NAME`). A run's own engine can't write it either: inside a
-sandboxed run every call answers uncached, as before the index. The folder and the file are opened
-without following a link and must be the owner's (the file with no other name), the file is 0600,
-and there is no WAL: SQLite opens a WAL's ``-wal`` and ``-shm`` by name at every statement.
+(:data:`~scout.kb.hook_paths.NOTE_INDEX_NAME`), the kernel's run profile denying its reads too. A run
+never uses it: in a scheduled run or a sandbox every call answers uncached, as before the index
+(:func:`in_a_run`). The folder and the file are opened without following a link and must be the
+owner's (the file with no other name), the file is 0600, and there is no WAL: SQLite opens a WAL's
+``-wal`` and ``-shm`` by name at every statement.
 
 **Freshness and failure.** Rows are refreshed on each query for the notes whose stat key changed, and
 dropped for notes that are gone. A note modified in the last two seconds is re-read on the next call
@@ -174,7 +175,9 @@ def _own(st: os.stat_result) -> bool:
 
 
 def _check_sides(folder: int, name: str) -> None:
-    """Raise :class:`Unavailable` unless each journal file beside the index (:data:`_SIDES`) is its own."""
+    """Raise :class:`Unavailable` unless each journal file beside the index (:data:`_SIDES`) that exists is its own
+    (:func:`_own`: a regular file, this user's, with no other name). Their mode isn't checked: SQLite makes a journal
+    with the database's own mode, and the folder is 0700."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     for side in (name + s for s in _SIDES):
         try:
@@ -193,10 +196,13 @@ def _check_sides(folder: int, name: str) -> None:
 def _connect(vault: Path) -> sqlite3.Connection:
     """An open connection to ``vault``'s index, of this schema version, made or emptied as needed.
 
-    The folder is the owner's own, reached without following a link (:func:`~scout.kb.owner_folder.open_owner_folder`),
-    so a run can't write in it; the file is opened through it, must be the index's own (:func:`_own`), and is
-    narrowed to 0600 before SQLite opens it by name. Once SQLite has, the name must still lead to the folder and
-    the file that were checked. Anything else is :class:`Unavailable`.
+    The folder is the owner's own, reached without following a link (:func:`~scout.kb.owner_folder.open_owner_folder`);
+    the file is opened through it, must be the index's own (:func:`_own`), and is narrowed to 0600 before SQLite
+    opens it by name. What binds SQLite's open to the checked file is the folder: no run can write in it (both run
+    gate layers protect it), so between the checks and the open only the owner's own processes can change a name,
+    and SQLite notices a database file renamed or replaced under an open connection. The check after the open is a
+    backstop: it catches a name pointed elsewhere and left there, not one pointed away and back. Anything that fails
+    is :class:`Unavailable`.
     """
     import sqlite3
 
@@ -264,6 +270,22 @@ def _opened(vault: Path) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
+def in_a_run(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this process may be a scheduled run's, which never uses the index: its environment says a run or
+    another reader (:func:`scout.kb.reader.is_scheduled`), or it runs in a sandbox. Then every call answers uncached
+    before it walks for labels, rather than learning it from the kernel's refusal (the run profile denies the
+    folder's reads and writes), and where there is no kernel sandbox (``SCOUT_RUN_SANDBOX=off``, Linux) a run's
+    engine doesn't write the owner's index.
+
+    Not the process-table half of :func:`scout.sandbox.broker.scheduled_caller`: it costs a ``ps`` on every call, a
+    third of what the index saves. What gets past this is a run that scrubbed its environment with no sandbox on,
+    which can rewrite the notes the index is derived from anyway."""
+    from scout.kb.reader import is_scheduled
+    from scout.sandbox.broker import _sandboxed
+
+    return is_scheduled(os.environ if env is None else env) or _sandboxed()
+
+
 def _with_index(vault: Path, what: str, run: Any) -> Any:
     """``run(connection)``, or None when the index can't answer.
 
@@ -273,6 +295,8 @@ def _with_index(vault: Path, what: str, run: Any) -> Any:
     """
     import sqlite3
 
+    if in_a_run():
+        return None
     rebuilt = False
     while True:
         try:
@@ -408,6 +432,8 @@ def backlinks(vault: Path, reader: str, rel: str) -> list[dict[str, Any]] | None
     """
     from scout.kb.read import all_labels, load_policy
 
+    if in_a_run():
+        return None  # before the label walk: the caller makes its own
     policy = load_policy(vault)
     stats: dict[str, os.stat_result] = {}
     labels = all_labels(vault, policy, stats=stats)
@@ -500,7 +526,7 @@ def load_graph_snapshot(
     ``listing`` is the KB's notes as this check walked them, for the load to use instead of walking
     again (``KnowledgeGraph(listing=...)``); None when it made no walk.
     """
-    if reader not in FULL_READERS:
+    if reader not in FULL_READERS or in_a_run():
         return None, None, None
     notes = _kb_notes(vault, kb, policy)
     try:

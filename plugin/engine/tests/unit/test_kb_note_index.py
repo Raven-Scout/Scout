@@ -361,6 +361,47 @@ def test_the_note_index_folder_is_protected_from_runs(vault: Path) -> None:
     assert hook_paths.protected_token(f"ln victim ~/.local/state/scout/{hook_paths.NOTE_INDEX_NAME}/x")
 
 
+@pytest.mark.parametrize(
+    ("variable", "value", "sandboxed"),
+    [("SCOUT_MODE", "consolidation", False), ("SCOUT_READER", "autonomous", False), (None, None, True)],
+    ids=["scheduled", "another-reader", "sandboxed"],
+)
+def test_a_run_never_opens_or_writes_the_index(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, variable: str | None, value: str | None, sandboxed: bool
+) -> None:
+    """Review of #1031: a run's engine answers uncached by its own check, not by the kernel's refusal, so with no
+    kernel sandbox it doesn't write the owner's index, and it never walks for labels it then throws away."""
+    from scout.kb import read
+    from scout.sandbox import broker
+
+    path = _clear_index(vault)
+    if variable is not None:
+        monkeypatch.setenv(variable, value or "")
+    monkeypatch.setattr(broker, "_sandboxed", lambda: sandboxed)
+    walks: list[Path] = []
+    real = read.all_labels
+    monkeypatch.setattr(read, "all_labels", lambda v, *a, **k: walks.append(v) or real(v, *a, **k))
+    assert note_index.in_a_run()
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    assert walks == []
+    monkeypatch.setattr(note_index, "_kb_notes", lambda *a: pytest.fail("walked for a graph snapshot"))
+    for _ in range(3):
+        assert _load(vault)[1] == "loaded"
+    # And whatever asks the index directly (a stored graph's save) never opens it.
+    assert note_index._with_index(vault.resolve(), "x", lambda con: pytest.fail("opened the index")) is None
+    assert not list(path.parent.iterdir())
+
+
+def test_the_owner_is_not_taken_for_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.sandbox import broker
+
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+    monkeypatch.delenv("SCOUT_READER", raising=False)
+    monkeypatch.setattr(broker, "_sandboxed", lambda: False)
+    assert not note_index.in_a_run()
+    assert note_index.in_a_run({"SCOUT_MODE": "dream"})
+
+
 def _falls_back_uncached(vault: Path) -> None:
     assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
     rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
