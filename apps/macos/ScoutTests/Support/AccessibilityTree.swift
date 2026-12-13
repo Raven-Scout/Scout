@@ -103,7 +103,7 @@ enum AccessibilityTree {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
         let window = makeWindow(for: host)
-        defer { window.orderOut(nil); window.contentView = nil }
+        defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         host.display()
         var out: [Node]?
@@ -111,7 +111,12 @@ enum AccessibilityTree {
         // container); stop once two reads in a row agree.
         var previous = -1
         for _ in 0..<15 {
+            // A remote read is an assistive client talking to the app, which
+            // moved Tab in `FocusContainerWindowTests` like the switch does:
+            // it takes a key-window turn, as a live read does.
+            await KeyWindowGate.acquire()
             out = await read(window)
+            KeyWindowGate.release()
             let count = out?.count ?? -1
             if count > 1 && count == previous { break }
             previous = count
@@ -130,12 +135,18 @@ enum AccessibilityTree {
     }
 
     /// Reads `window`'s content as an assistive client does; nil when the
-    /// client can't reach the window. The window is ordered in (never made
-    /// key) if the client can't see it yet: only windows on screen are listed.
+    /// client can't reach the window. A client only lists windows that are
+    /// ordered in, so the window is, for the read alone: behind every other
+    /// window and below their level, never key, so it covers no other
+    /// test's window.
     fileprivate static func read(_ window: NSWindow) async -> [Node]? {
         let id = window.accessibilityIdentifier()
-        if let nodes = await Task.detached(operation: { remoteNodes(windowIdentifier: id) }).value { return nodes }
-        if !window.isVisible { window.orderFrontRegardless() }
+        let orderedIn = !window.isVisible
+        if orderedIn {
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+            window.orderBack(nil)
+        }
+        defer { if orderedIn { window.orderOut(nil) } }
         return await Task.detached(operation: { remoteNodes(windowIdentifier: id) }).value
     }
 
@@ -265,7 +276,6 @@ final class LiveAccessibilityTree {
     }
 
     func close() {
-        window.orderOut(nil)
         window.contentView = nil
     }
 }

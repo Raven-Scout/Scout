@@ -16,7 +16,8 @@ struct IconMenuAccessibilityTests {
             task: SmokeFixtures.task(), kind: .urgent, displayedDate: SmokeFixtures.day,
             scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), onOp: { _ in })
         let nodes = await AccessibilityTree.nodes(of: view, size: CGSize(width: 700, height: 120))
-        let menus = nodes.filter { $0.role == "AXMenuButton" }.map(\.label)
+        // A menu button on macOS 26 and 27, a pop-up button on macOS 15.
+        let menus = nodes.filter { ["AXMenuButton", "AXPopUpButton"].contains($0.role) }.map(\.label)
         #expect(menus.contains("More ways to launch in Claude"), "\(nodes)")
         #expect(menus.contains("Copy format"), "\(nodes)")
         #expect(!menus.contains { $0.localizedCaseInsensitiveContains("down") }, "\(nodes)")
