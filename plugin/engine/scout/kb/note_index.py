@@ -21,11 +21,14 @@ notes that changed since the last one.
   the schema's bytes, the privacy policy, and the engine's version. It is stored by the second load
   in a row that sees the same inputs, so a vault edited between every call never pays to store one.
 
-**Privacy.** Labels are not stored here: every query takes them from
+**Privacy.** The link tables store no labels: every backlinks query takes them from
 :func:`~scout.kb.read.all_labels` (the privacy index), exactly as the uncached path does, and filters
-sources, targets and candidate notes by what the reader sees. A narrowed reader's graph is never
-stored. The file holds private notes' link targets and frontmatter, so it is created owner-only and
-never through a symlink; ``.scout-cache/`` is local-only plumbing and gitignored in vaults.
+sources, targets and candidate notes by what the reader sees. A stored graph does keep each entity's
+``_label`` as its load computed it; the fingerprint covers what that label is derived from (the
+notes' stat keys, the policy, the classifier's version), and only a full reader, who sees every
+label, is ever given one. A narrowed reader's graph is never stored. The file holds private notes'
+link targets and frontmatter, so it is created owner-only and never opened through a symlink or a
+hard link; ``.scout-cache/`` is local-only plumbing and gitignored in vaults.
 
 **Freshness and failure.** Rows are refreshed on each query for the notes whose stat key changed, and
 dropped for notes that are gone. A note modified in the last two seconds is re-read on the next call
@@ -43,6 +46,7 @@ import functools
 import hashlib
 import json
 import os
+import stat
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -98,7 +102,7 @@ StatKey = tuple[int, int, int, int]
 
 
 class Unavailable(Exception):
-    """The index can't be used for this call (busy, unwritable, a symlink in the way): compute uncached."""
+    """The index can't be used for this call (busy, unwritable, a link in the way): compute uncached."""
 
 
 def index_path(vault: Path) -> Path:
@@ -137,8 +141,39 @@ def _remove(path: Path) -> bool:
     return True
 
 
+def _own(st: os.stat_result) -> bool:
+    """Whether a file is the index's alone: a regular file, this user's, with no other name.
+
+    A hard link is not a symlink: ``O_NOFOLLOW`` lets it through. Through one, the index's chmod,
+    writes and schema rebuild would land on another file of the user's (a script, a config,
+    another database) and copy private rows to a path nothing watches.
+    """
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+
+
+def _check_sides(side: Sequence[Path]) -> None:
+    """Raise :class:`Unavailable` unless each existing -wal/-shm file is the index's own."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    for p in side:
+        try:
+            if not _own(os.lstat(p)):  # a symlink, FIFO or folder is never opened
+                raise Unavailable("not the index's own file")
+            fd = os.open(p, os.O_RDONLY | nofollow)
+        except FileNotFoundError:
+            continue
+        try:
+            if not _own(os.fstat(fd)):
+                raise Unavailable("not the index's own file")
+        finally:
+            os.close(fd)
+
+
 def _connect(path: Path) -> sqlite3.Connection:
-    """An open connection to an index of this schema version, made or emptied as needed."""
+    """An open connection to an index of this schema version, made or emptied as needed.
+
+    The file and its -wal and -shm are checked to be the index's own (:func:`_own`) before SQLite
+    opens them, and the file again once it has: anything else is :class:`Unavailable`.
+    """
     import sqlite3
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -147,12 +182,24 @@ def _connect(path: Path) -> sqlite3.Connection:
         raise Unavailable("symlink")
     # Owner-only from the start (private notes' links and frontmatter); never through a symlink.
     # SQLite gives the -wal and -shm files the database's permissions.
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
     try:
+        held = os.fstat(fd)
+        if not _own(held):
+            raise Unavailable("not the index's own file")
         os.fchmod(fd, 0o600)  # an index made before this rule, or by another umask, is narrowed too
+        _check_sides(side)
+        con = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+        try:
+            # The name may have been pointed elsewhere between the check and SQLite's open.
+            now = os.lstat(path)
+            if (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino) or not _own(now):
+                raise Unavailable("the index was replaced")
+        except BaseException:
+            con.close()
+            raise
     finally:
         os.close(fd)
-    con = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     try:
         con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         con.execute("PRAGMA journal_mode = WAL")
@@ -463,7 +510,7 @@ def load_graph_snapshot(
         return None, store, listing
     try:
         graph = _restore(data, given, reader, kb, schema)
-    except (ValueError, TypeError, KeyError):
+    except Exception:  # RecursionError and AttributeError included
         return None, store, listing  # written by a broken build: replaced once this load is stored
     timing.note(graph="snapshot")
     return graph, None, None

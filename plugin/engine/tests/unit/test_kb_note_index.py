@@ -353,6 +353,113 @@ def test_the_index_is_owner_only_and_never_written_through_a_symlink(vault: Path
     assert rows == _uncached(vault, OWNER, "knowledge-base/people/priya.md")
 
 
+def _falls_back_uncached(vault: Path) -> None:
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+    assert rows == _uncached(vault, OWNER, "knowledge-base/people/priya.md") and rows
+
+
+def _clear_index(vault: Path) -> Path:
+    path = note_index.index_path(vault.resolve())
+    path.parent.mkdir(exist_ok=True)
+    for p in path.parent.glob(note_index.FILENAME + "*"):
+        p.unlink()
+    return path
+
+
+def test_a_script_hard_linked_at_the_index_keeps_its_mode_and_bytes(vault: Path, tmp_path: Path) -> None:
+    script = tmp_path / "tool.sh"
+    script.write_bytes(b"#!/bin/sh\necho hi\n")
+    script.chmod(0o755)
+    os.link(script, _clear_index(vault))
+    _falls_back_uncached(vault)
+    assert script.stat().st_mode & 0o777 == 0o755
+    assert script.read_bytes() == b"#!/bin/sh\necho hi\n"
+
+
+def test_an_empty_file_hard_linked_at_the_index_gets_no_rows(vault: Path, tmp_path: Path) -> None:
+    empty = tmp_path / "notes.txt"
+    empty.write_bytes(b"")
+    os.link(empty, _clear_index(vault))
+    _falls_back_uncached(vault)
+    assert empty.read_bytes() == b""
+
+
+def test_another_database_hard_linked_at_the_index_keeps_its_tables(vault: Path, tmp_path: Path) -> None:
+    other = tmp_path / "app.sqlite"
+    con = sqlite3.connect(other)
+    con.execute("CREATE TABLE things (name TEXT)")
+    con.execute("INSERT INTO things VALUES ('kept')")
+    con.commit()
+    con.close()
+    os.link(other, _clear_index(vault))
+    _falls_back_uncached(vault)
+    con = sqlite3.connect(other)
+    try:
+        assert con.execute("SELECT name FROM things").fetchall() == [("kept",)]
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+def test_a_file_hard_linked_at_the_wal_or_shm_is_left_alone(vault: Path, tmp_path: Path, suffix: str) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    for side in path.parent.glob(note_index.FILENAME + "-*"):
+        side.unlink()
+    config = tmp_path / "settings.conf"
+    config.write_bytes(b"key = value\n" * 10)
+    os.link(config, path.with_name(path.name + suffix))
+    _falls_back_uncached(vault)
+    assert config.read_bytes() == b"key = value\n" * 10
+
+
+def test_a_wal_linked_after_its_check_is_caught_by_the_open(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    for side in path.parent.glob(note_index.FILENAME + "-*"):
+        side.unlink()
+    config = tmp_path / "settings.conf"
+    config.write_bytes(b"key = value\n")
+    wal = path.with_name(path.name + "-wal")
+    os.link(config, wal)
+    real_lstat = os.lstat
+
+    def before_the_link(p: Any) -> os.stat_result:
+        return real_lstat(path) if str(p) == str(wal) else real_lstat(p)
+
+    monkeypatch.setattr(os, "lstat", before_the_link)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    monkeypatch.undo()
+    assert config.read_bytes() == b"key = value\n"
+
+
+def test_a_fifo_at_the_wal_is_never_opened(vault: Path) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    for side in path.parent.glob(note_index.FILENAME + "-*"):
+        side.unlink()
+    os.mkfifo(path.with_name(path.name + "-wal"))
+    _falls_back_uncached(vault)
+
+
+def test_an_index_swapped_after_its_check_is_not_used(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    real = note_index._check_sides
+
+    def swap(side: Any) -> None:
+        real(side)
+        swapped = path.with_name("swapped")
+        swapped.write_bytes(path.read_bytes())
+        os.replace(swapped, path)
+
+    monkeypatch.setattr(note_index, "_check_sides", swap)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+
+
 def test_an_unwritable_cache_folder_falls_back(vault: Path) -> None:
     (vault / ".scout-cache").write_text("a file where the folder should be", encoding="utf-8")
     assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
@@ -534,11 +641,19 @@ def test_a_graph_without_an_exact_stored_form_is_loaded_each_time(vault: Path) -
         assert _load(vault)[1] == "loaded"
 
 
-def test_a_broken_snapshot_is_replaced(vault: Path) -> None:
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '{"entities": [], "relationships": [], "parse_errors": []}',
+        '{"entities": {"X": 1}, "relationships": [], "parse_errors": []}',
+        '{"entities": ' + "[" * 100_000 + "]" * 100_000 + ', "relationships": [], "parse_errors": []}',
+    ],
+    ids=["not-a-dict", "entity-not-a-dict", "deeply-nested"],
+)
+def test_a_broken_snapshot_is_replaced(vault: Path, broken: str) -> None:
     first, _ = _load(vault)
     _load(vault)
     with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
-        broken = '{"entities": [], "relationships": [], "parse_errors": []}'
         con.execute("UPDATE graphs SET data = ? WHERE name = 'full'", (broken,))
     graph, how = _load(vault)
     assert how == "loaded" and _graph_state(graph) == _graph_state(first)
