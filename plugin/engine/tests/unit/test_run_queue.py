@@ -29,6 +29,25 @@ SCHEDULE = load_default_schedule()
 WITH_REVIEW = {**dict(SCHEDULE.items()), "weekly-review": SimpleNamespace(type=SlotType.MANUAL, missed_window_hours=4)}
 
 
+_HOST_ZONE = run_queue._local_tz  # the real one, before the fixture below pins it
+
+
+def test_the_host_zone_is_the_ticks_own():
+    with patch("scout.scripts.schedule_tick._now", return_value=NOW.astimezone(dt.timezone(dt.timedelta(hours=9)))):
+        assert _HOST_ZONE().utcoffset(None) == dt.timedelta(hours=9)
+    with patch("scout.scripts.schedule_tick._now", return_value=NOW.replace(tzinfo=None)):
+        assert _HOST_ZONE() is dt.UTC
+
+
+@pytest.fixture(autouse=True)
+def _local_zone(monkeypatch):
+    """A slot's missed window is read in the host's zone (``run_queue._local_tz``). Pinned, so NOW (15:00 UTC) is
+    10:00 in New York on every host: inside midday-consolidation's window, wherever CI runs."""
+    from zoneinfo import ZoneInfo
+
+    monkeypatch.setattr(run_queue, "_local_tz", lambda: ZoneInfo("America/New_York"))
+
+
 @pytest.fixture
 def vault(tmp_path: Path) -> Path:
     v = tmp_path / "Scout"
@@ -292,6 +311,74 @@ def test_the_same_run_queued_twice_is_one_entry_with_the_later_expiry(vault):
     assert len(run_queue.read(vault)) == 1
     assert first.entry is not None and again.entry is not None
     assert again.entry.expires_at >= first.entry.expires_at
+
+
+def test_two_runs_of_one_mode_that_asked_in_the_same_second_are_two_entries(vault):
+    first = _add(vault, runner="scout", mode="weekly-review", SCOUT_RUN_ID="first-run-0001")
+    second = _add(vault, runner="scout", mode="weekly-review", SCOUT_RUN_ID="second-run-0002")
+    again = _add(vault, runner="scout", mode="weekly-review", SCOUT_RUN_ID="second-run-0002")
+
+    assert (first.code, second.code) == (run_queue.ADD_QUEUED, run_queue.ADD_QUEUED)
+    assert second.message.startswith("queued:")
+    assert again.message.startswith("already queued: this run")
+    assert sorted(e.run_id for e in run_queue.read(vault).values()) == ["first-run-0001", "second-run-0002"]
+
+
+def test_cli_add_queues_the_run_and_exits_with_the_queue_code(vault, monkeypatch):
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    monkeypatch.setattr(run_queue, "_ancestors", lambda pid: {pid})
+    monkeypatch.setenv("SCOUT_RUN_ID", "first-run-0001")
+    for name in ("SCOUT_FORCE_MODE", "SCOUT_TRIGGER", "SCOUT_TRIGGER_ID", "SCOUT_QUEUED_SINCE", "SCOUT_REDUNDANT_WAIT"):
+        monkeypatch.delenv(name, raising=False)
+    args = ["run-queue", "add", "--vault", str(vault), "--runner", "dreaming", "--mode", "dreaming-manual"]
+    args += ["--run-start", str(int(time.time())), "--log", "dreaming-x.log"]
+
+    queued = CliRunner().invoke(app, args)
+    redundant = CliRunner().invoke(app, args)
+    with patch("scout.scripts.schedule_tick._load_or_default", side_effect=RuntimeError("unreadable")):
+        unknown = CliRunner().invoke(
+            app, ["run-queue", "add", "--vault", str(vault), "--runner", "nope", "--mode", "x", "--run-start", "1"]
+        )
+
+    assert (queued.exit_code, redundant.exit_code, unknown.exit_code) == (0, 4, 3)
+    assert queued.output.startswith("queued:") and "not queued" in unknown.output
+    assert _one(vault, "dreaming").run_id == "first-run-0001"
+
+
+def test_cli_list_shows_the_queue_in_order_as_text_and_json(vault, monkeypatch):
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    assert CliRunner().invoke(app, ["run-queue", "list"]).output == "No run is queued.\n"
+    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly")
+    _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond")
+
+    text = CliRunner().invoke(app, ["run-queue", "list"]).output.splitlines()
+    as_json = json.loads(CliRunner().invoke(app, ["run-queue", "list", "--json"]).output)
+
+    assert [line.split(":")[0] for line in text] == ["respond", "dreaming"]
+    assert text[0].startswith("respond: respond (event), asked for at ")
+    assert [e["kind"] for e in as_json["entries"]] == ["respond", "dreaming"]
+
+
+def test_explain_lists_the_queued_runs(vault, monkeypatch):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    monkeypatch.setattr(schedule_tick, "_SCHEDULE_CACHE", None)
+    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly")
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=NOW),
+        patch("scout.scripts.schedule_tick._network_ready", side_effect=AssertionError("probed")),
+        patch("scout.scripts.schedule_tick.subprocess.Popen", side_effect=AssertionError("spawned")),
+    ):
+        text = schedule_tick.explain()
+    (line,) = [line for line in text.splitlines() if line.startswith("Queued:")]
+    assert line.startswith("Queued: a dreaming run (dreaming-manual) that lost its wait for the lock, asked for at ")
+    assert "it starts on a tick once no run is going, until " in line
 
 
 def test_ancestry_is_just_the_caller_when_ps_cannot_run():

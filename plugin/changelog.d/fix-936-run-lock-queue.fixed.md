@@ -10,9 +10,9 @@
     for dreaming and research), a second run of a scheduled kind that is already queued records
     `skipped_redundant`, and a queued run is dropped as `skipped_redundant` when a run of its kind finishes ok
     while it waits. Under `warn` or `off` (the default for briefings, consolidations and replies) every run is
-    queued as itself, as #218 runs them. A run's kind comes from its slot's type in the schedule or a one-off
-    mode: a `manual` slot such as a weekly review, or an event trigger's skill, is never taken for a
-    consolidation. At most 16 runs wait.
+    queued as itself (two runs of one mode that ask in the same second are two runs), as #218 runs them. A
+    run's kind comes from its slot's type in the schedule or a one-off mode: a `manual` slot such as a weekly
+    review, or an event trigger's skill, is never taken for a consolidation. At most 16 runs wait.
   - **Expiry.** A queued run expires two hours after it first asked for the lock. A scheduled run also expires
     when its slot's missed window closes, and a reply after 50 minutes, before the Telegram source sends its
     messages to a new reply run. An expired run records `skipped_lock` at its expiry, as a lost wait did
@@ -23,7 +23,8 @@
     `queued_run_id`. The runner's call to `run-queue add` is a `queue` step in `run-events.jsonl`.
   - The tick starts one queued run per tick: replies first, then the schedule's order. A `queued` row with no
     queue entry behind it counts as `skipped_lock` for the slot's re-offer.
-  - Run health's lock warning (`lock.skips`) counts `queued` rows as well as `skipped_lock`.
+  - Run health's lock warning (`lock.skips`) counts `queued` rows as well as `skipped_lock`, one count per run: a
+    queued run that expired leaves both rows, with one run id.
   - `scoutctl run-queue list` shows the queue, and `scoutctl schedule tick --explain` lists it.
   - The queue file and its lock are protected from runs and kept out of git (`templates/.gitignore.tmpl`).
     `run-queue add` refuses a caller that is part of the run holding the lock.

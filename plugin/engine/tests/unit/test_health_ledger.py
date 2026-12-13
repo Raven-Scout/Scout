@@ -311,6 +311,23 @@ def test_queued_runs_count_toward_the_lock_warning(tmp_path):
     assert report.findings[0].summary.startswith("3 runs waited out the vault lock")
 
 
+def test_a_queued_run_that_expired_counts_once_toward_the_lock_warning(tmp_path):
+    """One lost run leaves a `queued` row and, when it expires, a `skipped_lock` row with the same run id."""
+    v = _vault(tmp_path)
+    rows = [
+        _row(NOW - timedelta(hours=5), outcome="queued", run_id="run-aaaa-0001"),
+        _row(NOW - timedelta(hours=3), outcome="skipped_lock", run_id="run-aaaa-0001"),
+        _row(NOW - timedelta(hours=2), outcome="queued", run_id="run-bbbb-0002"),
+        _row(NOW - timedelta(hours=1), outcome="skipped_lock", run_id="run-bbbb-0002"),
+    ]
+    _ledger(v, rows)
+    assert health.evaluate(v, now=NOW).severity == "green"  # two runs, not four
+    _ledger(v, [*rows, _row(NOW - timedelta(minutes=30), outcome="skipped_lock")])  # an older runner's row: no id
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"lock.skips": "yellow"}
+    assert report.findings[0].summary.startswith("3 runs waited out the vault lock")
+
+
 def test_two_lock_skips_are_fine(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=h), outcome="skipped_lock") for h in (30, 10, 1)])

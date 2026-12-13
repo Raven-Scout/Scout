@@ -22,6 +22,7 @@ from itertools import takewhile
 from pathlib import Path
 
 from scout import health_groups, run_state
+from scout import run_id as run_ids
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
@@ -233,6 +234,9 @@ class OutcomeRow:
     # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
     # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
     skip_reason: str | None = None
+    # The run's id (SCOUT_RUN_ID, #941): a queued run's `queued` row and its expired row share one. None for rows
+    # from older runners.
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -382,6 +386,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=_member(obj.get("runner"), _RUNNERS),
         trigger=_member(obj.get("trigger"), _TRIGGERS),
+        run_id=str(obj["run_id"]) if run_ids.valid(obj.get("run_id")) else None,
         sign_in=_member(obj.get("sign_in"), _SIGN_INS),
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
@@ -977,7 +982,9 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(unbrokered_attribution_findings(vault=vault, now=now))
     findings.extend(shallow_vault_findings(vault=vault))
     # A lost wait is queued now (#936): a wedged holder shows as `queued` rows, then `skipped_lock` when they expire.
-    lock_skips = [r for r in rows if r.outcome in ("skipped_lock", "queued") and r.finished_at >= cutoff]
+    # One run, one count: a queued run that expired has both rows, with the same run id.
+    waited = [r for r in rows if r.outcome in ("skipped_lock", "queued") and r.finished_at >= cutoff]
+    lock_skips = list({(r.run_id or f"row-{i}"): r for i, r in enumerate(waited)}.values())
     if len(lock_skips) >= LOCK_SKIP_THRESHOLD:
         findings.append(
             Finding(

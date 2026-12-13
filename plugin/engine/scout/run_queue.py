@@ -17,8 +17,9 @@ The queue's rules:
   policy is ``enforce``, of a scheduled kind, and not a one-off or an event trigger's run, is queued under its kind:
   a second such run while one is queued is redundant (its row says ``skipped_redundant``; the held entry's expiry
   moves to the later of the two), and the entry is dropped as ``skipped_redundant`` once a run of its kind
-  finishes ``ok`` after it asked for the lock (superseded), exactly as #218 would have skipped it at the lock.
-  Every other run is queued as itself (:func:`entry_key`: its kind, slot or trigger, and request time), so a
+  finishes ``ok`` after it asked for the lock (superseded), exactly as #218 would have skipped it at the lock;
+  any run of the kind but a one-off stands in, as #218's witness does.
+  Every other run is queued as itself (:func:`entry_key`: its kind, slot or trigger, request time and run id), so a
   briefing, a consolidation, a manual slot or a trigger's run is never folded into another run, as #218 runs
   them. At most ``MAX_ENTRIES`` runs wait; past that a run is not queued and its row says ``skipped_lock``.
 - **An expiry** (:func:`expiry_for`): two hours after the run first asked for the lock (``QUEUE_TTL``), and never
@@ -190,10 +191,12 @@ def redundant_policy(runner: str, env: Mapping[str, str]) -> str:
 
 def entry_key(e: Entry) -> str:
     """The queue's key for ``e``: its kind when it is folded (one run of the kind stands in for the rest), else the
-    run itself, which a run the queue started keeps when it is queued again (its request time doesn't move)."""
+    run itself: what it runs, when it first asked for the lock, and its run id, so two runs of one mode that asked in
+    the same second are two entries."""
     if e.folded:
         return e.kind
-    return f"{e.kind}.{e.trigger_id or e.slot or e.mode}.{e.requested_at}"
+    key = f"{e.kind}.{e.trigger_id or e.slot or e.mode}.{e.requested_at}"
+    return f"{key}.{e.run_id}" if e.run_id else key
 
 
 def expiry_for(
@@ -428,8 +431,9 @@ def _order(e: Entry) -> tuple[int, int]:
 
 
 def _superseded(entry: Entry, rows: list[Any], schedule: Any) -> bool:
-    """Whether a folded entry's work is done: a run of its kind finished ok after it asked for the lock. A one-off
-    or an event trigger's run never stands in for it, as in #218's witness (scripts/scout-lock.sh)."""
+    """Whether a folded entry's work is done: a run of its kind finished ok after it asked for the lock. As in #218's
+    witness (scripts/scout-lock.sh), a one-off never stands in for it; any other run of the kind does, whatever
+    started it. An event trigger's own run is never folded (``add``), but its ok row can stand in."""
     if not entry.folded:
         return False
     since = _at(entry.requested_at)
