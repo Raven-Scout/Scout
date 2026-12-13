@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from scout import doctor_triage, health, update_outcomes
+from scout.sandbox import engine_push
 from scout.scripts import bootstrap_doctor
 from scout.scripts.bootstrap_auto import doctor_dict
 
@@ -189,12 +190,31 @@ def _build_vault(root: Path) -> Path:
     return v
 
 
+def _refused_push(home: Path) -> None:
+    """One engine push the names check refused yesterday: run health shows it in the guarded group."""
+    folder = engine_push.push_dir({"HOME": str(home)})
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "status": "refused",
+        "check": "names",
+        "branch": "scout/fix-typo",
+        "commits": 1,
+        "files": 1,
+        "bytes": 120,
+        "added_lines": 2,
+        "run": "dreaming-evening",
+    }
+    row = {"ts": _ts(NOW - timedelta(days=1)), "payload": payload}
+    (folder / engine_push.EVENTS_NAME).write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def _render(tmp_path: Path, monkeypatch) -> str:
     monkeypatch.setattr(health, "vault_birth", lambda _v: NOW - timedelta(days=60))
     monkeypatch.setattr(health, "tick_job_installed", lambda home=None: True)
     monkeypatch.setattr(health, "recent_commits", lambda *a, **k: [])
     v = _build_vault(tmp_path)
     home = tmp_path / "home"
+    _refused_push(home)
     (backup,) = doctor_triage.apply(v, [REVIEWED], {}, home=home).entries
     doctor_triage.set_review(v, backup.id, backup.fingerprint, home=home, now=NOW - timedelta(days=1))
     report = bootstrap_doctor.run_doctor(vault=v, check_jobs=False, home=home, now=NOW)
@@ -250,9 +270,20 @@ def test_the_fixture_exercises_the_contract_shape(tmp_path, monkeypatch):
     assert by_id["slot.asleep_skipped:dreaming-evening"]["severity"] == "note"
     assert by_id["slot.asleep_skipped:dreaming-evening"]["cause"] == "asleep_skip"
     assert all(f["cause"] is None for i, f in by_id.items() if not i.endswith(":dreaming-evening"))
+    # Every finding says which check it comes from, its group and what the app may offer (redesign step 1).
+    assert all({"check", "group", "action"} <= set(f) for f in rh["findings"])
+    assert by_id["auth.expired"]["group"] == "broken" and by_id["auth.expired"]["check"] == "auth.expired"
+    assert by_id["engine.push_refused"]["group"] == "guarded" and by_id["engine.push_refused"]["severity"] == "note"
+    assert by_id["slot.stale:dreaming-evening"]["check"] == "slot.stale"
+    # The doctor's lines as items: one per warning (reviewed included) and note, each with check and group.
+    items = d["items"]
+    assert [i["id"] for i in items if i["source"] == "warning"] == [e["id"] for e in triage]
+    assert {i["check"] for i in items if i["source"] == "warning"} >= {"privacy.blocked", "install.runner_backup"}
+    assert all(sorted(i) == sorted(ITEM_KEYS) for i in items)
     assert "pytest" not in json.dumps(d)
 
 
+ITEM_KEYS = ("id", "check", "group", "severity", "action", "text", "items", "source", "review")
 TRIAGE_KEYS = ("id", "kind", "risk", "reason", "summary", "items", "fingerprint", "reviewed_at", "reviewable")
 
 

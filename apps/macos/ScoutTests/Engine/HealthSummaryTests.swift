@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// UI audit R1: one list of issues and one count for every health surface.
+/// UI audit R1 and Health groups step 1: one list of issues, in five groups, and one headline for
+/// every health surface.
 @Suite("Health summary")
 struct HealthSummaryTests {
     private func finding(_ id: String, _ severity: String, _ summary: String) -> RunHealth.Finding {
@@ -20,10 +21,13 @@ struct HealthSummaryTests {
                                                          finding("r", "red", "a run problem")]))
         let s = HealthSummary(doctor: doctor)
         #expect(s.issues.map(\.title) == ["a run problem", "install error", "a run warning", "install warning", "a note"])
-        #expect(s.problemCount == 2 && s.warningCount == 2 && s.noteCount == 1 && s.attentionCount == 4)
+        // An engine with no groups: red and errors are broken, warnings wait for the owner, notes are FYI.
+        #expect(s.issues.map(\.group) == [.broken, .broken, .waiting, .waiting, .fyi])
+        #expect(s.count(.broken) == 2 && s.count(.waiting) == 2 && s.count(.fyi) == 1)
         #expect(s.severity == .red)
-        #expect(s.reason == "a run problem")
-        #expect(s.attentionLabel == "2 problems · 2 warnings")
+        // The reason is in the card's words; a finding no table words is "something … broken".
+        #expect(s.reason == "Something in Scout's setup is broken")
+        #expect(s.headline == "Scout isn't working: Something in Scout's setup is broken")
         #expect(s.issues.first?.since == "2026-11-17T07:00:00Z")
         #expect(s.issues.first?.fix == "fix r")
     }
@@ -31,7 +35,8 @@ struct HealthSummaryTests {
     @Test func nothingWrongIsGreenWithNoReason() {
         let s = HealthSummary(doctor: DoctorReport(severity: .green, errors: [], warnings: [],
                                                    runHealth: runs(.green, [finding("n", "note", "a note")])))
-        #expect(s.severity == .green && s.reason == nil && s.attentionLabel == nil && s.attentionCount == 0)
+        #expect(s.severity == .green && s.reason == nil && s.readyTitle == nil)
+        #expect(s.headline == "Scout is running normally")   // a note is never counted
         #expect(HealthSummary(doctor: nil).issues.isEmpty)
     }
 
@@ -48,18 +53,21 @@ struct HealthSummaryTests {
                                       .init(kind: "future.kind", summary: futureLine, items: ["a", "b", "c"]),
                                   ])
         let s = HealthSummary(doctor: doctor)
-        #expect(s.warningCount == 4)
+        #expect(s.issues(.warning).count == 4)
+        // What waits for the owner first; the scripts are a quick fix (the app's fallback table).
         #expect(s.issues.map(\.title) == [
-            "34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels",
             "2 run scripts in your Scout folder don't mark their reads as unattended",
             futureLine,   // a kind this build doesn't know keeps the engine's words
             "a lone warning",
+            "34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels",
         ])
-        #expect(s.issues.map(\.items) == [files, runners, ["a", "b", "c"], []])
-        #expect(s.issues[2].fix == nil)
+        #expect(s.issues.map(\.group) == [.waiting, .waiting, .waiting, .fix])
+        #expect(s.issues.map(\.items) == [runners, ["a", "b", "c"], [], files])
+        #expect(s.issues[1].fix == nil)
         // The engine's fix for a runner names both exports (R1 review).
-        #expect(s.issues[1].fix?.contains("export SCOUT_MODE=") == true)
-        #expect(s.issues[1].fix?.contains("export SCOUT_READER=autonomous") == true)
+        #expect(s.issues[0].fix?.contains("export SCOUT_MODE=") == true)
+        #expect(s.issues[0].fix?.contains("export SCOUT_READER=autonomous") == true)
+        #expect(s.headline == "3 things wait for you · 1 quick fix")
         #expect(s.issues.allSatisfy { $0.source == .install })
     }
 
@@ -80,7 +88,7 @@ struct HealthSummaryTests {
         #expect(HealthSummary(doctor: doctor).issues.map(\.title) == ["from the doctor", "w"])
     }
 
-    /// The acceptance case from the audit: three surfaces, one count and one reason.
+    /// The acceptance case from the audit: every surface, one headline and one reason (spec §4.6.5).
     @Test func everySurfaceTellsTheSameStory() throws {
         let summaryLine = "privacy: 34 vault scripts read the knowledge base directly …"
         let doctor = DoctorReport(
@@ -92,25 +100,28 @@ struct HealthSummaryTests {
                                     python: nil, version: "0.20.0", vault: nil)
         let state = EngineState.managed(install, vaultBootstrapped: true)
 
+        let shared = HealthSummary(doctor: doctor)
         let settings = EngineSettingsModel(state: state, doctor: doctor, lastError: nil, bundledVersion: nil)
-        #expect(settings.findingCountsLabel == "2 warnings")
-        #expect(settings.healthLabel == "Needs a look")
+        #expect(settings.healthLabel == "1 thing waits for you · 1 quick fix")
 
         let doctorWindow = DoctorPresentation(state: state, doctor: doctor, lastError: nil)
-        #expect(doctorWindow.headline.hasSuffix("· 2 warnings"))
+        #expect(doctorWindow.headline == settings.healthLabel)
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let ok = Run.make(type: .consolidation, startedAt: now.addingTimeInterval(-600), endedAt: now.addingTimeInterval(-60),
                           status: .success)
         let status = ScoutStatus.derive(engine: state, doctor: doctor, doctorError: nil, latestRun: ok, now: now)
-        #expect(status.title == "Ready · 2 warnings")
-        #expect(status.detail.hasPrefix("morning-briefing (at 08:00, unknown) failed today"))
+        #expect(status.title == "Ready · 1 waits for you")
+        #expect(status.detail == shared.reason)
+        #expect(shared.reason == HealthSummary.plainTitle(shared.issues[0]))
 
         let ledger = try RunLedgerContractTests.fixture()
         let page = HealthPanelModel(ledger: ledger, doctor: doctor)
-        let pageSummary = HealthSummary(doctor: doctor, runHealth: .some(ledger.health))
-        #expect(page.headline.hasSuffix("· \(pageSummary.attentionLabel ?? "")"))
-        #expect(page.engineIssues.map(\.title) == ["34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels"])
+        let pageSummary = HealthSummary(doctor: doctor, runHealth: .some(ledger.health), runs: ledger.runs)
+        #expect(page.verdict.sentence.contains(pageSummary.headline))
+        #expect(pageSummary.issues.filter { $0.source == .install }.map(\.title)
+                == ["34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels"])
+        #expect(page.cardGroups.flatMap(\.cards).flatMap(\.parts).contains { $0.id == "issue:warning.0" })
     }
 
     // MARK: Risk and reviews (UI audit R13)
@@ -137,24 +148,25 @@ struct HealthSummaryTests {
                 entry("privacy.script-raw-kb-read.internal", "privacy.script-raw-kb-read.internal", .low, low, items: files),
             ])
         let s = HealthSummary(doctor: doctor)
-        #expect(s.issues.map(\.risk) == [.high, .medium, .low])
+        // By group first (the backup waits for the owner, the scripts are quick fixes), then risk.
+        #expect(s.issues.map(\.risk) == [.medium, .high, .low])
         #expect(s.issues.map(\.title) == [
-            "1 script in your Scout folder reads the knowledge base directly, without Scout's privacy labels",
             medium,
+            "1 script in your Scout folder reads the knowledge base directly, without Scout's privacy labels",
             "30 scripts in your Scout folder read the knowledge base directly, but mention no way to send what they read",
         ])
         #expect(s.issues.last?.items == files)
         #expect(s.issues.last?.fix?.contains("mark this reviewed") == true)
         #expect(s.issues.allSatisfy { $0.riskReason == "because" && $0.review != nil && $0.reviewedAt == nil })
-        #expect(s.issues.first?.review == .init(id: "privacy.script-raw-kb-read:scripts/digest.py", fingerprint: "0123456789abcdef"))
-        #expect(s.warningCount == 3)
+        #expect(s.issues[1].review == .init(id: "privacy.script-raw-kb-read:scripts/digest.py", fingerprint: "0123456789abcdef"))
+        #expect(s.issues(.warning).count == 3)
         #expect(s.reviewed.map(\.title) == [reviewed])
         #expect(s.reviewed.first?.reviewedAt == Date(timeIntervalSince1970: 1_800_000_000))
         #expect(s.reviewed.first?.review?.id == "warning.b")
         // The Health page lists the reviewed ones apart, for "Show again".
         let page = HealthPanelModel(ledger: nil, doctor: doctor)
         #expect(page.reviewedIssues.map(\.title) == [reviewed])
-        #expect(page.engineIssues.count == 3)
+        #expect(page.cardGroups.flatMap(\.cards).flatMap(\.parts).count == 3)
     }
 
     @Test func anOlderEngineWithoutTriageKeepsTheDoctorsOrder() {
@@ -173,5 +185,74 @@ struct HealthSummaryTests {
         ])
         let issue = HealthSummary(doctor: doctor).issues.first
         #expect(issue?.risk == .high && issue?.review == nil && issue?.title == line)
+    }
+
+    // MARK: Health groups step 1 (spec 2026-12-12)
+
+    /// Review focus 1: an engine with no groups and no items still puts every item in a group, and
+    /// the headline counts them.
+    @Test func anOldEnginesItemsAllLandInAGroupAndAreCounted() {
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["an install warning"],
+                                  runHealth: runs(.yellow, [finding("runs.failed_today", "yellow", "a run failed today"),
+                                                            finding("changes.unbrokered_attribution", "yellow", "commits"),
+                                                            finding("runs.paused", "yellow", "paused")]),
+                                  notes: ["a note"])
+        #expect(doctor.items == nil)
+        let s = HealthSummary(doctor: doctor)
+        #expect(s.issues.count == 5)
+        #expect(s.issues.map(\.group) == [.waiting, .waiting, .fix, .fyi, .fyi])
+        #expect(s.count(.waiting) == 2 && s.count(.fix) == 1)
+        #expect(s.headline == "2 things wait for you · 1 quick fix")
+        #expect(s.readyTitle == "Ready · 2 wait for you")
+    }
+
+    /// The engine's group wins over the app's table, and its item gives an install line its group.
+    @Test func theEnginesGroupsAreUsedWhenSent() {
+        var f = finding("runs.paused", "yellow", "paused")
+        f = RunHealth.Finding(id: f.id, severity: f.severity, since: f.since, summary: f.summary, fix: f.fix,
+                              source: f.source, check: "runs.paused", group: "broken")
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["w"], runHealth: runs(.yellow, [f]),
+                                  items: [.init(id: "warning.x", check: "install.runner_backup", group: "guarded",
+                                                text: "w", source: "warning")])
+        let s = HealthSummary(doctor: doctor)
+        #expect(s.issues.map(\.group) == [.broken, .guarded])
+        #expect(s.issues[1].check == "install.runner_backup")
+        #expect(s.headline.hasPrefix("Scout isn't working: "))
+        // Only quick fixes: running, with the count.
+        #expect(HealthSummary.headline(broken: nil, waiting: 0, fixes: 2) == "Scout is running · 2 quick fixes")
+        #expect(HealthSummary.headline(broken: nil, waiting: 1, fixes: 0) == "1 thing waits for you")
+    }
+
+    /// Review focus 2: a group or action this build doesn't know waits for the owner, with no special button.
+    @Test func anUnknownGroupOrActionWaitsWithNoSpecialButton() {
+        let plain = RunHealth.Finding(id: "something.new", severity: "yellow", since: nil, summary: "s", fix: "", source: "x")
+        let odd = RunHealth.Finding(id: "something.new", severity: "yellow", since: nil, summary: "s", fix: "", source: "x",
+                                    group: "someday", action: HealthAction(kind: "teleport", target: "x"))
+        #expect(HealthGroup.of(odd) == .waiting)
+        let s = HealthSummary(doctor: DoctorReport(severity: .yellow, errors: [], warnings: [], runHealth: runs(.yellow, [odd])))
+        #expect(s.count(.waiting) == 1)
+        let context = HealthPlainWords.Context(group: .waiting)
+        #expect(HealthPlainWords.words(for: .finding(odd), context: context).action
+                == HealthPlainWords.words(for: .finding(plain), context: context).action)
+        // A known action missing what it acts on keeps the card's own button too.
+        #expect(HealthPlainWords.action(for: HealthAction(kind: "review_inbox"), otherwise: .checkAgain, context: context)
+                == .checkAgain)
+    }
+
+    /// Review focus 5: a warning the owner reviewed stays reviewed, whatever group the engine gives it.
+    @Test func aReviewedWarningStaysReviewedAndUncounted() {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let doctor = DoctorReport(
+            severity: .green, errors: [], warnings: [],
+            warningTriage: [.init(id: "warning.b", kind: "install", risk: .medium, reason: "because", summary: "looked at",
+                                  fingerprint: "0123456789abcdef", reviewedAt: at)],
+            items: [.init(id: "warning.b", group: "waiting", text: "looked at", source: "warning",
+                          review: .init(reviewable: true, fingerprint: "0123456789abcdef", reviewedAt: at))])
+        let s = HealthSummary(doctor: doctor)
+        #expect(s.issues.isEmpty)
+        #expect(s.count(.waiting) == 0)
+        #expect(s.headline == "Scout is running normally")
+        #expect(s.reviewed.map(\.title) == ["looked at"])
+        #expect(s.reviewed.first?.reviewedAt == at && s.reviewed.first?.group == .waiting)
     }
 }

@@ -66,14 +66,18 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         }
         if let runs = runHealthStatus(doctor.runHealth, now: now) { return runs }
         var status = runStatus(latestRun, now: now)
-        // Warnings don't stop the runs, but "Ready" in green would hide them. The count is the
-        // one Settings, the Doctor window and the Health page show, and the detail says why (R1).
+        // What waits for the owner doesn't stop the runs, but "Ready" in green would hide it. The
+        // groups are the ones Settings, the Doctor window and the Health page show, and the detail
+        // says why (R1). Notes and what Scout's safety checks stopped are never counted here.
         let summary = HealthSummary(doctor: doctor)
-        if status.kind == .ready, doctor.severity == .yellow || summary.attentionCount > 0 {
-            let n = max(summary.attentionCount, 1)
-            status = ScoutStatus(kind: .ready, title: "Ready · \(n) warning\(n == 1 ? "" : "s")",
-                                 detail: summary.reason ?? status.detail,
-                                 tone: .warn, fix: .openHealth)
+        if status.kind == .ready {
+            if summary.count(.broken) > 0 {
+                status = ScoutStatus(kind: .needsAttention, title: HealthGroup.broken.title,
+                                     detail: summary.reason ?? status.detail, tone: .err, fix: .openHealth)
+            } else if let title = summary.readyTitle {
+                status = ScoutStatus(kind: .ready, title: title, detail: summary.reason ?? status.detail,
+                                     tone: .warn, fix: .openHealth)
+            }
         }
         return status
     }

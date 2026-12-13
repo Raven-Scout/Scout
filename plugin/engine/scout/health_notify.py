@@ -346,7 +346,11 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
     new_state: dict = {"findings": findings, "last_overall": announced}
     if "last_recovered" in state:
         new_state["last_recovered"] = state["last_recovered"]
-    if state.get("last_overall") == "red" and announced != "red":
+    # A red that is still reported, only no longer red (its group changed, spec 2026-12-12), hasn't recovered:
+    # nothing to announce. Only a red that has gone away earns "recovered".
+    prior_red = {k for k, v in prior.items() if isinstance(v, dict) and v.get("last_pushed")}
+    downgraded = bool(prior_red) and prior_red <= findings.keys()
+    if state.get("last_overall") == "red" and announced != "red" and not downgraded:
         pause = next((f for f in report.findings if f.id == health.PAUSED_FINDING_ID), None)
         warnings = sum(1 for f in report.findings if f.severity == "yellow")
         title, body = "Scout: runs recovered", "Scout runs are healthy again."

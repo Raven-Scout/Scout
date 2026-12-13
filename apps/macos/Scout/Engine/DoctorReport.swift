@@ -20,6 +20,65 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
     /// Every warning ranked by risk, open or reviewed by the owner (UI audit R13). A reviewed
     /// one is in neither `warnings` nor `warningGroups`. Empty for older engines.
     let warningTriage: [TriageEntry]
+    /// One entry per error, warning and note line, with its stable check id, the group it
+    /// belongs to and its action (Health groups, step 1). nil for older engines; an entry this
+    /// build can't read is left out, and its line still shows.
+    let items: [DoctorItem]?
+
+    /// One doctor line, classified by the engine. A warning's `id` is its `warning_triage` id.
+    nonisolated struct DoctorItem: Equatable, Sendable, Decodable {
+        nonisolated struct Review: Equatable, Sendable, Decodable {
+            let reviewable: Bool
+            let fingerprint: String?
+            let reviewedAt: Date?
+
+            private enum CodingKeys: String, CodingKey { case reviewable, fingerprint, reviewedAt = "reviewed_at" }
+
+            init(reviewable: Bool, fingerprint: String?, reviewedAt: Date? = nil) {
+                self.reviewable = reviewable; self.fingerprint = fingerprint; self.reviewedAt = reviewedAt
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                reviewable = (try? c.decodeIfPresent(Bool.self, forKey: .reviewable)) ?? false
+                fingerprint = try? c.decodeIfPresent(String.self, forKey: .fingerprint)
+                reviewedAt = RunLedgerTime.parse(try? c.decodeIfPresent(String.self, forKey: .reviewedAt))
+            }
+        }
+
+        let id: String
+        let check: String?
+        let group: String?
+        let severity: String?
+        let action: HealthAction?
+        /// The line, verbatim as it is in `errors`, `warnings` or `notes`.
+        let text: String
+        let items: [String]
+        /// `error`, `warning` or `note`.
+        let source: String
+        let review: Review?
+
+        private enum CodingKeys: String, CodingKey { case id, check, group, severity, action, text, items, source, review }
+
+        init(id: String, check: String? = nil, group: String? = nil, severity: String? = nil, action: HealthAction? = nil,
+             text: String, items: [String] = [], source: String, review: Review? = nil) {
+            self.id = id; self.check = check; self.group = group; self.severity = severity; self.action = action
+            self.text = text; self.items = items; self.source = source; self.review = review
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            text = try c.decode(String.self, forKey: .text)
+            source = try c.decode(String.self, forKey: .source)
+            check = try? c.decodeIfPresent(String.self, forKey: .check)
+            group = try? c.decodeIfPresent(String.self, forKey: .group)
+            severity = try? c.decodeIfPresent(String.self, forKey: .severity)
+            action = try? c.decodeIfPresent(HealthAction.self, forKey: .action)
+            items = (try? c.decodeIfPresent([String].self, forKey: .items)) ?? []
+            review = try? c.decodeIfPresent(Review.self, forKey: .review)
+        }
+    }
 
     nonisolated struct WarningGroup: Equatable, Sendable, Decodable {
         /// e.g. `privacy.script-raw-kb-read`.
@@ -96,13 +155,14 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
     }
 
     init(severity: Severity, errors: [String], warnings: [String], runHealth: RunHealth? = nil, notes: [String] = [],
-         warningGroups: [WarningGroup] = [], warningTriage: [TriageEntry] = []) {
+         warningGroups: [WarningGroup] = [], warningTriage: [TriageEntry] = [], items: [DoctorItem]? = nil) {
         self.severity = severity; self.errors = errors; self.warnings = warnings; self.runHealth = runHealth
         self.notes = notes; self.warningGroups = warningGroups; self.warningTriage = warningTriage
+        self.items = items
     }
 
     private enum CodingKeys: String, CodingKey {
-        case severity, errors, warnings, notes, runHealth = "run_health", warningGroups = "warning_groups"
+        case severity, errors, warnings, notes, items, runHealth = "run_health", warningGroups = "warning_groups"
         case warningTriage = "warning_triage"
     }
 
@@ -120,11 +180,18 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
         // One entry this build can't read costs that entry only: its warning still shows, unranked.
         let triage = (try? c.decodeIfPresent([LossyTriage].self, forKey: .warningTriage)) ?? []
         warningTriage = triage.compactMap(\.value)
+        // The same: an item this build can't read costs that item; its line still shows, by the old rules.
+        items = (try? c.decodeIfPresent([LossyItem].self, forKey: .items))?.compactMap(\.value)
     }
 
     private nonisolated struct LossyTriage: Decodable, Sendable {
         let value: TriageEntry?
         init(from decoder: Decoder) throws { value = try? TriageEntry(from: decoder) }
+    }
+
+    private nonisolated struct LossyItem: Decodable, Sendable {
+        let value: DoctorItem?
+        init(from decoder: Decoder) throws { value = try? DoctorItem(from: decoder) }
     }
 
     /// JSON is read from `stdout` only. The legacy text form is split across
@@ -170,11 +237,41 @@ nonisolated struct RunHealth: Equatable, Sendable, Decodable {
         /// (`health.Finding.cause`): `asleep_skip` for a Skip schedule's runs dropped because the Mac was
         /// asleep. nil for most findings, and from engines before it.
         let cause: String?
+        /// The id's family, the part before the first ":" (`slot.stale`). nil from older engines.
+        let check: String?
+        /// Who has to act (`HealthGroup`): broken, waiting, fix, guarded or fyi. nil from older engines.
+        let group: String?
+        /// The fix, as a verb the app maps to a button; nil when there is none or from older engines.
+        let action: HealthAction?
 
         init(id: String, severity: String, since: String?, summary: String, fix: String, source: String,
-             detail: String? = nil, log: String? = nil, until: String? = nil, cause: String? = nil) {
+             detail: String? = nil, log: String? = nil, until: String? = nil, cause: String? = nil,
+             check: String? = nil, group: String? = nil, action: HealthAction? = nil) {
             self.id = id; self.severity = severity; self.since = since; self.summary = summary; self.fix = fix
             self.source = source; self.detail = detail; self.log = log; self.until = until; self.cause = cause
+            self.check = check; self.group = group; self.action = action
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, severity, since, summary, fix, source, detail, log, until, cause, check, group, action
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            severity = try c.decode(String.self, forKey: .severity)
+            since = try c.decodeIfPresent(String.self, forKey: .since)
+            summary = try c.decode(String.self, forKey: .summary)
+            fix = try c.decode(String.self, forKey: .fix)
+            source = try c.decode(String.self, forKey: .source)
+            detail = try c.decodeIfPresent(String.self, forKey: .detail)
+            log = try c.decodeIfPresent(String.self, forKey: .log)
+            until = try c.decodeIfPresent(String.self, forKey: .until)
+            cause = try c.decodeIfPresent(String.self, forKey: .cause)
+            // New keys: one this build can't read costs only itself, never the finding.
+            check = try? c.decodeIfPresent(String.self, forKey: .check)
+            group = try? c.decodeIfPresent(String.self, forKey: .group)
+            action = try? c.decodeIfPresent(HealthAction.self, forKey: .action)
         }
     }
     nonisolated struct SlotStatus: Equatable, Sendable, Decodable {
@@ -198,4 +295,22 @@ nonisolated struct RunHealth: Equatable, Sendable, Decodable {
 
     /// The first finding worth showing; `note`s are informational.
     var firstActionable: Finding? { findings.first { $0.severity != "note" } }
+}
+
+/// What fixes a Health item, as the engine names it: a verb (`review_inbox`, `sign_in`, `update_scout`, …)
+/// and what it acts on (an inbox key, a schedule, a Settings card). The app maps a kind it knows to one of
+/// its own buttons and never runs a command it was sent; a kind it doesn't know gets today's button.
+nonisolated struct HealthAction: Equatable, Sendable, Decodable {
+    let kind: String
+    let target: String?
+
+    init(kind: String, target: String? = nil) { self.kind = kind; self.target = target }
+
+    private enum CodingKeys: String, CodingKey { case kind, target }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        target = try? c.decodeIfPresent(String.self, forKey: .target)
+    }
 }

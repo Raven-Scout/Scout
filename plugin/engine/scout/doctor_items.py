@@ -1,0 +1,297 @@
+"""The doctor's errors, warnings and notes as grouped items (health messages redesign, step 1).
+
+``scoutctl bootstrap doctor --json`` keeps ``errors``, ``warnings`` and ``notes`` as they are and adds
+``items``: one entry per line, each with the ``check`` it comes from, the user-facing ``group`` (see
+:mod:`scout.health_groups`), that group's ``severity`` and an ``action`` the app can offer. The doctor's own
+severity and exit code don't change (D2).
+
+A line's check comes from one ordered table of ``(check, sources, pattern, group, action)``: the first
+row whose source matches and whose pattern finds the text wins. Privacy-drift warnings are matched by their
+triage kind first (their text names files). A line no row knows gets ``doctor.other`` and a group by where
+it came from: an error is ``broken``, a warning ``fix``, a note ``fyi``.
+
+Warnings come from the doctor's triage entries, reviewed ones included, so an item keeps its triage id,
+files and review state. Errors and notes have no id of their own: theirs is ``error.``/``note.`` and the
+first 12 hex digits of the text's sha256.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from scout import health_groups as hg
+
+if TYPE_CHECKING:
+    from scout.doctor_triage import TriageEntry
+
+ERROR, WARNING, NOTE = "error", "warning", "note"
+OTHER = "doctor.other"
+_FALLBACK = {ERROR: (hg.BROKEN, hg.INVESTIGATE), WARNING: (hg.FIX, hg.INVESTIGATE), NOTE: (hg.FYI, None)}
+
+
+@dataclass(frozen=True)
+class Rule:
+    check: str
+    sources: frozenset[str]
+    pattern: re.Pattern[str]
+    group: str
+    action: str | None = None
+    # The action's target: a fixed string, or the pattern's first group when "\\1".
+    target: str | None = None
+
+
+def _rule(
+    check: str, sources: str, pattern: str, group: str, action: str | None = None, target: str | None = None
+) -> Rule:
+    return Rule(check, frozenset(sources.split()), re.compile(pattern), group, action, target)
+
+
+E, W, N, WN = ERROR, WARNING, NOTE, f"{WARNING} {NOTE}"
+
+# Ordered: the first match wins, so narrower rows come before the broader ones they overlap.
+RULES: tuple[Rule, ...] = (
+    # -- errors: Scout can't run (spec Appendix A.2) ------------------------------------------------------------
+    _rule(
+        "install.vault_missing", E, r"^vault (?:path is not a directory|directory missing)", hg.BROKEN, hg.REPAIR_ENGINE
+    ),
+    _rule("install.schedule", E, r"^(?:missing schedule\.yaml|schedule\.yaml invalid)", hg.BROKEN, hg.INVESTIGATE),
+    _rule(
+        "install.config",
+        E,
+        r"^(?:missing scout-config\.yaml|scout-config\.yaml(?: invalid|: plugin\.version_at))",
+        hg.BROKEN,
+        hg.INVESTIGATE,
+    ),
+    _rule("install.core_file", E, r"^cat-1 file", hg.BROKEN, hg.REPAIR_ENGINE),
+    _rule(
+        "install.jobs",
+        E,
+        r"^(?:plist references|crontab references|cron: |launchd: |scoutctl resolves into ~/)",
+        hg.BROKEN,
+        hg.REPAIR_ENGINE,
+    ),
+    _rule("install.claude_bin", E, r"^run-scout\.sh: CLAUDE_BIN", hg.BROKEN, hg.INVESTIGATE),
+    _rule(
+        "install.runtime_missing",
+        f"{E} {W}",
+        r"isn't installed, or isn't on the PATH|can't read its version|^could not look for the \S+ CLI",
+        hg.BROKEN,
+        hg.INVESTIGATE,
+    ),
+    # -- warnings (Appendix A.3) --------------------------------------------------------------------------------
+    _rule("install.brain_missing", W, r"^brain file missing", hg.FIX, hg.UPDATE_SCOUT),
+    _rule("install.snapshot", W, r"^snapshot missing", hg.FIX, hg.UPDATE_SCOUT),
+    _rule(
+        "install.sidecar",
+        W,
+        r"\.proposed-merge pending|has conflict markers|was removed without `scoutctl bootstrap resolve"
+        r"|^unresolved merge conflict in",
+        hg.WAITING,
+        hg.MERGE_WITH_CLAUDE,
+    ),
+    _rule("install.runner_backup", W, r"^runner backup present", hg.FYI),
+    _rule(
+        "install.drift_conflict", W, r"^vault edit to .* conflicts with a plugin update", hg.WAITING, hg.REVIEW_DRIFT
+    ),
+    _rule("install.scout_tz", W, r"^scripts/scout-tz\.sh", hg.FIX, hg.UPDATE_SCOUT),
+    _rule("install.undo_leftovers", W, r"leftover undo temp file", hg.FIX, hg.INVESTIGATE),
+    _rule(
+        "install.engine_pointer",
+        W,
+        r"engine pointer|^scoutctl shim at|^~/\.local/bin/scoutctl runs|ProgramArguments empty"
+        r"|^could not parse .*install-plist",
+        hg.FIX,
+        hg.REPAIR_ENGINE,
+    ),
+    _rule("install.job_check_skipped", W, r"skipped job registration check", hg.FYI),
+    _rule(
+        "config.connectors_custom",
+        W,
+        r"^connectors\.custom\.yaml: |restricts its tools|\(skipped until fixed\)$",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    _rule("config.wrap_channels", W, r"change notify\.wrap_channels", hg.FIX, hg.INVESTIGATE),
+    _rule("config.vault_maintenance", W, r"^scout-config\.yaml: vault_maintenance: ", hg.FIX, hg.INVESTIGATE),
+    _rule(
+        "config.heartbeat",
+        W,
+        r"^scout-config\.yaml: .*(?:, using the default |: unknown key, ignored)",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    _rule("limits.ignored", W, r"budget\.per_runtime\.", hg.WAITING, hg.INVESTIGATE),
+    _rule(
+        "action_items.size",
+        W,
+        r"^action items: .* past its hard limit",
+        hg.FIX,
+        hg.RUN_MAINTENANCE,
+        "action_items_fit",
+    ),
+    _rule("action_items.duplicates", W, r"^action items: .* open twice", hg.WAITING, hg.INVESTIGATE),
+    _rule("kb_lint.unreadable", W, r"^kb-lint: the kb_lint config can't be read", hg.FIX, hg.INVESTIGATE),
+    _rule("kb_lint.exclude", W, r"^kb-lint: .*report_exclude_globs", hg.FIX, hg.INVESTIGATE),
+    _rule("kb_lint.budget", W, r"^kb-lint: ", hg.FIX, hg.INVESTIGATE),
+    _rule(
+        "lab.unverified_comments",
+        W,
+        r"unverified owner-attributed comment|record of the owner's comments can't be trusted",
+        hg.WAITING,
+        hg.INVESTIGATE,
+    ),
+    _rule("lab.migration", W, r"Lab migration", hg.FIX, hg.INVESTIGATE),
+    _rule(
+        "vault.git_store",
+        W,
+        r"git has stopped packing|the vault's git store|loose objects|worktree records point at folders"
+        r"|^\S+ holds more than ",
+        hg.FIX,
+        hg.RUN_MAINTENANCE,
+        "vault",
+    ),
+    _rule(
+        "scan.failed",
+        W,
+        r"^could not check (?:vault drift|scout-config\.yaml run limits)|^privacy: could not check",
+        hg.FIX,
+        hg.CHECK_AGAIN,
+    ),
+    _rule("privacy.unchecked", W, r"^privacy: .*made while the privacy check could not run", hg.BROKEN, hg.INVESTIGATE),
+    _rule("privacy.blocked", W, r"^privacy: .* in the last 7 days", hg.GUARDED),
+    _rule("privacy.repo_sync_cache", W, r"^repo sync: ", hg.FIX, hg.INVESTIGATE),
+    _rule("limits.usage_future_rows", W, r"usage-tracker\.jsonl has .* dated in the future", hg.FIX, hg.INVESTIGATE),
+    _rule("gates.probe", W, r"^gate probe failed", hg.BROKEN, hg.INVESTIGATE),
+    _rule("gates.shell_snapshot", W, r"^Claude Code's shell snapshot", hg.FIX, hg.UPDATE_SCOUT),
+    _rule(
+        "sandbox.status",
+        W,
+        r"Scheduled runs are skipped until `scoutctl sandbox status`",
+        hg.BROKEN,
+        hg.OPEN_SETTINGS,
+        "run_protection",
+    ),
+    _rule(
+        "sandbox.status",
+        W,
+        r"^run sandbox|without the write sandbox|Scheduled runs go ahead under Claude Code's sandbox",
+        hg.FIX,
+        hg.OPEN_SETTINGS,
+        "run_protection",
+    ),
+    _rule("delegate.tracked_copies", W, r"^delegate inboxes: .* committed", hg.FIX, hg.INVESTIGATE),
+    _rule("delegate.sync", W, r"^delegate (?:mirror|inbox) (\S+?): ", hg.FIX, hg.SYNC_DELEGATE, "\\1"),
+    _rule("delegate.sync", W, r"^delegate (?:mirrors|inboxes): ", hg.FIX, hg.INVESTIGATE),
+    _rule("runs.timeout", W, r"^slot \S+: .*(?:run timeout|above)", hg.WAITING, hg.INVESTIGATE),
+    _rule(
+        "runtime.setup",
+        W,
+        r"isn't signed in for scheduled runs|run template isn't as Scout writes it|in a HOME of its own"
+        r"|; until then its runs are skipped\.$",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    _rule("auth.token_expiry", W, r"^the long-lived Claude token scheduled runs use", hg.FIX, hg.SIGN_IN),
+    _rule("auth.wrapper_predates_token", W, r"claude-with-retry\.sh predates", hg.FIX, hg.UPDATE_SCOUT),
+    _rule("process.stale_sign_in", W, r"^a scoutctl sign-in has been waiting", hg.FIX, hg.INVESTIGATE),
+    # -- notes (Appendix A.4): status lines the Settings cards show, and fyi items ------------------------------
+    _rule(
+        "status.sandbox",
+        N,
+        r"^run sandbox: |^this shell has |write sandbox turned off|turn it back on with `scoutctl sandbox on`$",
+        hg.FYI,
+    ),
+    _rule("status.gate_probe", N, r"^gate probe passed", hg.FYI),
+    _rule("status.brokers", N, r"^run broker(?:s:| queue:)", hg.FYI),
+    _rule("status.sign_in", N, r"^Scheduled runs use |^The last scheduled run \(", hg.FYI),
+    _rule(
+        "status.delegate",
+        N,
+        r"^delegate (?:mirror|inbox)e?s? ?\S*: (?:last synced|never synced|last pulled|never pulled|checked outside)",
+        hg.FYI,
+    ),
+    _rule("install.vault_edits", N, r"vault edits that upgrades keep", hg.FYI, hg.REVIEW_DRIFT),
+    _rule("install.parked", N, r"^an upgrade replaced .* parked", hg.FYI, hg.REVIEW_DRIFT),
+    _rule("kb.interactive", N, r"^kb: .* for an interactive rebuild", hg.FYI, hg.INVESTIGATE),
+    _rule("kb.search_rg", N, r"^kb search: no rg", hg.FIX, hg.INVESTIGATE),
+    _rule("kb.fact_check", N, r"^kb: the dreaming fact-check", hg.FYI),
+    _rule("runs.timeout_readiness", N, r"no awake length|^could not compare run lengths|^run timeout off; ", hg.FYI),
+    _rule(
+        "process.long_running",
+        N,
+        r"^long-running scoutctl process|^a claude setup-token has been waiting|^couldn't list running processes",
+        hg.FYI,
+    ),
+    _rule("health.unavailable", N, r"^run health could not be evaluated", hg.BROKEN, hg.INVESTIGATE),
+)
+
+# Privacy-drift warnings by their triage kind: their text names files, so the kind is what is stable.
+_KIND_RULES: dict[str, tuple[str, str, str | None]] = {
+    "privacy.script-raw-kb-read": ("privacy.script-raw-kb-read", hg.WAITING, hg.INVESTIGATE),
+    "privacy.script-raw-kb-read.internal": ("privacy.script-raw-kb-read.internal", hg.FYI, None),
+    "privacy.runner-no-reader": ("privacy.runner_no_reader", hg.FIX, hg.INVESTIGATE),
+}
+
+
+def classify_line(text: str, source: str, kind: str | None = None) -> tuple[str, str, dict[str, str | None] | None]:
+    """``(check, group, action)`` for one doctor line from *source* (error, warning or note)."""
+    if kind in _KIND_RULES:
+        check, group, act = _KIND_RULES[kind]
+        return check, group, hg.action(act) if act else None
+    for rule in RULES:
+        if source not in rule.sources:
+            continue
+        m = rule.pattern.search(text)
+        if m is None:
+            continue
+        target = m.group(1) if rule.target == "\\1" else rule.target
+        return rule.check, rule.group, hg.action(rule.action, target) if rule.action else None
+    group, act = _FALLBACK[source]
+    return OTHER, group, hg.action(act) if act else None
+
+
+def _text_id(prefix: str, text: str) -> str:
+    return f"{prefix}.{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _item(
+    *,
+    item_id: str,
+    text: str,
+    source: str,
+    kind: str | None = None,
+    items: Sequence[str] = (),
+    review: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    check, group, act = classify_line(text, source, kind)
+    return {
+        "id": item_id,
+        "check": check,
+        "group": group,
+        "severity": hg.severity_for(group),
+        "action": act,
+        "text": text,
+        "items": list(items),
+        "source": source,
+        "review": review,
+    }
+
+
+def build_items(errors: Iterable[str], notes: Iterable[str], triage: Iterable[TriageEntry]) -> list[dict[str, Any]]:
+    """Every doctor line as an item: errors, then warnings (from *triage*, reviewed ones too), then notes."""
+    seen: dict[str, int] = {}
+
+    def unique(item_id: str) -> str:  # the same text twice keeps ids unique, as the triage does
+        seen[item_id] = seen.get(item_id, 0) + 1
+        return item_id if seen[item_id] == 1 else f"{item_id}#{seen[item_id]}"
+
+    out = [_item(item_id=unique(_text_id(ERROR, t)), text=t, source=ERROR) for t in errors]
+    for e in triage:
+        review = {"reviewable": e.reviewable, "fingerprint": e.fingerprint, "reviewed_at": e.reviewed_at}
+        out.append(_item(item_id=e.id, text=e.summary, source=WARNING, kind=e.kind, items=e.items, review=review))
+    out.extend(_item(item_id=unique(_text_id(NOTE, t)), text=t, source=NOTE) for t in notes)
+    return out
