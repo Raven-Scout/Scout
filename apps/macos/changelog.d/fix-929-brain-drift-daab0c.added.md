@@ -1,1 +1,0 @@
-- **The Health panel words the engine's new `brain.drift` finding** (#929): when much of what scheduled runs follow was changed in place rather than assembled from Scout's tested instructions, the card says so plainly and offers to fix it with Claude.
