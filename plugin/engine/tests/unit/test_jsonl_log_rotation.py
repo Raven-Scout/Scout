@@ -265,10 +265,10 @@ def test_the_runners_writer_says_once_a_run_when_the_log_cant_be_written(tmp_pat
             os.set_inheritable(fd, True)
             subprocess.run(
                 [
-                    "/bin/sh",
+                    "/bin/bash",  # as the runner does; dash takes no fd number over 9
                     "-c",
                     f'exec "$@" 3>&{fd}',
-                    "sh",
+                    "bash",
                     sys.executable,
                     "-I",
                     "-S",
