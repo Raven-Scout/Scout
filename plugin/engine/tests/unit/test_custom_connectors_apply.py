@@ -108,6 +108,18 @@ def test_add_on_clean_vault_fast_forwards_live_snapshot_and_provenance(tmp_path:
     assert not (before.vault / "SKILL.md.proposed-merge").exists()
 
 
+def test_a_local_rule_not_applied_yet_is_no_plugin_drift(tmp_path: Path):
+    """A phases.local/ rule written after the last assembly is vault content: the change goes ahead and brings it."""
+    before = _installed(tmp_path)
+    rule = before.vault / "phases.local" / "SKILL" / "10-x.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_text("A local rule.\n")
+    result, _, _ = _add_suite(before)
+    assert (result.status, result.drifted) == ("applied", [])
+    text = (before.vault / "SKILL.md").read_text()
+    assert "## Mail suite Inbound Scan" in text and text.rstrip("\n").endswith("A local rule.")
+
+
 def test_add_keeps_the_users_own_edits(tmp_path: Path):
     before = _installed(tmp_path)
     live_path = before.vault / "SKILL.md"

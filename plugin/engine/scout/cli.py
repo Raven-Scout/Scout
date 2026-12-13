@@ -7533,6 +7533,108 @@ def _register_phases() -> None:
         else:
             typer.echo("\n(dry-run — re-run with --apply to write the ✓ applied hunks into phases/)")
 
+    @phases_app.command("apply-local")
+    def cli_phases_apply_local(
+        json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+    ) -> None:
+        """Fold the vault's phases.local/<KIND>/*.md rules into SKILL.md, DREAMING.md, RESEARCH.md and RESPOND.md.
+
+        A run that adds, changes or drops a local rule calls this, then commits the rule file and the brain file
+        together. Edits made to a brain file directly are kept (three-way merge, as an upgrade does). Nothing is
+        written for a brain file whose plugin phases changed since its last assembly, that holds a pending sidecar
+        or conflict markers, or whose rules don't merge cleanly: /scout-update settles those. Exit 0 when every
+        brain file carries its rules, 1 when one waits for /scout-update.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.kb import live_run
+        from scout.scripts.bootstrap import apply_local_overlay
+        from scout.scripts.bootstrap_lock import LockBusyError, acquire_lock, acquire_lock_with_wait, release_lock
+
+        vault = _paths.data_dir()
+        cfg = _vault_bootstrap_config(vault)
+        lock = vault / ".scout-logs" / ".scout-session.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        held = False
+        try:
+            acquire_lock(lock)
+            held = True
+        except LockBusyError:
+            # A scheduled run holds the lock for its whole session: when this command is that run's own, it
+            # already has the vault to itself. Anyone else waits for the run to finish, like an upgrade.
+            # When ps can't run, commit_source_now can't trace this process to the run and says "runs" whenever a
+            # live run holds the lock (live_run.run_without_ps): ps fails inside the run sandbox, where the setuid
+            # /bin/ps can't start, so such a process is taken for the run's own and goes ahead without the lock.
+            src = live_run.commit_source_now(vault)
+            if src is None or not src.runs:
+                acquire_lock_with_wait(lock)
+                held = True
+        try:
+            try:
+                result = apply_local_overlay(cfg)
+            except ConfigError as e:
+                typer.echo(f"scoutctl phases apply-local: {e}", err=True)
+                raise typer.Exit(code=ConfigError.exit_code) from e
+        finally:
+            if held:
+                release_lock(lock)
+        if json_out:
+            typer.echo(_json.dumps(result.to_dict(), indent=2))
+        else:
+            for p in result.problems:
+                typer.echo(f"left out: {p}")
+            for name in result.updated:
+                typer.echo(f"updated: {name} carries its phases.local/ rules")
+            for name in result.drifted:
+                typer.echo(f"waiting: {name} — the plugin's phases changed since; /scout-update adds the rules")
+            for name in result.waiting:
+                typer.echo(f"waiting: {name} — a pending sidecar or conflict markers; resolve them, then rerun")
+            for name in result.refused:
+                typer.echo(f"waiting: {name} — its rules don't merge cleanly; /scout-update proposes the change")
+            if result.status == "unchanged":
+                typer.echo("unchanged: every brain file already carries its phases.local/ rules")
+        raise typer.Exit(code=1 if result.status == "deferred" else 0)
+
+    @phases_app.command("drift")
+    def cli_phases_drift(
+        json_out: bool = typer.Option(False, "--json", help="Print the figures as JSON."),
+    ) -> None:
+        """How much of each live brain file the engine's assembly (with phases.local/) didn't produce.
+
+        The share of the file's bytes on lines its last assembly doesn't hold: what runs or people added by
+        editing the file itself. At or above the warning share, rules runs follow are ones no eval tests; move
+        the ones to keep into phases.local/<KIND>/ and offer the rest upstream (`scoutctl phases backport`).
+        Read-only. Exit 1 when a file is at or above the warning share, else 0.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.scripts import brain_overlay
+
+        vault = _paths.data_dir()
+        report = brain_overlay.brain_drift(vault)
+        if json_out:
+            typer.echo(
+                _json.dumps(
+                    {"warn_share": brain_overlay.DRIFT_WARN_SHARE, "files": [d.to_dict() for d in report]}, indent=2
+                )
+            )
+        else:
+            for d in report:
+                if d.share is None:
+                    line = f"{d.name}: drift unknown ({d.reason})"
+                else:
+                    line = f"{d.name}: {d.percent()} drift ({d.drift_bytes} of {d.live_bytes} bytes)"
+                if d.overlay_files:
+                    line += f"; {count(d.overlay_files, 'local rule file')}"
+                if d.overlay_pending:
+                    line += " (changed since the last assembly: run `scoutctl phases apply-local`)"
+                typer.echo(line)
+                for p in d.problems:
+                    typer.echo(f"  left out: {p}")
+        raise typer.Exit(code=1 if any(d.warns for d in report) else 0)
+
 
 _register_phases()
 

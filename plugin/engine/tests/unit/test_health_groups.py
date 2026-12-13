@@ -48,6 +48,8 @@ def test_table_defaults() -> None:
     assert sandbox.action == {"kind": "open_settings", "target": "run_protection"}
     asleep = _classified("slot.asleep_skipped:morning", "note")
     assert asleep.action == {"kind": "edit_schedule", "target": "morning"}
+    drift = _classified("brain.drift")  # upkeep with a known fix, not WAITING's fallback for an unknown id
+    assert (drift.group, drift.severity, drift.action) == ("fix", "yellow", {"kind": "investigate", "target": None})
 
 
 @pytest.mark.parametrize(
