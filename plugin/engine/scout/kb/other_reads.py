@@ -2257,15 +2257,19 @@ def _aa(args: list[str]) -> OtherReads | None:
     one) reads every file below it (``-subdir`` only narrows ``-d``, so all of ``-d`` is judged), and without
     ``-d``/``-D`` the folder it runs in; so do ``verify`` and ``check-and-fix``; ``patch`` reads its ``-src``
     folder. Every verb reads ``-i FILE`` and the key, password, path-list and manifest files it's given
-    (:data:`_AA_FILES`). Its verbs and options are case-sensitive (#911 review, round 2: measured)."""
+    (:data:`_AA_FILES`). Its verbs and options are case-sensitive (#911 review, round 2: measured). The verb and
+    its folders are raw_read's reading (its first word that is no option or option's value: `aa -v archive -d .`),
+    and an option `aa -h` doesn't list may take a value the gate can't tell, so it reads the folder it runs in too."""
+    from scout.kb.raw_read import _aa as aa_call
+
     if not args:
         return None
+    verb, folders, _archive, unknown = aa_call(args)
     reads = [(v, FILE) for o in _AA_FILES for v in _aa_values(args, o)]
-    if args[0] in _AA_READS:
-        folders = [*_aa_values(args, "-d"), *_aa_values(args, "-D")]
+    if verb == "patch":  # `aa patch -src DIR -dst DIR -i P`: every file of the source folder (#911 review, round 3)
+        folders = _aa_values(args, "-src")
+    if verb in _AA_READS or verb == "patch" or unknown:
         reads = [(f, COVERS) for f in folders or ["."]] + reads
-    if args[0] == "patch":  # `aa patch -src DIR -dst DIR -i P`: every file of the source folder (#911 review, round 3)
-        reads = [(f, COVERS) for f in _aa_values(args, "-src") or ["."]] + reads
     return OtherReads(reads=reads)
 
 
