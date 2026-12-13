@@ -109,8 +109,11 @@ struct RunLedgerContractTests {
         let health = try #require(try Self.fixture().health)
         #expect(health.severity == .red)
         #expect(health.findings.map(\.id) == ["gates.probe_unsafe", "run.integrity_restored", "agent_runtime.denied_calls",
-                                               "runs.failed_today", "lease.held"])
-        #expect(health.findings.map(\.severity) == ["red", "red", "yellow", "yellow", "note"])
+                                               "lease.held", "runs.failed_today"])
+        // Severity follows the engine's group: broken is red, waiting yellow, guarded and fyi notes.
+        #expect(health.findings.map(\.group) == ["broken", "waiting", "guarded", "fyi", "fyi"])
+        #expect(health.findings.map(\.severity) == ["red", "yellow", "note", "note", "note"])
+        #expect(health.findings.allSatisfy { $0.check == $0.id })
         #expect(health.findings.allSatisfy { !$0.fix.isEmpty })
         // Vault-relative, never an absolute path (C8 review).
         #expect(health.findings.compactMap(\.log) == [".scout-logs/scout-2026-11-16_08-30.log",

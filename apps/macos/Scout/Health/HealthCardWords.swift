@@ -17,10 +17,51 @@ nonisolated enum HealthCardAction: Equatable, Sendable {
     /// "Use my Claude login instead": runs drop the fallback sign-in.
     case useClaudeLogin
     case openSettings
+    /// Settings at one card: Run protection or Sign-in.
+    case openSettingsCard(HealthSettingsCard)
     /// Read the run history and the engine's own check again.
     case checkAgain
     /// A Claude session that investigates this finding (the engine builds its prompt).
     case fixWithClaude(findingID: String)
+    /// The review sheet for one agent's suggestions.
+    case reviewInbox(key: String)
+    /// The app updates the engine it manages.
+    case updateScout
+    /// A Claude session that runs `/scout-update`, for an engine the app doesn't manage.
+    case updateWithClaude
+    /// The schedule editor, open on one schedule.
+    case editSchedule(slot: String)
+    /// The app repairs the engine it manages.
+    case repairEngine
+    /// Settings ▸ Agent copies' "Sync now", for one agent.
+    case syncDelegate(key: String)
+
+    static let reviewInboxTitle = "Review suggestions"
+    static let updateScoutTitle = "Update Scout"
+    static let updateWithClaudeTitle = "Update with Claude"
+    static let editScheduleTitle = "Edit schedule"
+    static let repairTitle = "Repair…"
+    static let syncTitle = "Sync now"
+}
+
+/// A Settings card a Health item opens at.
+nonisolated enum HealthSettingsCard: String, Equatable, Sendable {
+    case runProtection = "run_protection"
+    case signIn = "sign_in"
+
+    var buttonTitle: String {
+        switch self {
+        case .runProtection: "Open Run protection"
+        case .signIn: "Open Sign-in"
+        }
+    }
+
+    var anchor: String {
+        switch self {
+        case .runProtection: SettingsAnchor.runProtection
+        case .signIn: SettingsAnchor.signIn
+        }
+    }
 }
 
 /// The plain words for every finding and engine warning the Health page can show, kept in tables
@@ -46,15 +87,22 @@ nonisolated enum HealthPlainWords {
         var runs: [RunLedgerEntry] = []
         /// How scheduled runs sign in now, nil when unknown.
         var mode: ClaudeSignIn.Status.Mode? = nil
-        var group: HealthGroup = .needsYou
+        var group: HealthGroup = .waiting
         var now: Date = Date()
         var calendar: Calendar = .current
         var locale: Locale = .current
+        /// The app manages the engine, so it can update and repair it itself.
+        var appManagedEngine: Bool = false
     }
 
     // MARK: Tables
 
     static let nothingToday = "Clean-up. It doesn't affect today's runs."
+    /// A note from the engine that no table words yet.
+    static let noteTitle = "A note from Scout's check"
+    /// The engine's cause on `engine.push_refused` when its names or vault_content check refused the
+    /// change: it held words from the notes.
+    static let vaultWordsCause = "vault_words"
 
     /// Run-health findings, by the id before any ":".
     static let findings: [String: Form] = [
@@ -132,6 +180,11 @@ nonisolated enum HealthPlainWords {
                                       line: "Scout couldn't confirm that tool keeps your notes private. Claude can find out why.",
                                       offer: .fixWithClaude),
 
+        // Scout's instructions, against the version Scout tests (#929).
+        "brain.drift": Form(title: "Much of what your runs follow was changed in place, so Scout's tests don't cover it",
+                            line: "Runs still work and keep those changes. Claude can sort them into rules to keep and ones to drop.",
+                            offer: .fixWithClaude),
+
         // Scout's record of its own changes.
         "changes.shallow_vault": Form(title: "Scout can't read the full history of your notes folder, so it can't list or undo its own changes",
                                       line: "Claude can fetch the missing history.", offer: .fixWithClaude),
@@ -152,10 +205,17 @@ nonisolated enum HealthPlainWords {
                                       uncounted: "Scout wants to change its own code, and the change is waiting for your review",
                                       line: "Nothing changes until you say yes. Claude can walk you through it.",
                                       offer: .fixWithClaude),
-        "engine.push_refused": Form(title: "{n} attempts by Scout to send a change to its own code were stopped",
-                                    one: "1 attempt by Scout to send a change to its own code was stopped",
-                                    uncounted: "An attempt by Scout to send a change to its own code was stopped",
-                                    line: "Nothing was sent. Claude can show you what the change was.", offer: .fixWithClaude),
+        "engine.push_refused": Form(title: "Scout stopped {n} changes to its own code from leaving your Mac",
+                                    one: "Scout stopped 1 change to its own code from leaving your Mac",
+                                    uncounted: "Scout stopped a change to its own code from leaving your Mac",
+                                    line: "Nothing was sent. Nothing to do."),
+        "engine.push_credential": Form(title: "A run put a credential into a change to Scout's own code",
+                                       line: "Scout stopped it, but look at which run had it.", offer: .fixWithClaude),
+        "engine.push_failed": Form(title: "Scout couldn't send {n} changes to its own code",
+                                   one: "Scout couldn't send 1 change to its own code",
+                                   uncounted: "Scout couldn't send a change to its own code",
+                                   line: "Something went wrong on the way, not a safety check. Check again once this Mac is online.",
+                                   offer: .checkAgain),
         "engine.dirty": Form(title: "Scout's own code on this Mac has unsaved edits, and every run is using them",
                              line: "They also hold back updates. Claude can save them somewhere safe and put the code back.",
                              offer: .fixWithClaude),
@@ -181,7 +241,8 @@ nonisolated enum HealthPlainWords {
         "delegate.inbox_stalled": Form(title: "Scout hasn't collected suggestions from one of your other AI agents for over a day",
                                        line: "Claude can find out why.", offer: .fixWithClaude),
         "delegate.inbox_waiting": Form(title: "Suggestions from one of your other AI agents have waited over a week for your review",
-                                       line: "Claude can go through them with you.", offer: .fixWithClaude),
+                                       line: "Notes and comments another AI agent proposed for your knowledge base. Nothing changes until you accept them.",
+                                       offer: .fixWithClaude),
         "delegate.inbox_untaken": Form(title: "Files Scout didn't put there are sitting in the folder for another agent's suggestions",
                                        line: "Scout ignores them. Claude can show you what they are.", offer: .fixWithClaude),
         "delegate.state_unverified": Form(title: "Scout can't confirm its record of the notes it shares with your other AI agents, so their copies aren't updating",
@@ -222,10 +283,15 @@ nonisolated enum HealthPlainWords {
                                          one: "1 save in the last week was made while the privacy check couldn't run",
                                          uncounted: "Some saves in the last week were made while the privacy check couldn't run",
                                          line: "They weren't checked for private notes in shared files, so those files are worth a look."),
+        "doctor.protection-off": Form(title: "Scout's protection for scheduled runs isn't working, so scheduled runs are skipped",
+                                      line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.protection": Form(title: "Scout's protection for scheduled runs needs a look",
                                   line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.leftover-backup": Form(title: "An update left a backup copy of one of your run scripts behind",
                                        line: "Nothing is broken. It can go once you've checked you don't need it."),
+        // The engine's run-health check itself failed: what failed is under Technical details.
+        "health.unavailable": Form(title: "Scout couldn't check its health",
+                                   line: "Scout's check of its scheduled runs stopped with an error. What it said is under Technical details."),
     ]
 
     /// The engine's install warnings that carry no kind of their own (it ranks them all as
@@ -238,10 +304,13 @@ nonisolated enum HealthPlainWords {
         ("kb-lint:", ["report_exclude_globs"], "doctor.kb-lint"),
         ("privacy:", ["blocked outbound"], "doctor.privacy-blocked"),
         ("privacy:", ["privacy check could not run"], "doctor.privacy-unchecked"),
-        ("gate probe", [], "doctor.protection"),
+        // Protection that isn't working, so scheduled runs are skipped: broken, before the rows below.
+        ("gate probe failed", [], "doctor.protection-off"),
+        ("", ["scheduled runs are skipped until"], "doctor.protection-off"),
         ("run sandbox", [], "doctor.protection"),
         ("the last scheduled run ran without the write sandbox", [], "doctor.protection"),
         ("runner backup present:", [], "doctor.leftover-backup"),
+        ("run health could not be evaluated", [], "health.unavailable"),
     ]
 
     // MARK: Kinds
@@ -251,10 +320,30 @@ nonisolated enum HealthPlainWords {
         id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? id
     }
 
-    /// The kind an engine warning is worded and grouped by: the engine's own (`engineID`, the id it
-    /// ranks the warning under) when a table knows it, else the kind its opening words name, else
-    /// the engine's id as it is (which no table knows).
-    static func issueKind(engineID: String?, text: String) -> String? {
+    /// The engine's doctor checks (`items[].check`) the `issues` table words under its own kind.
+    static let checkKinds: [String: String] = [
+        "action_items.size": "doctor.action-items-size",
+        "action_items.duplicates": "doctor.action-items-duplicates",
+        "kb_lint.budget": "doctor.kb-lint",
+        "kb_lint.exclude": "doctor.kb-lint",
+        "kb_lint.config": "doctor.kb-lint",
+        "privacy.blocked": "doctor.privacy-blocked",
+        "privacy.unchecked": "doctor.privacy-unchecked",
+        "privacy.runner_no_reader": "privacy.runner-no-reader",
+        "gates.probe": "doctor.protection-off",
+        "sandbox.status": "doctor.protection",
+        "install.runner_backup": "doctor.leftover-backup",
+    ]
+
+    /// The kind an engine line is worded by: the engine's check when a table knows it (`checkKinds`),
+    /// else its own id (`engineID`, the id it ranks a warning under) when a table knows that, else the
+    /// kind its opening words name (for an engine that sends no check), else the engine's id as it is
+    /// (which no table knows).
+    static func issueKind(engineID: String?, check: String? = nil, text: String) -> String? {
+        if let check {
+            if let named = checkKinds[check] { return named }
+            if issues[check] != nil { return check }
+        }
         let own = engineID.map(kind)
         if let own, issues[own] != nil { return own }
         let lower = text.lowercased()
@@ -264,15 +353,48 @@ nonisolated enum HealthPlainWords {
 
     // MARK: Words
 
-    /// A card's words. Never the engine's sentence.
+    /// A card's words. Never the engine's sentence, except a status note no table words.
     static func words(for card: HealthPanelModel.Card, context: Context = Context()) -> HealthCardWords {
         switch card {
         case .finding(let finding):
-            return words(for: finding, context: context)
+            var words = words(for: finding, context: context)
+            words.action = action(for: finding.action, otherwise: words.action, context: context)
+            return words
         case .issue(let issue, let kind):
-            return words(for: issue, kind: kind, context: context)
+            var words = words(for: issue, kind: kind, context: context)
+            words.action = action(for: issue.action, otherwise: words.action, context: context)
+            return words
         case .merged(let merge, let parts):
             return words(for: merge, parts: parts, context: context)
+        }
+    }
+
+    /// The button for the engine's action (`HealthAction`), on the app's own screens. A kind the app
+    /// has no screen for yet (`investigate`, `review_engine_branch`, `review_drift`,
+    /// `merge_with_claude`, `run_maintenance`), one it doesn't know, or one missing what it acts on,
+    /// keeps the card's button (`otherwise`). A sign-in keeps the card's own sign-in, which already
+    /// knows which one fixes it.
+    static func action(for engine: HealthAction?, otherwise: HealthCardAction, context: Context) -> HealthCardAction {
+        guard let engine else { return otherwise }
+        let target = engine.target.flatMap { $0.isEmpty ? nil : $0 }
+        switch engine.kind {
+        case "review_inbox":
+            return target.map { .reviewInbox(key: $0) } ?? otherwise
+        case "update_scout":
+            return context.appManagedEngine ? .updateScout : .updateWithClaude
+        case "edit_schedule":
+            return target.map { .editSchedule(slot: $0) } ?? otherwise
+        case "repair_engine":
+            return context.appManagedEngine ? .repairEngine : otherwise
+        case "open_settings":
+            if let card = target.flatMap(HealthSettingsCard.init(rawValue:)) { return .openSettingsCard(card) }
+            return .openSettings
+        case "check_again":
+            return .checkAgain
+        case "sync_delegate":
+            return target.map { .syncDelegate(key: $0) } ?? otherwise
+        default:
+            return otherwise
         }
     }
 
@@ -284,6 +406,23 @@ nonisolated enum HealthPlainWords {
             return pausedWords(finding, earlier: nil, context: context)
         case "runs.recurring":
             return recurringWords(finding, context: context)
+        case "engine.push_refused":
+            // Only the engine says the change held words from the notes (its names or vault_content
+            // check refused it): never inferred from the finding's id.
+            let vaultWords = finding.cause == vaultWordsCause
+            if finding.group == "waiting" {
+                // The same kind of run keeps trying (the engine's repeat rule, spec §7 Q1).
+                let title = vaultWords ? "A run keeps trying to send Scout's code with words from your notes"
+                                       : "A run keeps trying to send changes to Scout's code that Scout's safety checks stop"
+                return HealthCardWords(title: title,
+                                       line: "Scout stopped it several times this week. Nothing was sent, but look at what the run is trying to do.",
+                                       action: .fixWithClaude(findingID: finding.id))
+            }
+            if let form = findings[base] {
+                var words = fill(form, count: leadingCount(finding.summary), findingID: finding.id)
+                if vaultWords, let line = words.line { words.line = "They contained words from your notes. \(line)" }
+                return words
+            }
         case "scheduler.stalled":
             let title = RunLedgerTime.parse(finding.since).map {
                 "Scout's scheduler hasn't run for \(RunOutcomeDisplay.age(context.now.timeIntervalSince($0)))"
@@ -300,12 +439,21 @@ nonisolated enum HealthPlainWords {
         if let form = findings[base] {
             return fill(form, count: leadingCount(finding.summary), findingID: finding.id)
         }
-        return fallback(group: context.group, broken: finding.severity == "red", findingID: finding.id)
+        // A Skip schedule the Mac slept through is a status line the app words itself.
+        if finding.severity == "note", RunOutcomeDisplay.slotFinding(finding.id)?.kind == RunOutcomeDisplay.asleepSkipKind {
+            return HealthCardWords(title: RunOutcomeDisplay.noteLine(finding))
+        }
+        // The engine's own sentence is never a title (spec §4.2): it is under Technical details.
+        return fallback(group: context.group, broken: finding.severity == "red", findingID: finding.id,
+                        note: finding.severity == "note")
     }
 
     static func words(for issue: HealthSummary.Issue, kind: String?, context: Context = Context()) -> HealthCardWords {
         guard let kind, let form = issues[kind] else {
-            return fallback(group: context.group, broken: issue.severity == .problem, findingID: nil)
+            // A line no table words yet: the engine's own sentence is never a title (spec §4.2), it
+            // is under Technical details.
+            return fallback(group: context.group, broken: issue.severity == .problem, findingID: nil,
+                            note: issue.severity == .note)
         }
         // A grouped warning counts its files; any other, the number its sentence opens with.
         let count = issue.items.isEmpty ? leadingCount(issue.title) : issue.items.count
@@ -474,19 +622,24 @@ nonisolated enum HealthPlainWords {
     }
 
     /// The generic sentence for a card no table knows, by its group.
-    static func fallback(group: HealthGroup, broken: Bool, findingID: String?) -> HealthCardWords {
+    /// The words for a card no table words yet, by its group. The engine's own sentence stays under
+    /// Technical details; a note says it is one.
+    static func fallback(group: HealthGroup, broken: Bool, findingID: String?, note: Bool = false) -> HealthCardWords {
         switch group {
-        case .needsYou:
-            let title = broken ? "Something in Scout's setup is broken" : "Something in Scout's setup needs a look"
+        case .broken, .waiting:
+            let title = broken || group == .broken ? "Something in Scout's setup is broken" : "Something in Scout's setup needs a look"
             if let findingID {
                 return HealthCardWords(title: title, line: "Claude can find out what it is.",
                                        action: .fixWithClaude(findingID: findingID))
             }
             return HealthCardWords(title: title, line: "What Scout found is under Technical details.")
-        case .noAction:
-            return HealthCardWords(title: "Something happened that clears by itself", line: "Nothing to do.")
-        case .upkeep:
+        case .fix:
             return HealthCardWords(title: "A clean-up job is waiting", line: nothingToday)
+        case .guarded:
+            return HealthCardWords(title: "Scout's safety checks stopped something", line: "Nothing got out. Nothing to do.")
+        case .fyi:
+            if note { return HealthCardWords(title: noteTitle, line: "What it says is under Technical details. Nothing to do.") }
+            return HealthCardWords(title: "Something happened that clears by itself", line: "Nothing to do.")
         }
     }
 
