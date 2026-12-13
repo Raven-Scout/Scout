@@ -61,6 +61,28 @@ struct UsageTrackerServiceTests {
         #expect(entries.map(\.type).sorted() == ["briefing", "dreaming"])
     }
 
+    @Test("the copy the engine moved aside at its size cap is read first (#939)")
+    func readsTheRotatedCopyFirst() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let live = dir.appendingPathComponent("usage-tracker.jsonl")
+        #expect(UsageTrackerService.rotatedURL(live).lastPathComponent == "usage-tracker.1.jsonl")
+        try """
+        {"ts":"2026-04-19T12:03:00Z","ts_et":"2026-04-19 08:03 EDT","type":"briefing","budget_cap":10,"budget_spent":4.12,"exit_code":0,"source":"session"}
+
+        """.write(to: UsageTrackerService.rotatedURL(live), atomically: true, encoding: .utf8)
+        try """
+        {"ts":"2026-04-19T13:03:00Z","ts_et":"2026-04-19 09:03 EDT","type":"dreaming","budget_cap":10,"budget_spent":1.50,"exit_code":0,"source":"session"}
+
+        """.write(to: live, atomically: true, encoding: .utf8)
+
+        let service = await UsageTrackerService(trackerURL: live, fileEvents: NoopFS())
+        let entries = try await service.loadInitial()
+
+        #expect(entries.map(\.type) == ["briefing", "dreaming"])
+    }
+
     @Test("timestamps parse with and without fractional seconds")
     func parsesBothTimestampShapes() async throws {
         // Pins the behaviour a shared, hoisted formatter must preserve: the

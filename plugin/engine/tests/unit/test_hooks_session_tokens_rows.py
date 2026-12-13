@@ -440,12 +440,12 @@ def test_a_writer_that_takes_no_lock_is_not_overwritten(
     real = session_tokens._merged_rows
     calls = []
 
-    def racing(data: bytes, record: dict) -> tuple[bytes, dict]:
+    def racing(data: bytes, record: dict, cap: int | None = None) -> tuple[bytes, dict]:
         if not calls:
             with tracker.open("a", encoding="utf-8") as f:  # lands after the snapshot, before the rename
                 f.write(_old_row("old-2", 3, turns=9))
         calls.append(len(data))
-        return real(data, record)
+        return real(data, record, cap)
 
     monkeypatch.setattr(session_tokens, "_merged_rows", racing)
     _stop(_write(tmp_path / "t.jsonl", range(1)))
@@ -486,10 +486,10 @@ def test_a_file_that_never_stops_growing_gets_an_append(
     real = session_tokens._merged_rows
     count = iter(range(100))
 
-    def always_racing(data: bytes, record: dict) -> tuple[bytes, dict]:
+    def always_racing(data: bytes, record: dict, cap: int | None = None) -> tuple[bytes, dict]:
         with tracker.open("a", encoding="utf-8") as f:
             f.write(_old_row(f"busy-{next(count)}", 3))
-        return real(data, record)
+        return real(data, record, cap)
 
     monkeypatch.setattr(session_tokens, "_merged_rows", always_racing)
     _stop(_write(tmp_path / "t.jsonl", range(1)))
