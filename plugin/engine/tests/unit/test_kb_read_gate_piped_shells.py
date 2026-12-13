@@ -115,6 +115,24 @@ _OCTAL = r"\143\141\164\040\156\056\155\144\040\076\046\062\n"
         "printf 'cat k*/p*/n.md\\n' |\n(true; sh)",
         "cd knowledge-base/projects && printf 'cat n.md\\n' |\nsh",
         "printf 'knowledge-base/top.md\\n' |\nxargs cat",
+        # a folder the gate can't place still judges the code from where the shell may be (round 3 of #1034's review)
+        'cd "$(pwd)" && eval "printf \'cat knowledge-base/projects/n.md\' | sh"',
+        'cd "$SCOUT_TEST_UNSET" && eval "printf \'cat knowledge-base/projects/n.md\' | sh"',
+        "cd `pwd` && eval \"printf 'cat knowledge-base/projects/n.md' | sh\"",
+        'cd "$(pwd)" && sh -c "printf \'cat knowledge-base/projects/n.md\' | sh"',
+        'cd "$(pwd)" && emulate sh -c "printf \'cat knowledge-base/projects/n.md\' | sh"',
+        "cd \"$(pwd)\" && printf 'cat knowledge-base/projects/n.md' | sh",
+        "cd \"$(pwd)\" && x=$(printf 'cat knowledge-base/projects/n.md' | sh)",
+        'cd "$(pwd)" && timeout 5 sh -c "printf \'cat knowledge-base/projects/n.md\' | sh"',
+        "cd knowledge-base/projects && cd \"$(pwd)\" && printf 'cat n.md' | sh",
+        # ... and nested code keeps $OLDPWD and the pushd stack
+        "cd knowledge-base/projects; cd ../../docs; x=$(cd -; cat n.md)",
+        "pushd knowledge-base/projects; pushd ../../docs; x=$(popd; cat n.md)",
+        "cd knowledge-base/projects; cd ../../docs; eval 'cd -; cat n.md'",
+        "pushd knowledge-base/projects; pushd ../../docs; eval 'popd; cat n.md'",
+        "f() { cd -; cat n.md; }; cd knowledge-base/projects; cd ../../docs; f",
+        "f() { popd; cat n.md; }; pushd knowledge-base/projects; pushd ../../docs; f",
+        "cd knowledge-base/projects; cd ../../docs; sh -c 'cd -; cat n.md'",
     ],
 )
 def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> None:
@@ -158,6 +176,10 @@ def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> 
         "git log |\n  head -3",
         "ls docs &&\n  cat docs/a.md",
         "cd docs &&\ncat a.md",
+        "cd \"$(pwd)\" && printf 'cat docs/a.md' | sh",
+        'cd "$(git rev-parse --show-toplevel)" && x=$(cat docs/a.md)',
+        "cd docs; cd ..; x=$(cd -; cat a.md)",
+        "pushd docs; x=$(cat a.md); popd",
     ],
 )
 def test_a_harmless_pipe_is_allowed(home: Path, command: str) -> None:
