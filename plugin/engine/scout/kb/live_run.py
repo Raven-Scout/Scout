@@ -2726,7 +2726,8 @@ _STATE: dict[str, Any] = {
     "hashed": {}, "found": [],
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
-    "walk_folders": [], "walk_stack": [],
+    "walk_folders": [], "walk_stack": [], "cdpath_set": False,
+    "carries_oldpwd": False, "named_dirs": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
@@ -4479,7 +4480,8 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, w
     if expanded is None:
         return TOO_MANY
     for alt in expanded:
-        for one in _substitute(_tilde_dirs(alt)):
+        # Again once a value is put in: zsh expands `o=~-` as it assigns it (review of #1046, round 3).
+        for one in map(_tilde_dirs, _substitute(_tilde_dirs(alt))):
             listed = [int(m[1]) for m in _LISTED.finditer(one)]
             if listed:  # a lister's output: every file below the folders it lists (see _LISTED)
                 lists: list[list[str]] = _STATE["lists"]
@@ -4527,6 +4529,18 @@ _TAIL_KINDS = {
 _FOLDER_VAR = re.compile(r"\$(?:\{(?:PWD|OLDPWD)\}|(?:PWD|OLDPWD|__scout_stack__)(?!\w))")
 
 
+# What may carry the caller's $OLDPWD, a stack entry or a folder a `cd` found, in forms the gate doesn't follow
+# (`$OLDPWD[1,-1]`, `~-` as an argument, `$dirstack[1]`, `${(P)n}`, `$(cd -; pwd)`): when the command has one, a
+# read whose first part is any variable is one from a folder the gate can't place (review of #1046, round 3).
+_OLDPWD_CARRIER = re.compile(
+    r"OLDPWD|~[+-]?[0-9]|~-|\b(?:dirstack|DIRSTACK)\b|\$\{\([^)]{0,40}P|\$\([^)]{0,400}\bcd\b|`[^`]{0,400}\bcd\b"
+)
+# A variable in front of a read word (_unplaced_tail, when the command has an _OLDPWD_CARRIER).
+_ANY_FOLDER_HEAD = re.compile(r"\$(?:\{[^}]*\}|\w+(?:\[[^\]]*\])?|[0-9@*#])")
+# zsh's named folders set in the command (`hash -d k=…`, `nameddirs[k]=…`): `~k/x` is a folder the gate can't place.
+_NAMED_DIRS = re.compile(r"(?:^|[;&|\n({]\s*)hash\s[^;&|\n]{0,200}?(?<!\S)-\w*d|\bnameddirs\b")
+
+
 def _unplaced_tail(given: str, path: str, where: str) -> str | None:
     """What a read from a folder the gate can't place names past the last part it can't work out, when the part
     it can't work out is the folder's (``where``, or ``$PWD``/``$OLDPWD`` in front of ``given``) and the rest of
@@ -4536,6 +4550,8 @@ def _unplaced_tail(given: str, path: str, where: str) -> str | None:
     if any(m in where for m in (MATCH, MATCH_FOLDER, MATCH_NAME)):
         return None  # a find's match, which the gate puts in itself
     head = _FOLDER_VAR.match(given)
+    if head is None and _STATE["carries_oldpwd"]:
+        head = _ANY_FOLDER_HEAD.match(given)  # `export o=$OLDPWD[1,-1]; sh -c 'cat $o/x'`, `"$1"` given `~-`
     rest = given[head.end() :] if head is not None else given
     if (head is None and given.startswith(("/", "~", "$"))) or re.search(r"[$`]", rest):
         return None  # an absolute word, or one whose own part the gate can't work out: judged as it always was
@@ -6117,6 +6133,8 @@ def _tilde_dirs(word: str) -> str:
     pushd stack (``~1``, ``~+1``, ``~-1``, zsh's ``$dirstack[1]``, bash's ``${DIRSTACK[1]}``) is
     :data:`STACK_FOLDER`, a folder the gate doesn't place (review of #1046)."""
     word = _STACK_WORD.sub(STACK_FOLDER, word, count=1)
+    if _STATE["named_dirs"]:  # `hash -d k=knowledge-base; cat ~k/n.md` (review of #1046, round 3)
+        word = re.sub(r"^~[A-Za-z_][\w.-]*(?=/|$)", STACK_FOLDER, word, count=1)
     return re.sub(r"^~([+-])(?=/|$)", lambda m: "$PWD" if m[1] == "+" else "$OLDPWD", word)
 
 
@@ -7773,35 +7791,24 @@ def _seg_folders() -> tuple[list[tuple[str, str | None]], list[str]]:
     return folders, list(_STATE["seg_stack"])
 
 
-# The caller's $OLDPWD, as a child shell's text may hold it once the caller expanded it.
-_NAMES_OLDPWD = re.compile(r"\$\{?OLDPWD\b|~-(?![\w-])")
-
-
 def _child_folders(cwd: str) -> list[tuple[str, str | None]]:
     """Where a child shell (``sh -c``, ``| sh``, a wrapped shell) starts, for :func:`_run_escape`'s ``folders``: in
-    ``cwd``, with ``$OLDPWD`` there too. zsh sets ``$OLDPWD`` to the folder it starts in, whatever it inherits;
-    bash and sh leave it unset and refuse ``cd -``: either way the child's ``cd -`` and ``~-`` stay where it is,
-    never the caller's ``$OLDPWD`` (but see :func:`_child_escape`). A folder the gate can't place may be the one
-    the caller's ``cd`` left (``cd "$(pwd)"``), so that one is a start too, as :func:`_run_escape_walk` adds the
-    session's."""
-    folders: list[tuple[str, str | None]] = [(cwd, cwd)]
+    ``cwd``, with ``$OLDPWD`` either there (zsh sets it to the folder it starts in) or the caller's (zsh exports
+    it, and dash, ksh and a newer bash keep it: their ``cd -`` goes back to the caller's folder; review of #1046,
+    round 3). A folder the gate can't place may be the one the caller's ``cd`` left (``cd "$(pwd)"``), so that one
+    is a start too, as :func:`_run_escape_walk` adds the session's."""
     old = _STATE["seg_oldpwd"]
+    folders: list[tuple[str, str | None]] = [(cwd, cwd)] if old == cwd else [(cwd, cwd), (cwd, old)]
     if re.search(r"[$`]", cwd) and old is not None and not re.search(r"[$`]", old) and old != cwd:
         folders.append((old, old))
     return folders
 
 
 def _child_escape(text: str, depth: int, cwd: str, *, stdin: str | None = None) -> str | None:
-    """:func:`_run_escape` for a child shell's code, from :func:`_child_folders`. Its text, its stdin or a variable
-    it inherits may hold the caller's ``$OLDPWD``, expanded first (``printf "cat $OLDPWD/x" | sh``, ``sh -c "cat
-    ~-/x"``, ``export o=$OLDPWD; sh -c 'cat $o/x'``, an unquoted here-document): when the command names ``$OLDPWD``
-    or ``~-`` anywhere, the child's code is judged with the caller's too (review of #1046, B1)."""
-    old = _STATE["seg_oldpwd"]
-    found = _run_escape(text, depth, stdin=stdin, folders=_child_folders(cwd))
-    names = _NAMES_OLDPWD.search(text) or _NAMES_OLDPWD.search(_STATE["command"]) or _NAMES_OLDPWD.search(stdin or "")
-    if found is None and old != cwd and names:
-        found = _run_escape(text, depth, stdin=stdin, folders=[(cwd, old)])
-    return found
+    """:func:`_run_escape` for a child shell's code, from :func:`_child_folders`, in one walk: its own ``$OLDPWD``
+    and the caller's, which its text, its stdin or a variable it inherits may also hold, expanded first
+    (``printf "cat $OLDPWD/x" | sh``, ``export o=$OLDPWD; sh -c 'cat $o/x'``: review of #1046, B1 and round 3)."""
+    return _run_escape(text, depth, stdin=stdin, folders=_child_folders(cwd))
 
 
 def expansion_escape(command: str) -> str | None:
@@ -10964,6 +10971,9 @@ def run_escape(
             ditto_followed=0,
             pipe_since_ditto=False,
             walks_open=0,
+            cdpath_set=_cdpath_set(command),  # once per command: a scan per `cd` is quadratic (_cdpath_set)
+            carries_oldpwd=_OLDPWD_CARRIER.search(command) is not None,
+            named_dirs=_NAMED_DIRS.search(command) is not None,
         )
         _STATE.update(
             words={},
@@ -11223,10 +11233,21 @@ def _glued_procsub_reads(command: str) -> str:
 # A `cd`, `chdir`, `pushd` or `popd` anywhere in a segment's text, quoted too (eval's, a function's body): one the
 # walk didn't follow as the segment's own command moves the shell where the gate can't see.
 _CD_UNSEEN = re.compile(r"(?<![\w./$-])(?:cd|chdir|pushd|popd)(?![\w./-])")
-# The programs that run quoted text in the same shell, now or later: a `cd` in it moves the shell.
-_SAME_SHELL_TEXT = re.compile(r"(?<![\w./-])(?:eval|emulate|trap)(?![\w./-])")
+# The programs that run quoted text in the same shell, now or later, and zsh's function table: a `cd` in it moves
+# the shell (`eval 'cd -'`, `source <(echo 'cd ~-')`, `. /dev/stdin <<< 'cd ~-'`, `functions[f]='cd ~-'`).
+_SAME_SHELL_TEXT = re.compile(r"(?<![\w./-])(?:eval|emulate|trap|source|\.(?=\s))(?![\w/-])|\bfunctions\[")
 # A quoted span: '…', $'…', "…".
 _QUOTED_SPAN = re.compile(r"\$?'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def _unescaped(text: str) -> str:
+    """``text`` with each backslash taken off the character it escapes (``c\\d`` is ``cd``, ``e\\val`` ``eval``)."""
+    return re.sub(r"\\(.)", r"\1", text, flags=re.DOTALL)
+
+
+def _decoded(segment: str) -> str:
+    """``segment``'s text as the words it makes, quotes and backslashes taken off (``"c"'d -'`` is ``cd -``)."""
+    return _unescaped(re.sub(r"\$?'([^']*)'|\"((?:[^\"\\]|\\.)*)\"", lambda m: m[1] or m[2] or "", segment))
 
 
 def _quoted_folded(segment: str) -> str:
@@ -11241,11 +11262,31 @@ def _quoted_folded(segment: str) -> str:
     return _QUOTED_SPAN.sub(fold, segment)
 
 
-# CDPATH or zsh's cdpath set as a statement (`CDPATH=x;`, `export CDPATH=x`, `cdpath=(…)`, `cdpath+=(…)`): a
-# later `cd` may land in any of its folders.
-_CDPATH_SET = re.compile(
-    r"(?<![\w$])(?:CDPATH|cdpath)(?:\[[^\]]*\])?\+?=|\b(?:export|typeset|declare)\s[^;&|]*\bCDPATH\b"
-)
+def _cd_unseen(segment: str, bare: list[str], fed: str | None, procsubs: bool) -> bool:
+    """Whether a segment the walk doesn't follow as a `cd` may move the shell (:func:`_run_escape_walk`): a `cd` in
+    its words, spelt with quotes or backslashes too (`{ c\\d -; }`), one in the text it runs in the same shell
+    (`eval "c"'d -'`, `ev''al 'cd -'`), or code it sources from stdin, a pipe, a device or a `<(…)` (`echo 'cd ~-' |
+    source /dev/stdin`: zsh runs a pipe's last part in the shell itself). Review of #1046, rounds 2 and 3."""
+    plain = _unescaped(_quoted_folded(segment))
+    if _CD_UNSEEN.search(plain) or (_SAME_SHELL_TEXT.search(plain) and _CD_UNSEEN.search(_decoded(segment))):
+        return True
+    if bare[:1] not in (["source"], ["."]):
+        return False
+    return fed is not None or procsubs or "<<" in segment or any(w.startswith(("/dev/", "/proc/")) for w in bare[1:])
+
+
+# CDPATH or zsh's cdpath set as a statement (`CDPATH=x;`, `cdpath=(…)`, `cdpath+=(…)`, `cdpath[1]=x`): a later
+# `cd` may land in any of its folders. `export`/`typeset`/`declare` of it: _cdpath_set.
+_CDPATH_SET = re.compile(r"(?<![\w$])(?:CDPATH|cdpath)(?:\[[^\]]*\])?\+?=")
+_CDPATH_DECLARED = re.compile(r"\b(?:export|typeset|declare)\b")
+
+
+def _cdpath_set(command: str) -> bool:
+    """Whether ``command`` sets CDPATH or cdpath anywhere (_CDPATH_SET), or exports or declares it, in one pass:
+    asked once per command (_STATE's ``cdpath_set``), as a scan per `cd` would be quadratic (review of #1046)."""
+    if _CDPATH_SET.search(command):
+        return True
+    return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
@@ -11507,7 +11548,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             if found is not None:
                 break
         # The same segment from each other folder the shell may be in (a `cd` before it may have been refused).
-        others = [(c, o) for c, o, w in maybe if w is None and c != cwd]
+        others = [(c, o) for c, o, w in maybe if w is None and (c, o) != (cwd, oldpwd)]
         if found is None and not isinstance(variants, str):
             for other_cwd, other_old in others:
                 for words_, literal_ in variants:
@@ -11583,9 +11624,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             landed, stays = _cd_folders(bare, cwd, oldpwd, seen, stack)
             # `CDPATH=.. cd .` looks for `.` in `..` first: where it lands is unknown (review of #855, round 4). So
             # after `CDPATH=…`, `cdpath=(…)` or `export CDPATH` anywhere in the command (review of #1046).
-            if _CDPATH_SET.search(_STATE["command"]) or any(
-                w.startswith("CDPATH=") for w in words[: len(words) - len(bare)]
-            ):
+            if _STATE["cdpath_set"] or any(w.startswith("CDPATH=") for w in words[: len(words) - len(bare)]):
                 landed, stays = UNPLACED_CWD, [landed, *stays]
             moved: list[tuple[str, str | None, tuple[int, int, int] | None]] = []
             for c, o, w in maybe:
@@ -11618,9 +11657,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                     maybe.append((c, o, w))
             if len(maybe) > MAX_FOLDERS:
                 maybe, _STATE["capped"] = maybe[:MAX_FOLDERS], True
-        elif _CD_UNSEEN.search(_quoted_folded(segment)) or (
-            _SAME_SHELL_TEXT.search(segment) is not None and _CD_UNSEEN.search(segment) is not None
-        ):
+        elif _cd_unseen(segment, bare, fed, bool(scripts)):
             # A `cd` the walk doesn't follow: in a group, a branch or a loop, in eval's text or a function's body,
             # behind a precommand or `builtin` (`{ cd -; }`, `eval 'cd ~-'`, `f(){ cd x; }; f`, `time cd -`). From
             # here the shell may be in any folder, the one it was in among them (review of #1046, B2).
@@ -11628,7 +11665,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                 seen.append(cwd)
             kept = [(c, o, w) for c, o, w in [(cwd, oldpwd, None), *maybe] if c != UNPLACED_CWD]
             cwd, oldpwd, stack = UNPLACED_CWD, None, []
-            maybe = list({c: (c, o, w) for c, o, w in reversed(kept)}.values())[::-1][:MAX_FOLDERS]
+            maybe = list({(c, o): (c, o, w) for c, o, w in reversed(kept)}.values())[::-1][:MAX_FOLDERS]
     if saved_words is not None:
         _leave_body(saved_words, None)
     _STATE["defining"] = outer_defining
@@ -11864,10 +11901,11 @@ def _segment_checks(
 ) -> str | None:
     """:func:`_segment_escape`'s write and escape checks."""
     # The code it runs reads its stdin and starts in its folder: a function's body, `sh -c`'s script, `env sh`.
-    # Its own here-string or here-document is that stdin, not the pipe (`bash -c 'bash stdin' <<< …`, `eval 'bash
-    # ./stdin' <<< …`: review of #1046, B3), given as what prints it.
-    marks = [m[0] for m in _HD_MARK.finditer(segment)]
-    given = f"echo {shlex.quote(strings[-1])}" if strings else f"cat <<{marks[-1]}" if marks else fed
+    # Its own here-strings and here-documents are that stdin too (`bash -c 'bash stdin' <<< …`, `eval 'bash ./stdin'
+    # <<< …`: review of #1046, B3), after the pipe: zsh feeds it all of them, one after another (MULTIOS; round 3).
+    # Given as what prints them. Only a shell or eval reads it so (_wrapped_escape): other programs keep the pipe.
+    printers = [*([fed] if fed is not None else []), *(f"echo {shlex.quote(t)}" for t in strings)]
+    given = "; ".join([*printers, *(f"cat <<{m[0]}" for m in _HD_MARK.finditer(segment))]) or None
     _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"] = given, cwd, oldpwd
     if _UNKNOWN_READER in words:
         return _hook_write_form(words, targets, cwd, fed) or _unknown_reader_escape(
@@ -11987,9 +12025,14 @@ def _wrapped_escape(words: list[str], cwd: str, fed: str | None, depth: int) -> 
             script = " ".join(command[1:])
         if script is not None and folder:
             program = script  # a nested shell's script starts in the folder it was given, not the walk's ""
-        # It reads the segment's stdin (`printf 'cat x' | timeout 5 sh`), but for what xargs and parallel run.
+        # It reads the segment's stdin (`printf 'cat x' | timeout 5 sh`), but for what xargs and parallel run. A
+        # shell or eval reads the segment's own here-string as that stdin (`env bash stdin <<< …`); any other program
+        # the pipe, as before (`timeout 120 python3 - <<'EOF'`'s body is judged as the segment's own).
         runners = words[i : len(words) - len(command)] if tail else words[i:]
-        stdin = None if any(_program(w) in ("xargs", "parallel") for w in runners) else _STATE["seg_stdin"]
+        own = name in _SHELLS or name == "eval"
+        stdin = (
+            None if any(_program(w) in ("xargs", "parallel") for w in runners) else _STATE["seg_stdin"] if own else fed
+        )
         if script is not None and name in _SHELLS:  # a child shell: its own $OLDPWD (_child_folders)
             inner = _child_escape(program, depth + 1, folder, stdin=stdin)
         elif "$" in folder or "`" in folder:  # a folder the gate can't place: given, not a quoted `cd` (_run_escape)
@@ -12068,22 +12111,30 @@ _INTERP_VALUES = {
 def _fd_normal(word: str) -> str:
     """``word`` with runs of ``/`` made one and ``/./`` and ``x/../`` steps taken, as the kernel reads a path:
     ``/dev/fd//3`` and ``/dev/./fd/3`` are ``/dev/fd/3``. For the device checks it is all used for, a path under
-    ``/dev`` or ``/proc`` in any letter case is lowercased (APFS ignores case: ``/DEV/stdin``), and a
-    ``/Volumes/<name>`` that links to ``/`` (the boot volume's: ``/Volumes/Macintosh HD/dev/stdin``) is taken off."""
-    word = re.sub(r"/+", "/", word)
-    volume = _VOLUME.match(word)
-    if volume is not None and os.path.realpath(volume[0]) == "/":
-        word = word[volume.end() :] or "/"
-    word = _fd_folded(word)
+    ``/dev`` or ``/proc`` in any letter case is lowercased (APFS ignores case: ``/DEV/stdin``), and once its steps
+    are taken, every ``/System/Volumes/Data`` (the data volume, firmlinked to ``/``) and ``/Volumes/<name>`` that
+    links to ``/`` (the boot volume's: ``/Volumes/Macintosh HD/dev/stdin``) in front is taken off (review of #1046)."""
+    word = _fd_steps(re.sub(r"/+", "/", word))
+    while True:
+        front = _DATA_VOLUME.match(word) or _VOLUME.match(word)
+        if front is None or (front.re is _VOLUME and os.path.realpath(front[0]) != "/"):
+            return _fd_folded(word)
+        word = word[front.end() :] or "/"
+
+
+def _fd_steps(word: str) -> str:
+    """``word`` with its ``/./`` and ``x/../`` steps taken (:func:`_fd_normal`)."""
     while True:
         # (a step down then up, never two steps up: `/a/../..` is `/..`, not `/a`)
         folded = re.sub(r"/(?!\.\.(?:/|$))[^/]+/\.\.(?=/|$)", "", re.sub(r"/\.(?=/|$)", "", word))
         folded = re.sub(r"^/\.\.(?=/|$)", "", folded) or ("/" if word.startswith("/") else "")  # the root's parent
         if folded == word:
-            return _fd_folded(word)
+            return word
         word = folded
 
 
+# The data volume's folder, firmlinked to / (`/System/Volumes/Data/Volumes` is `/Volumes`).
+_DATA_VOLUME = re.compile(r"/system/volumes/data(?=/|$)", re.IGNORECASE)
 # A volume's folder under /Volumes, which may be a link to / (the boot volume).
 _VOLUME = re.compile(r"/volumes/[^/]+(?=/|$)", re.IGNORECASE)
 
@@ -12436,16 +12487,25 @@ def _shell_stdin_escape(
     ``x/n``). From a pipe, only what ``echo``/``printf``/``cat <<EOF`` feed it can be read; in a run anything else
     is unresolved."""
     programs = [*_segment_bodies(segment), *strings]
-    if not programs and fed is not None:
-        feeder = _tokens(_redirects(fed)[0])
-        if feeder and _program(feeder[0]) in ("echo", "printf"):
+    readable = True
+    # zsh feeds it the pipe and its here-strings both (MULTIOS: review of #1046, round 3); a stdin given as a list
+    # of printers (_segment_checks' `given`) is read part by part.
+    for part, _op in _segments_with_ops(fed) if fed is not None else []:
+        if not part.strip():
+            continue
+        feeder = _tokens(_redirects(part)[0])
+        printed = bool(feeder) and _program(feeder[0]) in ("echo", "printf")
+        if printed:
             programs.append(" ".join(w for w in feeder[1:] if not w.startswith("-")))
-            programs += _fed_texts(fed)  # as it prints it: zsh's echo reads `\x72` as `r`
-        programs += _segment_bodies(fed)
-        if not programs and _PROTECT is not None:
+            programs += _fed_texts(part)  # as it prints it: zsh's echo reads `\x72` as `r`
+        piped = _segment_bodies(part)
+        programs += piped
+        readable = readable and (printed or bool(piped))
+    if not readable:
+        if _PROTECT is not None:  # a pipe it can't read, here-strings or not
             from scout.kb.hook_paths import UNRESOLVED
 
             return UNRESOLVED
     scripts = [_bind_script(program, args or []) for program in programs]
-    # A child shell: no pushd stack, and an $OLDPWD of its own
+    # A child shell: no pushd stack, and its own $OLDPWD or the caller's (_child_folders)
     return _merge([_child_escape(s, depth + 1, cwd) for s in scripts])

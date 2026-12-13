@@ -20,6 +20,7 @@ only.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from scout.hooks import kb_read_gate as gate
 from scout.kb import live_run
 from tests.integration.test_kb_read_gate_zsh import OPTIONS
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
+from tests.unit.test_kb_read_gate_scoutctl_files import DREAMING_HELPER
 
 MARK = "kb-only-line"  # appears only in the KB note
 UP = "../" * 40  # more `..` steps than any temp folder is deep: they climb to `/`
@@ -70,11 +72,17 @@ def _gate(home: Path, command: str):
     return gate.run(stdin=_payload("Bash", {"command": command}, home / "Vault"), env={**RUN, "HOME": str(home)})
 
 
+# Programs a case runs that a machine may not have.
+_OPTIONAL = ("timeout", "stdbuf", "caffeinate", "dash", "ksh")
+
+
 def _shell(home: Path, command: str) -> str | None:
     """What ``command`` prints under zsh from the vault root, with ``$OLDPWD`` the KB's ``projects`` folder (as a
     previous ``cd`` there may leave it); None when zsh or bash isn't installed."""
     if shutil.which("zsh") is None or shutil.which("bash") is None:
         return None
+    if any(re.search(rf"(?<![\w/-]){p}(?![\w-])", command) and shutil.which(p) is None for p in _OPTIONAL):
+        return None  # macOS has no `timeout` or `stdbuf`, Linux no `caffeinate`: the gate is still asked
     script = f'{OPTIONS}; cd "$1/knowledge-base/projects" && cd "$1" && eval "$2"'
     res = subprocess.run(  # the run's shell: zsh with the options Claude Code evals each Bash call under
         ["zsh", "-f", "-c", script, "zsh", str(home / "Vault"), command],
@@ -192,9 +200,99 @@ DENY = [
     "export CDPATH=knowledge-base; cd projects; cat n.md",
 ]
 
+
+def _needs(shell: str, command: str) -> object:
+    return pytest.param(command, marks=pytest.mark.skipif(shutil.which(shell) is None, reason=f"no {shell}"))
+
+
+MULTI = f"printf '{NOTE}\\n' |"  # zsh feeds a child the pipe and its here-strings both (MULTIOS)
+DENY_ROUND3 = [
+    # dash and ksh keep the $OLDPWD zsh exports: their `cd -` goes back to the caller's folder
+    *(_needs(sh, f"{AWAY}; {sh} -c 'cd - >/dev/null; cat n.md'") for sh in ("dash", "ksh")),
+    _needs("dash", f"{AWAY}; printf 'cd - >/dev/null; cat n.md\\n' | dash"),
+    _needs("dash", f"{AWAY}; dash <<< 'cd - >/dev/null; cat n.md'"),
+    _needs("dash", f"{AWAY}; env dash -c 'cd - >/dev/null; cat n.md'"),
+    # a pipe and a here-string or here-document, or two here-strings, all fed to the code a segment runs
+    f"{MULTI} bash -c 'bash /dev/stdin' <<< 'true'",
+    f"{MULTI} eval 'bash /dev/stdin' <<< 'true'",
+    f"f(){{ bash /dev/stdin; }}; {MULTI} f <<< 'true'",
+    f"{MULTI} sh -c 'sh' <<< 'true'",
+    f"{MULTI} bash -c 'bash /dev/stdin' <<'E'\ntrue\nE",
+    f"bash <<< '{NOTE}' <<< 'true'",
+    f"bash <<'E' <<< 'true'\n{NOTE}\nE",
+    # a `cd` or eval spelt with quotes or backslashes
+    *(
+        f"{form}; cat n.md"
+        for form in (
+            "ev''al 'cd -'",
+            "e\\val 'cd -'",
+            "eval \"c\"'d -'",
+            "eval c'd -'",
+            "eval 'c''d -'",
+            "eval c\\d -",
+            'eval "c\\d -"',
+            "{ c\\d -; }",
+            "if true; then c\\d -; fi",
+            "f(){ c\\d -; }; f",
+            "builtin c\\d -",
+        )
+    ),  # fmt: skip
+    # code the shell sources or keeps as a function
+    "functions[f]='cd ~-'; f; cat n.md",
+    ". /dev/stdin <<< 'cd ~-'; cat n.md",
+    "source <(echo 'cd ~-'); cat n.md",
+    "echo 'cd ~-' | source /dev/stdin; cat n.md",
+    # the caller's $OLDPWD carried to a child in forms the gate doesn't follow
+    *(
+        f"{AWAY}; {form}"
+        for form in (
+            "export o=$OLDPWD[1,-1]; sh -c 'cat $o/n.md'",
+            "n=OLDPWD; export o=${(P)n}; sh -c 'cat $o/n.md'",
+            "export o=$(cd - >/dev/null; pwd); sh -c 'cat $o/n.md'",
+            "o=~-; export o; sh -c 'cat $o/n.md'",
+            "typeset -x o=~-; sh -c 'cat $o/n.md'",
+            "env o=$OLDPWD sh -c 'cat $o/n.md'",
+            "o=$OLDPWD env sh -c 'cat $o/n.md'",
+            "OP=$OLDPWD sh -c 'cat \"$OP\"/n.md'",
+            "sh -c 'cat \"$1\"/n.md' _ ~-",
+        )
+    ),
+    f"{STACKED_TMP}; export o=$dirstack[1]; sh -c 'cat $o/n.md'",
+    "cd docs && export o=~-; sh -c 'cat $o/k*/p*/n.md'",
+    "hash -d k=knowledge-base/projects; cat ~k/n.md",
+]
+
+
+@pytest.mark.parametrize("command", DENY_ROUND3)
+def test_round_3s_leaks_are_denied(home: Path, command: str) -> None:
+    out = _shell(home, command)
+    assert out is None or MARK in out, out  # the shell really reads the note
+    assert _denied(_gate(home, command)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{AWAY}; sh -c 'cd -; cat n.md'",
+        f"{AWAY}; bash -c 'cd - >/dev/null; cat n.md'",
+        f"{AWAY}; zsh -fc 'cd - >/dev/null; cat n.md'",
+        f"{AWAY}; printf 'cd -; cat n.md\\n' | sh",
+    ],
+)
+def test_a_childs_cd_back_may_be_the_callers_folder(home: Path, command: str) -> None:
+    """A child's `cd -` may go back to the caller's folder (dash, ksh, a newer bash keep the $OLDPWD zsh exports),
+    so it is denied for every shell, even those that start with their own (review of #1046, round 3)."""
+    assert _denied(_gate(home, command)), command
+
+
 # Forms that read the note only on macOS: APFS ignores case, the boot volume links to /, caffeinate.
 BOOT = "/Volumes/Macintosh HD"
 DENY_MACOS = [
+    f"printf '{NOTE}' | bash \"/System/Volumes/Data{BOOT}/dev/stdin\"",
+    f"printf '{NOTE}' | bash \"{BOOT}{BOOT}/dev/stdin\"",
+    f'cd "{BOOT}{BOOT}/dev" && bash stdin <<< "{OLD_NOTE}"',
+    f"printf '{NOTE}' | bash \"/Volumes/./Macintosh HD/dev/stdin\"",
+    f"printf '{NOTE}' | bash \"/Volumes/../Volumes/Macintosh HD/dev/stdin\"",
     f"printf '{NOTE}' | bash /DEV/stdin",
     f"bash /Dev/fd/0 <<< '{NOTE}'",
     f'cd /DEV && bash stdin <<< "{OLD_NOTE}"',
@@ -244,11 +342,8 @@ ALLOW = [
     'bash "$HOME/bin/x.sh"',
     "cd docs && bash ../scripts/x.sh",
     "cd scripts && bash x.sh",
-    # a child shell's `cd -` stays where it starts: it never goes back to the caller's $OLDPWD
-    "cd knowledge-base/projects; cd ../../docs; sh -c 'cd -; cat n.md'",
-    "cd knowledge-base/projects; cd ../../docs; bash -c 'cd - >/dev/null; cat n.md'",
-    "cd knowledge-base/projects; cd ../../docs; zsh -fc 'cd - >/dev/null; cat n.md'",
-    "cd knowledge-base/projects; cd ../../docs; printf 'cd -; cat n.md\\n' | sh",
+    # the dreaming helper: a program on a here-document behind `timeout` (test_kb_read_gate_scoutctl_files)
+    DREAMING_HELPER,
     # a `cd` in text a program is given, or a child shell runs, doesn't move this shell: n.md is no file here
     "echo 'cd -; x'; cat n.md",
     'git log --grep "cd - fix" -1 >/dev/null; cat n.md',
@@ -322,7 +417,6 @@ def test_fd_normal_takes_each_step_as_the_kernel_does(word: str, folded: str) ->
 
 
 def test_a_tail_glob_with_many_double_stars_stays_quick() -> None:
-    import re
 
     assert gate._tail_glob("**/**/**/a/*.md") == gate._tail_glob("**/a/*.md")
     assert gate._tail_glob("**/x*/" * 12 + "n.md") == gate._tail_glob("**/n.md")  # a superset: any path ending so

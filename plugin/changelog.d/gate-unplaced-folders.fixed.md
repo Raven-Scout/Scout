@@ -16,19 +16,22 @@
     under `/`, `/dev`, `/dev/fd`, `/proc/self` and `/proc/self/fd`. `..` steps are now folded one at a time
     (`/a/../..` was read as `/a`).
   - A `cd` the walk doesn't follow (in a group, a branch or a loop, in `eval`'s text or a function's body, behind
-    `builtin`, `time`, `noglob`, `nocorrect`, `-` or `repeat`): the folder after it is one the gate can't place.
-    So are `cd` after `CDPATH`/`cdpath` is set anywhere in the command, and a pushd stack entry in a read word
-    (`~1`, `~+1`, `~-1`, `$dirstack[1]`).
-  - Code a segment runs (`bash -c 'bash stdin'`, `eval`, a function, `env`/`timeout` before a shell) reads the
-    segment's own here-string or here-document as its stdin.
-  - A device path in another letter case (`/DEV/stdin`: APFS ignores case) or under a `/Volumes/<name>` that
-    links to `/` is matched as the device.
+    `builtin`, `time`, `noglob`, `nocorrect`, `-` or `repeat`, spelt with quotes or backslashes as `c\d` or
+    `ev''al 'c''d -'`), or code the shell sources from stdin, a pipe, a device or `<(…)` or keeps in
+    `functions[…]`: the folder after it is one the gate can't place. So are `cd` after `CDPATH`/`cdpath` is set
+    anywhere in the command, a pushd stack entry in a read word (`~1`, `~+1`, `~-1`, `$dirstack[1]`), and `~name`
+    after `hash -d`.
+  - Code a segment runs (`bash -c 'bash stdin'`, `eval`, a function, `env`/`timeout` before a shell) reads what
+    is piped in and each of the segment's here-strings and here-documents, as zsh feeds it all of them. Other
+    programs (`timeout 120 python3 - <<'EOF'`) keep the pipe.
+  - A device path in another letter case (`/DEV/stdin`: APFS ignores case), or behind any run of
+    `/System/Volumes/Data` and `/Volumes/<name>` folders that link to `/`, once its `.` and `..` steps are taken,
+    is matched as the device.
   - The prefilter now hands `cd -`, `cd +N`, `pushd ±N` and `popd ±N` to the gate.
-- **A child shell's `cd -` stays where it starts.** zsh sets `$OLDPWD` to the folder it starts in and bash and sh
-  leave it unset, so `sh -c 'cd -; …'`, `| sh` and a wrapped shell never go back to the caller's `$OLDPWD`; only
-  the same shell's code (`eval`, a function, `$(…)`) does. The gate denied such a child's read of a note there.
-  Text, stdin or an exported variable the caller expanded first (`printf "cat $OLDPWD/…" | sh`, `sh -c "cd
-  $OLDPWD; …"`, `export o=$OLDPWD; sh -c 'cat $o/…'`, an unquoted here-document) is still judged with the
-  caller's `$OLDPWD` too, whenever the command names it.
+- **A child shell's `$OLDPWD` is its own folder or the caller's.** zsh exports `$OLDPWD`, which dash, ksh and a
+  newer bash keep, while zsh sets its own: a child's code (`sh -c`, `| sh`, a wrapped shell) is judged from both,
+  in one walk. When the command may carry the caller's `$OLDPWD` in a form the gate doesn't follow
+  (`$OLDPWD[1,-1]`, `~-` as an argument or a value, `$dirstack[1]`, `${(P)n}`, `$(cd -; pwd)`), a read whose
+  first part is any variable is judged as one from a folder the gate can't place.
 - **A bare `pushd` lands on the stack's top** (bash and zsh swap the two): the gate took it as a folder it
   couldn't place, which the new rule above would have read as any KB folder.

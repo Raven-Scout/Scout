@@ -179,8 +179,6 @@ def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> 
         'cd "$(git rev-parse --show-toplevel)" && x=$(cat docs/a.md)',
         "cd docs; cd ..; x=$(cd -; cat a.md)",
         "pushd docs; x=$(cat a.md); popd",
-        # a child shell's `cd -` stays where it starts (zsh's $OLDPWD is its own folder; bash's is unset)
-        "cd knowledge-base/projects; cd ../../docs; sh -c 'cd -; cat n.md'",
     ],
 )
 def test_a_harmless_pipe_is_allowed(home: Path, command: str) -> None:
