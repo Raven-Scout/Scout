@@ -27,8 +27,7 @@ def _where(result: ref.Scan, names: set[str]) -> str:
 
 
 def test_every_variable_the_code_reads_is_registered(tree: ref.Scan) -> None:
-    known = {v.name for v in reg.REGISTRY} | set(reg.EXTERNAL) | set(reg.NOT_ENV)
-    missing = tree.names() - known
+    missing = ref.unregistered(tree)
     assert not missing, (
         "The code reads environment variables scout/env_registry.py doesn't list. Add each to REGISTRY (or "
         "EXTERNAL for a standard or another program's variable, NOT_ENV for a SCOUT_* name that isn't one), then "
@@ -37,9 +36,7 @@ def test_every_variable_the_code_reads_is_registered(tree: ref.Scan) -> None:
 
 
 def test_every_registered_variable_is_still_in_the_code(tree: ref.Scan) -> None:
-    stale = {v.name for v in reg.REGISTRY} - tree.names()
-    stale |= set(reg.EXTERNAL) - set(tree.reads)
-    stale |= set(reg.NOT_ENV) - tree.names()
+    stale = ref.stale(tree)
     assert not stale, f"scout/env_registry.py lists variables nothing under plugin/ reads any more: {sorted(stale)}"
 
 
@@ -92,6 +89,18 @@ def test_the_page_lists_every_variable() -> None:
         assert f"| `{name}` |" in page
 
 
+def test_variables_a_run_cannot_change_are_marked() -> None:
+    guarded = {v.name for v in reg.REGISTRY if v.guard}
+    assert {"SCOUT_MODE", "SCOUT_READER", "SCOUT_RUN_SANDBOX"} <= guarded
+    section = ref.render().split("## What a run can't change", 1)[1].split("\n## ", 1)[0]
+    assert {name for name in guarded if f"| `{name}` |" in section} == guarded
+
+
+def test_the_scan_reads_the_app_and_skips_the_registry(tree: ref.Scan) -> None:
+    assert "apps/macos/Scout/Services/Updates/UpdateFeed.swift" in tree.reads["SCOUT_APPCAST_URL"]
+    assert not any(path in ref.NOT_SCANNED for name in tree.names() for path in tree.files(name))
+
+
 # --- the scanner, on small trees ----------------------------------------------------------------------------
 
 
@@ -127,6 +136,26 @@ def test_python_reads_by_literal_constant_module_and_loop(tmp_path: Path) -> Non
 
         LOCAL_ENV = "SCOUT_LOCAL"
         PAIR = ("SCOUT_PAIR_A", "SCOUT_PAIR_B")
+
+        def g(env, child_env, data, unknown_key):
+            env.get("HF_HOME")
+            env["GIT_CONFIG_GLOBAL"]
+            "PYTHONPATH" in child_env
+            self.env.get("XDG_DATA_HOME")
+            env.get(LOCAL_ENV)
+            env.get("lowercase_key")
+            env.get(unknown_key)
+            data.get("NOT_AN_ENV")
+            data.get("SCOUT_FROM_DATA")
+            for var, rel in (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh")):
+                env.get(var)
+                env.get(rel)
+            for a, b in (("ROW_A", x), ("ROW_B", "y")):
+                env.get(a)
+                env.get(b)
+            for c, d in (("C_ONE", "x"), "not-a-row"):
+                env.get(c)
+            env["SCOUT_SET_IN_ENV"] = "1"
 
         def f():
             os.environ.get("SCOUT_GET")
@@ -174,7 +203,18 @@ def test_python_reads_by_literal_constant_module_and_loop(tmp_path: Path) -> Non
         "SCOUT_COPY",
         "SCOUT_COPY_SUB",
         "SCOUT_IN_TEXT",
+        "HF_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "PYTHONPATH",
+        "XDG_DATA_HOME",
+        "SCOUT_FROM_DATA",
+        "GH_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        "ROW_A",
+        "ROW_B",
     } <= reads
+    assert not {"lowercase_key", "NOT_AN_ENV", "C_ONE", "gh", "y"} & reads
+    assert "SCOUT_SET_IN_ENV" not in reads
     assert "SCOUT_IN_DOCSTRING" not in result.names()
     assert result.mentions["SCOUT_SET_FOR_CHILD"] == {"engine/scout/sub/mod.py"}
     assert result.mentions["SCOUT_ASSIGNED"] == {"engine/scout/sub/mod.py"}
@@ -278,6 +318,13 @@ def test_shell_reads_unassigned_and_defaulted_names_only() -> None:
     }
 
 
+def test_a_shell_read_before_the_script_assigns_the_name_is_a_read() -> None:
+    reads, _ = ref.shell_names('[ -n "${SCOUT_X:-}" ] && rm "$SCOUT_X"; SCOUT_X=""\n')
+    assert reads == {"SCOUT_X"}
+    reads, _ = ref.shell_names('SCOUT_SELF="$SCOUT_SELF/more"\nSCOUT_LATER=1\necho "$SCOUT_LATER"\n')
+    assert reads == {"SCOUT_SELF"}
+
+
 def test_an_unclosed_quote_ends_the_word_at_the_end_of_the_text() -> None:
     assert ref.shell_names("SCOUT_OPEN='abc\n") == (set(), set())
     assert ref.shell_names('SCOUT_OPEN2="abc\\\n') == (set(), set())
@@ -297,6 +344,55 @@ def test_shell_files_hooks_json_and_prompts_are_scanned(tmp_path: Path) -> None:
     assert result.reads["SCOUT_PROMPT"] == {"phases/core/x.md"}
     assert result.reads["SCOUT_HOOK"] == {"hooks/hooks.json"}
     assert "SCOUT_BARE" not in result.names()
+
+
+def test_swift_reads_and_names() -> None:
+    reads, named = ref.swift_names(
+        textwrap.dedent(
+            """
+            enum Feed {
+                static let key = "SCOUT_FEED_URL"
+                // a comment: environment["SCOUT_IN_COMMENT"]
+                static func url(environment: [String: String]) -> String? { environment[key] }
+            }
+            let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+            let home = getenv("HOME")
+            let other = environment[unknown]
+            run(environment: ["SCOUT_DATA_DIR": path])
+            env["SCOUT_ASSIGNED"] = "1"
+            """
+        )
+    )
+    assert reads == {"SCOUT_FEED_URL", "SHELL", "HOME"}
+    assert named == {"SCOUT_DATA_DIR", "SCOUT_ASSIGNED"}
+
+
+def test_the_app_beside_the_plugin_is_scanned(tmp_path: Path) -> None:
+    _write(tmp_path, "plugin/scripts/x.sh", 'echo "$SCOUT_PLUGIN"\n')
+    _write(tmp_path, "apps/macos/Scout/A.swift", 'let v = environment["SCOUT_APP"]\nrun(["SCOUT_GIVEN": "1"])\n')
+    _write(tmp_path, "apps/macos/ScoutTests/T.swift", 'let v = environment["SCOUT_TEST_ONLY"]\n')
+    result = ref.scan(tmp_path / "plugin")
+    assert result.reads["SCOUT_APP"] == {"apps/macos/Scout/A.swift"}
+    assert result.mentions["SCOUT_GIVEN"] == {"apps/macos/Scout/A.swift"}
+    assert "SCOUT_TEST_ONLY" not in result.names()
+    assert result.reads["SCOUT_PLUGIN"] == {"scripts/x.sh"}
+
+
+def test_the_registry_is_not_a_read_and_stale_entries_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, "engine/scout/env_registry.py", 'X = ("SCOUT_ONLY_LISTED", "SCOUT_READ")\n')
+    _write(tmp_path, "engine/scout/scripts/env_reference.py", 'Y = "SCOUT_ONLY_LISTED"\n')
+    _write(tmp_path, "engine/scout/mod.py", 'import os\nos.environ.get("SCOUT_READ")\nos.environ.get("NEW_HOST")\n')
+    result = ref.scan(tmp_path)
+    assert result.names() == {"SCOUT_READ", "NEW_HOST"}
+
+    def var(name: str) -> reg.EnvVar:
+        return reg.EnvVar(name, "d", "—", ("user",), ("engine/scout/mod.py",))
+
+    monkeypatch.setattr(reg, "REGISTRY", (var("SCOUT_READ"), var("SCOUT_ONLY_LISTED")))
+    monkeypatch.setattr(reg, "EXTERNAL", {"GONE_HOST": "was read once"})
+    monkeypatch.setattr(reg, "NOT_ENV", {"SCOUT_GONE_SHELL_VAR": "a shell variable"})
+    assert ref.stale(result) == {"SCOUT_ONLY_LISTED", "GONE_HOST", "SCOUT_GONE_SHELL_VAR"}
+    assert ref.unregistered(result) == {"NEW_HOST"}
 
 
 def test_an_explained_dynamic_read_reads_the_names_it_can_be(tmp_path: Path) -> None:
@@ -344,9 +440,26 @@ def test_where_marks_names_that_are_only_set(
     assert capsys.readouterr().out.splitlines() == ["names\ta.py", "reads\tb.sh"]
 
 
+def test_main_needs_a_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert ref.in_checkout()
+    monkeypatch.setattr(ref, "PLUGIN_ROOT", tmp_path)
+    assert not ref.in_checkout()
+    assert ref.main(["--where", "SCOUT_DATA_DIR"]) == 2
+    assert "not a Scout checkout" in capsys.readouterr().err
+    assert ref.main(["--check"]) == 2
+    page = tmp_path / "environment.md"
+    assert ref.main(["--page", str(page)]) == 0  # rendering needs only the registry
+    assert page.read_text(encoding="utf-8") == ref.render()
+
+
 def test_render_escapes_table_cells(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reg, "REGISTRY", (reg.EnvVar("SCOUT_X", "a | b", "`1`", ("user",), ("a.py", "b.py")),))
+    monkeypatch.setattr(
+        reg, "REGISTRY", (reg.EnvVar("SCOUT_X", "a | b", "`1`", ("user",), ("a.py", "b.py"), guard="x | y"),)
+    )
     monkeypatch.setattr(reg, "DYNAMIC_PREFIXES", {("c.py", "SCOUT_NOTIFY_"): "the notify fields"})
     page = ref.render()
     assert "| `SCOUT_X` | user | `1` | a \\| b | `a.py`<br>`b.py` |" in page
+    assert "| `SCOUT_X` | x \\| y |" in page
     assert "| `c.py` | `SCOUT_NOTIFY_…` | the notify fields |" in page

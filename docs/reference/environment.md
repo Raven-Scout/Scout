@@ -9,7 +9,8 @@ variable that isn't listed here, or this page lists one nothing reads.
 
 Most of these are not settings. `scout-config.yaml` is where you configure Scout; a variable marked
 *user* is an override you may set, and the others are how Scout's own pieces hand values to each other.
-Setting one of those by hand changes what a run does in ways nothing checks.
+Setting one of those by hand changes what Scout does. The ones under
+[What a run can't change](#what-a-run-cant-change) are also guarded against a scheduled run setting them.
 
 **Set by**
 
@@ -34,6 +35,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_AGENT_HOME` | runner | unset (no per-run home; a runtime that needs one refuses to start) | The run's own HOME, an APFS clone from `scoutctl agent-runtime home prepare`, for runtimes that keep sessions under $HOME. Removed when the run exits. | `engine/scout/agent_runtimes/run_home.py` |
 | `SCOUT_AGENT_RUNTIME` | runner, user | the slot's `agent_runtime:`, else `agent_runtimes.default`, else `claude-code` | Which agent CLI a scheduled run uses, over the slot's `agent_runtime:` and `agent_runtimes.default`. The run script exports the resolved id for hooks, cost and ledger rows. | `engine/scout/agent_runtimes/registry.py`<br>`templates/run-scout.sh.tmpl` |
 | `SCOUT_AGENT_RUNTIME_FALLBACK` | runner | empty (no fallback happened) | `resolve_failed` when the run script could not resolve a runtime and fell back to claude-code; run-outcome records it in the ledger row. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_APPCAST_URL` | user | the feed built into the app (`SUFeedURL`) | Where the desktop app looks for updates, to test a release candidate against a pre-release feed (`open -a Scout --env SCOUT_APPCAST_URL=...`). Only a well-formed `https` URL counts. | `apps/macos/Scout/Services/Updates/UpdateFeed.swift` |
 | `SCOUT_AUTH_ALERT_INTERVAL_S` | user | `86400` | Minimum seconds between desktop alerts that the Claude login expired, sent by the retry wrapper. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_BASE_DIR` | user | unset (SCOUT_DATA_DIR, then `~/Scout`) | A vault folder whose scout-config.yaml the time-zone helper reads, after SCOUT_CONFIG and before SCOUT_DATA_DIR. | `templates/scripts/scout-tz.sh.tmpl` |
 | `SCOUT_BROKER_DRAIN_WATCHDOG_S` | test | `480` | Seconds the retry wrapper waits for the commit broker to finish draining before it gives up. | `templates/scripts/claude-with-retry.sh.tmpl` |
@@ -105,7 +107,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_RUN_ID_FRESH` | engine | unset (the runner mints a new id) | `1` tells scout-lock.sh that the SCOUT_RUN_ID beside it was minted for this runner and should be kept. Otherwise the runner mints its own. Cleared once read. | `templates/scripts/scout-lock.sh.tmpl`<br>`engine/scout/run_id.py` |
 | `SCOUT_RUN_LOG` | runner | unset (not recorded per run) | The run's log file name. The session-tool-log Stop hook uses it to store the claude.ai connectors the run was offered, and run-outcome.sh copies that count into the ledger. | `engine/scout/hooks/session_tool_log.py`<br>`engine/scout/claude_ai_offer.py` |
 | `SCOUT_RUN_NAME` | runner | unset (no denied-call count) | The run's session name, which the runner passes to run-outcome.sh. For a non-Claude runtime, it looks up that run's event file to count denied calls. | `templates/scripts/run-outcome.sh.tmpl` |
-| `SCOUT_RUN_SANDBOX` | test | unset (the owner's switch file decides; on by default) | `0`/`off`/`false`/`no` turns off the macOS write sandbox for runs started from this environment, and `1`/`on`/`true`/`yes` forces it on. This beats the owner's `scoutctl sandbox` switch file. | `engine/scout/sandbox/launch.py`<br>`templates/run-scout.sh.tmpl` |
+| `SCOUT_RUN_SANDBOX` | test | unset (the owner's switch file decides; on by default) | `0`/`off`/`false`/`no` turns off the macOS write sandbox for runs started from this environment, and `1`/`on`/`true`/`yes` forces it on. This beats the owner's `scoutctl sandbox` switch file. | `engine/scout/sandbox/launch.py`<br>`templates/run-dreaming.sh.tmpl`<br>`templates/run-research.sh.tmpl`<br>`templates/run-respond.sh.tmpl`<br>`templates/run-scout.sh.tmpl` |
 | `SCOUT_RUN_STARTED` | runner | the wrapper's own start time | The run's start time (epoch seconds), set by the runner. claude-with-retry.sh records each attempt's cost and budgets retries from it. `agent-runtime exec` falls back to it to measure the time used. | `templates/scripts/claude-with-retry.sh.tmpl`<br>`engine/scout/agent_runtimes/exec.py` |
 | `SCOUT_RUN_TYPE` | runner | unset (the request's mode; `unknown` in the wrapper) | The run's mode (for example briefing, respond), set by the runner. It chooses the run's limits, budget kind and connector check in `agent-runtime exec`/`check`, and the mode recorded for each failed attempt. | `engine/scout/cli.py`<br>`engine/scout/agent_runtimes/check.py` |
 | `SCOUT_SANDBOX_PROFILE` | runner | empty (no sandbox) | The sandbox-exec profile text that the runner passes to claude-with-retry.sh. Every attempt runs inside it. It is removed from the environment before the agent starts. | `templates/scripts/claude-with-retry.sh.tmpl` |
@@ -113,7 +115,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_SANDBOX_STATUS` | runner | unset (treated as not enforced) | The run's write-sandbox status: enforced, unavailable, off, conflict or failed. The wrapper, the integrity check, commit tracking, the doctor and non-Anthropic runtime exec trust or refuse based on `enforced`. | `templates/scripts/claude-with-retry.sh.tmpl`<br>`engine/scout/sandbox/integrity.py` |
 | `SCOUT_SCHEDULE_TICK_SKIP_NETWORK_PROBE` | test | unset (probe runs) | `1` skips the schedule tick's TCP probe of the Anthropic API and assumes the network is up; for the bats parity test. | `engine/scout/scripts/schedule_tick.py` |
 | `SCOUT_SCOUTCTL` | user | unset (the plugin's .venv scoutctl, else `scoutctl` on PATH) | Path to the scoutctl that /scout-plan uses, for testing a plugin checkout started with `claude --plugin-dir`. | `commands/scout-plan.md` |
-| `SCOUT_SECRETS_DIR` | user, test | `~/.scout-secrets` | An extra or alternative folder for Scout's API keys and tokens. Linear activity reads its key there, and the hooks protect it like `~/.scout-secrets`. | `engine/scout/kb/hook_paths.py`<br>`engine/scout/linear_activity.py` |
+| `SCOUT_SECRETS_DIR` | user, test | `~/.scout-secrets` | Moves the folder Linear activity and Telegram notifications read their keys from; Slack and the knowledge-repo sync still use `~/.scout-secrets`. The hooks protect it like `~/.scout-secrets`. | `engine/scout/kb/hook_paths.py`<br>`engine/scout/linear_activity.py`<br>`engine/scout/scripts/notify_telegram.py` |
 | `SCOUT_SESSION_START_ACTION` | user | unset (record only) | `stop` lets `agent-runtime exec` stop an attempt that starts no session within the wait (exit 75, then retried). Otherwise exec only logs that it would have stopped it. | `engine/scout/agent_runtimes/exec.py` |
 | `SCOUT_SESSION_START_LATE` | runner | — | `1` when the run log shows the session-start watch would have stopped an attempt. run-outcome.sh passes it to its ledger writer as `session_start_late`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_SESSION_START_S` | runner | — | Awake seconds until the last attempt's first transcript, parsed from the run log. run-outcome.sh passes it to its ledger writer as `session_start_s`. | `templates/scripts/run-outcome.sh.tmpl` |
@@ -133,6 +135,19 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_VENV_EXTRAS` | user, app | none (runtime dependencies only) | Comma-separated optional dependency extras that install-venv.sh installs into the engine venv (for example `full`, `dev`). | `scripts/install-venv.sh` |
 | `SESSION_TOKENS_TRACKER` | test | `<vault>/.scout-logs/session-tokens.jsonl` | Overrides the path of session-tokens.jsonl, where the session-tokens hook writes; for tests and parity bats. | `engine/scout/hooks/session_tokens.py` |
 
+Paths are relative to `plugin/`, except the desktop app's, which start at the repo root (`apps/`).
+
+## What a run can't change
+
+Variables a scheduled run can't use to change what it, or a later run, does. Host variables the run gates
+guard are marked in the next table.
+
+| Variable | Why |
+| --- | --- |
+| `SCOUT_MODE` | The run gate refuses a run's command that sets, exports or unsets it, and the commit checks judge a run by its processes, not by this variable alone. |
+| `SCOUT_READER` | The run gate refuses a run's command that sets, exports or unsets it. |
+| `SCOUT_RUN_SANDBOX` | Read when a run starts, before its sandbox is in place: a run that sets it changes nothing for itself, and a later run starts from the scheduler's environment, not this one's. |
+
 ## Variables from the host
 
 Standard variables, or another program's, that Scout reads. You don't set these for Scout.
@@ -140,19 +155,36 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | Variable | What Scout does with it |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`). |
+| `AWS_CONFIG_FILE` | The AWS CLI's config file: the run gates protect the file it names. |
+| `AWS_SHARED_CREDENTIALS_FILE` | The AWS CLI's credentials file: the run gates protect the file it names. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that inherits it uses it instead of the stored login; the lab meter passes it through. |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`. |
+| `CLAUDE_PLUGIN_ROOT` | The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a script in it counts as the plugin's own. |
+| `CLOUDSDK_CONFIG` | The Google Cloud CLI's config folder: the run gates protect it. |
+| `DBUS_SESSION_BUS_ADDRESS` | The desktop session's message bus. Linux desktop notifications set it for `notify-send` when it is missing (a cron job has none). |
+| `DOCKER_CONFIG` | Docker's config folder: the run gates protect its `config.json`. |
 | `DO_NOT_TRACK` | Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry. |
-| `HOME` | Passed to the git calls the KB, the lab and the sandbox broker make; the run gates expand `~` with it. |
+| `GH_CONFIG_DIR` | Where the GitHub CLI keeps its config and logins: the run gates protect it. |
+| `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
+| `GIT_CONFIG_SYSTEM` | git's system config file: the run gates protect the file it names, and refuse a run's command that sets it. |
+| `GNUPGHOME` | GnuPG's folder of keys: the run gates protect it. |
+| `HF_HOME` | Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it. |
+| `HF_TOKEN_PATH` | Hugging Face's token file: the run gates protect the file it names. |
+| `HOME` | Passed to the git calls the KB, the lab and the sandbox broker make; the run gates expand `~` with it, and refuse a run's command that sets it. |
+| `KUBECONFIG` | kubectl's config files (a list): the run gates protect each one. |
 | `LANG` | Passed through to the git and `claude` calls the lab and the sandbox broker make. |
 | `LOGNAME` | Read by the run gate when a command names it. |
 | `PATH` | Where hooks look for programs; passed through to the calls the lab and the sandbox broker make. |
+| `PYTHONPATH` | The lab supervisor puts the engine's folder in front of it for the process it starts. |
 | `RELATE_TELEMETRY` | Set to `0` (if unset) before the KB's graph backend loads, so it sends no telemetry. |
+| `RSYNC_PARTIAL_DIR` | rsync's folder for partial transfers: the run gate reads it from a command's environment, since rsync writes there. |
 | `SHELL` | Read by the run gate when a command names it. |
 | `TMPDIR` | Read by the run gate when a command names it. |
 | `TZ` | The schedule tick's fallback time zone when the vault names none. |
 | `USER` | Read by the run gate when a command names it. |
-| `XDG_CONFIG_HOME` | Where git and gh keep their global config, for the run gates' protected paths. |
+| `XDG_CACHE_HOME` | Hugging Face keeps its login in `$XDG_CACHE_HOME/huggingface` when set: the run gates protect it. |
+| `XDG_CONFIG_HOME` | Where git and gh keep their global config: the run gates protect it, and refuse a run's command that sets it. |
+| `XDG_DATA_HOME` | gh keeps its extensions in `$XDG_DATA_HOME/gh` when set: the run gates protect it. |
 
 ## Names the scan can't follow
 

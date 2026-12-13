@@ -78,7 +78,8 @@ project pages should keep `tests/unit/test_eval_kb_gate.py`'s golden cases hones
 
 ## A new environment variable goes in the registry
 
-Every environment variable the engine, hooks, run scripts (`templates/`) and run prompts read is listed
+Every environment variable the engine, hooks, run scripts (`templates/`), run prompts and the macOS app's
+Swift read is listed
 in `engine/scout/env_registry.py` (a standard or another program's variable in `EXTERNAL`).
 `tests/unit/test_env_registry.py` fails when code reads one that isn't listed, or the registry lists one
 nothing reads. After changing it, from `engine/` run `python -m scout.scripts.env_reference` to

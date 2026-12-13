@@ -34,11 +34,22 @@ class EnvVar:
     set_by: tuple[str, ...]
     """Keys of ``SETTERS``."""
     where: tuple[str, ...]
-    """The files, relative to ``plugin/``, whose reading of it the description describes."""
+    """The files whose reading of it the description describes: relative to ``plugin/``, or to the repo root for
+    the desktop app's (``apps/macos/...``)."""
+    guard: str = ""
+    """Why a scheduled run can't change what it does by setting it; empty when nothing stops a run."""
 
 
-def _v(name: str, description: str, *, default: str, set_by: tuple[str, ...], where: tuple[str, ...]) -> EnvVar:
-    return EnvVar(name, description, default, set_by, where)
+def _v(
+    name: str,
+    description: str,
+    *,
+    default: str,
+    set_by: tuple[str, ...],
+    where: tuple[str, ...],
+    guard: str = "",
+) -> EnvVar:
+    return EnvVar(name, description, default, set_by, where, guard)
 
 
 REGISTRY: tuple[EnvVar, ...] = (
@@ -101,6 +112,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="empty (no fallback happened)",
         set_by=("runner",),
         where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_APPCAST_URL",
+        (
+            "Where the desktop app looks for updates, to test a release candidate against a pre-release feed "
+            "(`open -a Scout --env SCOUT_APPCAST_URL=...`). Only a well-formed `https` URL counts."
+        ),
+        default="the feed built into the app (`SUFeedURL`)",
+        set_by=("user",),
+        where=("apps/macos/Scout/Services/Updates/UpdateFeed.swift",),
     ),
     _v(
         "SCOUT_AUTH_ALERT_INTERVAL_S",
@@ -471,6 +492,10 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="unset (interactive session)",
         set_by=("runner", "engine"),
         where=("engine/scout/kb/reader.py", "engine/scout/hooks/run_context.py"),
+        guard=(
+            "The run gate refuses a run's command that sets, exports or unsets it, and the commit checks judge a "
+            "run by its processes, not by this variable alone."
+        ),
     ),
     _v(
         "SCOUT_MODEL",
@@ -564,6 +589,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="`autonomous` if SCOUT_MODE is set, else `owner`",
         set_by=("runner", "engine"),
         where=("engine/scout/kb/reader.py",),
+        guard="The run gate refuses a run's command that sets, exports or unsets it.",
     ),
     _v(
         "SCOUT_REDUNDANT_WAIT",
@@ -718,7 +744,17 @@ REGISTRY: tuple[EnvVar, ...] = (
         ),
         default="unset (the owner's switch file decides; on by default)",
         set_by=("test",),
-        where=("engine/scout/sandbox/launch.py", "templates/run-scout.sh.tmpl"),
+        where=(
+            "engine/scout/sandbox/launch.py",
+            "templates/run-dreaming.sh.tmpl",
+            "templates/run-research.sh.tmpl",
+            "templates/run-respond.sh.tmpl",
+            "templates/run-scout.sh.tmpl",
+        ),
+        guard=(
+            "Read when a run starts, before its sandbox is in place: a run that sets it changes nothing for itself, "
+            "and a later run starts from the scheduler's environment, not this one's."
+        ),
     ),
     _v(
         "SCOUT_RUN_STARTED",
@@ -795,12 +831,16 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_SECRETS_DIR",
         (
-            "An extra or alternative folder for Scout's API keys and tokens. Linear activity reads its key there, "
-            "and the hooks protect it like `~/.scout-secrets`."
+            "Moves the folder Linear activity and Telegram notifications read their keys from; Slack and the "
+            "knowledge-repo sync still use `~/.scout-secrets`. The hooks protect it like `~/.scout-secrets`."
         ),
         default="`~/.scout-secrets`",
         set_by=("user", "test"),
-        where=("engine/scout/kb/hook_paths.py", "engine/scout/linear_activity.py"),
+        where=(
+            "engine/scout/kb/hook_paths.py",
+            "engine/scout/linear_activity.py",
+            "engine/scout/scripts/notify_telegram.py",
+        ),
     ),
     _v(
         "SCOUT_SESSION_START_ACTION",
@@ -975,22 +1015,59 @@ REGISTRY: tuple[EnvVar, ...] = (
 
 EXTERNAL: dict[str, str] = {
     "ANTHROPIC_API_KEY": "Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`).",
+    "AWS_CONFIG_FILE": "The AWS CLI's config file: the run gates protect the file it names.",
+    "AWS_SHARED_CREDENTIALS_FILE": "The AWS CLI's credentials file: the run gates protect the file it names.",
     "CLAUDE_CODE_OAUTH_TOKEN": (
         "Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that "
         "inherits it uses it instead of the stored login; the lab meter passes it through."
     ),
     "CLAUDE_CONFIG_DIR": "Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`.",
+    "CLAUDE_PLUGIN_ROOT": (
+        "The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a "
+        "script in it counts as the plugin's own."
+    ),
+    "CLOUDSDK_CONFIG": "The Google Cloud CLI's config folder: the run gates protect it.",
+    "DBUS_SESSION_BUS_ADDRESS": (
+        "The desktop session's message bus. Linux desktop notifications set it for `notify-send` when it is "
+        "missing (a cron job has none)."
+    ),
+    "DOCKER_CONFIG": "Docker's config folder: the run gates protect its `config.json`.",
     "DO_NOT_TRACK": "Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry.",
-    "HOME": "Passed to the git calls the KB, the lab and the sandbox broker make; the run gates expand `~` with it.",
+    "GH_CONFIG_DIR": "Where the GitHub CLI keeps its config and logins: the run gates protect it.",
+    "GIT_CONFIG_GLOBAL": (
+        "git's global config file: the run gates protect the file it names, and refuse a run's command that sets it."
+    ),
+    "GIT_CONFIG_SYSTEM": (
+        "git's system config file: the run gates protect the file it names, and refuse a run's command that sets it."
+    ),
+    "GNUPGHOME": "GnuPG's folder of keys: the run gates protect it.",
+    "HF_HOME": "Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it.",
+    "HF_TOKEN_PATH": "Hugging Face's token file: the run gates protect the file it names.",
+    "HOME": (
+        "Passed to the git calls the KB, the lab and the sandbox broker make; the run gates expand `~` with it, and "
+        "refuse a run's command that sets it."
+    ),
+    "KUBECONFIG": "kubectl's config files (a list): the run gates protect each one.",
     "LANG": "Passed through to the git and `claude` calls the lab and the sandbox broker make.",
     "LOGNAME": "Read by the run gate when a command names it.",
     "PATH": "Where hooks look for programs; passed through to the calls the lab and the sandbox broker make.",
+    "PYTHONPATH": "The lab supervisor puts the engine's folder in front of it for the process it starts.",
     "RELATE_TELEMETRY": "Set to `0` (if unset) before the KB's graph backend loads, so it sends no telemetry.",
+    "RSYNC_PARTIAL_DIR": (
+        "rsync's folder for partial transfers: the run gate reads it from a command's environment, since rsync "
+        "writes there."
+    ),
     "SHELL": "Read by the run gate when a command names it.",
     "TMPDIR": "Read by the run gate when a command names it.",
     "TZ": "The schedule tick's fallback time zone when the vault names none.",
     "USER": "Read by the run gate when a command names it.",
-    "XDG_CONFIG_HOME": "Where git and gh keep their global config, for the run gates' protected paths.",
+    "XDG_CACHE_HOME": (
+        "Hugging Face keeps its login in `$XDG_CACHE_HOME/huggingface` when set: the run gates protect it."
+    ),
+    "XDG_CONFIG_HOME": (
+        "Where git and gh keep their global config: the run gates protect it, and refuse a run's command that sets it."
+    ),
+    "XDG_DATA_HOME": "gh keeps its extensions in `$XDG_DATA_HOME/gh` when set: the run gates protect it.",
 }
 """Standard variables, or another program's, that Scout reads: name -> what Scout does with it."""
 

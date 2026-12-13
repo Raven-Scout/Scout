@@ -11,17 +11,25 @@ What it scans (paths under ``plugin/``):
   ``.pop``, ``.setdefault``, ``in``) or ``os.getenv``, whatever the variable is called. The name may be a
   literal, a constant (in the same file, or ``module.NAME`` from another ``scout`` module), or the loop name of
   a comprehension or ``for`` over a literal tuple of names; anything else is an *unresolved* read, which
-  ``env_registry.DYNAMIC_READS`` must explain. Every string literal that is exactly a ``SCOUT_*`` name counts
-  too (the name of a variable the code reads through a copied ``env`` dict, or sets for a program it starts),
-  and so does a ``$SCOUT_*`` reference inside a string (shell or prompt text the engine writes). An f-string or
+  ``env_registry.DYNAMIC_READS`` must explain. A read from a mapping named as an environment (``env``,
+  ``child_env``, ``self.env``: a copy of ``os.environ``, or one passed in) counts for any variable's name the
+  scan can work out the same way; a key it can't is skipped, since the run gates also look names up in their
+  own models of a command's shell variables. A ``SCOUT_*`` name read from any mapping counts. Every string
+  literal that is exactly a ``SCOUT_*`` name counts too (the name of a variable the code sets for a program it
+  starts), and so does a ``$SCOUT_*`` reference inside a string (shell or prompt text the engine writes). The
+  registry itself and this module are not scanned: they name every variable and read none. An f-string or
   ``+`` that builds a ``SCOUT_*`` name from a prefix is a *dynamic prefix*, which
   ``env_registry.DYNAMIC_PREFIXES`` must explain.
 * Shell (``engine/bin/scoutctl``, ``engine/deploy``, ``hooks``, ``scripts``, ``templates``; the commands in
-  ``hooks/hooks.json``): a ``$SCOUT_*`` or ``${SCOUT_*}`` reference to a name the file doesn't assign, or reads
-  with a non-empty default (``${SCOUT_X:-30}``, ``${SCOUT_X:=30}``), and a name the file exports. A
-  ``SCOUT_*`` name a script assigns and reads itself, without exporting it, is a shell variable, not part of
-  the environment. Only ``SCOUT_*`` names: other names a script reads are the host's.
+  ``hooks/hooks.json``): a ``$SCOUT_*`` or ``${SCOUT_*}`` reference that comes before the file first assigns
+  the name (or it never does), or reads it with a non-empty default (``${SCOUT_X:-30}``, ``${SCOUT_X:=30}``),
+  and a name the file exports. A ``SCOUT_*`` name a script assigns before it reads it, without exporting it, is
+  a shell variable, not part of the environment. Only ``SCOUT_*`` names: other names a script reads are the
+  host's.
 * Run prompts (``phases``, ``commands``, ``skills``): a ``$SCOUT_*`` reference, which a run's shell expands.
+* The desktop app's Swift (``apps/macos/Scout``, beside ``plugin/`` in the repo): ``environment["X"]`` or
+  ``env[KEY]`` with ``let KEY = "X"`` in the file, and ``getenv("X")``; a ``"SCOUT_*"`` literal is a name the
+  app sets for a program it starts. Its paths start at the repo root (``apps/...``).
 
 ``python -m scout.scripts.env_reference`` writes the page; ``--check`` exits 1 when it is stale;
 ``--where NAME`` lists every file that names a variable.
@@ -47,6 +55,10 @@ REPO_ROOT = PLUGIN_ROOT.parent
 PAGE = REPO_ROOT / "docs" / "reference" / "environment.md"
 
 PYTHON_GLOBS = ("engine/scout/**/*.py", "templates/**/*.py", "scripts/**/*.py")
+# The registry names every variable, and this module describes what it scans: neither is a read.
+NOT_SCANNED = frozenset({"engine/scout/env_registry.py", "engine/scout/scripts/env_reference.py"})
+SWIFT_GLOB = "apps/macos/Scout/**/*.swift"
+"""The desktop app's sources, under the repo root (a sibling of ``plugin/``)."""
 SHELL_GLOBS = (
     "engine/bin/scoutctl",
     "engine/deploy/**/*.sh",
@@ -59,6 +71,10 @@ HOOKS_JSON = "hooks/hooks.json"
 PROMPT_GLOBS = ("phases/**/*.md", "commands/**/*.md", "skills/**/*.md")
 
 NAME_RE = re.compile(r"SCOUT_[A-Z0-9_]*[A-Z0-9]")
+VAR_RE = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")
+"""Any environment variable's name, as a key of an environment mapping."""
+_ENV_RECEIVER = re.compile(r"(?:^|_)env(?:iron(?:ment)?)?\Z")
+"""A mapping that holds an environment by its name: ``env``, ``child_env``, ``run_env``, ``environ``."""
 _DOLLAR_REF = re.compile(r"\$\{?[#!]?(SCOUT_[A-Z0-9_]*[A-Z0-9])(?![A-Za-z0-9_])")
 _PREFIX_TAIL = re.compile(r"(?:^|\$\{?)SCOUT_[A-Z0-9_]*\Z")
 _ENVIRON_METHODS = frozenset({"get", "pop", "setdefault"})
@@ -204,14 +220,37 @@ def _loop_names(nodes: list[ast.AST], tuples: dict[str, set[str]]) -> dict[int, 
             values = tuples.get(iterable.id)
         return values or None
 
-    def bind(target: ast.expr, iterable: ast.expr, scope: Iterable[ast.AST]) -> None:
-        values = values_of(iterable)
-        if not isinstance(target, ast.Name) or values is None:
-            return
+    def columns(target: ast.Tuple, iterable: ast.expr) -> list[set[str] | None]:
+        """``for var, rel in (("A", ""), ("B", "x"))``: the strings at each position of the target."""
+        found: list[set[str] | None] = [set() for _ in target.elts]
+        rows = iterable.elts if isinstance(iterable, (ast.Tuple, ast.List)) else []
+        for row in rows:
+            if not isinstance(row, ast.Tuple) or len(row.elts) != len(target.elts):
+                return [None] * len(target.elts)
+            for i, elt in enumerate(row.elts):
+                column = found[i]
+                if column is not None and isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    column.add(elt.value)
+                else:
+                    found[i] = None
+        return [column or None for column in found]
+
+    def mark(name: str, values: set[str], scope: Iterable[ast.AST]) -> None:
         for part in scope:
             for node in ast.walk(part):
-                if isinstance(node, ast.Name) and node.id == target.id and isinstance(node.ctx, ast.Load):
+                if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):
                     out[id(node)] = values
+
+    def bind(target: ast.expr, iterable: ast.expr, scope: Iterable[ast.AST]) -> None:
+        scope = list(scope)
+        if isinstance(target, ast.Tuple):
+            for elt, values in zip(target.elts, columns(target, iterable), strict=True):
+                if isinstance(elt, ast.Name) and values is not None:
+                    mark(elt.id, values, scope)
+            return
+        values = values_of(iterable)
+        if isinstance(target, ast.Name) and values is not None:
+            mark(target.id, values, scope)
 
     for node in nodes:
         if isinstance(node, (ast.For, ast.AsyncFor)):
@@ -243,16 +282,35 @@ def _environ_read(node: ast.AST) -> ast.expr | None:
     return None
 
 
-def _scout_get(node: ast.AST) -> str | None:
-    """A ``SCOUT_*`` name read from any mapping: ``env.get("SCOUT_X")`` or ``env["SCOUT_X"]`` (a copied env)."""
-    key: ast.expr | None = None
+def _mapping_read(node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
+    """(mapping, key) of ``m.get(key)``, ``m[key]`` (a load) or ``key in m``; None for anything else."""
     if isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
-        key = node.args[0]
-    elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
-        key = node.slice
-    if isinstance(key, ast.Constant) and isinstance(key.value, str) and NAME_RE.fullmatch(key.value):
-        return key.value
+        return node.func.value, node.args[0]
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        return node.value, node.slice
+    if isinstance(node, ast.Compare) and len(node.comparators) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+        return node.comparators[0], node.left
     return None
+
+
+def _is_env_mapping(node: ast.expr) -> bool:
+    """A mapping named as an environment (``env``, ``child_env``, ``self.env``): a copy of one, or one passed in."""
+    name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+    return bool(_ENV_RECEIVER.search(name))
+
+
+def _copied_reads(node: ast.AST, resolve: _Resolver) -> set[str]:
+    """Names read from a mapping that isn't ``os.environ``: any variable's name from one named as an environment
+    (``env.get("HF_HOME")``, a passed-in or copied env), and a ``SCOUT_*`` name from any mapping."""
+    found = _mapping_read(node)
+    if found is None:
+        return set()
+    mapping, key = found
+    if _is_env_mapping(mapping):
+        return {name for name in resolve(key) or () if VAR_RE.fullmatch(name)}
+    if isinstance(key, ast.Constant) and isinstance(key.value, str) and NAME_RE.fullmatch(key.value):
+        return {key.value}
+    return set()
 
 
 def _add_prefix(scan: Scan, rel: str, text: str) -> None:
@@ -274,6 +332,8 @@ def _python_sources(root: Path) -> list[_Source]:
     sources = []
     for path in _files(root, PYTHON_GLOBS):
         rel = path.relative_to(root).as_posix()
+        if rel in NOT_SCANNED:
+            continue
         nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=rel)))
         sources.append(_Source(rel, _module_name(root, path), nodes, _str_constants(nodes)))
     return sources
@@ -336,9 +396,8 @@ def _scan_python(root: Path, scan: Scan) -> None:
                     for name in names:
                         scan.reads[name].add(rel)
                 continue
-            copied = _scout_get(node)
-            if copied is not None:
-                scan.reads[copied].add(rel)
+            for name in _copied_reads(node, resolve):
+                scan.reads[name].add(rel)
 
 
 # --- shell --------------------------------------------------------------------------------------------------
@@ -420,19 +479,24 @@ def _skip_blanks(text: str, i: int) -> int:
     return i
 
 
-def _assignments(text: str) -> tuple[set[str], set[str]]:
-    """``SCOUT_*`` names assigned as shell variables, and ones given to a single command (``SCOUT_X=1 cmd``)."""
-    local: set[str] = set()
+def _assignments(text: str) -> tuple[dict[str, int], set[str]]:
+    """``SCOUT_*`` names assigned as shell variables (name -> where its first value ends), and ones given to a
+    single command (``SCOUT_X=1 cmd``)."""
+    local: dict[str, int] = {}
     passed: set[str] = set()
     pos = 0
     while (match := _ASSIGNMENT.search(text, pos)) is not None:
-        chain = [match.group(1)]
-        end = _skip_blanks(text, _word_end(text, match.end()))
+        chain = [(match.group(1), _word_end(text, match.end()))]
+        end = _skip_blanks(text, chain[0][1])
         while (follow := _ASSIGNMENT.match(text, end)) is not None:
-            chain.append(follow.group(1))
-            end = _skip_blanks(text, _word_end(text, follow.end()))
-        target = local if end >= len(text) or text[end] in _COMMAND_END else passed
-        target.update(name for name in chain if NAME_RE.fullmatch(name))
+            chain.append((follow.group(1), _word_end(text, follow.end())))
+            end = _skip_blanks(text, chain[-1][1])
+        named = [(name, value_end) for name, value_end in chain if NAME_RE.fullmatch(name)]
+        if end >= len(text) or text[end] in _COMMAND_END:
+            for name, value_end in named:
+                local.setdefault(name, value_end)
+        else:
+            passed.update(name for name, _ in named)
         pos = match.end()  # never skip text: a value the parse misreads can't hide later lines
     return local, passed
 
@@ -441,16 +505,20 @@ def shell_names(text: str) -> tuple[set[str], set[str]]:
     """The ``SCOUT_*`` names a shell script reads from its environment, and the ones it hands to programs it
     starts (exported, or given to one command) without reading them itself."""
     text = _uncomment(text)
-    referenced = {m.group(1) for m in _DOLLAR_REF.finditer(text)}
+    first_ref: dict[str, int] = {}
+    for m in _DOLLAR_REF.finditer(text):
+        first_ref.setdefault(m.group(1), m.start())
     local, passed = _assignments(text)
-    local |= set(re.findall(r"\bfor\s+(SCOUT_[A-Z0-9_]*[A-Z0-9])\s+in\b", text))
-    local |= set(re.findall(r"\bread\b[^\n;|&]*?\b(SCOUT_[A-Z0-9_]*[A-Z0-9])\b", text))
+    for pattern in (r"\bfor\s+(SCOUT_[A-Z0-9_]*[A-Z0-9])\s+in\b", r"\bread\b[^\n;|&]*?\b(SCOUT_[A-Z0-9_]*[A-Z0-9])\b"):
+        for m in re.finditer(pattern, text):
+            local[m.group(1)] = min(local.get(m.group(1), m.end()), m.end())
     defaulted = set(re.findall(r"\$\{(SCOUT_[A-Z0-9_]*[A-Z0-9]):?[-=][^}]", text))
     exported = set(passed)
     for match in re.finditer(r"\bexport((?:[ \t]+-\w+)*(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:=\S*)?)+)", text):
         words = (word.split("=", 1)[0] for word in match.group(1).split())
         exported |= {word for word in words if NAME_RE.fullmatch(word)}
-    reads = {name for name in referenced if name not in local or name in defaulted}
+    # Read from the environment: used before the script first gives it a value, or with a default.
+    reads = {name for name, at in first_ref.items() if at < local.get(name, len(text) + 1) or name in defaulted}
     reads |= set(_EMBEDDED_PY_READ.findall(text))
     return reads, exported - reads
 
@@ -494,12 +562,46 @@ def _scan_prompts(root: Path, scan: Scan) -> None:
             scan.reads[match.group(1)].add(rel)
 
 
+_SWIFT_CONSTANT = re.compile(r"\blet\s+(\w+)\s*(?::\s*String\s*)?=\s*\"([A-Z][A-Z0-9_]*[A-Z0-9])\"")
+_SWIFT_READ = re.compile(r"""\b(?:environment|env)\[\s*(?:"([A-Z][A-Z0-9_]*[A-Z0-9])"|(\w+))\s*\](?!\s*=[^=])""")
+_SWIFT_GETENV = re.compile(r"""\bgetenv\(\s*"([A-Z][A-Z0-9_]*[A-Z0-9])"\s*\)""")
+_SWIFT_SCOUT_LITERAL = re.compile(r'"(SCOUT_[A-Z0-9_]*[A-Z0-9])"')
+
+
+def swift_names(text: str) -> tuple[set[str], set[str]]:
+    """The variables a Swift file reads from an environment (``environment["X"]``, ``env[KEY]`` with
+    ``let KEY = "X"`` in the file, ``getenv("X")``), and the ``SCOUT_*`` names it only spells (it sets them
+    for a program it starts)."""
+    text = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+    constants = {m.group(1): m.group(2) for m in _SWIFT_CONSTANT.finditer(text)}
+    reads = set(_SWIFT_GETENV.findall(text))
+    for literal, name in _SWIFT_READ.findall(text):
+        key = literal or constants.get(name)
+        if key:
+            reads.add(key)
+    return reads, set(_SWIFT_SCOUT_LITERAL.findall(text)) - reads
+
+
+def _scan_swift(root: Path, scan: Scan) -> None:
+    """The desktop app's sources, when ``root`` is ``plugin/`` in a checkout of the repo (paths from the repo root)."""
+    repo = root.parent
+    for path in _files(repo, (SWIFT_GLOB,)):
+        rel = path.relative_to(repo).as_posix()
+        reads, named = swift_names(path.read_text(encoding="utf-8"))
+        for name in reads:
+            scan.reads[name].add(rel)
+        for name in named:
+            scan.mentions[name].add(rel)
+
+
 def scan(root: Path = PLUGIN_ROOT) -> Scan:
-    """Every environment variable the plugin's code under ``root`` reads, names or builds."""
+    """Every environment variable the plugin's code under ``root`` (and the app's beside it) reads, names or
+    builds."""
     result = Scan()
     _scan_python(root, result)
     _scan_shell(root, result)
     _scan_prompts(root, result)
+    _scan_swift(root, result)
     # An unresolved read the registry explains reads the names it says it can be.
     for (path, expr), dynamic in reg.DYNAMIC_READS.items():
         if (path, expr) in result.unresolved:
@@ -534,7 +636,8 @@ def render() -> str:
         "",
         "Most of these are not settings. `scout-config.yaml` is where you configure Scout; a variable marked",
         "*user* is an override you may set, and the others are how Scout's own pieces hand values to each other.",
-        "Setting one of those by hand changes what a run does in ways nothing checks.",
+        "Setting one of those by hand changes what Scout does. The ones under",
+        "[What a run can't change](#what-a-run-cant-change) are also guarded against a scheduled run setting them.",
         "",
         "**Set by**",
         "",
@@ -556,6 +659,21 @@ def render() -> str:
         lines.append(
             f"| `{var.name}` | {', '.join(var.set_by)} | {_cell(var.default)} | {_cell(var.description)} | {where} |"
         )
+    lines += [
+        "",
+        "Paths are relative to `plugin/`, except the desktop app's, which start at the repo root (`apps/`).",
+        "",
+        "## What a run can't change",
+        "",
+        "Variables a scheduled run can't use to change what it, or a later run, does. Host variables the run gates",
+        "guard are marked in the next table.",
+        "",
+        "| Variable | Why |",
+        "| --- | --- |",
+    ]
+    for var in sorted(reg.REGISTRY, key=lambda v: v.name):
+        if var.guard:
+            lines.append(f"| `{var.name}` | {_cell(var.guard)} |")
     lines += [
         "",
         "## Variables from the host",
@@ -594,6 +712,27 @@ def render() -> str:
     return "\n".join(lines)
 
 
+def unregistered(result: Scan) -> set[str]:
+    """Names the code reads or sets that the registry doesn't list."""
+    known = {v.name for v in reg.REGISTRY} | set(reg.EXTERNAL) | set(reg.NOT_ENV)
+    return result.names() - known
+
+
+def stale(result: Scan) -> set[str]:
+    """Names the registry lists that nothing scanned reads (a host variable) or names (Scout's own) any more."""
+    gone = {v.name for v in reg.REGISTRY} - result.names()
+    gone |= set(reg.EXTERNAL) - set(result.reads)
+    gone |= set(reg.NOT_ENV) - result.names()
+    return gone
+
+
+def in_checkout(root: Path | None = None) -> bool:
+    """Whether ``root`` (``plugin/`` by default) is the plugin's source tree. An installed engine package has no
+    ``plugin/`` around it: there is nothing to scan and no ``docs/`` to write to."""
+    root = PLUGIN_ROOT if root is None else root
+    return (root / "engine" / "scout" / "env_registry.py").is_file()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scout.scripts.env_reference", description=_SUMMARY)
     group = parser.add_mutually_exclusive_group()
@@ -601,6 +740,12 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--where", metavar="NAME", help="list every file that names the variable")
     parser.add_argument("--page", type=Path, default=PAGE, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if (args.where or args.page == PAGE) and not in_checkout():
+        print(
+            f"{PLUGIN_ROOT} is not a Scout checkout: run this from plugin/engine in a clone of the repo",
+            file=sys.stderr,
+        )
+        return 2
     if args.where:
         result = scan()
         files = sorted(result.files(args.where))
