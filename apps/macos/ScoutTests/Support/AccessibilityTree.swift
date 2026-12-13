@@ -137,15 +137,12 @@ enum AccessibilityTree {
     /// Reads `window`'s content as an assistive client does; nil when the
     /// client can't reach the window. A client only lists windows that are
     /// ordered in, so the window is, for the read alone: behind every other
-    /// window and below their level, never key, so it covers no other
-    /// test's window.
+    /// window, never key, so it covers no other test's window. (Below the
+    /// normal level it wasn't listed at all.)
     fileprivate static func read(_ window: NSWindow) async -> [Node]? {
         let id = window.accessibilityIdentifier()
         let orderedIn = !window.isVisible
-        if orderedIn {
-            window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
-            window.orderBack(nil)
-        }
+        if orderedIn { window.orderBack(nil) }
         defer { if orderedIn { window.orderOut(nil) } }
         return await Task.detached(operation: { remoteNodes(windowIdentifier: id) }).value
     }
