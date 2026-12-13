@@ -1995,9 +1995,9 @@ def zsh_glued_groups(command: str) -> str:
         return command
     masked = _mask_quoted(command)
     if "<<" in command:  # a here-document's body is text, not commands: blanked but for its line breaks
-        for _at, _end, _expands, body, _body_end, after in _heredocs(command, even_dollars_escape=False):
+        for _at, _end, _expands, body, _body_end, past in _heredocs(command, even_dollars_escape=False):
             if body >= 0:
-                masked = masked[:body] + re.sub(r"[^\n]", "\0", masked[body:after]) + masked[after:]
+                masked = masked[:body] + re.sub(r"[^\n]", "\0", masked[body:past]) + masked[past:]
     out: list[str] = []
     n = len(masked)
     i = 0
@@ -11634,6 +11634,24 @@ def _segment_escape(
     return None
 
 
+def _segment_input(segment: str, strings: list[str], fed: str | None) -> str | None:
+    """What the code a segment runs reads on its stdin, as a command that prints it: the segment's here-strings
+    and here-documents (``f <<< 'cat x'``, ``sh -c sh <<EOF``), with what ``echo`` or ``printf`` piped in prints
+    (zsh's MULTIOS hands a command every input it is given), all as one ``printf``; else ``fed``, the segment
+    piped in. A here-document whose body the shell expands keeps its ``$`` (it stays unknown to the walk)."""
+    bodies: list[tuple[str, bool]] = _STATE["bodies"]
+    texts = [_arg_text(s) for s in strings]
+    for m in _HD_MARK.finditer(segment):
+        k = int(m[1])
+        if k < len(bodies):
+            body, expands = bodies[k]
+            texts.append(_arg_text(body) if expands else shlex.quote(body))
+    if not texts:
+        return fed
+    texts = [*(shlex.quote(t) for t in _fed_texts(fed)), *texts]
+    return "printf '%s\\n' " + " ".join(texts)
+
+
 def _segment_checks(
     words: list[str],
     literal_words: list[str],
@@ -11649,7 +11667,7 @@ def _segment_checks(
 ) -> str | None:
     """:func:`_segment_escape`'s write and escape checks."""
     # The code it runs reads its stdin and starts in its folder: a function's body, `sh -c`'s script, `env sh`.
-    _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"] = fed, cwd, oldpwd
+    _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"] = _segment_input(segment, strings, fed), cwd, oldpwd
     if _UNKNOWN_READER in words:
         return _hook_write_form(words, targets, cwd, fed) or _unknown_reader_escape(
             words, literal_words, literal_reads, targets, cwd, oldpwd

@@ -89,7 +89,7 @@ MUST_DENY = [
     "{exec cat k*/p*/n.md}",
     "{command cat k*/p*/n.md}",
     "{cat ${PWD}/k*/p*/n.md}",
-    "{cat k*/p*/n.{md,x}}",
+    "{cat knowledge-base/projects/{n,n}.md}",
     # a group's here-string or here-document is every command's in it, glued or not
     "{ bash; } <<< 'cat k*/p*/n.md'",
     "( sh ) <<< 'cat k*/p*/n.md'",
@@ -97,6 +97,13 @@ MUST_DENY = [
     "{ true; bash; } <<EOF\ncat k*/p*/n.md\nEOF",
     "{bash}<<EOF\ncat k*/p*/n.md\nEOF",
     "if {sh} <<< 'cat k*/p*/n.md'; then :; fi",
+    # ... and a call's is its function body's, as is the code sh -c, eval and a wrapper run
+    "f(){bash -s}; f <<EOF\ncat k*/p*/n.md\nEOF",
+    "f() { sh; }; f <<< 'cat k*/p*/n.md'",
+    "f(){sh}; f 2>/dev/null <<< 'cat k*/p*/n.md'",
+    "sh -c 'sh' <<< 'cat k*/p*/n.md'",
+    "eval sh <<< 'cat k*/p*/n.md'",
+    "nice sh <<< 'cat k*/p*/n.md'",
     # in code zsh runs again
     "eval '{cat k*/p*/n.md}'",
     "zsh -c '{cat k*/p*/n.md}'",
