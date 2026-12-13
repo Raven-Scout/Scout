@@ -22,7 +22,8 @@
   from values name code the gate never sees. A run can't start an interactive bash or zsh (`-i`, `-o interactive`)
   that reads commands from a here-string, a here-document, a pipe or a file: its prompts and hooks run around them.
   One given `-c` runs that string with no prompt and still passes (`bash -i -c '…'`), unless it is given a startup
-  file (`--rcfile /dev/stdin`, or `ENV`, `ZDOTDIR` or `HOME` named in the command). A shell by a versioned name
+  file (`--rcfile /dev/stdin`, or `ENV`, `ZDOTDIR` or `HOME` named in the command); `bash "$f"` with `f` only ever
+  a script's path runs that script, and a `$(ls … | head -1)` feeds no shell outside it. A shell by a versioned name
   (`bash5`, `zsh-5.9`) counts as one, and the hook's shell pre-filter now sends it to Python (`hooks/prefilter.sh`). The zsh options
   count only as `setopt`, `set -o`, `emulate` (and its `-o`), `zsh -o` or `options` set them, and a name built as
   the command runs counts as on. Now the gate denies a command in which arithmetic or one of those expansions reads, by name or through another
