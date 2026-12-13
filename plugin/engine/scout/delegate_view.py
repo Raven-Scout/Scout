@@ -163,7 +163,8 @@ def _config_history(vault: Path) -> _History | None:
         if known is not None and known.head == head:
             return known
         since = [f"^{known.head}"] if known is not None else []  # an unrelated old head only adds ids: safe
-        revs = _git_out(vault, "rev-list", head, *since, "--", paths.VAULT_MARKER)
+        # --full-history: a side branch that listed an id and dropped it again, merged back, still counts
+        revs = _git_out(vault, "rev-list", "--full-history", head, *since, "--", paths.VAULT_MARKER)
         if revs is None:
             return None
         wanted = [r for r in revs.decode().split() if r]

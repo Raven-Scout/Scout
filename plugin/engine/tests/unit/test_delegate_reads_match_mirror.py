@@ -492,6 +492,32 @@ def test_a_delegate_removed_in_a_commit_is_never_read_as_elsewhere(vault: Path) 
     result = runner.invoke(app, ["query", "get", PLAN, "--as", "gemini", "--repo", str(vault)])
     assert result.exit_code == 3 and DRAFT not in result.output
     assert tool(server(vault), "get", "antigravity", ref=PLAN)["reader"] == "elsewhere"  # never a delegate
+    for reader in ("delegate:gemini", "delegate:never-listed"):  # no view: never the vault's own policy
+        shown = runner.invoke(app, ["kb", "policy", "--json", "--repo", str(vault)], env={"SCOUT_READER": reader})
+        assert shown.exit_code == 3, (reader, shown.output)
+        assert "duet" not in shown.output and "trading/**" not in shown.output
+
+
+def _commit(vault: Path, message: str) -> None:
+    git(vault, "add", "scout-config.yaml")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", message)
+
+
+def test_a_delegate_listed_and_dropped_on_a_merged_branch_is_never_read_as_elsewhere(vault: Path) -> None:
+    config = vault / "scout-config.yaml"
+    before = config.read_text(encoding="utf-8")
+    trunk = git(vault, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    git(vault, "checkout", "-q", "-b", "side")
+    config.write_text(before.replace("    gemini: {}\n", "    gemini: {}\n    yan: {}\n"), encoding="utf-8")
+    _commit(vault, "add a delegate")
+    config.write_text(before, encoding="utf-8")
+    _commit(vault, "drop it again")
+    git(vault, "checkout", "-q", trunk)
+    git(vault, "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "--no-verify", "-m", "merge side", "side")
+    # The merge's config matches its first parent, so a simplified history would skip the side branch.
+    assert dv.held_as_delegate(vault, "yan")
+    result = runner.invoke(app, ["query", "get", PLAN, "--as", "yan", "--repo", str(vault)])
+    assert result.exit_code == 3 and DRAFT not in result.output
 
 
 def test_a_committed_config_that_cant_be_read_refuses_every_unlisted_agent(vault: Path) -> None:

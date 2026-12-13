@@ -9,7 +9,8 @@
   committed `scout-config.yaml` doesn't list the delegate yet, a folder that can't be written) refuses the read
   (exit 3, `view_unavailable`). `changes` shows a delegate only the notes in its view, every commit subject as
   `edited` and no author. `kb delta` lists a delegate only the paths in its view, with the same subject and no author, and refuses
-  `--diff`. `kb policy` shows a delegate its view's policy, never the other delegates or the folders kept from it.
+  `--diff`. `kb policy` shows a delegate its view's policy, never the other delegates or the folders kept from it,
+  and refuses a delegate reader that has no view.
   Owner, autonomous and `elsewhere` readers, and the owner's own trusted `profile: owner` agent, read the vault
   as before.
 - **A delegate's agent is never read as `elsewhere` instead** (`engine/scout/kb/agent_query.py`): an agent the
