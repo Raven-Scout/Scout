@@ -5790,14 +5790,16 @@ _MAX_SPLIT_TEXTS = 64
 _WHOLE_VARIABLE = re.compile(r'"?\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"?')
 
 
-def _literal_values(all_words: list[list[str]]) -> tuple[dict[str, set[str]], set[str]]:
+def _literal_values(all_words: list[list[str]]) -> tuple[dict[str, set[str]], set[str], set[str]]:
     """Every literal value each name is given in an assignment word anywhere in the command's texts (``a=arch``,
     ``export a=arch``), and the names set any other way too: by a value built as the command runs, ``+=``, an array
     or an element, or a word that names them (``for a in …``, ``read a``, ``printf -v a``, ``declare a``). The
     values only ever add runners (:func:`_runner_names`), so one set in a subshell or replaced later can only add a
-    check; a name set any other way is never settled by them (round 13 of #1017)."""
+    check; a name set any other way is never settled by them (round 13 of #1017). The third set: names set from a
+    positional parameter only (``cmd=$1; shift; $cmd "$@"``), a wrapper the walk follows through its calls."""
     values: dict[str, set[str]] = {}
     unsettled: set[str] = set()
+    positional: set[str] = set()
     for words in all_words:
         for i, word in enumerate(words):
             if words[i - 1 : i] == ["for"] and re.fullmatch(r"[A-Za-z_]\w*", word):
@@ -5811,31 +5813,37 @@ def _literal_values(all_words: list[list[str]]) -> tuple[dict[str, set[str]], se
             rest = word[match.end() :] if match else word
             if match:
                 bare = _bare_word(rest)
-                if match.group(2) or match.group(3) or not bare or bare.startswith("("):
+                if not match.group(2) and not match.group(3) and _PARAMETER.fullmatch(rest):
+                    positional.add(match.group(1))
+                elif match.group(2) or match.group(3) or bare is None or bare.startswith("("):
                     unsettled.add(match.group(1))
-                if bare:
+                if bare is not None:  # `cmd=''` too: the empty value a call with no argument gives
                     values.setdefault(match.group(1), set()).add(bare)
             unsettled.update(re.findall(r"(?<![\w$])(?<!\$\{)(?<!\$\{#)([A-Za-z_]\w*)(?!\w)", rest))
-    return values, unsettled
+    return values, unsettled, positional
 
 
 # A program word that is a positional parameter (`"$@"`, `$1`, `"$@[1]"`): a wrapper the walk follows through its
 # calls, where the words it runs are written out.
 _POSITIONAL = re.compile(r'"?\$\{?[@*0-9]')
+# An assigned value that is one positional parameter: `$1`, `"${2}"`.
+_PARAMETER = re.compile(r'"?\$(?:[0-9]|\{[0-9]+\})"?')
 
 
-def _runner_names(word: str, values: tuple[dict[str, set[str]], set[str]], program: bool) -> set[str]:
+def _runner_names(word: str, values: tuple[dict[str, set[str]], set[str], set[str]], program: bool) -> set[str]:
     """The programs ``word`` may run: its own name, and when it is one variable's value, the name of each literal
     value that variable is given (``a=arch; $a -e "$x"``: round 12 of #1017). A command's own program built as the
     command runs from variables any other way (``$a$b``, ``"${a[@]}"``, ``read a``, ``a=arch$b``) may be arch or env,
     so both checks judge it (round 13); those checks hold only on what may set a variable unseen, so ``$cmd "$f"``
     passes. One built by a command substitution (``$(…)``, a backquote) is the built-command-word rule's."""
-    literal, unsettled = values
+    literal, unsettled, positional = values
     match = _WHOLE_VARIABLE.fullmatch(word)
     name = (match.group(1) or match.group(2)) if match else None
     names = {_runner_name(word)} | {_runner_name(value) for value in literal.get(name or "", set())}
     settled = name is not None and name in literal and name not in unsettled
-    if program and not settled and _bare_word(word) is None and not _POSITIONAL.match(word) and "$(" not in word:
+    wrapper = name is not None and name in positional and name not in unsettled and name not in literal
+    built = _bare_word(word) is None and not _POSITIONAL.match(word) and "$(" not in word
+    if program and built and not settled and not wrapper:
         names |= {"arch", "env"}
     return names
 

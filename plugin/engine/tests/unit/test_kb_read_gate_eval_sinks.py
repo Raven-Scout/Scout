@@ -273,6 +273,7 @@ SINKS = [
     f"x='PS4=$({READ})'; for a in arch; do $a -e \"$x\" -arm64 bash -xc ':'; done",
     f"x='PS4=$({READ})'; b=; a=arch$b; $a -e \"$x\" -arm64 bash -xc ':'",
     f"x='PS4=$({READ})'; a=(arch -e); \"${{a[@]}}\" \"$x\" -arm64 bash -xc ':'",
+    f"x='PS4=$({READ})'; f(){{ c=$1; shift; $c -e \"$x\" -arm64 bash -xc :; }}; f arch",
 ]
 
 
