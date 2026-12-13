@@ -1,6 +1,7 @@
 """The run queue (#936): a run that lost its wait for the session lock is queued, then started again once it frees.
 
-``scout.run_queue`` keeps one entry per kind of run with an expiry; the schedule tick drains it (``_drain_queue``).
+``scout.run_queue`` keeps the queued runs with an expiry, one per kind when #218's redundant-run policy folds them;
+the schedule tick drains it (``_drain_queue``).
 These tests use temporary vaults and never start a real runner: the spawn is a stub or a patched ``Popen``.
 """
 
@@ -11,17 +12,21 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from scout import run_queue
 from scout.health import OutcomeRow
-from scout.schedule import load_default_schedule
+from scout.schedule import SlotType, load_default_schedule
 from scout.scripts import schedule_tick
 
 NOW = dt.datetime(2026, 12, 9, 15, 0, tzinfo=dt.UTC)
 T0 = int(NOW.timestamp())
+SCHEDULE = load_default_schedule()
+# The default schedule plus a `type: manual` slot, such as an owner's weekly review.
+WITH_REVIEW = {**dict(SCHEDULE.items()), "weekly-review": SimpleNamespace(type=SlotType.MANUAL, missed_window_hours=4)}
 
 
 @pytest.fixture
@@ -32,7 +37,16 @@ def vault(tmp_path: Path) -> Path:
     return v
 
 
-def _add(vault: Path, *, runner: str = "dreaming", mode: str = "dreaming-manual", start: int = T0, now=NOW, **env):
+def _add(
+    vault: Path,
+    *,
+    runner: str = "dreaming",
+    mode: str = "dreaming-manual",
+    start: int = T0,
+    now=NOW,
+    schedule=WITH_REVIEW,
+    **env,
+):
     return run_queue.add(
         vault,
         runner=runner,
@@ -41,8 +55,14 @@ def _add(vault: Path, *, runner: str = "dreaming", mode: str = "dreaming-manual"
         log=f"{runner}-x.log",
         env=env,
         now=now,
+        schedule=schedule,
         ancestors=lambda pid: {pid},
     )
+
+
+def _one(vault: Path, kind: str) -> run_queue.Entry:
+    (entry,) = [e for e in run_queue.read(vault).values() if e.kind == kind]
+    return entry
 
 
 def _row(slot: str, runner: str, finished: int, outcome: str = "ok") -> OutcomeRow:
@@ -62,7 +82,7 @@ def _row(slot: str, runner: str, finished: int, outcome: str = "ok") -> OutcomeR
     )
 
 
-def _drain(vault: Path, *, now=NOW, busy=False, rows=(), ready=True):
+def _drain(vault: Path, *, now=NOW, busy=False, rows=(), ready=True, schedule=WITH_REVIEW):
     spawned: list[run_queue.Entry] = []
 
     def spawn(entry: run_queue.Entry) -> int:
@@ -76,6 +96,7 @@ def _drain(vault: Path, *, now=NOW, busy=False, rows=(), ready=True):
         ready=lambda: ready,
         spawn=spawn,
         outcomes=lambda: list(rows),
+        schedule=schedule,
     )
     return got, spawned
 
@@ -97,6 +118,7 @@ def test_a_lost_wait_is_queued_with_what_starts_the_same_run_again(vault):
     )
     assert (entry.requested_at, entry.queued_at, entry.log) == (T0, T0, "dreaming-x.log")
     assert entry.expires_at == T0 + int(run_queue.QUEUE_TTL.total_seconds())
+    assert entry.folded  # dreaming's redundant-run policy is enforce: one queued dreaming run stands for the rest
 
 
 def test_one_entry_per_kind_a_second_request_is_redundant_and_extends_the_expiry(vault):
@@ -116,14 +138,19 @@ def test_different_kinds_queue_side_by_side(vault):
     assert _add(vault, runner="scout", mode="morning-briefing", SCOUT_FORCE_MODE="morning-briefing").code == 0
     assert _add(vault, runner="scout", mode="midday-consolidation").code == 0
     assert _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond").code == 0
-    assert sorted(run_queue.read(vault)) == ["briefing", "consolidation", "dreaming", "respond"]
+    assert sorted(e.kind for e in run_queue.read(vault).values()) == [
+        "briefing",
+        "consolidation",
+        "dreaming",
+        "respond",
+    ]
 
 
 def test_a_respond_run_expires_before_the_telegram_source_redispatches_its_messages(vault):
     from scout.telegram_inbound.ledger import DISPATCH_TIMEOUT
 
     _add(vault, runner="respond", mode="respond")
-    entry = run_queue.read(vault)["respond"]
+    entry = _one(vault, "respond")
 
     assert entry.expires_at - entry.requested_at == int(run_queue.RESPOND_TTL.total_seconds())
     assert run_queue.RESPOND_TTL < DISPATCH_TIMEOUT
@@ -188,11 +215,11 @@ def test_nothing_that_would_not_start_the_same_run_is_queued(vault, runner, mode
 def test_an_event_file_is_kept_only_when_run_skill_wrote_it(vault):
     good = vault / ".scout-cache" / "trigger-events" / "telegram-respond-12_2.json"
     _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_EVENT_PATH=str(good))
-    assert run_queue.read(vault)["respond"].event_path == str(good)
+    assert _one(vault, "respond").event_path == str(good)
 
     (vault / ".scout-state" / "run-queue.json").unlink()
     _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_EVENT_PATH="/etc/passwd")
-    assert run_queue.read(vault)["respond"].event_path == ""
+    assert _one(vault, "respond").event_path == ""
 
 
 def test_a_hand_edited_entry_is_never_started(vault):
@@ -220,12 +247,18 @@ def test_a_hand_edited_entry_is_never_started(vault):
 
 
 def test_kinds_of_run():
-    schedule = load_default_schedule()
-    briefing = next(k for k, s in schedule.items() if s.type.value == "briefing")
-    assert run_queue.kind_of("scout", briefing, briefing, schedule) == "briefing"
+    """Only the slot's type, a one-off mode or the runner says what a run is; nothing is guessed from a name."""
+    assert run_queue.kind_of("scout", "morning-briefing", "morning-briefing", WITH_REVIEW) == "briefing"
+    assert run_queue.kind_of("scout", "midday-consolidation", "midday-consolidation", WITH_REVIEW) == "consolidation"
     assert run_queue.kind_of("scout", "briefing-oneoff") == "briefing"
     assert run_queue.kind_of("scout", "consolidation-oneoff") == "consolidation"
-    assert run_queue.kind_of("scout", "manual") == "consolidation"
+    assert run_queue.kind_of("scout", "weekly-review", "weekly-review", WITH_REVIEW) == "manual"  # a manual slot
+    assert run_queue.kind_of("scout", "manual") == "manual"
+    assert run_queue.kind_of("scout", "briefing-digest") == "manual"  # "briefing" in a name the schedule lacks
+    # An event trigger's skill, even one named like a slot.
+    assert run_queue.kind_of("scout", "midday-consolidation", "midday-consolidation", WITH_REVIEW, trigger_id="t") == (
+        "manual"
+    )
     assert run_queue.kind_of("respond", "respond", "scout-respond") == "respond"
     assert run_queue.kind_of("research", "research-manual") == "research"
     assert run_queue.kind_of(None, "manual") is None
@@ -242,6 +275,38 @@ def test_a_queued_run_waits_while_a_run_is_going(vault):
     assert spawned == [] and got.started is None
     assert got.waiting == ["dreaming"]
     assert list(run_queue.read(vault)) == ["dreaming"]
+
+
+def test_a_run_queued_while_the_tick_looks_at_the_process_table_is_kept(vault):
+    """busy() and ready() (ps, the network: seconds) run outside the queue's lock, so a runner's add during them
+    neither waits nor is lost."""
+    _add(vault)
+    added = []
+
+    def busy() -> bool:
+        added.append(_add(vault, runner="scout", mode="morning-briefing", SCOUT_FORCE_MODE="morning-briefing"))
+        return True
+
+    run_queue.drain(vault, now=NOW, busy=busy, spawn=lambda _e: 1, outcomes=list, schedule=WITH_REVIEW)
+
+    assert [a.code for a in added] == [run_queue.ADD_QUEUED]
+    assert sorted(e.kind for e in run_queue.read(vault).values()) == ["briefing", "dreaming"]
+
+
+def test_a_run_queued_while_the_tick_checks_the_network_is_still_started_in_order(vault):
+    _add(vault, runner="research", mode="research-manual")
+
+    def ready() -> bool:
+        _add(vault, runner="respond", mode="respond")
+        return True
+
+    started = []
+    run_queue.drain(
+        vault, now=NOW, busy=lambda: False, ready=ready, spawn=lambda e: started.append(e) or 1, outcomes=list
+    )
+
+    assert [e.kind for e in started] == ["respond"]  # the newcomer goes first: a person waits on a reply
+    assert [e.kind for e in run_queue.read(vault).values()] == ["research"]
 
 
 def test_a_queued_run_starts_once_no_run_is_going_and_leaves_the_queue(vault):
@@ -284,6 +349,16 @@ def test_an_expired_entry_is_dropped_whatever_is_going(vault):
     assert run_queue.read(vault) == {}
 
 
+def test_no_more_than_max_entries_wait(vault):
+    for n in range(run_queue.MAX_ENTRIES):
+        assert _add(vault, runner="scout", mode="midday-consolidation", start=T0 - n).code == run_queue.ADD_QUEUED
+
+    got = _add(vault, runner="scout", mode="midday-consolidation", start=T0 - 99)
+
+    assert got.code == run_queue.ADD_NOT_QUEUED and "waiting already" in got.message
+    assert len(run_queue.read(vault)) == run_queue.MAX_ENTRIES
+
+
 def test_a_run_of_the_same_kind_that_finished_ok_supersedes_the_queued_one(vault):
     _add(vault)
     _add(vault, runner="research", mode="research-manual")
@@ -296,6 +371,97 @@ def test_a_run_of_the_same_kind_that_finished_ok_supersedes_the_queued_one(vault
 
     assert [e.kind for e in got.superseded] == ["dreaming"]
     assert list(run_queue.read(vault)) == ["research"]
+
+
+# --- #218's policy and what a run is (B1, B2) ------------------------------------------------------------------
+
+
+def test_a_trigger_skill_a_manual_slot_and_a_consolidation_are_three_runs(vault):
+    """A trigger's skill and a manual slot are never consolidations: none takes another's place or row."""
+    trigger = _add(vault, runner="scout", mode="inbox-triage", SCOUT_FORCE_MODE="inbox-triage", SCOUT_TRIGGER_ID="t1")
+    review = _add(vault, runner="scout", mode="weekly-review", SCOUT_FORCE_MODE="weekly-review", SCOUT_TRIGGER="manual")
+    midday = _add(
+        vault,
+        runner="scout",
+        mode="midday-consolidation",
+        start=T0 + 60,
+        SCOUT_FORCE_MODE="midday-consolidation",
+        SCOUT_TRIGGER="schedule",
+    )
+
+    assert [trigger.code, review.code, midday.code] == [run_queue.ADD_QUEUED] * 3
+    entries = run_queue.read(vault).values()
+    assert sorted((e.kind, e.mode) for e in entries) == [
+        ("consolidation", "midday-consolidation"),
+        ("manual", "inbox-triage"),
+        ("manual", "weekly-review"),
+    ]
+    assert not any(e.folded for e in entries)
+
+    # An ok weekly review (or consolidation) afterwards supersedes none of them: each is its own work.
+    rows = [_row("weekly-review", "scout", T0 + 600), _row("evening-consolidation", "scout", T0 + 900)]
+    got, _ = _drain(vault, now=NOW + dt.timedelta(minutes=20), busy=True, rows=rows)
+    assert got.superseded == []
+    assert len(run_queue.read(vault)) == 3
+
+
+def test_a_second_consolidation_is_queued_as_itself_under_the_default_warn_policy(vault):
+    """#218 runs a waited briefing or consolidation (policy warn): the queue doesn't fold them either."""
+    a = _add(vault, runner="scout", mode="midday-consolidation", SCOUT_FORCE_MODE="midday-consolidation")
+    b = _add(vault, runner="scout", mode="afternoon-consolidation", SCOUT_FORCE_MODE="afternoon-consolidation")
+
+    assert (a.code, b.code) == (run_queue.ADD_QUEUED, run_queue.ADD_QUEUED)
+    assert len(run_queue.read(vault)) == 2
+
+
+def test_enforce_folds_consolidations_but_a_manual_slot_never_stands_in(vault):
+    _add(
+        vault,
+        runner="scout",
+        mode="midday-consolidation",
+        SCOUT_FORCE_MODE="midday-consolidation",
+        SCOUT_REDUNDANT_WAIT="enforce",
+    )
+    second = _add(
+        vault,
+        runner="scout",
+        mode="afternoon-consolidation",
+        start=T0 + 60,
+        SCOUT_FORCE_MODE="afternoon-consolidation",
+        SCOUT_REDUNDANT_WAIT="enforce",
+    )
+    assert second.code == run_queue.ADD_DUPLICATE
+    assert list(run_queue.read(vault)) == ["consolidation"]
+
+    review_ok = [_row("weekly-review", "scout", T0 + 600)]
+    got, _ = _drain(vault, now=NOW + dt.timedelta(minutes=20), busy=True, rows=review_ok)
+    assert got.superseded == []
+
+    consolidation_ok = [_row("evening-consolidation", "scout", T0 + 600)]
+    got, _ = _drain(vault, now=NOW + dt.timedelta(minutes=20), busy=True, rows=consolidation_ok)
+    assert [e.kind for e in got.superseded] == ["consolidation"]
+
+
+@pytest.mark.parametrize("policy", ["off", "warn"])
+def test_a_dreaming_run_is_never_folded_when_the_policy_says_run_it(vault, policy):
+    first = _add(vault, SCOUT_REDUNDANT_WAIT=policy)
+    second = _add(vault, mode="dreaming-nightly", start=T0 + 60, SCOUT_REDUNDANT_WAIT=policy)
+
+    assert (first.code, second.code) == (run_queue.ADD_QUEUED, run_queue.ADD_QUEUED)
+    assert len(run_queue.read(vault)) == 2
+    got, _ = _drain(vault, busy=True, rows=[_row("dreaming-evening", "dreaming", T0 + 600)])
+    assert got.superseded == []
+
+
+def test_a_one_off_is_queued_as_itself_and_never_supersedes(vault):
+    """A one-off belongs to no schedule (#218's witness skips it): it isn't folded and stands in for nothing."""
+    _add(vault)
+    one_off = _add(vault, mode="dreaming-oneoff", start=T0 + 60, SCOUT_FORCE_MODE="dreaming-oneoff")
+
+    assert one_off.code == run_queue.ADD_QUEUED
+    assert sorted(e.folded for e in run_queue.read(vault).values()) == [False, True]
+    got, _ = _drain(vault, busy=True, rows=[_row("dreaming-oneoff", "dreaming", T0 + 600)])
+    assert got.superseded == []
 
 
 def test_a_spawn_that_fails_is_reported_not_retried(vault):
@@ -326,7 +492,7 @@ def test_the_started_run_is_the_same_run(vault):
         SCOUT_TRIGGER_ID="telegram-respond",
         SCOUT_TRIGGER_EVENT_PATH=str(event),
     )
-    entry = run_queue.read(vault)["respond"]
+    entry = _one(vault, "respond")
 
     env = run_queue.spawn_env(vault, entry, base={"PATH": "/usr/bin", "SCOUT_QUEUED_SINCE": "1", "SCOUT_MODE": "x"})
 
@@ -350,7 +516,7 @@ def _events(vault: Path) -> list[dict]:
 
 
 def test_the_tick_starts_a_queued_run_and_names_it_as_starting(vault, monkeypatch):
-    _add(vault, SCOUT_FORCE_MODE="dreaming-manual")
+    _add(vault, SCOUT_FORCE_MODE="dreaming-nightly", SCOUT_TRIGGER="schedule")
     monkeypatch.setattr(schedule_tick, "_run_busy", lambda *_a: False)
     monkeypatch.setattr(schedule_tick, "_network_ready", lambda **_k: True)
 
@@ -364,7 +530,7 @@ def test_the_tick_starts_a_queued_run_and_names_it_as_starting(vault, monkeypatc
 
     (call,) = popen.call_args_list
     assert call.args[0] == [str(vault / "run-dreaming.sh")]
-    assert call.kwargs["env"]["SCOUT_FORCE_MODE"] == "dreaming-manual"
+    assert call.kwargs["env"]["SCOUT_FORCE_MODE"] == "dreaming-nightly"
     assert call.kwargs["start_new_session"] is True
     (fired,) = [e for e in _events(vault) if e["kind"] == "queue.fired"]
     assert fired["payload"]["pid_spawned"] == 31337
@@ -388,17 +554,19 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
     writer = vault / "scripts" / "run-outcome.sh"
     writer.parent.mkdir()
     writer.write_text(
-        f'#!/bin/bash\nprintf "%s|%s|%s\\n" "$*" "${{SCOUT_FORCE_MODE:-}}" "${{SCOUT_QUEUED_SINCE:-}}" >> "{calls}"\n',
+        f'#!/bin/bash\nprintf "%s|%s|%s|%s\\n" "$*" "${{SCOUT_FORCE_MODE:-}}" "${{SCOUT_QUEUED_SINCE:-}}" '
+        f'"${{SCOUT_FINISHED_AT:-}}" >> "{calls}"\n',
         encoding="utf-8",
     )
     writer.chmod(0o755)
     _add(vault, SCOUT_FORCE_MODE="dreaming-nightly")
     monkeypatch.setattr(schedule_tick, "_run_busy", lambda *_a: True)
 
+    # Noticed three days later (the Mac slept): the row still ends at the expiry, not at this tick.
     schedule_tick._drain_queue(
         vault=vault,
         log_dir=vault / ".scout-logs",
-        now=NOW + run_queue.QUEUE_TTL + dt.timedelta(minutes=1),
+        now=NOW + run_queue.QUEUE_TTL + dt.timedelta(days=3),
         schedule=load_default_schedule(),
         may_start=True,
     )
@@ -407,7 +575,7 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
     while not calls.exists():
         assert time.monotonic() < deadline, "the ledger writer was never run"
         time.sleep(0.05)
-    args, slot, since = calls.read_text(encoding="utf-8").strip().split("|")
+    args, slot, since, finished = calls.read_text(encoding="utf-8").strip().split("|")
     assert args.split() == [
         "record",
         "dreaming-manual",
@@ -417,11 +585,36 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
         "skipped_lock",
     ]
     assert (slot, since) == ("dreaming-nightly", str(T0))
+    assert finished == str(T0 + int(run_queue.QUEUE_TTL.total_seconds()))
     assert "Queued run not started: it expired" in (vault / ".scout-logs" / "dreaming-x.log").read_text(
         encoding="utf-8"
     )
     assert [e["kind"] for e in _events(vault)] == ["queue.expired"]
     assert run_queue.read(vault) == {}
+
+
+def test_a_queued_run_whose_slot_or_trigger_is_gone_is_dropped(vault, monkeypatch):
+    _add(vault, runner="scout", mode="old-slot", SCOUT_FORCE_MODE="old-slot", SCOUT_TRIGGER="schedule")
+    _add(vault, runner="scout", mode="inbox-triage", SCOUT_FORCE_MODE="inbox-triage", SCOUT_TRIGGER_ID="gone")
+    _add(vault, runner="scout", mode="adhoc", SCOUT_FORCE_MODE="adhoc", SCOUT_TRIGGER="manual")  # a person's run
+    monkeypatch.setattr(schedule_tick, "_run_busy", lambda *_a: True)
+    monkeypatch.setattr(run_queue, "record_row", lambda *_a, **_k: None)
+
+    schedule_tick._drain_queue(
+        vault=vault, log_dir=vault / ".scout-logs", now=NOW, schedule=load_default_schedule(), may_start=True
+    )
+
+    assert [e.mode for e in run_queue.read(vault).values()] == ["adhoc"]
+    dropped = sorted(e["payload"]["mode"] for e in _events(vault) if e["kind"] == "queue.dropped")
+    assert dropped == ["inbox-triage", "old-slot"]
+
+
+def test_a_trigger_still_in_triggers_yaml_keeps_its_queued_run(vault, monkeypatch):
+    _add(vault, runner="scout", mode="inbox-triage", SCOUT_FORCE_MODE="inbox-triage", SCOUT_TRIGGER_ID="t1")
+    monkeypatch.setattr(schedule_tick, "_trigger_ids", lambda _v: {"t1"})
+    assert schedule_tick._queue_wanted(vault, load_default_schedule())(next(iter(run_queue.read(vault).values())))
+    monkeypatch.setattr(schedule_tick, "_trigger_ids", lambda _v: None)  # unreadable: can't say it's gone
+    assert schedule_tick._queue_wanted(vault, load_default_schedule())(next(iter(run_queue.read(vault).values())))
 
 
 def test_a_queue_the_tick_cannot_read_never_stops_it(vault, monkeypatch, capsys):
@@ -441,10 +634,35 @@ def test_a_queued_row_neither_ends_nor_counts_as_a_reoffer():
     fired = target + dt.timedelta(minutes=1)
     queued = _row(slot, "scout", int((target + dt.timedelta(minutes=31)).timestamp()), outcome="queued")
 
-    waiting = schedule_tick._next_attempt([queued], slot, target=target, fired=fired, now=NOW)
+    live = frozenset({slot})
+    waiting = schedule_tick._next_attempt(
+        [queued], slot, target=target, fired=fired, now=NOW, queued_slots=lambda: live
+    )
     assert waiting.attempt is None and "queued" in waiting.why
 
     # The run the queue started then lost the lock again and expired: offered again, as a lock skip always was.
+    # The queued row before it is not a second attempt.
     expired = _row(slot, "scout", int((NOW - dt.timedelta(minutes=15)).timestamp()), outcome="skipped_lock")
     again = schedule_tick._next_attempt([queued, expired], slot, target=target, fired=fired, now=NOW)
     assert again.attempt == 2
+
+
+def test_a_queued_row_with_no_queue_entry_behind_it_is_a_lost_wait():
+    """The tick died between the queue's write and the spawn, the entry was unreadable, or its row never came: the
+    slot is offered again as for skipped_lock, not held forever (N1)."""
+    slot = "morning-briefing"
+    target = NOW - dt.timedelta(hours=1)
+    fired = target + dt.timedelta(minutes=1)
+    queued = _row(slot, "scout", int((target + dt.timedelta(minutes=31)).timestamp()), outcome="queued")
+
+    got = schedule_tick._next_attempt([queued], slot, target=target, fired=fired, now=NOW)
+
+    assert got.attempt == 2
+
+
+def test_the_tick_reads_only_live_slot_entries_as_queued(vault):
+    _add(vault, runner="scout", mode="morning-briefing", SCOUT_FORCE_MODE="morning-briefing", SCOUT_TRIGGER="schedule")
+    _add(vault, runner="scout", mode="inbox-triage", SCOUT_FORCE_MODE="inbox-triage", SCOUT_TRIGGER_ID="t1")
+
+    assert schedule_tick._queued_slots(vault, NOW) == frozenset({"morning-briefing"})
+    assert schedule_tick._queued_slots(vault, NOW + run_queue.QUEUE_TTL) == frozenset()

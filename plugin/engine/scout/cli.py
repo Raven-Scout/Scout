@@ -3713,14 +3713,16 @@ def cli_run_queue_add(
 def cli_run_queue_list(
     as_json: bool = typer.Option(False, "--json", help="Print the queue as JSON."),
 ) -> None:
-    """The runs waiting in the queue: one per kind, with when each asked for the lock and when it expires."""
+    """The runs waiting in the queue, in the order they start: when each asked for the lock and when it expires."""
     import json as _json
     from dataclasses import asdict as _asdict
 
     from scout import paths as _paths
     from scout import run_queue
 
-    entries = sorted(run_queue.read(_paths.data_dir()).values(), key=lambda e: run_queue.KINDS.index(e.kind))
+    entries = sorted(
+        run_queue.read(_paths.data_dir()).values(), key=lambda e: (run_queue.KINDS.index(e.kind), e.requested_at)
+    )
     if as_json:
         typer.echo(_json.dumps({"entries": [_asdict(e) for e in entries]}, indent=2))
         return

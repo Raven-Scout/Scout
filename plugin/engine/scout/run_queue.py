@@ -8,11 +8,19 @@ ledger row, with the real outcome and ``queued_since``. So the ledger reads ``qu
 
 The queue's rules:
 
-- **One entry per kind of run** (:data:`KINDS`: respond, briefing, consolidation, dreaming, research). A second
-  run of a kind that is already queued is redundant: the queued one does its work when it runs (a consolidation
-  is a scan of what changed since the last run, a respond run answers every pending message). The second run's
-  row says ``skipped_redundant``, and the entry's expiry moves to the later of the two, since a newer request is
-  still fresh.
+- **What a run is** (:func:`kind_of`): the kind comes from the slot's own type in the schedule, or from the one-off
+  modes (``briefing-oneoff``), or from the runner for respond, dreaming and research. Anything else a runner runs
+  (a ``manual`` slot such as a weekly review, an event trigger's skill, a mode the schedule doesn't name) is
+  ``manual``: never one of the schedule's kinds, so never mistaken for one.
+- **Duplicates follow #218's redundant-run policy** (``SCOUT_REDUNDANT_WAIT``, :func:`redundant_policy`; the
+  default is ``enforce`` for dreaming and research, ``warn`` for the scout and respond runners). A run whose
+  policy is ``enforce``, of a scheduled kind, and not a one-off or an event trigger's run, is queued under its kind:
+  a second such run while one is queued is redundant (its row says ``skipped_redundant``; the held entry's expiry
+  moves to the later of the two), and the entry is dropped as ``skipped_redundant`` once a run of its kind
+  finishes ``ok`` after it asked for the lock (superseded), exactly as #218 would have skipped it at the lock.
+  Every other run is queued as itself (:func:`entry_key`: its kind, slot or trigger, and request time), so a
+  briefing, a consolidation, a manual slot or a trigger's run is never folded into another run, as #218 runs
+  them. At most ``MAX_ENTRIES`` runs wait; past that a run is not queued and its row says ``skipped_lock``.
 - **An expiry** (:func:`expiry_for`): two hours after the run first asked for the lock (``QUEUE_TTL``), and never
   past its slot's missed window, the time the owner set for how late a slot may still run. Two hours because the
   longest kind of run (dreaming) takes about 15 minutes, so a lock busy for two hours means a wedged holder (the
@@ -20,14 +28,16 @@ The queue's rules:
   two to four hours apart: past that, the next slot of the kind does the work. A respond run expires after
   ``RESPOND_TTL`` (50 minutes), before the Telegram source's own ``DISPATCH_TIMEOUT`` (60 minutes) hands its
   messages to a new respond run, so the two never answer the same messages. An entry that expires is dropped and
-  its run's row says ``skipped_lock``, the outcome a lost wait had before the queue.
-- **Superseded**: an entry of a kind whose run finished ``ok`` after the queued run asked for the lock is dropped
-  as ``skipped_redundant``: that run did its work (a slot of the same kind that fired and won the lock).
+  its run's row says ``skipped_lock``, the outcome a lost wait had before the queue, finished at its expiry.
+- **Still wanted**: a queued run whose slot left the schedule, or whose trigger left triggers.yaml, is dropped as
+  ``skipped_lock`` (``drain``'s ``wanted``).
 - **One start per tick**, in :data:`KINDS` order (a person waits on a respond run; then the schedule's own
   priority), oldest request first within a kind, and only while no run is going or starting. A tick that fired a
   slot starts no queued run: the next tick does, once that run has ended.
 - A queued run that loses the lock again (another run took it between the tick's look and its own) is queued
   again under its first request time, so its expiry never moves.
+- The queue's flock is held only for reading and writing the file: the look at the ledger, the process table and
+  the network happen outside it, so a runner's ``add`` never waits on them.
 
 ``.scout-state/run-queue.json`` and its lock are protected from runs (``hook_paths.SCHEDULE_FILES``): the tick
 starts what the queue names, outside any run. And ``add`` refuses a caller that is part of the run holding the
@@ -54,8 +64,12 @@ QUEUE_FILENAME = "run-queue.json"
 QUEUE_LOCK_FILENAME = "run-queue.lock"
 QUEUE_VERSION = 1
 
-# The kinds of run, in the order a drain starts them.
-KINDS = ("respond", "briefing", "consolidation", "dreaming", "research")
+# The kinds of run, in the order a drain starts them. `manual` is everything the schedule's types don't name.
+KINDS = ("respond", "briefing", "consolidation", "dreaming", "research", "manual")
+# The kinds whose runs one queued run can stand in for, under an `enforce` redundant-run policy (#218).
+FOLDED_KINDS = ("briefing", "consolidation", "dreaming", "research")
+REDUNDANT_POLICIES = ("off", "warn", "enforce")
+MAX_ENTRIES = 16
 RUNNER_SCRIPTS = {
     "scout": "run-scout.sh",
     "dreaming": "run-dreaming.sh",
@@ -94,6 +108,7 @@ class Entry:
     trigger_id: str = ""
     event_path: str = ""  # a trigger run's event file (SCOUT_TRIGGER_EVENT_PATH)
     times: int = 1  # how many times a run of it has been queued
+    folded: bool = False  # queued under its kind: one run of the kind stands in for the others (#218 enforce)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Entry | None:
@@ -108,6 +123,8 @@ def _valid(e: Entry) -> bool:
     """Every field in the shape add writes: an entry nobody else could have written is never started."""
     ints = (e.requested_at, e.queued_at, e.expires_at, e.times)
     if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in ints):
+        return False
+    if not isinstance(e.folded, bool) or (e.folded and e.kind not in FOLDED_KINDS):
         return False
     strs = (e.kind, e.runner, e.mode, e.slot, e.trigger, e.log, e.trigger_id, e.event_path)
     if not all(isinstance(s, str) for s in strs):
@@ -127,25 +144,53 @@ def _valid(e: Entry) -> bool:
 # ----- kind and expiry ------------------------------------------------------
 
 
-def kind_of(runner: str | None, mode: str, slot: str = "", schedule: Any = None) -> str | None:
-    """The kind of run (:data:`KINDS`) a runner and mode make, or None. The scout runner makes briefings and
-    consolidations: the slot's type says which, else the one-off modes (``briefing-oneoff``), else the name."""
-    if runner in ("respond", "dreaming", "research"):
-        return runner
-    if runner != "scout":
-        return None
-    if schedule is not None:
-        for key in (slot, mode):
-            if key and key in schedule:
-                kind = schedule[key].type.value
-                if kind in ("briefing", "consolidation"):
-                    return str(kind)
+def _one_off(*names: str) -> str | None:
+    """The kind of a one-off run (``scoutctl schedule run-once``) one of ``names`` is, or None."""
     from scout.schedule import ONE_OFF_RUNS
 
     for kind, run in ONE_OFF_RUNS.items():
-        if mode == run.mode and kind in ("briefing", "consolidation"):
+        if run.mode in names:
             return kind
-    return "briefing" if "briefing" in mode else "consolidation"
+    return None
+
+
+def kind_of(runner: str | None, mode: str, slot: str = "", schedule: Any = None, *, trigger_id: str = "") -> str | None:
+    """The kind of run (:data:`KINDS`) a runner, mode and slot make, or None for an unknown runner.
+
+    Only what says what the run is counts: the respond runner; an event trigger's run (``manual``: a skill, whatever
+    its name); the slot's own type in the schedule (a ``manual`` slot stays manual); a one-off mode; the dreaming
+    and research runners. A scout run the schedule doesn't name is ``manual``, never guessed from its name.
+    """
+    if runner not in RUNNER_SCRIPTS:
+        return None
+    if runner == "respond":
+        return "respond"
+    if trigger_id:
+        return "manual"
+    if schedule is not None:
+        for key in (slot, mode):
+            if key and key in schedule:
+                return str(schedule[key].type.value)
+    one_off = _one_off(slot, mode)
+    if one_off is not None:
+        return one_off
+    return runner if runner in ("dreaming", "research") else "manual"
+
+
+def redundant_policy(runner: str, env: Mapping[str, str]) -> str:
+    """#218's redundant-run policy for ``runner``, as scripts/scout-lock.sh reads it (``SCOUT_REDUNDANT_WAIT``)."""
+    policy = env.get("SCOUT_REDUNDANT_WAIT", "")
+    if policy in REDUNDANT_POLICIES:
+        return policy
+    return "enforce" if runner in ("dreaming", "research") else "warn"
+
+
+def entry_key(e: Entry) -> str:
+    """The queue's key for ``e``: its kind when it is folded (one run of the kind stands in for the rest), else the
+    run itself, which a run the queue started keeps when it is queued again (its request time doesn't move)."""
+    if e.folded:
+        return e.kind
+    return f"{e.kind}.{e.trigger_id or e.slot or e.mode}.{e.requested_at}"
 
 
 def expiry_for(
@@ -203,8 +248,8 @@ def _locked(vault: Path) -> Iterator[None]:
 
 
 def read(vault: Path) -> dict[str, Entry]:
-    """The queued runs by kind. A missing, unreadable or malformed file is an empty queue; a malformed entry is
-    left out."""
+    """The queued runs by :func:`entry_key`. A missing, unreadable or malformed file is an empty queue; a
+    malformed entry is left out."""
     try:
         with safe_write.open_read(queue_path(vault), encoding="utf-8") as f:
             data = json.loads(f.read(1 << 20))
@@ -214,10 +259,10 @@ def read(vault: Path) -> dict[str, Entry]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, Entry] = {}
-    for kind, item in raw.items():
+    for key, item in raw.items():
         entry = Entry.from_dict(item) if isinstance(item, dict) else None
-        if entry is not None and entry.kind == kind:
-            out[kind] = entry
+        if entry is not None and entry_key(entry) == key:
+            out[key] = entry
     return out
 
 
@@ -286,7 +331,13 @@ def add(
     trigger = env.get("SCOUT_TRIGGER", "")
     if trigger not in TRIGGERS:  # as run-outcome.sh's run_trigger reads it
         trigger = "event" if trigger_id else "schedule" if slot else "manual"
-    kind = kind_of(runner, mode, slot, schedule)
+    kind = kind_of(runner, mode, slot, schedule, trigger_id=trigger_id)
+    folded = (
+        kind in FOLDED_KINDS
+        and redundant_policy(runner, env) == "enforce"
+        and trigger != "event"
+        and _one_off(slot, mode) is None
+    )
     entry = Entry(
         kind=kind or "",
         runner=runner,
@@ -299,6 +350,7 @@ def add(
         log=Path(log).name if log else "",
         trigger_id=trigger_id,
         event_path=_event_path(vault, env.get("SCOUT_TRIGGER_EVENT_PATH", "")),
+        folded=folded,
     )
     if kind is None or not _valid(entry):
         return AddResult(
@@ -310,21 +362,26 @@ def add(
             ADD_NOT_QUEUED,
             f"not queued: a {kind} run asked for at {_clock(requested)} expired at {_clock(entry.expires_at)}",
         )
+    key = entry_key(entry)
     with _locked(vault):
         entries = read(vault)
-        held = entries.get(kind)
+        held = entries.get(key)
         if held is not None:
             held.expires_at = max(held.expires_at, entry.expires_at)
             _write(vault, entries)
-            return AddResult(
-                ADD_DUPLICATE,
-                f"a {kind} run ({held.mode}, asked for at {_clock(held.requested_at)}) is already queued; "
-                f"it does this run's work (now until {_clock(held.expires_at)})",
-                held,
-            )
+            if held.folded:
+                return AddResult(
+                    ADD_DUPLICATE,
+                    f"a {kind} run ({held.mode}, asked for at {_clock(held.requested_at)}) is already queued; "
+                    f"it does this run's work (now until {_clock(held.expires_at)})",
+                    held,
+                )
+            return AddResult(ADD_QUEUED, f"already queued: this run (until {_clock(held.expires_at)})", held)
+        if len(entries) >= MAX_ENTRIES:
+            return AddResult(ADD_NOT_QUEUED, f"not queued: {len(entries)} runs are waiting already")
         if since.isdigit():
             entry.times = 2  # a run the queue started that lost the lock again
-        entries[kind] = entry
+        entries[key] = entry
         _write(vault, entries)
     return AddResult(
         ADD_QUEUED,
@@ -357,15 +414,26 @@ class DrainResult:
     pid: int | None = None
     expired: list[Entry] = field(default_factory=list)
     superseded: list[Entry] = field(default_factory=list)
+    unwanted: list[Entry] = field(default_factory=list)  # its slot or trigger is gone
     failed: list[tuple[Entry, str]] = field(default_factory=list)
-    waiting: list[str] = field(default_factory=list)  # kinds left queued
+    waiting: list[str] = field(default_factory=list)  # the kinds left queued, in drain order
+
+
+def _order(e: Entry) -> tuple[int, int]:
+    return KINDS.index(e.kind), e.requested_at
 
 
 def _superseded(entry: Entry, rows: list[Any], schedule: Any) -> bool:
-    """Whether a run of ``entry``'s kind finished ok after the queued run asked for the lock."""
+    """Whether a folded entry's work is done: a run of its kind finished ok after it asked for the lock. A one-off
+    or an event trigger's run never stands in for it, as in #218's witness (scripts/scout-lock.sh)."""
+    if not entry.folded:
+        return False
     since = _at(entry.requested_at)
     return any(
-        r.outcome == "ok" and r.finished_at > since and kind_of(r.runner, r.mode, r.slot, schedule) == entry.kind
+        r.outcome == "ok"
+        and r.finished_at > since
+        and _one_off(r.slot or "", r.mode or "") is None
+        and kind_of(r.runner, r.mode or "", r.slot or "", schedule) == entry.kind
         for r in rows
     )
 
@@ -379,38 +447,43 @@ def drain(
     outcomes: Callable[[], list[Any]],
     schedule: Any = None,
     ready: Callable[[], bool] = lambda: True,
+    wanted: Callable[[Entry], bool] = lambda _e: True,
 ) -> DrainResult:
     """Settle the queue and start at most one queued run (see the module docstring).
 
-    Expired and superseded entries are dropped whatever is going on. A run starts only when ``busy()`` says no run
-    is going or starting and ``ready()`` (the network) says yes. ``spawn`` starts the entry's runner and returns
-    its PID; the entry is removed first, so a spawn that fails or a runner that dies loses that run as it was lost
-    before the queue, recorded in ``failed``. The caller records the rows and events.
+    Expired, superseded and unwanted entries are dropped whatever is going on. A run starts only when ``busy()``
+    says no run is going or starting and ``ready()`` (the network) says yes; both are asked outside the queue's
+    lock, as is ``outcomes()``, so a runner's ``add`` never waits on them. ``spawn`` starts the entry's runner and
+    returns its PID; the entry is removed first, so a spawn that fails loses that run as it was lost before the
+    queue, recorded in ``failed``. The caller records the rows and events.
     """
     result = DrainResult()
-    if not queue_path(vault).exists():
+    peek = read(vault)  # written atomically: a look needs no lock
+    if not peek:
         return result
+    rows = outcomes() if any(e.folded for e in peek.values()) else []
+    stamp = _epoch(now)
     with _locked(vault):
         entries = read(vault)
-        if not entries:
-            return result
-        stamp = _epoch(now)
-        rows: list[Any] | None = None
-        for kind in list(entries):
-            entry = entries[kind]
+        for key in list(entries):
+            entry = entries[key]
             if entry.expires_at <= stamp:
-                result.expired.append(entries.pop(kind))
-                continue
-            if rows is None:
-                rows = outcomes()
-            if _superseded(entry, rows, schedule):
-                result.superseded.append(entries.pop(kind))
-        pick: Entry | None = None
-        if entries and not busy() and ready():
-            pick = min(entries.values(), key=lambda e: (KINDS.index(e.kind), e.requested_at))
-            del entries[pick.kind]
+                result.expired.append(entries.pop(key))
+            elif not wanted(entry):
+                result.unwanted.append(entries.pop(key))
+            elif _superseded(entry, rows, schedule):
+                result.superseded.append(entries.pop(key))
         _write(vault, entries)
-        result.waiting = sorted(entries, key=KINDS.index)
+    pick: Entry | None = None
+    if entries and not busy() and ready():
+        with _locked(vault):
+            entries = read(vault)
+            live = [e for e in entries.values() if e.expires_at > stamp]
+            if live:
+                pick = min(live, key=_order)
+                del entries[entry_key(pick)]
+                _write(vault, entries)
+    result.waiting = [e.kind for e in sorted(entries.values(), key=_order)]
     if pick is not None:
         try:
             result.pid = spawn(pick)
@@ -437,11 +510,12 @@ def spawn_env(vault: Path, entry: Entry, base: Mapping[str, str] | None = None) 
     return env
 
 
-def record_row(vault: Path, entry: Entry, outcome: str, why: str) -> None:
+def record_row(vault: Path, entry: Entry, outcome: str, why: str, *, finished: int | None = None) -> None:
     """Write the ledger row of a queued run that will not run (``skipped_lock`` when it expired,
     ``skipped_redundant`` when superseded) through the vault's own writer, scripts/run-outcome.sh, as the runner
     would have; and say why in the run's log. Detached: the writer also runs ``scoutctl health notify``, which
-    must not hold the tick. Best effort: a vault without the writer gets no row, as a runner without it does."""
+    must not hold the tick. Best effort: a vault without the writer gets no row, as a runner without it does.
+    ``finished`` (epoch) is the row's finish time when it isn't now: an expired run ended at its expiry."""
     logs = paths.logs_dir(vault)
     log = logs / entry.log if entry.log else None
     if log is not None:
@@ -461,6 +535,8 @@ def record_row(vault: Path, entry: Entry, outcome: str, why: str) -> None:
         env["SCOUT_FORCE_MODE"] = entry.slot
     if entry.trigger_id:
         env["SCOUT_TRIGGER_ID"] = entry.trigger_id
+    if finished is not None:
+        env["SCOUT_FINISHED_AT"] = str(finished)
     with contextlib.suppress(OSError):
         subprocess.Popen(
             [str(writer), "record", entry.mode, "0", str(entry.requested_at), str(log or ""), outcome],
@@ -477,7 +553,9 @@ __all__ = [
     "ADD_DUPLICATE",
     "ADD_NOT_QUEUED",
     "ADD_QUEUED",
+    "FOLDED_KINDS",
     "KINDS",
+    "MAX_ENTRIES",
     "QUEUED",
     "QUEUE_TTL",
     "RESPOND_TTL",
@@ -486,9 +564,11 @@ __all__ = [
     "Entry",
     "add",
     "drain",
+    "entry_key",
     "expiry_for",
     "kind_of",
     "read",
     "record_row",
+    "redundant_policy",
     "spawn_env",
 ]

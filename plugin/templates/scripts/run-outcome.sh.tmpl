@@ -225,6 +225,13 @@ cmd_record() {
     esac
     case "$started" in ''|*[!0-9]*) started=0 ;; esac
     finished="$(date +%s)"
+    # The run queue (#936) records a queued run that expired at its expiry, not at the tick that noticed.
+    case "${SCOUT_FINISHED_AT:-}" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$SCOUT_FINISHED_AT" -ge "$started" ] && [ "$SCOUT_FINISHED_AT" -le "$finished" ]; then
+               finished="$SCOUT_FINISHED_AT"
+           fi ;;
+    esac
     duration=$(( finished - started ))
     [ "$duration" -lt 0 ] && duration=0
     klass="$(classify_failure "$log" "$code")"

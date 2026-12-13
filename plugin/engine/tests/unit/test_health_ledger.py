@@ -299,6 +299,17 @@ def test_three_lock_skips_in_a_day_are_yellow(tmp_path):
     assert "#218" not in report.findings[0].fix
 
 
+def test_queued_runs_count_toward_the_lock_warning(tmp_path):
+    """#936: a wedged holder now shows as queued rows first; the warning doesn't wait for them to expire."""
+    v = _vault(tmp_path)
+    _ledger(
+        v, [_row(NOW - timedelta(hours=h), outcome=o) for h, o in ((5, "queued"), (3, "queued"), (1, "skipped_lock"))]
+    )
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"lock.skips": "yellow"}
+    assert report.findings[0].summary.startswith("3 runs waited out the vault lock")
+
+
 def test_two_lock_skips_are_fine(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=h), outcome="skipped_lock") for h in (30, 10, 1)])

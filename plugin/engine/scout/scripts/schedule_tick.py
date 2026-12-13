@@ -46,6 +46,7 @@ tick to emit ``schedule.tick.skipped`` and exit cleanly.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as _dt
 import fcntl
 import json
@@ -522,6 +523,7 @@ def _next_attempt(
     fired: _dt.datetime,
     now: _dt.datetime,
     budget_backoff: Callable[[], _dt.timedelta] = lambda: _DEFAULT_BUDGET_BACKOFF,
+    queued_slots: Callable[[], frozenset[str]] = frozenset,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
 
@@ -538,7 +540,15 @@ def _next_attempt(
     """
     mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
     # A `queued` row is not how a run ended: the run queue starts that run again, and its own row says (#936).
-    attempts = [(i, r) for i, r in mine if r.outcome != run_queue.QUEUED]
+    # One that is the slot's newest row with no live queue entry behind it (the tick died between the queue's write
+    # and the spawn, the entry was unreadable, its row was never written) is a lost wait: skipped_lock, as before.
+    newest_at = max((r.finished_at for _, r in mine), default=None)
+    attempts = []
+    for i, r in mine:
+        if r.outcome != run_queue.QUEUED:
+            attempts.append((i, r))
+        elif r.finished_at == newest_at and slot_key not in queued_slots():
+            attempts.append((i, dataclasses.replace(r, outcome="skipped_lock")))
     if not attempts:
         if mine:
             return Reoffer(None, "its run lost its wait for the lock and is queued: the run queue starts it again")
@@ -569,6 +579,7 @@ def _compute_due_slots(
     outcomes: Callable[[], Iterable[OutcomeRow]] | None = None,
     budget_backoff: Callable[[], _dt.timedelta] | None = None,
     notes: dict[str, str] | None = None,
+    queued_slots: Callable[[], frozenset[str]] | None = None,
 ) -> list[SlotCandidate]:
     """Return slots whose target has passed and that are not blocked by a cooldown.
 
@@ -594,6 +605,14 @@ def _compute_due_slots(
         if notes is not None:
             notes[key] = why
 
+    live: frozenset[str] | None = None
+
+    def read_queued() -> frozenset[str]:
+        nonlocal live
+        if live is None:
+            live = queued_slots() if queued_slots is not None else frozenset()
+        return live
+
     for key, slot in schedule.items():
         target = _due_target(slot, now)
         if target is None:
@@ -616,7 +635,15 @@ def _compute_due_slots(
                 continue
             if rows is None:
                 rows = list(outcomes())
-            reoffer = _next_attempt(rows, key, target=target, fired=prev_fire, now=now, budget_backoff=read_backoff)
+            reoffer = _next_attempt(
+                rows,
+                key,
+                target=target,
+                fired=prev_fire,
+                now=now,
+                budget_backoff=read_backoff,
+                queued_slots=read_queued,
+            )
             if reoffer.attempt is None:
                 note(key, f"{fired}: {reoffer.why}")
                 continue
@@ -1555,6 +1582,7 @@ def _do_tick(
         now,
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
+        queued_slots=lambda: _queued_slots(vault, now),
     )
     cand_index = candidates_by_key(candidates)
     asleep_already = _read_asleep_skips(state_dir)
@@ -1682,6 +1710,48 @@ def _queue_payload(entry: run_queue.Entry) -> dict[str, Any]:
     }
 
 
+def _queued_slots(vault: Path, now: _dt.datetime) -> frozenset[str]:
+    """The slots with a live (unexpired) run queue entry: their `queued` rows are still waiting (``_next_attempt``)."""
+    stamp = int(now.timestamp())
+    try:
+        entries = run_queue.read(vault).values()
+    except Exception:  # noqa: BLE001 - a queue that can't be read holds nothing
+        return frozenset()
+    return frozenset(e.slot for e in entries if e.slot and not e.trigger_id and e.expires_at > stamp)
+
+
+def _queue_wanted(vault: Path, schedule: Schedule) -> Callable[[run_queue.Entry], bool]:
+    """Whether a queued run is still set up: an event trigger's run while its trigger is in triggers.yaml, a run the
+    tick fired for a slot while that slot is in the schedule. A person's run, a one-off, or triggers.yaml that can't
+    be read keeps it: only a run known to be gone is dropped."""
+    trigger_ids: list[set[str] | None] = []
+
+    def wanted(entry: run_queue.Entry) -> bool:
+        if entry.trigger_id:
+            if not trigger_ids:
+                trigger_ids.append(_trigger_ids(vault))
+            known = trigger_ids[0]
+            return known is None or entry.trigger_id in known
+        if entry.trigger not in ("schedule", "heartbeat") or not entry.slot:
+            return True
+        return entry.slot in schedule
+
+    return wanted
+
+
+def _trigger_ids(vault: Path) -> set[str] | None:
+    """The ids in the vault's triggers.yaml (none when there is no file), or None when it can't be read."""
+    from scout.triggers.config import load_triggers, triggers_path
+
+    path = triggers_path(vault)
+    if not path.exists():
+        return set()
+    try:
+        return {t.id for t in load_triggers(path)}
+    except Exception:  # noqa: BLE001 - a file that can't be read can't say a trigger is gone
+        return None
+
+
 def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Schedule, may_start: bool) -> None:
     """Settle the run queue and, when ``may_start`` and no run is going or starting, start one queued run
     (``run_queue.drain``). Each start, expiry and supersession is an event; the last two also get the ledger row
@@ -1695,13 +1765,20 @@ def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Sch
             spawn=lambda entry: _spawn_queued(vault, entry),
             outcomes=lambda: _run_outcomes(vault),
             schedule=schedule,
+            wanted=_queue_wanted(vault, schedule),
         )
     except Exception as exc:  # noqa: BLE001 - a queue the tick can't read must not stop the schedule
         print(f"scout: schedule tick: run queue not drained: {type(exc).__name__}", file=sys.stderr)
         return
     for entry in drained.expired:
-        run_queue.record_row(vault, entry, "skipped_lock", "it expired before the lock was free")
+        # It ended at its expiry, not at the tick that noticed (a Friday expiry the Monday tick sees).
+        ended = min(int(now.timestamp()), entry.expires_at)
+        run_queue.record_row(vault, entry, "skipped_lock", "it expired before the lock was free", finished=ended)
         _emit_event(log_dir, kind="queue.expired", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
+    for entry in drained.unwanted:
+        what = f"trigger {entry.trigger_id}" if entry.trigger_id else f"slot {entry.slot}"
+        run_queue.record_row(vault, entry, "skipped_lock", f"its {what} is no longer set up")
+        _emit_event(log_dir, kind="queue.dropped", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
     for entry in drained.superseded:
         run_queue.record_row(vault, entry, "skipped_redundant", f"a {entry.kind} run finished ok while it was queued")
         _emit_event(log_dir, kind="queue.superseded", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
@@ -2009,6 +2086,7 @@ def explain() -> str:
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
         notes=notes,
+        queued_slots=lambda: _queued_slots(vault, now),
     )
     cand_index = candidates_by_key(candidates)
     kept, asleep = _asleep_skips(

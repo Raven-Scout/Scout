@@ -6,17 +6,26 @@
   tick when no run is going or starting and the tick started no slot. That run's own row has the real outcome and
   `queued_since`. Event-triggered runs and runs started by hand are queued too: before, only scheduled slots were
   offered again (#919).
-  - **One entry per kind of run** (reply, briefing, consolidation, dreaming, research). A second run of a kind
-    that is already queued records `skipped_redundant`; the queued run does its work.
+  - **Duplicates follow the redundant-run policy** (`SCOUT_REDUNDANT_WAIT`, #218). Under `enforce` (the default
+    for dreaming and research), a second run of a scheduled kind that is already queued records
+    `skipped_redundant`, and a queued run is dropped as `skipped_redundant` when a run of its kind finishes ok
+    while it waits. Under `warn` or `off` (the default for briefings, consolidations and replies) every run is
+    queued as itself, as #218 runs them. A run's kind comes from its slot's type in the schedule or a one-off
+    mode: a `manual` slot such as a weekly review, or an event trigger's skill, is never taken for a
+    consolidation. At most 16 runs wait.
   - **Expiry.** A queued run expires two hours after it first asked for the lock. A scheduled run also expires
     when its slot's missed window closes, and a reply after 50 minutes, before the Telegram source sends its
-    messages to a new reply run. An expired run records `skipped_lock`, as a lost wait did before.
-  - A queued run is dropped as `skipped_redundant` when a run of its kind finishes ok while it waits. The tick
-    starts one queued run per tick: replies first, then the schedule's order.
+    messages to a new reply run. An expired run records `skipped_lock` at its expiry, as a lost wait did
+    before. A queued run whose slot or trigger was removed is dropped as `skipped_lock`.
+  - The tick starts one queued run per tick: replies first, then the schedule's order. A `queued` row with no
+    queue entry behind it counts as `skipped_lock` for the slot's re-offer.
+  - Run health's lock warning (`lock.skips`) counts `queued` rows as well as `skipped_lock`.
   - `scoutctl run-queue list` shows the queue, and `scoutctl schedule tick --explain` lists it.
   - The queue file and its lock are protected from runs and kept out of git (`templates/.gitignore.tmpl`).
     `run-queue add` refuses a caller that is part of the run holding the lock.
-  - The app shows a `queued` row as a lock wait, not a failure (`apps/macos/Scout/Health/RunLedger.swift`).
+  - The app shows a `queued` row as a lock wait, not a failure (`apps/macos/Scout/Health/RunLedger.swift`). An
+    app build from before this release shows it as a failed run until the app is updated; it reads the row
+    without trouble otherwise.
 - **One answer to "is a run live, and which?"** (`engine/scout/run_state.py`). Run health, the weekly git upkeep,
   the self-update, the Telegram source, the tick and `schedule run-once` ask `run_state()` instead of reading the
   session lock in their own ways. Behaviour is unchanged.

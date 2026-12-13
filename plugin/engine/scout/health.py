@@ -965,14 +965,18 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(broker_findings(rows, vault=vault))
     findings.extend(unbrokered_attribution_findings(vault=vault, now=now))
     findings.extend(shallow_vault_findings(vault=vault))
-    lock_skips = [r for r in rows if r.outcome == "skipped_lock" and r.finished_at >= cutoff]
+    # A lost wait is queued now (#936): a wedged holder shows as `queued` rows, then `skipped_lock` when they expire.
+    lock_skips = [r for r in rows if r.outcome in ("skipped_lock", "queued") and r.finished_at >= cutoff]
     if len(lock_skips) >= LOCK_SKIP_THRESHOLD:
         findings.append(
             Finding(
                 id="lock.skips",
                 severity="yellow",
                 since=None,
-                summary=f"{len(lock_skips)} runs skipped in the last 24 h because another session held the vault lock.",
+                summary=(
+                    f"{len(lock_skips)} runs waited out the vault lock in the last 24 h (queued or skipped) because "
+                    "another session held it."
+                ),
                 fix="A long-running session is holding the vault lock; check .scout-logs/ for a run that took hours.",
                 source="ledger",
             )

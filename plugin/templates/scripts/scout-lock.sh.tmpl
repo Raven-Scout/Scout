@@ -530,8 +530,9 @@ _scout_lock_try() {
 # A run that waited the whole LOCK_WAIT_SECS is queued, not dropped (#936):
 # `scoutctl run-queue add` records it in .scout-state/run-queue.json and the
 # schedule tick starts it again, as the same run, once no run is going
-# (engine/scout/run_queue.py: one entry per kind of run, an expiry, a run of a
-# kind already queued is redundant). Its row says queued; the run the queue
+# (engine/scout/run_queue.py: an expiry; under SCOUT_REDUNDANT_WAIT=enforce, a
+# run of a scheduled kind already queued is redundant, rc 4, as #218 would
+# skip it at the lock). Its row says queued; the run the queue
 # starts writes the real outcome. Without scoutctl, or when it won't queue the
 # run (expired, refused), the row says skipped_lock as before.
 scout_lock_lost() {
