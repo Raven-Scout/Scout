@@ -58,11 +58,23 @@ def _row(event: str, step: str, at_ms: int, **extra: Any) -> dict[str, Any]:
     return row
 
 
+_reported = False
+
+
 def record(vault: Path | None, row: dict[str, Any]) -> bool:
-    """Append ``row``; False when it couldn't be written. Never raises: a lost event never stops a run."""
+    """Append ``row``; False when it couldn't be written. Never raises: a lost event never stops a run.
+
+    The first failure in a process goes to the engine error log, so a log that can't be written (a folder
+    at its name) is seen once rather than lost without a word on every event."""
+    global _reported
     try:
         jsonl_log.append(events_path(vault), row, max_bytes=MAX_BYTES)
     except Exception:  # noqa: BLE001 - best effort, see above
+        if not _reported:
+            _reported = True
+            from scout import error_log
+
+            error_log.record("run_steps:append", vault=vault)
         return False
     return True
 

@@ -104,6 +104,25 @@ def test_a_frame_path_with_spaces_is_hidden_whole(vault: Path, tmp_path: Path) -
     assert _frame_for("<string>", vault) == "<string>:1 in <module>"
 
 
+def test_a_frame_path_is_judged_after_dot_dots_are_resolved(vault: Path) -> None:
+    sneaky = f"{error_log._engine_root()}/scout/../../../../{vault.name}/notes/plan.py"
+    assert _frame_for(sneaky, vault) == "<path>:1 in <module>"
+
+
+@pytest.mark.parametrize("name", ["<stdin>", "<client launch plan>", "<frozen ../../x>"])
+def test_only_frozen_and_string_pseudo_files_are_kept(vault: Path, name: str) -> None:
+    assert _frame_for(name, vault) == "<path>:1 in <module>"
+
+
+def test_a_frame_file_that_isnt_utf8_is_still_recorded(vault: Path) -> None:
+    try:
+        # an engine file keeps its name, so the surrogate reaches the row
+        exec(compile("raise KeyError('k')", f"{error_log._engine_root()}/scout/\udc80.py", "exec"))  # noqa: S102
+    except KeyError as e:
+        assert error_log.record("x", e, vault=vault) is True
+    assert _rows(vault)[-1]["traceback"][-1] == "scout/\udc80.py:1 in <module>"
+
+
 @pytest.mark.parametrize(
     ("text", "kept", "gone"),
     [

@@ -14,9 +14,11 @@ one there, so each log holds at most about twice its cap (#939). Readers read th
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import stat
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -68,20 +70,51 @@ def _open(path: Path) -> int:
         os.close(fd)
         if stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
             continue  # moved or deleted between our open and fstat: open the name again
+        # Accepted race: another writer can put the live file at the name between this lstat and the
+        # unlink, which then removes it. That needs something planted at the name first, and costs the
+        # rows that writer appends before the next open makes the file again; nothing is written through.
         with contextlib.suppress(FileNotFoundError):
             if _same(os.lstat(path), st):  # still the hard link or non-file we opened
                 path.unlink()
     raise OSError(f"{path.name}: no plain file after {_TRIES} tries")
 
 
+_LOCK_TRIES = 50
+_LOCK_WAIT = 0.01  # seconds: a writer waits at most about half a second for the rotation lock
+
+
+def _lock(fd: int) -> bool | None:
+    """Take the rotation flock on ``fd`` without ever blocking for long: True when held, False when
+    another process kept it for :data:`_LOCK_TRIES` tries (the caller skips rotating and appends to the
+    full file), None when the file system has no flock (the caller rotates unlocked).
+
+    Never a blocking ``LOCK_EX``: whoever holds the lock (a run can open and flock the file) would hang
+    every writer, and a hook that records an error before it denies would time out and allow the call."""
+    import fcntl
+
+    for _ in range(_LOCK_TRIES):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError as exc:
+            if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                return None
+        time.sleep(_LOCK_WAIT)
+    return False
+
+
 def _rotate(path: Path, fd: int, max_bytes: int) -> None:
     """Move the full file at ``path`` (open on ``fd``) to ``<name>.1.jsonl``. Writers that find it full
     together take turns on an flock of the file and only the first moves it: the others find the name no
-    longer holds their file and leave the copy alone. A non-file at the copy's name is removed; if the move
-    still fails, the row goes on the full file rather than nowhere."""
+    longer holds their file and leave the copy alone. A lock held too long skips the move (the row goes
+    on the full file); with no flock at all it moves unlocked, the inode check still in place. A non-file
+    at the copy's name is removed; if the move still fails, the row goes on the full file rather than
+    nowhere."""
     import fcntl
 
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    locked = _lock(fd)
+    if locked is False:
+        return
     try:
         try:
             if not _same(os.lstat(path), os.fstat(fd)):
@@ -103,7 +136,9 @@ def _rotate(path: Path, fd: int, max_bytes: int) -> None:
             with contextlib.suppress(OSError):
                 os.replace(path, target)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        if locked:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _line_start(fd: int, size: int) -> bytes:
@@ -112,7 +147,10 @@ def _line_start(fd: int, size: int) -> bytes:
 
 def append(path: Path, row: dict[str, Any], *, max_bytes: int) -> None:
     """Append ``row`` as one JSON line. Raises OSError (or ValueError for a row JSON can't hold)."""
-    data = (json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode("utf-8")
+    # backslashreplace: a lone surrogate (a filename that isn't UTF-8) becomes its JSON escape, not an error
+    data = (json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode(
+        "utf-8", "backslashreplace"
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = _open(path)
     try:

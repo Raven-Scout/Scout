@@ -66,7 +66,7 @@ def scrub(text: str, *, vault: Path | None = None) -> str:
     return whole.sub(_PATH_TEXT, text)
 
 
-_PSEUDO_FILE = re.compile(r"<[A-Za-z0-9_. -]{1,40}>")  # <frozen runpy>, <string>
+_PSEUDO_FILE = re.compile(r"<string>|<frozen [A-Za-z0-9_.]{1,60}>")  # code with no file: kept as it is
 _VAULT_FILE = "<vault file>"
 
 
@@ -86,6 +86,7 @@ def _frame_file(filename: str, vault: Path) -> str:
         return filename
     if not os.path.isabs(filename):
         return _PATH_TEXT
+    filename = os.path.normpath(filename)  # an engine path with ../ in it can point anywhere
     engine = _engine_root()
     inside = _under(filename, [engine, os.path.dirname(engine)])
     if inside is not None:

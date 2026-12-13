@@ -186,9 +186,10 @@ scout_record_skip() {
 # it cost about three times as much, and doubled a short run's time (#941, macOS CI timeouts).
 _scout_event() {
     # <start|end> <step> [<status> <start ms> <exit code>]. A start prints its time in ms.
+    # fd 3 is the runner's stderr: the writer says there, once a run, when the log can't be written.
     python3 -I -S - "$LOG_DIR/run-events.jsonl" "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${SCOUT_RUN_ID:-}" \
-        "${RUNNER_KIND:-}" "${MODE:-}" "$$" 2>/dev/null <<'PY' || true
-import os, sys, time
+        "${RUNNER_KIND:-}" "${MODE:-}" "$$" 3>&2 2>/dev/null <<'PY' || true
+import errno, os, sys, time
 path, event, step, status, started, code, run_id, runner, mode, pid = sys.argv[1:11]
 MAX_BYTES = 2 * 1024 * 1024  # run_steps.MAX_BYTES
 FLAGS = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
@@ -260,6 +261,7 @@ def opened():
         os.close(fd)
         if regular(st) and st.st_nlink == 0:
             continue  # moved or deleted by another writer: open the name again
+        # The race jsonl_log._open accepts: the live file can land at the name before the unlink.
         try:
             if same(os.lstat(path), st):  # still the hard link or non-file we opened
                 os.unlink(path)
@@ -267,9 +269,24 @@ def opened():
             pass
     raise OSError("no plain file")
 
+def lock(fd):
+    # jsonl_log._lock: never a blocking LOCK_EX, which a holder could keep forever and so hang the run's exit
+    import fcntl
+    for _ in range(50):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError as exc:
+            if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                return None  # no flock here: rotate unlocked
+        time.sleep(0.01)
+    return False  # held too long: the row goes on the full file
+
 def rotate(fd):
     import fcntl
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    locked = lock(fd)
+    if locked is False:
+        return
     try:
         try:
             if not same(os.lstat(path), os.fstat(fd)) or os.fstat(fd).st_size < MAX_BYTES:
@@ -291,7 +308,11 @@ def rotate(fd):
             except OSError:
                 pass  # the row goes on the full file rather than nowhere
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
 
 try:
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -311,8 +332,13 @@ try:
     finally:
         if fd >= 0:
             os.close(fd)
-except Exception:
-    pass
+except Exception as exc:
+    if event == "start" and step == "run":  # once a run: a log that can't be written is said, not lost
+        try:
+            os.write(3, ("scout: run-events.jsonl can't be written (%s); this run's step events are lost\n"
+                         % type(exc).__name__).encode())
+        except OSError:
+            pass
 if event == "start":
     print(ms)
 PY

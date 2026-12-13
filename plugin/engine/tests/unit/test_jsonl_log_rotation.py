@@ -7,11 +7,14 @@ writer must never delete or clobber what another one owns.
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -131,6 +134,48 @@ def test_a_link_at_the_copys_name_is_replaced_not_followed(tmp_path: Path) -> No
     assert not jsonl_log.rotated(path).is_symlink()
 
 
+def _held(path: Path) -> int:
+    """Another open of ``path`` holding the rotation lock, as a run that flocks the log would."""
+    fd = os.open(path, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_a_held_rotation_lock_never_hangs_an_append(tmp_path: Path) -> None:
+    path = tmp_path / "engine-errors.jsonl"
+    path.write_text("x" * CAP + "\n")
+    holder = _held(path)
+    try:
+        started = time.monotonic()
+        jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+        assert time.monotonic() - started < 5  # bounded (~0.5 s), never a blocking LOCK_EX
+    finally:
+        os.close(holder)
+    assert not jsonl_log.rotated(path).exists()  # skipped this time
+    assert json.loads(path.read_text().splitlines()[-1]) == {"a": 1}  # the row went on the full file
+    jsonl_log.append(path, {"a": 2}, max_bytes=CAP)  # lock free again: it rotates
+    assert jsonl_log.rotated(path).exists()
+    assert [json.loads(x) for x in path.read_text().splitlines()] == [{"a": 2}]
+
+
+def test_with_no_flock_a_full_file_still_rotates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_flock(fd: int, op: int) -> None:
+        raise OSError(errno.ENOTSUP, "no locks here")
+
+    monkeypatch.setattr(fcntl, "flock", no_flock)
+    path = tmp_path / "run-events.jsonl"
+    path.write_text("x" * CAP + "\n")
+    jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
+    assert jsonl_log.rotated(path).read_text().startswith("x")
+    assert [json.loads(x) for x in path.read_text().splitlines()] == [{"a": 1}]
+
+
+def test_a_lone_surrogate_is_written_as_its_escape(tmp_path: Path) -> None:
+    path = tmp_path / "engine-errors.jsonl"
+    jsonl_log.append(path, {"f": "/x/\udc80.py"}, max_bytes=CAP)
+    assert list(jsonl_log.read(path)) == [{"f": "/x/\udc80.py"}]
+
+
 # ----- the runner's writer: the same rules -------------------------------------------------------------------
 
 
@@ -191,3 +236,60 @@ def test_the_runners_writer_rotates_once_under_concurrent_runs(tmp_path: Path) -
     assert copy.stat().st_size >= SHELL_CAP  # the full file, never a small one moved over it
     steps = sorted(json.loads(x)["step"] for x in path.read_text().splitlines() if x)
     assert steps == sorted(f"s{i}" for i in range(8))
+
+
+def test_the_runners_writer_never_hangs_on_a_held_lock(tmp_path: Path) -> None:
+    path = tmp_path / "run-events.jsonl"
+    with path.open("wb") as f:
+        f.truncate(SHELL_CAP)
+    holder = _held(path)
+    try:
+        started = time.monotonic()
+        _shell_event(path, "held")  # its own timeout is 60 s; a blocking LOCK_EX would hit it
+        assert time.monotonic() - started < 5
+    finally:
+        os.close(holder)
+    assert not jsonl_log.rotated(path).exists()
+    assert json.loads(path.read_bytes().split(b"\n")[-2])["step"] == "held"
+
+
+def test_the_runners_writer_says_once_a_run_when_the_log_cant_be_written(tmp_path: Path) -> None:
+    path = tmp_path / "run-events.jsonl"
+    path.mkdir()
+    (path / "kept").write_text("x")  # a folder that isn't ours to remove
+    said = tmp_path / "said"
+
+    def event(*args: str) -> None:
+        with said.open("ab") as out:
+            fd = out.fileno()
+            os.set_inheritable(fd, True)
+            subprocess.run(
+                [
+                    "/bin/sh",
+                    "-c",
+                    f'exec "$@" 3>&{fd}',
+                    "sh",
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-",
+                    str(path),
+                    *args,
+                    "",
+                    "scout",
+                    "m",
+                    "1",
+                ],
+                input=_event_program(),
+                text=True,
+                check=True,
+                timeout=60,
+                pass_fds=(fd,),
+                stdout=subprocess.DEVNULL,
+            )
+
+    event("start", "run", "", "", "")
+    event("start", "fetch", "", "", "")
+    event("end", "fetch", "ok", "1", "0")
+    lines = said.read_text().splitlines()
+    assert len(lines) == 1 and "run-events.jsonl can't be written" in lines[0]

@@ -226,6 +226,19 @@ def test_a_step_whose_event_cant_be_written_still_runs(tmp_path: Path) -> None:
     assert ran == [1] and list(run_steps.read(tmp_path)) == []
 
 
+def test_a_folder_at_the_events_name_is_reported_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout import error_log
+
+    monkeypatch.setattr(run_steps, "_reported", False)
+    (tmp_path / ".scout-logs" / "run-events.jsonl").mkdir(parents=True)
+    (tmp_path / ".scout-logs" / "run-events.jsonl" / "kept").write_text("x")
+    for name in ("one", "two"):
+        with run_steps.step(tmp_path, name):
+            pass
+    rows = list(jsonl_log.read(error_log.errors_path(tmp_path)))
+    assert [r["where"] for r in rows] == ["run_steps:append"]  # once, not once an event
+
+
 def test_pairs_reads_rows_without_a_run_id_and_starts_without_an_end() -> None:
     rows = [
         {"event": "start", "step": "run", "pid": 1},  # an older runner, or a process outside a run
