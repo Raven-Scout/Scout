@@ -176,10 +176,13 @@ refused by the existing in-run guards.
       the item `waiting` instead. Copy: **"A run keeps trying to send Scout's code with words from
       your notes"**. Line: "Scout stopped it N times this week. Nothing was sent, but look at what
       the run is trying to do." Button: Investigate with Claude.
-    - "The same kind of run" means the same value of the event's `run` field. That is the run
-      name the broker records on each engine-push event (`engine_push.py:370`).
-    - Events with no `run` are not counted toward a repeat. *My call:* an empty key would lump
-      unrelated runs together.
+    - "The same kind of run" means the same **slot** (schedule name). The event's `run` field
+      can't be the key: it is the broker's folder name (`scout-broker.XXXXXX`), random for every
+      run, so a schedule refused once a day would never repeat. Each engine-push event records
+      its run's slot (the `SCOUT_MODE` the runner exports) in a `slot` field, and repeats are
+      counted by it.
+    - Events that name no slot (older engines, a push the owner asked for) share one "unknown"
+      bucket, so 3 of them in 7 days still escalate. Fail toward Waiting, never toward hidden.
     - It is one id either way, so the group depends on the data, as `slot.stale` does.
   - `engine.push_credential`: a `secrets` refusal → `waiting`. Copy: "A run put a credential
     into a change to Scout's own code. Scout stopped it, but look at which run had it." Button:
@@ -323,7 +326,8 @@ both `plugin/` and `apps/macos/`** (root CLAUDE.md, "Cross-cutting changes").
 - New: `scoutctl engine promote <name> --json` (preview, with every commit and the full diff) and
   `--confirm <name>` (§7 Q5). These are needed for `review_engine_branch`. The maintenance actions
   need `--json` results from `vault maintenance`, `engine prune` and `action-items fit`.
-- `engine.push_refused` gains the repeat rule of §4.4. Its events are counted by `run`.
+- `engine.push_refused` gains the repeat rule of §4.4. Its events are counted by slot; each
+  engine-push event records its slot.
 - `health notify` pushes `broken` only. A finding that moves out of red sends no "recovered" push
   on the release that moves it.
 
@@ -355,7 +359,7 @@ both `plugin/` and `apps/macos/`** (root CLAUDE.md, "Cross-cutting changes").
 ## 7. The owner's decisions (2026-12-12)
 
 1. **Refused pushes:** folded under "Stopped by Scout's safety checks", with nothing to do. A repeat
-   (3 or more in 7 days from the same kind of run) moves up to Waiting for you, as "a run keeps
+   (3 or more in 7 days from the same slot) moves up to Waiting for you, as "a run keeps
    trying this" (§4.4).
 2. **Integrity restored** (a run changed a protected file and Scout put it back): `waiting`, "look
    at what the run did". Not red. The unrestored case stays `broken`.
@@ -418,13 +422,13 @@ button. Templates are abbreviated; the exact strings are in `scout/health.py` an
 | `kb.interpreter_edits` | note | Bookkeeping on a migration. | No | fyi | none | — |
 | `engine.review_pending` | yellow | See §4.4. | Yes | waiting | `review_engine_branch` | New sheet |
 | `engine.push_refused` (any refusal except `secrets`) | **red · problem** | See §4.4. | No | guarded | none (details only) | — |
-| `engine.push_refused` (3+ in 7 days from one run) | red | A run keeps trying to send code holding notes' words. | Look | waiting · "A run keeps trying to send Scout's code with words from your notes" | `investigate` | Yes |
+| `engine.push_refused` (3+ in 7 days from one slot) | red | A run keeps trying to send code holding notes' words. | Look | waiting · "A run keeps trying to send Scout's code with words from your notes" | `investigate` | Yes |
 | `engine.push_credential` (new; was `push_refused` by `secrets`) | red | A run had a credential in a branch. | Look | waiting | `investigate` | Yes |
 | `engine.push_failed` (new; was `push_refused` with status failed) | yellow | The push failed for a technical reason. | Maybe | fix | `check_again` | Yes |
 | `engine.clones` | note | Disk used by runs' clones; pruned by itself. | No | fyi (or fix · "N clones are due to be removed" when some are due) | `run_maintenance` (`engine_clones`) | Yes |
 | `engine.dirty` / `engine.off_release` | yellow | The dev engine has edits or isn't on main, so upgrades stop. | Yes | waiting | `investigate` | Yes |
 | `delegate.inbox_waiting` | yellow | See §4.4. | Yes | waiting | `review_inbox` | Yes (exists) |
-| `delegate.inbox_failed` / `inbox_stalled` | yellow | An agent's suggestions aren't being pulled. | Yes | fix | `sync_delegate` | Yes |
+| `delegate.inbox_failed` / `inbox_stalled` | yellow | An agent's suggestions aren't being pulled. | Yes | fix | `investigate` until `inbox sync` exists (Sync now is the mirror's sync and pulls nothing in), then `sync_delegate` | Yes |
 | `delegate.inbox_untaken` | yellow | Stray files in an agent's folder; ignored. | Tidy | fix | `investigate` | Yes |
 | `delegate.inbox_state` / `state_unverified` / `state_unreadable` | yellow | Scout can't trust its delegate records; nothing syncs. | Yes | fix | `investigate` | Yes |
 | `delegate.sync_failed` / `sync_stalled` | yellow | An agent's copy of the notes is behind. | Yes | fix | `sync_delegate` | Yes |
