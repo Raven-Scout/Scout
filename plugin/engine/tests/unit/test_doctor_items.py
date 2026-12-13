@@ -317,6 +317,36 @@ CASES = [
     ("note", "run timeout off; awake run lengths vs the planned timeout: x", "runs.timeout_readiness", hg.FYI, None),
     ("note", "long-running scoutctl process: pid 1, running 3 h: x", "process.long_running", hg.FYI, None),
     ("note", "run health could not be evaluated: boom", "health.unavailable", hg.BROKEN, hg.INVESTIGATE),
+    (
+        "warning",
+        "SKILL.md: 34% of it (12 of 35 bytes) was edited in place, not assembled from the plugin's phases or x",
+        "brain.drift",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    (
+        "warning",
+        "phases.local/SKILL/ has rules SKILL.md doesn't carry yet — run `scoutctl phases apply-local`",
+        "brain.overlay_pending",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    (
+        "warning",
+        "2 phases.local/ rule files not committed (phases.local/SKILL/10-x.md, x) — assembly folds them in",
+        "brain.overlay_uncommitted",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    (
+        "warning",
+        "phases.local/SKILL/20-bad.md is not UTF-8 text — it is left out of SKILL.md",
+        "brain.overlay_refused",
+        hg.FIX,
+        hg.INVESTIGATE,
+    ),
+    ("note", "brain drift (share of each brain file not from x): 3%", "status.brain_drift", hg.FYI, None),
+    ("note", "could not measure brain drift: boom", "status.brain_drift", hg.FYI, None),
 ]
 
 
@@ -450,6 +480,13 @@ def test_a_line_run_health_also_reports_is_marked_covered() -> None:
         "warning.mirror": None,
     }
     assert _covered([probe, mirror], []) == {"warning.probe": None, "warning.mirror": None}
+
+
+def test_the_doctors_drift_line_is_covered_by_run_healths_brain_drift() -> None:
+    drift = _entry("SKILL.md: 34% of it (12 of 35 bytes) was edited in place, not assembled", wid="warning.drift")
+    pending = _entry("phases.local/SKILL/ has rules SKILL.md doesn't carry yet — run x", wid="warning.pending")
+    covered = _covered([drift, pending], [("brain.drift", "s")])
+    assert covered == {"warning.drift": "brain.drift", "warning.pending": None}
 
 
 @pytest.mark.parametrize(

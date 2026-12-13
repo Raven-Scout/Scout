@@ -97,6 +97,10 @@ RULES: tuple[Rule, ...] = (
     _rule(
         "install.drift_conflict", W, r"^vault edit to .* conflicts with a plugin update", hg.WAITING, hg.REVIEW_DRIFT
     ),
+    _rule("brain.drift", W, r"^\S+\.md: \S+ of it \(.*\) was edited in place", hg.FIX, hg.INVESTIGATE),
+    _rule("brain.overlay_pending", W, r"^phases\.local/\S+/ has rules .* doesn't carry yet", hg.FIX, hg.INVESTIGATE),
+    _rule("brain.overlay_uncommitted", W, r"phases\.local/ rule files? not committed", hg.FIX, hg.INVESTIGATE),
+    _rule("brain.overlay_refused", W, r" — it is left out of \S+\.md$", hg.FIX, hg.INVESTIGATE),
     _rule("install.scout_tz", W, r"^scripts/scout-tz\.sh", hg.FIX, hg.UPDATE_SCOUT),
     _rule("install.undo_leftovers", W, r"leftover undo temp file", hg.FIX, hg.INVESTIGATE),
     _rule(
@@ -228,6 +232,7 @@ RULES: tuple[Rule, ...] = (
         r"^long-running scoutctl process|^a claude setup-token has been waiting|^couldn't list running processes",
         hg.FYI,
     ),
+    _rule("status.brain_drift", N, r"^brain drift \(share of each brain file|^could not measure brain drift", hg.FYI),
     _rule("health.unavailable", N, r"^run health could not be evaluated", hg.BROKEN, hg.INVESTIGATE),
 )
 
@@ -324,6 +329,7 @@ OVERLAPS: tuple[Overlap, ...] = (
         re.compile(r"^the last scheduled run ran without the write sandbox"),
         ("runs.sandbox_env_off",),
     ),
+    Overlap("brain.drift", re.compile(r"^\S+\.md: \S+ of it \(.*\) was edited in place"), ("brain.drift",)),
     # Only the pending sidecar is update.sidecars; conflict markers or a removed file are the doctor's alone.
     Overlap("install.sidecar", re.compile(r"\.proposed-merge pending"), ("update.sidecars",)),
 )

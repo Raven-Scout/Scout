@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -680,3 +681,42 @@ def test_a_case_variant_overlay_path_is_a_brain_change_and_governed() -> None:
         assert scan.is_overlay_path(path) and backstop.governed(path)
         assert scan.classify([("A", path)], "dreaming [06:00]: x", lambda _p: "") == "brain-edit"
     assert backstop.OVERLAY_PATHSPEC in backstop.PATHSPECS
+
+
+def _vault_git(vault: Path, *args: str) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="Scout Test", GIT_AUTHOR_EMAIL="scout@example.invalid")
+    env.update(GIT_COMMITTER_NAME="Scout Test", GIT_COMMITTER_EMAIL="scout@example.invalid")
+    subprocess.run(["git", "-C", str(vault), "-c", "commit.gpgsign=false", *args], check=True, env=env)
+
+
+def test_the_doctor_names_local_rules_no_commit_shows(tmp_path: Path) -> None:
+    """Assembly reads a rule git doesn't hold as it is; the doctor says so, since the Changes tab can't."""
+    vault, _ = _installed(tmp_path)
+
+    def uncommitted() -> list[str]:
+        report = run_doctor(vault=vault, check_jobs=False, home=tmp_path / "home")
+        return [w for w in report.warnings if "not committed" in w]
+
+    _rule(vault, "SKILL", "10-kept.md", "A committed rule.\n")
+    _rule(vault, "SKILL", "15-moved.md", "A rule renamed and left staged.\n")
+    _vault_git(vault, "add", "phases.local")
+    _vault_git(vault, "commit", "-q", "-m", "add rules")
+    assert uncommitted() == []
+    _vault_git(vault, "mv", "phases.local/SKILL/15-moved.md", "phases.local/SKILL/16-moved.md")
+    [one] = uncommitted()
+    assert one.startswith("1 phases.local/ rule file not committed (phases.local/SKILL/16-moved.md)")
+    assert "folds it into the brain files" in one
+    _rule(vault, "SKILL", "10-kept.md", "A committed rule, edited.\n")
+    _rule(vault, "SKILL", "20-new.md", "A rule never added.\n")
+    _rule(vault, "DREAMING", "10-x.md", "Another.\n")
+    ignore = vault / ".gitignore"
+    kept = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
+    ignore.write_text(kept + "\nphases.local/RESEARCH/\n", encoding="utf-8")
+    _rule(vault, "RESEARCH", "10-hidden.md", "A rule .gitignore keeps out.\n")
+    [many] = uncommitted()
+    assert many.startswith(
+        "5 phases.local/ rule files not committed (phases.local/DREAMING/10-x.md, "
+        "phases.local/RESEARCH/10-hidden.md, phases.local/SKILL/10-kept.md and 2 more)"
+    )
+    assert "commit them, or delete them" in many

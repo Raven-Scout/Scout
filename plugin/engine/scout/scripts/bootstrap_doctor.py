@@ -1199,7 +1199,39 @@ def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
                 "run `scoutctl phases apply-local`"
             )
         warnings += [f"{p} — it is left out of {d.name}" for p in d.problems]
+    uncommitted = _uncommitted_overlay(vault)
+    if uncommitted:
+        shown = ", ".join(uncommitted[:3]) + (f" and {len(uncommitted) - 3} more" if len(uncommitted) > 3 else "")
+        it = "it" if len(uncommitted) == 1 else "them"
+        warnings.append(
+            f"{count(len(uncommitted), 'phases.local/ rule file')} not committed ({shown}) — assembly folds {it} into "
+            "the brain files all the same, but the Changes tab shows a local rule only once it's committed: commit "
+            f"{it}, or delete {it} and run `scoutctl phases apply-local`"
+        )
     return warnings, notes
+
+
+def _uncommitted_overlay(vault: Path) -> list[str]:
+    """``phases.local/`` rule files git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
+    uncommitted, in any case of the folder's name. Assembly reads them all the same, so without this a rule no
+    commit shows reaches the brain files unseen. Empty when the vault isn't a git repository or git can't say."""
+    from scout.changes.backstop import OVERLAY_PATHSPEC
+    from scout.changes.scan import _git, is_overlay_path
+
+    raw = _git(
+        vault, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional", "--", OVERLAY_PATHSPEC
+    )
+    if not raw:
+        return []
+    out: set[str] = set()
+    fields = iter(raw.split("\0"))
+    for entry in fields:
+        code, path = entry[:2], entry[3:]
+        if code[:1] in "RC":
+            next(fields, None)  # a rename or copy names its source next
+        if is_overlay_path(path):
+            out.add(path)
+    return sorted(out)
 
 
 def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
