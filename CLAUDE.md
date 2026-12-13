@@ -204,6 +204,35 @@ first.** The two have different languages, test runners, and release flows.
   (the first subtree merge is the commit titled "absorb scout-plugin into
   plugin/").
 
+## Running tests locally: the shared build lock
+
+Agent sessions in parallel worktrees on one machine take turns running tests,
+so they don't starve each other. Wrap every local test, build or lint run that
+takes real CPU in `scripts/build-lock.py`:
+
+```bash
+cd plugin/engine
+../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest tests/unit/test_x.py -q
+```
+
+- It holds an `flock` on `~/.scout-worktrees/.build-lock.flock` for as long as
+  the command runs. The kernel drops it when the holder exits however it exits,
+  so a killed session never blocks the others.
+- A waiter prints `waiting on <pid · worktree [branch] · command> since <time>`.
+  `scripts/build-lock.py --status` shows the holder without waiting.
+  `--timeout SECONDS` gives up (exit 75) instead of waiting forever.
+- SIGINT, SIGTERM and SIGHUP go to the command, and the lock is released when
+  it exits. The exit status is the command's.
+- It also holds the old `~/.scout-worktrees/.build-lock` directory while it
+  runs, so it and sessions still using the old
+  `until mkdir ~/.scout-worktrees/.build-lock …` line never overlap. Don't
+  write that line any more, and never `rmdir` the directory by hand: the
+  helper takes over a leftover one by the rules in its docstring (its own
+  leftovers at once; an ownerless one only when no running process names it,
+  or once it is older than `--legacy-max-age`, 3 h by default).
+- Tests of the helper point it elsewhere with `SCOUT_BUILD_LOCK_DIR`; never
+  test against the real lock directory.
+
 ## Cross-cutting changes
 
 A change touching both subtrees (a new `scoutctl` subcommand the app calls, a

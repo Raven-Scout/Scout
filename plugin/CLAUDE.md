@@ -2,6 +2,11 @@
 
 Working notes for AI agents in this repo (the Python Scout engine/plugin).
 
+**Run local tests under the shared build lock:** from `engine/`,
+`../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest <paths> -q`.
+See "Running tests locally" in the root `CLAUDE.md`; the old
+`until mkdir ~/.scout-worktrees/.build-lock …` line is retired.
+
 ## Fixtures must be anonymized — this repo and its two siblings are public
 
 Scout runs against a real person's vault, so anything lifted from it into a
