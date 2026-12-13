@@ -36,6 +36,29 @@ from scout.yaml_safe import load_yaml
 RUNNERS: tuple[str, ...] = ("run-scout.sh", "run-dreaming.sh", "run-research.sh", "run-respond.sh")
 
 
+@dataclass(frozen=True)
+class OneOffRun:
+    """A kind of run a person can start that belongs to no schedule (``scoutctl schedule run-once``)."""
+
+    mode: str  # the run's SCOUT_FORCE_MODE, a name no slot may take
+    runner: str
+
+
+# One run of each kind, started by hand, that is no schedule's own run: it restarts no slot's cooldown, moves no
+# slot's next start and stands in for no scheduled run. The run ledger records it under its mode with trigger
+# `manual`. The mode names its kind as its first word, as `dreaming-manual` does, so everything that reads a run's
+# kind from its name (health's lanes, the run-commits lane, the agent-runtime limits) reads it right. The mode,
+# not the clock, tells run-scout.sh's session a briefing from a consolidation (phases/core/00-run-modes.md).
+ONE_OFF_RUNS: dict[str, OneOffRun] = {
+    "briefing": OneOffRun("briefing-oneoff", "run-scout.sh"),
+    "consolidation": OneOffRun("consolidation-oneoff", "run-scout.sh"),
+    "dreaming": OneOffRun("dreaming-oneoff", "run-dreaming.sh"),
+    "research": OneOffRun("research-oneoff", "run-research.sh"),
+}
+# A slot with one of these keys would make its own runs and the one-offs one run: refused when the schedule loads.
+RESERVED_SLOT_KEYS: frozenset[str] = frozenset(run.mode for run in ONE_OFF_RUNS.values())
+
+
 def check_runner(runner: object, where: str) -> str:
     """``runner`` when it names one of :data:`RUNNERS`, else ConfigError."""
     if not isinstance(runner, str) or runner.strip() not in RUNNERS:
@@ -238,6 +261,10 @@ def _slot_entries(data: dict[str, Any], path: Path) -> dict[str, dict[str, Any]]
 
 
 def _build_slot(key: str, raw: dict[str, Any]) -> Slot:
+    if key in RESERVED_SLOT_KEYS:
+        raise ConfigError(
+            f"slot {key}: that name is kept for the one-off runs `scoutctl schedule run-once` starts; rename the slot"
+        )
     try:
         slot_type = SlotType(raw["type"])
         weekdays_raw = raw.get("weekdays", [])

@@ -518,7 +518,9 @@ If the parser isn't set up (file doesn't exist or Python error), show:
 
 ### Budget Tracking
 
-Check if a usage tracker file exists at `SCOUT_DIR/.scout-logs/usage-tracker.jsonl`.
+Check if a usage tracker file exists at `SCOUT_DIR/.scout-logs/usage-tracker.jsonl`. Read
+`usage-tracker.1.jsonl` beside it first when there is one: the engine moves the tracker there when it
+reaches its size cap (`logs.max_mb`), so the newest rows may be split across the two.
 
 If it exists, parse the last 24 hours of entries and show:
 

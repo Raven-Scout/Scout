@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// A lab thread's comments, on the thread, a question or an experiment, with
-/// replies indented under the comment they answer. The byline matches Action
-/// Items' `CommentListView`: `>` for Scout, `//` for the owner, `·` for anyone
-/// else, then the author and the stamp in mono. An owner comment Scout hasn't
+/// replies indented under the comment they answer. Each byline is a name, never a
+/// mark: "Scout" for Scout's replies, the author's own name for everyone else, then
+/// the stamp in mono. An owner comment Scout hasn't
 /// answered says when Scout will answer it, for the thread's status (ruling R6), so a
 /// steer never seems to vanish.
 ///
@@ -41,15 +41,9 @@ private struct LabCommentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                Text(LabCommentList.markGlyph(for: comment))
-                    .font(DS.font(.caption, .mono, weight: .medium))
-                    .foregroundStyle(DS.Ink.p4)
-                    .padding(.top, 2)
-                    .frame(width: 14, alignment: .leading)
-                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(comment.author)
+                        Text(LabCommentList.authorName(for: comment))
                             .font(DS.font(.label, weight: .medium))
                             .foregroundStyle(comment.isScout ? DS.Accent.ink : DS.Ink.p2)
                         if let stamp = comment.stamp, !stamp.isEmpty {
@@ -86,11 +80,9 @@ private struct LabCommentRow: View {
 }
 
 extension LabCommentList {
-    /// The marks `CommentListView` draws. Scout is `LabComment.isScout`, the same rule
-    /// the author's ink, the waiting note and the reply count use.
-    static func markGlyph(for comment: LabComment) -> String {
-        if comment.isScout { return ">" }
-        if CommentAuthor.isOwn(commentAuthor: comment.author, userName: CommentAuthor.configuredName()) { return "//" }
-        return "·"
+    /// The name a comment is signed with. Scout is `LabComment.isScout`, the same rule the
+    /// author's ink, the waiting note and the reply count use; everyone else shows as written.
+    nonisolated static func authorName(for comment: LabComment) -> String {
+        comment.isScout ? "Scout" : comment.author
     }
 }

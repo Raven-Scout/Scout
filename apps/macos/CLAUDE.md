@@ -86,3 +86,9 @@ differs from the canonical one — so you cannot edit just one copy. On any chan
    scout-iOS-app PR alongside it.
 
 `ScoutTests/Fixtures/doctor-run-health.json`, `ScoutTests/Fixtures/connector-alerts.json`, `ScoutTests/Fixtures/usage-summary.json`, `ScoutTests/Fixtures/protection-status.json`, `ScoutTests/Fixtures/delegate-status.json`, `ScoutTests/Fixtures/inbox-review.json`, `ScoutTests/Fixtures/claude-auth.json`, `ScoutTests/Fixtures/run-progress.alive` and `ScoutTests/Fixtures/resolve-prompt.json` are likewise byte copies of generated plugin fixtures — never edit them here; see the root `CLAUDE.md` for how to regenerate and copy them.
+
+## A new environment variable goes in the registry
+
+An environment variable the app reads (`environment["X"]`, `getenv`) is listed in
+`plugin/engine/scout/env_registry.py` with the plugin's: the plugin test
+`tests/unit/test_env_registry.py` scans `Scout/**/*.swift` and fails on one it doesn't list. See `plugin/CLAUDE.md`.

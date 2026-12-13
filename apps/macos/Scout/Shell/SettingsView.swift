@@ -197,9 +197,11 @@ struct SettingsView: View {
                 onUpdate: { Task { await appState.runEngineUpgrade() } },
                 onSetUp: {
                     if appState.beginOnboarding() != nil { showingSetup = true }
-                })
+                },
+                onOpenHealth: { appState.openHealth() })
             if !appState.engineGatesTabs {
                 RunProtectionSection(service: appState.runProtection, vault: appState.scoutDirectory)
+                    .id(SettingsAnchor.runProtection)
             }
         }
         .id(SettingsAnchor.engine)
@@ -207,6 +209,7 @@ struct SettingsView: View {
         // How scheduled runs sign in to Claude: the login and "Sign in to Claude again", then the fallback (#894). Labels itself.
         if !appState.engineGatesTabs {
             ClaudeSignInSection(service: appState.claudeSignIn)
+                .id(SettingsAnchor.signIn)
         }
 
         // Labels itself, and shows only once the engine reports an agent copy (#550).
@@ -300,7 +303,6 @@ struct SettingsView: View {
             SettingsCard(padding: 14) {
                 VStack(alignment: .leading, spacing: 0) {
                     aboutKV("Version", value: appVersion)
-                    aboutKV("Bundle",  value: bundleId)
                 }
             }
         }
@@ -436,10 +438,6 @@ struct SettingsView: View {
         return fmt.string(from: date)
     }
     #endif
-
-    private var bundleId: String {
-        Bundle.main.bundleIdentifier ?? "com.scout.Scout"
-    }
 }
 
 /// Settings ▸ General ▸ Text size. macOS has no system text size for apps

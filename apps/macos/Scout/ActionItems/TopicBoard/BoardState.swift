@@ -1,11 +1,8 @@
 import Foundation
 
-/// Where a task stands on the topic board.
+/// Where an item stands: whose move it is, or that it is put off or finished.
 nonisolated enum BoardState: String, CaseIterable, Sendable {
     case mine, doing, waiting, blocked, hold, done
-
-    /// The states the legend can filter by, in legend order.
-    static let filterable: [BoardState] = [.mine, .doing, .waiting, .blocked]
 
     var label: String {
         switch self {
@@ -29,10 +26,6 @@ nonisolated enum BoardState: String, CaseIterable, Sendable {
         case .done: GlossaryTerm.done.definition
         }
     }
-
-    var rank: Int { Self.allCases.firstIndex(of: self) ?? Self.allCases.count }
-
-    var isOpen: Bool { self != .hold && self != .done }
 
     /// A task's state, first rule that applies (the order the skill's Board
     /// Fields section documents): ticked → done; an active snooze → hold; a

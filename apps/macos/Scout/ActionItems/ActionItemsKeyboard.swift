@@ -1,10 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// The Action Items List's keyboard model (UI audit #50). One card at a time
-/// is keyboard-current: ↑ ↓ Home End move it, Return or Space opens and closes
-/// it, ⌘↵ marks it done, Esc lets go of it, and a click on a card makes it
-/// current. Every card also has a context menu with the same actions.
+/// The Action Items page's keyboard model. One card, or one folded section's
+/// header line, is keyboard-current at a time: ↑ ↓ Home End move it, Return or
+/// Space opens and closes it, ⌘↵ marks a card done, Esc lets go of it, and a
+/// click on a card makes it current. Every card also has a context menu with
+/// the same actions.
 ///
 /// It is separate from Select mode's copy selection, which can hold many cards.
 struct ActionItemsKeyboardContext: Equatable {
@@ -126,6 +127,21 @@ struct ActionItemsKeyboardContext: Equatable {
         ActionItemsLayout.selectableRows(in: sections, windows: windows)
             .filter { $0.indentLevel == 0 }
             .map(Row.init)
+    }
+
+    /// Everything the arrow keys stop on, in the order drawn: the header line
+    /// of each section that folds, then that section's cards while it is
+    /// open. A folded section is one stop, its header, where Return or Space
+    /// opens it: without that stop the keyboard could not reach a row in a
+    /// folded section at all.
+    static func stops(
+        in drawn: [ActionSection], folding: ListFolding, ask: ListFolding.Ask = .init(), windows: [UUID: TaskWindow]
+    ) -> [UUID] {
+        drawn.flatMap { section -> [UUID] in
+            let header = folding.neverFolds(section) ? [] : [section.id]
+            guard folding.isOpen(section, ask: ask) else { return header }
+            return header + navigableRows(in: [section], windows: windows).map(\.id)
+        }
     }
 
     /// Where the current card goes after the list changes under it. A card

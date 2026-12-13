@@ -489,17 +489,24 @@ struct ChangeDetailTests {
         #expect(ChangeCard.spokenLabel(harmful) == "A wishlist-done change. Red items carried with no reply. Verdict: Looks harmful")
     }
 
-    @Test func theChangesTabListsEveryChangeAndOpensNone() async throws {
+    @Test func theChangesTabShowsThisWeekAndFoldsTheRestAndOpensNone() async throws {
         let service = try await LoadedChangesService.make()
         let decisions = LoadedChangesService.decisions()
         let view = ChangesView().environmentObject(service).environmentObject(decisions)
         let nodes = await AccessibilityTree.nodes(of: view.frame(width: 900, height: 2400), size: CGSize(width: 900, height: 2400))
         let text = nodes.flatMap { [$0.label, $0.value] }.joined(separator: "\n")
-        for summary in ["A rollback change", "A brain-edit change", "A driver change", "A wishlist-done change"] {
+        // This week's changes to how Scout works are lines; the harmful one older than that is a Needs you row.
+        for summary in ["A rollback change", "A brain-edit change", "A phase change", "A wishlist-done change"] {
             #expect(text.contains(summary), "\(summary) missing")
         }
+        // The rest of this week is counted, and the older week is one collapsed line.
+        #expect(text.contains("1 fix to its own scripts and checks"), "\(text)")
+        #expect(!text.contains("A driver change"), "a counted change drawn before Show")
+        #expect(text.contains(ChangesView.historyHeading) && text.contains("1 change"), "\(text)")
+        #expect(text.contains("no changes"), "the quiet week between is not said:\n\(text)")
         #expect(!text.contains("chg-"))
-        for gone in ["Up next", "shown below", "Calibrating", "Reason not recorded", "guessed from the commit", "would have"] {
+        for gone in ["Up next", "shown below", "Calibrating", "Reason not recorded", "guessed from the commit", "would have",
+                     "Every change", "Show older changes", "noise", "Noise"] {
             #expect(!text.contains(gone), "\(gone) is still on the page")
         }
     }

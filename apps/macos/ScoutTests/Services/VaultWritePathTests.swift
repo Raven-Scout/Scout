@@ -409,7 +409,10 @@ struct KnowledgeBaseWritePathTests {
         let vault = try TempVault()
         let url = try vault.write(note, "keep me\n")
         let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.delete(fileURL: url, label: "demo"))
+        // A change that removed the note (as a delete did): undo would write it back.
+        let change = try #require(VaultChange(actionName: "Delete Note",
+                                              before: [FileSnapshot(url: url, data: Data("keep me\n".utf8))],
+                                              after: [FileSnapshot(url: url, data: nil)]))
         try vault.write(note, "recreated, then locked\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
@@ -417,60 +420,6 @@ struct KnowledgeBaseWritePathTests {
         await #expect(throws: VaultWriteError.self) { try await w.restore(change, .undo) }
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         #expect(vault.read(note) == "recreated, then locked\n")
-    }
-
-    @Test func deleteIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write(note, "keep me\n")
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.delete(fileURL: url, label: "demo"))
-        #expect(!vault.exists(note))
-        try await w.restore(change, .undo)
-        #expect(vault.read(note) == "keep me\n")
-    }
-
-    @Test func renameIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write(note, "body\n")
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let (dest, change) = try await w.renameReturningChange(fileURL: url, to: "renamed")
-        #expect(dest.lastPathComponent == "renamed.md")
-        try await w.restore(try #require(change), .undo)
-        #expect(vault.read(note) == "body\n")
-        #expect(!vault.exists("knowledge-base/projects/renamed.md"))
-    }
-
-    @Test @MainActor func renameUndoMovesTheNoteItsDraftAndTheSelectionBack() async throws {
-        let vault = try TempVault()
-        let url = try vault.write(note, "body\n")
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let drafts = KBDraftStore()
-        let (dest, change) = try await w.renameReturningChange(fileURL: url, to: "renamed")
-        #expect(dest == (try KnowledgeBaseFileWriter.renameDestination(for: url, to: "renamed")))
-        // As the editor does after a rename: the draft follows the note.
-        drafts.update(KBDraft(text: "edited\n", originalText: "body\n", baselineContents: "body\n", baselineDate: nil), for: dest)
-        var moves: [(URL, URL)] = []
-        let step = KBEditorView.renameUndoStep(try #require(change), from: url, to: dest, writer: w,
-                                                drafts: drafts, onMoved: { moves.append(($0, $1)) })
-
-        try await step.undo()
-        #expect(vault.read(note) == "body\n")
-        #expect(drafts.draft(for: url)?.text == "edited\n")
-        #expect(drafts.draft(for: dest) == nil)
-        #expect(moves.last.map { [$0.0, $0.1] } == [dest, url])
-
-        try await step.redo()
-        #expect(vault.exists("knowledge-base/projects/renamed.md"))
-        #expect(drafts.draft(for: dest)?.text == "edited\n")
-        #expect(moves.last.map { [$0.0, $0.1] } == [url, dest])
-    }
-
-    @Test func deleteOfAMissingNoteFails() async throws {
-        let vault = try TempVault()
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        await #expect(throws: KBWriterError.notFound("demo.md")) {
-            try await w.delete(fileURL: vault.url(note), label: "demo")
-        }
     }
 
     @Test func restoreNeverWritesOutsideTheKnowledgeBase() async throws {

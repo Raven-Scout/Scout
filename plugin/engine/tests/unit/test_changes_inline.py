@@ -209,7 +209,7 @@ def test_changes_report_bounds_the_inline_window_to_what_verdicts_read(tmp_path,
     vault.mkdir()
     env = {"HOME": str(tmp_path / "home")}
     seen: list[datetime] = []
-    monkeypatch.setattr(report, "inline_comments", lambda vault, *, since, now: seen.append(since) or [])
+    monkeypatch.setattr(report, "inline_comments", lambda vault, *, since, now, **_: seen.append(since) or [])
     changes_report(vault, now=NOW, since=NOW - timedelta(days=3650), env=env, tz=UTC_TZ)
     assert seen == []
     tested = Change(

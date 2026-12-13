@@ -1,12 +1,14 @@
 import Foundation
 
-/// The "Copy handoff" text (spec §6.4): what someone — or another agent —
-/// needs to pick the session up, as Markdown.
+/// The "Copy summary" text: what someone, or another agent, needs to pick
+/// the session up, as Markdown. It is pasted into another session, so it
+/// keeps the exact reasons, branch, folder and command a reader of the page
+/// is spared.
 nonisolated enum SessionHandoff {
     static func markdown(for session: AgentSession, projectName: String) -> String {
         var lines = ["## \(session.displayTitle)", ""]
         lines.append("- **Project:** \(projectName)")
-        var state = "- **State:** \(session.state.label.lowercased())"
+        var state = "- **State:** \(session.state.words)"
         if !session.stateReasons.isEmpty { state += " — " + session.stateReasons.joined(separator: "; ") }
         lines.append(state)
         if let pr = session.pr {

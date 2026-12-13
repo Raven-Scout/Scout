@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Settings > Action Items: the default view plus the options of the toolbar's
-/// View menu, all kept in `scout-display.json` in the vault root (#52).
+/// Settings > Action Items: how the page's rows are ordered and what a closed
+/// row shows, all kept in `scout-display.json` in the vault root (#52). The
+/// page has one view, so the file's view, grouping and Done-range values are
+/// read and kept but no longer offered here.
 struct ActionItemsDisplaySection: View {
     @EnvironmentObject var service: DisplayProfileService
 
@@ -9,49 +11,28 @@ struct ActionItemsDisplaySection: View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsCard {
                 SettingsRow(
-                    title: "Default view",
-                    help: "What Action Items opens in. The switch in the toolbar only changes the current view."
-                ) {
-                    picker(\.defaultView, ActionItemsViewMode.allCases) { $0.displayName }
-                }
-                SettingsRow(
                     title: "Sort",
-                    help: "List and Board: order of tasks in each section and column. Topics keeps its own order."
+                    help: "The order of items in each section. Focus keeps Scout's order."
                 ) {
                     picker(\.sort, ActionItemsDisplay.Sort.allCases) { $0.displayName }
                 }
                 SettingsRow(
-                    title: "Group",
-                    help: "List: by section, or one list of open tasks. Each card keeps its priority stripe."
-                ) {
-                    picker(\.grouping, ActionItemsDisplay.Grouping.allCases) { $0.displayName }
-                }
-                SettingsRow(
                     title: "Density",
-                    help: "List and Board: Compact hides the body preview and starts every card collapsed."
+                    help: "Compact drops the line of detail under each title."
                 ) {
                     picker(\.density, ActionItemsDisplay.Density.allCases) { $0.displayName }
                 }
-                SettingsRow(title: "References", help: "List and Board: Linear, GitHub, Slack and other links on collapsed cards.") {
+                SettingsRow(title: "References", help: "Linear, GitHub, Slack and other links on a closed row.") {
                     SettingsToggle(isOn: service.binding(\.fields.refs))
                 }
-                SettingsRow(title: "Snooze date", help: "List and Board: the snooze date on collapsed cards.") {
+                SettingsRow(title: "Snooze date", help: "The snooze date on a closed row.") {
                     SettingsToggle(isOn: service.binding(\.fields.snooze))
                 }
-                SettingsRow(title: "Comment count", help: "List and Board: how many comments a task has, on collapsed cards.") {
+                SettingsRow(title: "Comment count", help: "How many comments an item has, on a closed row.") {
                     SettingsToggle(isOn: service.binding(\.fields.comments))
                 }
-                SettingsRow(title: "Planned time", help: "List: the /scout-plan block, estimate and actual time on a card.") {
+                SettingsRow(title: "Planned time", help: "The /scout-plan block, estimate and actual time on a row.") {
                     SettingsToggle(isOn: service.binding(\.fields.plan))
-                }
-                SettingsRow(title: "Done range", help: "Topics: how far back the Done list goes. Clicking the range above the Done list changes it too.") {
-                    Picker("", selection: service.binding(\.topics.doneRange)) {
-                        ForEach(DoneRange.allCases, id: \.self) { Text($0.label.capitalizedFirst).tag($0) }
-                    }
-                    .labelsHidden()
-                    .labelledBySettingsRow()
-                    .pickerStyle(.menu)
-                    .fixedSize()
                 }
             }
             Text("Saved in \(path)")
@@ -101,9 +82,4 @@ struct ActionItemsDisplaySection: View {
         }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
-}
-
-private extension String {
-    /// "last 7 days" → "Last 7 days".
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

@@ -111,15 +111,15 @@ struct BoardWriterTests {
     }
 }
 
-/// R2 review: Rename topic and Dismiss run `scoutctl action-items` like the
-/// List's writes, so the page's engine-check switch turns them off too.
+/// Closing an Inbox entry runs `scoutctl action-items` like Done and Snooze,
+/// so the page's engine-check switch turns it off too.
 @MainActor
-@Suite("Topic board — writes follow the engine check")
+@Suite("Inbox and Loose ends — closing an entry follows the engine check")
 struct BoardWritesGateTests {
-    @Test func boardWritesNeedTheEngineCommandsAndAPassingCheck() {
-        #expect(TopicBoardView.boardWritesAllowed(engineSupports: true, writesEnabled: true))
-        #expect(!TopicBoardView.boardWritesAllowed(engineSupports: true, writesEnabled: false))
-        #expect(!TopicBoardView.boardWritesAllowed(engineSupports: false, writesEnabled: true))
+    @Test func closingAnEntryNeedsTheEngineCommandAndAPassingCheck() {
+        #expect(ActionItemsView.entryWritesAllowed(engineSupports: true, writesEnabled: true))
+        #expect(!ActionItemsView.entryWritesAllowed(engineSupports: true, writesEnabled: false))
+        #expect(!ActionItemsView.entryWritesAllowed(engineSupports: false, writesEnabled: true))
     }
 }
 

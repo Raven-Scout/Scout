@@ -171,9 +171,13 @@ struct DisplayNameTests {
         #expect(OnMissPolicy.fire.displayName == "Run late")
         #expect(OnMissPolicy.skip.displayName == "Skip")
         #expect(OnMissPolicy.collapse.displayName == "Latest only")
-        // Engine semantics (#193): skip still runs late inside the window,
-        // like fire; collapse runs only the latest missed schedule of a kind.
-        #expect(OnMissPolicy.skip.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
+        // Engine semantics: skip drops a run the Mac was asleep or off for
+        // (never one Scout was only busy for); fire runs late inside the
+        // window; collapse runs only the latest missed schedule of a kind.
+        #expect(OnMissPolicy.skip.explanation.contains("If the Mac was asleep or off at its time, that run is skipped"))
+        #expect(OnMissPolicy.skip.explanation.contains("still runs when that one ends"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Run late"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Runs late"))
         #expect(OnMissPolicy.fire.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
         #expect(OnMissPolicy.collapse.explanation.contains("only the latest one runs"))
         #expect(OnMissPolicy.collapse.explanation.contains("that also use Latest only"))

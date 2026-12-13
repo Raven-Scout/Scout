@@ -25,7 +25,7 @@ from typing import Any
 SEARCH_TOOLS = {"Grep", "Glob"}
 _SEARCH_BASH = re.compile(r"^\s*(?:rg|grep|egrep|fgrep|find|ag|fd)\b")
 GRAPH_VERB_RE = re.compile(
-    r"\bscoutctl\s+kb\s+(?:neighbors|paths|path|traverse|related|backlinks|link-gaps)\b"
+    r"\bscoutctl\s+kb\s+(?:neighbors|paths|path|traverse|related|via|backlinks|link-gaps)\b"
     r"|\bscoutctl\s+kb\s+search\b[^\n;|&]*--ranked\b"
 )
 FILE_TOOLS = {"Read", "Edit", "Write", "NotebookEdit"}

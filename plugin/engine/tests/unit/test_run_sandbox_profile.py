@@ -47,6 +47,12 @@ def test_protected_roots_are_the_specs_normalised(world) -> None:
     expected = {
         (key, s.form, s.tree) for s in specs for key in (hook_paths.canon(s.path, env), hook_paths.spelled(s.path, env))
     }
+    # The keychains are the hooks' only, never a spec the OS sandbox denies (hook_paths.keychain_dirs).
+    expected |= {
+        (key, hook_paths.KEYCHAINS, True)
+        for d in hook_paths.keychain_dirs(env)
+        for key in (hook_paths.canon(d, env), hook_paths.spelled(d, env))
+    }
     assert {(r.key, r.form, r.tree) for r in roots} == expected
 
 

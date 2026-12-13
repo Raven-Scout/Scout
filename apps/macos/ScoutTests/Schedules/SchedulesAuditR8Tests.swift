@@ -56,7 +56,7 @@ struct SchedulesR8FormTests {
                                                isNewDraft: false, existingKeys: ["morning-briefing"]) == nil)
     }
 
-    @Test("Save's blocked reason surfaces a field hidden under Advanced")
+    @Test("Save's blocked reason surfaces a field in the closed More group")
     func saveBlockedReasonForAdvancedField() {
         var draft = SlotDraft(from: Self.slot)
         draft.runner = ""
@@ -118,19 +118,6 @@ struct SchedulesR8FormTests {
 
 @Suite("Schedules R8 — problems behind Details")
 struct SchedulesR8ProblemTests {
-    // #56: Run now from the Schedules page says when it didn't start.
-    @Test("a failed Run now becomes a plain problem with scoutctl's words under Details")
-    func fireNowProblem() throws {
-        #expect(SchedulesView.fireNowProblem(nil, slotKey: "research") == nil)
-        let raw = "Run now failed (exit 2): Traceback (most recent call last): boom"
-        let problem = try #require(SchedulesView.fireNowProblem(raw, slotKey: "morning-briefing"))
-        #expect(problem.severity == .error)
-        #expect(problem.title == "Couldn't start Morning briefing")
-        #expect(problem.details == raw)
-        #expect(!(problem.impact ?? "").contains("exit"))
-        #expect(!(problem.fix ?? "").contains("Traceback"))
-    }
-
     @Test("the load-failed state keeps scoutctl's output under Details")
     func loadFailedProblem() {
         let raw = "scoutctl printed something that isn't JSON:\nWARNING: stale"
@@ -146,59 +133,6 @@ struct SchedulesR8ProblemTests {
         #expect(write.title == "Couldn't add the schedule")
         #expect(write.message.contains("same name"))
         #expect(write.details?.contains("research") == true)
-    }
-}
-
-// #60: the timeline draws one day at a time.
-@Suite("Schedules R8 — timeline weekdays")
-struct SchedulesR8TimelineTests {
-    static func slot(_ key: String, _ days: [String]) -> Slot {
-        Slot(key: key, type: .briefing, runner: "run-scout.sh", firesAtLocal: "08:00",
-             weekdays: days, missedWindowHours: 4, onMiss: .fire, cooldownMinutes: 60)
-    }
-
-    @Test("a weekday-only schedule doesn't draw on a weekend")
-    func filtersByDay() {
-        let weekday = Self.slot("morning-briefing", ["Mon", "Tue", "Wed", "Thu", "Fri"])
-        let weekend = Self.slot("weekend-briefing", ["Sat", "Sun"])
-        let all = [weekday, weekend]
-        let now = Date(timeIntervalSince1970: 0)
-        #expect(SchedulesTimelineView.slots(all, on: .weekday("Sat"), now: now).map(\.key) == ["weekend-briefing"])
-        #expect(SchedulesTimelineView.slots(all, on: .weekday("Wed"), now: now).map(\.key) == ["morning-briefing"])
-        #expect(SchedulesTimelineView.slots(all, on: .everyDay, now: now).count == 2)
-    }
-
-    @Test("Today asks each schedule's own time zone what day it is")
-    func todayUsesSlotTimeZone() {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC")!
-        // Sunday 1970-01-04 23:30 UTC is already Monday in Tokyo.
-        let now = Date(timeIntervalSince1970: 3 * 86_400 + 23 * 3600 + 1800)
-        let mondayLocal = Self.slot("monday-local", ["Mon"])
-        let mondayTokyo = Slot(key: "monday-tokyo", type: .briefing, runner: "run-scout.sh", firesAtLocal: "08:00",
-                               weekdays: ["Mon"], missedWindowHours: 4, onMiss: .fire, cooldownMinutes: 60,
-                               budgetUsd: nil, tz: "Asia/Tokyo", runtime: .local)
-        let sunday = Self.slot("sunday", ["Sun"])
-        let shown = SchedulesTimelineView.slots([mondayLocal, mondayTokyo, sunday], on: .today, now: now, calendar: utc)
-        #expect(shown.map(\.key) == ["monday-tokyo", "sunday"])
-    }
-
-    @Test("weekday tokens match the schedule's spelling")
-    func weekdayToken() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        // 1970-01-01 was a Thursday; 1970-01-04 a Sunday.
-        #expect(SchedulesTimelineView.weekdayToken(for: Date(timeIntervalSince1970: 0), calendar: calendar) == "Thu")
-        #expect(SchedulesTimelineView.weekdayToken(for: Date(timeIntervalSince1970: 3 * 86_400), calendar: calendar) == "Sun")
-        #expect(SchedulesTimelineView.weekdayToken(for: Date(timeIntervalSince1970: 4 * 86_400), calendar: calendar) == "Mon")
-    }
-
-    @Test("the now line shows only on today or every day")
-    func nowLine() {
-        #expect(SchedulesTimelineView.showsNow(day: .today, today: "Tue"))
-        #expect(SchedulesTimelineView.showsNow(day: .everyDay, today: "Tue"))
-        #expect(SchedulesTimelineView.showsNow(day: .weekday("Tue"), today: "Tue"))
-        #expect(!SchedulesTimelineView.showsNow(day: .weekday("Sat"), today: "Tue"))
     }
 }
 

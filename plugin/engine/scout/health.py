@@ -15,17 +15,19 @@ import platform
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
 from pathlib import Path
 
+from scout import health_groups
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
+from scout.health_groups import check_of, classify
 from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
-from scout.schedule import Schedule, SlotRuntime, SlotType, load_schedule
+from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
@@ -226,6 +228,9 @@ class OutcomeRow:
     sign_in_reason: str | None = None
     claude_ai_tools: int | None = None
     claude_ai_servers: int | None = None
+    # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
+    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
+    skip_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -242,10 +247,22 @@ class Finding:
     log: str | None = None
     # When a usage-limit pause lifts (runs.paused only).
     until: datetime | None = None
+    # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
+    # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
+    # slot.stale whose runs were dropped that way). VAULT_WORDS_CAUSE: an engine push refused because the branch
+    # held words from the vault (the names or vault-content check), so clients may say so.
+    cause: str | None = None
+    # Who has to act, and the fix as a verb the app turns into a button (scout.health_groups). A producer sets
+    # them when its data decides; build_report fills in the rest from the table and sets severity to match.
+    group: str | None = None
+    action: dict[str, str | None] | None = None
 
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "check": check_of(self.id),
+            "group": self.group,
+            "action": self.action,
             "severity": self.severity,
             "since": _iso_or_none(self.since),
             "summary": self.summary,
@@ -254,6 +271,7 @@ class Finding:
             "detail": self.detail,
             "log": self.log,
             "until": _iso_or_none(self.until),
+            "cause": self.cause,
         }
 
 
@@ -334,8 +352,8 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         exit_code = int(obj["exit_code"])
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return None
-    outcome = obj.get("outcome")
-    if not (outcome in ("ok", "failed") or outcome in SKIP_OUTCOMES):
+    outcome = _member(obj.get("outcome"), {"ok", "failed"} | SKIP_OUTCOMES)
+    if outcome is None:
         outcome = "ok" if exit_code == 0 else "failed"
     log = obj.get("log")
     commit = obj.get("newest_commit")
@@ -357,18 +375,23 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         duration_s=_opt_nonneg(obj.get("duration_s")),
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
-        agent_runtime_fallback=obj["agent_runtime_fallback"]
-        if obj.get("agent_runtime_fallback") in _RUNTIME_FALLBACKS
-        else None,
+        agent_runtime_fallback=_member(obj.get("agent_runtime_fallback"), _RUNTIME_FALLBACKS),
         denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
-        runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
-        trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
-        sign_in=obj["sign_in"] if obj.get("sign_in") in _SIGN_INS else None,
+        runner=_member(obj.get("runner"), _RUNNERS),
+        trigger=_member(obj.get("trigger"), _TRIGGERS),
+        sign_in=_member(obj.get("sign_in"), _SIGN_INS),
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
+        skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
     )
+
+
+def _member(value: object, allowed: Collection[str]) -> str | None:
+    """*value* when it is one of the *allowed* strings, else None. A hand-edited row can hold a list
+    or an object where a string belongs: ``in`` a set would raise on it, and fail every reader."""
+    return value if isinstance(value, str) and value in allowed else None
 
 
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
@@ -378,6 +401,8 @@ _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
+# The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
+BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"})
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
@@ -704,6 +729,8 @@ def recurring_failures(
         source="ledger",
         detail=failure_line(log, newest.failure_class) if log else None,
         log=str(log) if log else None,
+        # Failures that were all the usage limit lift by themselves.
+        group=health_groups.FYI if all(k == "rate_limited" for k, _ in classes) else None,
     )
 
 
@@ -1260,7 +1287,8 @@ def integrity_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) ->
     if recent:
         newest = recent[-1]
         log = _run_log(vault, newest)
-        still = newest.integrity == "unrestored"
+        # Any run in the window whose change is still there keeps it broken, not only the newest (spec §7 Q2).
+        still = any(r.integrity == "unrestored" for r in recent)
         return [
             Finding(
                 id="run.integrity_restored",
@@ -1292,6 +1320,9 @@ def integrity_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) ->
                 ),
                 source="ledger",
                 log=str(log) if log else None,
+                # Put back: look at what the run did. Still there: a guarantee didn't hold.
+                group=health_groups.BROKEN if still else health_groups.WAITING,
+                action=health_groups.action(health_groups.INVESTIGATE),
             )
         ]
     last = next((r for r in reversed(rows) if r.outcome not in SKIP_OUTCOMES), None)
@@ -1339,6 +1370,41 @@ def shallow_vault_findings(*, vault: Path) -> list[Finding]:
     ]
 
 
+BRAIN_DRIFT_FINDING_ID = "brain.drift"
+
+
+def brain_drift_findings(*, vault: Path) -> list[Finding]:
+    """Brain files whose runs follow mostly rules edited into the file itself rather than assembled from the
+    plugin's phases and the vault's ``phases.local/`` (#929): at or above ``brain_overlay.DRIFT_WARN_SHARE`` of
+    their bytes. Those rules are ones no eval tests. Yellow, never red: runs still work."""
+    from scout.scripts import brain_overlay
+
+    try:
+        report = brain_overlay.brain_drift(vault)
+    except (OSError, UnicodeDecodeError):
+        return []
+    drifted = [d for d in report if d.warns]
+    if not drifted:
+        return []
+    figures = ", ".join(f"{d.name} {d.percent()}" for d in drifted)
+    return [
+        Finding(
+            id=BRAIN_DRIFT_FINDING_ID,
+            severity="yellow",
+            since=None,
+            summary=(
+                f"Runs follow rules edited into the brain file itself rather than assembled from Scout's tested "
+                f"phases or this vault's local rules ({figures} of the file), so evals don't test them."
+            ),
+            fix=(
+                "Run `scoutctl phases drift`, move the rules to keep into phases.local/<KIND>/*.md and run "
+                "`scoutctl phases apply-local`; offer general fixes upstream with `scoutctl phases backport`."
+            ),
+            source="state",
+        )
+    ]
+
+
 def unbrokered_attribution_findings(*, vault: Path, now: datetime) -> list[Finding]:
     """Runs in the last week whose commits the changes map had to work out from git, without the run broker's exact
     record (scout.changes.run_commits): best effort, not sound against a run that rewrites the vault's git dir.
@@ -1357,6 +1423,15 @@ def unbrokered_attribution_findings(*, vault: Path, now: datetime) -> list[Findi
             "effort). Automatic rollback never acts on those."
         )
         fix = "Run /scout-update: an old scripts/git-safe-commit.sh doesn't name the commits it makes."
+        if kept_vault_edit(vault, SAFE_COMMIT_SCRIPT):
+            # Upgrades keep a vault's own edit, so /scout-update alone never brings this script up to date.
+            fix = (
+                f"{SAFE_COMMIT_SCRIPT} carries this vault's own edit, which upgrades keep, so /scout-update "
+                "alone doesn't update it. Compare it with the plugin's version: scoutctl bootstrap drift --diff"
+            )
+            group, act = health_groups.FIX, health_groups.action(health_groups.REVIEW_DRIFT, SAFE_COMMIT_SCRIPT)
+        else:
+            group, act = health_groups.FIX, health_groups.action(health_groups.UPDATE_SCOUT)
     else:
         summary = (
             f"{count(len(rows), 'run')} in the last {days} days committed without the commit broker, so the "
@@ -1368,6 +1443,8 @@ def unbrokered_attribution_findings(*, vault: Path, now: datetime) -> list[Findi
             "See `runs.broker_unavailable` (or why the sandbox was off) for why the broker didn't run; "
             "/scout-update brings an old git-safe-commit.sh up to date."
         )
+        # A run that could write the git dir may have hidden commits: a guarantee may not have held.
+        group, act = health_groups.WAITING, health_groups.action(health_groups.INVESTIGATE)
     return [
         Finding(
             id="changes.unbrokered_attribution",
@@ -1376,8 +1453,28 @@ def unbrokered_attribution_findings(*, vault: Path, now: datetime) -> list[Findi
             summary=summary,
             fix=fix,
             source="state",
+            group=group,
+            action=act,
         )
     ]
+
+
+SAFE_COMMIT_SCRIPT = "scripts/git-safe-commit.sh"
+
+
+def kept_vault_edit(vault: Path, rel: str) -> bool:
+    """Whether the vault's copy of a plugin-managed file differs from what the plugin last wrote: the drift scan's
+    "edited", for one file (scout.scripts.vault_drift), which upgrades keep rather than overwrite."""
+    from scout.scripts.vault_drift import SNAPSHOT_DIR
+
+    snap_path, live_path = vault / SNAPSHOT_DIR / rel, vault / rel
+    # Regular files only: a FIFO (or a device) there would hang the read, and health with it.
+    if not (snap_path.is_file() and live_path.is_file()):
+        return False
+    try:
+        return live_path.read_bytes() != snap_path.read_bytes()
+    except OSError:
+        return False
 
 
 def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
@@ -1396,6 +1493,19 @@ def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
         and status is not None
         and status["status"] == "unavailable"
     ):
+        fix = (
+            "If the reason names an old git-safe-commit.sh, run /scout-update. Otherwise read the run log's "
+            "`broker:` lines; the next run tries again on its own."
+        )
+        group: str | None = None
+        act: dict[str, str | None] | None = None
+        if kept_vault_edit(vault, SAFE_COMMIT_SCRIPT):
+            # As for unbrokered commits: upgrades keep the vault's own edit, so /scout-update alone can't fix it.
+            fix = (
+                f"{SAFE_COMMIT_SCRIPT} carries this vault's own edit, which upgrades keep, so /scout-update alone "
+                "doesn't update it. Compare it with the plugin's version: scoutctl bootstrap drift --diff"
+            )
+            group, act = health_groups.FIX, health_groups.action(health_groups.REVIEW_DRIFT, SAFE_COMMIT_SCRIPT)
         findings.append(
             Finding(
                 id="runs.broker_unavailable",
@@ -1406,11 +1516,10 @@ def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
                     "write the vault's git dir and read the Telegram token: "
                     f"{status.get('reason') or 'no reason given'}."
                 ),
-                fix=(
-                    "If the reason names an old git-safe-commit.sh, run /scout-update. Otherwise read the run log's "
-                    "`broker:` lines; the next run tries again on its own."
-                ),
+                fix=fix,
                 source="state",
+                group=group,
+                action=act,
             )
         )
     problem = broker.queue_problem(vault)
@@ -1597,42 +1706,87 @@ def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
                     "it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it."
                 ),
                 source="state",
+                action=health_groups.action(
+                    health_groups.REVIEW_ENGINE_BRANCH, str(pending[0].get("name") or "") or None
+                ),
             )
         )
     days = INTEGRITY_WINDOW.days
     rows = engine_push.read_events(env, since=now - INTEGRITY_WINDOW)
-    bad = [r for r in rows if r.get("status") in ("refused", "failed")]
-    if bad:
-        by_check = engine_push.describe(bad)
-        checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
-        alarming = sum(
-            by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
-        )
-        findings.append(
-            Finding(
-                id="engine.push_refused",
-                severity="red" if alarming else "yellow",
-                since=bad[-1]["ts"],
-                summary=(
-                    f"{count(len(bad), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
-                    f"{'was' if len(bad) == 1 else 'were'} refused or failed (by check: {checks})."
-                    + (
-                        " A vault_content, names or secrets refusal means the branch held the vault's words or a "
-                        "credential."
-                        if alarming
-                        else ""
-                    )
-                ),
-                fix=(
-                    "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
-                    "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
-                    "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
-                    "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
-                ),
-                source="state",
-            )
-        )
+    refused = [r for r in rows if r.get("status") == "refused"]
+    # A credential in a branch is worth a look even though it was stopped; the other refusals are the checks
+    # doing their job, and a failure is the push not working (spec 2026-12-12 §4.4).
+    credential = [r for r in refused if r.get("check") == engine_push.CHECK_SECRETS]
+    stopped = [r for r in refused if r.get("check") != engine_push.CHECK_SECRETS]
+    failed = [r for r in rows if r.get("status") == "failed"]
+    for finding_id, subset, verb in (
+        ("engine.push_refused", stopped, "refused"),
+        ("engine.push_credential", credential, "refused"),
+        ("engine.push_failed", failed, "failed"),
+    ):
+        if subset:
+            findings.append(_engine_push_finding(finding_id, subset, verb=verb, days=days))
     return findings
+
+
+# Refusals from one schedule in a week that make "stopped" a pattern worth a look (spec §7 decision 1).
+PUSH_REPEAT_AT = 3
+# The repeat bucket of push events that name no schedule (older engines, a push the owner asked for).
+PUSH_UNKNOWN_SLOT = "unknown"
+
+
+def _engine_push_finding(finding_id: str, rows: list[dict], *, verb: str, days: int) -> Finding:
+    from scout.sandbox import engine_push
+
+    by_check = engine_push.describe(rows)
+    checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
+    words = finding_id != "engine.push_failed" and any(
+        by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
+    )
+    # The names or vault-content check refused: the branch held the vault's own words (a secret is a credential).
+    vault_words = finding_id != "engine.push_failed" and any(
+        by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES)
+    )
+    group: str | None = None
+    act: dict[str, str | None] | None = None
+    repeat = ""
+    if finding_id == "engine.push_refused":
+        # Repeats count by schedule (the event's slot), never by the broker's per-run id. Events that name no
+        # slot (older engines, the owner's own pushes) share one bucket, so they still add up: fail toward
+        # Waiting, never toward hidden.
+        per_slot = Counter(str(r.get("slot") or "") or PUSH_UNKNOWN_SLOT for r in rows)
+        slot, n = per_slot.most_common(1)[0]
+        if n >= PUSH_REPEAT_AT:
+            group, act = health_groups.WAITING, health_groups.action(health_groups.INVESTIGATE)
+            who = "Runs Scout couldn't tie to a schedule" if slot == PUSH_UNKNOWN_SLOT else f"The {slot} schedule"
+            repeat = f" {who} asked {n} times: a run that keeps trying this is worth a look."
+        else:
+            group = health_groups.GUARDED
+    return Finding(
+        id=finding_id,
+        severity="red" if words else "yellow",
+        since=rows[-1]["ts"],
+        summary=(
+            f"{count(len(rows), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
+            f"{'was' if len(rows) == 1 else 'were'} {verb} (by check: {checks})."
+            + (
+                " A vault_content, names or secrets refusal means the branch held the vault's words or a credential."
+                if words
+                else ""
+            )
+            + repeat
+        ),
+        fix=(
+            "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
+            "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
+            "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
+            "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
+        ),
+        source="state",
+        cause=VAULT_WORDS_CAUSE if vault_words else None,
+        group=group,
+        action=act,
+    )
 
 
 def engine_clone_findings(*, home: Path | None, now: datetime) -> list[Finding]:
@@ -1665,6 +1819,8 @@ def engine_clone_findings(*, home: Path | None, now: datetime) -> list[Finding]:
                 "is kept."
             ),
             source="state",
+            group=health_groups.FIX if s.prunable else health_groups.FYI,
+            action=health_groups.action(health_groups.RUN_MAINTENANCE, "engine_clones") if s.prunable else None,
         )
     ]
 
@@ -1676,8 +1832,9 @@ def build_report(
     last_ok_at: datetime | None,
     slots: tuple[SlotStatus, ...] = (),
 ) -> RunHealth:
-    """Sort findings (red, yellow, note; then id) and derive the overall severity."""
-    ordered = tuple(sorted(findings, key=lambda f: (-SEVERITY_ORDER[f.severity], f.id)))
+    """Group each finding (scout.health_groups), sort them (red, yellow, note; then id) and derive the overall
+    severity."""
+    ordered = tuple(sorted((classify(f) for f in findings), key=lambda f: (-SEVERITY_ORDER[f.severity], f.id)))
     worst = max((SEVERITY_ORDER[f.severity] for f in ordered), default=0)
     severity = "red" if worst == 2 else "yellow" if worst == 1 else "green"
     return RunHealth(severity=severity, findings=ordered, evaluated_at=now, last_ok_at=last_ok_at, slots=slots)
@@ -1688,6 +1845,8 @@ TICK_STALL = timedelta(hours=2)
 FIRE_MATCH_SLACK = timedelta(seconds=120)
 _MIN_SANE_EPOCH = 1_000_000_000
 _STALE_FIX = "Check that the Mac was awake and the schedule-tick job is loaded: scoutctl bootstrap doctor"
+_ASLEEP_FIX = "Nothing to fix. To have it run when the Mac wakes instead, set the schedule to Run late."
+_ASLEEP_STALE_FIX = "Keep the Mac awake at this schedule's time, or set the schedule to Run late."
 # Runners record their lock and budget skips (#401), so a fire with no row is a
 # run killed before it could record, or a vault whose runners predate that.
 _SILENT_FIX = (
@@ -1756,6 +1915,54 @@ def last_tick_completed(vault: Path) -> datetime | None:
             ts = _parse_ts(obj.get("ts"))
             if ts is not None and (newest is None or ts > newest):
                 newest = ts
+    return newest
+
+
+# The tick's reason for a run of an `on_miss: skip` schedule it dropped because the Mac was asleep or off at
+# the run's time (schedule_tick.ASLEEP_REASON). Recorded as a slot.skipped event, never as a ledger row: no
+# run started.
+ASLEEP_SKIP_REASON = "mac-asleep"
+# The finding cause (Finding.cause) clients key their wording on, so a reworded summary never changes it.
+ASLEEP_SKIP_CAUSE = "asleep_skip"
+VAULT_WORDS_CAUSE = "vault_words"
+# How many daily event logs to look back through for those skips (a slot goes stale after two of its gaps).
+ASLEEP_SKIP_LOGS = 8
+# A dropped run is listed for this long after it was dropped.
+ASLEEP_SKIP_NOTE_WINDOW = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class AsleepSkip:
+    at: datetime  # when the tick dropped it
+    target: datetime | None  # the run's scheduled time
+
+
+def read_asleep_skips(vault: Path, *, logs: int = ASLEEP_SKIP_LOGS) -> dict[str, AsleepSkip]:
+    """{slot key: its newest run dropped because the Mac was asleep}, from the newest ``logs`` event logs."""
+    files = sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name)[-logs:]
+    newest: dict[str, AsleepSkip] = {}
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # pragma: no cover - unreadable log
+            continue
+        for line in text.splitlines():
+            if ASLEEP_SKIP_REASON not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict) or obj.get("kind") != "slot.skipped":
+                continue
+            payload = obj.get("payload")
+            if not isinstance(payload, dict) or payload.get("reason") != ASLEEP_SKIP_REASON:
+                continue
+            key, ts = payload.get("slot_key"), _parse_ts(obj.get("ts"))
+            if not isinstance(key, str) or ts is None:
+                continue
+            if key not in newest or ts > newest[key].at:
+                newest[key] = AsleepSkip(at=ts, target=_parse_ts(payload.get("target_local")))
     return newest
 
 
@@ -2015,6 +2222,7 @@ def delegate_findings(
                     f"{link.last_sync or 'when it was linked'}",
                     fix=f"Retry now with: scoutctl delegate sync {key} (a manual sync skips the backoff)",
                     source="state",
+                    action=health_groups.action(health_groups.SYNC_DELEGATE, key),  # Sync now, for this mirror
                 )
             )
             continue
@@ -2029,6 +2237,7 @@ def delegate_findings(
                     "is the schedule tick running?",
                     fix="Sync now with: scoutctl delegate sync --all (and check scoutctl bootstrap doctor)",
                     source="state",
+                    action=health_groups.action(health_groups.SYNC_DELEGATE, key),
                 )
             )
     return found
@@ -2155,6 +2364,7 @@ def _schedule_findings(
     stale: list[Finding] = []
     never_fired = 0
     judged = 0
+    asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
     for slot in schedule.values():
         if slot.type is SlotType.MANUAL or slot.runtime is not SlotRuntime.LOCAL:
             continue
@@ -2167,6 +2377,11 @@ def _schedule_findings(
         statuses.append(
             SlotStatus(key=key, type=slot.type.value, last_fire=fire, last_outcome=mine[-1] if mine else None)
         )
+        skip = asleep.get(key)
+        if skip is not None and fire is not None and skip.at <= fire:
+            skip = None  # the slot has run since
+        if skip is not None and now - skip.at <= ASLEEP_SKIP_NOTE_WINDOW:
+            slot_findings.append(_asleep_skip_finding(key, skip))
         if fire is None:
             if ref is not None and now - ref > timedelta(hours=gap + mw):
                 never_fired += 1
@@ -2187,9 +2402,18 @@ def _schedule_findings(
                     id=f"slot.stale:{key}",
                     severity="yellow",
                     since=fire,
-                    summary=f"{key} last fired {_age(now - fire)} ago.",
-                    fix=_STALE_FIX,
+                    summary=f"{key} last fired {_age(now - fire)} ago."
+                    + (
+                        " Its runs since were skipped: the Mac was asleep or off at their time, and it is set to Skip."
+                        if skip is not None
+                        else ""
+                    ),
+                    fix=_ASLEEP_STALE_FIX if skip is not None else _STALE_FIX,
                     source="schedule",
+                    cause=ASLEEP_SKIP_CAUSE if skip is not None else None,
+                    # Skipped while asleep, as the schedule is set: nothing broke; Run late is in its editor.
+                    group=health_groups.FYI if skip is not None else None,
+                    action=health_groups.action(health_groups.EDIT_SCHEDULE, key) if skip is not None else None,
                 )
             )
         # last-fire.json holds the dispatch or, usually, the session end (a
@@ -2214,9 +2438,26 @@ def _schedule_findings(
             )
     # Every judged slot not running (stale or never fired), at least one stale: red.
     if stale and len(stale) + never_fired == judged:
-        stale = [replace(f, severity="red") for f in stale]
+        stale = [replace(f, severity="red", group=None, action=None) for f in stale]
     stalled = _scheduler_stalled(vault, now=now, ref=ref) if judged else None
     return ([stalled] if stalled else []) + slot_findings + stale, tuple(statuses)
+
+
+def _asleep_skip_finding(key: str, skip: AsleepSkip) -> Finding:
+    """A note: a run of a Skip schedule was dropped because the Mac was asleep or off at its time.
+
+    A note, not a warning: it is what Skip is for. It says so, so the run doesn't read as failed or missing.
+    """
+    when = f" at {iso_z(skip.target)}" if skip.target is not None else ""
+    return Finding(
+        id=f"slot.asleep_skipped:{key}",
+        severity="note",
+        since=skip.at,
+        summary=f"{key} did not run{when}: the Mac was asleep or off then, and the schedule is set to Skip.",
+        fix=_ASLEEP_FIX,
+        source="events",
+        cause=ASLEEP_SKIP_CAUSE,
+    )
 
 
 def _scheduler_stalled(vault: Path, *, now: datetime, ref: datetime | None) -> Finding | None:
@@ -2620,6 +2861,9 @@ def update_findings(vault: Path, rows: list[UpdateOutcome], *, now: datetime) ->
                     f"release {newest.target}; Scout does not update it automatically.",
                     fix="Update the checkout yourself, then run: scoutctl bootstrap upgrade",
                     source=_UPDATE_SOURCE,
+                    # A checkout its owner updates by hand: no button can do it, so it is news, not a fix.
+                    group=health_groups.FYI,
+                    action=None,
                 )
             )
         elif (
@@ -2922,7 +3166,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     )
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
-    config = config_findings(vault) + runtime_auth_findings(vault)
+    config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)

@@ -59,6 +59,17 @@ def _assert_backend_parity(files_b: FilesBackend, relate_b: RelateBackend, vault
             r_nb = {r["entity"]: r["hops"] for r in relate_b.neighbors(name, depth=depth)}
             assert r_nb == f_nb, f"neighbors mismatch for {name} at depth={depth}"
 
+    for name in [*names, "Nonexistent Entity"]:
+        for kwargs in (
+            {},
+            {"limit": 3},
+            {"typed_walk": True},
+            {"all_notes": True},
+            {"layers": ["people", "knowledge"]},
+        ):
+            f_rk = files_b.ranked_neighbors(name, **kwargs)  # type: ignore[arg-type]
+            assert relate_b.ranked_neighbors(name, **kwargs) == f_rk, f"ranked mismatch for {name} {kwargs}"  # type: ignore[arg-type]
+
     for a in names:
         for b in names:
             f_p1 = files_b.paths(a, b, max_hops=6, k=1)
@@ -204,3 +215,44 @@ def test_g0_across_three_vault_commits_and_all_readers(tmp_path: Path) -> None:
                     for row in raw_nodes:
                         assert row.get("name") != "sam"
                         assert row.get("target") not in ("sam", "Sammy", "people/sam")
+
+
+def test_via_chains_agree_on_real_relatedb(tmp_path: Path) -> None:
+    """``kb via`` (#970): every chain family returns the same members, evidence and dropped hubs from both."""
+    from scout.kb.chain import Chain, parse_steps
+    from tests.unit.test_kb_chain import build_chain_vault, build_status_vault
+
+    vault = build_chain_vault(tmp_path / "vault")
+    odd = build_status_vault(tmp_path / "odd")
+    for v in (vault, odd):
+        git(v, "init", "-q", "-b", "main")
+        git(v, "add", "-A")
+        git(v, "-c", "user.name=Alex", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "seed")
+
+    def chain(start: str, *steps: str) -> Chain:
+        return Chain(start, tuple(parse_steps(list(steps))))
+
+    cases: list[tuple[list[Chain], dict[str, Any]]] = [
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": True, "statuses": ["open"]}),
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": 1, "limit": 1}),
+        ([chain("Atlas Rollout", "any:person"), chain("Beacon Pilot", "any:person")], {"exclude_hubs": True}),
+        ([chain("Harbor Upgrade", "dependency_of,blocks+")], {"max_depth": 4, "statuses": ["open"]}),
+        ([chain("Atlas Rollout", "dependency_of+:task")], {"types": ["task"]}),
+        ([chain("Ghost task", "depends_on", "dependency_of")], {}),
+        ([chain("Atlas Rollout", "workson")], {}),
+    ]
+    for reader in ("owner", "elsewhere"):
+        clear_frontmatter_cache()
+        files_b = FilesBackend(vault, reader)
+        relate_b = RelateBackend(vault, reader)
+        for chains, opts in cases:
+            assert relate_b.via(chains, **opts) == files_b.via(chains, **opts), (reader, chains, opts)
+    # A list, map or null status is blank in both (the store keeps the frontmatter text, "[active, paused]").
+    clear_frontmatter_cache()
+    odd_files, odd_relate = FilesBackend(odd, "owner"), RelateBackend(odd, "owner")
+    for chains, opts in (
+        ([chain("Rin", "any:project")], {"statuses": ["open"]}),
+        ([chain("Rin", "any:project")], {"statuses": ["[active, paused]"]}),
+        ([chain("Tao", "any:project", "any:person")], {"exclude_hubs": 2}),
+    ):
+        assert odd_relate.via(chains, **opts) == odd_files.via(chains, **opts), (chains, opts)

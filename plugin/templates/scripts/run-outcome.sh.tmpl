@@ -32,6 +32,9 @@
 # always leaves a row and `scoutctl health` can tell "fired and skipped" from
 # "fired and vanished". Anything else is ignored, and the row's outcome is ok or
 # failed from the exit code. An older helper ignores the extra argument.
+# A skipped_budget row also records why (`skip_reason`, from SCOUT_SKIP_REASON: usage_limit,
+# rate_limit, recent_failure, cost_cap or token_cap), so the scheduler can offer the slot again
+# after a limit that lifts by itself and never after a cap the owner set (#919).
 #
 # Each row also says which runner wrote it (`runner`, from SCOUT_RUNNER_KIND, which
 # scripts/scout-lock.sh reads to spot a redundant run), what started it
@@ -275,6 +278,11 @@ row = {
     "commits_in_window": int(commits) if commits else None,
     "newest_commit": newest or None,
 }
+# The run's id (#941; scripts/scout-lock.sh sets it), which its rows in run-events.jsonl, the connector-call log,
+# session-tokens.jsonl and the engine error log carry too; left out for rows from older runners.
+run_id = os.environ.get("SCOUT_RUN_ID", "")
+if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,63}", run_id):
+    row["run_id"] = run_id
 # The run's length in awake time (the runner's SCOUT_RUN_AWAKE_S; time the host slept doesn't count), and
 # its agent runtime (spec 2026-11-13 §8.2); both left out for rows from older runners.
 awake_s = os.environ.get("SCOUT_RUN_AWAKE_S", "")
@@ -297,6 +305,9 @@ if os.environ.get("SCOUT_AGENT_RUNTIME_FALLBACK", "") == "resolve_failed":
 runner = os.environ.get("SCOUT_RUNNER_KIND")
 if runner in ("scout", "dreaming", "research", "respond"):
     row["runner"] = runner
+skip_reason = os.environ.get("SCOUT_SKIP_REASON", "")
+if outcome == "skipped_budget" and skip_reason in ("usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"):
+    row["skip_reason"] = skip_reason
 if resets_at:
     row["resets_at"] = int(resets_at)
 # The calls the run's runtime denied (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's own

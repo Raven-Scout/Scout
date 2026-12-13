@@ -190,21 +190,27 @@ struct DetailSmokeTests {
             KBEditorView(
                 node: node, service: svc,
                 writer: vault.state.knowledgeBaseWriterBox.writer,
-                onDeleted: {}, onRenamed: { _ in }, onRenameProblem: { _ in },
-                onOverview: {})
+                onOverview: {}, onConnections: { _ in }, onNavigate: { _ in })
                 .environmentObject(vault.state.vaultUndo),
             size: paneSize)
     }
 
-    @Test("the KB right panel renders both tabs' content")
-    func kbRightPanelRenders() async throws {
+    @Test("a note's Linked from renders")
+    func kbLinkedFromRenders() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let svc = await loadedKB(vault)
         let relPath = try #require(svc.tree.flatMap(\.allFiles).first?.relativePath)
 
         ViewHost.render(
-            KBRightPanel(relPath: relPath, service: svc, onNavigate: { _ in }),
-            size: CGSize(width: 320, height: 700))
+            KBLinkedFromView(relPath: relPath, service: svc, onNavigate: { _ in }),
+            size: CGSize(width: 520, height: 300))
+        for bl in svc.backlinks(for: relPath) {
+            ViewHost.render(KBLinkedFromView.row(bl, open: {}), size: CGSize(width: 520, height: 60))
+        }
+        #expect(KBLinkedFromView.heading(count: 0) == "No other note links here")
+        #expect(KBLinkedFromView.heading(count: 1) == "Linked from 1 note")
+        #expect(KBLinkedFromView.heading(count: 3) == "Linked from 3 notes")
+        #expect(svc.backlinkCount(for: relPath) == svc.backlinks(for: relPath).count)
     }
 
     @Test("the editable document view renders and survives an empty document")

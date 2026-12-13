@@ -77,6 +77,15 @@ vault_maintenance:
   enabled: true
   interval_days: 7
 
+# How much of Scout's own logs under .scout-logs the vault keeps, in MB (1 to
+# 7). usage-tracker.jsonl moves to usage-tracker.1.jsonl at this size,
+# replacing the copy there, so it keeps between one and two caps of rows;
+# session-tokens.jsonl drops the sessions that stopped longest ago past it,
+# keeping each mode's newest row. Unset means 4. `scoutctl bootstrap doctor`
+# warns when the kept rows reach back less than the budget check needs.
+# logs:
+#   max_mb: 4
+
 # The Claude model scheduled runs use. A slot's own `model:` in
 # .scout-state/schedule.yaml wins; models.default covers every other run;
 # with neither, runs use opus. Values: opus, sonnet, haiku, or a full
@@ -161,7 +170,7 @@ action_items:
 lab:
   target_threads: 5
   max_proposals_per_run: 2
-  max_open_proposals: 5
+  max_open_proposals: 10
   stale_runs: 6
   experiment_notice_hours: 6
   experiment_cost_cap_usd: 1.00

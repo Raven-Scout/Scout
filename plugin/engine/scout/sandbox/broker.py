@@ -576,7 +576,10 @@ def validate_commit(req: Mapping[str, Any], vault: Path, env: Mapping[str, str])
             raise Refused(EXIT_REFUSED, f"'{p}' is in git's own folder")
         # removes_protected: the path itself, or a folder that holds a protected path (`scripts`): committing a
         # folder would take the owner's uncommitted edits to its protected files with it.
-        form = hook_paths.removes_protected(spelled, vault, env) or hook_paths.removes_protected(real, vault, env)
+        # No git-dir walk (walk=False): a commit moves nothing away (review of #985, round 3, F4).
+        form = hook_paths.removes_protected(spelled, vault, env, walk=False) or hook_paths.removes_protected(
+            real, vault, env, walk=False
+        )
         if form is not None:
             raise Refused(EXIT_REFUSED, f"'{p}' is protected ({form}); a scheduled run doesn't commit it")
         out.append(rel)

@@ -66,6 +66,26 @@ app = typer.Typer(
 )
 
 
+def _print_version_and_exit(value: bool) -> None:
+    if value:
+        print(__version__)
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    _version: bool = typer.Option(
+        False,
+        "--version",
+        help="Print the engine version and exit.",
+        is_eager=True,
+        callback=_print_version_and_exit,
+    ),
+) -> None:
+    # The root group's options. ``--version`` is eager, so it answers before Click asks for a command.
+    pass
+
+
 @app.command()
 def version() -> None:
     """Print the engine version."""
@@ -764,6 +784,7 @@ def cli_changes(
         return
     import os
 
+    from scout.changes.commit_cache import CommitCache
     from scout.changes.report import changes_report
     from scout.changes.vault import installed_vault
     from scout.config import resolve_timezone
@@ -776,9 +797,19 @@ def cli_changes(
         except ValueError as e:  # no home directory to find the installed vault from
             typer.echo(f"scoutctl changes: {e}", err=True)
             raise typer.Exit(code=2) from None
-        return changes_report(
-            vault, now=now, since=cutoff, env=os.environ, tz=resolve_timezone(vault), limit=limit, owner_vault=owner
+        cache = CommitCache.open(vault, os.environ)
+        doc = changes_report(
+            vault,
+            now=now,
+            since=cutoff,
+            env=os.environ,
+            tz=resolve_timezone(vault),
+            limit=limit,
+            owner_vault=owner,
+            cache=cache,
         )
+        cache.save()
+        return doc
 
     _changes_document("changes", since, build)
 
@@ -796,17 +827,17 @@ def cli_engagement(
         return
     import os
 
+    from scout.changes.commit_cache import CommitCache
     from scout.changes.report import engagement_report
     from scout.config import resolve_timezone
 
-    _changes_document(
-        "engagement",
-        since,
-        lambda vault, now, cutoff: engagement_report(
-            vault, os.environ, now=now, since=cutoff, tz=resolve_timezone(vault)
-        ),
-        installed=True,
-    )
+    def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
+        cache = CommitCache.open(vault, os.environ)
+        doc = engagement_report(vault, os.environ, now=now, since=cutoff, tz=resolve_timezone(vault), cache=cache)
+        cache.save()
+        return doc
+
+    _changes_document("engagement", since, build, installed=True)
 
 
 @changes_app.command("digest")
@@ -844,13 +875,16 @@ def cli_changes_snapshot(
     limit: int = typer.Option(5000, "--limit", min=1, max=5000, help="At most this many changes, newest first."),
 ) -> None:
     """The three documents the app's Changes tab reads, built in one process: ``changes`` and ``engagement`` (as
-    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again."""
+    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again.
+
+    What each commit alone says is kept between calls (scout.changes.commit_cache), so a call works out only the commits
+    that are new since the last one."""
     del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
     import os
 
     from scout.changes.digest import build_digest
     from scout.changes.models import SCHEMA_VERSION
-    from scout.changes.report import changes_report, engagement_report
+    from scout.changes.snapshot import snapshot_reports
     from scout.changes.vault import installed_vault
     from scout.config import resolve_timezone
 
@@ -860,20 +894,17 @@ def cli_changes_snapshot(
         except ValueError as e:  # no home directory to find the installed vault from
             typer.echo(f"scoutctl changes snapshot: {e}", err=True)
             raise typer.Exit(code=2) from None
-        tz = resolve_timezone(vault)
-        changes = changes_report(vault, now=now, since=cutoff, env=os.environ, tz=tz, limit=limit, owner_vault=owner)
-        # Engagement is keyed to the installed vault, as `engagement --json` reads it (this one when there is none).
-        home = owner if owner.is_dir() else vault
-        engagement = engagement_report(home, os.environ, now=now, since=cutoff, tz=resolve_timezone(home))
+        changes, engagement = snapshot_reports(vault, os.environ, now=now, since=cutoff, limit=limit, owner_vault=owner)
         digest = build_digest(
-            vault, os.environ, now=now, tz=tz, owner_vault=owner, changes=changes, engagement=engagement
+            vault,
+            os.environ,
+            now=now,
+            tz=resolve_timezone(vault),
+            owner_vault=owner,
+            changes=changes,
+            engagement=engagement,
         )
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "changes": changes,
-            "engagement": engagement,
-            "digest": digest,
-        }
+        return {"schema_version": SCHEMA_VERSION, "changes": changes, "engagement": engagement, "digest": digest}
 
     _changes_document("changes snapshot", since, build)
 
@@ -1671,16 +1702,28 @@ def kb_policy(
 ) -> None:
     """Print the effective privacy policy: engine default plus the vault's scout-config.yaml overlay.
 
-    Every reader gets the same output: it is configuration (globs, surface ids),
-    not note content. --reader is still resolved, so a widening flag is refused.
+    It is configuration (globs, surface ids), not note content. --reader is still resolved, so a widening
+    flag is refused. A delegate reader gets its view's policy (what its mirror's config says), never the
+    vault's: that names the other delegates and the folders kept from them.
     """
     args = _kb_args("policy", dict(locals()))
 
-    def body(_who: str, root: Path) -> object:
+    def body(who: str, root: Path) -> object:
+        from scout.delegate_view import ViewError, is_mirror
         from scout.kb.privacy import load_policy
         from scout.kb.read import Output
+        from scout.kb.reader import delegate_id
 
-        data = load_policy(root).to_json()
+        policy = load_policy(root)
+        if delegate_id(who) is not None and not is_mirror(root):
+            rule = policy.delegate(who)
+            if rule is None or not rule.owner:  # no view: never the vault's config, which names the others
+                raise ViewError(
+                    "view_unavailable",
+                    f"{who} has no view of this vault (the live scout-config.yaml doesn't list it), so Scout "
+                    "won't show it this vault's policy",
+                )
+        data = policy.to_json()
         lo = data["local_only"]
         lines = [
             "local_only.always:    " + " ".join(lo["always"]),
@@ -1706,6 +1749,7 @@ def kb_policy(
         ]
         return Output(data=data, lines=lines)
 
+    # A delegate is shown its view's config: the live one names every delegate and the folders kept from it.
     _kb_run(args, reader, repo, as_json, body)
 
 
@@ -1966,7 +2010,7 @@ def kb_shares(
         lines += share_stops.still_served_lines(served, granted)
         return Output(data=data, lines=lines)
 
-    _kb_run(args, reader, repo, as_json, body)
+    _kb_run(args, reader, repo, as_json, body, live=True)  # full readers only: a delegate is denied
 
 
 def _ceiling_line(entry: dict[str, object]) -> str:
@@ -2029,6 +2073,7 @@ def _kb_run(
     body: Callable[[str, Path], object],
     kb_root: str | None = None,
     pinned: bool = False,
+    live: bool = False,
 ) -> None:
     """Resolve the reader and vault, run ``body(reader, vault)`` (a ``scout.kb.read.Output``), print.
 
@@ -2036,6 +2081,12 @@ def _kb_run(
     too: a refused ``--reader``, a missing argument, a bad pattern or path
     (exit 2), a KB error, each with ``paths_returned`` 0. ``pinned``: a
     scheduled run never chooses the vault (:func:`_scheduled_vault`).
+
+    A delegate reader's ``body`` runs over its view (what its mirror would hold, :mod:`scout.delegate_view`),
+    and is refused (exit 3) when that can't be built, so no kb command serves it the working tree. ``live``
+    opts out, for a body that serves a delegate nothing from the vault's files (a refusal, the policy, a check
+    only full readers run) or narrows to the view itself (``kb delta``, which needs the vault's history).
+    A ``ViewError`` from ``body`` is the same refusal.
     """
     import json
     import os
@@ -2063,8 +2114,25 @@ def _kb_run(
     except typer.BadParameter:
         audit(vault, resolve_reader(None, os.environ), args[0], args, Output(data=None))
         raise
+    from scout.delegate_view import ViewError, root_for
+
+    def unavailable(e: ViewError) -> NoReturn:
+        audit(vault, who, args[0], args, Output(data=None, denied=1))
+        if as_json:
+            print(json.dumps({"refused": str(e)}, indent=2))
+        print(f"refused: Scout can't show {who} the vault as its mirror would: {e}", file=sys.stderr)
+        raise typer.Exit(3) from e
+
+    root = vault
+    if not live:
+        try:
+            root = root_for(vault, who)
+        except ViewError as e:
+            unavailable(e)
     try:
-        out = body(who, vault)
+        out = body(who, root)
+    except ViewError as e:
+        unavailable(e)
     except UsageError as e:
         audit(vault, who, args[0], args, Output(data=None))
         print(f"error: {e}", file=sys.stderr)
@@ -2074,6 +2142,8 @@ def _kb_run(
         raise
     assert isinstance(out, Output)
     audit(vault, who, args[0], args, out)
+    for line in out.resolution:  # what a graph verb's name resolved to (#968): stderr keeps --json parseable
+        print(line, file=sys.stderr if as_json else sys.stdout)
     if as_json:
         print(json.dumps(out.data, indent=2, default=str))
     elif out.raw is not None:
@@ -2082,6 +2152,21 @@ def _kb_run(
         for line in out.lines:
             print(line)
     raise typer.Exit(out.code)
+
+
+def _view_rel(repo: Path | None, root: Path, path: str) -> str:
+    """``path`` as a read over ``root`` takes it: when ``root`` is a delegate's view (:func:`_kb_run`'s ``served``),
+    a path spelled from the vault is made vault-relative first, so it names the view's copy. Else ``path``."""
+    from scout.delegate_view import is_mirror
+    from scout.kb.privacy import normalize_rel
+    from scout.kb.read import graph_vault
+
+    if not Path(path).is_absolute() or not is_mirror(root):
+        return path
+    try:
+        return normalize_rel(graph_vault(_kb_repo(repo), None).resolve(), path)
+    except ValueError:
+        return path
 
 
 def _kb_graph_cmd(
@@ -2152,15 +2237,39 @@ def kb_vault(
 @kb_app.command("files")
 def kb_files(
     glob: list[str] | None = typer.Option(None, "--glob", help="Vault-relative glob; repeat to OR them."),
+    max_files: int | None = typer.Option(None, "--max-files", help="Files printed. Default 500; 0 = no limit."),
+    everything: bool = typer.Option(
+        False, "--all", help="Print every file: the same as --max-files 0. A --max-files given wins over it."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
 ) -> None:
-    """List the files the reader may see, labelled (text: [private] prefix)."""
-    args = _kb_args("files", dict(locals()))
-    from scout.kb.read import cmd_files
+    """List the files the reader may see, labelled (text: [private] prefix).
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_files(vault, who, glob or ()))
+    The text output is bounded: over 500 files, every folder keeps a share and closing lines in
+    parentheses say how many were left out, per folder, and how to narrow. --json lists every file
+    unless --max-files is given (then the closing lines go to stderr).
+    """
+    params = dict(locals())
+    # a listing at the default cap keeps the audit arguments it had before the cap existed
+    if params["max_files"] is None:
+        del params["max_files"]
+    if not params["everything"]:
+        del params["everything"]
+    args = _kb_args("files", params)
+    from scout.kb.read import FILES_MAX, Output, cmd_files
+
+    cap = max_files if max_files is not None else 0 if everything or as_json else FILES_MAX
+
+    def body(who: str, vault: Path) -> Output:
+        out = cmd_files(vault, who, glob or (), cap)
+        if as_json:  # the JSON form stays a list of files: what was left out goes to stderr
+            for line in out.notice:
+                print(line, file=sys.stderr)
+        return out
+
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("usage")
@@ -2230,7 +2339,7 @@ def kb_usage(
         return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
     # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
-    _kb_run(args, reader, repo, as_json, body, pinned=True)
+    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)  # the owner's sessions only
 
 
 @kb_app.command("search")
@@ -2260,6 +2369,11 @@ def kb_search(
     everything: bool = typer.Option(
         False, "--all", help="Print every matching line: the same as --max-matches 0 --max-per-file 0."
     ),
+    order: str = typer.Option(
+        "rank",
+        "--order",
+        help="rank: files with the most matching lines first, then the most recently changed. path: by path.",
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
@@ -2268,8 +2382,9 @@ def kb_search(
 ) -> None:
     """Search the reader's visible files only. Each match carries its file's label. Exit 2 = bad pattern.
 
-    With no --glob it searches every listed file, not only knowledge-base/. The text output is bounded:
-    closing lines in parentheses say how many matches were left out, per top-level folder, and how
+    With no --glob it searches every listed file, not only knowledge-base/. Files with the most matching
+    lines come first, then the most recently changed (--order path lists them by path). The text output is
+    bounded: closing lines in parentheses say how many matches were left out, per top-level folder, and how
     to narrow. --json prints every match whole unless a --max-* option is given (then they go to stderr).
     """
     params = dict(locals())
@@ -2277,6 +2392,8 @@ def kb_search(
     given = {k: v for k, v in given.items() if v is not None}
     if not params["everything"]:
         del params["everything"]
+    if params["order"] == "rank":  # the default keeps the audit arguments a search had before --order
+        del params["order"]
     if not params["ranked"]:
         del params["ranked"]
     for opt_k in ("project", "limit", "kb_root", "schema"):
@@ -2287,12 +2404,12 @@ def kb_search(
     from scout.kb.read import Output, UsageError, cmd_ranked_search, cmd_search
 
     if ranked:
-        if glob or fixed or ignore_case or everything or given:
+        if glob or fixed or ignore_case or everything or given or order != "rank":
 
             def bad_opts(_who: str, _vault: Path) -> Output:
-                raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all or --max-*")
+                raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all, --order or --max-*")
 
-            _kb_run(args, reader, repo, as_json, bad_opts, kb_root)
+            _kb_run(args, reader, repo, as_json, bad_opts, kb_root, live=True)
         _kb_run(
             args,
             reader,
@@ -2308,13 +2425,13 @@ def kb_search(
         def need_ranked(_who: str, _vault: Path) -> Output:
             raise UsageError("--project and --limit require --ranked")
 
-        _kb_run(args, reader, repo, as_json, need_ranked, kb_root)
+        _kb_run(args, reader, repo, as_json, need_ranked, kb_root, live=True)
 
     lifted = dict.fromkeys(("max_matches", "max_per_file"), 0) if everything or as_json else {}
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
 
     def body(who: str, vault: Path) -> Output:
-        out = cmd_search(vault, who, pattern, glob or (), fixed, ignore_case, **caps)
+        out = cmd_search(vault, who, pattern, glob or (), fixed, ignore_case, **caps, order=order)
         if as_json:  # the JSON form stays a list of matches: what was left out goes to stderr
             for line in out.notice:
                 print(line, file=sys.stderr)
@@ -2343,7 +2460,10 @@ def kb_read(
     args = _kb_args("read", params)
     from scout.kb.read import cmd_read
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_read(vault, who, path, lines))
+    def body(who: str, vault: Path) -> object:
+        return cmd_read(vault, who, _view_rel(repo, vault, path), lines)
+
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("stat")
@@ -2361,7 +2481,10 @@ def kb_stat(
     args = _kb_args("stat", dict(locals()))
     from scout.kb.read import cmd_stat
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_stat(vault, who, paths or (), glob or ()))
+    def body(who: str, vault: Path) -> object:
+        return cmd_stat(vault, who, [_view_rel(repo, vault, p) for p in paths or ()], glob or ())
+
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("edit")
@@ -2407,7 +2530,8 @@ def kb_edit(
         raw = sys.stdin.read(MAX_OPS_BYTES + 1)
         return cmd_edit(vault, who, load_ops(raw, path), check=check)
 
-    _kb_run(args, reader, repo, as_json, body, pinned=True)
+    # a write: it goes to the vault or is refused (cmd_edit judges the reader), never to a delegate's view
+    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)
 
 
 @kb_app.command("delta")
@@ -2426,9 +2550,20 @@ def kb_delta(
     an agent reader gets nothing.
     """
     args = _kb_args("delta", dict(locals()))
-    from scout.kb.delta import cmd_delta
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_delta(vault, who, since, diff))
+    def body(who: str, vault: Path) -> object:
+        from scout.delegate_view import view_for
+        from scout.kb.delta import cmd_delta
+        from scout.kb.read import UsageError
+
+        # Git history isn't in a view: a delegate walks the vault's, narrowed to the paths its view holds,
+        # and gets no diff (a commit's lines aren't redacted as the mirror redacts them).
+        view = view_for(vault, who)
+        if view is not None and diff:
+            raise UsageError("--diff isn't available to a delegate reader: its mirror holds no history")
+        return cmd_delta(vault, who, since, diff, shown=None if view is None else view.paths)
+
+    _kb_run(args, reader, repo, as_json, body, live=True)
 
 
 _SURFACE_HELP = "Where the text goes: a surface id from `kb policy` (slack, web_query ...). Unknown ids are shared."
@@ -2451,7 +2586,8 @@ def kb_check_outbound(
     args = _kb_args("check-outbound", dict(locals()))
     from scout.kb.outbound import cmd_check_outbound
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_outbound(vault, who, file, surface))
+    # full readers only (it needs the private terms): a delegate is refused before anything is read
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_outbound(vault, who, file, surface), live=True)
 
 
 @kb_app.command("check-query")
@@ -2469,7 +2605,7 @@ def kb_check_query(
     args = _kb_args("check-query", dict(locals()))
     from scout.kb.outbound import cmd_check_query
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_query(vault, who, text, surface))
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_query(vault, who, text, surface), live=True)
 
 
 @kb_app.command("resolve")
@@ -2512,7 +2648,7 @@ def kb_query(
         def refuse(_who: str, _vault: Path) -> object:
             raise visibility_error
 
-        _kb_run(args, reader, repo, as_json, refuse, kb_root)
+        _kb_run(args, reader, repo, as_json, refuse, kb_root, live=True)
     filters = {
         "type": type_,
         "status": status,
@@ -2591,27 +2727,66 @@ def kb_path(
 def kb_neighbors(
     name: str | None = typer.Argument(None, help="Seed entity name."),
     name_opt: str | None = typer.Option(None, "--name", help="Seed entity name."),
-    depth: int = typer.Option(2, "--depth", help="Max hop depth (default 2)."),
+    depth: int | None = typer.Option(None, "--depth", help="Max hop depth (default 2)."),
     rels: str | None = typer.Option(
         None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
     ),
     node_types: str | None = typer.Option(None, "--node-types", help="Comma-separated target entity types to keep."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return (--ranked: default 15)."),
+    ranked: bool = typer.Option(
+        False,
+        "--ranked",
+        help="Rank notes of any layer by a walk over typed edges and body links, instead of the typed BFS.",
+    ),
+    seeds: list[str] | None = typer.Option(None, "--seed", help="--ranked: another seed name (repeatable)."),
+    layer: str | None = typer.Option(
+        None, "--layer", help="--ranked: comma-separated layers or knowledge-base folders to keep (people,sources)."
+    ),
+    typed_only: bool = typer.Option(
+        False, "--typed-only", help="Today's typed BFS, even with --ranked (what ranked will default over)."
+    ),
+    typed_walk: bool = typer.Option(False, "--typed-walk", help="--ranked: walk typed edges only, no body links."),
+    all_notes: bool = typer.Option(
+        False, "--all-notes", help="--ranked: return notes from the whole vault, not only the KB root."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
     kb_root: str | None = _KBR,
     schema: str | None = _SCH,
 ) -> None:
-    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled."""
+    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled.
+
+    With --ranked: the top notes of any layer under the KB root around the seeds, by a personalised
+    PageRank over typed edges and body links, each with its score and why. --typed-only keeps
+    today's typed BFS, with or without --ranked.
+    """
     args = _kb_args("neighbors", dict(locals()))
-    from scout.kb.read import cmd_neighbors
+    from scout.kb.read import UsageError, cmd_neighbors, cmd_neighbors_ranked
 
     seed = name_opt or name
+    walk = ranked and not typed_only
+    walk_flags = {
+        "--seed": bool(seeds),
+        "--layer": layer is not None,
+        "--typed-walk": typed_walk,
+        "--all-notes": all_notes,
+    }
+    bfs_flags = {"--depth": depth is not None, "--rels": rels is not None, "--node-types": node_types is not None}
 
     def body(who: str, vault: Path) -> object:
         _need(seed, "NAME")
-        return cmd_neighbors(vault, who, str(seed), depth, rels, node_types, limit, kb_root, schema)
+        if walk:
+            if used := [f for f, on in bfs_flags.items() if on]:
+                raise UsageError(f"{', '.join(used)} only apply to the typed BFS, not --ranked (add --typed-only)")
+            names = [str(seed), *(seeds or [])]
+            budget = 15 if limit is None else limit
+            return cmd_neighbors_ranked(vault, who, names, budget, layer, typed_walk, all_notes, kb_root, schema)
+        if used := [f for f, on in walk_flags.items() if on]:
+            why = "--typed-only runs the typed BFS" if ranked else "they need --ranked"
+            raise UsageError(f"{', '.join(used)} only apply to the ranked walk: {why}")
+        hops = 2 if depth is None else depth
+        return cmd_neighbors(vault, who, str(seed), hops, rels, node_types, limit, kb_root, schema)
 
     _kb_run(args, reader, repo, as_json, body, kb_root)
 
@@ -2643,6 +2818,73 @@ def kb_paths(
         _need(src, "SOURCE")
         _need(dst, "TARGET")
         return cmd_paths(vault, who, str(src), str(dst), hops, rels, k, kb_root, schema)
+
+    _kb_run(args, reader, repo, as_json, body, kb_root)
+
+
+@kb_app.command("via", context_settings={"ignore_unknown_options": True})
+def kb_via(
+    chain: list[str] | None = typer.Argument(
+        None,
+        metavar="START STEP... [--and START STEP...] [--exclude-hubs[=N]]",
+        help="A start entity (a name, alias, path, wikilink or partial name), then one or more steps.",
+        show_default=False,
+    ),
+    max_depth: int = typer.Option(4, "--max-depth", help="Most hops a STEP+ closure takes (default 4)."),
+    status: str | None = typer.Option(
+        None, "--status", help="Keep members with these statuses (comma-separated); 'open' = not done/archived/closed."
+    ),
+    type_: str | None = typer.Option(None, "--type", help="Keep members of these entity types (comma-separated)."),
+    limit: int = typer.Option(
+        50, "--limit", help="Most members returned, fewest hops first (default 50; 0 = all). Says when it cut."
+    ),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Shared people, people on both, blast radius.
+
+    Exact sets from typed relationship chains, with evidence. Use it for "which projects share a
+    person with X", "who worked on both X and Y" and "what does a slip of X affect": it follows a
+    chain of relationship types from START and returns every entity at the end, each with its hop
+    count and the nodes that connect it (no ranking; --limit caps how many come back).
+
+    \b
+    STEP is REL[,REL...][+][:TYPE[,TYPE...]]:
+      REL     a relationship type as frontmatter writes it (works_on), or 'any';
+              inverses count too (worked_on_by is works_on read backwards)
+      +       follow the step 1 to --max-depth times (a transitive closure)
+      :TYPE   keep only entities of these types at the end of the step
+
+    \b
+    Examples:
+      kb via "Project A" any:person any:project --status open --exclude-hubs
+          other open projects that share a person with Project A, and who connects them
+      kb via "Project A" any:person --and "Project B" any:person --exclude-hubs
+          people linked to both projects (--and intersects two chains)
+      kb via "Project A" dependency_of,blocks+ --max-depth 4 --status open
+          everything a slip of Project A reaches through dependencies, with hop counts
+
+    --exclude-hubs[=N] never passes through or returns a non-project entity linked to more than N open
+    projects (default: a quarter of them, at least 4), such as the vault's owner, and lists what it left out.
+    """
+    args = _kb_args("via", dict(locals()))
+    from scout.kb.read import cmd_via
+
+    def body(who: str, vault: Path) -> object:
+        return cmd_via(
+            vault,
+            who,
+            chain or [],
+            max_depth=max_depth,
+            status=status,
+            types=type_,
+            limit=limit,
+            kb_root=kb_root,
+            schema=schema,
+        )
 
     _kb_run(args, reader, repo, as_json, body, kb_root)
 
@@ -3243,7 +3485,7 @@ def mcp_serve(
         raise typer.Exit(2) from e
     for agent in store.agents:
         try:
-            who = aq.reader_for(agent, vault, os.environ)
+            who = aq.reader_for(agent, vault, os.environ, known_delegate=agent in inboxes)
             view = aq.view_of(who, vault)
             seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
             if view.get("profile") == "owner":
@@ -3266,6 +3508,14 @@ def mcp_serve(
     print(
         f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
+    from scout import mcp_handshake
+
+    # The engine-version handshake (#946): this server's engine against the vault's, in the log and for the doctor.
+    shake = mcp_handshake.handshake(vault)
+    print(f"scoutctl mcp serve: {shake.summary()}", file=sys.stderr, flush=True)
+    status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
+    if why:
+        print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
     from scout.kb.read import find_rg
 
     if find_rg() is None:
@@ -3281,6 +3531,8 @@ def mcp_serve(
         pass
     finally:
         server.server_close()
+        if status_file is not None:
+            mcp_handshake.remove_status(Path.home(), int(bound_port))
 
 
 @mcp_app.command("token")
@@ -4246,8 +4498,19 @@ def _register_schedule() -> None:
         typer.echo("reloaded")
 
     @schedule_app.command("tick")
-    def cli_schedule_tick() -> None:
+    def cli_schedule_tick(
+        explain: bool = typer.Option(
+            False,
+            "--explain",
+            help="Print why each slot is or isn't due now, and start nothing: no run, event or record.",
+        ),
+    ) -> None:
         """Run a single dispatch tick. Invoked by com.scout.schedule-tick.plist every 5 min."""
+        if explain:
+            from scout.scripts.schedule_tick import explain as _explain
+
+            typer.echo(_explain())
+            return
         from scout.scripts.schedule_tick import main as _main
 
         raise typer.Exit(code=_main())
@@ -4262,6 +4525,52 @@ def _register_schedule() -> None:
             typer.echo(f"failed: {(ev.payload or {}).get('error', 'unknown')}", err=True)
             raise typer.Exit(code=1)
         typer.echo(f"fired: {slot_key}")
+
+    @schedule_app.command("run-once")
+    def cli_schedule_run_once(
+        kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
+        as_json: bool = typer.Option(
+            False,
+            "--json",
+            help="Also print the result as one JSON object on stdout, with a stable `reason` code when refused.",
+        ),
+    ) -> None:
+        """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
+
+        Refused, not queued, while a run is going or a usage limit holds the runs.
+
+        With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
+        {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
+        run_live, run_starting, usage_limit or spawn_failed, a code to switch on where `error` is words that can
+        change. The exit code and the `failed: …` line on stderr are the same with or without it.
+        """
+        import json as _json
+
+        from scout.scripts.schedule_tick import run_once as _run_once
+
+        ev = _run_once(kind)
+        payload = ev.payload or {}
+        if ev.kind == "oneoff.failed":
+            error = payload.get("error", "unknown")
+            if as_json:
+                record = {"ok": False, "kind": kind, "reason": payload.get("reason", "unknown"), "error": error}
+                typer.echo(_json.dumps(record))
+            typer.echo(f"failed: {error}", err=True)
+            raise typer.Exit(code=1)
+        if as_json:
+            typer.echo(
+                _json.dumps(
+                    {
+                        "ok": True,
+                        "kind": kind,
+                        "mode": payload.get("mode"),
+                        "runner": payload.get("runner"),
+                        "pid": payload.get("pid_spawned"),
+                    }
+                )
+            )
+            return
+        typer.echo(f"started: {payload.get('mode', kind)} (pid {payload.get('pid_spawned', '?')})")
 
     @schedule_app.command("install-plist")
     def cli_schedule_install_plist(
@@ -5919,17 +6228,30 @@ def _register_auth() -> None:
         yes: bool = typer.Option(
             False, "--yes", "-y", help="Don't ask before switching (runs then lose the claude.ai connectors)."
         ),
+        timeout: float = typer.Option(
+            1800.0,
+            "--timeout",
+            min=1.0,
+            max=86400.0,
+            help="Seconds to wait in all for the sign-in and the paste (or the --stdin pipe) before stopping "
+            "(at most a day).",
+        ),
     ) -> None:
         """Create a long-lived token with `claude setup-token` and store it for scheduled runs.
 
         Runs that sign in with it get none of your claude.ai connectors (Granola, Slack, Gmail…):
-        Claude Code loads those only for your interactive login. It asks before switching.
+        Claude Code loads those only for your interactive login. It asks before switching. It stops,
+        storing nothing, after --timeout seconds (30 minutes by default) or when the process that
+        started it goes away.
         """
+        import math as _math
         import sys as _sys
 
         from scout import claude_auth as _ca
         from scout import claude_sign_in as _si
 
+        if not _math.isfinite(timeout):  # nan passes the range check: every comparison with it is false
+            raise typer.BadParameter("must be a number of seconds", param_hint="'--timeout'")
         store = _ca.default_store()
         # The same lock as `auth sign-in` and `auth clear`, so the last store can't silently win.
         with _si.sign_in_lock(_si.lock_path(store)) as refusal:
@@ -5937,7 +6259,7 @@ def _register_auth() -> None:
                 typer.echo(refusal.message)
                 raise typer.Exit(code=2)
             if from_stdin:
-                code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
+                code = _ca.store_piped(store, _sys.stdin.read, say=typer.echo, timeout=timeout)
             else:
                 from scout.scripts.bootstrap import resolve_claude_bin
 
@@ -5949,6 +6271,7 @@ def _register_auth() -> None:
                     read_secret=_ca._read_secret,
                     say=typer.echo,
                     confirm=None if yes else (lambda q: typer.confirm(q, default=False)),
+                    timeout=timeout,
                 )
         raise typer.Exit(code=code)
 
@@ -7310,6 +7633,108 @@ def _register_phases() -> None:
             )
         else:
             typer.echo("\n(dry-run — re-run with --apply to write the ✓ applied hunks into phases/)")
+
+    @phases_app.command("apply-local")
+    def cli_phases_apply_local(
+        json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+    ) -> None:
+        """Fold the vault's phases.local/<KIND>/*.md rules into SKILL.md, DREAMING.md, RESEARCH.md and RESPOND.md.
+
+        A run that adds, changes or drops a local rule calls this, then commits the rule file and the brain file
+        together. Edits made to a brain file directly are kept (three-way merge, as an upgrade does). Nothing is
+        written for a brain file whose plugin phases changed since its last assembly, that holds a pending sidecar
+        or conflict markers, or whose rules don't merge cleanly: /scout-update settles those. Exit 0 when every
+        brain file carries its rules, 1 when one waits for /scout-update.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.kb import live_run
+        from scout.scripts.bootstrap import apply_local_overlay
+        from scout.scripts.bootstrap_lock import LockBusyError, acquire_lock, acquire_lock_with_wait, release_lock
+
+        vault = _paths.data_dir()
+        cfg = _vault_bootstrap_config(vault)
+        lock = vault / ".scout-logs" / ".scout-session.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        held = False
+        try:
+            acquire_lock(lock)
+            held = True
+        except LockBusyError:
+            # A scheduled run holds the lock for its whole session: when this command is that run's own, it
+            # already has the vault to itself. Anyone else waits for the run to finish, like an upgrade.
+            # When ps can't run, commit_source_now can't trace this process to the run and says "runs" whenever a
+            # live run holds the lock (live_run.run_without_ps): ps fails inside the run sandbox, where the setuid
+            # /bin/ps can't start, so such a process is taken for the run's own and goes ahead without the lock.
+            src = live_run.commit_source_now(vault)
+            if src is None or not src.runs:
+                acquire_lock_with_wait(lock)
+                held = True
+        try:
+            try:
+                result = apply_local_overlay(cfg)
+            except ConfigError as e:
+                typer.echo(f"scoutctl phases apply-local: {e}", err=True)
+                raise typer.Exit(code=ConfigError.exit_code) from e
+        finally:
+            if held:
+                release_lock(lock)
+        if json_out:
+            typer.echo(_json.dumps(result.to_dict(), indent=2))
+        else:
+            for p in result.problems:
+                typer.echo(f"left out: {p}")
+            for name in result.updated:
+                typer.echo(f"updated: {name} carries its phases.local/ rules")
+            for name in result.drifted:
+                typer.echo(f"waiting: {name} — the plugin's phases changed since; /scout-update adds the rules")
+            for name in result.waiting:
+                typer.echo(f"waiting: {name} — a pending sidecar or conflict markers; resolve them, then rerun")
+            for name in result.refused:
+                typer.echo(f"waiting: {name} — its rules don't merge cleanly; /scout-update proposes the change")
+            if result.status == "unchanged":
+                typer.echo("unchanged: every brain file already carries its phases.local/ rules")
+        raise typer.Exit(code=1 if result.status == "deferred" else 0)
+
+    @phases_app.command("drift")
+    def cli_phases_drift(
+        json_out: bool = typer.Option(False, "--json", help="Print the figures as JSON."),
+    ) -> None:
+        """How much of each live brain file the engine's assembly (with phases.local/) didn't produce.
+
+        The share of the file's bytes on lines its last assembly doesn't hold: what runs or people added by
+        editing the file itself. At or above the warning share, rules runs follow are ones no eval tests; move
+        the ones to keep into phases.local/<KIND>/ and offer the rest upstream (`scoutctl phases backport`).
+        Read-only. Exit 1 when a file is at or above the warning share, else 0.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.scripts import brain_overlay
+
+        vault = _paths.data_dir()
+        report = brain_overlay.brain_drift(vault)
+        if json_out:
+            typer.echo(
+                _json.dumps(
+                    {"warn_share": brain_overlay.DRIFT_WARN_SHARE, "files": [d.to_dict() for d in report]}, indent=2
+                )
+            )
+        else:
+            for d in report:
+                if d.share is None:
+                    line = f"{d.name}: drift unknown ({d.reason})"
+                else:
+                    line = f"{d.name}: {d.percent()} drift ({d.drift_bytes} of {d.live_bytes} bytes)"
+                if d.overlay_files:
+                    line += f"; {count(d.overlay_files, 'local rule file')}"
+                if d.overlay_pending:
+                    line += " (changed since the last assembly: run `scoutctl phases apply-local`)"
+                typer.echo(line)
+                for p in d.problems:
+                    typer.echo(f"  left out: {p}")
+        raise typer.Exit(code=1 if any(d.warns for d in report) else 0)
 
 
 _register_phases()
@@ -8970,6 +9395,7 @@ _DELEGATE_COMMANDS = frozenset(
                 "path",
                 "paths",
                 "neighbors",
+                "via",
                 "backlinks",
                 "link-gaps",
                 "name-lookup",
@@ -9000,8 +9426,8 @@ def delegate_write_refusal(argv: list[str], env: Mapping[str, str]) -> str | Non
 
     None for any other reader. Only the commands in ``_DELEGATE_COMMANDS`` (and
     the ``hook`` group) pass, and ``--help`` right after the command words
-    (``scoutctl kb share --help``), where it can't be another option's value;
-    anything else, a bare group included, is refused. ``-h`` isn't help here:
+    (``scoutctl kb share --help``), where it can't be another option's value,
+    and a bare ``scoutctl --version``; anything else, a bare group included, is refused. ``-h`` isn't help here:
     on some commands it is ``--hours``.
     """
     from scout.kb.reader import delegate_id, resolve_reader
@@ -9015,6 +9441,8 @@ def delegate_write_refusal(argv: list[str], env: Mapping[str, str]) -> str | Non
             break
         words.append(arg)
     if argv[len(words) : len(words) + 1] == ["--help"]:
+        return None
+    if argv == ["--version"]:  # the root option, like `scoutctl version`
         return None
     if words and (words[0] in _DELEGATE_GROUPS or tuple(words[:1]) in _DELEGATE_COMMANDS):
         return None

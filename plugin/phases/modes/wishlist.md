@@ -35,7 +35,7 @@ State lives in the frontmatter `status:` — there is no file-moving. Scout.app 
 
 Scan for items with `status: open`. For each, assess feasibility:
 
-**Implementable in one run:** The item is clear, scoped, and can be fully completed in this dreaming session. Examples: "add a new section to SKILL.md", "create a KB template for architecture decisions", "update the freshness standards table."
+**Implementable in one run:** The item is clear, scoped, and can be fully completed in this dreaming session. Examples: "add a local rule in phases.local/SKILL/", "create a KB template for architecture decisions", "update the freshness standards table."
 
 **Multi-run effort:** The item is too large for a single session but can be broken into sub-tasks. Examples: "audit all project files for consistency", "redesign the action items format." Break these into concrete sub-tasks that can each be completed independently.
 

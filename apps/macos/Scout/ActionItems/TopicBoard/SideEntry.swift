@@ -43,18 +43,4 @@ nonisolated struct SideEntry: Identifiable, Equatable, Sendable {
             .replacingOccurrences(of: #"\s*\(.*?\)\s*$"#, with: "", options: .regularExpression)
             .caseInsensitiveCompare(title) == .orderedSame
     }
-
-    /// Whether the daily file has a section titled `title`, even an empty one.
-    static func hasSection(titled title: String, in sections: [ActionSection]) -> Bool {
-        sections.contains { section($0.title, isTitled: title) }
-    }
-
-    /// The open bullets of the section titled `title` (Inbox, Loose ends).
-    static func entries(inSectionTitled title: String, of sections: [ActionSection], dismissed: Set<String>) -> [SideEntry] {
-        sections
-            .filter { section($0.title, isTitled: title) }
-            .flatMap(\.bullets)
-            .map(parse)
-            .filter { !dismissed.contains($0.key) }
-    }
 }

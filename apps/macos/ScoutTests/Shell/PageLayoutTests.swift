@@ -108,39 +108,6 @@ struct PageLayoutTests {
         }
     }
 
-    // MARK: - Action Items filter row
-
-    @Test("the Action Items filter row fits beside its controls at every width")
-    func actionItemsFilterRowFits() {
-        var filter = ActionItemsFilter(kinds: [.urgent, .watching, .digest], status: .snoozed, searchText: "")
-        let binding = Binding(get: { filter }, set: { filter = $0 })
-        let minimum = LayoutHarness.minimumWidth(of: FilterChipsView(filter: binding), height: 40)
-        // The view switch, View menu and Select beside it, plus the row's
-        // padding: what the filters can never have.
-        let besideIt: CGFloat = 400
-        for window in LayoutSize.windowWidths {
-            let available = LayoutSize.pageWidth(window: window) - besideIt
-            #expect(minimum <= available, "filters need \(minimum) pt; \(available) pt left at a \(window) pt window")
-        }
-    }
-
-    @Test("the compact menus name what is chosen")
-    func filterMenuTitles() {
-        #expect(FilterChipsView.kindMenuTitle(for: []) == "Sections: All")
-        #expect(FilterChipsView.kindMenuTitle(for: [.watching]) == "Sections: Watching")
-        // Listed in chip order, not set order.
-        #expect(FilterChipsView.kindMenuTitle(for: [.digest, .urgent, .todo]) == "Sections: Urgent + 2")
-        #expect(FilterChipsView.statusTitle(.snoozed) == "Snoozed")
-    }
-
-    /// UI audit T4: "Done" was both a status filter and a section chip. The status owns the word.
-    @Test("Done names one control: the status filter, not a section chip too")
-    func doneIsOnlyAStatus() {
-        #expect(ActionItemsFilter.Status.allCases.map(FilterChipsView.statusTitle).contains("Done"))
-        #expect(!FilterChipsView.kindOptions.map(\.label).contains("Done"))
-        #expect(!FilterChipsView.kindOptions.map(\.kind).contains(.done))
-    }
-
     // MARK: - Sessions header and detail pane
 
     @Test("the Sessions header never wraps its title and fits the board's width")
@@ -148,14 +115,8 @@ struct PageLayoutTests {
         let vault = try await Self.loadedVault(); defer { vault.tearDown() }
         let service = vault.state.sessionIndexService
         let index = try #require(service.index)
-        var mode = SessionsViewMode.board
-        // The longest project name chosen: the menu label is at its widest.
-        var filter = SessionsFilter()
-        filter.projectKey = index.projects.max { $0.name.count < $1.name.count }?.key
-        let header = SessionsHeader(
-            viewMode: Binding(get: { mode }, set: { mode = $0 }),
-            filter: Binding(get: { filter }, set: { filter = $0 }),
-            counts: [:], projects: SessionsLayout.menuProjects(index: index), service: service)
+        // The counts line at its longest: every section has sessions.
+        let header = SessionsHeader(summary: SessionsPage(index: index).summary, service: service)
 
         let minimum = LayoutHarness.minimumWidth(of: header, height: 400)
         let title = LayoutHarness.size(of: Text("Sessions").font(DS.font(.display, .serif, weight: .medium)),
@@ -226,36 +187,23 @@ struct PageLayoutTests {
 
     // MARK: - Other width rules
 
-    @Test("Control Center moves its rail under the main column only at the minimum window")
-    func controlCenterRail() {
-        #expect(ControlCenterView.railBelow(pageWidth: nil) == false)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: MainWindowSize.minWidth)) == true)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: 1100)) == true)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: 1280)) == false)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: 1600)) == false)
+    @Test("Health's run detail sits beside the run list only where there's room for both")
+    func healthRunDetailPlacement() {
+        #expect(HealthEveryRunView.detailBeside(pageWidth: nil) == true)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: MainWindowSize.minWidth)) == false)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: 1100)) == false)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: 1280)) == true)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: 1600)) == true)
     }
 
-    @Test("the KB Links/Graph panel narrows so the editor keeps its minimum")
-    func knowledgeBaseRightPanel() {
+    @Test("the KB note reader keeps its minimum beside the tree at every window width")
+    func knowledgeBaseReaderWidth() {
         typealias KB = KnowledgeBaseView
-        // Unknown width: the stored width, clamped to the drag range.
-        #expect(KB.rightPanelWidth(stored: 300, pageWidth: nil) == 300)
-        #expect(KB.rightPanelWidth(stored: 9000, pageWidth: nil) == KB.rightPanelMax)
         for window in LayoutSize.windowWidths {
             let page = LayoutSize.pageWidth(window: window)
-            for stored in [Double(KB.rightPanelMin), 300, Double(KB.rightPanelMax)] {
-                let panel = KB.rightPanelWidth(stored: stored, pageWidth: page)
-                let tree = KB.treeWidth(pageWidth: page, panelShown: true)
-                let editor = page - tree - 1 - 8 - panel
-                #expect(panel >= KB.rightPanelMin)
-                #expect(tree >= KB.minTreeWidth)
-                // At every size the window allows, the editor keeps its minimum.
-                #expect(editor >= KB.minEditorWidth - 0.5, "editor gets \(editor) pt at \(window) pt")
-            }
-            // With no note open (no panel), the tree keeps its full width.
-            #expect(KB.treeWidth(pageWidth: page, panelShown: false) == KB.treeWidth)
+            let reader = page - KB.treeWidth - 1
+            #expect(reader >= KB.minEditorWidth - 0.5, "the reader gets \(reader) pt at \(window) pt")
         }
-        #expect(KB.treeWidth(pageWidth: nil, panelShown: true) == KB.treeWidth)
     }
 
     @Test("the window's minimum is the one these tests check")

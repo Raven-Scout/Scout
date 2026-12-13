@@ -150,6 +150,8 @@ def test_a_weekly_limit_holds_every_slot_until_its_date(vault: Path, lifts: date
     assert _sessions(vault) == 1  # no session started after the first
     rows = _jsonl(vault / ".scout-logs" / "run-outcomes.jsonl")
     assert [r["outcome"] for r in rows] == ["failed", "skipped_budget", "skipped_budget", "skipped_budget"]
+    # Each skip says a usage limit held it, so the scheduler offers its slot again at the reset (#919).
+    assert [r.get("skip_reason") for r in rows] == [None, "usage_limit", "usage_limit", "usage_limit"]
     run_logs = sorted((vault / ".scout-logs").glob("scout-*.log"))
     assert any(f"backing off until {health.iso_z(lifts)}" in p.read_text(encoding="utf-8") for p in run_logs)
 
@@ -160,12 +162,13 @@ def test_health_reads_the_held_slots_as_one_pause(vault: Path, lifts: datetime) 
 
     report = health.evaluate(vault, now=datetime.now(UTC))
 
-    assert report.severity == "yellow"
-    # Notes don't change severity (the suite's runners have SCOUT_RUN_SANDBOX=off, which health notes).
-    assert [(f.id, f.severity) for f in report.findings if f.severity != "note"] == [
-        (health.PAUSED_FINDING_ID, "yellow")
-    ]
-    assert f"runs paused until {health.iso_z(lifts)}" in report.findings[0].summary
+    # The pause is for your information; the only quick fix is that the suite's runners have
+    # SCOUT_RUN_SANDBOX=off (spec 2026-12-12).
+    groups = {f.id: f.group for f in report.findings}
+    assert groups[health.PAUSED_FINDING_ID] == "fyi"
+    assert [i for i, g in groups.items() if g not in ("fyi", "guarded")] == ["runs.sandbox_env_off"]
+    paused = next(f for f in report.findings if f.id == health.PAUSED_FINDING_ID)
+    assert f"runs paused until {health.iso_z(lifts)}" in paused.summary
 
 
 def test_the_slot_after_the_reset_runs_again(vault: Path, lifts: datetime) -> None:

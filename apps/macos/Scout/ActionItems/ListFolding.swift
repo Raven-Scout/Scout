@@ -1,13 +1,13 @@
 import Foundation
 
-/// Which sections of the Action Items List are open.
+/// Which sections of the Action Items page are open.
 ///
-/// The page opens short: Focus and Urgent are drawn, every other section is
-/// one header line with its count, and a click on that line opens it. A
+/// The page opens short: Focus is drawn, Urgent is drawn unless Focus already
+/// holds Scout's picks, and every other section is one header line with its
+/// count; a click on that line, or Return with the line current, opens it. A
 /// section with nothing under its header is not drawn at all. What the reader
-/// asks for opens by itself: a search opens every section holding a match, a
-/// section chip opens the sections it names, and a link to a row opens the
-/// section the row is in (`open(_:)`).
+/// asks for opens by itself: a search opens every section holding a match,
+/// and a link to a row opens the section the row is in (`open(_:)`).
 ///
 /// A value in the page's state, not saved anywhere: leaving the page or
 /// changing the day starts short again.
@@ -15,8 +15,6 @@ nonisolated struct ListFolding: Equatable, Sendable {
     /// What the reader is asking the list for right now.
     struct Ask: Equatable, Sendable {
         var search = ""
-        /// The section chips picked; empty means none.
-        var kinds: Set<ActionSection.Kind> = []
 
         var isSearching: Bool { !search.isEmpty }
     }
@@ -28,26 +26,29 @@ nonisolated struct ListFolding: Equatable, Sendable {
     /// again, so a match is never left hidden by an earlier click.
     private(set) var closed: Set<UUID> = []
     private(set) var closedDuring: Ask?
+    /// The urgent section while it is "Also urgent", the items left once
+    /// Focus has taken Scout's picks (`ActionItemsPage.alsoUrgent`). It folds
+    /// like any other section then.
+    var alsoUrgent: UUID?
 
     // MARK: - Rules
 
-    /// Focus and Urgent are the page itself and never fold. Nor does the one
-    /// list that "One list" grouping merges the open sections into, which
-    /// holds the urgent items.
-    static func neverFolds(_ section: ActionSection) -> Bool {
-        section.kind == .focus || section.kind == .urgent
-            || section.id == ActionItemsArrangement.mergedSectionID
+    /// Focus is the page itself and never folds. Nor does Urgent on a day
+    /// when Focus has no picks to show first.
+    func neverFolds(_ section: ActionSection) -> Bool {
+        section.kind == .focus || (section.kind == .urgent && section.id != alsoUrgent)
     }
 
-    /// Whether the List has anything to draw under this section's header.
-    /// Pass the section as filtered: one whose tasks the search or the status
-    /// filter all removed has nothing left, and gets no header.
+    /// Whether the page has anything to draw under this section's header.
+    /// Pass the section as built: one whose rows a search all removed has
+    /// nothing left, and gets no header.
     static func hasContent(_ section: ActionSection) -> Bool {
         let own: Bool
         switch section.kind {
-        case .focus, .digest: own = !section.bullets.isEmpty
-        case .meetings:       own = !section.tables.isEmpty
-        default:              own = !section.tasks.isEmpty
+        case .focus:    own = !section.bullets.isEmpty || !section.tasks.isEmpty
+        case .digest:   own = !section.bullets.isEmpty
+        case .meetings: own = !section.tables.isEmpty
+        default:        own = !section.tasks.isEmpty || (ActionItemsPage.isSideList(section) && !section.bullets.isEmpty)
         }
         return own || section.collapsed.contains { !$0.tasks.isEmpty || !$0.bullets.isEmpty || !$0.tables.isEmpty }
     }
@@ -57,38 +58,50 @@ nonisolated struct ListFolding: Equatable, Sendable {
         sections.filter(hasContent)
     }
 
-    /// The number beside a section's title: its tasks, or its meetings.
-    /// Focus and Digest are prose and carry none.
+    /// The number beside a section's title: its tasks, its entries, or its
+    /// meetings. Focus and Digest are prose and carry none. A set-aside
+    /// section counts the items the file keeps inside closed blocks too:
+    /// they are what its "Review the oldest" pass walks.
     static func count(in section: ActionSection) -> Int? {
+        let count: Int
         switch section.kind {
         case .focus, .digest:
             return nil
         case .meetings:
-            let rows = section.tables.reduce(0) { $0 + $1.rows.count }
-            return rows > 0 ? rows : nil
+            count = section.tables.reduce(0) { $0 + $1.rows.count }
         default:
-            return section.tasks.isEmpty ? nil : section.tasks.count
+            if ActionItemsPage.isSideList(section) {
+                count = section.bullets.count + section.tasks.count
+            } else if BoardState.isParked(section) {
+                count = ActionItemsPage.allTasks(in: section).count
+            } else {
+                count = section.tasks.count
+            }
         }
+        return count > 0 ? count : nil
     }
 
-    /// Whether the ask opens this section by itself: a chip names its kind, or
-    /// a search left a match in it. `section` is the filtered section, whose
-    /// tasks are the matches.
+    /// Whether the ask opens this section by itself: a search left a match in
+    /// it. `section` is the section as built, whose rows are the matches.
     static func asksFor(_ section: ActionSection, _ ask: Ask) -> Bool {
-        if ask.kinds.contains(section.kind) { return true }
-        return ask.isSearching && (!section.tasks.isEmpty || section.collapsed.contains { !$0.tasks.isEmpty })
+        ask.isSearching && holdsRows(section)
     }
 
-    /// Whether any drawn section holds a task: false when a search matched
+    /// Whether any drawn section holds a row: false when a search matched
     /// nothing.
     static func holdsTasks(_ sections: [ActionSection]) -> Bool {
-        sections.contains { !$0.tasks.isEmpty || $0.collapsed.contains { !$0.tasks.isEmpty } }
+        sections.contains(where: holdsRows)
+    }
+
+    private static func holdsRows(_ section: ActionSection) -> Bool {
+        !section.tasks.isEmpty || section.collapsed.contains { !$0.tasks.isEmpty }
+            || (ActionItemsPage.isSideList(section) && !section.bullets.isEmpty)
     }
 
     // MARK: - Reading
 
     func isOpen(_ section: ActionSection, ask: Ask = Ask()) -> Bool {
-        Self.neverFolds(section) || isOpen(section.id, asked: Self.asksFor(section, ask), ask: ask)
+        neverFolds(section) || isOpen(section.id, asked: Self.asksFor(section, ask), ask: ask)
     }
 
     /// An archive block inside a section: shut until clicked, open while a
@@ -97,8 +110,7 @@ nonisolated struct ListFolding: Equatable, Sendable {
         isOpen(group.id, asked: ask.isSearching && !group.tasks.isEmpty, ask: ask)
     }
 
-    /// The drawn sections whose rows are on screen: what the arrow keys walk
-    /// and what Select all may take.
+    /// The drawn sections whose rows are on screen: what Select all may take.
     func openSections(in sections: [ActionSection], ask: Ask = Ask()) -> [ActionSection] {
         sections.filter { Self.hasContent($0) && isOpen($0, ask: ask) }
     }
@@ -110,9 +122,9 @@ nonisolated struct ListFolding: Equatable, Sendable {
 
     // MARK: - Changing
 
-    /// A click on a section's header line.
+    /// A click on a section's header line, or Return with it current.
     mutating func toggle(_ section: ActionSection, ask: Ask = Ask()) {
-        guard !Self.neverFolds(section) else { return }
+        guard !neverFolds(section) else { return }
         toggle(section.id, asked: Self.asksFor(section, ask), ask: ask)
     }
 
