@@ -6506,7 +6506,9 @@ def _shell_stdin_program(words: list[str]) -> bool:
         words = words[1:]
     if words and words[0] in ("source", ".") and len(words) > 1:
         # `source /dev/stdin <<EOF`, `. /dev/fd/0`: the shell runs its stdin (review of #817, round 7)
-        return words[1] in ("/dev/stdin", "/dev/fd/0", "-") or words[1].startswith("/proc/self/fd/0")
+        # (`/dev//stdin`, `d=/dev; source "$d/stdin"`, `source -- /dev/stdin` too)
+        operand = words[2] if words[1] == "--" and len(words) > 2 else words[1]
+        return any(map(_stdin_named, [operand, *_substitute(operand)]))
     if not words or _program(words[0]) not in _SHELLS:
         return False
     return _stdin_args_at(words[1:], _program(words[0])) is not None
@@ -6530,8 +6532,8 @@ def _stdin_args_at(args: list[str], shell: str = "sh") -> int | None:
             continue
         if reading.stdin or i >= len(args):
             return i
-        if args[i] in _STDIN_FILES or args[i].startswith("/proc/self/fd/0"):
-            return i + 1  # `sh /dev/stdin a b`: its arguments follow the script
+        if any(map(_stdin_named, [args[i], *_substitute(args[i])])):
+            return i + 1  # `sh /dev/stdin a b`, `sh /dev//stdin`, `d=/dev; sh "$d/stdin"`: the arguments follow it
     return None
 
 
@@ -9372,12 +9374,26 @@ def _operand_word(word: str) -> bool:
     return not name.startswith("__scout_") and name not in _assigned_arrays()
 
 
+# A device or /proc path, once its slashes and `.`/`..` steps are folded: never a script file (`/dev/stdin`).
+_DEVICE_START = re.compile(r"/(?:dev|proc)(?:/|$)")
+# A function definition (`f() {`, `function f`), `set`, or `source`/`.`: what may give `$1`… a value.
+_SETS_POSITIONALS = re.compile(r"(?:^|[\s;&|(){}])(?:function\s+\S+|[^\s;&|(){}=]+\s*\(\s*\)|(?:set|source|\.)\s)")
+
+
+def _positionals_settable() -> bool:
+    """Whether the commands walked so far may set ``$1``…: a function (its calls' words), ``set``, or a sourced file
+    given words."""
+    return _SETS_POSITIONALS.search("\n".join(_STATE["texts"])) is not None
+
+
 def _operand_value(value: str) -> bool:
     """Whether a value a shell's word may take is an operand (its script), not options, however the shell splits and
     globs it: its first word starts with a literal that isn't ``-``, ``+`` or a pattern, or holds a ``.`` or ``/``
     outside a bracket or brace (``*.sh``): every shell refuses an option word holding one (``-c.sh``, ``--x.sh``),
     and runs nothing. A value still holding an expansion counts only as :func:`_operand_word` does
     (``f="$HOME/bin/x.sh"``)."""
+    if _DEVICE_START.match(_fd_normal(value)):
+        return False  # `/dev/stdin`, `/proc/self/fd/0`: not a script file
     if re.search(r"[$`]", value):
         return not re.search(r"\s", value) and _operand_word(value)
     if not value.split():
@@ -9444,7 +9460,12 @@ def _shell_reading(args: list[str], reading: str) -> _ShellArgs:
                     values += 1  # each takes the next word
             i += 1
             continue
-        if not (command or stdin) and ("$" in a or "`" in a) and not _operand_word(a):
+        expands = not (command or stdin) and ("$" in a or "`" in a)
+        if expands and any(_DEVICE_START.match(_fd_normal(v)) and not _stdin_named(v) for v in _substitute(a)):
+            # `d=/dev/fd/; bash "${d}3" 3<<< …`: a device other than its stdin (that one, `d=/dev; bash "$d/stdin"`,
+            # is _stdin_args_at's), whose text the gate can't see
+            return _ShellArgs(i, command, stdin, True)
+        if expands and not _operand_word(a):
             # Its script, unless the word expands to options: one that may (`$f`, `"${f[@]}"`, `$(…)`, `${(z)x}`) is
             # read only with values the command gave it, of no array it made, each one its script however it splits
             # (_operand_value: `f=x.sh`, `for f in *.sh`); else read with them as words (`f=-c; bash $f …`).
@@ -9452,11 +9473,13 @@ def _shell_reading(args: list[str], reading: str) -> _ShellArgs:
             arrays = _assigned_arrays() & set(_EXPANDED_NAME.findall(a))
             if 0 < len(found) <= 8 and not arrays and all(map(_operand_value, found)):
                 break
-            lone = i == len(args) - 1 and re.fullmatch(r"\$\{?(?:[A-Za-z_]\w*|[0-9])\}?", a) is not None
-            if lone and not arrays and all(re.fullmatch(r"\$\{?(?:[A-Za-z_]\w*|[0-9])\}?", v) for v in found):
+            scalar = r"\$\{?(?:[A-Za-z_]\w*|[0-9])\}?" if not _positionals_settable() else r"\$\{?[A-Za-z_]\w*\}?"
+            lone = i == len(args) - 1 and re.fullmatch(scalar, a) is not None
+            if lone and not arrays and all(re.fullmatch(scalar, v) for v in found):
                 # `bash "$f"`, `bash "$1"`: one scalar the command didn't set, and no word after it to be a program.
                 # Whether it is quoted (`bash $f` may split) and what feeds its stdin are the eval-text check's
-                # (_command_code_words), which sees the quotes.
+                # (_command_code_words), which sees the quotes. Not `$1` where the command may set it (a function's
+                # call, `set --`): `f() { bash "$1"; }; f -s <<< …`.
                 break
             return filled(i, whole=True)
         elif _WHOLE_EXPANSION.fullmatch(a) and i + 1 < len(args):
@@ -9893,7 +9916,7 @@ def _command_code_words(
         operand = args[0] if args else ""
         if operand.startswith(_PROCSUB):
             out += _procsub_sinks(operand[len(_PROCSUB) :])
-        if operand.startswith(_PROCSUB) or _plain_word(operand) in _STDIN_FILES:
+        if operand.startswith(_PROCSUB) or _stdin_named(_plain_word(operand) or ""):
             out += _stdin_sinks(command, bodies)
     elif after_prefix and "eval" in (plains := [_plain_word(w) for w in args]):
         out += [(w, "word") for w in args[plains.index("eval") + 1 :]]  # `sudo -u x eval`, `coproc NAME { eval`
@@ -10069,7 +10092,7 @@ def _reads_code(inner: str) -> bool:
             programs = _shell_programs(args, shell)  # None: options it can't read, so maybe stdin's code
             if programs is None or (not programs and _stdin_args_at(args, shell) is not None):
                 return True
-        elif name in ("source", ".") and (not args or args[0] in _STDIN_FILES):
+        elif name in ("source", ".") and (not args or _stdin_named(args[0])):
             return True
         elif name in _CODE_READERS or _INTERPRETER.match(name):
             return True
@@ -11638,9 +11661,11 @@ def _interpreter_operands(interpreter: str, args: list[str]) -> tuple[int | None
         if args[:1] == ["run"] and (n == 1 or not args[1].startswith("-")):
             return (2, None) if n > 1 and args[1] == "--" else (1, None) if n > 1 else (n, None)
         return None, 0
-    if interpreter == "bun" and args[:1] == ["run"]:  # `bun run x.js`, `bun run <(…)`: as `bun x.js`
-        at, unmodelled = _interpreter_operands(interpreter, args[1:])
-        return (None if at is None else at + 1), (None if unmodelled is None else unmodelled + 1)
+    if interpreter == "bun":  # `bun run x.js`, `bun --silent run <(…)`: as `bun x.js`
+        k = next((j for j, a in enumerate(args) if not _SAFE_FLAGS["bun"].fullmatch(a)), n)
+        if args[k : k + 1] == ["run"]:
+            at, unmodelled = _interpreter_operands(interpreter, args[k + 1 :])
+            return (None if at is None else at + k + 1), (None if unmodelled is None else unmodelled + k + 1)
     lang = next((k for k in _INLINE_FLAGS if interpreter.startswith(k)), "node" if interpreter == "nodejs" else "")
     python = interpreter.startswith(("python", "pypy"))
     inline = False

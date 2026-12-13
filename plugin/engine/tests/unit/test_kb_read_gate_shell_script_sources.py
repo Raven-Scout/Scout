@@ -102,6 +102,24 @@ JS_READ = 'console.log(require("fs").readFileSync("knowledge-base/people/alex.md
         f"x=/dev/fd/0; sh $x < <(printf 'cat {NOTE}')",  # a variable script word that names stdin
         f"x=/dev/stdin; sh $x < <(printf 'cat {NOTE}')",
         f"sh /dev//stdin < <(printf 'cat {NOTE}')",
+        # a function's `$1`, set by its call
+        f"f() {{ bash \"$1\"; }}; f -s <<< 'cat {NOTE}'",
+        f"f() {{ bash \"${{1}}\"; }}; printf 'cat {NOTE}' | f -s",
+        f"f() {{ sh \"$1\"; }}; f /dev/stdin <<< 'cat {NOTE}'",
+        f"set -- -s; bash \"$1\" <<< 'cat {NOTE}'",
+        # stdin's device, built from a variable or spelt oddly
+        f"d=/dev/fd/; bash \"${{d}}0\" <<< 'cat {NOTE}'",
+        f"d=/dev/fd/; bash \"${{d}}3\" 3<<< 'cat {NOTE}'",
+        f"TMPDIR=/dev; bash \"$TMPDIR/stdin\" <<< 'cat {NOTE}'",
+        f"d=/dev; bash \"$d/stdin\" <<< 'cat {NOTE}'",
+        f"d=/dev/std; bash \"${{d}}in\" <<< 'cat {NOTE}'",
+        f"d=/dev/stdin; bash $d <<< 'cat {NOTE}'",
+        f"printf 'cat {NOTE}' | bash /dev//stdin",
+        f"printf 'cat {NOTE}' | bash ////dev/stdin",
+        f"printf 'cat {NOTE}' | bash /dev/fd/00",
+        f"printf 'cat {NOTE}' | source /dev//stdin",
+        f"d=/dev; source \"$d/stdin\" <<< 'cat {NOTE}'",
+        f"source -- /dev/stdin <<< 'cat {NOTE}'",
         f"sh < =(printf 'cat {NOTE}')",
         f"command sh <(printf 'cat {NOTE}')",
         f"x='cat {NOTE}'; sh <(printf '%s' \"$x\")",
@@ -150,6 +168,7 @@ def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(
         f"sh /dev/fd//63 <(printf 'cat {NOTE}')",
         f"sh /dev/./fd/63 <(printf 'cat {NOTE}')",
         f"sh /dev/fd/../fd/63 <(printf 'cat {NOTE}')",
+        f"printf 'cat {NOTE}' | bash /dev/fd/../fd/0",  # stdin where /dev/fd is /proc/self/fd (Linux)
         # an interpreter that runs a script its options name, or a module that runs one
         f"python3 -m pdb <(printf '{GLOB_READ}\\n')",
         f"python3 -m runpy <(printf '{GLOB_READ}\\n')",
@@ -224,6 +243,7 @@ def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_d
         ("node", f"node --require <(printf '{JS_READ}') x.js"),
         ("node", f"node --require=<(printf '{JS_READ}') x.js"),
         ("bun", f"bun run <(printf '{JS_READ}')"),
+        ("bun", f"bun --silent run <(printf '{JS_READ}')"),
         ("php", "php -c /dev/null <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
     ],
 )
@@ -274,6 +294,8 @@ def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e
         "python3 -IX dev <(printf 'print(1)')",
         "bun run tool.js <(sort docs/a.md)",
         "perl -MData::Dumper -e 1 <(sort docs/a.md)",
+        "printf 'echo hi' | bash /dev//stdin",
+        'f() { echo "$1"; }; f hi',
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:
