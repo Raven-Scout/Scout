@@ -206,3 +206,22 @@ def test_the_shell_writer_starts_its_own_line_and_rotates_at_the_cap(tmp_path: P
 
     assert (logs / "run-events.1.jsonl").stat().st_size == run_steps.MAX_BYTES + 1
     assert [json.loads(line)["step"] for line in events.read_text().splitlines()] == ["one", "one"]
+
+
+def test_the_shell_writer_still_writes_with_stderr_closed(tmp_path: Path) -> None:
+    """``3>&2`` fails when stderr is closed, which would lose the row: fd 3 is then /dev/null."""
+    logs = tmp_path / ".scout-logs"
+    logs.mkdir()
+    lib = tmp_path / "scout-lock.sh"
+    lib.write_text((TEMPLATES / "scripts" / "scout-lock.sh.tmpl").read_text().replace("{{INSTANCE_NAME}}", "Scout"))
+    script = (
+        f'set -euo pipefail\nSCOUT_DIR="{tmp_path}"\nLOG_DIR="{logs}"\nLOG_FILE="{logs}/run.log"\n'
+        f'LOCK_FILE="{logs}/.scout-session.lock"\nMODE=m\nRUNNER_KIND=scout\nRUN_START=0\n. "{lib}"\n'
+        "scout_step closed true 2>&-\n"
+    )
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+
+    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=30)
+
+    rows = [json.loads(line) for line in (logs / run_steps.FILENAME).read_text().splitlines()]
+    assert [(r["event"], r["step"]) for r in rows] == [("start", "closed"), ("end", "closed")]

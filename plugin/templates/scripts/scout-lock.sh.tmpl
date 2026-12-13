@@ -186,9 +186,18 @@ scout_record_skip() {
 # it cost about three times as much, and doubled a short run's time (#941, macOS CI timeouts).
 _scout_event() {
     # <start|end> <step> [<status> <start ms> <exit code>]. A start prints its time in ms.
-    # fd 3 is the runner's stderr: the writer says there, once a run, when the log can't be written.
+    # fd 3 is the runner's stderr: the writer says there, once a run, when the log can't be written. With
+    # stderr closed `3>&2` would fail and the row be lost, so fd 3 is then /dev/null.
+    if [ -e /dev/fd/2 ]; then
+        _scout_event_write "$@" 3>&2 || true
+    else
+        _scout_event_write "$@" 3>/dev/null || true
+    fi
+}
+
+_scout_event_write() {
     python3 -I -S - "$LOG_DIR/run-events.jsonl" "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${SCOUT_RUN_ID:-}" \
-        "${RUNNER_KIND:-}" "${MODE:-}" "$$" 3>&2 2>/dev/null <<'PY' || true
+        "${RUNNER_KIND:-}" "${MODE:-}" "$$" 2>/dev/null <<'PY' || true
 import errno, os, sys, time
 path, event, step, status, started, code, run_id, runner, mode, pid = sys.argv[1:11]
 MAX_BYTES = 2 * 1024 * 1024  # run_steps.MAX_BYTES

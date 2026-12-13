@@ -107,7 +107,9 @@ def _rotate(path: Path, fd: int, max_bytes: int) -> None:
     """Move the full file at ``path`` (open on ``fd``) to ``<name>.1.jsonl``. Writers that find it full
     together take turns on an flock of the file and only the first moves it: the others find the name no
     longer holds their file and leave the copy alone. A lock held too long skips the move (the row goes
-    on the full file); with no flock at all it moves unlocked, the inode check still in place. A non-file
+    on the full file); with no flock at all it moves unlocked, the inode check still in place. Unlocked,
+    one race remains and is accepted: B passes the check on file X, A moves X to the copy, C makes a new
+    file Y at the name, and B's move then puts Y over the copy, losing at most one cap of rows. A non-file
     at the copy's name is removed; if the move still fails, the row goes on the full file rather than
     nowhere."""
     import fcntl
