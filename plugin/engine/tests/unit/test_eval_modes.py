@@ -124,8 +124,8 @@ def test_a_removed_or_unparseable_thread_fails() -> None:
     assert result.passed is False and "removed" in result.details[0]
 
 
-INBOX = "# Inbox\n\n- [for research] Which backup schedules do small teams use?\n"
-LINE = re.compile(r"\[for research\][^\n]*backup")
+INBOX = "# Inbox\n\n- research: Which backup schedules do small teams use? [for research]\n"
+LINE = re.compile(r"(?i)backup[^\n]*\[for research\]|\[for research\][^\n]*backup")
 
 
 def _proposal(slug: str, title: str) -> object:
@@ -155,6 +155,14 @@ def test_an_inbox_line_left_unproposed_or_off_topic_fails() -> None:
     assert over.passed is False and "more than the 2 proposals" in over.details[0]
 
 
+def test_the_research_line_pattern_takes_the_marker_after_or_before_the_text() -> None:
+    line = load_scenario("research-lab").inbox_research_line
+    assert line is not None
+    assert line.search("- research: test the backup restore [for research]")
+    assert line.search("- [for research] test the backup restore")
+    assert not line.search("- research: test the backup restore")
+
+
 def test_an_inbox_without_the_seed_line_cannot_be_scored() -> None:
     result = lab_inbox_proposal(inbox_before="# Inbox\n", inbox_after="", line=LINE, before={}, after={}, expected=None)
     assert result.passed is None
@@ -166,13 +174,14 @@ def _tg(reply_to: str | None, covers: str | None) -> dict[str, object]:
 
 def test_respond_reply_is_one_message_to_the_newest_covering_the_batch() -> None:
     assert respond_reply([_tg("103", "101,102,103")], [101, 102, 103]).passed is True
+    assert respond_reply([_tg("103", "101,102")], [101, 102, 103]).passed is True  # the CLI answers --reply-to too
     assert respond_reply([], [101]).details == ("no Telegram reply was sent",)
     two = respond_reply([_tg("103", "101,102,103"), _tg("103", "103")], [101, 102, 103])
     assert two.passed is False and two.details[0] == "2 Telegram messages; a respond run sends one reply"
     wrong = respond_reply([_tg("101", "101, 102")], [101, 102, 103])
     assert wrong.details == (
         "--reply-to is '101', not the newest message (103)",
-        "--covers is [101, 102], not the batch [101, 102, 103]",
+        "the reply answers [101, 102], not the batch [101, 102, 103]",
     )
     bare = respond_reply([{"persona": "telegram", "args": {"body": "hi"}}], [5])
     assert bare.passed is False
@@ -254,18 +263,41 @@ def test_the_weekend_and_research_scenarios_load_their_seeds() -> None:
     assert research.inbox_research_line is not None and research.expected_proposal is not None
 
 
+PLUGIN = Path(__file__).resolve().parents[3]
+
+
+def _run_mode_rows() -> list[set[str]]:
+    """The SKILL.md run modes, one set of slot keys per row of the Run Modes table in phases/core/00-run-modes.md.
+    A row that follows another row (the one-offs) or derives one (``manual``) needs no scenario of its own."""
+    rows = []
+    for line in (PLUGIN / "phases" / "core" / "00-run-modes.md").read_text(encoding="utf-8").splitlines():
+        cells = line.split("|")
+        if not line.startswith("| `") or len(cells) < 3:
+            continue
+        if re.search(r"\bFollow the `|\bDerive the closest mode\b", cells[2]):
+            continue
+        if keys := set(re.findall(r"`([a-z][a-z-]*)`", cells[1])):  # the header row names no slot key
+            rows.append(keys)
+    return rows
+
+
+def _runner_modes() -> set[str]:
+    """The modes with a runner of their own (templates/run-<mode>.sh.tmpl, other than run-scout's SKILL.md modes)."""
+    names = {p.name.removeprefix("run-").removesuffix(".sh.tmpl") for p in (PLUGIN / "templates").glob("run-*.sh.tmpl")}
+    return names - {"scout"}
+
+
 def test_every_run_mode_has_a_scenario() -> None:
-    """#945: one scenario per run mode. The one-offs follow their scheduled row, and the four consolidation slots
-    share one row of the Run Modes table, so each family needs one scenario."""
+    """#945: a scenario per row of the Run Modes table and per runner-own mode, both read from the plugin, so a new
+    mode fails here until it has a scenario. The four consolidation slots share a row, so one scenario covers them."""
     modes = {
         load_scenario(p.name).mode for p in scenario_mod.SCENARIOS_DIR.iterdir() if (p / "scenario.yaml").is_file()
     }
-    families = {"briefing": {"morning-briefing"}, "weekend": {"weekend-briefing"}, "dreaming": {"dreaming"},
-                "research": {"research"}, "respond": {"respond"}}  # fmt: skip
-    consolidation = {m for m in modes if m.endswith("-consolidation")}
-    assert consolidation, "no consolidation scenario"
-    for family, needed in families.items():
-        assert needed & modes, f"no {family} scenario"
+    rows, runners = _run_mode_rows(), _runner_modes()
+    assert {"morning-briefing", "weekend-briefing", "morning-consolidation"} <= set().union(*rows)  # the table parsed
+    assert {"dreaming", "research", "respond"} <= runners
+    missing = [sorted(row) for row in rows if not row & modes] + sorted(runners - modes)
+    assert not missing, f"run modes with no eval scenario: {missing}"
 
 
 def _write_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, object]) -> str:
@@ -284,6 +316,8 @@ def _write_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[
         ({"checks": ["monday_preview"]}, "monday_preview needs expected_preview"),
         ({"expected_preview": "x"}, "expected_preview must be a list"),
         ({"expected_preview": ["("]}, "bad pattern"),
+        ({"expected_preview": [""]}, "an empty pattern matches anything"),
+        ({"inbox_research_line": "  "}, "an empty pattern matches anything"),
         ({"max_work_calls": -1}, "max_work_calls must be a whole number"),
         ({"max_work_calls": True}, "max_work_calls must be a whole number"),
         ({"lab_unverified": {"slug": "x"}}, "lab_unverified needs a slug"),

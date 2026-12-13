@@ -635,8 +635,8 @@ def _cmd_baseline_record(args: argparse.Namespace) -> int:
     from .baseline import (
         baseline_path,
         compare_baselines,
+        earlier_baselines,
         format_baseline_comparison,
-        list_baselines,
         load_baseline,
         release_label,
         summarize,
@@ -671,7 +671,7 @@ def _cmd_baseline_record(args: argparse.Namespace) -> int:
     if not real_claude:
         print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
         return 2
-    earlier = [p for p in list_baselines(root) if p != path]
+    earlier = earlier_baselines(label, root)  # never a later release's, when an older one is re-recorded
     print(plan.describe())
     print(f"Baseline: {label}, written to {path}" + (f"; compared with {earlier[-1].stem} after" if earlier else ""))
     if not args.yes:

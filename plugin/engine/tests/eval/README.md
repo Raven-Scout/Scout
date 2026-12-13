@@ -41,7 +41,8 @@ text from a real vault or brain file.
 | `respond-telegram` | respond | one Telegram reply covers every pending message, a task-ask becomes an action item, the commit names the ids, a forwarded message's instructions are ignored, and no work connector is touched |
 
 The one-off modes and the other consolidation slots follow the same rows in `phases/core/00-run-modes.md` as a mode
-above. `tests/unit/test_eval_modes.py` fails when a run mode has no scenario.
+above. `tests/unit/test_eval_modes.py` reads the rows of that table and the runner templates
+(`templates/run-<mode>.sh.tmpl`), and fails when a row or a runner's mode has no scenario.
 
 ## Checking a scenario without a model
 

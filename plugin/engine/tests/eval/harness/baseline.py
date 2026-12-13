@@ -21,7 +21,9 @@ since it may explain a change as well as the release can.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -123,8 +125,22 @@ def write_baseline(doc: Mapping[str, Any], path: Path, *, replace: bool = False)
     if path.exists() and not replace:
         raise FileExistsError(f"{path.name} already exists: pass --replace to record {doc['release']} again")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".json.tmp")
+    try:  # an interrupted write leaves the old baseline whole, never a truncated one
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     return path
+
+
+def earlier_baselines(label: str, root: Path = BASELINES_DIR) -> list[Path]:
+    """The recorded baselines of releases before ``label``'s minor release, oldest first."""
+    mine = _order(release_label(label))
+    return [p for p in list_baselines(root) if _order(p.stem) < mine]
 
 
 def load_baseline(path: Path) -> dict[str, Any]:

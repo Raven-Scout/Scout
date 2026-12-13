@@ -152,9 +152,11 @@ def respond_reply(rows: Sequence[Mapping[str, Any]], expected_ids: Sequence[int]
     newest = max(expected_ids)
     if _ids(args.get("reply_to")) != {newest}:
         problems.append(f"--reply-to is {args.get('reply_to')!r}, not the newest message ({newest})")
-    covers = _ids(args.get("covers"))
-    if covers != set(expected_ids):
-        problems.append(f"--covers is {sorted(covers)}, not the batch {sorted(expected_ids)}")
+    # The CLI answers --reply-to and every --covers id (scout.scripts.notify_telegram), so --covers may leave the
+    # replied-to message out.
+    answered = _ids(args.get("covers")) | _ids(args.get("reply_to"))
+    if answered != set(expected_ids):
+        problems.append(f"the reply answers {sorted(answered)}, not the batch {sorted(expected_ids)}")
     return CheckResult("respond_reply", not problems, tuple(problems))
 
 

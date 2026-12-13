@@ -15,6 +15,7 @@ from tests.eval.harness.baseline import (
     BASELINES_DIR,
     baseline_path,
     compare_baselines,
+    earlier_baselines,
     format_baseline_comparison,
     format_list,
     list_baselines,
@@ -107,6 +108,29 @@ def test_a_releases_baseline_is_kept_unless_replaced(tmp_path: Path) -> None:
         write_baseline(doc, path)
     write_baseline({**doc, "model": "opus"}, path, replace=True)
     assert load_baseline(path)["model"] == "opus"
+
+
+def test_an_interrupted_write_leaves_the_old_baseline_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "v0.19.json"
+    write_baseline(_doc("0.19", [_sample("respond-telegram", 1, {"respond_reply": True})]), path)
+    before = path.read_bytes()
+
+    def interrupted(*_args: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("tests.eval.harness.baseline.os.replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        write_baseline({**load_baseline(path), "model": "opus"}, path, replace=True)
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["v0.19.json"]  # no temp file left behind
+
+
+def test_earlier_baselines_are_older_releases_only(tmp_path: Path) -> None:
+    for label in ("v0.17", "v0.18", "v0.19"):
+        write_baseline(_doc(label, [_sample("respond-telegram", 1, {"a": True})]), tmp_path / f"{label}.json")
+    assert [p.stem for p in earlier_baselines("0.18.4", tmp_path)] == ["v0.17"]
+    assert [p.stem for p in earlier_baselines("0.20.0", tmp_path)] == ["v0.17", "v0.18", "v0.19"]
+    assert earlier_baselines("0.17", tmp_path) == []
 
 
 def test_load_refuses_what_isnt_a_baseline(tmp_path: Path) -> None:
@@ -246,6 +270,12 @@ def test_cli_record_writes_the_release_baseline_then_compares_with_the_last(
     assert "already recorded" in capsys.readouterr().err
     assert _record(tmp_path, "--release", "0.19.0", "--replace") == 0
     assert len(stand_in) == 4
+    capsys.readouterr()
+    # Re-recording an older release while a later one exists compares it with the release before it, never forwards.
+    write_baseline(_doc("v0.17", _three("respond-telegram", [True] * 3)), tmp_path / "b" / "v0.17.json")
+    assert _record(tmp_path, "--release", "0.18.0", "--replace") == 0
+    out = capsys.readouterr().out
+    assert "compared with v0.17 after" in out and "v0.18 vs v0.17" in out and "v0.19" not in out
 
 
 def test_cli_record_refuses_a_bad_plan_before_any_session(

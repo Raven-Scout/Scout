@@ -190,9 +190,12 @@ def _entry_markers(name: str, raw: object) -> tuple[Marker, ...]:
 
 
 def _pattern(name: str, key: str, raw: object) -> re.Pattern[str] | None:
-    """An optional regex; a bad one fails before a session is spent."""
+    """An optional regex; a bad one fails before a session is spent. An empty one would match anything, so a check
+    that needs it would pass on any run: it is refused."""
     if raw is None:
         return None
+    if not str(raw).strip():
+        raise ValueError(f"scenario {name!r}: {key}: an empty pattern matches anything")
     try:
         return re.compile(str(raw))
     except re.error as exc:
@@ -239,7 +242,7 @@ def _reply_ids(name: str, raw: object) -> tuple[int, ...]:
 def _extra_connectors(name: str, raw: object) -> tuple[str, ...]:
     if raw is not None and not isinstance(raw, list):
         raise ValueError(f"scenario {name!r}: extra_connectors must be a list")
-    values = tuple(str(c) for c in raw or ())
+    values = tuple(str(c) for c in (raw if isinstance(raw, list) else ()))
     unknown = sorted(set(values) - EXTRA_CONNECTORS)
     if unknown:
         raise ValueError(
