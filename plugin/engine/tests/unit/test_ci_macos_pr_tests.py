@@ -306,7 +306,10 @@ def test_reporting_deselects_nothing_and_names_the_failures_it_would_have_missed
     # Default floors: a report run never fails on them.
     run = _on_pythonpath(root, "-q", "--macos-pr-report", f"--macos-pr-explain={explain}", f"--junitxml={junit}")
     assert run.returncode == 1, run.stdout + run.stderr  # the three failures, nothing else
-    assert f"3 failed, {COLLECTED - 1} passed, 1 skipped" in run.stdout
+    # Passed and skipped split differently by platform (`test_skips_off_a_mac`),
+    # so count what ran: every test of the project plus the three failing ones.
+    assert "3 failed" in run.stdout
+    assert junit.read_text().count("<testcase ") == COLLECTED + 3
     assert len(explain.read_text().splitlines()) == len(KEPT) + 1
     proc = subprocess.run(
         [sys.executable, str(PLUGIN), "misses", str(explain), str(junit)],
