@@ -870,6 +870,7 @@ def _decide_bash(
         even_dollar_escape,
         expansion_escape,
         run_escape,
+        zsh_glued_groups,
     )
 
     if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
@@ -1415,7 +1416,11 @@ def _decide_bash(
     if escape is not None:
         _record_hook_skip(vault, escape, mode)
         return _deny_skip_form(escape)
-    flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) or any(
+    # Each text as written and with zsh's glued brace groups written apart (`{cat x}`: zsh_glued_groups).
+    texts = dict.fromkeys([command, zsh_glued_groups(command)])
+    flagged = any(
+        raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) for text in texts
+    ) or any(
         raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
         for text in list(RESOLVED)  # a program named at run time, as the gate filled it in
     )

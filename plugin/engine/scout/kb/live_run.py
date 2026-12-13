@@ -1917,6 +1917,165 @@ def _zsh_groups(command: str) -> str:
     return "".join([*out, command[at:]])
 
 
+# zsh's brace groups need no blank around their braces when IGNORE_BRACES and IGNORE_CLOSE_BRACES are unset, as in a
+# run's shell (checked in /bin/zsh 5.9): a `{` that starts a word where a command may start opens a group however
+# the word goes on (`{cat x}`, `{bash} <<< …`), and a `}` that closes no brace its own word opened closes a group
+# when one of these, or the end, follows it (`x}` and a lone `}` alike; `a}b` and `x}}`'s first are plain text). The
+# backquote that ends a backquoted command ends its text too (`` x=`{cat a}` ``).
+_CLOSES_AFTER = frozenset(" \t\n;&|<>)")
+# The words a command may follow (`repeat N`'s count too, below): a glued `{` after one opens a group.
+_STARTS_COMMANDS = frozenset(
+    {"{", "!", "if", "then", "elif", "else", "do", "while", "until", "time", "coproc", "always"}
+)
+# A brace list as a whole command word (`{echo,hi}`, `{1..3}`): bash expands it, so it is left to the brace readers.
+_LIST_WORD = re.compile(r"\{[^{}\s;&|<>()`\\]*(?:,|\.\.)[^{}\s;&|<>()`\\]*\}")
+
+
+def _group_feeds(command: str) -> str:
+    """``command`` with the here-strings and here-documents each ``{ …; }`` or ``( … )`` group takes also piped
+    into it: ``{ bash; } <<< 'cat x'`` is read as ``printf '%s\\n' 'cat x' | { bash; } <<< 'cat x'``, and
+    ``( sh ) <<__scout_hd_0__`` as ``cat <<__scout_hd_0__ | ( sh ) <<__scout_hd_0__``, so each command in the group
+    reads the text as a pipeline's member does (the piped-shell rules). The shell hands a group's input to every
+    command in it. Run after :func:`_split_heredocs`; a function's body (``f() { …; } <<< x``) is left alone."""
+    if "<<" not in command:
+        return command
+    masked = _mask_quoted(command)
+    pairs: dict[int, int] = {}  # each closing brace or parenthesis -> its opening one
+    stack: list[int] = []
+    for i, c in enumerate(masked):
+        if c in "{(" and not _escaped(masked, i):
+            stack.append(i)
+        elif c in "})" and not _escaped(masked, i) and stack and masked[stack[-1]] == "{("[c == ")"]:
+            pairs[i] = stack.pop()
+    redirects = list(_REDIRECT.finditer(masked))
+    starts = {m.end(): m.start() for m in redirects}
+    feeds: dict[int, list[str]] = {}
+    for m in redirects:
+        cut = re.match(r"[^;&()`]*", masked[m.start(2) : m.end(2)])  # the word ends at a separator (`<<< x; …`)
+        word = command[m.start(2) : m.start(2) + (len(cut[0]) if cut else 0)]
+        if m[1] == "<<<" and word:
+            feed = f"printf '%s\\n' {word}"
+        elif m[1] in ("<<", "<<-") and _HD_MARK.fullmatch(word):
+            feed = f"cat <<{word}"
+        else:
+            continue
+        k = m.start()
+        while True:  # back over blanks and the group's other redirects (`{ sh; } 2>/dev/null <<< x`)
+            k = len(masked[:k].rstrip(" \t"))
+            if k not in starts:
+                break
+            k = starts[k]
+        opener = pairs.get(k - 1)
+        if opener is None:
+            continue
+        before = masked[:opener].rstrip(" \t")
+        if masked[opener] == "{" and masked[opener + 1 : opener + 2] not in (" ", "\t", "\n"):
+            continue  # `${x}`, `a{b}`: no group
+        if before[-1:] not in ("", ";", "&", "|", "\n", "(", "{", "`", "!") and not re.search(
+            r"(?:^|[\s;&|(){}`])(?:if|then|elif|else|do|while|until|time|coproc|always)$", before
+        ):
+            continue  # a function's body (`f() { …; }`, `function f { …; }`), a substitution, a word's parentheses
+        feeds.setdefault(opener, []).append(feed)
+    for opener in sorted(feeds, reverse=True):
+        texts = feeds[opener]
+        feeder = texts[0] if len(texts) == 1 else "{ " + "; ".join(texts) + "; }"
+        command = command[:opener] + feeder + " | " + command[opener:]
+    return command
+
+
+def zsh_glued_groups(command: str) -> str:
+    """``command`` with each brace group zsh reads in glued words written apart, as a reader that splits words at
+    blanks needs it: ``{cat x}`` is ``{ cat x ; }``, ``f(){bash -s}`` is ``f(){ bash -s ; }``, ``{ cat x }`` is
+    ``{ cat x ; }``. A command word's leading ``{`` is split off (but for a brace list's, see :data:`_LIST_WORD`),
+    and each closing ``}`` (see :data:`_CLOSES_AFTER`) stands as a word after a ``;``. Quoted text, ``${…}``, a
+    brace pair a word holds (``x.{md,bak}``, ``{}``, ``a{b}``) and a ``}`` glued to more of its word stay as they
+    are. Where a command may start is read loosely (after a separator, ``(``, ``)``, a backquote or one of
+    :data:`_STARTS_COMMANDS`), so a ``{`` zsh would refuse to parse there may be split too: a superset."""
+    if "{" not in command and "}" not in command:
+        return command
+    masked = _mask_quoted(command)
+    if "<<" in command:  # a here-document's body is text, not commands: blanked but for its line breaks
+        for _at, _end, _expands, body, _body_end, after in _heredocs(command, even_dollars_escape=False):
+            if body >= 0:
+                masked = masked[:body] + re.sub(r"[^\n]", "\0", masked[body:after]) + masked[after:]
+    out: list[str] = []
+    n = len(masked)
+    i = 0
+    start = -1  # where the word being read starts; -1 between words
+    braces: list[bool] = []  # the braces the word has open, True for a `${`
+    parens: list[bool] = []  # the open parentheses, True for a substitution's (`$(`, `<(`, `>(`, `=(`)
+    at_command = True  # a word starting here is a command word
+    target = False  # the next word is a redirect's target
+    ticked = False  # inside a backquoted command
+    previous = ""  # the last word read
+
+    def last_mark() -> str:
+        return next((ch for piece in reversed(out) for ch in reversed(piece) if ch not in " \t"), "")
+
+    while i < n:
+        c = masked[i]
+        if start < 0:
+            if c in " \t":
+                out.append(command[i])
+                i += 1
+                continue
+            if c in ";&|\n()`<>":
+                if c in "<>":
+                    target = True
+                elif c == "(":
+                    parens.append(masked[i - 1 : i] in ("$", "<", ">", "="))
+                    at_command, target = True, False
+                elif c == ")":
+                    at_command, target = not (parens.pop() if parens else False), False
+                elif c == "`":
+                    ticked = not ticked
+                    at_command, target = ticked, False
+                else:
+                    at_command, target = True, False
+                if c != "<" and c != ">":
+                    previous = ""
+                out.append(command[i])
+                i += 1
+                continue
+            if c == "{" and at_command and not target:
+                after = masked[i + 1 : i + 2]
+                if after not in ("", " ", "\t", "\n", "}") and not _LIST_WORD.match(masked, i):
+                    out.append("{ ")  # a group's `{`: the rest of the word starts its first command
+                    i += 1
+                    previous = "{"
+                    continue
+            start, braces = i, []
+        if c == "\\":
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        if not any(braces) and c in " \t\n;&|<>()`":  # a `${…}` goes on past them
+            word = masked[start:i]
+            if target:
+                target = False
+            else:
+                at_command = word in _STARTS_COMMANDS or previous == "repeat"
+                previous = word
+            start = -1
+            continue
+        if c == "{":
+            braces.append(i > start and masked[i - 1] == "$" and not _escaped(masked, i - 1))
+        elif c == "}" and braces:
+            braces.pop()
+        elif c == "}" and (i + 1 == n or masked[i + 1] in _CLOSES_AFTER or (ticked and masked[i + 1] == "`")):
+            # A group's `}`: a `;` ends the command before it (none after a separator or a `{` that has one).
+            if i > start:
+                out.append(" ; }")
+            else:
+                out.append("}" if last_mark() in ("", ";", "&", "|", "\n", "{", "(") else "; }")
+            i += 1
+            start, at_command, target, previous = -1, False, False, "}"
+            continue
+        out.append(command[i])
+        i += 1
+    return "".join(out)
+
+
 def _sets_run_var(token: str) -> bool:
     m = _ASSIGN.match(token)
     return m is not None and m[1] in RUN_VARS
@@ -10915,6 +11074,12 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
     # cat), then the line continuations, as zsh's lexer reads them.
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
+    # zsh's glued brace groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
+    # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).
+    grouped = _group_feeds(zsh_glued_groups(command))
+    if grouped != command:
+        _STATE["texts"].append(grouped)
+        command = grouped
     _scan_functions(command)
     if _KB_READ is not None:
         command = _zsh_groups(_zsh_numbers(command))
