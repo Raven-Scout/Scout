@@ -63,7 +63,7 @@ def _zsh(home: Path, command: str) -> str | None:
         stdin=subprocess.DEVNULL,  # `bash -i` reads it: nothing, so it ends
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,  # a ceiling on the real interpreter, not the gate: a loaded CI runner took over 10 s for ruby
     )
     return res.stdout + res.stderr
 
