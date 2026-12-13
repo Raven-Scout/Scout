@@ -73,6 +73,7 @@ def _zsh(home: Path, command: str) -> str | None:
 NOTE = "k*/p*/alex.md"
 OCTAL = r"\143\141\164"  # `cat`, as printf's octal escapes
 GLOB_READ = f'import glob;print(open(glob.glob("{NOTE}")[0]).read())'  # no KB name in its text
+JS_READ = 'console.log(require("fs").readFileSync("knowledge-base/people/alex.md", "utf8"))'
 
 
 @pytest.mark.parametrize(
@@ -153,6 +154,11 @@ def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(
         f"python3 -m pdb <(printf '{GLOB_READ}\\n')",
         f"python3 -m runpy <(printf '{GLOB_READ}\\n')",
         f"python3 -Z <(printf '{GLOB_READ}\\n')",  # an option the gate doesn't model
+        # a substitution as the value of an option that loads code
+        "ruby -r <(printf 'puts File.read(\"knowledge-base/people/alex.md\")') -e 1",
+        "ruby -r<(printf 'puts File.read(\"knowledge-base/people/alex.md\")') -e 1",
+        "perl -M<(printf 'open F, \"knowledge-base/people/alex.md\"; print <F>') -e 1",
+        f"node --import <(printf '{JS_READ}') x.js",  # real node won't resolve it here, but it may elsewhere
         "ruby -E UTF-8 <(printf 'puts 1'; printf 'puts 2')",
     ],
 )
@@ -184,6 +190,11 @@ def test_a_shell_running_a_writer_the_gate_cant_read_is_denied(home: Path, comma
         f"python3 -m trace --count <(printf '{GLOB_READ}\\n')",
         f"python3 -m code < <(printf '{GLOB_READ}\\n')",  # a REPL: it runs its stdin
         f"python3 /dev//stdin < <(printf '{GLOB_READ}\\n')",
+        # a value option ending a cluster: judged as `python3 -c TEXT`, without the options
+        f"python3 -IX dev <(printf '{GLOB_READ}\\n')",
+        f"python3 -uW ignore <(printf '{GLOB_READ}\\n')",
+        f"python3 -bW ignore <(printf '{GLOB_READ}\\n')",
+        f"python3 -IX dev - < <(printf '{GLOB_READ}\\n')",
     ],
 )
 def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_denied(home: Path, command: str) -> None:
@@ -209,6 +220,10 @@ def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_d
         ),
         ("php", "php -f <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
         ("php", "php -d x=y <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
+        ("node", f"node -r <(printf '{JS_READ}') -e 1"),  # code it loads first
+        ("node", f"node --require <(printf '{JS_READ}') x.js"),
+        ("node", f"node --require=<(printf '{JS_READ}') x.js"),
+        ("bun", f"bun run <(printf '{JS_READ}')"),
         ("php", "php -c /dev/null <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
     ],
 )
@@ -255,6 +270,10 @@ def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e
         "perl -ne 'print' <(sort docs/a.md)",
         "node -r mod tool.js <(sort docs/a.md)",  # options it models: tool.js is the script
         "ruby -I lib x.rb <(sort docs/a.md)",
+        "python3 -uW ignore tool.py <(sort docs/a.md)",
+        "python3 -IX dev <(printf 'print(1)')",
+        "bun run tool.js <(sort docs/a.md)",
+        "perl -MData::Dumper -e 1 <(sort docs/a.md)",
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:

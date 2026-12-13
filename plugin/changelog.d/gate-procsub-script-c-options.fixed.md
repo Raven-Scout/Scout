@@ -14,7 +14,9 @@
     read with its slashes and `.` steps folded (`/dev/fd//63`, `/dev/./stdin`). An interpreter's options are read
     as far as the gate models them (all of Python's; each other's inline-program and a few plain flags), and past
     one it doesn't (`ruby -E UTF-8`, `node --title t`, `php -d x=y`, a script-running module such as `python3 -m
-    cProfile`), every substitution is judged as a script it may run. zsh's `=(…)` is now read as a process
+    cProfile`, or a value of one that loads code such as `node -r <(…)`), every substitution is judged as a
+    script it may run, as the inline program it decodes to without the interpreter's options (`python3 -c …`).
+    `bun run <(…)` is read as `deno run <(…)` is. zsh's `=(…)` is now read as a process
     substitution wherever it starts a word, and its `<<(…)` as `< <(…)` wherever it stands outside quotes.
   - A `-c` program behind options the gate miscounted: zsh's glued `-oNAME` (`zsh -oextendedglob -c …`),
     `-c -` and `-c --`, and clusters with an option value (`bash -euo pipefail -c …`). The gate now reads

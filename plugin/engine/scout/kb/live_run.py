@@ -11604,6 +11604,7 @@ _SAFE_FLAGS = {
 _INTERP_VALUES = {
     "ruby": ("-I", "-r", "-C", "-E", "--encoding"),
     "node": ("-r", "--require", "--import", "--loader", "--experimental-loader", "--title"),
+    "perl": ("-I", "-M", "-m"),
 }  # fmt: skip
 
 
@@ -11637,6 +11638,9 @@ def _interpreter_operands(interpreter: str, args: list[str]) -> tuple[int | None
         if args[:1] == ["run"] and (n == 1 or not args[1].startswith("-")):
             return (2, None) if n > 1 and args[1] == "--" else (1, None) if n > 1 else (n, None)
         return None, 0
+    if interpreter == "bun" and args[:1] == ["run"]:  # `bun run x.js`, `bun run <(…)`: as `bun x.js`
+        at, unmodelled = _interpreter_operands(interpreter, args[1:])
+        return (None if at is None else at + 1), (None if unmodelled is None else unmodelled + 1)
     lang = next((k for k in _INLINE_FLAGS if interpreter.startswith(k)), "node" if interpreter == "nodejs" else "")
     python = interpreter.startswith(("python", "pypy"))
     inline = False
@@ -11656,12 +11660,14 @@ def _interpreter_operands(interpreter: str, args: list[str]) -> tuple[int | None
                 i += 1
                 continue
             values = _INTERP_VALUES.get(lang, ())
-            if a in values:
+            if a in values and not (i + 1 < n and _may_name_fd(args[i + 1])):
                 i += 2  # `ruby -I lib`, `node -r mod`: the next word is its value
                 continue
-            if any(a.startswith(f"{v}=" if v.startswith("--") else v) for v in values):
+            if any(a.startswith(f"{v}=" if v.startswith("--") else v) for v in values) and not _may_name_fd(a):
                 i += 1  # `-Ilib`, `--require=mod`
                 continue
+            # Not one it models, or a value that may be a substitution (`node -r <(…)`, `--require=<(…)`): code
+            # the interpreter loads, so a script it runs.
             return None, i
         if a.startswith("--"):
             name, eq, _value = a.partition("=")
@@ -11694,22 +11700,14 @@ def _interpreter_operands(interpreter: str, args: list[str]) -> tuple[int | None
 
 def _inline_program_command(prefix: list[str], name: str, args: list[str], at: int, text: str) -> list[str]:
     """An interpreter's call with the script at ``args[at]`` (``len(args)``: none) given as an inline program
-    instead: ``python3 -u -c TEXT a``, ``perl -e TEXT``, ``deno eval TEXT``. What the gate judges a decoded script
-    as, so it gets the ``-c`` analysis."""
+    instead: ``python3 -c TEXT a``, ``perl -e TEXT``, ``deno eval TEXT``, with the script's own arguments after it.
+    What the gate judges a decoded script as, so it gets the ``-c`` analysis. Its options are dropped: they change
+    nothing about what the program reads, and an inline-program parser may misread them (``python3 -IX dev``, a
+    value that ends a cluster)."""
     if name == "deno":
         return [*prefix, "eval", text]
-    python = name.startswith(("python", "pypy"))
-    flag = "-c" if python else "-r" if name == "php" else "-e"
-    before: list[str] = []
-    skip = False
-    for a in args[:at]:  # its options, without what ends them (`--`) or names a module (`-m code`, `-mcode`)
-        if skip:
-            skip = False
-        elif a == "--" or (python and a.startswith("-m")):
-            skip = python and a == "-m"
-        else:
-            before.append(a)
-    return [*prefix, *before, flag, text, *args[at + 1 :]]
+    flag = "-c" if name.startswith(("python", "pypy")) else "-r" if name == "php" else "-e"
+    return [*prefix, flag, text, *args[at + 1 :]]
 
 
 def _may_name_fd(word: str) -> bool:
