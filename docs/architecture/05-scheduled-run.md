@@ -1,5 +1,11 @@
 # Dynamic view — one scheduled run
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 What happens between a launchd tick and the wrap-up DM for a weekday morning
 briefing. The same shape applies to consolidation, dreaming and research runs;
 the differences are the runner script, the brain file and which pre-session
