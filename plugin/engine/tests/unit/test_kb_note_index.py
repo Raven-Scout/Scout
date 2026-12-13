@@ -190,6 +190,47 @@ def test_edit_rename_and_delete_refresh_only_what_changed(vault: Path) -> None:
     assert "knowledge-base/notes/shared.md" not in paths | sources
 
 
+def test_rows_another_process_commits_during_a_refresh_are_checked_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process with an older view of the vault commits a note's old rows while this one
+    parses: they are compared again under the write lock, so no reader sees the old content."""
+    secret = "knowledge-base/notes/plans.md"
+    _write(vault, secret, "---\nvisibility: private\n---\n# Plans\n## Secret plans\n[[priya]]\n")
+    _reread(vault)
+    with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
+        old = {
+            t: con.execute(f"SELECT * FROM {t} WHERE {c} = ?", (secret,)).fetchall()
+            for t, c in (("notes", "path"), ("keys", "path"), ("links", "src"))
+        }
+    _write(vault, secret, "# Plans\nNothing secret now.\n")
+    os.utime(vault / secret, (SETTLED + 60, SETTLED + 60))
+    assert _reread(vault) == 1  # public now, and without the link
+
+    widgets = vault / "knowledge-base/projects/widgets/widgets.md"
+    _write(vault, "knowledge-base/projects/widgets/widgets.md", widgets.read_text() + "More.\n")
+    os.utime(widgets, (SETTLED + 120, SETTLED + 120))
+    real = note_index._parse
+
+    def stale_commit_meanwhile(path: Path, rel: str) -> Any:
+        if rel.endswith("widgets.md"):
+            with sqlite3.connect(note_index.index_path(vault.resolve())) as other:
+                for t, c in (("notes", "path"), ("keys", "path"), ("links", "src")):
+                    other.execute(f"DELETE FROM {t} WHERE {c} = ?", (secret,))
+                    marks = ",".join("?" * len(old[t][0]))
+                    other.executemany(f"INSERT INTO {t} VALUES ({marks})", old[t])
+        return real(path, rel)
+
+    monkeypatch.setattr(note_index, "_parse", stale_commit_meanwhile)
+    with timing.recording() as t:
+        rows = _indexed(vault, ELSEWHERE, "knowledge-base/people/priya.md")
+    assert t.counts["note_index_reread"] == 2  # widgets, and the note written meanwhile
+    assert secret not in {r["source"] for r in rows}
+    monkeypatch.setattr(note_index, "_parse", real)
+    assert rows == _uncached(vault, ELSEWHERE, "knowledge-base/people/priya.md")
+    _assert_parity(vault)
+
+
 def test_a_note_written_in_the_last_seconds_is_read_again_next_time(vault: Path) -> None:
     _reread(vault)
     _write(vault, "knowledge-base/notes/fresh.md", "# Fresh\n[[priya]]\n", settled=False)
@@ -298,6 +339,9 @@ def test_the_index_is_owner_only_and_never_written_through_a_symlink(vault: Path
     _indexed(vault, OWNER, "knowledge-base/people/priya.md")
     path = note_index.index_path(vault.resolve())
     assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)  # made before the rule, or by another umask
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    assert path.stat().st_mode & 0o777 == 0o600
     for p in path.parent.glob(note_index.FILENAME + "*"):
         p.unlink()
     elsewhere = tmp_path / "elsewhere.sqlite"
@@ -313,6 +357,57 @@ def test_an_unwritable_cache_folder_falls_back(vault: Path) -> None:
     (vault / ".scout-cache").write_text("a file where the folder should be", encoding="utf-8")
     assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
     assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_read_only_cache_folder_holding_an_index_falls_back(vault: Path, damaged: bool) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    folder = vault / ".scout-cache"
+    if damaged:  # a damaged file that can't be deleted to rebuild it
+        note_index.index_path(vault.resolve()).write_bytes(b"not a database at all " * 64)
+    for side in folder.glob(note_index.FILENAME + "-*"):
+        side.unlink()
+    want = _uncached(vault, OWNER, "knowledge-base/people/priya.md")
+    folder.chmod(0o555)
+    try:
+        assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+        assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md") == want
+        assert "Priya" in load_graph(vault, OWNER).entities
+    finally:
+        folder.chmod(0o755)
+    assert note_index.index_path(vault.resolve()).is_file()
+
+
+def test_a_damaged_index_that_cannot_be_deleted_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _indexed(vault, OWNER, "knowledge-base/people/priya.md")
+    path = note_index.index_path(vault.resolve())
+    for side in path.parent.glob(note_index.FILENAME + "-*"):
+        side.unlink()
+    path.write_bytes(b"not a database at all " * 64)
+    real_unlink = Path.unlink
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise PermissionError(13, "Permission denied", str(self))
+        real_unlink(self, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    assert FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md") == _uncached(
+        vault, OWNER, "knowledge-base/people/priya.md"
+    )
+    assert path.read_bytes().startswith(b"not a database")
+
+
+def test_any_other_error_in_the_index_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def odd(*args: Any) -> Any:
+        raise UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogates not allowed")
+
+    monkeypatch.setattr(note_index, "_backlinks", odd)
+    assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
+    rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
+    assert rows == _uncached(vault, OWNER, "knowledge-base/people/priya.md") and rows
 
 
 def test_a_placeholder_key_is_left_to_the_export(vault: Path) -> None:
@@ -409,6 +504,14 @@ def test_a_schema_or_policy_change_misses_the_snapshot(vault: Path) -> None:
     )
     graph, how = _load(vault)
     assert how == "loaded" and graph.entities["Widgets"]["_label"]["visibility"] == "private"
+
+
+def test_a_snapshot_built_by_other_engine_code_is_not_used(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _load(vault)
+    _load(vault)
+    assert _load(vault)[1] == "snapshot"
+    monkeypatch.setattr(note_index, "_engine_stamp", lambda: "an edited checkout")
+    assert _load(vault)[1] == "loaded"
 
 
 def test_a_narrowed_reader_never_uses_or_stores_a_snapshot(vault: Path) -> None:

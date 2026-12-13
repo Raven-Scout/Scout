@@ -39,6 +39,7 @@ at most :data:`BUSY_TIMEOUT_MS` for another before the call falls back to the un
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -108,15 +109,32 @@ def stat_key(st: os.stat_result) -> StatKey:
     return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
 
 
-def _busy(e: Exception) -> bool:
+_SQLITE_CORRUPT = 11
+_SQLITE_NOTADB = 26
+
+
+def _corrupt(e: Exception) -> bool:
+    """Whether SQLite says the file itself is damaged, as opposed to busy, read-only, full or unopenable.
+
+    Only damage is worth deleting the file for: other processes may hold it open, and an I/O or
+    permission error says nothing is wrong with what is in it.
+    """
+    code = getattr(e, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF in (_SQLITE_CORRUPT, _SQLITE_NOTADB)
     text = str(e).lower()
-    return "locked" in text or "busy" in text
+    return "malformed" in text or "not a database" in text
 
 
-def _remove(path: Path) -> None:
-    for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
-        with contextlib.suppress(FileNotFoundError):
-            p.unlink()
+def _remove(path: Path) -> bool:
+    """Delete the index and its -wal/-shm; False when one of them can't be deleted."""
+    try:
+        for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+            with contextlib.suppress(FileNotFoundError):
+                p.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -130,7 +148,10 @@ def _connect(path: Path) -> sqlite3.Connection:
     # Owner-only from the start (private notes' links and frontmatter); never through a symlink.
     # SQLite gives the -wal and -shm files the database's permissions.
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    os.close(fd)
+    try:
+        os.fchmod(fd, 0o600)  # an index made before this rule, or by another umask, is narrowed too
+    finally:
+        os.close(fd)
     con = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     try:
         con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
@@ -169,8 +190,9 @@ def _opened(vault: Path) -> Iterator[sqlite3.Connection]:
 def _with_index(vault: Path, what: str, run: Any) -> Any:
     """``run(connection)``, or None when the index can't answer.
 
-    A corrupt file (anything SQLite reports but a lock) is deleted and rebuilt once; a busy or
-    unwritable one, or a second failure, gives None, and the caller answers without the index.
+    A file SQLite reports damaged is deleted and rebuilt once. Anything else (busy, read-only,
+    unwritable, a second failure, any other error) gives None, and the caller answers without the
+    index: it is only ever a shortcut to the answer the uncached path gives.
     """
     import sqlite3
 
@@ -179,14 +201,11 @@ def _with_index(vault: Path, what: str, run: Any) -> Any:
         try:
             with timing.phase(what), _opened(vault) as con:
                 return run(con)
-        except Unavailable:
-            return None
         except sqlite3.DatabaseError as e:
-            if _busy(e) or rebuilt:
+            if rebuilt or not _corrupt(e) or not _remove(index_path(vault)):
                 return None
-            _remove(index_path(vault))
             rebuilt = True
-        except OSError:
+        except Exception:
             return None
 
 
@@ -211,31 +230,42 @@ def _parse(path: Path, rel: str) -> tuple[bool, set[str], set[str], list[tuple[i
     return True, path_keys_for_md(rel, names), stem_keys(rel), links
 
 
+def _differ(con: sqlite3.Connection, want: Mapping[str, StatKey]) -> tuple[list[str], list[str]]:
+    """``(changed, gone)``: notes whose stored stat key isn't ``want``'s, and stored notes not in it."""
+    stored = {row[0]: tuple(row[1:]) for row in con.execute("SELECT path, mtime_ns, ctime_ns, size, ino FROM notes")}
+    return [rel for rel, key in want.items() if stored.get(rel) != key], [rel for rel in stored if rel not in want]
+
+
 def _refresh(con: sqlite3.Connection, vault: Path, stats: Mapping[str, os.stat_result]) -> int:
     """Bring the rows in line with ``stats`` (every markdown note the walk listed); the number re-read.
 
-    Returns inside a transaction, so the caller's query reads the rows this call left: the write
-    transaction that applied the changes, else a read transaction. Changed notes are parsed before
-    the write lock is taken, so a writer holds it only to apply them and run the query.
+    Returns inside the transaction in which the rows were last compared with ``stats``, so the
+    caller's query reads rows that match them: another process may commit rows from an older view
+    of the vault at any moment outside it. With nothing to change that is a read transaction.
+    Otherwise changed notes are parsed before the write lock is taken (so a writer holds it only
+    to apply them and run the query), and compared again under it: a note another process wrote
+    meanwhile is parsed under the lock.
     """
-    stored = {row[0]: tuple(row[1:]) for row in con.execute("SELECT path, mtime_ns, ctime_ns, size, ino FROM notes")}
     want = {rel: stat_key(st) for rel, st in stats.items() if rel.endswith(".md")}
-    changed = [rel for rel, key in want.items() if stored.get(rel) != key]
-    gone = [rel for rel in stored if rel not in want]
+    con.execute("BEGIN")
+    changed, gone = _differ(con, want)
     if not changed and not gone:
-        con.execute("BEGIN")
         return 0
-    now = time.time_ns()
-    parsed = [(rel, want[rel], _parse(vault / rel, rel)) for rel in changed]
+    con.execute("COMMIT")
+    parsed = {rel: _parse(vault / rel, rel) for rel in changed}
     con.execute("BEGIN IMMEDIATE")
+    changed, gone = _differ(con, want)
+    now = time.time_ns()
     for rel in [*gone, *changed]:
         con.execute("DELETE FROM notes WHERE path = ?", (rel,))
         con.execute("DELETE FROM keys WHERE path = ?", (rel,))
         con.execute("DELETE FROM links WHERE src = ?", (rel,))
-    for rel, key, result in parsed:
+    for rel in changed:
+        result = parsed[rel] if rel in parsed else _parse(vault / rel, rel)
         if result is None:
             continue
         ok, keys, stems, links = result
+        key = want[rel]
         row_key = key if now - key[0] > RACY_WINDOW_NS else _UNSETTLED
         con.execute("INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?)", (rel, *row_key, int(ok)))
         con.executemany("INSERT INTO keys VALUES (?, ?, ?)", [(k, rel, int(k in stems)) for k in keys])
@@ -322,6 +352,19 @@ def backlinks(vault: Path, reader: str, rel: str) -> list[dict[str, Any]] | None
 # ----- graph snapshots --------------------------------------------------------------
 
 
+@functools.cache
+def _engine_stamp() -> str:
+    """The engine's own source files' stat keys, hashed: a checkout edited between releases (a
+    dev-managed install) never reads a graph built by other code under the same version."""
+    root = Path(__file__).resolve().parents[1]
+    keys = []
+    for path in sorted(root.rglob("*.py")):
+        with contextlib.suppress(OSError):
+            st = path.stat()
+            keys.append((path.relative_to(root).as_posix(), st.st_mtime_ns, st.st_size))
+    return hashlib.sha256(json.dumps(keys, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _graph_fingerprint(
     vault: Path,
     given: Path,
@@ -336,6 +379,7 @@ def _graph_fingerprint(
     material = [
         GRAPH_FORMAT,
         __version__,
+        _engine_stamp(),
         CLASSIFIER_VERSION,
         str(vault),
         str(given),
