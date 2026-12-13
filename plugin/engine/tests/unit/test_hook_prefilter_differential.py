@@ -132,6 +132,7 @@ _W = r"(^|[^A-Za-z0-9_.-]|\\[nt])"
 CASE_RULES = (
     _W + r"(xargs|parallel)([^A-Za-z0-9_.-]|$)",
     r"(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items",
+    _W + r"(cd|chdir|pushd|popd)( |\\[nt])+[-+]",  # the directory stack and $OLDPWD: `cd -`, `pushd +1`
     _W + r"scoutctl kb .*(xargs|while |mapfile|readarray)",
     r"(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb ",
     _W + r"(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)",
@@ -1586,6 +1587,17 @@ def test_the_old_filter_let_the_reviews_forms_through() -> None:
 def test_harmless_neighbours_stay_in_the_shell(world: World) -> None:
     # A grep goes to Python for its own reason now (GREP_REASON), whatever the expansions say.
     assert [c for c in NOT_EXPANSIONS if _judged(world, c) and not GREP_WORD.search(c)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_unplaced_folder_and_climbing_script_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """The forms kb-read-gate judges from a folder it can't place, or by where a script word climbs to: `cd -`
+    and the directory stack name no KB path, `$` or `/` (test_kb_read_gate_unplaced_folders.DENY)."""
+    from tests.unit.test_kb_read_gate_unplaced_folders import DENY
+
+    assert [c for c in DENY if not _judged(world, c, shell)] == []
+    for form in ("cd -; cat n.md", "cd - && cat n.md", "pushd +1; cat n.md", "popd -1; cat n.md", "cd +1"):
+        assert _judged(world, form, shell), form
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])

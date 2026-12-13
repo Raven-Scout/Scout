@@ -132,7 +132,6 @@ _OCTAL = r"\143\141\164\040\156\056\155\144\040\076\046\062\n"
         "pushd knowledge-base/projects; pushd ../../docs; eval 'popd; cat n.md'",
         "f() { cd -; cat n.md; }; cd knowledge-base/projects; cd ../../docs; f",
         "f() { popd; cat n.md; }; pushd knowledge-base/projects; pushd ../../docs; f",
-        "cd knowledge-base/projects; cd ../../docs; sh -c 'cd -; cat n.md'",
     ],
 )
 def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> None:
@@ -180,6 +179,8 @@ def test_a_piped_shell_that_reads_the_kb_is_denied(home: Path, command: str) -> 
         'cd "$(git rev-parse --show-toplevel)" && x=$(cat docs/a.md)',
         "cd docs; cd ..; x=$(cd -; cat a.md)",
         "pushd docs; x=$(cat a.md); popd",
+        # a child shell's `cd -` stays where it starts (zsh's $OLDPWD is its own folder; bash's is unset)
+        "cd knowledge-base/projects; cd ../../docs; sh -c 'cd -; cat n.md'",
     ],
 )
 def test_a_harmless_pipe_is_allowed(home: Path, command: str) -> None:
