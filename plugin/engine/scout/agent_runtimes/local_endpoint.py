@@ -74,6 +74,9 @@ def session_env(endpoint: str, model: str, *, context_tokens: int | None = None)
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
             "ANTHROPIC_SMALL_FAST_MODEL": model,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            # Tools load up front. Loading one on demand answers with a ``tool_reference`` content part,
+            # which a local server's chat template has no rendering for (llama.cpp: HTTP 500).
+            "ENABLE_TOOL_SEARCH": "false",
         }
     )
     if context_tokens is not None:

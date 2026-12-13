@@ -202,6 +202,7 @@ def test_the_launch_is_claude_codes_without_the_cap_pointed_at_the_server(vault:
     assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536"
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "0" and env["NO_PROXY"] == "*" and env["HTTPS_PROXY"] == ""
     assert env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"  # live_run reads the argv from ps
+    assert env["ENABLE_TOOL_SEARCH"] == "false"  # a local server can't render a tool loaded on demand
 
 
 def test_the_probe_and_the_launch_use_the_same_permission_flags() -> None:
