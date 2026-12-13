@@ -541,8 +541,10 @@ def test_a_kept_answer_never_goes_to_a_retry_after_the_owner_narrowed_the_view(
     _until(lambda: any("kept for its retry" in line for line in lines))
     server.call_timeout = ms.CALL_TIMEOUT_S
     again = tool(server, "related", "duet", name="priya")["structuredContent"]
-    assert again["reader"] == "elsewhere"  # built afresh for the view duet has now
-    assert runs == ["priya", "priya"]
+    # Never the kept answer: duet is still listed in the committed config, so the live config dropping it
+    # refuses it (never reads it as elsewhere), and nothing runs for the retry.
+    assert again["reader"] is None and again["error"]["kind"] == "view_unavailable"
+    assert runs == ["priya"]
 
 
 def test_a_call_after_the_policy_changed_doesnt_join_a_run_under_the_old_one(

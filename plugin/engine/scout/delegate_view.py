@@ -15,9 +15,13 @@ served, :data:`~scout.delegate_mirror.DELEGATE_DROPPED_KEYS`). Uncommitted text 
 holds commits only, and so does the view.
 
 A view is rebuilt when anything the plan reads changes (:func:`_key`): ``HEAD``, the live ``scout-config.yaml``,
-the owner's trust grants, the shared-reads ledger, the engine. Files unchanged since the last view are
-hard-linked from it, and its privacy index carried over, so a new commit costs one plan and the changed files.
-A view's folder holds a ``.git`` file pointing nowhere: git run in it finds no repository, never the vault's.
+the owner's trust grants, the shared-reads ledger, the code. The key and the plan read one snapshot of the live
+config and the grants (:func:`_snapshot`), so a grant or an edit landing mid-build can't leave a view built under
+one policy kept under another's key. Files unchanged since the last view are hard-linked from it, and their
+privacy-index entries carried over (re-keyed to the link's own stat), so a new commit costs one plan and the
+changed files. A view's folder holds a ``.git`` file pointing nowhere: git run in it finds no repository, never
+the vault's. A symlink is written to its normalised target, never its committed text, so it can't climb out of
+the view through another link.
 
 Who reads through a view (:func:`view_reader`): a ``delegate:<id>`` reader the live policy lists, reading a
 vault (not a mirror clone or a view, which already hold only its view). Not the owner's own agent (``profile:
@@ -25,17 +29,23 @@ owner`` with the owner's grant): it reads the vault live by design, local-only p
 ever holds. Every other reader (owner, autonomous, ``elsewhere``) reads the vault as before.
 
 A view that can't be built (the committed ``scout-config.yaml`` doesn't list the delegate, a broken overlay, an
-unreadable shared-reads ledger, a vault with no commits) is :class:`ViewError`: the read is refused, never
-served from the working tree.
+unreadable shared-reads ledger, a vault with no commits, a folder that can't be written) is :class:`ViewError`:
+the read is refused, never served from the working tree.
+
+An agent that may be a delegate is never read as ``elsewhere`` instead (:func:`held_as_delegate`): when the
+config committed at ``HEAD`` lists it but the live one doesn't (unparseable, ``privacy:`` renamed, the entry
+dropped), its reads are refused too.
 """
 
 from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import time
@@ -43,6 +53,10 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scout.kb.privacy import Policy
 
 VIEWS_DIR = "scout-delegate-views"  # under the vault's git directory: never walked, never committed or pushed
 MARKER = ".scout-delegate-view.json"  # in a finished view: what it was built from, and its files
@@ -106,6 +120,23 @@ def view_for(vault: Path, reader: str) -> View | None:
     return None if delegate is None else view(vault, delegate)
 
 
+def held_as_delegate(vault: Path, delegate: str) -> bool:
+    """Whether the ``scout-config.yaml`` committed at ``vault``'s ``HEAD`` lists ``delegate``. False when there
+    is no such commit or file: then only the live config can say."""
+    from scout import paths
+    from scout.kb.privacy import policy_from_config_text
+
+    proc = subprocess.run(
+        ["git", "-C", str(vault), "cat-file", "blob", f"HEAD:{paths.VAULT_MARKER}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    committed = policy_from_config_text(proc.stdout.decode("utf-8", errors="replace"))
+    return committed.delegate(f"delegate:{delegate}") is not None
+
+
 # ----- building ----------------------------------------------------------------------------------
 
 
@@ -118,22 +149,54 @@ def _git_dir(vault: Path) -> Path:
     return Path(proc.stdout.strip())
 
 
-def _key(vault: Path, delegate: str, head: str) -> str:
-    """Everything the plan of ``head`` reads besides ``head``'s own tree: equal keys, equal views."""
-    import scout
+def _snapshot(vault: Path) -> tuple[bytes | None, Policy]:
+    """The live ``scout-config.yaml`` and the policy read from those very bytes, with the owner's grants as they
+    are now: :func:`_key` and the plan both use this one read (:func:`scout.kb.privacy.load_policy`'s rules)."""
     from scout import paths
-    from scout.delegate_mirror import _matcher_source
+    from scout.kb.privacy import load_policy, policy_from_config_text, with_owner_grants
+
+    try:
+        data = paths.config_path(vault).read_bytes()
+    except FileNotFoundError:
+        return None, load_policy(None)
+    except OSError:
+        return b"", load_policy(None)  # unreadable: the engine default, which lists no delegate
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, load_policy(None)
+    return data, with_owner_grants(policy_from_config_text(text), vault)
+
+
+@functools.cache
+def _code() -> str:
+    """A hash of the code a view depends on beyond the scan's (``_matcher_source``): a dev checkout changes it
+    without a version bump, and a view made by other code must not be reused."""
+    from scout import delegate_mirror, repo_sync
+    from scout.kb import lint_config, read
+
+    h = hashlib.sha256(delegate_mirror._matcher_source().encode())
+    for module in (delegate_mirror, repo_sync, lint_config, read):
+        with contextlib.suppress(OSError, TypeError):
+            h.update(Path(str(module.__file__)).read_bytes())
+    with contextlib.suppress(OSError):
+        h.update(Path(__file__).read_bytes())
+    return h.hexdigest()
+
+
+def _key(vault: Path, delegate: str, head: str, config: bytes | None, policy: Policy) -> str:
+    """Everything the plan of ``head`` reads besides ``head``'s own tree: equal keys, equal views. ``config`` and
+    ``policy`` are one :func:`_snapshot`, the one the plan is then built under."""
+    import scout
     from scout.kb import outbound
-    from scout.kb.privacy import load_policy
     from scout.kb.read import policy_hash
 
     h = hashlib.sha256()
-    h.update(json.dumps([SCHEMA_VERSION, scout.__version__, _matcher_source(), delegate, head]).encode())
-    try:
-        h.update(b"c\0" + paths.config_path(vault).read_bytes())
-    except OSError:
-        h.update(b"c\0-")
-    h.update(f"\np\0{policy_hash(load_policy(vault))}\n".encode())  # the trust grants are in it
+    h.update(json.dumps([SCHEMA_VERSION, scout.__version__, _code(), delegate, head]).encode())
+    h.update(b"c\0-" if config is None else b"c\0" + config)
+    # The owner's grants aren't in the policy's JSON (DelegateRule.trusted), so not in its hash: key them apart.
+    trusted = sorted(d.id for d in policy.delegates if d.trusted)
+    h.update(f"\np\0{policy_hash(policy)}\nt\0{','.join(trusted)}\n".encode())
     ledger = vault / outbound.LEDGER_DIR
     with contextlib.suppress(OSError):
         for f in sorted(ledger.iterdir()):
@@ -166,26 +229,34 @@ def _locked(base: Path) -> Iterator[None]:
 
 def view(vault: Path, delegate: str) -> View:
     """``delegate``'s view of ``vault``'s ``HEAD``: the finished one when nothing it depends on changed, else a
-    new one built from :func:`scout.delegate_mirror.plan`."""
+    new one built from :func:`scout.delegate_mirror.plan`. :class:`ViewError` when it can't be: a folder that
+    can't be written included, never an ``OSError``."""
     from scout.delegate_mirror import _head
     from scout.repo_sync import RepoSyncError
 
-    base = _git_dir(vault) / VIEWS_DIR / delegate
     try:
-        head = _head(vault)
-    except RepoSyncError as e:
-        raise ViewError(e.code, str(e.message).removeprefix("refused: ")) from e
-    key = _key(vault, delegate, head)
-    folder = base / f"{head[:12]}-{key[:16]}"
-    done = _finished(folder, key)
-    if done is not None:
+        base = _git_dir(vault) / VIEWS_DIR / delegate
+        try:
+            head = _head(vault)
+        except RepoSyncError as e:
+            raise ViewError(e.code, str(e.message).removeprefix("refused: ")) from e
+        config, policy = _snapshot(vault)
+        key = _key(vault, delegate, head, config, policy)
+        folder = base / f"{head[:12]}-{key[:16]}"
+        done = _finished(folder, key)
+        if done is not None:
+            return done
+        with _locked(base):
+            done = _finished(folder, key)  # another call built it while this one waited
+            carried: Carried | None = None
+            if done is None:
+                done, carried = _build(vault, delegate, head, key, base, folder, policy)
+            _prune(base, keep=folder)
+            if carried is not None:  # after the prune: unlinking the old views' copies changed the files' ctime too
+                _rekey(folder, carried)
         return done
-    with _locked(base):
-        done = _finished(folder, key)  # another call built it while this one waited
-        if done is None:
-            done = _build(vault, delegate, head, key, base, folder)
-        _prune(base, keep=folder)
-    return done
+    except OSError as e:
+        raise ViewError("view_unwritable", f"the delegate's view couldn't be written: {e.strerror or e}") from e
 
 
 def _previous(base: Path) -> tuple[Path, dict[str, str]] | None:
@@ -205,34 +276,44 @@ def _previous(base: Path) -> tuple[Path, dict[str, str]] | None:
     return None if best is None else (best[1], best[2])
 
 
-def _build(vault: Path, delegate: str, head: str, key: str, base: Path, folder: Path) -> View:
+Carried = tuple[str, dict[str, dict[str, Any]]]  # a privacy index's policy hash, and its entries for the linked files
+
+
+def _build(
+    vault: Path, delegate: str, head: str, key: str, base: Path, folder: Path, policy: Policy
+) -> tuple[View, Carried | None]:
+    """The view, and the last view's privacy-index entries of the files it hard-linked from that one
+    (:func:`_rekey` writes them once the old views are pruned)."""
     from scout import delegate_mirror as dm
-    from scout.kb.read import INDEX_FILENAME
     from scout.repo_sync import POLICY_PATH, RepoSyncError
 
     blobs = dm.BlobReader(vault)
     tmp = base / f".build-{uuid.uuid4().hex}"
     try:
-        try:
-            the_plan = dm.plan(vault, head, delegate, blobs, memo=dm.ScanMemo.load(vault, delegate))[0]
+        try:  # under the snapshot the key was made from: never a policy loaded again in between
+            the_plan = dm.plan(vault, head, delegate, blobs, memo=dm.ScanMemo.load(vault, delegate), live=policy)[0]
         except RepoSyncError as e:
             raise ViewError(e.code, str(e.message).removeprefix("refused: ")) from e
         prev = _previous(base)
         tmp.mkdir(parents=True)
         (tmp / ".git").write_text("gitdir: .no-repository\n", encoding="utf-8")  # git here finds no repository
         files: dict[str, str] = {}
+        linked: set[str] = set()
         for f in the_plan.files:
             dest = tmp / f.path
             dest.parent.mkdir(parents=True, exist_ok=True)
             data = f.data if f.data is not None else blobs.read(f.sha)
             if f.mode == dm.SYMLINK_MODE:
-                os.symlink(data.decode("utf-8"), dest)
+                target = _link_text(f.path, data)
+                if target is not None:
+                    os.symlink(target, dest)
                 continue
             digest = hashlib.sha256(data).hexdigest()
             files[f.path] = digest
             if prev is not None and prev[1].get(f.path) == digest:
                 with contextlib.suppress(OSError):
                     os.link(prev[0] / f.path, dest)
+                    linked.add(f.path)
                     continue
             dest.write_bytes(data)
             if f.mode == "100755":
@@ -243,12 +324,7 @@ def _build(vault: Path, delegate: str, head: str, key: str, base: Path, folder: 
         for rel, data in generated.items():
             (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
             (tmp / rel).write_bytes(data)
-        if prev is not None:  # the privacy index: entries of hard-linked files stay good (same inode and times)
-            index = prev[0] / ".scout-cache" / INDEX_FILENAME
-            if index.is_file():
-                (tmp / ".scout-cache").mkdir(exist_ok=True)
-                with contextlib.suppress(OSError):
-                    shutil.copy2(index, tmp / ".scout-cache" / INDEX_FILENAME)
+        carried = _carried(prev[0], linked) if prev is not None and linked else None
         marker = {"schema_version": SCHEMA_VERSION, "key": key, "head": head, "files": files}
         (tmp / MARKER).write_text(json.dumps(marker, sort_keys=True), encoding="utf-8")
         try:
@@ -258,11 +334,48 @@ def _build(vault: Path, delegate: str, head: str, key: str, base: Path, folder: 
         built = _finished(folder, key)
         if built is None:  # pragma: no cover - just written
             raise ViewError("view_unwritable", "the delegate's view couldn't be written")
-        return built
+        return built, carried
     finally:
         blobs.close()
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _link_text(rel: str, target: bytes) -> str | None:
+    """What a view writes for the symlink at ``rel``: its target normalised from the link's own folder (the plan
+    kept it only when that is a mirrored folder), never its committed text, whose ``..`` could pass through
+    another link and out of the view. None for a target that leaves the view."""
+    name = target.decode("utf-8", errors="replace")
+    if name.startswith("/"):
+        return None
+    folder = posixpath.dirname(rel)
+    resolved = posixpath.normpath(posixpath.join(folder, name))
+    if resolved in (".", "..") or resolved.startswith("../"):
+        return None
+    return posixpath.relpath(resolved, folder or ".")
+
+
+def _carried(prev: Path, linked: set[str]) -> Carried | None:
+    """``prev``'s privacy-index entries of the files hard-linked from it: the same text, so the same facts."""
+    from scout.kb.read import INDEX_FILENAME, _read_index
+
+    policy, entries = _read_index(prev / ".scout-cache" / INDEX_FILENAME)
+    kept = {rel: entry for rel, entry in entries.items() if rel in linked and isinstance(entry, dict)}
+    return None if policy is None or not kept else (policy, kept)
+
+
+def _rekey(folder: Path, carried: Carried) -> None:
+    """Write ``carried`` as ``folder``'s privacy index, each entry keyed to its file's stat now: linking (and
+    pruning the views that shared the file) changed its ctime, which the index key holds. Best effort."""
+    from scout.kb.read import INDEX_FILENAME, _stat_key, _write_index
+
+    policy, entries = carried
+    files: dict[str, Any] = {}
+    for rel, entry in entries.items():
+        with contextlib.suppress(OSError):
+            files[rel] = {**entry, "key": _stat_key(os.stat(folder / rel))}
+    if files:
+        _write_index(folder / ".scout-cache" / INDEX_FILENAME, policy, files)
 
 
 def _prune(base: Path, keep: Path) -> None:

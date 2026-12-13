@@ -207,12 +207,17 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 WITHHELD_SUBJECT = "(subject withheld)"
 
 
-def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]:
+def delta(
+    vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None
+) -> list[Commit]:
     """The vault's commits since ``since`` that touch a path ``reader`` may see, labelled (module docstring).
+
+    ``shown``: list only these paths besides (a delegate's view, :mod:`scout.delegate_view`); a commit that
+    touched another has its subject withheld, as one that touched a hidden path does.
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
-    return list(iter_delta(vault, reader, since, with_diff))
+    return list(iter_delta(vault, reader, since, with_diff, shown=shown))
 
 
 class DeltaWalk:
@@ -235,7 +240,15 @@ class DeltaWalk:
             close()
 
 
-def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_commits: int | None = None) -> DeltaWalk:
+def iter_delta(
+    vault: Path,
+    reader: str,
+    since: str,
+    with_diff: bool,
+    *,
+    max_commits: int | None = None,
+    shown: frozenset[str] | None = None,
+) -> DeltaWalk:
     """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
     stops there, and the older commits are never labelled. ``max_commits`` caps how many commits are
     walked at all (``DeltaWalk.capped`` says when it cut some off).
@@ -253,10 +266,12 @@ def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_com
         commits = commits[:max_commits]
     if not commits:
         return DeltaWalk(iter(()), capped)
-    return DeltaWalk(_labelled(root, reader, commits, with_diff), capped)
+    return DeltaWalk(_labelled(root, reader, commits, with_diff, shown), capped)
 
 
-def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool) -> Iterator[Commit]:
+def _labelled(
+    root: Path, reader: str, commits: list[LogCommit], with_diff: bool, shown: frozenset[str] | None = None
+) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
     with BlobHeads(root) as heads:
@@ -273,11 +288,15 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
                     continue
                 commit = replace(commit, parent=parent)
             touched = _paths(labeller, commit, commit_changes(root, commit))
-            paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
+            paths = [
+                (p, label)
+                for p, label in touched
+                if visible_to(label, reader, labeller.policy) and (shown is None or p in shown)
+            ]
             if not paths:
                 continue
-            shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
-            subject = commit.subject if shown else WITHHELD_SUBJECT
+            whole = len(paths) == len(touched) and subjects.may_show(commit.subject)
+            subject = commit.subject if whole else WITHHELD_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
             yield Commit(
                 sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
@@ -334,8 +353,8 @@ def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
     return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)
 
 
-def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:
-    commits = delta(vault, reader, since, with_diff)
+def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None) -> Output:
+    commits = delta(vault, reader, since, with_diff, shown=shown)
     lines: list[str] = []
     labels: dict[str, Label] = {}
     for c in commits:

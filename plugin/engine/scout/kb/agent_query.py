@@ -141,15 +141,30 @@ def agent_id(flag: str | None, env: Mapping[str, str]) -> str:
     return value.lower()
 
 
-def reader_for(agent: str, vault: Path, env: Mapping[str, str]) -> str:
+def reader_for(agent: str, vault: Path, env: Mapping[str, str], *, known_delegate: bool = False) -> str:
     """The reader ``agent``'s query runs as (module docstring). ``QueryError`` (3) when the ambient
-    reader can't be narrowed to it."""
+    reader can't be narrowed to it.
+
+    An agent the live policy doesn't list reads as ``elsewhere`` only when nothing says it is a delegate: not
+    the config committed at ``HEAD`` (the live one may be unparseable, have ``privacy:`` renamed or the entry
+    dropped) and not the caller (``known_delegate``: the server holds its inbox clone). Else it is refused
+    (``view_unavailable``), as its view would be: ``elsewhere`` reads the working tree, which no delegate may.
+    """
     import typer
+
+    from scout.delegate_view import held_as_delegate
 
     base = resolve_reader(None, env)
     if delegate_id(base) == agent:  # an adapter pinned this agent already
         return base
     listed = load_policy(vault).delegate(f"delegate:{agent}") is not None
+    if not listed and (known_delegate or held_as_delegate(vault, agent)):
+        raise QueryError(
+            "view_unavailable",
+            f"Scout can't show {agent} the vault as its mirror would: the live scout-config.yaml doesn't list it "
+            "as a delegate, but its committed version or this server does",
+            3,
+        )
     wanted = f"delegate:{agent}" if listed else ELSEWHERE_READER
     try:
         return resolve_reader(wanted, env)
@@ -278,6 +293,29 @@ def _read_text(vault: Path, reader: str, rel: str) -> tuple[Label, str]:
     except UsageError as e:
         raise QueryError("bad_path", str(e), 2) from e
     return label, data.decode("utf-8", errors="replace")
+
+
+def committed_text(vault: Path, reader: str, rel: str) -> str:
+    """The note a proposed edit to ``rel`` is checked against. For a delegate reading through its view: the note
+    as committed at the view's ``HEAD``, whole, and refused like a read (``denied``) unless the view holds it, so
+    nothing the owner hasn't committed changes the answer. For any other reader: the vault's note."""
+    import subprocess
+
+    from scout.delegate_view import ViewError, view_for
+
+    try:
+        view = view_for(vault, reader)
+    except ViewError as e:
+        raise _unavailable(e) from e
+    if view is None:
+        return _read_text(vault, reader, rel)[1]
+    label, _shown = _read_text(view.root, reader, rel)
+    proc = subprocess.run(
+        ["git", "-C", str(vault), "cat-file", "blob", f"{view.head}:{label.path}"], capture_output=True, check=False
+    )
+    if proc.returncode != 0:
+        raise QueryError("denied", "Scout can't share that note with this agent", 3)
+    return proc.stdout.decode("utf-8", errors="replace")
 
 
 def _unavailable(e: Exception) -> QueryError:

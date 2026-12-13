@@ -27,6 +27,8 @@ from scout import mcp_server as ms
 from scout import repo_sync as rs
 from scout.cli import app
 from scout.kb import agent_query as aq
+from scout.kb import delegate_trust
+from scout.kb import read as read_mod
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.outbound import clear_cache
 from scout.scripts import privacy_migrate
@@ -292,19 +294,24 @@ def test_an_unchanged_file_is_linked_from_the_last_view_and_old_views_go(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dv, "KEEP", 1)
+    monkeypatch.setattr(read_mod, "_RACY_WINDOW_NS", 0)  # the view's files are seconds old: index them anyway
     first = dv.root_for(vault, "delegate:gemini")
     inode = (first / WIDGET).stat().st_ino
     stale = first.parent / ".build-left-by-a-dead-build"
     stale.mkdir()
     os.utime(stale, (0, 0))
-    (first / ".scout-cache").mkdir(exist_ok=True)
-    (first / ".scout-cache" / "privacy-index.json").write_text('{"kept": true}', encoding="utf-8")
+    env = {"SCOUT_READER": "delegate:gemini"}
+    assert runner.invoke(app, ["kb", "files", "--repo", str(vault)], env=env).exit_code == 0  # writes the index
+    assert WIDGET in json.loads((first / ".scout-cache" / read_mod.INDEX_FILENAME).read_text("utf-8"))["files"]
     git(vault, "add", "-A")
     git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "commit the draft")
     second = dv.root_for(vault, "delegate:gemini")
     assert (second / WIDGET).stat().st_ino == inode  # the same text: hard-linked from the last view
     assert not first.exists()  # KEEP is 1
-    assert (second / ".scout-cache" / "privacy-index.json").read_text(encoding="utf-8") == '{"kept": true}'
+    # Linking bumps the file's ctime: the carried-over entry is re-keyed to the new stat, so it is a hit.
+    index = json.loads((second / ".scout-cache" / read_mod.INDEX_FILENAME).read_text(encoding="utf-8"))
+    assert index["files"][WIDGET]["key"] == read_mod._stat_key((second / WIDGET).stat())
+    assert PLAN not in index["files"]  # its text changed: its entry isn't carried over
     (vault / "inbox.md").write_text("changed\n", encoding="utf-8")
     git(vault, "add", "-A")
     git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "again")
@@ -334,3 +341,160 @@ def test_a_reader_that_isnt_a_plain_delegate_reads_the_vault(vault: Path) -> Non
         assert dv.root_for(vault, reader) == vault
     view = dv.root_for(vault, "delegate:gemini")
     assert dv.root_for(view, "delegate:gemini") == view  # a view (or a mirror clone) is read as it is
+
+
+# ----- every other kb command a delegate runs -------------------------------------------------------
+
+GEMINI = {"SCOUT_READER": "delegate:gemini"}
+
+
+def kb(vault: Path, *args: str) -> Any:
+    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=GEMINI)
+
+
+def test_ranked_search_as_a_delegate_serves_the_mirror(vault: Path) -> None:
+    for words in ("DRAFTONLY", "Sammy", "vendor contract"):
+        for extra in ((), ("--project", "widget")):
+            out = kb(vault, "search", words, "--ranked", "--json", *extra)
+            assert out.exit_code == 0, out.output
+            paths = {r["path"] for r in json.loads(out.stdout)}
+            assert UNCOMMITTED not in paths and PLAN not in paths, (words, extra, out.stdout)
+    hit = kb(vault, "search", "Kickoff", "--ranked", "--json")
+    assert PLAN in {r["path"] for r in json.loads(hit.stdout)}
+
+
+def test_graph_commands_as_a_delegate_read_the_mirror(vault: Path) -> None:
+    related = kb(vault, "related", "priya", "--json")
+    assert related.exit_code == 0, related.output
+    assert "launch-plan" not in related.stdout  # the relationship isn't committed
+    entity = kb(vault, "entity", "launch-plan", "--json")
+    assert entity.exit_code == 0, entity.output
+    assert "subject" not in entity.stdout and DRAFT not in entity.stdout
+    backlinks = kb(vault, "backlinks", PRIYA, "--json")
+    assert backlinks.exit_code == 0, backlinks.output
+    assert PLAN not in backlinks.stdout  # the committed note links to priya only in subject:, which goes
+
+
+def test_delta_as_a_delegate_lists_only_mirrored_paths_and_no_diff(vault: Path) -> None:
+    listed = kb(vault, "delta", "--since", "1d", "--json")
+    assert listed.exit_code == 0, listed.output
+    view = set(mirrored(vault, "gemini"))
+    for commit in json.loads(listed.stdout):
+        assert {p["path"] for p in commit["paths"]} <= view
+    diff = kb(vault, "delta", "--since", "1d", "--diff")
+    assert diff.exit_code == 2 and "Sammy" not in diff.output and "subject:" not in diff.output
+    owner = runner.invoke(app, ["kb", "delta", "--since", "1d", "--diff", "--repo", str(vault)], env={})
+    assert owner.exit_code == 0 and "Sammy" in owner.stdout
+
+
+def test_classify_as_a_delegate_answers_from_the_mirror(vault: Path) -> None:
+    uncommitted = kb(vault, "classify", UNCOMMITTED, "--json")
+    missing = kb(vault, "classify", "knowledge-base/topics/launch/no-such-note.md", "--json")
+    assert json.loads(uncommitted.stdout) == [{"path": UNCOMMITTED, "denied": True}]
+    assert json.loads(missing.stdout)[0]["denied"] is True
+    shown = kb(vault, "classify", PLAN, "--json")
+    assert json.loads(shown.stdout)[0]["path"] == PLAN
+
+
+# ----- the view's key: one snapshot of the policy and the owner's grants ----------------------------
+
+OWNER_PROFILE = "    me:\n      profile: owner\n"
+SAM = "knowledge-base/people/sam.md"
+
+
+def _with_owner_profile(vault: Path) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + OWNER_PROFILE, encoding="utf-8")
+    git(vault, "add", "scout-config.yaml")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "an owner-profile delegate")
+
+
+def test_a_grant_landing_mid_build_never_widens_a_view_kept_for_later(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_owner_profile(vault)
+    real_plan = dm.plan
+
+    def granted_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        delegate_trust.grant(vault, "me", {})  # the owner trusts it between the key and the plan
+        return real_plan(*args, **kwargs)
+
+    monkeypatch.setattr(dm, "plan", granted_meanwhile)
+    built = dv.root_for(vault, "delegate:me")
+    monkeypatch.setattr(dm, "plan", real_plan)
+    assert not (built / SAM).exists()  # built under the untrusted snapshot the key was made from
+    delegate_trust.revoke(vault, "me", {})
+    again = dv.root_for(vault, "delegate:me")
+    assert again == built and not (again / SAM).exists()
+
+
+def test_a_trust_grant_changes_the_views_key(vault: Path) -> None:
+    _with_owner_profile(vault)
+    head = dm._head(vault)
+    before = dv._key(vault, "me", head, *dv._snapshot(vault))
+    delegate_trust.grant(vault, "me", {})
+    assert dv._key(vault, "me", head, *dv._snapshot(vault)) != before
+
+
+# ----- a delegate's token never falls back to the elsewhere reader ----------------------------------
+
+
+def _unparseable(text: str) -> str:
+    return text + "privacy: [this is not\n"
+
+
+def _renamed(text: str) -> str:
+    return text.replace("privacy:", "privacy_old:")
+
+
+def _dropped(text: str) -> str:
+    return text.replace("    gemini: {}\n", "")
+
+
+@pytest.mark.parametrize("change", [_unparseable, _renamed, _dropped])
+def test_a_live_config_that_no_longer_lists_a_committed_delegate_refuses_it(vault: Path, change: Any) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text(change(config.read_text(encoding="utf-8")), encoding="utf-8")
+    out = tool(server(vault), "get", "gemini", ref=PLAN)
+    assert out["ok"] is False and out["error"]["kind"] == "view_unavailable", out
+    assert out["reader"] != "elsewhere" and DRAFT not in json.dumps(out)
+    result = runner.invoke(app, ["query", "get", PLAN, "--as", "gemini", "--repo", str(vault)])
+    assert result.exit_code == 3, result.output
+    assert DRAFT not in result.output
+
+
+def test_an_agent_with_an_inbox_on_the_server_is_never_read_as_elsewhere(vault: Path, tmp_path: Path) -> None:
+    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {}, inboxes={"antigravity": tmp_path})
+    out = tool(srv, "get", "antigravity", ref=PLAN)
+    assert out["ok"] is False and out["error"]["kind"] == "view_unavailable", out
+    assert DRAFT not in json.dumps(out)
+
+
+# ----- building the view ------------------------------------------------------------------------------
+
+
+def test_a_view_writes_symlinks_by_their_normalised_target(vault: Path) -> None:
+    folder = vault / PLAN.rsplit("/", 1)[0]
+    os.symlink("../..", folder / "up")  # knowledge-base/
+    os.symlink("up/../../..", folder / "chained")  # knowledge-base/ as written, but up/ is a link
+    git(vault, "add", "-A")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "links")
+    root = dv.root_for(vault, "delegate:gemini").resolve()
+    for name in ("up", "chained"):
+        link = root / PLAN.rsplit("/", 1)[0] / name
+        if link.is_symlink():
+            assert Path(os.path.realpath(link)).is_relative_to(root), (name, os.readlink(link))
+
+
+def test_a_view_that_cant_be_written_is_refused_not_a_traceback(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unwritable(*_args: Any) -> Any:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(dv, "_build", unwritable)
+    with pytest.raises(dv.ViewError) as raised:
+        dv.root_for(vault, "delegate:gemini")
+    assert raised.value.code == "view_unwritable"
+    out = tool(server(vault), "get", "gemini", ref=PLAN)
+    assert out["ok"] is False and out["error"]["kind"] == "view_unavailable"
+    read = kb(vault, "read", PLAN, "--json")
+    assert read.exit_code == 3, read.output

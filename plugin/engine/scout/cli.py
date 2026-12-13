@@ -1717,7 +1717,7 @@ def kb_policy(
         ]
         return Output(data=data, lines=lines)
 
-    _kb_run(args, reader, repo, as_json, body)
+    _kb_run(args, reader, repo, as_json, body, live=True)  # configuration, not notes
 
 
 # ----- Shared Areas (Agnes #6090 §4, slice S1a): logic in scout/kb/share.py -------
@@ -1977,7 +1977,7 @@ def kb_shares(
         lines += share_stops.still_served_lines(served, granted)
         return Output(data=data, lines=lines)
 
-    _kb_run(args, reader, repo, as_json, body)
+    _kb_run(args, reader, repo, as_json, body, live=True)  # full readers only: a delegate is denied
 
 
 def _ceiling_line(entry: dict[str, object]) -> str:
@@ -2040,7 +2040,7 @@ def _kb_run(
     body: Callable[[str, Path], object],
     kb_root: str | None = None,
     pinned: bool = False,
-    served: bool = False,
+    live: bool = False,
 ) -> None:
     """Resolve the reader and vault, run ``body(reader, vault)`` (a ``scout.kb.read.Output``), print.
 
@@ -2048,8 +2048,12 @@ def _kb_run(
     too: a refused ``--reader``, a missing argument, a bad pattern or path
     (exit 2), a KB error, each with ``paths_returned`` 0. ``pinned``: a
     scheduled run never chooses the vault (:func:`_scheduled_vault`).
-    ``served``: a plain read, which a delegate reader runs over its view (what its mirror would hold,
-    :mod:`scout.delegate_view`): ``body`` gets that folder, and is refused (exit 3) when it can't be built.
+
+    A delegate reader's ``body`` runs over its view (what its mirror would hold, :mod:`scout.delegate_view`),
+    and is refused (exit 3) when that can't be built, so no kb command serves it the working tree. ``live``
+    opts out, for a body that serves a delegate nothing from the vault's files (a refusal, the policy, a check
+    only full readers run) or narrows to the view itself (``kb delta``, which needs the vault's history).
+    A ``ViewError`` from ``body`` is the same refusal.
     """
     import json
     import os
@@ -2077,20 +2081,25 @@ def _kb_run(
     except typer.BadParameter:
         audit(vault, resolve_reader(None, os.environ), args[0], args, Output(data=None))
         raise
-    root = vault
-    if served:
-        from scout.delegate_view import ViewError, root_for
+    from scout.delegate_view import ViewError, root_for
 
+    def unavailable(e: ViewError) -> NoReturn:
+        audit(vault, who, args[0], args, Output(data=None, denied=1))
+        if as_json:
+            print(json.dumps({"refused": str(e)}, indent=2))
+        print(f"refused: Scout can't show {who} the vault as its mirror would: {e}", file=sys.stderr)
+        raise typer.Exit(3) from e
+
+    root = vault
+    if not live:
         try:
             root = root_for(vault, who)
         except ViewError as e:
-            audit(vault, who, args[0], args, Output(data=None, denied=1))
-            if as_json:
-                print(json.dumps({"refused": str(e)}, indent=2))
-            print(f"refused: Scout can't show {who} the vault as its mirror would: {e}", file=sys.stderr)
-            raise typer.Exit(3) from e
+            unavailable(e)
     try:
         out = body(who, root)
+    except ViewError as e:
+        unavailable(e)
     except UsageError as e:
         audit(vault, who, args[0], args, Output(data=None))
         print(f"error: {e}", file=sys.stderr)
@@ -2227,7 +2236,7 @@ def kb_files(
                 print(line, file=sys.stderr)
         return out
 
-    _kb_run(args, reader, repo, as_json, body, served=True)
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("usage")
@@ -2297,7 +2306,7 @@ def kb_usage(
         return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
     # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
-    _kb_run(args, reader, repo, as_json, body, pinned=True)
+    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)  # the owner's sessions only
 
 
 @kb_app.command("search")
@@ -2367,7 +2376,7 @@ def kb_search(
             def bad_opts(_who: str, _vault: Path) -> Output:
                 raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all, --order or --max-*")
 
-            _kb_run(args, reader, repo, as_json, bad_opts, kb_root)
+            _kb_run(args, reader, repo, as_json, bad_opts, kb_root, live=True)
         _kb_run(
             args,
             reader,
@@ -2383,7 +2392,7 @@ def kb_search(
         def need_ranked(_who: str, _vault: Path) -> Output:
             raise UsageError("--project and --limit require --ranked")
 
-        _kb_run(args, reader, repo, as_json, need_ranked, kb_root)
+        _kb_run(args, reader, repo, as_json, need_ranked, kb_root, live=True)
 
     lifted = dict.fromkeys(("max_matches", "max_per_file"), 0) if everything or as_json else {}
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
@@ -2395,7 +2404,7 @@ def kb_search(
                 print(line, file=sys.stderr)
         return out
 
-    _kb_run(args, reader, repo, as_json, body, served=True)
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("read")
@@ -2421,7 +2430,7 @@ def kb_read(
     def body(who: str, vault: Path) -> object:
         return cmd_read(vault, who, _view_rel(repo, vault, path), lines)
 
-    _kb_run(args, reader, repo, as_json, body, served=True)
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("stat")
@@ -2442,7 +2451,7 @@ def kb_stat(
     def body(who: str, vault: Path) -> object:
         return cmd_stat(vault, who, [_view_rel(repo, vault, p) for p in paths or ()], glob or ())
 
-    _kb_run(args, reader, repo, as_json, body, served=True)
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("edit")
@@ -2488,7 +2497,8 @@ def kb_edit(
         raw = sys.stdin.read(MAX_OPS_BYTES + 1)
         return cmd_edit(vault, who, load_ops(raw, path), check=check)
 
-    _kb_run(args, reader, repo, as_json, body, pinned=True)
+    # a write: it goes to the vault or is refused (cmd_edit judges the reader), never to a delegate's view
+    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)
 
 
 @kb_app.command("delta")
@@ -2507,9 +2517,20 @@ def kb_delta(
     an agent reader gets nothing.
     """
     args = _kb_args("delta", dict(locals()))
-    from scout.kb.delta import cmd_delta
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_delta(vault, who, since, diff))
+    def body(who: str, vault: Path) -> object:
+        from scout.delegate_view import view_for
+        from scout.kb.delta import cmd_delta
+        from scout.kb.read import UsageError
+
+        # Git history isn't in a view: a delegate walks the vault's, narrowed to the paths its view holds,
+        # and gets no diff (a commit's lines aren't redacted as the mirror redacts them).
+        view = view_for(vault, who)
+        if view is not None and diff:
+            raise UsageError("--diff isn't available to a delegate reader: its mirror holds no history")
+        return cmd_delta(vault, who, since, diff, shown=None if view is None else view.paths)
+
+    _kb_run(args, reader, repo, as_json, body, live=True)
 
 
 _SURFACE_HELP = "Where the text goes: a surface id from `kb policy` (slack, web_query ...). Unknown ids are shared."
@@ -2532,7 +2553,8 @@ def kb_check_outbound(
     args = _kb_args("check-outbound", dict(locals()))
     from scout.kb.outbound import cmd_check_outbound
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_outbound(vault, who, file, surface))
+    # full readers only (it needs the private terms): a delegate is refused before anything is read
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_outbound(vault, who, file, surface), live=True)
 
 
 @kb_app.command("check-query")
@@ -2550,7 +2572,7 @@ def kb_check_query(
     args = _kb_args("check-query", dict(locals()))
     from scout.kb.outbound import cmd_check_query
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_query(vault, who, text, surface))
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_query(vault, who, text, surface), live=True)
 
 
 @kb_app.command("resolve")
@@ -2593,7 +2615,7 @@ def kb_query(
         def refuse(_who: str, _vault: Path) -> object:
             raise visibility_error
 
-        _kb_run(args, reader, repo, as_json, refuse, kb_root)
+        _kb_run(args, reader, repo, as_json, refuse, kb_root, live=True)
     filters = {
         "type": type_,
         "status": status,
@@ -3430,7 +3452,7 @@ def mcp_serve(
         raise typer.Exit(2) from e
     for agent in store.agents:
         try:
-            who = aq.reader_for(agent, vault, os.environ)
+            who = aq.reader_for(agent, vault, os.environ, known_delegate=agent in inboxes)
             view = aq.view_of(who, vault)
             seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
             if view.get("profile") == "owner":

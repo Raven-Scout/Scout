@@ -863,7 +863,9 @@ def push(vault: Path, remote: str, commit: str, expect: str | None) -> None:
 # ----- policy --------------------------------------------------------------------------------
 
 
-def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) -> tuple[Policy, list[Policy]]:
+def delegate_policy(
+    vault: Path, head: str, delegate: str, blobs: BlobReader, *, live: Policy | None = None
+) -> tuple[Policy, list[Policy]]:
     """The policy this delegate's mirror of ``head`` is built under, and the policies whose Local-Only rules apply.
 
     The stricter of the live ``scout-config.yaml`` and the one committed at
@@ -874,9 +876,12 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
     ``profile: owner`` in both counts as both of those. A file under either one's
     ``never`` globs stays out. Its ``delegates`` names this delegate alone, as a
     plain delegate: local-only paths stay home whatever the profile.
+
+    ``live``: the live policy as the caller already loaded it (the owner's grants included), so what it keyed
+    on is what this builds under (:mod:`scout.delegate_view`); else it is loaded here.
     """
     reader = f"delegate:{delegate}"
-    live = load_policy(vault)
+    live = load_policy(vault) if live is None else live
     overlay_gate(live)
     entry = _blob_at(vault, head, paths.VAULT_MARKER)
     if entry is None:
@@ -1529,8 +1534,8 @@ def _privacy_only(rules: LocalOnlyRules) -> bool:
     return rules.outside_sync_only(paths.VAULT_MARKER)
 
 
-def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader) -> Visibility:
-    policy, policies = delegate_policy(vault, head, delegate, blobs)
+def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader, *, live: Policy | None = None) -> Visibility:
+    policy, policies = delegate_policy(vault, head, delegate, blobs, live=live)
     rules = LocalOnlyRules.build(policies, ())
     if policy.delegates[0].ignore_sync_only:  # the upload allowlist is for Agnes: this agent sees past it
         rules = dataclasses.replace(rules, sync_only=())
@@ -1776,14 +1781,20 @@ class ScanMemo:
 
 
 def plan(
-    vault: Path, head: str, delegate: str, blobs: BlobReader, *, memo: ScanMemo | None = None
+    vault: Path,
+    head: str,
+    delegate: str,
+    blobs: BlobReader,
+    *,
+    memo: ScanMemo | None = None,
+    live: Policy | None = None,
 ) -> tuple[Plan, Policy, LocalOnlyRules, Scanner]:
     """The mirror of vault commit ``head`` for ``delegate``, and what it was redacted against. Reads only.
 
     With ``memo``, a file whose path and blob were scanned under the same
-    fingerprint reuses that result instead of being scanned again.
+    fingerprint reuses that result instead of being scanned again. ``live``: :func:`delegate_policy`'s.
     """
-    seen = visibility(vault, head, delegate, blobs)
+    seen = visibility(vault, head, delegate, blobs, live=live)
     policy, rules = seen.policy, seen.rules
     out = Plan(delegate=delegate, hidden_paths=set(seen.hidden), vault=_vault_mark(vault))
     out.agent_files = sorted(seen.agent_files)
