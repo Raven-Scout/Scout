@@ -103,24 +103,30 @@ enum AccessibilityTree {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
         let window = makeWindow(for: host)
-        defer { window.contentView = nil }
+        // Ordered in for every read at once (see `read`), behind every other
+        // window and never key.
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         host.display()
         var out: [Node]?
+        let clock = ContinuousClock()
         // Give the tree a few turns to fill in (a List's rows come after its
         // container); stop once two reads in a row agree.
         var previous = -1
         for _ in 0..<15 {
-            // A remote read is an assistive client talking to the app, which
-            // moved Tab in `FocusContainerWindowTests` like the switch does:
-            // it takes a key-window turn, as a live read does.
-            await KeyWindowGate.acquire()
+            let started = clock.now
             out = await read(window)
-            KeyWindowGate.release()
+            let took = clock.now - started
             let count = out?.count ?? -1
             if count > 1 && count == previous { break }
             previous = count
-            try? await Task.sleep(for: .milliseconds(100))
+            // The app answers every element of a read on the main actor,
+            // which other suites share: on a loaded CI runner back-to-back
+            // reads starved them past their time limits. As a
+            // `LiveAccessibilityTree` does, leave it idle three quarters of
+            // the time.
+            try? await Task.sleep(for: max(.milliseconds(100), took * 3))
             host.layoutSubtreeIfNeeded()
             host.display()
         }
