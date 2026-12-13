@@ -42,8 +42,7 @@ struct KBTreeGroupingTests {
     /// A service that reads nothing: only what the page was showing matters here.
     @MainActor
     private static func service() -> KnowledgeBaseService {
-        KnowledgeBaseService(scoutDirectory: URL(fileURLWithPath: "/vault"), fileEvents: NoopFS(),
-                             drafts: KBDraftStore())
+        KnowledgeBaseService(scoutDirectory: URL(fileURLWithPath: "/vault"), fileEvents: NoopFS())
     }
 
     // MARK: - Which folder goes where
@@ -215,16 +214,5 @@ struct KBTreeGroupingTests {
         let out = KBTreeKeyboard.handle(.left, cursor: "knowledge-base/scratch.md", nodes: grouped, expanded: [records])
         #expect(out.cursor == records)
         #expect(out.open == nil)
-    }
-
-    @Test("the closed group still says it holds an unsaved draft")
-    func draftInsideTheGroup() throws {
-        let group = try #require(KBTreeGrouping.grouped(tree).last)
-        #expect(KBTreeGrouping.containsDraft(under: group, in: ["knowledge-base/session-log/week-one.md"]))
-        #expect(KBTreeGrouping.containsDraft(under: group, in: ["knowledge-base/scratch.md"]))
-        #expect(!KBTreeGrouping.containsDraft(under: group, in: ["knowledge-base/people/alex.md"]))
-        // An ordinary folder keeps the path rule.
-        #expect(KBTreeGrouping.containsDraft(under: Self.folder("people", note: "alex"),
-                                             in: ["knowledge-base/people/alex.md"]))
     }
 }

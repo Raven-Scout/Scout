@@ -13,7 +13,7 @@ import subprocess
 from html import escape
 from pathlib import Path
 
-from scout import safe_write
+from scout import paths, safe_write
 
 PLIST_NAME = "com.scout.heartbeat.plist"
 TEMPLATE = Path(__file__).parent.parent / "defaults" / PLIST_NAME
@@ -28,7 +28,7 @@ def install_plist(
     vault: Path | None = None,
 ) -> Path:
     """Render the template into ~/Library/LaunchAgents/."""
-    vault = vault or (home / "Scout")
+    vault = vault or paths.default_vault(home)
     agents_dir = agents_dir or (home / "Library" / "LaunchAgents")
     agents_dir.mkdir(parents=True, exist_ok=True)
     target = agents_dir / PLIST_NAME

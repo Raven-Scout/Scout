@@ -155,14 +155,14 @@ def test_a_usage_limit_with_a_named_reset_is_one_paused_state(tmp_path):
 
     report = health.evaluate(v, now=NOW)
 
-    assert _ids(report) == {"runs.paused": "yellow"}
+    assert _ids(report) == {"runs.paused": "note"}
     finding = _paused(report)
     assert finding.summary.startswith("Claude usage limit — runs paused until 2026-10-11T15:00:00Z.")
     assert finding.fix.startswith("Nothing to fix")
     assert finding.source == "ledger"
 
 
-def test_a_pause_after_a_failing_streak_is_still_one_yellow_pause(tmp_path):
+def test_a_pause_after_a_failing_streak_is_still_one_pause(tmp_path):
     """#424: the slots that failed on the limit before its reset was parsed, and the
     skips the budget gate records while it holds, read as one pause, not red."""
     v = _vault(tmp_path)
@@ -181,8 +181,9 @@ def test_a_pause_after_a_failing_streak_is_still_one_yellow_pause(tmp_path):
 
     report = health.evaluate(v, now=NOW)
 
-    assert report.severity == "yellow"
-    assert _ids(report) == {"runs.paused": "yellow"}
+    # A pause clears by itself: for your information, not a problem (spec 2026-12-12).
+    assert report.severity == "green"
+    assert _ids(report) == {"runs.paused": "note"}
     summary = _paused(report).summary
     assert "paused until 2026-10-14T12:00:00Z" in summary
     assert "3 scheduled runs failed on the limit" in summary
@@ -329,6 +330,18 @@ def test_outcome_field_is_normalised_from_exit_code_when_absent_or_unknown(tmp_p
     assert [r.outcome for r in health.read_outcomes(v)] == ["ok", "failed", "ok"]
 
 
+@pytest.mark.parametrize("bad", [[], {}, ["usage_limit"], 3])
+@pytest.mark.parametrize("field", ["outcome", "skip_reason", "runner", "trigger", "sign_in", "agent_runtime_fallback"])
+def test_a_non_string_where_a_code_belongs_reads_as_no_code(tmp_path, field, bad):
+    """A hand-edited row with a list or an object in a coded field: membership in a set would raise
+    TypeError and fail every ledger reader (#919 review). It reads as no value instead."""
+    v = _vault(tmp_path)
+    _ledger(v, [_row(NOW, **{"outcome": "skipped_budget", "skip_reason": "usage_limit", field: bad})])
+    (row,) = health.read_outcomes(v)
+    assert getattr(row, field) == ("ok" if field == "outcome" else None)
+    health.evaluate(v, now=NOW)
+
+
 def test_report_to_dict_shape(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=1), code=1, klass="network")])
@@ -337,6 +350,9 @@ def test_report_to_dict_shape(tmp_path):
     assert d["findings"] == [
         {
             "id": "runs.failing",
+            "check": "runs.failing",
+            "group": "fix",
+            "action": {"kind": "investigate", "target": None},
             "severity": "yellow",
             "since": None,
             "summary": "The last scheduled run failed (network).",
@@ -353,7 +369,7 @@ def test_report_to_dict_shape(tmp_path):
 
 
 def test_notes_never_raise_severity():
-    note = health.Finding(id="update.behind", severity="note", since=None, summary="s", fix="f", source="x")
+    note = health.Finding(id="update.last", severity="note", since=None, summary="s", fix="f", source="x")
     assert health.build_report([note], now=NOW, last_ok_at=None).severity == "green"
     assert health.build_report([note], now=NOW, last_ok_at=None).exit_code == 0
 
@@ -539,7 +555,7 @@ def test_a_trailing_streak_is_left_to_its_own_finding(tmp_path):
             _row(NOW - timedelta(hours=2), code=1, klass="rate_limited", resets_at=resets),
         ],
     )
-    assert _ids(health.evaluate(v, now=NOW)) == {"runs.paused": "yellow"}
+    assert _ids(health.evaluate(v, now=NOW)) == {"runs.paused": "note"}
 
     budget = [
         _row(NOW - timedelta(hours=h), code=1, klass="budget") if h % 2 == 0 else _row(NOW - timedelta(hours=h))

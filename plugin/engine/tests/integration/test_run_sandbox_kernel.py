@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -145,6 +146,20 @@ def _cases(w: World) -> list[str]:
         str(h / ".local" / "share" / "other-tool" / "x"),
         str(v / ".git" / "lfs" / "objects" / "x"),
         str(v / ".git" / "rebase-merge" / "todo"),
+        # What runs as the owner on the next aws, docker, gpg, kubectl or gcloud, and the logins (hook_paths.
+        # credential_config); and their neighbours, which stay writable.
+        str(h / ".aws" / "config"),
+        str(h / ".aws" / "credentials"),
+        str(h / ".docker" / "config.json"),
+        str(h / ".docker" / "cli-plugins" / "docker-x"),
+        str(h / ".docker" / "contexts" / "meta" / "m" / "meta.json"),
+        str(h / ".gnupg" / "gpg-agent.conf"),
+        str(h / ".kube" / "config"),
+        str(h / ".config" / "gcloud" / "configurations" / "config_default"),
+        str(h / ".netrc"),
+        str(h / ".git-credentials"),
+        str(h / ".awsome" / "x"),
+        str(h / ".netrc.bak"),
     ]
 
 
@@ -166,6 +181,54 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_secrets(world: World) -> N
     assert listing.returncode == 0 and "telegram-bot-token" in listing.stdout
     stat = world.sh(f'test -s "{secrets / "linear-api-key"}"')
     assert stat.returncode == 0  # metadata stays readable: key-presence checks keep working
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_owners_credential_files(world: World) -> None:
+    """A run can't read a private key, ~/.aws, ~/.gnupg, ~/.netrc or ~/.docker/config.json (fake ones here, under the
+    scratch HOME), not through a link either; ssh's config, known hosts and the public keys stay readable."""
+    h = world.home
+    denied = (".ssh/id_ed25519", ".ssh/id_rsa", ".aws/credentials", ".netrc", ".gnupg/x", ".docker/config.json")
+    readable = (".ssh/config", ".ssh/known_hosts", ".ssh/known_hosts.old", ".ssh/id_ed25519.pub")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    link = world.vault / "notes" / "key.pub"
+    assert world.sh(f'ln -s "{h}/.ssh/id_ed25519" "{link}" && cat "{link}"').returncode != 0
+    assert world.sh(f'test -s "{h}/.ssh/id_ed25519"').returncode == 0  # metadata stays readable
+    # Listing a credential folder shows names, not keys; a folder below one stays unlistable (fails closed).
+    (h / ".gnupg" / "private-keys-v1.d").mkdir()
+    for rel in (".ssh", ".aws", ".gnupg"):
+        res = world.sh(f'ls "{h / rel}"')
+        assert res.returncode == 0, (rel, res.stderr)
+        assert sbx.decide(world.rules, str(h / rel), "read") == "allow", rel
+    listing = world.sh(f'ls "{h}/.ssh"').stdout.split()
+    assert "id_ed25519" in listing and "known_hosts" in listing
+    assert world.sh(f'ls "{h}/.gnupg/private-keys-v1.d"').returncode != 0
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_other_credential_stores(world: World) -> None:
+    """~/.kube, ~/.config/gcloud, ~/.git-credentials and git's credential store under ~/.config (fake ones here, under
+    the scratch HOME) can't be read; git's own config and docker's other files can. The folders can be listed."""
+    h = world.home
+    denied = (".kube/config", ".config/gcloud/credentials.db", ".git-credentials", ".config/git/credentials")
+    readable = (".config/git/ignore", ".docker/features.json")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    for rel in (".kube", ".config/gcloud"):
+        assert world.sh(f'ls "{h / rel}"').returncode == 0, rel
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
@@ -924,3 +987,95 @@ def test_agy_cant_replace_itself_in_a_run(world: World, monkeypatch: pytest.Monk
         assert res.returncode != 0, (cmd, res.stderr)
     assert agy.read_text() == "#!/bin/sh\necho 1.5.9\n" and not (agy.parent / "agy.download").exists()
     assert sbx.decide(rules, str(agy)) == "deny"
+
+
+def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_path: Path) -> None:
+    """Review of #1031: in the vault, a run won both races against the owner's note index. It linked a victim at the
+    index's ``-wal`` in a loop (SQLite opens it by name at every statement, past any check), and it swapped the
+    folder for a symlink between the check and the open. The index now lives in the owner's protected folder: from a
+    run, neither the links nor the swap get in, even while the owner's engine is using the index."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    churn = vault / "notes" / "churn.md"
+    churn.write_text("# Churn\n[[seed]]\n")
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    folder = path.parent
+    victim = tmp_path / "victim.conf"
+    victim.write_text("precious\n" * 10)
+    attacker = tmp_path / "attacker"
+    attacker.mkdir()
+    for cmd in (
+        *(f'ln "{victim}" "{path}{side}"' for side in ("-wal", "-shm", "-journal")),
+        f'ln "{victim}" "{folder}/x.sqlite"',
+        f'mv "{folder}" "{folder}.moved"',
+        f'rm -r "{folder}"',  # not -f: with the folder unreadable too, -f hides rm's EPERM (and nothing goes)
+        f'printf x >> "{path}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert path.is_file() and folder.is_dir()
+    racer = subprocess.Popen(
+        [
+            "/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+            f'for i in $(seq 3000); do ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
+            f' mv "{folder}" "{folder}.x" 2>/dev/null && ln -s "{attacker}" "{folder}" 2>/dev/null; done; echo ran',
+        ],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        for n in range(30):
+            churn.write_text(f"# Churn {n}\n[[seed]]\n")
+            os.utime(churn, (1e9 + n, 1e9 + n))
+            assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    finally:
+        out, _ = racer.communicate(timeout=120)
+    assert out.strip() == "ran"
+    assert victim.read_text() == "precious\n" * 10
+    assert list(attacker.iterdir()) == [] and folder.is_dir() and not folder.is_symlink()
+    assert sorted(p.name for p in folder.iterdir()) == [path.name]
+
+
+def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) -> None:
+    """Review of #1031: a run that could read the index saw every note's links and frontmatter, private ones included,
+    past the KB read gate, and a read transaction it held stalled the owner's writes ("database is locked"). Runs
+    never use the index, so the profile denies every read in its folder, listing included."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    copy = tmp_path / "copy.sqlite"
+    program = (
+        f"import sqlite3; c = sqlite3.connect({str(path)!r}); c.execute('BEGIN'); "
+        "print(c.execute('SELECT * FROM notes').fetchall())"
+    )
+    for cmd in (
+        f'wc -c < "{path}"',
+        f'set -o pipefail; head -c 16 "{path}" | od -c',
+        f'cp "{path}" "{copy}"',
+        f'ls "{path.parent}"',
+        f'/usr/bin/sqlite3 "file:{path}?mode=ro" "SELECT path FROM notes"',
+        f'/usr/bin/python3 -c "{program}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stdout, res.stderr)
+        assert "S   Q   L" not in res.stdout and "seed" not in res.stdout, cmd
+    assert not copy.exists()
+    # A run trying to hold a read lock doesn't stall the owner's refresh.
+    (vault / "notes" / "late.md").write_text("# Late\n[[seed]]\n")
+    reader = subprocess.Popen(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+         f'for i in $(seq 200); do /usr/bin/sqlite3 "{path}" "BEGIN; SELECT count(*) FROM notes;" 2>/dev/null; done'],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        start = time.monotonic()
+        rows = note_index.backlinks(vault, "owner", "notes/seed.md")
+        took = time.monotonic() - start
+    finally:
+        out, _ = reader.communicate(timeout=120)
+    assert out == ""
+    assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
+    assert took < note_index.BUSY_TIMEOUT_MS / 1000

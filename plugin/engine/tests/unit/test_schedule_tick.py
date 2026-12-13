@@ -49,6 +49,13 @@ from scout.scripts.schedule_tick import (
 _FROZEN_NOW = datetime(2026, 5, 11, 8, 5, tzinfo=ZoneInfo("America/New_York"))
 
 
+@pytest.fixture(autouse=True)
+def _no_run_going(monkeypatch):
+    """A slot offered again waits while another run is going (_run_busy). The fakes here spawn PID 42,
+    which _starting_run would look up with ps on this machine: say no run is going unless a test says so."""
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: False)
+
+
 # Helper for synthesizing slots in tests.
 def _slot(
     key: str,
@@ -742,7 +749,7 @@ def _tick_at(tmp_path: Path, now: datetime) -> list[dict]:
 
 
 def _record_outcome(
-    tmp_path: Path, finished: datetime, outcome: str, failure_class: str, trigger: str = "schedule"
+    tmp_path: Path, finished: datetime, outcome: str, failure_class: str, trigger: str = "schedule", **extra: object
 ) -> None:
     """A run-outcomes.jsonl row as run-outcome.sh writes it."""
     row = {
@@ -754,6 +761,7 @@ def _record_outcome(
         "outcome": outcome,
         "failure_class": failure_class,
         "trigger": trigger,
+        **extra,
     }
     with (tmp_path / ".scout-logs" / "run-outcomes.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
@@ -833,6 +841,253 @@ def test_run_now_failing_after_the_slot_ran_does_not_fire_it_again(tmp_path, mon
     for minutes in (67, 72, 120):
         fired = _tick_at(tmp_path, t0 + timedelta(minutes=minutes))
         assert [p.get("attempt") for p in fired if not p.get("manual")] == [None], minutes
+
+
+_EVERY_DAY = "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
+
+
+def _slot_yaml(key: str, kind: str, at: str, window: int, on_miss: str = "fire", cooldown: int = 5) -> str:
+    runner = {"research": "run-research.sh", "dreaming": "run-dreaming.sh"}.get(kind, "run-scout.sh")
+    return (
+        f"  {key}:\n    type: {kind}\n    runner: {runner}\n    fires_at_local: '{at}'\n{_EVERY_DAY}"
+        f"    missed_window_hours: {window}\n    on_miss: {on_miss}\n    cooldown_minutes: {cooldown}\n"
+    )
+
+
+def _vault(tmp_path: Path, monkeypatch, *slots: str) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("scout.scripts.schedule_tick._SCHEDULE_CACHE", None)
+    (tmp_path / ".scout-state").mkdir()
+    (tmp_path / ".scout-logs").mkdir()
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text("schema_version: 1\nslots:\n" + "".join(slots))
+
+
+def _events(tmp_path: Path, kind: str) -> list[dict]:
+    rows = [
+        json.loads(line)
+        for log in sorted((tmp_path / ".scout-logs").glob("schedule-events-*.jsonl"))
+        for line in log.read_text().splitlines()
+        if line.strip()
+    ]
+    return [r["payload"] for r in rows if r["kind"] == kind]
+
+
+def test_a_stale_slot_is_reported_once_not_on_every_tick(tmp_path, monkeypatch):
+    """#919: a slot past its window logged a slot.skipped event on every tick until
+    its target moved on: 1,384 skip events against 284 fires in a month."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("research-slot", "research", "00:01", 1))
+    for minutes in (0, 5, 10, 60):
+        _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))
+    skipped = _events(tmp_path, "slot.skipped")
+    assert [(p["slot_key"], p["reason"]) for p in skipped] == [("research-slot", "stale-after-window")]
+    completed = _events(tmp_path, "schedule.tick.completed")
+    assert [len(p["skipped"]) for p in completed] == [1, 0, 0, 0]
+    # The next day's run is a new target: reported again when it too goes stale.
+    _tick_at(tmp_path, _FROZEN_NOW + timedelta(days=1))
+    assert len(_events(tmp_path, "slot.skipped")) == 2
+
+
+def test_network_offline_is_reported_once_per_target(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4))
+    for minutes in (0, 5, 10):
+        with (
+            patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW + timedelta(minutes=minutes)),
+            patch("scout.scripts.schedule_tick._network_ready", return_value=False),
+            patch("scout.scripts.schedule_tick.subprocess.Popen") as mock_popen,
+        ):
+            tick_run()
+        mock_popen.assert_not_called()
+    assert [p["reason"] for p in _events(tmp_path, "slot.skipped")] == ["network-offline"]
+    # Back online: the slot fires, as before.
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=15))) == 1
+
+
+def test_a_new_reason_for_the_same_target_is_reported(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4))
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=False),
+    ):
+        tick_run()
+    # Still unfired once the window closes: stale is a new reason.
+    _tick_at(tmp_path, _FROZEN_NOW + timedelta(hours=5))
+    _tick_at(tmp_path, _FROZEN_NOW + timedelta(hours=5, minutes=5))
+    assert [p["reason"] for p in _events(tmp_path, "slot.skipped")] == ["network-offline", "stale-after-window"]
+
+
+def test_a_budget_skip_fires_again_after_the_usage_limit_lifts(tmp_path, monkeypatch):
+    """A run the budget gate held back for a Claude usage limit runs once the limit lifts,
+    inside its missed window. A run it held back for the owner's cost cap never does."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    lifts = _FROZEN_NOW + timedelta(hours=1)
+    limit = {
+        "slot": "other",
+        "started_at": int(_FROZEN_NOW.timestamp()) - 3600,
+        "finished_at": int(_FROZEN_NOW.timestamp()) - 3500,
+        "exit_code": 1,
+        "failure_class": "rate_limited",
+        "resets_at": int(lifts.timestamp()),
+    }
+    (tmp_path / ".scout-logs" / "run-outcomes.jsonl").write_text(json.dumps(limit) + "\n")
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", skip_reason="usage_limit")
+    assert len(_tick_at(tmp_path, lifts - timedelta(minutes=5))) == 1
+    assert [p.get("attempt") for p in _tick_at(tmp_path, lifts)] == [None, 2]
+
+
+@pytest.mark.parametrize("extra", [{"skip_reason": "cost_cap"}, {"skip_reason": "token_cap"}, {}])
+def test_a_cost_capped_or_unexplained_budget_skip_never_fires_again(tmp_path, monkeypatch, extra):
+    """The owner chose the cap (the USD window or the token ceiling); a row from an older runner names
+    no reason and counts as a cap."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", **extra)
+    for minutes in (15, 60, 125, 230):
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+
+
+def test_a_reoffer_waits_while_another_run_holds_the_lock(tmp_path, monkeypatch):
+    """When a limit lifts, the slots it held run one after another, not under each other."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    busy = {"now": True}
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: busy["now"])
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=15))) == 1
+    completed = _events(tmp_path, "schedule.tick.completed")[-1]
+    assert completed["deferred"] == ["smoke-slot"] and completed["skipped"] == []
+    busy["now"] = False
+    assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=20))] == [None, 2]
+
+
+def test_a_held_reoffer_whose_window_closes_is_reported_once(tmp_path, monkeypatch):
+    """A re-offer held behind another run until its missed window closed: the run never happened, so
+    the slot is reported skipped, once, rather than vanishing with no event."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 1, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1  # 08:05
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: True)
+    for minutes in (20, 30, 40, 50):  # held: the window closes at 09:00
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+    assert _events(tmp_path, "slot.skipped") == []
+    for minutes in (60, 65, 120):
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+    skipped = _events(tmp_path, "slot.skipped")
+    assert [(p["slot_key"], p["reason"]) for p in skipped] == [("smoke-slot", "window-closed-while-held")]
+    assert skipped[0]["slot_type"] == "briefing" and skipped[0]["target_local"].startswith("2026-05-11T08:00")
+    assert [len(p["skipped"]) for p in _events(tmp_path, "schedule.tick.completed")][-3:] == [1, 0, 0]
+
+
+def test_a_held_reoffer_that_then_fires_is_not_reported(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 1, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    busy = {"now": True}
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: busy["now"])
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=50))) == 1
+    busy["now"] = False
+    assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=53))] == [None, 2]
+    for minutes in (60, 65):
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 2
+    assert _events(tmp_path, "slot.skipped") == []
+    record = json.loads((tmp_path / ".scout-state" / "schedule-skips-reported.json").read_text())
+    assert record["held"] == {}
+
+
+def _files(root: Path) -> dict[str, int]:
+    return {str(p.relative_to(root)): p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
+
+
+def test_explain_says_why_each_slot_is_or_isnt_due_and_records_nothing(tmp_path, monkeypatch):
+    from scout.scripts.schedule_tick import explain
+
+    _vault(
+        tmp_path,
+        monkeypatch,
+        _slot_yaml("brief", "briefing", "08:00", 4),
+        _slot_yaml("consol", "consolidation", "08:00", 4),
+        _slot_yaml("stale", "research", "00:01", 1),
+        _slot_yaml("later", "dreaming", "22:00", 2),
+        _slot_yaml("slept", "dreaming", "07:00", 4, on_miss="skip"),
+    )
+    (tmp_path / ".scout-state" / "schedule-asleep-skips.json").write_text(
+        json.dumps({"skipped": {"slept": "2026-05-11T11:00:00Z"}})
+    )
+    lifts = _FROZEN_NOW + timedelta(hours=2)
+    limit = {"slot": "other", "started_at": 1778490000, "finished_at": 1778490060, "exit_code": 1}
+    limit |= {"failure_class": "rate_limited", "resets_at": int(lifts.timestamp())}
+    (tmp_path / ".scout-logs" / "run-outcomes.jsonl").write_text(json.dumps(limit) + "\n")
+    before = _files(tmp_path)
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW),
+        patch("scout.scripts.schedule_tick._network_ready", side_effect=AssertionError("probed")),
+        patch("scout.scripts.schedule_tick.subprocess.Popen", side_effect=AssertionError("spawned")),
+    ):
+        text = explain()
+    assert _files(tmp_path) == before
+    lines = text.splitlines()
+    assert lines[0].startswith("Schedule at Mon 2026-05-11 08:05 EDT")
+    by_slot = {line.split(" [")[0].strip(): line.split("]: ", 1)[1] for line in lines[1:] if " [" in line}
+    assert by_slot == {
+        "brief": "due: fires now, its 08:00 run",
+        "consol": "due: waits for brief (one run per tick), its 08:00 run",
+        "stale": "skip: stale-after-window",
+        "later": "not due: next at 22:00",
+        "slept": "not due: its 07:00 run was dropped earlier (the Mac was asleep or off)",
+    }
+    assert "brief [08:00 Mon,Tue,Wed,Thu,Fri,Sat,Sun, on_miss fire, window 4h]" in text
+    assert lines[-1] == (
+        "A Claude usage limit holds runs until 10:05: a run started before then is skipped "
+        "(skipped_budget) and its slot offered again after it."
+    )
+
+
+def test_explain_names_a_reported_skip_and_a_second_attempt(tmp_path, monkeypatch):
+    from scout.scripts.schedule_tick import explain
+
+    _vault(
+        tmp_path,
+        monkeypatch,
+        _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60),
+        _slot_yaml("stale", "research", "00:01", 1),
+    )
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    with patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW + timedelta(minutes=5)):
+        waiting = explain()
+    assert "smoke-slot [" in waiting
+    assert (
+        "]: not due: fired at 08:05 for its 08:00 run: its run ended skipped_lock at 08:06; offered again from 08:16"
+        in waiting
+    )
+    assert (
+        "stale [00:01 Mon,Tue,Wed,Thu,Fri,Sat,Sun, on_miss fire, window 1h]: "
+        "skip: stale-after-window (reported already: no new event)" in waiting
+    )
+    with patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW + timedelta(minutes=20)):
+        due = explain()
+    assert "]: due: fires now, its 08:00 run, attempt 2 (its run ended skipped_lock at 08:06)" in due
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: True)
+    with patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW + timedelta(minutes=20)):
+        held = explain()
+    assert "]: due: waits while another run is going or starting, its 08:00 run, attempt 2 (" in held
+    assert "usage limit" not in due
+
+
+def test_schedule_tick_explain_prints_and_starts_nothing(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4))
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW),
+        patch("scout.scripts.schedule_tick.subprocess.Popen", side_effect=AssertionError("spawned")),
+    ):
+        result = CliRunner().invoke(app, ["schedule", "tick", "--explain"])
+    assert result.exit_code == 0, result.output
+    assert "smoke-slot [08:00" in result.output and "due: fires now" in result.output
+    assert not list((tmp_path / ".scout-logs").glob("schedule-events-*.jsonl"))
 
 
 def test_slot_skipped_event_has_slot_type_and_target_local(tmp_path, monkeypatch):

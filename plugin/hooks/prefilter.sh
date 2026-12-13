@@ -164,8 +164,11 @@ bash_pattern() {
     alt '[Ll][Aa][Uu][Nn][Cc][Hh][Aa][Gg][Ee][Nn][Tt][Ss]'
     alt '\.(zsh|bash|profile|mcp)'
 
-    # -- Programs that write, move or delete files, fetch, or run an inline program (#637).
-    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    # -- Programs that write, move or delete files, fetch, or run an inline program (#637). A python's name may
+    #    end in d, m, t or w (python3.13t, python3.7m, pythonw) and a build suffix (python3-intel64, as macOS
+    #    installs it); python3-config too, which Python lets through with its own flags only (a copy of python
+    #    under that name runs code); ipython runs modules too (`ipython -m zipfile -- -c …`).
+    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
 
     # -- More protected paths: the user's git config, agent settings and plugin store, other agent CLIs.
     alt '\.[Gg][Ii][Tt][Cc][Oo][Nn][Ff][Ii][Gg]'
@@ -176,14 +179,18 @@ bash_pattern() {
     # -- Scout's secrets.
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]'
     alt 'SCOUT_SECRETS'
+    # -- The owner's credential files (hook_paths.credential_paths), spelled from ~ (`cd; cat .ssh/id_rsa`).
+    alt '\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Kk][Uu][Bb][Ee]|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])'
+    alt '[Gg][Cc][Ll][Oo][Uu][Dd]' # ~/.config/gcloud (~/.config/git is sent above)
+    alt '[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]' # ~/Library/Keychains (hook_paths.keychain_dirs)
 
     # -- The delegate inbox: .scout-inbox, an agents/ folder, and the inbox subcommands that write.
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ii]'
     alt '[Aa][Gg][Ee][Nn][Tt][Ss]/'
     alt 'inbox([[:space:]]|\\[nt])+(pull|apply|revert|sync|review)'
 
-    # -- A shell that runs a quoted program or its stdin.
-    alt "$word"'((ba|z|da|k)?sh|eval|source)([^A-Za-z0-9_.-]|$)'
+    # -- A shell that runs a quoted program or its stdin, by a versioned name too (`bash5`, `zsh-5.9`).
+    alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)([^A-Za-z0-9_.-]|$)'
 
     # -- git forms that reach the hooks another way.
     alt 'cd [^;&|]*\.git'
@@ -252,9 +259,11 @@ bash_pattern() {
     alt '\\\\\\n'
 
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
-    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`. (cp, rsync, tar, find,
+    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`, macOS's own archivers
+    #    (`xar -cf x.xar .`, `pkgbuild --root . …`, `productbuild --root . / x.pkg`, `pkgutil --flatten . x.pkg`,
+    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`. (cp, rsync, tar, find,
     #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
 
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
@@ -284,14 +293,17 @@ case_pattern() {
     word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
     alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
     alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
+    #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
+    alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
     alt "$word"'scoutctl kb .*(xargs|while |mapfile|readarray)'
     alt '(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb '
     alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
     alt "$word"'ls[^;&|]* -[A-Za-z]*R'
     alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
-    alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
     alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
@@ -300,13 +312,21 @@ case_pattern() {
     # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
     alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
-    #    login`, `gh extension install`): they spell no path, so only Python's command rules see them. Any
+    #    login`, `gh extension install`), or another writer that names no path (`gh skill add` writes the
+    #    vault's skills folder, `gh repo set-default` its .git/config, `gh copilot` runs and downloads the
+    #    Copilot CLI): they spell no path, so only Python's command rules see them. Any
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
-    alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)'
+    alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)'
+    # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
+    #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
+    alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
+    # -- security (macOS's keychain tool), any call: the gate refuses one that changes a keychain or prints what
+    #    it holds (`security add-generic-password`, `security dump-keychain`), which names no path.
+    alt "$word"'security([^A-Za-z0-9_.-]|$)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
     #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.
     alt '[^ -~]'
@@ -379,7 +399,7 @@ bash_needs_python() {
     raw=$v
     # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
     v=$(printf '%s' "$raw" | "$tr" -d "'\"\\\\") || return 0
-    matches_i "knowledge[-_]base|action-items/context|$late"
+    matches_i "knowledge[-_]base|action-items/context|\\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains|$late"
     [ "$?" -ne 1 ] && return 0
     # The names a run may not set, and the builtins that set what they name, read again from the raw
     # value: JSON's \n and \t become spaces first, so a word after them still starts a word once \ is
@@ -741,9 +761,10 @@ kb-read-gate)
     ;;
 
 # PreToolUse, Read. $r: a reader that is neither the owner nor `autonomous` (an agent:* or
-# delegate:<id> reader). $s: the payload names Scout's secrets or the delegate inbox. Python starts
-# for a run when $s; for a delegate reader always (#550); for another $r reader when the payload
-# names a KB path.
+# delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
+# ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker, ~/.git-credentials,
+# ~/.config/git/credentials), the owner's keychains or the delegate inbox. Python starts for a run when $s; for a
+# delegate reader always (#550); for another $r reader when the payload names a KB path.
 kb-read-gate-read)
     r=
     [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ] && [ "$SCOUT_READER" != autonomous ] && r=1
@@ -754,6 +775,8 @@ kb-read-gate-read)
     fi
     s=
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
+    case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]* | *.[Kk][Uu][Bb][Ee]* | *.[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd]* | *[Gg][Cc][Ll][Oo][Uu][Dd]* | *[Gg][Ii][Tt]/[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]*) s=1 ;; esac
+    case "$p" in *[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
     if [ -z "$s" ]; then

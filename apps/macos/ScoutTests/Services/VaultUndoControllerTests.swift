@@ -197,10 +197,10 @@ struct VaultUndoControllerTests {
     }
 
     /// Review item 8, the rule: the window has one undo stack (text and vault
-    /// changes, newest first, as in Finder), except the Rich note editor,
-    /// whose typing history is its own, so ⌘Z while typing a note stops there.
-    @Test func theRichNoteEditorKeepsItsOwnTypingHistory() {
-        let editor = KBLiveEditor(text: .constant("note"))
+    /// changes, newest first, as in Finder), except a Knowledge Base text
+    /// view, whose typing history is its own, so ⌘Z while typing there stops there.
+    @Test func theKBTextViewKeepsItsOwnTypingHistory() {
+        let editor = KBSourceEditor(text: .constant("note"))
         let coordinator = editor.makeCoordinator()
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
         let tv = NSTextView()

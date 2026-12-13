@@ -124,7 +124,7 @@ def test_red_to_a_usage_limit_pause_says_paused_not_recovered():
     assert kinds == ["recovered"]  # leaves red: the bookkeeping of any recovery
     assert pushes[0].title == "Scout: runs paused (Claude usage limit)"
     assert pushes[0].body == f"{pause.summary}\nFix: {pause.fix}"
-    assert pushes[0].severity == "yellow"
+    assert pushes[0].severity == "green"  # a pause is for your information (spec 2026-12-12)
     assert _run(_report(pause), state, NOW + timedelta(days=2))[0] == []
 
 

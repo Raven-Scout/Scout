@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .build import EVAL_ROOT, build_vault
+from .build import EVAL_ROOT, build_vault, parse_brain_files
 
 if TYPE_CHECKING:
     from .scenario import Scenario
@@ -46,7 +46,12 @@ def _cmd_build(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
-    print(build_vault(Path(args.dest).resolve(), today=today, scenario_dir=scenario))
+    try:
+        brain_files = parse_brain_files(args.brain_file)
+    except ValueError as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print(build_vault(Path(args.dest).resolve(), today=today, scenario_dir=scenario, brain_files=brain_files))
     return 0
 
 
@@ -64,7 +69,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         scenarios = [load_scenario(n) for n in args.scenarios]
         plan = session_plan(scenarios, reps=args.reps, opus=args.opus, many=args.many)
-    except (FileNotFoundError, PlanRefused) as exc:
+        brain_files = parse_brain_files(args.brain_file)
+    except (FileNotFoundError, PlanRefused, ValueError) as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
     weekday_only = [s.name for s in scenarios if s.weekdays_only]
@@ -80,6 +86,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
         return 2
     print(plan.describe())
+    if brain_files:
+        named = ", ".join(f"{name} from {path}" for name, path in sorted(brain_files.items()))
+        print(f"Brain: {named}, in place of the assembled one (results are labelled 'brain').")
     if not args.yes:
         input("Press Enter to start, Ctrl-C to cancel: ")
     results_root = Path(args.results).resolve()
@@ -96,6 +105,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                         model=plan.model,
                         results_root=results_root,
                         real_claude=real_claude,
+                        arm="brain" if brain_files else "head",
+                        brain_files=brain_files or None,
                     )
                 )
     except LoginRequired as exc:
@@ -594,6 +605,145 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 1 if regressions else 0
 
 
+def _cmd_validate(args: argparse.Namespace) -> int:
+    """Check scenarios offline: load, build, score an untouched vault. Starts no session (#945)."""
+    from .validate import format_validations, scenario_names, validate_all
+
+    today = date.fromisoformat(args.today) if args.today else _utc_today()
+    names = args.scenarios or scenario_names()
+    keep = Path(args.keep).resolve() if args.keep else None
+    if keep is not None and keep.exists() and any(keep.iterdir()):
+        print(f"eval: --keep {keep} is not empty", file=sys.stderr)
+        return 2
+    results = validate_all(names, today=today, keep=keep)
+    print(format_validations(results))
+    bad = [v.name for v in results if not v.ok]
+    print(f"\n{len(results) - len(bad)}/{len(results)} scenarios valid" + (f"; fix: {', '.join(bad)}" if bad else ""))
+    return 1 if bad else 0
+
+
+def _baselines_dir(args: argparse.Namespace) -> Path:
+    from .baseline import BASELINES_DIR
+
+    return Path(args.dir).resolve() if args.dir else BASELINES_DIR
+
+
+def _cmd_baseline_record(args: argparse.Namespace) -> int:
+    """Run the scenarios and write this minor release's baseline; the previous release's stays (#945)."""
+    import scout
+
+    from .baseline import (
+        baseline_path,
+        compare_baselines,
+        earlier_baselines,
+        format_baseline_comparison,
+        load_baseline,
+        release_label,
+        summarize,
+        write_baseline,
+    )
+    from .kb_gate import checkout_state
+    from .plan import PlanRefused, session_plan
+    from .report import summarize as summarize_samples
+    from .runner import LoginRequired, run_sample
+    from .scenario import load_scenario
+    from .validate import scenario_names
+
+    root = _baselines_dir(args)
+    today = date.fromisoformat(args.today) if args.today else _utc_today()
+    try:
+        label = release_label(args.release or scout.__version__)
+        path = baseline_path(label, root)
+        if path.exists() and not args.replace:
+            raise ValueError(f"{path.name} is already recorded; pass --replace to record {label} again")
+        scenarios = [load_scenario(n) for n in (args.scenarios or scenario_names())]
+        plan = session_plan(scenarios, reps=args.reps, opus=args.opus, many=args.many)
+    except (FileNotFoundError, PlanRefused, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    weekday_only = [s.name for s in scenarios if s.weekdays_only]
+    if today.weekday() >= 5 and weekday_only and not args.allow_weekend:
+        print(
+            f"eval: {', '.join(weekday_only)} needs a weekday; pass --allow-weekend or leave them out", file=sys.stderr
+        )
+        return 2
+    real_claude = args.claude or shutil.which("claude")
+    if not real_claude:
+        print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
+        return 2
+    earlier = earlier_baselines(label, root)  # never a later release's, when an older one is re-recorded
+    print(plan.describe())
+    print(f"Baseline: {label}, written to {path}" + (f"; compared with {earlier[-1].stem} after" if earlier else ""))
+    if not args.yes:
+        input("Press Enter to start, Ctrl-C to cancel: ")
+    cli_version = args.cli_version or _cli_version(real_claude)
+    checkout = checkout_state(REPO_ROOT)  # before the run: what code the baseline is of
+    results_root = Path(args.results).resolve()
+    samples = []
+    try:
+        for scenario in plan.scenarios:
+            for rep in range(1, plan.reps + 1):
+                print(f"… {scenario.name} sample {rep}/{plan.reps}", flush=True)
+                samples.append(
+                    run_sample(
+                        scenario,
+                        today=today,
+                        rep=rep,
+                        model=plan.model,
+                        results_root=results_root,
+                        real_claude=real_claude,
+                        arm=f"baseline-{label}",
+                        cli_version=cli_version,
+                    )  # fmt: skip
+                )
+    except LoginRequired as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print(summarize_samples(samples))
+    doc = summarize(
+        samples, release=label, engine_version=scout.__version__, model=plan.model, cli_version=cli_version,
+        checkout=checkout, modes={s.name: s.mode for s in plan.scenarios},
+    )  # fmt: skip
+    write_baseline(doc, path, replace=args.replace)
+    print(f"\nWrote {path}: commit it with the release PR.")
+    if earlier:
+        print("\n" + format_baseline_comparison(compare_baselines(load_baseline(earlier[-1]), doc)))
+    return 0
+
+
+def _cmd_baseline_compare(args: argparse.Namespace) -> int:
+    """Report the difference between two recorded baselines (default: the two newest). Starts no session."""
+    from .baseline import baseline_path, compare_baselines, format_baseline_comparison, list_baselines, load_baseline
+
+    root = _baselines_dir(args)
+    try:
+        if args.old or args.new:
+            if not (args.old and args.new):
+                raise ValueError("pass both --from and --to, or neither (the two newest baselines)")
+            old_path, new_path = baseline_path(args.old, root), baseline_path(args.new, root)
+        else:
+            found = list_baselines(root)
+            if len(found) < 2:
+                raise ValueError(
+                    f"{len(found)} baseline(s) in {root}; a comparison needs two (eval.sh baseline record)"
+                )
+            old_path, new_path = found[-2], found[-1]
+        old, new = load_baseline(old_path), load_baseline(new_path)
+    except (OSError, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    cmp = compare_baselines(old, new)
+    print(format_baseline_comparison(cmp))
+    return 1 if cmp.regressions else 0
+
+
+def _cmd_baseline_list(args: argparse.Namespace) -> int:
+    from .baseline import format_list, list_baselines
+
+    print(format_list(list_baselines(_baselines_dir(args))))
+    return 0
+
+
 _MODEL_RE = re.compile(r"^(opus|sonnet|haiku|claude-[a-z0-9][a-z0-9.\-]*)$")
 
 
@@ -685,6 +835,12 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("dest", help="an empty or missing directory")
     build.add_argument("--scenario", help="overlay a scenario from tests/eval/scenarios/")
     build.add_argument("--today", help="render dates as if today were YYYY-MM-DD")
+    build.add_argument(
+        "--brain-file",
+        action="append",
+        help="run against this brain file instead of the assembled one: PATH (named SKILL.md etc.) or NAME=PATH; "
+        "repeatable. Its BASE_DIR vault is rewritten to the fixture's",
+    )
     build.set_defaults(func=_cmd_build)
     run = sub.add_parser("run", help="run scenarios as real sessions on your Claude login (prints the plan first)")
     run.add_argument("scenarios", nargs="+", help="scenario names from tests/eval/scenarios/")
@@ -696,6 +852,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
     run.add_argument("--results", default=str(REPO_ROOT / ".eval-results"), help="where result dirs go")
     run.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
+    run.add_argument(
+        "--brain-file",
+        action="append",
+        help="run against this brain file instead of the assembled one: PATH (named SKILL.md etc.) or NAME=PATH; "
+        "repeatable. Its BASE_DIR vault is rewritten to the fixture's",
+    )
     run.set_defaults(func=_cmd_run)
     cmp = sub.add_parser("compare", help="score the working tree against a base ref (reuses cached base samples)")
     cmp.add_argument("scenarios", nargs="+", help="scenario names from tests/eval/scenarios/")
@@ -753,6 +915,41 @@ def main(argv: list[str] | None = None) -> int:
     score.add_argument("--max-growth", type=int, help="bytes the front page may grow (default: the scenario's)")
     score.add_argument("--report", help="also write the JSON report here")
     score.set_defaults(func=_cmd_kb_score)
+    val = sub.add_parser(
+        "validate",
+        help="check scenarios offline: load, build the fixture, score an untouched vault (starts no session)",
+    )
+    val.add_argument("scenarios", nargs="*", help="scenario names (default: every scenario)")
+    val.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
+    val.add_argument("--keep", help="build the vaults in this empty folder and keep them, to look at")
+    val.set_defaults(func=_cmd_validate)
+    base = sub.add_parser("baseline", help="record a release's eval baseline, or compare two (one per minor release)")
+    base_sub = base.add_subparsers(dest="baseline_command", required=True)
+    rec = base_sub.add_parser(
+        "record", help="run scenarios on your Claude login and write tests/eval/baselines/v<MAJOR>.<MINOR>.json"
+    )
+    rec.add_argument("scenarios", nargs="*", help="scenario names (default: every scenario)")
+    rec.add_argument("--release", help="the release it is a baseline of (default: this engine's version's minor)")
+    rec.add_argument("--replace", action="store_true", help="record this release again over its existing baseline")
+    rec.add_argument("--reps", type=int, default=3, help="samples per scenario (default 3)")
+    rec.add_argument("--opus", action="store_true", help="use Opus instead of the default Sonnet")
+    rec.add_argument("--many", action="store_true", help="allow more than 10 sessions")
+    rec.add_argument("--yes", action="store_true", help="don't wait for Enter after printing the plan")
+    rec.add_argument("--allow-weekend", action="store_true", help="run weekday-only scenarios on a weekend")
+    rec.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
+    rec.add_argument("--results", default=str(REPO_ROOT / ".eval-results"), help="where result dirs go")
+    rec.add_argument("--dir", help=argparse.SUPPRESS)  # the baselines folder, for tests
+    rec.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
+    rec.add_argument("--cli-version", help=argparse.SUPPRESS)  # skip `claude --version`, for tests
+    rec.set_defaults(func=_cmd_baseline_record)
+    bcmp = base_sub.add_parser("compare", help="report the difference between two baselines (starts no session)")
+    bcmp.add_argument("--from", dest="old", help="the earlier release (default: the second-newest baseline)")
+    bcmp.add_argument("--to", dest="new", help="the later release (default: the newest baseline)")
+    bcmp.add_argument("--dir", help=argparse.SUPPRESS)
+    bcmp.set_defaults(func=_cmd_baseline_compare)
+    blist = base_sub.add_parser("list", help="list the recorded baselines")
+    blist.add_argument("--dir", help=argparse.SUPPRESS)
+    blist.set_defaults(func=_cmd_baseline_list)
     tr = sub.add_parser(
         "track-r-seed",
         help="mine candidate Track R read-eval items from a vault into a local owner-only JSONL file",

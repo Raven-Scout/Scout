@@ -1,14 +1,12 @@
-"""What the macOS app reads from ``scoutctl schedule run-once``: its kinds and the words of its refusals.
+"""What the macOS app reads from ``scoutctl schedule run-once``: its kinds, and its refusals' codes and words.
 
 The app's Schedules page has one button per kind (``OneOffRunKind`` in
 ``apps/macos/Scout/Schedules/OneOffRuns.swift``) and words a refusal for its
-reason by reading the ``failed: …`` line (``OneOffRuns.Refusal``). Rewording a
-refusal here doesn't break the app, but it drops the refusal into "couldn't
-start" and the person loses the reason. Change these together with
-``OneOffRunsTests.swift``.
-
-``run-once --json`` also prints each refusal's ``reason`` code, which the app can
-switch on in place of the words: the codes are pinned here too, beside the words.
+reason (``OneOffRuns.Refusal``): by the ``reason`` code of ``run-once --json``,
+and, from an engine older than ``--json``, by the words of the ``failed: …``
+line. Renaming a code or rewording a refusal doesn't break the app, but it
+drops the refusal into "couldn't start" and the person loses the reason.
+Change these together with ``OneOffRunsTests.swift``.
 """
 
 from __future__ import annotations

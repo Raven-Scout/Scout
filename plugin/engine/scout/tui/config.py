@@ -3,7 +3,11 @@
 import datetime
 from pathlib import Path
 
-SCOUT_DIR = Path.home() / "Scout"
+from scout import paths
+
+# The vault the TUI edits: scout.paths.data_dir() ($SCOUT_DATA_DIR, the vault around the cwd, ~/Scout), decided
+# at import. It was always ~/Scout, whatever SCOUT_DATA_DIR said (#946).
+SCOUT_DIR: Path = paths.data_dir()
 KB_DIR = SCOUT_DIR / "knowledge-base"
 
 ACTION_ITEMS_DIR = SCOUT_DIR / "action-items"

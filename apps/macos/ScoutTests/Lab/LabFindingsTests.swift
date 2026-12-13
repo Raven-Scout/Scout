@@ -407,7 +407,7 @@ struct LabFindingsTests {
     @Test func verdictTones() {
         // `DS.PillTone` has a case with a payload, so it is matched, not compared.
         func name(_ verdict: String?) -> String {
-            switch LabFeedRow.tone(for: verdict) {
+            switch LabChangeRow.tone(for: verdict) {
             case .ok: return "ok"
             case .err: return "err"
             case .warn: return "warn"

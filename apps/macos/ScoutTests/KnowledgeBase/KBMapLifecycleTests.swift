@@ -167,7 +167,7 @@ struct KBMapLifecycleTests {
         print("KB map timing (1,400 notes), second visit: first paint \(Int(Date().timeIntervalSince(again) * 1000)) ms")
     }
 
-    @Test("the page opens without the map; asked for, the map is drawn, on every visit, and a note left open is open again with its draft")
+    @Test("the page opens without the map; asked for, the map is drawn, on every visit, and a note left open is open again")
     func mapSurvivesLeavingAndReturning() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let svc = vault.state.knowledgeBaseService
@@ -191,24 +191,19 @@ struct KBMapLifecycleTests {
         svc.overviewPane = .map
         #expect(await Self.loadedVaultMap(in: window) != nil, "first visit, map asked for")
 
-        // A note with an unsaved draft opens in Read mode showing the draft.
+        // A note asked for opens in the reader.
         let alex = try #require(svc.tree.flatMap(\.allFiles).first { $0.displayName == "alex" })
-        let disk = svc.readFile(alex.url)
-        svc.drafts.update(KBDraft(text: "# Alex\n\nAn unsaved paragraph.\n", originalText: disk ?? "",
-                                  baselineContents: disk, baselineDate: nil),
-                          for: alex.url)
-        defer { svc.drafts.discard(for: alex.url) }
         nav.pending = "alex"
-        let shown = await Self.readerText(in: window, containing: "An unsaved paragraph")
-        #expect(shown, "Read mode shows the restored draft")
+        let shown = await Self.readerText(in: window, containing: "Works on")
+        #expect(shown, "the reader shows the note")
 
         // Leave the page from the note, then come back: the note again,
-        // with its draft, where it was left.
+        // where it was left.
         nav.onKB = false
         await Self.settle()
         nav.onKB = true
         #expect(svc.selectedPath == alex.relativePath)
-        let shownAgain = await Self.readerText(in: window, containing: "An unsaved paragraph")
+        let shownAgain = await Self.readerText(in: window, containing: "Works on")
         #expect(shownAgain, "second visit shows the note that was left open")
 
         // Back from the note: the page was picked afresh, so this is "New

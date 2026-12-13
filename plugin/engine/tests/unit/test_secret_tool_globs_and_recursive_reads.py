@@ -233,7 +233,7 @@ def test_a_recursive_read_of_a_folder_holding_the_secrets_is_denied(
         "rg -n TODO ~/repo/src",
         "ag x ~/repo",
         "find ~/repo -type f -exec cat {} +",
-        "grep -r x ~/*",  # `*` doesn't name a dot folder
+        "grep -r x ~/repo/*",  # `*` names no dot folder (`~/*` takes in ~/Library, the keychains: #1011)
         "ls ~",
         "ls -la ~",
         "find ~ -maxdepth 1 -name '*.md'",  # names only

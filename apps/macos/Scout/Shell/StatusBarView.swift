@@ -1,16 +1,17 @@
 import Combine
 import SwiftUI
 
-/// Persistent bottom strip across the main window — Scout's status, next-run
-/// ETA, today's cost, and the active view label. Matches the design's
-/// .statusbar language from Scout.html (the handoff bundle).
+/// Persistent bottom strip across the main window — Scout's status and the
+/// next run. Matches the design's .statusbar language from Scout.html (the
+/// handoff bundle). Today's run cost and the name of the page you are on
+/// were cut (UI audit, shell and settings, step 1): the cost is on Health's
+/// usage card, and the sidebar already marks the page.
 ///
 /// All values are derived from live AppState services; the strip silently
-/// downgrades when a value is unavailable (e.g. budget not yet loaded).
+/// downgrades when a value is unavailable (e.g. the schedule not yet read).
 struct StatusBarView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.openSettings) private var openSettings
-    let viewLabel: String
 
     @State private var now: Date = Date()
     private let tick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
@@ -20,13 +21,9 @@ struct StatusBarView: View {
             HStack(spacing: 14) {
                 health
                 spacer
-                // The schedule and the usage summary, observed here: AppState
-                // re-publishes neither.
+                // The schedule, observed here: AppState re-publishes none of it.
                 Observing(state.scheduleService) { nextRun }
-                spacer
-                Observing(state.scoutUsageService) { todayCost }
                 Spacer()
-                viewItem
             }
         }
         .onReceive(tick) { now = $0 }
@@ -127,28 +124,6 @@ struct StatusBarView: View {
         }
     }
 
-    private var todayCost: some View {
-        HStack(spacing: 6) {
-            Text("runs today")
-                .font(DS.font(.caption))
-                .foregroundStyle(DS.Ink.p4)
-            Text(todayCostValue)
-                .font(DS.font(.caption, .mono))
-                .foregroundStyle(DS.Ink.p2)
-        }
-    }
-
-    private var viewItem: some View {
-        HStack(spacing: 6) {
-            Text("view")
-                .font(DS.font(.caption))
-                .foregroundStyle(DS.Ink.p4)
-            Text(viewLabel)
-                .font(DS.font(.caption))
-                .foregroundStyle(DS.Ink.p2)
-        }
-    }
-
     private var spacer: some View {
         Rectangle()
             .fill(DS.Rule.soft)
@@ -165,14 +140,6 @@ struct StatusBarView: View {
         if mins < 60 { return "\(next.displayName) · \(mins)m" }
         let hh = mins / 60, mm = mins % 60
         return "\(next.displayName) · \(hh)h\(mm > 0 ? " \(mm)m" : "")"
-    }
-
-    /// Today's cost of Scout's scheduled runs, from the same engine summary as
-    /// the usage card, so the two never disagree. "≥" or "unknown" when some or
-    /// all runs reported no cost, instead of a $0 that was never measured.
-    private var todayCostValue: String {
-        guard let today = state.scoutUsageService.summary?.today else { return "—" }
-        return UsageFormat.shortCost(today)
     }
 }
 
