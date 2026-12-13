@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,41 @@ MUST_DENY = [
     "{ true; bash; } <<EOF\ncat k*/p*/n.md\nEOF",
     "{bash}<<EOF\ncat k*/p*/n.md\nEOF",
     "if {sh} <<< 'cat k*/p*/n.md'; then :; fi",
+    # ... piped into as well: both inputs reach it (zsh's MULTIOS), and an echo piped in stays read
+    "echo 'cat k*/p*/n.md' | { sh; } <<< ':'",
+    "echo 'cat k*/p*/n.md' | ( sh ) <<< ':'",
+    "printf 'cat k*/p*/n.md\\n' | { bash; } <<< true",
+    "echo 'cat k*/p*/n.md' | { sh; } <<EOF\n:\nEOF",
+    "echo 'cat k*/p*/n.md' | { sh; } 2>/dev/null <<< ':'",
+    "true; echo 'cat k*/p*/n.md' | { sh; } <<< ':'",
+    "echo ':' | { sh; } <<< 'cat k*/p*/n.md'",
+    "echo ':' | {sh} <<< 'cat k*/p*/n.md'",
+    "echo ':' |& { sh; } <<< 'cat k*/p*/n.md'",
+    # ... wherever zsh runs the group: after repeat's count, a case pattern, always, an anonymous function's `()`
+    "repeat 1 { sh; } <<< 'cat k*/p*/n.md'",
+    "repeat 1 {sh} <<< 'cat k*/p*/n.md'",
+    "case x in x) { sh; } <<< 'cat k*/p*/n.md';; esac",
+    "case x in x) {sh} <<< 'cat k*/p*/n.md';; esac",
+    "case x in x) ( sh ) <<< 'cat k*/p*/n.md';; esac",
+    "case x in (x) {sh} <<< 'cat k*/p*/n.md';; esac",
+    "{ sh; } always { :; } <<< 'cat k*/p*/n.md'",
+    "{ :; } always { sh; } <<< 'cat k*/p*/n.md'",
+    "{ sh; } > >(cat) <<< 'cat k*/p*/n.md'",
+    "() { sh; } <<< 'cat k*/p*/n.md'",
+    "for i (1) { sh; } <<< 'cat k*/p*/n.md'",
+    "for i in 1; { sh; } <<< 'cat k*/p*/n.md'",
+    # ... and a compound command's: if, the loops, case
+    "if true; then sh; fi <<< 'cat k*/p*/n.md'",
+    "if true; then {sh}; fi <<< 'cat k*/p*/n.md'",
+    "if true; then sh; fi <<EOF\ncat k*/p*/n.md\nEOF",
+    "for i in 1; do sh; done <<< 'cat k*/p*/n.md'",
+    "while true; do sh; break; done <<< 'cat k*/p*/n.md'",
+    "while sh; do break; done <<< 'cat k*/p*/n.md'",
+    "until false; do sh; break; done <<< 'cat k*/p*/n.md'",
+    "case x in x) sh;; esac <<< 'cat k*/p*/n.md'",
+    "echo ':' | if true; then sh; fi <<< 'cat k*/p*/n.md'",
+    "echo 'cat k*/p*/n.md' | if true; then sh; fi <<< ':'",
+    "{ sh; } <<< 'echo a' <<< 'cat k*/p*/n.md'",
     # ... and a call's is its function body's, as is the code sh -c, eval and a wrapper run
     "f(){bash -s}; f <<EOF\ncat k*/p*/n.md\nEOF",
     "f() { sh; }; f <<< 'cat k*/p*/n.md'",
@@ -129,6 +165,14 @@ ALLOWED = [
     "{true} && {wc -c docs/a.md}",
     "{ cat; } <<< hello",
     '{read a; echo "$a"} <<< docs/a.md',
+    # several inputs, and a pipe beside them, are one text the piped-shell rules read
+    "{ sh; } <<< 'echo a' <<< 'echo b'",
+    "echo 'echo a' | { sh; } <<< 'echo b'",
+    "if true; then sh; fi <<< 'echo a'",
+    "for f in a b; do echo $f; done <<< x",
+    "while read l; do echo $l; done <<< 'a b'",
+    "case x in x) cat;; esac <<< hi",
+    "{ sh; }" + " <<< ':'" * 32,
 ]
 
 
@@ -261,14 +305,32 @@ def test_glued_groups_are_written_apart(command: str, written: str) -> None:
         ("{ bash; } <<< 'cat x'", "printf '%s\\n' 'cat x' | { bash; } <<< 'cat x'"),
         ("( sh ) 2>/dev/null <<< x; y", "printf '%s\\n' x | ( sh ) 2>/dev/null <<< x; y"),
         ("{ sh; } <<__scout_hd_0__", "cat <<__scout_hd_0__ | { sh; } <<__scout_hd_0__"),
-        ("{ sh; } <<< a <<< b", "{ printf '%s\\n' a; printf '%s\\n' b; } | { sh; } <<< a <<< b"),
+        ("{ sh; } <<< a <<< b", "printf '%s\\n' a b | { sh; } <<< a <<< b"),
         ("if { sh; } <<< x; then :; fi", "if printf '%s\\n' x | { sh; } <<< x; then :; fi"),
-        # left as they are: no group, or a function's body (fed at each call)
+        ("{ sh; } > >(cat) <<< x", "printf '%s\\n' x | { sh; } > >(cat) <<< x"),
+        ("repeat 2 { sh; } <<< x", "printf '%s\\n' x | repeat 2 { sh; } <<< x"),
+        ("case a in a) { sh; } <<< x;; esac", "case a in a) printf '%s\\n' x | { sh; } <<< x;; esac"),
+        ("{ a; } always { b; } <<< x", "printf '%s\\n' x | { a; } always printf '%s\\n' x | { b; } <<< x"),
+        ("() { sh; } <<< x", "printf '%s\\n' x | () { sh; } <<< x"),
+        # a compound command's own input
+        ("if a; then sh; fi <<< x", "printf '%s\\n' x | if a; then sh; fi <<< x"),
+        ("for i in 1; do sh; done <<< x", "printf '%s\\n' x | for i in 1; do sh; done <<< x"),
+        ("while a; do for i (1) { b; }; done <<< x", "printf '%s\\n' x | while a; do for i (1) { b; }; done <<< x"),
+        ("case a in a) sh;; esac <<< x", "printf '%s\\n' x | case a in a) sh;; esac <<< x"),
+        ("x; if a; then sh; fi <<__scout_hd_0__", "x; cat <<__scout_hd_0__ | if a; then sh; fi <<__scout_hd_0__"),
+        # piped into: an echo's or printf's text joins the inputs in its place
+        ("echo a | { sh; } <<< b", "printf '%s\\n' 'a\n' b | { sh; } <<< b"),
+        ("then printf a |& ( sh ) <<< b", "then printf '%s\\n' a b |& ( sh ) <<< b"),
+        # left as they are: no group, a function's body (fed at each call), or a pipe the piped-shell rules judge
         ("bash <<< x", "bash <<< x"),
         ("echo $(sh) <<< x", "echo $(sh) <<< x"),
         ("echo ${x} <<< x", "echo ${x} <<< x"),
         ("f() { sh; } <<< x", "f() { sh; } <<< x"),
+        ("f() ( sh ) <<< x", "f() ( sh ) <<< x"),
+        ("function f { sh; } <<< x", "function f { sh; } <<< x"),
         ("{ sh; } > out", "{ sh; } > out"),
+        ("cat f | { sh; } <<< x", "cat f | { sh; } <<< x"),
+        ("echo done <<< x", "echo done <<< x"),
     ],
 )
 def test_a_groups_input_text_is_piped_into_it(command: str, written: str) -> None:
@@ -288,3 +350,24 @@ def test_a_groups_input_text_is_piped_into_it(command: str, written: str) -> Non
 def test_the_run_escape_reads_glued_groups_too(command: str, form: str) -> None:
     assert run_escape(command) == form
     assert live_run.zsh_glued_groups(command) != command
+
+
+@pytest.mark.parametrize(
+    ("command", "opens"),
+    [
+        ("if a; then b; fi", {16: 0}),
+        ("x; while a; do b; done", {22: 3}),
+        ("case a in a) b;; esac", {21: 0}),
+        ("for i (1) { a; }; until b; do c; done", {37: 18}),  # a short form has no `done`
+        ("echo if; echo fi", {}),  # arguments, not keywords
+    ],
+)
+def test_compound_commands_are_paired_by_their_closing_words(command: str, opens: dict[int, int]) -> None:
+    assert live_run._compound_openers(command) == opens
+
+
+def test_a_compound_command_fed_past_the_limit_is_denied_unchecked_and_fast(home: Path) -> None:
+    for shape in ("{ cat; }" + " <<< a" * (live_run.MAX_GROUP_INPUTS + 1), "{ sh; }" + " <<< ':'" * 3000):
+        started = time.perf_counter()
+        _denied(_run(home, shape))
+        assert time.perf_counter() - started < 5
