@@ -271,6 +271,24 @@ def _deny_built_command(form: str) -> str:
     )
 
 
+def _deny_eval_text(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, text a shell parses again (`eval`'s words, a nested shell's `-c` program or "
+        "stdin, a here-string, unquoted here-document or `>(…)` that feeds a shell, written only by echo, printf, cat "
+        "or tee, `trap`, `emulate -c`, `env -S`; a `coproc` "
+        "can't be a shell or an interpreter) expands only "
+        "numbers, HOME, USER, TMPDIR and variables the command sets to plain literal text, with no quote, operator, "
+        f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
+        "PWD or a file name from a glob, may hold code the gate never saw. Single-quote the program so the value "
+        "stays data (`bash -c 'echo \"$v\"'`, `eval 'echo \"$v\"'`), pass the value as an argument "
+        "(`bash -c '…' _ \"$v\"`; behind find or xargs, `sh -c '…\"$1\"' _ {}`, never `{}` in the program), quote "
+        "a glob in `eval`'s words, quote a script's path (`bash \"$f\"`: unquoted, `$f` may split into `-c` and a "
+        "program) and set it in the command to a path (`f=scripts/x.sh`) before giving it arguments or stdin, since "
+        "`\"$f\"` may be `-c` or `-s`; quote the here-document's word (`<<'EOF'`), or spell any command out where it "
+        "runs."
+    )
+
+
 def _deny_sqlite_unchecked(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, sqlite3 runs only SQL the gate can read on its own command line ({form}): no "
@@ -313,6 +331,33 @@ def _deny_gh(form: str) -> str:
         "`gh config get`, `gh auth status` and the rest work as usual; a run doesn't change them with `gh alias "
         "set|delete|import`, `gh config set`, `gh auth login|logout|refresh|switch|setup-git` or `gh extension "
         "install|upgrade|remove|uninstall|create|browse`. If one needs a change, say so in the run notes for the owner."
+    )
+
+
+def _deny_gh_skills(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't install, update or publish agent skills ({form}): `gh skill install|add`, "
+        "`update` and `publish` write a skills folder in the repository it runs in (the vault: `.agents/skills`, "
+        "`.claude/skills`…) or the agents' own folders in the home folder, and an installed skill runs in the next "
+        "agent session. `gh skill list`, `gh skill search`, `gh skill preview`, `update`/`publish --dry-run` and "
+        "`--help` still work. If a skill should be installed, say so in the run notes for the owner."
+    )
+
+
+def _deny_gh_default_repo(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't set gh's default repository ({form}): `gh repo set-default` writes the "
+        "repository's .git/config, which Scout's checks depend on. `gh repo set-default --view` still shows it "
+        "(and `--help` its help); "
+        "to aim one call at another repository, give it `-R owner/repo` (`gh pr list -R owner/repo`)."
+    )
+
+
+def _deny_gh_copilot(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't run {form}: `gh copilot` starts another agent, outside Scout's checks, and "
+        "downloads it into gh's data folder (~/.local/share/gh) first if it isn't installed; `--remove` deletes "
+        "that copy. Do the work in this session instead; `gh copilot --help` still shows its help."
     )
 
 
@@ -621,7 +666,15 @@ def _deny_path_word(form: str) -> str:
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
     from scout.kb.file_runners import RUNS_FILES
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
+    from scout.kb.live_run import (
+        BUILT_COMMAND,
+        GH_COPILOT,
+        GH_DEFAULT_REPO,
+        GH_SKILLS,
+        GIT_FORM,
+        PATH_FORM,
+        SQLITE_UNCHECKED,
+    )
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -631,6 +684,8 @@ def _deny_skip_form(form: str) -> str:
         return _deny_runs_files(form)
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
+
+    from scout.kb.live_run import EVAL_TEXT_FORM
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
@@ -659,7 +714,11 @@ def _deny_skip_form(form: str) -> str:
         hp.HARD_LINK: _deny_hard_link,
         hp.GH_CONFIG: _deny_gh,
         hp.GH_EXTENSIONS: _deny_gh,
+        GH_SKILLS: _deny_gh_skills,
+        GH_DEFAULT_REPO: _deny_gh_default_repo,
+        GH_COPILOT: _deny_gh_copilot,
         hp.GIT_DIR: _deny_git_dir,
+        EVAL_TEXT_FORM: _deny_eval_text,
     }
     return by_form.get(form, _deny_hook_skip)(form)
 
