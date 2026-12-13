@@ -221,11 +221,14 @@ cd plugin/engine
 - A waiter prints `waiting on <pid · worktree [branch] · command> since <time>`.
   `scripts/build-lock.py --status` shows the holder without waiting.
   `--timeout SECONDS` gives up (exit 75) instead of waiting forever.
-- SIGINT, SIGTERM and SIGHUP go to the command (killed if it ignores them for
-  10 s), and the lock is released when it exits. The exit status is the
-  command's, or 128+N after signal N.
+- The command runs in its own process group. SIGINT, SIGTERM and SIGHUP go to
+  the whole group, and after one the lock is released only once nothing in the
+  group is left (what is still running 10 s later is killed). Otherwise the
+  lock is released when the command exits. The exit status is the command's,
+  or 128+N after signal N.
 - The command inherits the lock, so killing only the helper with SIGKILL keeps
-  it held until the command ends. Never delete `.build-lock.flock`.
+  it held until the command ends; waiters then see "its command, pid N, is
+  still running". Never delete `.build-lock.flock`.
 - It also holds the old `~/.scout-worktrees/.build-lock` directory while it
   runs, so it and sessions still using the old
   `until mkdir ~/.scout-worktrees/.build-lock …` line never overlap. Don't

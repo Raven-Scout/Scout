@@ -26,12 +26,15 @@ How it works
 * While it holds the lock it ALSO holds the legacy ``<lock dir>/.build-lock``
   directory (with a ``holder.json`` in it), so sessions still using the old
   ``mkdir`` line wait for it, and it waits for them. See "Legacy lock" below.
-* The command runs as a child. SIGINT, SIGTERM and SIGHUP are forwarded to it;
-  one that ignores the signal for 10 s (``SCOUT_BUILD_LOCK_KILL_AFTER``) is
-  killed. Once it exits the legacy directory is removed and the lock released.
-  The exit status is the command's, or 128+N if the helper got signal N.
+* The command runs in its own process group. SIGINT, SIGTERM and SIGHUP are
+  forwarded to the whole group; after one, the lock is released only once the
+  group is empty, and whatever is still running 10 s later
+  (``SCOUT_BUILD_LOCK_KILL_AFTER``) is killed. Without a signal, the lock is
+  released when the command exits. The exit status is the command's, or 128+N
+  if the helper got signal N.
 * The command inherits the flock's file descriptor, so if the helper alone is
-  killed with SIGKILL the lock stays held until the command exits too.
+  killed with SIGKILL the lock stays held until the command exits too. The
+  holder record names the command's PID, so waiters can tell.
 * Never delete ``.build-lock.flock``: a helper that opens a new file locks a
   new inode and can't see the holder of the old one.
 * ``--timeout`` bounds the wait. On expiry it prints who holds the lock and
@@ -44,8 +47,9 @@ When the helper holds the flock and finds ``.build-lock`` already there:
 1. It contains a helper's ``holder.json`` and the helper named there is no
    longer running: stale, taken over at once. A helper only writes that file
    while holding the flock, and we hold the flock now, so its writer was
-   killed before it could clean up. If the named helper IS still running on
-   this host, someone deleted the flock file under it: we wait instead.
+   killed before it could clean up. If the named helper IS still running,
+   someone deleted the flock file under it: we wait instead, unless
+   ``--force-legacy`` is given or the directory is past ``--legacy-max-age``.
 2. Anything else is an old-style ``mkdir`` holder, and we wait for it. Its
    owner can't be told apart from a dead one (the ``mkdir`` may sit in a
    script file, or in a different shell call from its ``rmdir``), so it is
@@ -80,6 +84,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -173,7 +178,11 @@ def describe(rec: dict[str, Any] | None) -> str:
     parts = [f"pid {rec.get('pid', '?')}"]
     pid = rec.get("pid")
     if isinstance(pid, int) and not pid_alive(pid):
-        parts[0] += " (not running)"
+        child = rec.get("child_pid")
+        if isinstance(child, int) and pid_alive(child):
+            parts[0] += f" (gone, but its command, pid {child}, is still running)"
+        else:
+            parts[0] += " (not running)"
     where = rec.get("worktree") or rec.get("cwd")
     if where:
         place = os.path.basename(str(where))
@@ -203,8 +212,8 @@ def helper_still_running(rec: dict[str, Any] | None) -> bool:
     pid = rec.get("pid")
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
         return False
-    if rec.get("host") not in (None, socket.gethostname()):
-        return True  # another machine's helper: can't check, so don't touch it
+    # The lock directory is local, so the PID is this machine's whatever the
+    # record's host says (macOS renames the host on some network changes).
     if not pid_alive(pid):
         return False
     try:
@@ -257,6 +266,10 @@ class Legacy:
         if names == [HOLDER_FILE]:
             rec = read_record(self.path / HOLDER_FILE)
             if helper_still_running(rec):
+                if self.force:
+                    return f"stale: {describe(rec)} is running without the flock, and --force-legacy was given"
+                if self.max_age > 0 and age >= self.max_age:
+                    return f"stale: left by {describe(rec)}, older than --legacy-max-age ({fmt_age(age)})"
                 return (
                     f"legacy lock {self.path} held by {describe(rec)}, a running helper without the flock"
                     f" (was {FLOCK_NAME} deleted?)"
@@ -327,8 +340,8 @@ class Signals:
 
     def __init__(self) -> None:
         self.received: list[int] = []
-        self.child: subprocess.Popen | None = None  # type: ignore[type-arg]
-        self.pending = False  # arrived while no child was there to get it
+        self.pgid: int | None = None  # the command's process group, while it has members
+        self.pending = False  # arrived while no command was there to get it
         self._old: dict[int, Any] = {}
 
     def install(self) -> None:
@@ -341,15 +354,10 @@ class Signals:
 
     def _handle(self, signum: int, _frame: Any) -> None:
         self.received.append(signum)
-        child = self.child
-        if child is None:
+        if self.pgid is None:
             self.pending = True
             return
-        if child.returncode is None:
-            try:
-                child.send_signal(signum)
-            except ProcessLookupError:
-                pass
+        signal_group(self.pgid, signum)
 
     def check(self) -> None:
         if self.received:
@@ -440,35 +448,60 @@ class BuildLock:
 # ---- running the command -----------------------------------------------------
 
 
-def run_child(command: list[str], signals: Signals, keep_fd: int | None = None) -> int:
+def signal_group(pgid: int, signum: int) -> bool:
+    """Send a signal to a process group. False once the group is empty."""
+    try:
+        os.killpg(pgid, signum)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def run_child(
+    command: list[str],
+    signals: Signals,
+    keep_fd: int | None = None,
+    on_start: Callable[[int], None] | None = None,
+) -> int:
     """Run the command, passing signals on. 128+N if signal N reached the helper."""
     if signals.received:  # a signal came while we were claiming the lock
         return 128 + signals.received[0]
     try:
-        # The command inherits the flock: if the helper is SIGKILLed, the lock
-        # stays held until the command is gone too.
-        child = subprocess.Popen(command, pass_fds=() if keep_fd is None else (keep_fd,))
+        # Its own process group, so a signal reaches everything it started.
+        # It inherits the flock: if the helper is SIGKILLed, the lock stays
+        # held until the command is gone too.
+        child = subprocess.Popen(command, pass_fds=() if keep_fd is None else (keep_fd,), start_new_session=True)
     except OSError as exc:
         log(f"cannot run {command[0]!r}: {exc.strerror}")
         return 127
-    signals.child = child
-    if signals.pending:  # it arrived while the child was being started
-        child.send_signal(signals.received[0])
+    pgid = child.pid
+    signals.pgid = pgid
+    if signals.pending:  # it arrived while the command was being started
+        signal_group(pgid, signals.received[0])
+    if on_start is not None:
+        on_start(child.pid)
     kill_at: float | None = None
+    code: int | None = None
     while True:
         # Short waits, so a signal is noticed even if the command ignores it.
-        try:
-            code = child.wait(timeout=0.1)
-            break
-        except subprocess.TimeoutExpired:
-            pass
+        if code is None:
+            try:
+                code = child.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            time.sleep(0.1)
+        if code is not None and not (signals.received and signal_group(pgid, 0)):
+            break  # done; after a signal, only once nothing in its group is left
         if signals.received and kill_at is None:
             kill_at = time.monotonic() + kill_after()
         if kill_at is not None and time.monotonic() >= kill_at:
-            log(f"command ignored the signal for {fmt_age(kill_after())}; killing it")
-            child.kill()
+            log(f"the command ignored the signal for {kill_after():g}s; killing what is left of it")
+            signal_group(pgid, signal.SIGKILL)
             kill_at = float("inf")
-    signals.child = None
+    signals.pgid = None
     if signals.received:
         return 128 + signals.received[0]
     if code < 0:
@@ -520,7 +553,12 @@ def main(argv: list[str] | None = None) -> int:
                 return EX_TEMPFAIL
         except Interrupted as exc:
             return 128 + exc.signum
-        return run_child(command, signals, lock.fd)
+
+        def started(child_pid: int) -> None:
+            record["child_pid"] = child_pid
+            lock._write_holder(record)
+
+        return run_child(command, signals, lock.fd, started)
     finally:
         lock.release()
         signals.restore()

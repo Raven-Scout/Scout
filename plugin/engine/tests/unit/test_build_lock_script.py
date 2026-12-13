@@ -10,6 +10,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -99,12 +100,13 @@ def _run(env: dict[str, str], *args: str, timeout: float = 30) -> subprocess.Com
 
 
 def _hold_until(marker_dir: Path, name: str) -> list[str]:
-    """A command that announces it started, then waits for a release file."""
+    """A command that announces it started, then waits for a release file (60 s at most)."""
     code = (
         "import pathlib,sys,time\n"
         f"d=pathlib.Path({str(marker_dir)!r})\n"
         f"(d/'{name}.started').write_text(str(time.time()))\n"
-        f"while not (d/'{name}.release').exists(): time.sleep(0.02)\n"
+        "t=time.time()\n"
+        f"while not (d/'{name}.release').exists() and time.time()-t<60: time.sleep(0.02)\n"
         f"(d/'{name}.ended').write_text(str(time.time()))\n"
     )
     return [sys.executable, "-c", code]
@@ -191,6 +193,8 @@ def test_dead_holder_is_taken_over(
 ) -> None:
     a = _start(procs, env, "--", *_hold_until(tmp_path, "a"))
     _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
+    command = json.loads((lock_dir / ".build-lock.flock").read_text())["child_pid"]
+    os.killpg(command, signal.SIGKILL)  # the command runs in its own group
     os.killpg(a.pid, signal.SIGKILL)  # no cleanup runs at all
     a.wait(timeout=10)
     assert (lock_dir / ".build-lock" / "holder.json").exists()  # left behind
@@ -322,6 +326,9 @@ def test_legacy_record_of_a_running_helper_is_not_taken_over(
     res = _gives_up(env, tmp_path)
     assert "a running helper without the flock" in res.stderr
     assert (legacy / "holder.json").exists()
+    forced = _run(env, "--force-legacy", "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
+    assert forced.returncode == 0, forced.stderr
+    assert "--force-legacy was given" in forced.stderr
     (tmp_path / "a.release").write_text("")
     assert a.wait(timeout=15) == 0
 
@@ -337,6 +344,21 @@ def test_legacy_record_with_a_reused_pid_is_taken_over(
     res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
     assert res.returncode == 0, res.stderr
     assert "no longer running" in res.stderr
+
+
+def test_legacy_record_from_an_old_host_name_is_judged_by_its_pid(lock_dir: Path, env: dict[str, str]) -> None:
+    """macOS can rename the host on a network change; the lock dir is still this machine's."""
+    gone = subprocess.Popen(["true"])
+    gone.wait(timeout=10)
+    legacy = lock_dir / ".build-lock"
+    legacy.mkdir()
+    (legacy / "holder.json").write_text(json.dumps({"pid": gone.pid, "host": "old-name.local"}))
+    old = time.time() - 5 * 3600
+    os.utime(legacy, (old, old))
+    res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('ran')")
+    assert res.returncode == 0, res.stderr
+    assert "no longer running" in res.stderr
+    assert "a running helper" not in res.stderr
 
 
 def _load_script():  # type: ignore[no-untyped-def]
@@ -434,7 +456,7 @@ def test_a_command_that_ignores_the_signal_is_killed(
     _wait_for(lambda: (tmp_path / "started").exists(), what="command to start")
     os.kill(a.pid, signal.SIGTERM)
     assert a.wait(timeout=15) == 128 + signal.SIGTERM
-    assert "killing it" in err.read_text()
+    assert "killing what is left" in err.read_text()
     assert not (lock_dir / ".build-lock").exists()
     assert _flock_free(lock_dir)
 
@@ -448,10 +470,53 @@ def test_sigkill_of_the_helper_alone_keeps_the_lock_until_the_command_ends(
         os.kill(a.pid, signal.SIGKILL)  # the helper only; its command keeps running
         a.wait(timeout=10)
         assert not _flock_free(lock_dir)  # the command still holds it
-        _gives_up(env, tmp_path)
+        res = _gives_up(env, tmp_path)
+        assert "its command, pid" in res.stderr and "is still running" in res.stderr
+        assert "is still running" in _run(env, "--status").stdout
     finally:
         (tmp_path / "a.release").write_text("")
     _wait_for(lambda: (tmp_path / "a.ended").exists(), what="command to finish")
     res = _run(env, "--timeout", "10", "--", sys.executable, "-c", "print('b ran')")
     assert res.returncode == 0, res.stderr
     assert "b ran" in res.stdout
+
+
+def test_a_signal_reaches_and_outlasts_the_whole_command_group(
+    lock_dir: Path, env: dict[str, str], tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    """A grandchild that ignores SIGTERM keeps the lock until it is killed, even after its shell dies."""
+    pid_file = tmp_path / "grandchild.pid"
+    stubborn = (
+        "import os,pathlib,signal,time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n"
+    )
+    shell = f"{shlex.quote(sys.executable)} -c {shlex.quote(stubborn)}; true"  # `; true`: sh forks, not execs
+    err = tmp_path / "err"
+    a = _start(procs, {**env, "SCOUT_BUILD_LOCK_KILL_AFTER": "1"}, "--", "/bin/sh", "-c", shell, err=err)
+    _wait_for(lambda: pid_file.exists() and pid_file.read_text() != "", what="grandchild to start")
+    grandchild = int(pid_file.read_text())
+    try:
+        os.kill(a.pid, signal.SIGTERM)
+        time.sleep(0.4)  # the shell has died by now; the grandchild hasn't
+        assert a.poll() is None
+        assert not _flock_free(lock_dir)
+        assert a.wait(timeout=15) == 128 + signal.SIGTERM
+        assert "killing what is left" in err.read_text()
+        _wait_for(lambda: not _alive(grandchild), what="grandchild to be gone")
+        assert _flock_free(lock_dir)
+        assert not (lock_dir / ".build-lock").exists()
+    finally:
+        if _alive(grandchild):
+            os.kill(grandchild, signal.SIGKILL)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
