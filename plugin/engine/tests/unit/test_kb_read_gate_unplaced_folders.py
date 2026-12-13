@@ -239,6 +239,9 @@ DENY_ROUND3 = [
     ),  # fmt: skip
     # code the shell sources or keeps as a function
     "functions[f]='cd ~-'; f; cat n.md",
+    "functions+=([f]='cd ~-'); f; cat n.md",
+    "typeset functions[f]='cd ~-'; f; cat n.md",
+    "declare functions[f]='cd ~-'; f; cat n.md",
     ". /dev/stdin <<< 'cd ~-'; cat n.md",
     "source <(echo 'cd ~-'); cat n.md",
     "echo 'cd ~-' | source /dev/stdin; cat n.md",
@@ -344,6 +347,10 @@ ALLOW = [
     "cd scripts && bash x.sh",
     # the dreaming helper: a program on a here-document behind `timeout` (test_kb_read_gate_scoutctl_files)
     DREAMING_HELPER,
+    # a fixed folder's variable after an OLDPWD carrier is still that folder: n.md is no file there
+    'top=$(cd docs && git rev-parse --show-toplevel); cat "$HOME/n.md"',
+    "cd docs; echo $OLDPWD; cat $TMPDIR/n.md",
+    'cd ~1; cat "$TMPDIR/n.md"',
     # a `cd` in text a program is given, or a child shell runs, doesn't move this shell: n.md is no file here
     "echo 'cd -; x'; cat n.md",
     'git log --grep "cd - fix" -1 >/dev/null; cat n.md',

@@ -18,7 +18,7 @@
   - A `cd` the walk doesn't follow (in a group, a branch or a loop, in `eval`'s text or a function's body, behind
     `builtin`, `time`, `noglob`, `nocorrect`, `-` or `repeat`, spelt with quotes or backslashes as `c\d` or
     `ev''al 'c''d -'`), or code the shell sources from stdin, a pipe, a device or `<(…)` or keeps in
-    `functions[…]`: the folder after it is one the gate can't place. So are `cd` after `CDPATH`/`cdpath` is set
+    zsh's function table (`functions[…]=`, `functions+=(…)`): the folder after it is one the gate can't place. So are `cd` after `CDPATH`/`cdpath` is set
     anywhere in the command, a pushd stack entry in a read word (`~1`, `~+1`, `~-1`, `$dirstack[1]`), and `~name`
     after `hash -d`.
   - Code a segment runs (`bash -c 'bash stdin'`, `eval`, a function, `env`/`timeout` before a shell) reads what
@@ -32,6 +32,6 @@
   newer bash keep, while zsh sets its own: a child's code (`sh -c`, `| sh`, a wrapped shell) is judged from both,
   in one walk. When the command may carry the caller's `$OLDPWD` in a form the gate doesn't follow
   (`$OLDPWD[1,-1]`, `~-` as an argument or a value, `$dirstack[1]`, `${(P)n}`, `$(cd -; pwd)`), a read whose
-  first part is any variable is judged as one from a folder the gate can't place.
+  first part is any variable but `$HOME`, `$TMPDIR` or `$SCOUT_DATA_DIR` is judged as one from a folder the gate can't place.
 - **A bare `pushd` lands on the stack's top** (bash and zsh swap the two): the gate took it as a folder it
   couldn't place, which the new rule above would have read as any KB folder.

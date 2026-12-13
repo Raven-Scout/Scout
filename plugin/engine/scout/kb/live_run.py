@@ -2727,7 +2727,7 @@ _STATE: dict[str, Any] = {
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
     "walk_folders": [], "walk_stack": [], "cdpath_set": False,
-    "carries_oldpwd": False, "named_dirs": False,
+    "carries_oldpwd": False, "named_dirs": False, "sets_functions": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
@@ -4535,7 +4535,9 @@ _FOLDER_VAR = re.compile(r"\$(?:\{(?:PWD|OLDPWD)\}|(?:PWD|OLDPWD|__scout_stack__
 _OLDPWD_CARRIER = re.compile(
     r"OLDPWD|~[+-]?[0-9]|~-|\b(?:dirstack|DIRSTACK)\b|\$\{\([^)]{0,40}P|\$\([^)]{0,400}\bcd\b|`[^`]{0,400}\bcd\b"
 )
-# A variable in front of a read word (_unplaced_tail, when the command has an _OLDPWD_CARRIER).
+# A variable in front of a read word (_unplaced_tail, when the command has an _OLDPWD_CARRIER), but those the gate
+# puts in as fixed folders.
+_FIXED_FOLDER_VARS = frozenset({"HOME", "TMPDIR", "SCOUT_DATA_DIR"})
 _ANY_FOLDER_HEAD = re.compile(r"\$(?:\{[^}]*\}|\w+(?:\[[^\]]*\])?|[0-9@*#])")
 # zsh's named folders set in the command (`hash -d k=…`, `nameddirs[k]=…`): `~k/x` is a folder the gate can't place.
 _NAMED_DIRS = re.compile(r"(?:^|[;&|\n({]\s*)hash\s[^;&|\n]{0,200}?(?<!\S)-\w*d|\bnameddirs\b")
@@ -4552,6 +4554,8 @@ def _unplaced_tail(given: str, path: str, where: str) -> str | None:
     head = _FOLDER_VAR.match(given)
     if head is None and _STATE["carries_oldpwd"]:
         head = _ANY_FOLDER_HEAD.match(given)  # `export o=$OLDPWD[1,-1]; sh -c 'cat $o/x'`, `"$1"` given `~-`
+        if head is not None and re.sub(r"[${}]", "", head[0]).split("[")[0] in _FIXED_FOLDER_VARS:
+            head = None  # `$HOME/x`: a folder the gate knows, judged as it always was
     rest = given[head.end() :] if head is not None else given
     if (head is None and given.startswith(("/", "~", "$"))) or re.search(r"[$`]", rest):
         return None  # an absolute word, or one whose own part the gate can't work out: judged as it always was
@@ -10974,6 +10978,7 @@ def run_escape(
             cdpath_set=_cdpath_set(command),  # once per command: a scan per `cd` is quadratic (_cdpath_set)
             carries_oldpwd=_OLDPWD_CARRIER.search(command) is not None,
             named_dirs=_NAMED_DIRS.search(command) is not None,
+            sets_functions=_SETS_FUNCTIONS.search(command) is not None,
         )
         _STATE.update(
             words={},
@@ -11233,9 +11238,13 @@ def _glued_procsub_reads(command: str) -> str:
 # A `cd`, `chdir`, `pushd` or `popd` anywhere in a segment's text, quoted too (eval's, a function's body): one the
 # walk didn't follow as the segment's own command moves the shell where the gate can't see.
 _CD_UNSEEN = re.compile(r"(?<![\w./$-])(?:cd|chdir|pushd|popd)(?![\w./-])")
+# zsh's function table written (`functions[f]=…`, `functions+=(…)`, `typeset -A functions=(…)`): a `cd` in any
+# text of the command may be a function's body.
+_SETS_FUNCTIONS = re.compile(r"\bfunctions(?:\[|\+?=)")
 # The programs that run quoted text in the same shell, now or later, and zsh's function table: a `cd` in it moves
-# the shell (`eval 'cd -'`, `source <(echo 'cd ~-')`, `. /dev/stdin <<< 'cd ~-'`, `functions[f]='cd ~-'`).
-_SAME_SHELL_TEXT = re.compile(r"(?<![\w./-])(?:eval|emulate|trap|source|\.(?=\s))(?![\w/-])|\bfunctions\[")
+# the shell (`eval 'cd -'`, `source <(echo 'cd ~-')`, `. /dev/stdin <<< 'cd ~-'`, `functions[f]='cd ~-'`,
+# `functions+=([f]='cd ~-')`, `typeset -A functions=(…)`).
+_SAME_SHELL_TEXT = re.compile(r"(?<![\w./-])(?:eval|emulate|trap|source|\.(?=\s))(?![\w/-])|\bfunctions(?:\[|\+?=)")
 # A quoted span: '…', $'…', "…".
 _QUOTED_SPAN = re.compile(r"\$?'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 
@@ -11266,9 +11275,11 @@ def _cd_unseen(segment: str, bare: list[str], fed: str | None, procsubs: bool) -
     """Whether a segment the walk doesn't follow as a `cd` may move the shell (:func:`_run_escape_walk`): a `cd` in
     its words, spelt with quotes or backslashes too (`{ c\\d -; }`), one in the text it runs in the same shell
     (`eval "c"'d -'`, `ev''al 'cd -'`), or code it sources from stdin, a pipe, a device or a `<(…)` (`echo 'cd ~-' |
-    source /dev/stdin`: zsh runs a pipe's last part in the shell itself). Review of #1046, rounds 2 and 3."""
+    source /dev/stdin`: zsh runs a pipe's last part in the shell itself), or any once the command writes zsh's
+    function table (`functions+=([f]='cd ~-')`, whose `(` splits the segment). Review of #1046, rounds 2 and 3."""
     plain = _unescaped(_quoted_folded(segment))
-    if _CD_UNSEEN.search(plain) or (_SAME_SHELL_TEXT.search(plain) and _CD_UNSEEN.search(_decoded(segment))):
+    same_shell = _SAME_SHELL_TEXT.search(plain) is not None or _STATE["sets_functions"]
+    if _CD_UNSEEN.search(plain) or (same_shell and _CD_UNSEEN.search(_decoded(segment))):
         return True
     if bare[:1] not in (["source"], ["."]):
         return False
