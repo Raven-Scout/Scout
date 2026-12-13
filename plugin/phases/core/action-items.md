@@ -271,14 +271,14 @@ An open item whose block (the task line plus its indented sub-bullets) has not c
 
 **Every open carried item MUST be rendered as its own `- [ ]` checkbox row in exactly one section.** Summary lines like "…plus the standing backlog (#A, #B, … etc.) — carried unchanged" are **FORBIDDEN** as a substitute for rendering individual items. An `etc.` that hides open items reads as a drop from {{USER_NAME}}'s perspective even when the IDs technically persist inside the prose string.
 
-**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run, those auto-archived today, and those {{USER_NAME}} dropped on an explicit directive, which this run records under its 🪵 Run notes entry as `- Dropped [#TAG] — <the directive>`. It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows. Its last line lists the ids the dropoff audit below must account for.
+**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run, those auto-archived today, and those {{USER_NAME}} dropped with a `//==<<` directive they committed (audit case 2 below). It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows. A drop {{USER_NAME}} asked for some other way (a reply, a reaction) is a closure: tick it into ✅ Recently Completed with the reply as evidence. Its last line lists the ids the dropoff audit below must account for.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 
 The count-guard catches *how many* dropped; this catches *which*. The `continuity` check lists every id open in N-1 (its file and the committed backlog) but not open now (today's file and the working `backlog.md`), even when the count holds; an id that moved between the two files is carried. For each one:
 
 1. It has a ✅ Recently Completed entry in today's file → confirmed closure, OK.
-2. It has an explicit `//==<<` drop directive since N-1 → confirmed drop, OK. Record it as `- Dropped [#TAG] — <the directive>` under this run's 🪵 Run notes entry (the count-guard reads that line).
+2. It has an explicit `//==<<` drop directive since N-1 → confirmed drop, OK. Record it as `- Dropped [#TAG] — <the directive>` under this run's 🪵 Run notes entry. The count-guard counts it only when it also finds that directive, in {{USER_NAME}}'s own commit, on that task; it names any it can't find. Never write the line for any other item.
 3. It appears in `action-items/archive/stale-items-*.md` with an `_auto-archived <today>` note → stale auto-archive, OK. Do not re-add it (see *Stale Items Auto-Archive*).
 4. **Otherwise → silent dropoff.** Re-add it to today's file with a `[carried-via-audit]` annotation, surface `🚨 N items silently dropped from yesterday — please verify` in the notification, and write a `review-queue.md` entry. Never let an open item vanish without one of (1)–(3).
 

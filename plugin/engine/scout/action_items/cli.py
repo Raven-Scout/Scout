@@ -708,8 +708,8 @@ def cli_check_continuity(
     Counts the unique open `[#TAG]` rows in today's file plus the working
     backlog.md against the latest earlier daily file plus the committed
     backlog, less the rows closed today, those auto-archived today and those
-    dropped on a directive (a `- Dropped [#TAG] — <the directive>` line in
-    today's Run notes), and lists the ids open before but not now, for the
+    dropped on the user's committed `//==<<` directive (recorded as a
+    `- Dropped [#TAG] — <the directive>` line in today's Run notes), and lists the ids open before but not now, for the
     dropoff audit. Run it before committing. Exit codes: 0 = the count holds,
     1 = it dropped (expand the collapsed items), 2 = cannot check.
     """
@@ -737,8 +737,14 @@ def cli_check_continuity(
         )
         if result.dropped:
             sys.stdout.write(
-                "Items were collapsed: expand them back into individual rows before committing. An item the user "
-                f"dropped on an explicit directive counts once this run's 🪵 Run notes entry says `{DROP_FORMAT}`.\n"
+                "Items were collapsed: expand them back into individual rows before committing. Only an item the "
+                "user dropped with a `//==<<` directive they committed is not counted, and only once this run's "
+                f"🪵 Run notes entry records it as `{DROP_FORMAT}`.\n"
+            )
+        if result.unproven_drops:
+            sys.stdout.write(
+                "Recorded as dropped, but no `//==<<` directive of the user's on it is in git since the earlier file, "
+                "so the drop doesn't count: " + " ".join(result.unproven_drops) + "\n"
             )
         if result.missing:
             sys.stdout.write("Open before, not open now (account for each): " + " ".join(result.missing) + "\n")
