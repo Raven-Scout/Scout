@@ -224,6 +224,7 @@ RULES: tuple[Rule, ...] = (
     _rule("install.parked", N, r"^an upgrade replaced .* parked", hg.FYI, hg.REVIEW_DRIFT),
     _rule("kb.interactive", N, r"^kb: .* for an interactive rebuild", hg.FYI, hg.INVESTIGATE),
     _rule("kb.search_rg", N, r"^kb search: no rg", hg.FIX, hg.INVESTIGATE),
+    _rule("mcp.engine_version", WN, r"^the MCP server|^MCP server:", hg.FIX, hg.INVESTIGATE),
     _rule("kb.fact_check", N, r"^kb: the dreaming fact-check", hg.FYI),
     _rule("runs.timeout_readiness", N, r"no awake length|^could not compare run lengths|^run timeout off; ", hg.FYI),
     _rule(

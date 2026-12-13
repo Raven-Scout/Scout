@@ -216,10 +216,10 @@ def test_tui_config_follows_scout_data_dir(world: dict[str, Path], monkeypatch: 
 
 # ----- the single-fallback guard -------------------------------------------------------------------------------------
 
-# A hard-coded vault in a command string, not a path: listed here with why, until it is fixed.
+# A hard-coded vault in a command string, not a path: (file, the string's start), with why, until it is fixed.
 _KNOWN_COMMAND_STRINGS = {
     # The "Launch Claude" chip copies a command the owner pastes into a shell; the HTML has no vault to name.
-    "scout/action_items/render.py",
+    ("scout/action_items/render.py", 'cd ~/Scout && claude "Help me make progress on this action item: '),
 }
 _SCOUT = "Scout"
 _NAME = "DEFAULT_DATA_DIR_NAME"
@@ -227,6 +227,9 @@ _HOME = r"(?:~|\$HOME|\$\{HOME\})/Scout"
 # A path that is the default vault (``"~/Scout/..."``), or a shell command that goes there (``cd ~/Scout``). A message
 # or help text that only mentions the default ("default: ~/Scout") is not a fallback.
 _HOME_SCOUT = re.compile(rf"^{_HOME}(?:/|$)|\bcd\s+{_HOME}\b")
+# The tail of a path built by string: ``f"{home}/Scout"``, ``expanduser("~") + "/Scout/x"``.
+_SLASH_SCOUT = re.compile(r"^/Scout(?![\w.-])")
+_PATH_CALLS = {"joinpath", "join", "Path", "PurePath", "PosixPath", "PurePosixPath"}
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -240,41 +243,63 @@ def _docstrings(tree: ast.AST) -> set[int]:
 
 
 def _names_the_default(node: ast.AST) -> bool:
+    """``"Scout"``, a path starting ``"Scout/"``, or ``DEFAULT_DATA_DIR_NAME``: a path segment that is the default."""
     if isinstance(node, ast.Constant):
-        return node.value == _SCOUT
+        return isinstance(node.value, str) and (node.value == _SCOUT or node.value.startswith(_SCOUT + "/"))
     if isinstance(node, ast.Name):
         return node.id == _NAME
     return isinstance(node, ast.Attribute) and node.attr == _NAME
 
 
-def hard_coded_fallbacks(source: str, rel: str) -> list[str]:
+def _allowed(rel: str, text: str, allow: set[tuple[str, str]]) -> bool:
+    return any(rel == f and text.startswith(start) for f, start in allow)
+
+
+def hard_coded_fallbacks(source: str, rel: str, allow: set[tuple[str, str]] = _KNOWN_COMMAND_STRINGS) -> list[str]:
     """Each place ``source`` spells the default vault itself, as ``rel:line: what``."""
     tree = ast.parse(source)
     docs = _docstrings(tree)
-    allowed: set[int] = set()
+    skip: set[int] = set()
     if rel == "scout/paths.py":
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "default_vault":
-                allowed |= {id(n) for n in ast.walk(node)}
+                skip |= {id(n) for n in ast.walk(node)}
     hits: list[str] = []
     for node in ast.walk(tree):
-        if id(node) in allowed:
+        if id(node) in skip:
             continue
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and _names_the_default(node.right):
             hits.append(f"{rel}:{line}: <path> / {ast.unparse(node.right)}")
+        elif (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Add)
+            and isinstance(node.right, ast.Constant)
+            and isinstance(node.right.value, str)
+            and _SLASH_SCOUT.search(node.right.value)
+        ):
+            hits.append(f"{rel}:{line}: <str> + {node.right.value!r}")
         elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Attribute, ast.Name)):
             fname = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
-            if fname in ("joinpath", "join") and any(_names_the_default(a) for a in node.args):
+            if fname in _PATH_CALLS and any(_names_the_default(a) for a in node.args):
                 hits.append(f"{rel}:{line}: {fname}(..., {_SCOUT!r})")
+        elif isinstance(node, ast.JoinedStr):
+            for before, part in zip(node.values, node.values[1:], strict=False):
+                if (
+                    isinstance(before, ast.FormattedValue)
+                    and isinstance(part, ast.Constant)
+                    and isinstance(part.value, str)
+                    and _SLASH_SCOUT.search(part.value)
+                ):
+                    hits.append(f"{rel}:{line}: f-string {{...}}{part.value[:40]!r}")
         elif isinstance(node, (ast.Name, ast.Attribute)) and _names_the_default(node) and rel != "scout/paths.py":
             hits.append(f"{rel}:{line}: {_NAME} outside scout.paths")
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
             and id(node) not in docs
-            and rel not in _KNOWN_COMMAND_STRINGS
             and _HOME_SCOUT.search(node.value.strip())
+            and not _allowed(rel, node.value, allow)
         ):
             hits.append(f"{rel}:{line}: string {node.value[:60]!r}")
     return hits
@@ -283,19 +308,34 @@ def hard_coded_fallbacks(source: str, rel: str) -> list[str]:
 def test_the_guard_catches_each_spelling() -> None:
     cases = {
         'v = Path.home() / "Scout"': 1,
+        'v = Path.home() / "Scout/knowledge-base"': 1,
         "v = home / paths.DEFAULT_DATA_DIR_NAME": 2,  # the division and the name outside scout.paths
         'v = os.path.join(home, "Scout")': 1,
         'v = Path.home().joinpath("Scout")': 1,
+        'v = Path(home, "Scout")': 1,
+        'v = pathlib.PurePosixPath(home, "Scout/action-items")': 1,
         'v = Path("~/Scout").expanduser()': 1,
+        'v = f"{home}/Scout"': 1,
+        'v = f"{Path.home()}/Scout/knowledge-base"': 1,
+        'v = os.path.expanduser("~") + "/Scout"': 1,
         'cmd = f"cd ~/Scout && {x}"': 1,
         'cmd = "cd $HOME/Scout/knowledge-base"': 1,
         'help = "Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."': 0,
         'def f():\n    """Writes to ~/Scout."""\n': 0,
         'name = "Scout"': 0,
         'repos = ("Scout", "scout-plugin")': 0,
+        'v = f"{home}/Scouting"': 0,
+        'v = base + "/Scout-app"': 0,
+        'v = Path(home, "Scouts")': 0,
     }
     for source, n in cases.items():
         assert len(hard_coded_fallbacks(source, "scout/x.py")) == n, source
+
+
+def test_the_allowlist_names_one_string_not_a_file() -> None:
+    (rel, start), *_ = _KNOWN_COMMAND_STRINGS
+    assert hard_coded_fallbacks(f"c = {start + 'x'!r}", rel) == []
+    assert len(hard_coded_fallbacks('c = "cd ~/Scout && ls"', rel)) == 1  # another string in the same file
 
 
 def test_default_vault_is_the_only_hard_coded_fallback() -> None:
@@ -311,5 +351,6 @@ def test_default_vault_is_the_only_hard_coded_fallback() -> None:
 
 
 def test_the_allowlist_is_still_needed() -> None:
-    for rel in _KNOWN_COMMAND_STRINGS:
-        assert "~/Scout" in (ENGINE.parent / rel).read_text(encoding="utf-8"), f"{rel} is fixed: drop it from the list"
+    for rel, start in _KNOWN_COMMAND_STRINGS:
+        hits = hard_coded_fallbacks((ENGINE.parent / rel).read_text(encoding="utf-8"), rel, allow=set())
+        assert any(start[:40] in h for h in hits), f"{rel} is fixed: drop it from the list"

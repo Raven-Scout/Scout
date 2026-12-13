@@ -2057,9 +2057,12 @@ def run_doctor(
         notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_kb_search_rg(home=home))
-    from scout import mcp_handshake  # the MCP server's engine against the vault's (#946)
+    try:  # the MCP server's engine against the vault's (#946)
+        from scout import mcp_handshake
 
-    mcp_warnings, mcp_notes = mcp_handshake.doctor_check(home=home, vault=vault)
+        mcp_warnings, mcp_notes = mcp_handshake.doctor_check(home=home, vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        mcp_warnings, mcp_notes = [], [f"MCP server: could not compare its engine with the vault's: {e}"]
     warnings.extend(mcp_warnings)
     notes.extend(mcp_notes)
     notes.extend(_check_fact_check_skips(vault=vault, now=now))

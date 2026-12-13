@@ -63,16 +63,22 @@ class Handshake:
         )
 
 
-def _version_key(v: str) -> tuple[int, ...] | None:
-    core = v.strip().lstrip("v").split("+")[0].split("-")[0]
+def _version_key(v: str) -> tuple[tuple[int, ...], int, str] | None:
+    """A sortable key: the release numbers, then 1 for a final release or 0 for a pre-release, then its tag.
+
+    A leading ``v`` and build metadata (``+...``) don't count, as in semver. A pre-release does: ``0.18.35-rc.1``
+    is older than ``0.18.35``, and not the same engine (the release branch can change after an RC), so a server
+    on an RC and a vault on the final release are a mismatch. None when the numbers don't parse."""
+    core, _, pre = v.strip().lstrip("v").split("+")[0].partition("-")
     try:
-        return tuple(int(p) for p in core.split("."))
+        numbers = tuple(int(p) for p in core.split("."))
     except ValueError:
         return None
+    return numbers, 0 if pre else 1, pre
 
 
 def _same_version(a: str, b: str) -> bool:
-    """The same release: equal strings, or equal numbers once a leading ``v`` and any suffix are dropped."""
+    """The same engine: equal strings, or equal keys (:func:`_version_key`; an RC is not its final release)."""
     ka, kb = _version_key(a), _version_key(b)
     return a.strip() == b.strip() or (ka is not None and ka == kb)
 
@@ -145,7 +151,29 @@ def write_status(
     return target, ""
 
 
-def _pid_alive(pid: int) -> bool:
+def remove_status(home: Path, port: int, pid: int | None = None) -> None:
+    """Delete the status file of a server that is stopping, if it is still this process's. Never raises.
+
+    A server that stops cleanly leaves no file behind, so its pid can't be reused into a false warning."""
+    target = status_path(home, port)
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and doc.get("pid") == (os.getpid() if pid is None else pid):
+            target.unlink()
+    except (OSError, UnicodeDecodeError, ValueError):
+        pass
+
+
+def _pid_alive(pid: object) -> bool:
+    """Whether a process ``pid`` is running. Only a positive int counts (``kill(0)`` signals the caller's own
+    process group, and ``True`` is an int).
+
+    Not whether it is still the server: a server that crashed leaves its file, and a later process given the same
+    pid makes this True. We accept that risk rather than read process start times: a crash is rare (launchd restarts
+    the server, which rewrites the file), a clean stop removes the file (:func:`remove_status`), and the warning
+    names the port, so a stale one is easy to tell and goes on the next restart."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -160,7 +188,7 @@ def _pid_alive(pid: int) -> bool:
 def _same(a: Path, b: Path) -> bool:
     try:
         return paths.resolve_path(a) == paths.resolve_path(b)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):  # ValueError: a path holding a NUL
         return a == b
 
 

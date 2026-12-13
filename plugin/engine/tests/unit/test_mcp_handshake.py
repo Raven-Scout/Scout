@@ -30,10 +30,19 @@ def test_match(tmp_path: Path) -> None:
     assert shake.summary() == "engine 1.2.3, the same as the vault's"
 
 
-def test_a_leading_v_or_a_suffix_still_matches(tmp_path: Path) -> None:
+def test_a_leading_v_or_build_metadata_still_matches(tmp_path: Path) -> None:
     assert mh.handshake(_vault(tmp_path, "v1.2.3"), "1.2.3").status == "match"
     assert mh.handshake(_vault(tmp_path, "1.2.3"), "1.2.3+dev").status == "match"
     assert mh.handshake(_vault(tmp_path, "abc"), "abd").status == "mismatch"
+
+
+def test_a_release_candidate_is_not_its_final_release(tmp_path: Path) -> None:
+    """Deliberate: the release branch can change after an RC, so an RC server and a final vault are a mismatch."""
+    assert not mh._same_version("0.18.35", "0.18.35-rc.1")
+    assert mh._same_version("0.18.35-rc.1", "v0.18.35-rc.1")
+    assert mh._older("0.18.35-rc.1", "0.18.35") and mh._older("0.18.35-rc.1", "0.18.35-rc.2")
+    shake = mh.handshake(_vault(tmp_path, "0.18.35"), "0.18.35-rc.1")
+    assert shake.status == "mismatch" and "install engine 0.18.35 in the server's environment" in shake.fix()
 
 
 def test_an_older_server_is_told_to_install_the_vaults_engine(tmp_path: Path) -> None:
@@ -190,10 +199,66 @@ def test_paths_that_cant_be_resolved_compare_as_given(monkeypatch: pytest.Monkey
     assert mh._same(Path("/a"), Path("/a")) and not mh._same(Path("/a"), Path("/b"))
 
 
+def test_a_vault_path_holding_a_nul_doesnt_crash_the_doctor(tmp_path: Path) -> None:
+    home = tmp_path / "home"  # a temp HOME: never the real ~/.local/state/scout
+    target = mh.status_path(home, 9999)
+    target.parent.mkdir(parents=True)
+    doc = {"schema_version": 1, "pid": os.getpid(), "vault": "/a\u0000b", "engine_version": "1"}
+    target.write_text(json.dumps(doc), encoding="utf-8")
+    assert mh.doctor_check(home=home, vault=_vault(tmp_path)) == ([], [])
+
+
+def test_run_doctor_survives_a_handshake_bug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.scripts import bootstrap_doctor
+
+    def boom(**_kw: Any) -> Any:
+        raise ValueError("embedded null byte")
+
+    monkeypatch.setattr(mh, "doctor_check", boom)
+    report = bootstrap_doctor.run_doctor(vault=_vault(tmp_path), check_jobs=False, home=tmp_path / "home")
+    assert "MCP server: could not compare its engine with the vault's: embedded null byte" in report.notes
+
+
+def test_remove_status_removes_only_its_own_record(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    mh.remove_status(home, 1)  # nothing there: no error
+    mine = _status(home, vault, "1.2.3", port=1)
+    mh.remove_status(home, 1)
+    assert not mine.exists()
+    theirs = _status(home, vault, "1.2.3", port=2, pid=os.getpid() + 1)
+    mh.remove_status(home, 2)  # another process wrote it since: keep it
+    assert theirs.exists()
+    mh.remove_status(home, 2, pid=os.getpid() + 1)
+    assert not theirs.exists()
+    theirs.write_text("{not json", encoding="utf-8")
+    mh.remove_status(home, 2)
+    assert theirs.exists()
+
+
+def test_uninstall_removes_the_status_file(tmp_path: Path) -> None:
+    import subprocess
+
+    script = Path(mh.__file__).resolve().parent.parent / "deploy" / "mcp" / "mac-setup.sh"
+    home = tmp_path / "home"
+    record = mh.status_path(home, 9999)
+    record.parent.mkdir(parents=True)
+    record.write_text("{}", encoding="utf-8")
+    other = mh.status_path(home, 8765)
+    other.write_text("{}", encoding="utf-8")
+    env = {"HOME": str(home), "PATH": os.environ["PATH"], "LAUNCHCTL": "true", "SCOUT_MCP_PORT": "9999"}
+    subprocess.run(["sh", str(script), "--uninstall"], env=env, check=True, capture_output=True, timeout=30)
+    assert not record.exists() and other.exists()  # only its own port's
+
+
+@pytest.mark.parametrize("pid", [0, -1, True, False, "1", None, 1.0])
+def test_only_a_positive_int_is_a_pid(pid: object) -> None:
+    assert not mh._pid_alive(pid)
+
+
 def test_pid_alive() -> None:
     assert mh._pid_alive(os.getpid())
     assert not mh._pid_alive(2**22 + 12345)  # above macOS's and Linux's default pid ceilings
-    assert not mh._pid_alive(-(2**70))  # OverflowError
+    assert not mh._pid_alive(2**70)  # OverflowError
 
 
 def test_pid_alive_counts_someone_elses_process(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,10 +290,14 @@ def test_mcp_serve_logs_and_records_the_handshake(tmp_path: Path, monkeypatch: p
 
     vault = _vault(tmp_path, "0.0.1")
 
+    status = mh.status_path(Path.home(), 9998)  # the per-test HOME (conftest), never the real one
+    seen: list[dict[str, Any]] = []
+
     class FakeServer:
         server_address = ("127.0.0.1", 9998)
 
         def serve_forever(self) -> None:
+            seen.append(json.loads(status.read_text(encoding="utf-8")))  # written before serving
             raise KeyboardInterrupt
 
         def server_close(self) -> None:
@@ -239,8 +308,8 @@ def test_mcp_serve_logs_and_records_the_handshake(tmp_path: Path, monkeypatch: p
     result = CliRunner().invoke(app, ["mcp", "serve", "--repo", str(vault)], env=env)
     assert result.exit_code == 0, result.output
     assert f"scoutctl mcp serve: engine {__version__}, but the vault's is 0.0.1" in result.stderr
-    doc = json.loads(mh.status_path(Path.home(), 9998).read_text(encoding="utf-8"))
-    assert doc["status"] == "mismatch" and doc["vault_engine_version"] == "0.0.1"
+    assert seen[0]["status"] == "mismatch" and seen[0]["vault_engine_version"] == "0.0.1"
+    assert not status.exists()  # a clean stop takes its record with it
 
     monkeypatch.setattr(mh, "write_status", lambda *a, **k: (None, "can't write x (OSError)"))
     result = CliRunner().invoke(app, ["mcp", "serve", "--repo", str(vault)], env=env)
