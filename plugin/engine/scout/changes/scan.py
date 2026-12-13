@@ -10,6 +10,7 @@ import contextvars
 import os
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -36,8 +37,11 @@ OVERLAY_PREFIX = "phases.local/"
 
 
 def is_overlay_path(path: str) -> bool:
-    """A file of the ``phases.local/`` overlay: a brain change, whether or not its brain file was reassembled."""
-    return path.startswith(OVERLAY_PREFIX) and path.endswith(".md")
+    """A file of the ``phases.local/`` overlay: a brain change, whether or not its brain file was reassembled. Any
+    case of it counts (``PHASES.LOCAL/skill/10-x.md``): on a case-insensitive disk that is the same folder, and
+    assembly reports such a spelling rather than reading it, so it is judged like the real one."""
+    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", path).casefold())  # brain_overlay.fold
+    return folded.startswith(OVERLAY_PREFIX) and folded.endswith(".md")
 
 
 _PHASE_LANES = ("briefing", "consolidation", "dreaming", "research", "work")

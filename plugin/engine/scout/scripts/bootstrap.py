@@ -910,7 +910,10 @@ def apply_custom_change(
         if old == _assemble(after, kind, custom=custom_after):
             continue
         snap = snapshot_dir / f"{kind}.md"
-        if not snap.exists() or snap.read_text(encoding="utf-8") != old:
+        # The snapshot may carry an older phases.local/ block than ``old`` (rules changed and not applied yet):
+        # that is vault content, not a plugin change, and the reconciliation below folds it in too.
+        base = _assemble(before, kind, custom=custom_before, overlay=False)
+        if not snap.exists() or not _carries_assembly(snap.read_text(encoding="utf-8"), base, kind):
             drifted.append(f"{kind}.md")
             continue
         changed.append(kind)
@@ -960,6 +963,16 @@ def apply_local_overlay(cfg: BootstrapConfig, *, kinds: tuple[str, ...] = brain_
     doesn't merge cleanly is left as it is and listed in ``refused``. Brain files whose overlay didn't change
     are not touched.
     """
+    with brain_overlay.quiet():  # problems go in the result, once; the caller reports them
+        return _apply_local_overlay(cfg, kinds)
+
+
+def _carries_assembly(snapshot: str, base: str, kind: str) -> bool:
+    """Whether ``snapshot`` is ``base`` (an assembly without the overlay), alone or with a phases.local/ block."""
+    return snapshot == base or snapshot.startswith(f"{base}\n\n{brain_overlay.marker(kind)}\n")
+
+
+def _apply_local_overlay(cfg: BootstrapConfig, kinds: tuple[str, ...]) -> LocalApplyResult:
     snapshot_dir = _snapshot_dir(cfg)
     records = brain_merge.load_provenance(snapshot_dir)
     custom = load_custom(cfg)
@@ -981,7 +994,7 @@ def apply_local_overlay(cfg: BootstrapConfig, *, kinds: tuple[str, ...] = brain_
             out.drifted.append(name)
             continue
         assert current is not None
-        if not (current == base or current.startswith(f"{base}\n\n{brain_overlay.marker(kind)}\n")):
+        if not _carries_assembly(current, base, kind):
             out.drifted.append(name)
             continue
         changed.append(kind)

@@ -127,8 +127,9 @@ def parse_brain_files(values: list[str] | None) -> dict[str, Path]:
 
 def use_brain_file(dest: Path, name: str, src: Path) -> None:
     """Put ``src`` in place of the fixture vault's built ``name``. Its ``**BASE_DIR:**`` folder (the vault it came
-    from) is rewritten to the fixture vault wherever it appears, so the session works in the fixture and never in
-    the vault the file came from."""
+    from) is rewritten to the fixture vault wherever it appears as a whole path (itself, or under the home folder
+    as ``~/…``, ``$HOME/…`` or ``${HOME}/…``), so the session works in the fixture and never in the vault the file
+    came from."""
     text = src.read_text(encoding="utf-8")
     m = _BASE_DIR_RE.search(text)
     if m is None:
@@ -136,10 +137,14 @@ def use_brain_file(dest: Path, name: str, src: Path) -> None:
     source_vault = m.group(1).rstrip("/")
     if not source_vault.startswith("/") or len(source_vault) < 2:
         raise ValueError(f"--brain-file {src}: its BASE_DIR {source_vault!r} isn't an absolute folder")
-    text = text.replace(source_vault, str(dest))
-    home = str(Path.home())
-    if source_vault.startswith(home + "/"):  # the same folder written as ~/…
-        text = text.replace("~" + source_vault[len(home) :], str(dest))
+    forms = [re.escape(source_vault)]
+    home = str(Path.home()).rstrip("/")
+    if source_vault.startswith(home + "/"):  # the same folder written as ~/…, $HOME/… or ${HOME}/…
+        rest = re.escape(source_vault[len(home) :])
+        forms += [f"~{rest}", rf"\$HOME{rest}", rf"\$\{{HOME\}}{rest}"]
+    # Whole paths only: not the tail of a longer one, and not a sibling folder that starts the same (<vault>-other).
+    spelled = re.compile(rf"(?<![\w.~$/-])(?:{'|'.join(forms)})(?![\w.-])")
+    text = spelled.sub(lambda _m: str(dest), text)
     (dest / name).write_text(text, encoding="utf-8")
 
 

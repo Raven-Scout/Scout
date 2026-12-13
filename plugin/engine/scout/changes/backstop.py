@@ -42,7 +42,8 @@ a broker-less run that titles its commit like the owner's (``fix: typo``) is tak
 own limit. Without a ledger row a forged old committer date also hides a commit. The terms are a heuristic: a rule
 written outside every governance section in words the list doesn't know, or with look-alike letters, is not seen.
 :func:`unstaged` covers what no commit shows: a brain file edited and left uncommitted, or hidden from git with
-``skip-worktree`` or ``assume-unchanged``.
+``skip-worktree`` or ``assume-unchanged``, and a ``phases.local/`` rule git doesn't track: one never added (judged
+like an uncommitted edit) or one ``.gitignore`` keeps out of every commit (always listed).
 
 Never raises. A git failure is ``None`` (unknown), never "nothing found"."""
 
@@ -66,9 +67,11 @@ BRAIN_FILES = ("DREAMING.md", "RESEARCH.md", "RESPOND.md", "SKILL.md")
 CONFIG_FILE = "scout-config.yaml"
 PATHS = (*BRAIN_FILES, CONFIG_FILE)
 # The vault's own brain rules (#929): judged like a brain file, since an upgrade (a lane never judged) folds them
-# into one. Git pathspecs: the files above, and this folder.
+# into one. Git pathspecs: the files above, and this folder in any case (a case-insensitive disk opens
+# PHASES.LOCAL/ as phases.local/, so a run could commit its rules under that spelling).
 OVERLAY_DIR = "phases.local"
-PATHSPECS = (*PATHS, OVERLAY_DIR)
+OVERLAY_PATHSPEC = f":(icase){OVERLAY_DIR}"
+PATHSPECS = (*PATHS, OVERLAY_PATHSPEC)
 
 
 def governed(path: str) -> bool:
@@ -476,7 +479,9 @@ class Unstaged:
     """A governance file whose working copy is not what ``HEAD`` holds, or that git was told to stop watching."""
 
     path: str
-    flag: str | None  # "skip-worktree", "assume-unchanged", "not-a-file", or None for a plain uncommitted edit
+    # "skip-worktree", "assume-unchanged", "ignored" (a .gitignore'd local rule), "not-a-file", or None for a plain
+    # uncommitted edit (an untracked local rule is one: an edit to nothing)
+    flag: str | None
     reasons: tuple[str, ...]
 
 
@@ -486,8 +491,10 @@ _MAX_FILE = 4 * 1024 * 1024
 def unstaged(vault: Path) -> list[Unstaged] | None:
     """What no commit shows: each governance file git was told to ignore (``skip-worktree`` or ``assume-unchanged``,
     which hide an edit from ``git status`` and every commit while the next run still reads it), is no longer a plain
-    file, or has an uncommitted edit that hits a marker. An uncommitted edit that hits none is not listed: a run
-    mid-way through its work has those. None when git can't be read."""
+    file, or has an uncommitted edit that hits a marker. A ``phases.local/`` rule git doesn't track counts too:
+    assembly reads it all the same, so one never added is an uncommitted edit to nothing, and one ``.gitignore``
+    keeps out of every commit is hidden like ``skip-worktree``. An uncommitted edit that hits none is not listed: a
+    run mid-way through its work has those. None when git can't be read."""
     import stat as stat_
 
     from scout.changes.scan import _decode, _git
@@ -500,6 +507,13 @@ def unstaged(vault: Path) -> list[Unstaged] | None:
         tag, _, path = line.partition(" ")
         if governed(path):
             flags[path] = "skip-worktree" if tag.upper() == "S" else "assume-unchanged" if tag.islower() else None
+    for extra, flag_ in ((("--exclude-standard",), None), (("--ignored", "--exclude-standard"), "ignored")):
+        untracked = _git(vault, "ls-files", "-z", "--others", *extra, "--", OVERLAY_PATHSPEC)
+        if untracked is None:
+            return None
+        for path in untracked.split("\0"):
+            if governed(path):
+                flags[path] = flag_
     heads = _blobs(vault, [f"HEAD:{path}" for path in flags])
     if heads is None:
         return None

@@ -12,13 +12,16 @@ plain Markdown, no frontmatter. Every assembly appends them to ``<KIND>.md`` in 
 2. custom-connector sections (in RESEARCH.md, just before Deep Research instead);
 3. this vault's ``phases.local/<KIND>/*.md``, in code-point order of their file names (so ``10-a.md`` before
    ``20-b.md``; give them numeric prefixes), under one ``Local Rules`` heading that says they win over anything
-   earlier they contradict.
+   earlier they contradict, except the privacy, governance, approval, rollback and guardrail sections: a local
+   rule never overrides those.
 
-Only regular files directly in the kind's folder count, with names ending ``.md`` and not starting with ``.``. A
-symlink (the folder, ``phases.local`` itself or a file) is refused: assembly runs as the owner, outside the run
-sandbox, so a link would let a run copy a file it can't read into its own brain. A refused or unreadable file is
-a problem the doctor reports; it never stops an assembly. A vault with no ``phases.local/`` assembles exactly as
-before.
+Only regular files directly in the kind's folder count, with names ending ``.md`` and not starting with ``.``, of at
+most :data:`MAX_RULE_BYTES`, and with no other hard link. A symlink (the folder, ``phases.local`` itself or a file)
+is refused: assembly runs as the owner, outside the run sandbox, so a link would let a run copy a file it can't
+read into its own brain. So is a folder spelled in another case (``PHASES.LOCAL/skill/``): a case-insensitive disk
+would open it, but every guard that judges what runs write to the overlay names ``phases.local/<KIND>/``. A refused
+or unreadable file is a problem the doctor reports; it never stops an assembly. A vault with no ``phases.local/``
+assembles exactly as before.
 
 Upgrades keep the overlay: it is vault content, and every assembly re-reads it. ``scoutctl phases apply-local``
 folds a changed overlay into the live brain files without a plugin upgrade (:func:`scout.scripts.bootstrap
@@ -34,10 +37,13 @@ as 0.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import sys
+import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -47,6 +53,11 @@ OVERLAY_DIR = "phases.local"
 # At or above this share of drifted bytes, the doctor and run health warn.
 DRIFT_WARN_SHARE = 0.20
 _MARKER = "<!-- scout:phases.local {kind} -->"
+# A local rule is a few lines; a file past this is refused, not read.
+MAX_RULE_BYTES = 64 * 1024
+# A brain file or snapshot past this isn't measured (the assembled brain files are a few hundred KB at most).
+MAX_BRAIN_BYTES = 8 * 1024 * 1024
+_quiet = False
 
 
 def marker(kind: str) -> str:
@@ -59,6 +70,24 @@ def _is_link(path: Path) -> bool:
         return stat.S_ISLNK(path.lstat().st_mode)
     except FileNotFoundError:
         return False
+
+
+def fold(name: str) -> str:
+    """``name`` as a case-insensitive disk compares it (``scout.kb.raw_read.fold``'s rule): NFKC, full case folding,
+    NFKC again."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+
+
+def _spelled(parent: Path, name: str) -> str | None:
+    """How ``name`` is spelled in ``parent``: itself, another case of it (which a case-insensitive disk opens as
+    ``name``), or None when neither is there or ``parent`` can't be listed."""
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return None
+    if name in names:
+        return name
+    return next((n for n in sorted(names) if fold(n) == fold(name)), None)
 
 
 @dataclass(frozen=True)
@@ -79,6 +108,15 @@ def read_overlay(vault: Path, kind: str) -> Overlay:
     root = vault / OVERLAY_DIR
     folder = root / kind
     problems: list[str] = []
+    for parent, name, rel in ((vault, OVERLAY_DIR, OVERLAY_DIR), (root, kind, f"{OVERLAY_DIR}/{kind}")):
+        spelled = _spelled(parent, name)
+        if spelled is None:
+            if parent == vault:
+                return Overlay(kind)
+            break  # no such folder; or phases.local can't be listed, which the listing below reports
+        if spelled != name:
+            seen = spelled if parent == vault else f"{OVERLAY_DIR}/{spelled}"
+            return Overlay(kind, problems=(f"{seen} is not spelled {rel}; local rules go in {OVERLAY_DIR}/{kind}/",))
     for d in (root, folder):
         if _is_link(d):
             rel = d.relative_to(vault).as_posix()
@@ -105,17 +143,23 @@ def read_overlay(vault: Path, kind: str) -> Overlay:
                 problems.append(f"{rel}: can't be read: {e.strerror or e}")
             continue
         try:
-            mode = os.fstat(fd).st_mode
-            if not stat.S_ISREG(mode):
-                if not stat.S_ISDIR(mode):  # a folder is ignored, like a file not ending .md
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                if not stat.S_ISDIR(info.st_mode):  # a folder is ignored, like a file not ending .md
                     problems.append(f"{rel} is not a regular file")
                 continue
+            if info.st_nlink > 1:  # another name for a file elsewhere: like a symlink, it could bring that in
+                problems.append(f"{rel} has another hard link; local rules must be plain files in the vault")
+                continue
             with os.fdopen(fd, "rb", closefd=False) as fh:
-                raw = fh.read()
+                raw = fh.read(MAX_RULE_BYTES + 1)
         finally:
             os.close(fd)
+        if len(raw) > MAX_RULE_BYTES:
+            problems.append(f"{rel} is over {MAX_RULE_BYTES // 1024} KB; a local rule is a few lines")
+            continue
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             problems.append(f"{rel} is not UTF-8 text")
             continue
@@ -132,14 +176,29 @@ def render_block(overlay: Overlay) -> str | None:
     parts = [
         f"{marker(kind)}\n## Local Rules ({OVERLAY_DIR}/{kind}/)\n\n"
         f"This vault's own rules, kept in `{OVERLAY_DIR}/{kind}/` and added after every section above at each "
-        "assembly. Where one contradicts an earlier section, follow it. To add, change or drop one, edit its file "
-        f"there and run `scripts/scoutctl phases apply-local`; never edit this section in {kind}.md itself."
+        "assembly. Where one contradicts an earlier section, follow it, except that a local rule never overrides "
+        "the privacy, governance, approval (Step 1d), rollback (Step 1e) or guardrail rules above: where it "
+        "conflicts with one of those, those rules stand. To add, change or drop one, edit its file there and run "
+        f"`scripts/scoutctl phases apply-local`; never edit this section in {kind}.md itself."
     ]
     parts += [f"<!-- {f.rel} -->\n{f.text}" for f in overlay.files]
     return "\n\n".join(parts)
 
 
+@contextlib.contextmanager
+def quiet() -> Iterator[None]:
+    """Within it, assembly doesn't print overlay problems: the caller reports them itself, once."""
+    global _quiet
+    was, _quiet = _quiet, True
+    try:
+        yield
+    finally:
+        _quiet = was
+
+
 def warn_problems(overlay: Overlay) -> None:
+    if _quiet:
+        return
     for p in overlay.problems:
         print(f"warning: {p} (left out of {overlay.kind}.md)", file=sys.stderr)
 
@@ -200,11 +259,30 @@ class BrainDrift:
         }
 
 
+class _Unreadable(Exception):
+    """A brain file or snapshot that is there but can't be measured; the message says why."""
+
+
 def _read(path: Path) -> str | None:
+    """``path``'s text, or None when it doesn't exist. Never blocks: a FIFO, a device or a folder raises
+    :class:`_Unreadable`, as does a file over :data:`MAX_BRAIN_BYTES` or one that isn't UTF-8."""
     try:
-        return path.read_text(encoding="utf-8")
-    except (FileNotFoundError, IsADirectoryError):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _Unreadable(f"{path.name} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            raw = fh.read(MAX_BRAIN_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_BRAIN_BYTES:
+        raise _Unreadable(f"{path.name} is too big to measure (over {MAX_BRAIN_BYTES:,} bytes)")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Unreadable(f"{path.name} is not UTF-8 text") from None
 
 
 def brain_drift(vault: Path, kinds: tuple[str, ...] = brain_merge.BRAIN_KINDS) -> list[BrainDrift]:
@@ -219,14 +297,19 @@ def brain_drift(vault: Path, kinds: tuple[str, ...] = brain_merge.BRAIN_KINDS) -
         name = f"{kind}.md"
         overlay = read_overlay(vault, kind)
         block = render_block(overlay)
-        live = _read(vault / name)
-        snap = _read(snapshot_dir / name)
+        base = BrainDrift(name, overlay_files=len(overlay.files), problems=overlay.problems)
+        try:
+            live = _read(vault / name)
+            snap = _read(snapshot_dir / name)
+        except _Unreadable as e:
+            out.append(replace(base, reason=str(e)))
+            continue
         prov = records.get(name, brain_merge.Provenance())
         if block is not None:
             pending = snap is None or not snap.endswith(block)
         else:  # every local rule was removed, and the brain file may still carry them
             pending = snap is not None and marker(kind) in snap
-        base = BrainDrift(name, overlay_files=len(overlay.files), overlay_pending=pending, problems=overlay.problems)
+        base = replace(base, overlay_pending=pending)
         if live is None:
             out.append(replace(base, reason=f"{name} is missing"))
         elif snap is None:

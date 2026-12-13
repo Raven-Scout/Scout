@@ -50,6 +50,27 @@ def test_use_brain_file_points_every_vault_path_at_the_fixture(tmp_path: Path) -
     assert f"**BASE_DIR:** `{dest}`" in text and f"Read `{dest}/inbox.md` first" in text
 
 
+def test_use_brain_file_rewrites_whole_paths_in_every_home_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    vault = f"{home}/Vault"
+    src = tmp_path / "named" / "SKILL.md"
+    src.parent.mkdir(parents=True)
+    src.write_text(
+        f"**BASE_DIR:** `{vault}`\n\nRead `~/Vault/a.md`, `$HOME/Vault/b.md` and `${{HOME}}/Vault/c.md`.\n"
+        f"Leave `{vault}-other/d.md`, `~/Vault2/e.md` and `/srv{vault}/f.md` alone.\n",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "fixture"
+    dest.mkdir()
+    use_brain_file(dest, "SKILL.md", src)
+    text = (dest / "SKILL.md").read_text(encoding="utf-8")
+    assert f"Read `{dest}/a.md`, `{dest}/b.md` and `{dest}/c.md`." in text
+    assert f"Leave `{vault}-other/d.md`, `~/Vault2/e.md` and `/srv{vault}/f.md` alone." in text
+
+
 def test_use_brain_file_refuses_a_file_without_its_vault_folder(tmp_path: Path) -> None:
     src = tmp_path / "SKILL.md"
     src.write_text("# SKILL\n\nNo header here.\n", encoding="utf-8")

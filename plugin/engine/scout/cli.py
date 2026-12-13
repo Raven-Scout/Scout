@@ -7563,6 +7563,9 @@ def _register_phases() -> None:
         except LockBusyError:
             # A scheduled run holds the lock for its whole session: when this command is that run's own, it
             # already has the vault to itself. Anyone else waits for the run to finish, like an upgrade.
+            # When ps can't run, commit_source_now can't trace this process to the run and says "runs" whenever a
+            # live run holds the lock (live_run.run_without_ps): ps fails inside the run sandbox, where the setuid
+            # /bin/ps can't start, so such a process is taken for the run's own and goes ahead without the lock.
             src = live_run.commit_source_now(vault)
             if src is None or not src.runs:
                 acquire_lock_with_wait(lock)
