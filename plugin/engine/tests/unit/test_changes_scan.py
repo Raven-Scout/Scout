@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from scout.changes import run_commits
 from scout.changes.models import Change, Why
 from scout.changes.report import changes_report
 from scout.changes.scan import classify, derive, infer_why, lane_of, parse_trailers, scan, scan_new
@@ -178,6 +179,8 @@ def test_helpers():
     assert lane_of("trading [15:31]: x") is None
     assert lane_of("scout: x") == "interactive"
     assert lane_of("chore(scout-update): x") == "update"
+    assert lane_of("inbox: note edit to knowledge-base/x.md from delegate-a (01J), accepted by the owner") == "inbox"
+    assert lane_of("inbox: x", run_commits.RunCommit(sha="0" * 40, by="run", mode="briefing")) == "briefing"
     assert infer_why("nothing", "").type == "unknown"
     assert classify([("M", "README.md")], "scout: x", lambda p: "") is None
 

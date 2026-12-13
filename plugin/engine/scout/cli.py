@@ -8970,6 +8970,10 @@ def _register_inbox() -> None:
             typer.echo(f"  {'note' if note_edit else 'about'}: {item.about}")
         if item.source:
             typer.echo(f"  {'reason' if note_edit else 'source'}: {item.source}")
+        if note_edit:
+            from scout.delegate_review import readers_text
+
+            typer.echo(f"  who reads the note now: {readers_text(item.audience)}")
         if item.look_alikes:
             typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(item.look_alikes)}")
         for line in item.text.split("\n"):
@@ -9032,6 +9036,31 @@ def _register_inbox() -> None:
         typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
         if any(i.kind == "observation" for i in items):
             typer.echo(delegate_review.EDITED)
+
+    @review_app.command("audit")
+    def cli_inbox_review_audit(as_json: bool = json_opt) -> None:
+        """Count the accepted agent text that holds markup today's text rules refuse (ids and kinds of markup,
+        never the text). Report-only: changes nothing, takes no lock."""
+        import json as _json
+
+        from scout import delegate_review
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            found = delegate_review.audit_accepted(_paths.data_dir())
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, **found.to_json()}, indent=2, sort_keys=True))
+            return
+        typer.echo(f"Accepted agent text read: {found.scanned}; unreadable: {found.unreadable}")
+        for kind, n in sorted(found.by_kind.items()):
+            typer.echo(f"  {n} with {kind}")
+        for item in found.items:
+            typer.echo(f"{item['ulid']}  delegate-{item['delegate']}  {item['kind']}: {', '.join(item['markup'])}")
+        if not found.items:
+            typer.echo("None holds markup the rules refuse now.")
 
     @review_app.command("accept")
     def cli_inbox_review_accept(

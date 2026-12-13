@@ -33,6 +33,10 @@ FALLBACK_WINDOW = timedelta(days=14)
 BRAIN_FILES = frozenset({"SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md"})
 _PHASE_LANES = ("briefing", "consolidation", "dreaming", "research", "work")
 _UPDATE_PREFIXES = ("scout-update:", "upgrade", "chore(scout-update)")
+# Every commit the delegate inbox makes (scout.delegate_apply, delegate_review, delegate_inbox_sync) is titled
+# "inbox: …": an agent's op applied, an agent's text the owner accepted, a promote, a revert. Its own lane, never
+# the owner's: an accepted text holding a marker line must not count as the owner's inline comment.
+INBOX_PREFIX = "inbox:"
 _PREFIX_RE = re.compile(r"^(?:(?:briefing|consolidation|dreaming|research|work|trading) \[[^\]]*\]|scout):\s*")
 _PATTERN_RE = re.compile(r"Pattern\s+#(\d+)", re.IGNORECASE)
 _WISHLIST_PATH_RE = re.compile(r"docs/wishlist/([A-Za-z0-9._-]+?)(?:\.md)?(?=\s|$|[,;:)\]])")
@@ -88,7 +92,12 @@ def lane_of(subject: str, run: RunCommit | None = None) -> str | None:
     run can't: a commit a run made is in that run's lane whatever its subject says, the lane its mode names, else
     the one its prefix names, else the generic ``run`` lane; never ``interactive``, ``update`` or None. A commit
     with no ledger row, or one an owner worktree vouched for, is classified by its subject prefix: history from
-    before the ledger existed, and the owner's own commits."""
+    before the ledger existed, and the owner's own commits.
+
+    ``inbox`` is the delegate inbox's lane (:data:`INBOX_PREFIX`): agent text and agent ops, even once the owner
+    accepted them, never the owner's own engagement. A subject can only move a commit out of ``interactive`` this
+    way, never into it. An engine that predates the lane calls these commits ``interactive``; nothing stores the
+    lane (:func:`_change_from_commit` writes no row for it), so no older reader meets it."""
     if run is not None and run.by in ("broker", "run"):
         lane = run_commits.mode_lane(run.mode)
         if lane == "run":
@@ -101,6 +110,8 @@ def lane_of(subject: str, run: RunCommit | None = None) -> str | None:
             return lane
     if subject.startswith(_UPDATE_PREFIXES):
         return "update"
+    if subject.startswith(INBOX_PREFIX):
+        return "inbox"
     return "interactive"
 
 
@@ -536,7 +547,7 @@ def _change_from_commit(
     """The row the scanner writes for one commit, or None when it is not a self-change. ``runs`` is the run-commit
     ledger (scout.changes.run_commits)."""
     lane = lane_of(subject, runs.get(sha))
-    if lane is None:
+    if lane is None or lane == "inbox":  # an agent's change the owner reviewed item by item: not a self-change
         return None
 
     def diff_of(path: str) -> str:

@@ -1,5 +1,6 @@
 {
   "accept": {
+    "audience": null,
     "commit": "e249a26135ed2f366d964b2b633687bc44c7c540",
     "delegate": "grok-personal",
     "note": "knowledge-base/from-agents/grok-personal/01M7SSPFM000000000000000GH.md",
@@ -36,6 +37,7 @@
     }
   ],
   "promote": {
+    "audience": null,
     "commit": "82b57c113ac600634a61af82a97b06eba59d4916",
     "delegate": "grok-personal",
     "note": "knowledge-base/from-agents/grok-personal/01M7ST8SJ000000000000000JK.md",
