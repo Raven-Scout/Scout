@@ -411,7 +411,6 @@ def _append_cases(tmp_path: Path) -> list[tuple[str, Path, Any]]:
     from scout.hooks import session_tokens
     from scout.kb import lint
     from scout.planning import calibration
-    from scout.scripts import run_cost
 
     v = tmp_path / "vault"
     logs = v / ".scout-logs"
@@ -419,7 +418,6 @@ def _append_cases(tmp_path: Path) -> list[tuple[str, Path, Any]]:
     return [
         ("changes store", logs / "changes.jsonl", lambda: store._append(logs / "changes.jsonl", {"a": 1})),
         ("kb lint", logs / "kb-lint.jsonl", lambda: lint._append_jsonl(logs / "kb-lint.jsonl", [{"a": 1}])),
-        ("run cost", logs / "tokens.jsonl", lambda: run_cost._append(logs / "tokens.jsonl", [{"a": 1}])),
         ("calibration", calibration.log_path(v), lambda: calibration.append_entry({"a": 1}, data_dir=v)),
         ("session tokens", session_tokens._tracker_path(v), lambda: session_tokens._append_row({"a": 1}, v)),
     ]  # fmt: skip
@@ -435,6 +433,37 @@ def test_every_append_writer_refuses_a_planted_log_link(
             append()
         _untouched(victim)
         assert log.is_symlink(), name
+
+
+def test_the_usage_tracker_writers_replace_a_planted_link(
+    tmp_path: Path, victim: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``usage-tracker.jsonl`` is written through ``scout.jsonl_log`` (#939), as ``run-events.jsonl`` is: a link a
+    run put at the name is removed and a plain file made, so the link's target is never written and the budget
+    gate still sees the row."""
+    from datetime import UTC, datetime
+
+    from scout.hooks import session_tokens
+    from scout.scripts import rate_limit_reset, run_cost
+
+    v = tmp_path / "vault"
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    log = v / ".scout-logs" / "usage-tracker.jsonl"
+    log.parent.mkdir(parents=True)
+    writers = [
+        lambda: run_cost._append(log, [{"a": 1}]),
+        lambda: rate_limit_reset.write_runtime_limit_row(
+            v, runtime="codex", log=tmp_path / "run.log", detail="x", resets_at=None, now=datetime.now(UTC)
+        ),
+        lambda: session_tokens.record_run_cost(v, mode="research", session_id="s", cost_usd=1.0, model=""),
+    ]
+    for append in writers:
+        log.unlink(missing_ok=True)
+        _plant(log, victim)
+        append()
+        _untouched(victim)
+        _regular(log)
+        assert len(log.read_text().splitlines()) == 1
 
 
 def test_the_heartbeat_runner_log_replaces_a_planted_link(

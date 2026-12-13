@@ -16,7 +16,6 @@ unparseable rows are silently skipped (same as the bash original).
 
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -209,22 +208,16 @@ def load_config(config_path: Path) -> BudgetConfig:
     return load_config_with_source(config_path)[0]
 
 
-def iter_tracker_rows(tracker_path: Path) -> Iterable[dict]:
-    """Yield decoded JSON rows from the tracker; skip malformed lines silently."""
-    try:
-        with tracker_path.open("r", encoding="utf-8") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(row, dict):
-                    yield row
-    except OSError:
-        return
+def iter_tracker_rows(tracker_path: Path, *, since: datetime | None = None) -> Iterable[dict]:
+    """The tracker's rows in the order they were written, ``usage-tracker.1.jsonl`` first; malformed lines
+    skipped silently.
+
+    With ``since`` it reads from the end and stops a little before that time (:func:`scout.jsonl_log.since`), so
+    rows older than it can come too and the caller still checks each row's time. Without it, every row, within
+    :data:`scout.jsonl_log.MAX_READ_BYTES` from the end (#939)."""
+    from scout import jsonl_log
+
+    return jsonl_log.since(tracker_path, since)
 
 
 def _parse_ts(value: object) -> datetime | None:
@@ -329,12 +322,16 @@ def window_cost(tracker_path: Path, config: BudgetConfig, *, now: datetime | Non
     """What the rows in the window ending *now* cost, as :func:`decide` counts it."""
     window_start = (now or datetime.now(UTC)) - timedelta(hours=config.window_hours)
     rows = []
-    for row in iter_tracker_rows(tracker_path):
+    for row in iter_tracker_rows(tracker_path, since=window_start):
         ts = row_ts(row)
         if ts is not None and ts >= window_start:
             rows.append((ts, row))
     return window_cost_of_rows(rows)
 
+
+# How far back :func:`decide` reads for a usage limit whose named reset is still ahead: a weekly limit lifts at most
+# seven days after the row that named it was written.
+LIMIT_LOOKBACK = timedelta(days=8)
 
 # A row without ``agent_runtime`` is Claude Code's: every row written before the key existed (run_cost.runtime_keys).
 DEFAULT_RUNTIME = "claude-code"
@@ -366,7 +363,9 @@ def decide(
     provider's quota or failure never pauses another's slots; the window's cost is everyone's. Without it, every
     row counts, as before.
     """
-    if not tracker_path.exists():
+    from scout import jsonl_log
+
+    if not tracker_path.exists() and not jsonl_log.rotated(tracker_path).exists():
         return BudgetDecision(EXIT_PROCEED, "no tracker — first run")
 
     now = now or datetime.now(UTC)
@@ -380,7 +379,10 @@ def decide(
     limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
     in_window: list[tuple[datetime, dict]] = []
 
-    for row in iter_tracker_rows(tracker_path):
+    # A usage limit's row names a reset up to a week out (#407), so rows are read back that far, or to the start
+    # of the window or the back-off when either is longer.
+    read_from = min(window_start, rate_limit_cutoff, now - LIMIT_LOOKBACK)
+    for row in iter_tracker_rows(tracker_path, since=read_from):
         ts = row_ts(row)
         if ts is None:
             continue

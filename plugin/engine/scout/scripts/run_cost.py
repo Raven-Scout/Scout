@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scout import paths, safe_write
+from scout import jsonl_log, log_retention, paths
 from scout.agent_runtimes.base import AgentRuntime
 from scout.agent_runtimes.run_events import RunSummary
 from scout.config import resolve_timezone
@@ -430,10 +430,10 @@ def _utc(when: datetime) -> str:
 
 
 def _append(tracker: Path, rows: list[dict]) -> None:
-    tracker.parent.mkdir(parents=True, exist_ok=True)
-    with safe_write.open_append(tracker) as f:
-        for row in rows:
-            f.write(json.dumps(row, separators=(",", ":")) + "\n")
+    """Each row on its own line, the file moved aside at the vault's log cap (``scout.log_retention``, #939)."""
+    cap = log_retention.max_bytes(tracker.parent.parent)
+    for row in rows:
+        jsonl_log.append(tracker, row, max_bytes=cap)
 
 
 def record(
@@ -533,10 +533,11 @@ class AttemptOutcome:
     reason: str
 
 
-def _recorded_attempts(tracker: Path) -> set[str]:
+def _recorded_attempts(tracker: Path, since: datetime) -> set[str]:
+    """The sessions an ``attempt`` row already names, from the rows written since the run started."""
     return {
         row["session_id"]
-        for row in budget_check.iter_tracker_rows(tracker)
+        for row in budget_check.iter_tracker_rows(tracker, since=since)
         if row.get("source") == SOURCE_ATTEMPT and isinstance(row.get("session_id"), str)
     }
 
@@ -564,7 +565,7 @@ def record_attempt(
     tracker = paths.logs_dir(target) / TRACKER_FILENAME
     cost = measure(target, name, started=started, home=home)
 
-    seen = _recorded_attempts(tracker)
+    seen = _recorded_attempts(tracker, started)
     new = tuple(s for s in cost.sessions if s.usd > 0 and s.session_id not in seen)
     local = now.astimezone(resolve_timezone(target))
     model = os.environ.get("SCOUT_MODEL")
