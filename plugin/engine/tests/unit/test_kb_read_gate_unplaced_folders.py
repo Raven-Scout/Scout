@@ -290,20 +290,24 @@ def test_a_childs_cd_back_may_be_the_callers_folder(home: Path, command: str) ->
 
 # Forms that read the note only on macOS: APFS ignores case, the boot volume links to /, caffeinate.
 BOOT = "/Volumes/Macintosh HD"
+# Only where the boot volume's folder links to / (macOS): elsewhere these paths lead nowhere near /dev.
+_BOOT_LINK = pytest.mark.skipif(os.path.realpath(BOOT) != "/", reason="no boot volume link")
 DENY_MACOS = [
-    f"printf '{NOTE}' | bash \"/System/Volumes/Data{BOOT}/dev/stdin\"",
-    f"printf '{NOTE}' | bash \"{BOOT}{BOOT}/dev/stdin\"",
-    f'cd "{BOOT}{BOOT}/dev" && bash stdin <<< "{OLD_NOTE}"',
-    f"printf '{NOTE}' | bash \"/Volumes/./Macintosh HD/dev/stdin\"",
-    f"printf '{NOTE}' | bash \"/Volumes/../Volumes/Macintosh HD/dev/stdin\"",
+    *(
+        pytest.param(command, marks=_BOOT_LINK)
+        for command in (
+            f"printf '{NOTE}' | bash \"/System/Volumes/Data{BOOT}/dev/stdin\"",
+            f"printf '{NOTE}' | bash \"{BOOT}{BOOT}/dev/stdin\"",
+            f'cd "{BOOT}{BOOT}/dev" && bash stdin <<< "{OLD_NOTE}"',
+            f"printf '{NOTE}' | bash \"/Volumes/./Macintosh HD/dev/stdin\"",
+            f"printf '{NOTE}' | bash \"/Volumes/../Volumes/Macintosh HD/dev/stdin\"",
+        )
+    ),
     f"printf '{NOTE}' | bash /DEV/stdin",
     f"bash /Dev/fd/0 <<< '{NOTE}'",
     f'cd /DEV && bash stdin <<< "{OLD_NOTE}"',
     f'cd /dev && caffeinate -i bash stdin <<< "{OLD_NOTE}"',
-    pytest.param(
-        f"printf '{NOTE}' | bash \"{BOOT}/dev/stdin\"",
-        marks=pytest.mark.skipif(os.path.realpath(BOOT) != "/", reason="no boot volume link"),
-    ),
+    pytest.param(f"printf '{NOTE}' | bash \"{BOOT}/dev/stdin\"", marks=_BOOT_LINK),
 ]
 
 
