@@ -73,7 +73,7 @@ struct HealthCardWordsTests {
         "run.integrity_restored", "run.integrity_unchecked",
         "agent_runtime.denied_calls", "agent_runtime.fallback", "agent_runtime.refused",
         "changes.shallow_vault", "changes.unbrokered_attribution", "broker.queue_unsafe", "broker.queue_failed",
-        "engine.review_pending", "engine.push_refused", "engine.dirty", "engine.off_release",
+        "brain.drift", "engine.review_pending", "engine.push_refused", "engine.dirty", "engine.off_release",
         "update.failed", "update.held", "update.sidecars",
         "delegate.inbox_state", "delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_waiting",
         "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
