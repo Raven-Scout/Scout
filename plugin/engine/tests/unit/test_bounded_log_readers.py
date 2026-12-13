@@ -78,6 +78,23 @@ def test_decide_with_only_the_copy_is_not_a_first_run(logs: Path) -> None:
     assert "first run" not in decision.reason
 
 
+def test_backdated_rows_appended_at_the_end_never_blind_the_gates(tmp_path: Path, logs: Path) -> None:
+    """The review's repro (#1052 N1): a normal tracker, then 70 rows dated 20 days ago appended after it (a clock
+    that went back, or a run, which may write .scout-logs). Every gate still sees the window."""
+    spend = {"type": "briefing", "source": "session", "budget_spent": 40.0, "exit_code": 0}
+    runner = {"agent_runtime": "codex", "source": "runner", "tokens": 1000}
+    recent = [_row(h, session_id=f"s{h}", **spend) for h in (3, 2, 1)] + [_row(1, **runner)]
+    backdated = [_row(20 * 24, type="briefing", exit_code=0)] * 70
+    tracker = logs / "usage-tracker.jsonl"
+    tracker.write_text("".join([*_old_history(), *recent, *backdated]), encoding="utf-8")
+    config = budget_check.BudgetConfig()
+
+    assert budget_check.window_cost(tracker, config, now=NOW) == 120.0
+    decision = budget_check.decide(tracker, config, now=NOW)
+    assert not decision.should_proceed and decision.code == budget_check.COST_CAP
+    assert limits.tokens_used(tmp_path, "codex", now=NOW) == 1000
+
+
 # ----- heartbeat ----------------------------------------------------------------------------------------------------
 
 
@@ -95,22 +112,13 @@ def test_heartbeat_finds_each_last_row_across_a_move(logs: Path) -> None:
     )
 
 
-def test_heartbeat_stops_once_nothing_further_back_can_win(logs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    rows = [_row(5000 + i, type="research") for i in range(500)]
-    rows += [_row(40, type="research"), _row(30, type="dreaming"), _row(1, type="briefing")]
+def test_heartbeat_is_not_cut_short_by_backdated_rows_at_the_end(logs: Path) -> None:
+    rows = [_row(40, type="research"), _row(30, type="dreaming"), _row(1, type="briefing")]
+    rows += [_row(20 * 24, type=kind) for kind in ("dreaming", "research")] + [_row(20 * 24)] * 70
     tracker = logs / "usage-tracker.jsonl"
     tracker.write_text("".join(rows), encoding="utf-8")
-    seen = []
-    real = jsonl_log.parse_ts
-
-    def counting(value: object) -> datetime | None:
-        seen.append(value)
-        return real(value)
-
-    monkeypatch.setattr(jsonl_log, "parse_ts", counting)
     stats = heartbeat.read_tracker_stats(tracker, now=NOW)
-    assert (stats.hours_since_dreaming, stats.hours_since_research) == (30, 40)
-    assert len(seen) == 3 + jsonl_log.RUN_OF_OLDER  # never the whole file
+    assert (stats.minutes_since_last_session, stats.hours_since_dreaming, stats.hours_since_research) == (60, 30, 40)
 
 
 def test_heartbeat_with_no_dreaming_reads_everything(logs: Path) -> None:
@@ -159,14 +167,14 @@ def test_future_rows_reads_both_files_whole(tmp_path: Path, logs: Path) -> None:
 # ----- run cost -------------------------------------------------------------------------------------------------------
 
 
-def test_recorded_attempts_reads_back_to_the_runs_start(logs: Path) -> None:
+def test_recorded_attempts_reads_both_files(logs: Path) -> None:
     attempt = {"source": run_cost.SOURCE_ATTEMPT}
     tracker = _split(
         logs,
         [*_old_history(), _row(3, session_id="earlier-run", **attempt), _row(1, session_id="a", **attempt)],
         [_row(0.5, session_id="b", **attempt)],
     )
-    assert run_cost._recorded_attempts(tracker, NOW - timedelta(hours=2)) >= {"a", "b"}
+    assert run_cost._recorded_attempts(tracker) == {"earlier-run", "a", "b"}
 
 
 # ----- session-tokens hook --------------------------------------------------------------------------------------------

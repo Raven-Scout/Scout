@@ -17,6 +17,7 @@ from scout.hooks import session_tokens
 from scout.scripts import schedule_tick
 
 MB = 1024 * 1024
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
 def _config(vault: Path, text: str) -> None:
@@ -39,20 +40,34 @@ def test_the_default_cap_with_no_config(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "mb"),
+    ("text", "mb", "noted"),
     [
-        ("logs:\n  max_mb: 32\n", 32),
-        ("logs:\n  max_mb: '8'  # quoted\n", 8),
-        ("logs:\n  max_mb: 0\n", log_retention.DEFAULT_MB),  # out of range
-        ("logs:\n  max_mb: 5000\n", log_retention.DEFAULT_MB),
-        ("logs:\n  max_mb: lots\n", log_retention.DEFAULT_MB),
-        ("max_mb: 32\n", log_retention.DEFAULT_MB),  # not under logs:
-        ("other:\n  max_mb: 32\n", log_retention.DEFAULT_MB),
+        ("logs:\n  max_mb: 7\n", 7, False),
+        ("logs:\n  max_mb: '2'  # quoted\n", 2, False),
+        ("logs:\n  max_mb: 0\n", log_retention.DEFAULT_MB, True),  # out of range
+        ("logs:\n  max_mb: -5\n", log_retention.DEFAULT_MB, True),
+        ("logs:\n  max_mb: 8\n", log_retention.DEFAULT_MB, True),  # two files would pass the read budget
+        ("logs:\n  max_mb: 4.5\n", log_retention.DEFAULT_MB, True),
+        ("logs:\n  max_mb: lots\n", log_retention.DEFAULT_MB, True),
+        ("max_mb: 2\n", log_retention.DEFAULT_MB, False),  # not under logs:
+        ("other:\n  max_mb: 2\n", log_retention.DEFAULT_MB, False),
     ],
 )
-def test_logs_max_mb(tmp_path: Path, text: str, mb: int) -> None:
+def test_logs_max_mb(tmp_path: Path, text: str, mb: int, noted: bool) -> None:
     _config(tmp_path, text)
     assert log_retention.max_bytes(tmp_path) == mb * MB
+    problem = log_retention.setting(tmp_path)[1]
+    assert (problem is not None) == noted
+    _warnings, notes = log_retention.doctor_report(tmp_path)
+    assert notes == ([problem] if problem else [])
+    if problem:
+        assert problem.startswith("scout-config.yaml: logs.max_mb: ")
+        assert doctor_items.classify_line(problem, doctor_items.NOTE)[:2] == ("logs.config", hg.FYI)
+
+
+def test_the_cap_and_its_copy_fit_what_a_reader_reads() -> None:
+    """N3 of the #1052 review: with the cap at its most, both files are read whole."""
+    assert 2 * log_retention.MAX_MB * MB + MB <= jsonl_log.MAX_READ_BYTES
 
 
 def test_a_config_that_isnt_a_file_gives_the_default(tmp_path: Path) -> None:
@@ -138,7 +153,7 @@ def test_no_warning_for_logs_under_the_threshold(tmp_path: Path) -> None:
     _sized(tmp_path / ".scout-logs" / "usage-tracker.jsonl", 2 * MB)
     _sized(tmp_path / ".scout-logs" / "run.log", 100 * MB)  # not a JSONL log
     _sized(tmp_path / ".scout-logs" / "connector-calls-2026-12-01.jsonl", 40 * MB)  # under its own daily cap
-    assert log_retention.doctor_warnings(tmp_path) == []
+    assert log_retention.doctor_report(tmp_path) == ([], [])
 
 
 def test_a_warning_per_log_past_the_threshold(tmp_path: Path) -> None:
@@ -151,30 +166,80 @@ def test_a_warning_per_log_past_the_threshold(tmp_path: Path) -> None:
     outside = _sized(tmp_path / "outside.jsonl", 100 * MB)
     (logs / "linked.jsonl").symlink_to(outside)  # a link is not counted
 
-    found = log_retention.doctor_warnings(tmp_path)
+    warnings, notes = log_retention.doctor_report(tmp_path, now=NOW)
 
-    assert found == [
+    assert warnings == [
         ".scout-logs/connector-calls-2026-12-01.jsonl is past 64.0 MB, the log size threshold: nothing caps this log "
         "yet: report it, with `ls -l` of the folder",
-        ".scout-logs/session-tokens.jsonl is past 16.0 MB, the log size threshold: the next session's Stop cuts it "
-        "back to logs.max_mb (now 4.0 MB)",
-        ".scout-logs/usage-tracker.1.jsonl is past 32.0 MB, the log size threshold: it is the older copy a capped "
-        "log moved aside, and it goes at the next move; until then nothing reads more of it than recent rows, and "
-        "deleting it loses only old rows",
-        ".scout-logs/usage-tracker.jsonl is past 16.0 MB, the log size threshold: it moves aside to "
-        "usage-tracker.1.jsonl at its next row, and a new one starts",
         ".scout-state/deep/ledger.jsonl is past 64.0 MB, the log size threshold: nothing caps this log yet: report "
         "it, with `ls -l` of the folder",
     ]
-    for line in found:
-        check, group, _action = doctor_items.classify_line(line, doctor_items.WARNING)
-        assert (check, group) == ("logs.size", hg.FIX)
+    # What the next write deals with, and the older copy, are for information: no delete hint (#1052 review, N2).
+    assert notes == [
+        ".scout-logs/session-tokens.jsonl is past 16.0 MB, the log size threshold: the next session's Stop cuts it "
+        "back to logs.max_mb (4.0 MB)",
+        ".scout-logs/usage-tracker.1.jsonl is past 32.0 MB, the log size threshold: the older copy of "
+        "usage-tracker.jsonl, moved aside at its cap; the next move replaces it, and until then its readers read "
+        "the newest 16.0 MB of the two files",
+        ".scout-logs/usage-tracker.jsonl is past 16.0 MB, the log size threshold: it moves aside to "
+        "usage-tracker.1.jsonl at its next row, and a new one starts",
+    ]
+    assert not any("delet" in line for line in notes)
+    for line in warnings:
+        assert doctor_items.classify_line(line, doctor_items.WARNING)[:2] == ("logs.size", hg.FIX)
+    for line in notes:
+        assert doctor_items.classify_line(line, doctor_items.NOTE)[:2] == ("logs.size_capped", hg.FYI)
 
 
-def test_the_threshold_follows_a_larger_cap(tmp_path: Path) -> None:
-    _config(tmp_path, "logs:\n  max_mb: 32\n")
-    _sized(tmp_path / ".scout-logs" / "usage-tracker.jsonl", 40 * MB)
-    assert log_retention.doctor_warnings(tmp_path) == []
+def _tracker_rows(path: Path, hours_ago: list[float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps({"ts": (NOW - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")}) + "\n" for h in hours_ago
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_a_tracker_that_keeps_too_short_a_span_is_a_warning(tmp_path: Path) -> None:
+    tracker = tmp_path / ".scout-logs" / "usage-tracker.jsonl"
+    _tracker_rows(jsonl_log.rotated(tracker), [5 * 24, 4 * 24])
+    _tracker_rows(tracker, [1])
+    warnings, _notes = log_retention.doctor_report(tmp_path, now=NOW)
+    assert warnings == [
+        ".scout-logs/usage-tracker.jsonl and its older copy keep less than 14 days of rows, and the budget check "
+        "and the token ceiling read back that far: raise logs.max_mb (now 4, at most 7)"
+    ]
+    assert doctor_items.classify_line(warnings[0], doctor_items.WARNING)[:2] == ("logs.tracker_span", hg.FIX)
+    _config(tmp_path, "logs:\n  max_mb: 7\n")
+    assert log_retention.doctor_report(tmp_path, now=NOW)[0][0].endswith(": report it")
+
+
+@pytest.mark.parametrize(
+    ("copy", "live", "big"),
+    [
+        (None, [1], False),  # never moved aside: a young vault, not a short cap
+        ([20 * 24], [1], False),  # the copy reaches back far enough
+        ([], [], False),  # no dated rows to judge by
+        (None, [1], True),  # one file past what a reader reads, with recent rows only: too short
+    ],
+)
+def test_the_span_check(tmp_path: Path, copy: list[float] | None, live: list[float], big: bool) -> None:
+    tracker = tmp_path / ".scout-logs" / "usage-tracker.jsonl"
+    if copy is not None:
+        _tracker_rows(jsonl_log.rotated(tracker), copy)
+    _tracker_rows(tracker, live)
+    if big:
+        with tracker.open("r+b") as f:
+            f.seek(0)
+            f.write(b" " * (jsonl_log.MAX_READ_BYTES + 10) + b"\n" + tracker.read_bytes())
+    warnings, _notes = log_retention.doctor_report(tmp_path, now=NOW)
+    assert bool([w for w in warnings if "keep less than" in w]) == big
+
+
+def test_the_threshold_follows_a_log_s_own_larger_cap(tmp_path: Path) -> None:
+    _sized(tmp_path / ".scout-logs" / "connector-calls-2026-12-01.jsonl", 40 * MB)
+    assert log_retention.doctor_report(tmp_path) == ([], [])
 
 
 def test_a_file_that_vanishes_mid_walk_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,7 +252,7 @@ def test_a_file_that_vanishes_mid_walk_is_skipped(tmp_path: Path, monkeypatch: p
         return real(self)
 
     monkeypatch.setattr(Path, "lstat", gone)
-    assert log_retention.doctor_warnings(tmp_path) == []
+    assert log_retention.doctor_report(tmp_path) == ([], [])
 
 
 def test_the_doctor_runs_the_check_and_survives_it_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,11 +262,14 @@ def test_the_doctor_runs_the_check_and_survives_it_crashing(tmp_path: Path, monk
     _populate_minimal_vault(tmp_path)
     _sized(tmp_path / ".scout-logs" / "usage-tracker.jsonl", 20 * MB)
     report = run_doctor(vault=tmp_path, check_jobs=False)
-    assert any(w.startswith(".scout-logs/usage-tracker.jsonl is past 16.0 MB") for w in report.warnings)
+    assert any(n.startswith(".scout-logs/usage-tracker.jsonl is past 16.0 MB") for n in report.notes)
+    _sized(tmp_path / ".scout-logs" / "mystery.jsonl", 20 * MB)
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert any(w.startswith(".scout-logs/mystery.jsonl is past 16.0 MB") for w in report.warnings)
 
-    def broken(vault: Path) -> list[str]:
+    def broken(vault: Path, *, now: datetime | None = None) -> tuple[list[str], list[str]]:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(log_retention, "doctor_warnings", broken)
+    monkeypatch.setattr(log_retention, "doctor_report", broken)
     report = run_doctor(vault=tmp_path, check_jobs=False)
     assert "could not check the size of Scout's logs: boom" in report.notes

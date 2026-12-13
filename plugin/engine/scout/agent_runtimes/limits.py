@@ -174,7 +174,7 @@ def default_daily_token_ceiling(data_dir: Path | None, runtime_id: str, *, now: 
         boot: dict[str | None, list[float]] = {}
         oldest_own: datetime | None = None
         if tracker.exists() or rotated(tracker).exists():
-            for row in iter_tracker_rows(tracker, since=since):
+            for row in iter_tracker_rows(tracker):
                 if not isinstance(row, dict):
                     continue
                 ts = row_ts(row)
@@ -561,7 +561,7 @@ def tokens_used(data_dir: Path | None, runtime_id: str, *, now: datetime | None 
     now = now or datetime.now(UTC)
     since, until = now - CEILING_WINDOW, now + CLOCK_SKEW
     total = 0
-    for row in iter_tracker_rows(tracker, since=since):
+    for row in iter_tracker_rows(tracker):
         if not isinstance(row, dict) or (row.get("agent_runtime") or BUILTIN_DEFAULT) != runtime_id:
             continue
         ts = row_ts(row)
@@ -587,7 +587,6 @@ def future_rows(data_dir: Path | None, *, now: datetime | None = None) -> int:
         if not tracker.exists() and not rotated(tracker).exists():
             return 0
         until = (now or datetime.now(UTC)) + CLOCK_SKEW
-        # Every row: a future-dated row can sit anywhere in the file, so this one reads all of it.
         return sum(
             1
             for row in iter_tracker_rows(tracker)

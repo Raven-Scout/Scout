@@ -2038,7 +2038,9 @@ def run_doctor(
     try:  # each JSONL log under .scout-logs and .scout-state against a threshold (#939)
         from scout import log_retention
 
-        warnings.extend(log_retention.doctor_warnings(vault))
+        log_warnings, log_notes = log_retention.doctor_report(vault, now=now)
+        warnings.extend(log_warnings)
+        notes.extend(log_notes)
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the size of Scout's logs: {e}")
     meta: dict[str, WarningMeta] = {}

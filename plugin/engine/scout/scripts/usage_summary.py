@@ -234,7 +234,7 @@ def summarize(vault: Path | None = None, *, now: datetime | None = None, home: P
     today = _Period(day_start, day_end)
     week = _Period(week_start, week_end)
     tracker = paths.logs_dir(target) / TRACKER_FILENAME
-    for row in budget_check.iter_tracker_rows(tracker, since=min(day_start, week_start)):
+    for row in budget_check.iter_tracker_rows(tracker):
         ts = budget_check.row_ts(row)
         if ts is None:
             continue

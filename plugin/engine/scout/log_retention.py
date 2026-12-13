@@ -12,7 +12,9 @@ a phase) still finds it:
 - ``run-events.jsonl`` and ``engine-errors.jsonl`` rotate at their own fixed caps (#941), the connector-call logs
   by day with a daily cap.
 
-The cap is ``logs.max_mb`` in ``scout-config.yaml`` (default :data:`DEFAULT_MB`). Size and not monthly shards:
+The cap is ``logs.max_mb`` in ``scout-config.yaml`` (default :data:`DEFAULT_MB`, at most :data:`MAX_MB`, so both
+files fit what a reader reads). Readers read every row of both files and check times themselves (see
+:func:`scout.jsonl_log.since`). Size and not monthly shards:
 a size cap bounds the disk and the cost of a whole-file read whatever the rate of writes, and it keeps every
 file's name, where shards would rename every file each month for every reader. At the rates these logs grow, the
 default keeps months of rows, more than any reader asks of them (the budget check, a week; the usage summary,
@@ -24,39 +26,59 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout import paths
 
+MiB = 1024 * 1024
 DEFAULT_MB = 4
-MIN_MB, MAX_MB = 1, 1024
-MIN_BYTES = MIN_MB * 1024 * 1024
+# At most 7: the tracker and its copy (about twice the cap) then stay within what a reader reads
+# (jsonl_log.MAX_READ_BYTES, 16 MiB), so a reader that reads "every row" does.
+MIN_MB, MAX_MB = 1, 7
+MIN_BYTES = MIN_MB * MiB
 
 TRACKER = "usage-tracker.jsonl"
 SESSION_TOKENS = "session-tokens.jsonl"
 
-# The doctor warns about a JSONL log under .scout-logs or .scout-state past this, or past twice the cap when that is
+# The doctor flags a JSONL log under .scout-logs or .scout-state past this, or past twice the cap when that is
 # more. A log with a cap of its own larger than that is judged against its own.
-WARN_BYTES = 16 * 1024 * 1024
-_OWN_CAPS = {"connector-calls-": 64 * 1024 * 1024}  # connector_calls.MAX_DAY_BYTES: a day's file
+WARN_BYTES = 16 * MiB
+_OWN_CAPS = {"connector-calls-": 64 * MiB}  # connector_calls.MAX_DAY_BYTES: a day's file
 
 
-def max_bytes(vault: Path | None = None) -> int:
-    """The size a capped log may reach: ``logs.max_mb`` in the vault's config, in MiB, else :data:`DEFAULT_MB`.
+def setting(vault: Path | None = None) -> tuple[int, str | None]:
+    """``logs.max_mb`` from the vault's config, in MiB, and what is wrong with it, if anything.
 
-    A value that isn't a whole number from :data:`MIN_MB` to :data:`MAX_MB` is ignored. Read with no link
-    followed and no FIFO waited on; an unreadable config gives the default. Never raises."""
+    No value gives :data:`DEFAULT_MB`; a value that isn't a whole number from :data:`MIN_MB` to :data:`MAX_MB`
+    gives it too, with a line saying so. Read with no link followed and no FIFO waited on; an unreadable config
+    gives the default. Never raises."""
     from scout import safe_write
     from scout.scripts._config_scan import scan_overrides
 
     try:
         with safe_write.open_read(paths.config_path(vault), encoding="utf-8", errors="replace") as f:
-            text = f.read(1024 * 1024)
-        raw = scan_overrides(text, nested_keys={("logs", "max_mb"): "max_mb"}).get("max_mb")
-        mb = int(raw) if raw is not None else DEFAULT_MB
-    except (OSError, ValueError):
-        mb = DEFAULT_MB
-    return (mb if MIN_MB <= mb <= MAX_MB else DEFAULT_MB) * 1024 * 1024
+            text = f.read(MiB)
+    except OSError:
+        return DEFAULT_MB, None
+    raw = scan_overrides(text, nested_keys={("logs", "max_mb"): "max_mb"}).get("max_mb")
+    if raw is None:
+        return DEFAULT_MB, None
+    try:
+        mb = int(raw)
+    except ValueError:
+        mb = 0
+    if MIN_MB <= mb <= MAX_MB:
+        return mb, None
+    return DEFAULT_MB, (
+        f"scout-config.yaml: logs.max_mb: {raw!r} is not a whole number from {MIN_MB} to {MAX_MB}, "
+        f"so the default, {DEFAULT_MB}, is used"
+    )
+
+
+def max_bytes(vault: Path | None = None) -> int:
+    """The size a capped log may reach: :func:`setting`, in bytes."""
+    return setting(vault)[0] * MiB
 
 
 def _jsonl_files(folder: Path) -> Iterator[tuple[Path, int]]:
@@ -75,33 +97,80 @@ def _jsonl_files(folder: Path) -> Iterator[tuple[Path, int]]:
                 yield p, st.st_size
 
 
-def doctor_warnings(vault: Path) -> list[str]:
-    """One warning per JSONL log under ``.scout-logs`` or ``.scout-state`` past its threshold. Read-only.
+def _needed_span(vault: Path) -> timedelta:
+    """How far back the tracker's readers look: the budget check's window and its usage-limit lookback, and the
+    token ceiling's formula."""
+    from scout.agent_runtimes.limits import FORMULA_WINDOW
+    from scout.scripts.budget_check import LIMIT_LOOKBACK, load_config
 
-    The size in the text is a band (16 MB, 32 MB, 64 MB…), so the line only changes when the file doubles."""
+    return max(LIMIT_LOOKBACK, FORMULA_WINDOW, timedelta(hours=load_config(paths.config_path(vault)).window_hours))
+
+
+def _tracker_span_warning(vault: Path, mb: int, now: datetime) -> str | None:
+    """A warning when the tracker has been moved aside (or holds more than a reader reads) and the rows its
+    readers see start later than :func:`_needed_span` ago: the cap is too small for this vault's rate of rows."""
+    from scout import jsonl_log
+
+    tracker = paths.logs_dir(vault) / TRACKER
+    try:
+        live = tracker.lstat().st_size
+    except OSError:
+        live = 0
+    if not jsonl_log.rotated(tracker).exists() and live <= jsonl_log.MAX_READ_BYTES:
+        return None  # nothing moved aside or cut: a short history is a young vault
+    # Newest first, so the oldest dated row the readers see is the smallest; min, as rows may be out of order.
+    oldest = min(
+        (ts for row in jsonl_log.since(tracker, None) if (ts := jsonl_log.parse_ts(row.get("ts"))) is not None),
+        default=None,
+    )
+    need = _needed_span(vault)
+    if oldest is None or now - oldest >= need:
+        return None
+    fix = f"raise logs.max_mb (now {mb}, at most {MAX_MB})" if mb < MAX_MB else "report it"
+    return (
+        f".scout-logs/{TRACKER} and its older copy keep less than {need.days} days of rows, and the budget check "
+        f"and the token ceiling read back that far: {fix}"
+    )
+
+
+def doctor_report(vault: Path, *, now: datetime | None = None) -> tuple[list[str], list[str]]:
+    """The doctor's warnings and notes about Scout's JSONL logs (#939). Read-only.
+
+    - Warnings: a log nothing caps past its threshold, and a tracker whose kept rows don't reach back as far as
+      its readers look (:func:`_tracker_span_warning`).
+    - Notes: a capped log past its threshold, which its next write deals with (the tracker moves aside, the
+      session-tokens file is cut back), the older copy a capped log moved aside, which the next move replaces,
+      and a ``logs.max_mb`` that was ignored.
+
+    The size in a line is a band (16 MB, 32 MB, 64 MB…), so the line only changes when the file doubles."""
+    from scout import jsonl_log
     from scout.vault_maintenance import band, human_size
 
-    cap = max_bytes(vault)
-    out: list[str] = []
+    mb, problem = setting(vault)
+    cap = mb * MiB
+    warnings: list[str] = []
+    notes: list[str] = [problem] if problem else []
     for folder in (paths.logs_dir(vault), paths.state_dir(vault)):
         for path, size in _jsonl_files(folder):
             limit = max(WARN_BYTES, 2 * cap, *(c for p, c in _OWN_CAPS.items() if path.name.startswith(p)))
             if (past := band(size, limit)) is None:
                 continue
-            rel = path.relative_to(vault).as_posix()
+            head = f"{path.relative_to(vault).as_posix()} is past {human_size(past)}, the log size threshold: "
             if path.name.endswith(".1.jsonl"):
-                why = (
-                    "it is the older copy a capped log moved aside, and it goes at the next move; until then nothing "
-                    "reads more of it than recent rows, and deleting it loses only old rows"
+                notes.append(
+                    head + f"the older copy of {path.name.removesuffix('.1.jsonl')}.jsonl, moved aside at its cap; "
+                    f"the next move replaces it, and until then its readers read the newest "
+                    f"{human_size(jsonl_log.MAX_READ_BYTES)} of the two files"
                 )
             elif path.name == TRACKER:
-                why = f"it moves aside to {path.stem}.1.jsonl at its next row, and a new one starts"
+                notes.append(head + f"it moves aside to {path.stem}.1.jsonl at its next row, and a new one starts")
             elif path.name == SESSION_TOKENS:
-                why = f"the next session's Stop cuts it back to logs.max_mb (now {human_size(cap)})"
+                notes.append(head + f"the next session's Stop cuts it back to logs.max_mb ({human_size(cap)})")
             else:
-                why = "nothing caps this log yet: report it, with `ls -l` of the folder"
-            out.append(f"{rel} is past {human_size(past)}, the log size threshold: {why}")
-    return out
+                warnings.append(head + "nothing caps this log yet: report it, with `ls -l` of the folder")
+    if (span := _tracker_span_warning(vault, mb, now or datetime.now(UTC))) is not None:
+        warnings.append(span)
+    return warnings, notes
 
 
 def append_tracker(vault: Path | None, row: dict[str, object]) -> None:
@@ -120,7 +189,9 @@ __all__ = [
     "SESSION_TOKENS",
     "TRACKER",
     "WARN_BYTES",
+    "MiB",
     "append_tracker",
-    "doctor_warnings",
+    "doctor_report",
     "max_bytes",
+    "setting",
 ]

@@ -533,11 +533,10 @@ class AttemptOutcome:
     reason: str
 
 
-def _recorded_attempts(tracker: Path, since: datetime) -> set[str]:
-    """The sessions an ``attempt`` row already names, from the rows written since the run started."""
+def _recorded_attempts(tracker: Path) -> set[str]:
     return {
         row["session_id"]
-        for row in budget_check.iter_tracker_rows(tracker, since=since)
+        for row in budget_check.iter_tracker_rows(tracker)
         if row.get("source") == SOURCE_ATTEMPT and isinstance(row.get("session_id"), str)
     }
 
@@ -565,7 +564,7 @@ def record_attempt(
     tracker = paths.logs_dir(target) / TRACKER_FILENAME
     cost = measure(target, name, started=started, home=home)
 
-    seen = _recorded_attempts(tracker, started)
+    seen = _recorded_attempts(tracker)
     new = tuple(s for s in cost.sessions if s.usd > 0 and s.session_id not in seen)
     local = now.astimezone(resolve_timezone(target))
     model = os.environ.get("SCOUT_MODEL")

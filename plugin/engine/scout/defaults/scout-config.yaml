@@ -78,10 +78,11 @@ vault_maintenance:
   interval_days: 7
 
 # How much of Scout's own logs under .scout-logs the vault keeps, in MB (1 to
-# 1024). usage-tracker.jsonl moves to usage-tracker.1.jsonl at this size,
+# 7). usage-tracker.jsonl moves to usage-tracker.1.jsonl at this size,
 # replacing the copy there, so it keeps between one and two caps of rows;
 # session-tokens.jsonl drops the sessions that stopped longest ago past it,
-# keeping each mode's newest row. Unset means 4.
+# keeping each mode's newest row. Unset means 4. `scoutctl bootstrap doctor`
+# warns when the kept rows reach back less than the budget check needs.
 # logs:
 #   max_mb: 4
 

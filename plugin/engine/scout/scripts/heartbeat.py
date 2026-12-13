@@ -228,15 +228,14 @@ class TrackerStats:
 
 
 def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> TrackerStats:
-    """Compute all three "time since" stats from one walk of the tracker, newest row first.
+    """Compute all three "time since" stats from a single pass of the tracker.
 
     Replaces the three separate ``python3 -c`` calls in heartbeat.sh — each of
     which opened the same JSONL and iterated every line. Malformed rows are
-    silently skipped, same as bash. The walk starts at the end of the file and
-    goes on into ``usage-tracker.1.jsonl``; once it has a dreaming and a research
-    row it stops when :data:`scout.jsonl_log.RUN_OF_OLDER` rows in a row are
-    older than both by more than :data:`scout.jsonl_log.SLACK`, which no row
-    further back can beat (#939).
+    silently skipped, same as bash. The pass covers ``usage-tracker.1.jsonl``
+    too, where the tracker moves at its size cap; every row of both is read,
+    which the cap keeps cheap, so backdated rows appended at the end can't cut
+    it short (#939).
     """
     from scout import jsonl_log
 
@@ -246,7 +245,6 @@ def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> Tr
     last_any: datetime | None = None
     last_dreaming: datetime | None = None
     last_research: datetime | None = None
-    older = 0
     for row in jsonl_log.newest_first(tracker_path):
         ts = jsonl_log.parse_ts(row.get("ts"))
         if ts is None:
@@ -258,11 +256,6 @@ def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> Tr
             last_dreaming = ts
         elif row_type == "research" and (last_research is None or ts > last_research):
             last_research = ts
-        if last_dreaming is None or last_research is None:
-            continue
-        older = older + 1 if ts < min(last_dreaming, last_research) - jsonl_log.SLACK else 0
-        if older >= jsonl_log.RUN_OF_OLDER:
-            break
     return TrackerStats(
         minutes_since_last_session=(int((n - last_any).total_seconds() / 60) if last_any else 9999),
         hours_since_dreaming=(int((n - last_dreaming).total_seconds() / 3600) if last_dreaming else 99),

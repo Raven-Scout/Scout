@@ -10,10 +10,11 @@ A file at :data:`max_bytes` or more is moved to ``<name>.1.jsonl`` before the ne
 one there, so each log holds at most about twice its cap (#939). Readers read the older file first.
 ``scripts/scout-lock.sh`` appends ``run-events.jsonl`` rows from the runner's shell the same way.
 
-:func:`read` gives every row, oldest first. A reader that wants the last hours or days uses :func:`since`, which
-reads from the end of the file and stops at a time, or :func:`newest_first` to stop on its own terms (#939). Both
-read the rotated copy too, so a rotation never hides recent rows from them, and both open only plain files, never
-through a link and never waiting on a FIFO, as the writer does.
+:func:`read` gives every row, oldest first, from the start of each file. :func:`since` and :func:`newest_first`
+read from the end, keeping the newest rows within the read budget; ``since`` can also stop at a time, which only a
+reader that gates nothing may use (see there). Both read the rotated copy too, so a rotation never hides recent rows
+from them, and both open only plain files, never through a link and never waiting on a FIFO, as the writer does
+(#939).
 """
 
 from __future__ import annotations
@@ -327,6 +328,11 @@ def since(
     ``slack``, so some rows older than ``cutoff`` come too: the caller still checks each row's time. Rows with no
     readable ``ts_key`` never stop it. With ``cutoff`` None it reads every row, within ``budget``. A ``cutoff``
     with no offset is UTC, as a ``ts`` with none is.
+
+    A cutoff trusts the file's order: rows dated long ago appended at the end (a clock that went back, or a run,
+    which may write ``.scout-logs``) stop the read there and hide everything above them. So a reader that gates
+    anything (the budget check, the token ceiling, the heartbeat) passes None and checks times itself; the logs it
+    reads are bounded, which keeps that cheap (#939 review).
     """
     if cutoff is not None and cutoff.tzinfo is None:
         cutoff = cutoff.replace(tzinfo=UTC)
