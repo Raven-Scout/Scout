@@ -573,6 +573,7 @@ REVIEWED: dict[str, str] = {
     "scout/agent_runtimes/run_home.py::_clone::shutil.copytree": "a new, unguessable run home in the 0700 runs folder",
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
+    "scout/safe_write.py::open_read::os.open": "O_RDONLY | O_NONBLOCK (O_NOFOLLOW unless asked): a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,

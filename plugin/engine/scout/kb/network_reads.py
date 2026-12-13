@@ -53,7 +53,7 @@ from scout.kb.other_reads import COVERS, FILE, SENDERS, OtherReads, _getopt, _va
 
 # What scout.kb.live_run puts in place of a glob character a quote keeps literal (its _SHIELD). A sender opens
 # the path it is given without the shell's help, so a quoted `{`, `[` or `?` is curl's own to read.
-_SHIELDED = {"": "*", "": "?", "": "[", "": "{", "": "~"}
+_SHIELDED = {"": "*", "": "?", "": "[", "": "{", "": "~", "\ue007": "\\"}
 _MAX_ALTERNATIVES = 64  # paths one `{a,b}` word may spell before it counts as built
 
 

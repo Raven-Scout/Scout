@@ -2165,15 +2165,39 @@ def kb_vault(
 @kb_app.command("files")
 def kb_files(
     glob: list[str] | None = typer.Option(None, "--glob", help="Vault-relative glob; repeat to OR them."),
+    max_files: int | None = typer.Option(None, "--max-files", help="Files printed. Default 500; 0 = no limit."),
+    everything: bool = typer.Option(
+        False, "--all", help="Print every file: the same as --max-files 0. A --max-files given wins over it."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
 ) -> None:
-    """List the files the reader may see, labelled (text: [private] prefix)."""
-    args = _kb_args("files", dict(locals()))
-    from scout.kb.read import cmd_files
+    """List the files the reader may see, labelled (text: [private] prefix).
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_files(vault, who, glob or ()))
+    The text output is bounded: over 500 files, every folder keeps a share and closing lines in
+    parentheses say how many were left out, per folder, and how to narrow. --json lists every file
+    unless --max-files is given (then the closing lines go to stderr).
+    """
+    params = dict(locals())
+    # a listing at the default cap keeps the audit arguments it had before the cap existed
+    if params["max_files"] is None:
+        del params["max_files"]
+    if not params["everything"]:
+        del params["everything"]
+    args = _kb_args("files", params)
+    from scout.kb.read import FILES_MAX, Output, cmd_files
+
+    cap = max_files if max_files is not None else 0 if everything or as_json else FILES_MAX
+
+    def body(who: str, vault: Path) -> Output:
+        out = cmd_files(vault, who, glob or (), cap)
+        if as_json:  # the JSON form stays a list of files: what was left out goes to stderr
+            for line in out.notice:
+                print(line, file=sys.stderr)
+        return out
+
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("usage")
@@ -2273,6 +2297,11 @@ def kb_search(
     everything: bool = typer.Option(
         False, "--all", help="Print every matching line: the same as --max-matches 0 --max-per-file 0."
     ),
+    order: str = typer.Option(
+        "rank",
+        "--order",
+        help="rank: files with the most matching lines first, then the most recently changed. path: by path.",
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
@@ -2281,8 +2310,9 @@ def kb_search(
 ) -> None:
     """Search the reader's visible files only. Each match carries its file's label. Exit 2 = bad pattern.
 
-    With no --glob it searches every listed file, not only knowledge-base/. The text output is bounded:
-    closing lines in parentheses say how many matches were left out, per top-level folder, and how
+    With no --glob it searches every listed file, not only knowledge-base/. Files with the most matching
+    lines come first, then the most recently changed (--order path lists them by path). The text output is
+    bounded: closing lines in parentheses say how many matches were left out, per top-level folder, and how
     to narrow. --json prints every match whole unless a --max-* option is given (then they go to stderr).
     """
     params = dict(locals())
@@ -2290,6 +2320,8 @@ def kb_search(
     given = {k: v for k, v in given.items() if v is not None}
     if not params["everything"]:
         del params["everything"]
+    if params["order"] == "rank":  # the default keeps the audit arguments a search had before --order
+        del params["order"]
     if not params["ranked"]:
         del params["ranked"]
     for opt_k in ("project", "limit", "kb_root", "schema"):
@@ -2300,10 +2332,10 @@ def kb_search(
     from scout.kb.read import Output, UsageError, cmd_ranked_search, cmd_search
 
     if ranked:
-        if glob or fixed or ignore_case or everything or given:
+        if glob or fixed or ignore_case or everything or given or order != "rank":
 
             def bad_opts(_who: str, _vault: Path) -> Output:
-                raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all or --max-*")
+                raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all, --order or --max-*")
 
             _kb_run(args, reader, repo, as_json, bad_opts, kb_root)
         _kb_run(
@@ -2327,7 +2359,7 @@ def kb_search(
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
 
     def body(who: str, vault: Path) -> Output:
-        out = cmd_search(vault, who, pattern, glob or (), fixed, ignore_case, **caps)
+        out = cmd_search(vault, who, pattern, glob or (), fixed, ignore_case, **caps, order=order)
         if as_json:  # the JSON form stays a list of matches: what was left out goes to stderr
             for line in out.notice:
                 print(line, file=sys.stderr)
@@ -6134,17 +6166,30 @@ def _register_auth() -> None:
         yes: bool = typer.Option(
             False, "--yes", "-y", help="Don't ask before switching (runs then lose the claude.ai connectors)."
         ),
+        timeout: float = typer.Option(
+            1800.0,
+            "--timeout",
+            min=1.0,
+            max=86400.0,
+            help="Seconds to wait in all for the sign-in and the paste (or the --stdin pipe) before stopping "
+            "(at most a day).",
+        ),
     ) -> None:
         """Create a long-lived token with `claude setup-token` and store it for scheduled runs.
 
         Runs that sign in with it get none of your claude.ai connectors (Granola, Slack, Gmail…):
-        Claude Code loads those only for your interactive login. It asks before switching.
+        Claude Code loads those only for your interactive login. It asks before switching. It stops,
+        storing nothing, after --timeout seconds (30 minutes by default) or when the process that
+        started it goes away.
         """
+        import math as _math
         import sys as _sys
 
         from scout import claude_auth as _ca
         from scout import claude_sign_in as _si
 
+        if not _math.isfinite(timeout):  # nan passes the range check: every comparison with it is false
+            raise typer.BadParameter("must be a number of seconds", param_hint="'--timeout'")
         store = _ca.default_store()
         # The same lock as `auth sign-in` and `auth clear`, so the last store can't silently win.
         with _si.sign_in_lock(_si.lock_path(store)) as refusal:
@@ -6152,7 +6197,7 @@ def _register_auth() -> None:
                 typer.echo(refusal.message)
                 raise typer.Exit(code=2)
             if from_stdin:
-                code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
+                code = _ca.store_piped(store, _sys.stdin.read, say=typer.echo, timeout=timeout)
             else:
                 from scout.scripts.bootstrap import resolve_claude_bin
 
@@ -6164,6 +6209,7 @@ def _register_auth() -> None:
                     read_secret=_ca._read_secret,
                     say=typer.echo,
                     confirm=None if yes else (lambda q: typer.confirm(q, default=False)),
+                    timeout=timeout,
                 )
         raise typer.Exit(code=code)
 

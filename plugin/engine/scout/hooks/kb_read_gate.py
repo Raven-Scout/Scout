@@ -84,7 +84,7 @@ from scout.kb.live_run import (
     FoundWrite,
     WriteKind,
 )
-from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
+from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, fold, is_kb_note_path, is_kb_path, raw_kb_read
 from scout.kb.shell_syntax import python_glob
 
 if TYPE_CHECKING:
@@ -271,6 +271,24 @@ def _deny_built_command(form: str) -> str:
     )
 
 
+def _deny_eval_text(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, text a shell parses again (`eval`'s words, a nested shell's `-c` program or "
+        "stdin, a here-string, unquoted here-document or `>(…)` that feeds a shell, written only by echo, printf, cat "
+        "or tee, `trap`, `emulate -c`, `env -S`; a `coproc` "
+        "can't be a shell or an interpreter) expands only "
+        "numbers, HOME, USER, TMPDIR and variables the command sets to plain literal text, with no quote, operator, "
+        f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
+        "PWD or a file name from a glob, may hold code the gate never saw. Single-quote the program so the value "
+        "stays data (`bash -c 'echo \"$v\"'`, `eval 'echo \"$v\"'`), pass the value as an argument "
+        "(`bash -c '…' _ \"$v\"`; behind find or xargs, `sh -c '…\"$1\"' _ {}`, never `{}` in the program), quote "
+        "a glob in `eval`'s words, quote a script's path (`bash \"$f\"`: unquoted, `$f` may split into `-c` and a "
+        "program) and set it in the command to a path (`f=scripts/x.sh`) before giving it arguments or stdin, since "
+        "`\"$f\"` may be `-c` or `-s`; quote the here-document's word (`<<'EOF'`), or spell any command out where it "
+        "runs."
+    )
+
+
 def _deny_sqlite(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, sqlite3 runs only what the gate can check ({form}): SQL and these dot "
@@ -343,6 +361,33 @@ def _deny_gh(form: str) -> str:
     )
 
 
+def _deny_gh_skills(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't install, update or publish agent skills ({form}): `gh skill install|add`, "
+        "`update` and `publish` write a skills folder in the repository it runs in (the vault: `.agents/skills`, "
+        "`.claude/skills`…) or the agents' own folders in the home folder, and an installed skill runs in the next "
+        "agent session. `gh skill list`, `gh skill search`, `gh skill preview`, `update`/`publish --dry-run` and "
+        "`--help` still work. If a skill should be installed, say so in the run notes for the owner."
+    )
+
+
+def _deny_gh_default_repo(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't set gh's default repository ({form}): `gh repo set-default` writes the "
+        "repository's .git/config, which Scout's checks depend on. `gh repo set-default --view` still shows it "
+        "(and `--help` its help); "
+        "to aim one call at another repository, give it `-R owner/repo` (`gh pr list -R owner/repo`)."
+    )
+
+
+def _deny_gh_copilot(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't run {form}: `gh copilot` starts another agent, outside Scout's checks, and "
+        "downloads it into gh's data folder (~/.local/share/gh) first if it isn't installed; `--remove` deletes "
+        "that copy. Do the work in this session instead; `gh copilot --help` still shows its help."
+    )
+
+
 def _deny_hard_link(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form}: another name for the same file may be one Scout's checks "
@@ -398,7 +443,9 @@ def _deny_unresolved(form: str) -> str:
 # command the gate can't follow) may be a KB note. True denies it, as a write of one is (#637 round 3). Off for
 # now: in a replay of real runs every such read was a false deny (most read the engine checkout), so each is
 # allowed and recorded as a `kb_read_gate.unresolved_read` event with its categories (UNRESOLVED_CATEGORIES)
-# until there's data to decide on. The KB reads the gate can work out are denied either way.
+# until there's data to decide on. The KB reads the gate can work out are denied either way, the operands of a
+# program it has no read model for included (live_run.UNMODELLED: in a replay of 50 runs, turning this switch on
+# denied 266 calls in 43 runs; judging those operands denied none).
 DENY_UNRESOLVED_READS = False
 # A run's interpreter program (python, ruby, node, php, perl…) that reads a KB note and writes only into the KB: an
 # edit in place (read the note, change it, write it back; `ruby -i -pe`, `perl -pi -e`). True denies it as the read
@@ -644,13 +691,40 @@ def _deny_path_word(form: str) -> str:
     )
 
 
+def _deny_eval_sink(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, arithmetic (`$((x))`, `(( x ))`, `let`, `[[ $x -eq 0 ]]`, `${{a[x]}}`, "
+        "`a=([x]=1)`, `${s:x}`), zsh's `${(e)v}`, `${(%)v}`, `${~v}`, `print -P` and `$v` under GLOB_SUBST, "
+        "`${!v}`, `${v@P}`, `[[ -v $v ]]` and a prompt (`PS4` with `set -x`) don't read a variable whose value "
+        "holds `$(`, a backtick, a glob "
+        "qualifier that runs code, or text the gate can't read, such as a command's output or `read` input "
+        f"({form}): the shell runs what that value spells, which the gate never saw. Use literal numbers, "
+        "a counter, or a number from `wc -l`, `grep -c` (with GREP_OPTIONS unset) or `date +%s`, and spell any "
+        "command out where it runs."
+    )
+
+
+def _deny_interactive(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, an interactive shell (`bash -i`, `zsh -i`, `-o interactive`) doesn't read its "
+        f"commands from a here-string, a here-document, a pipe or a file ({form}): it runs its prompts, "
+        "PROMPT_COMMAND and zsh's precmd and preexec hooks around each one, which the gate never reads. Run the "
+        "commands directly, or with `bash -c`."
+    )
+
+
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
     from scout.kb.live_run import (
         BUILT_COMMAND,
+        EVAL_SINK_FORM,
+        GH_COPILOT,
+        GH_DEFAULT_REPO,
+        GH_SKILLS,
         GIT_FORM,
         HEREDOC_SUBST,
         HEREDOC_UNENDED,
+        INTERACTIVE_FORM,
         PATH_FORM,
         SHIELD_CHARS,
         SQLITE_UNCHECKED,
@@ -662,8 +736,14 @@ def _deny_skip_form(form: str) -> str:
         return _deny_shield_chars(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
+    if form == INTERACTIVE_FORM:
+        return _deny_interactive(form)
+    if form == EVAL_SINK_FORM:
+        return _deny_eval_sink(form)
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
+
+    from scout.kb.live_run import EVAL_TEXT_FORM
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
@@ -694,7 +774,11 @@ def _deny_skip_form(form: str) -> str:
         hp.HARD_LINK: _deny_hard_link,
         hp.GH_CONFIG: _deny_gh,
         hp.GH_EXTENSIONS: _deny_gh,
+        GH_SKILLS: _deny_gh_skills,
+        GH_DEFAULT_REPO: _deny_gh_default_repo,
+        GH_COPILOT: _deny_gh_copilot,
         hp.GIT_DIR: _deny_git_dir,
+        EVAL_TEXT_FORM: _deny_eval_text,
     }
     return by_form.get(form, _deny_hook_skip)(form)
 
@@ -852,6 +936,7 @@ def _decide_bash(
         SCRIPT_PLAIN,
         SCRIPT_TEXT,
         TRUSTED_SCRIPT,
+        UNMODELLED,
         UNRESOLVED_READ,
         VAULT_SCRIPT_RUN,
         denied_word,
@@ -1141,6 +1226,8 @@ def _decide_bash(
                 return KB_READ
             unresolved.add(SCRIPT_KB_OPERAND)
             return None
+        if how == UNMODELLED:  # an operand of a program no read model covers (live_run.UNMODELLED)
+            return _unmodelled_operand(target)
         if how == SCRIPT_TEXT:  # a run script's text, to judge as the program it is (live_run.SCRIPT_TEXT)
             return _script_text(target)
         if how == MODULE:  # a module a Python program imports, in a folder Python looks in (live_run.MODULE)
@@ -1174,6 +1261,26 @@ def _decide_bash(
                 if how != "file" or not os.path.isdir(here):
                     return KB_READ
             elif how == "covers" and (rel == "." or any(d.startswith(rel + "/") for d in KB_DIRS)):
+                return KB_READ
+        return None
+
+    def _unmodelled_operand(target: str | None) -> str | None:
+        """KB_READ when an operand of a program no read model covers is a KB folder or note that is there (after
+        its glob): the program may read it (`aa archive -d knowledge-base`, `hdiutil create -srcfolder …`). A path
+        that isn't there yet is one it may make, and one the gate can't work out is left alone: both allowed."""
+        if target is None:
+            return None
+        targets = globs(target)
+        if targets is None:
+            return hook_paths.TOO_MANY
+        for one in targets:
+            here = paths.resolve_path(one)
+            if not is_kb_path(fold(str(here))) or not os.path.lexists(here):
+                # No KB folder on its way, or nothing there (a file it may make): skip the vault check, which
+                # lists each folder on the way (thousands of new names in a big folder: review of #1027, round 2).
+                continue
+            rel = _vault_rel(vault, here)
+            if rel is not None and rel != "." and is_kb_path(rel):
                 return KB_READ
         return None
 
