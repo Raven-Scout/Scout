@@ -2339,8 +2339,11 @@ def _list_kb(vault: Path, kb_paths: dict[str, list[tuple[str, str]]]) -> None:
 
 def _tail_glob(tail: str) -> str:
     """A regex for a path's tail as the shell globs it, part by part: ``*`` and ``?`` within one name, a bracket
-    as one character, ``**`` any number of folders (zsh's), anything else as itself."""
-    parts = tail.split("/")
+    as one character, ``**`` any number of folders (zsh's), anything else as itself. A run of ``**`` parts is one
+    (``**/**/`` matches what ``**/`` does), as each more would multiply the regex's backtracking (review of #1046)."""
+    parts = [p for k, p in enumerate(tail.split("/")) if not (p == "**" and tail.split("/")[k - 1 : k] == ["**"])]
+    if parts.count("**") > 4:
+        parts = ["**", parts[-1]]  # more apart (`**/a*/**/a*/…`): any path ending in its last part, a superset
     out: list[str] = []
     for k, part in enumerate(parts):
         last = k == len(parts) - 1

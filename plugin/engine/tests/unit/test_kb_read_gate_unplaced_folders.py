@@ -19,8 +19,10 @@ only.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -34,6 +36,9 @@ from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
 MARK = "kb-only-line"  # appears only in the KB note
 UP = "../" * 40  # more `..` steps than any temp folder is deep: they climb to `/`
 NOTE = "cat k*/p*/n.md"  # the read, from the vault root
+OLD_NOTE = "cat $OLDPWD/k*/p*/n.md"  # the read from the vault root, by a shell in another folder
+AWAY = "cd knowledge-base/projects; cd ../../docs"  # $OLDPWD is the note's folder
+STACKED_TMP = "pushd knowledge-base/projects >/dev/null; pushd /tmp >/dev/null"  # ~1 is the note's folder
 
 
 @pytest.fixture
@@ -147,7 +152,66 @@ DENY = [
     'cd docs && sh -c "cat $OLDPWD/k*/p*/n.md"',
     'cd knowledge-base/projects; cd ../../docs; bash -c "cd $OLDPWD; cat n.md"',
     "cd docs && sh <<EOF\ncat $OLDPWD/k*/p*/n.md\nEOF",
+    # ... or on its stdin, or in a variable it inherits (review of #1046, B1)
+    *(
+        f"{AWAY}; {tail}"
+        for tail in (
+            'printf "cat $OLDPWD/n.md" | sh -c sh',
+            'printf "cat $OLDPWD/n.md" | bash -c sh',
+            'printf "cat $OLDPWD/n.md" | env sh -c sh',
+            "printf \"cat $OLDPWD/n.md\" | zsh -fc 'zsh -f'",
+            "export o=$OLDPWD; sh -c 'cat $o/n.md'",
+            "typeset -x o=$OLDPWD; sh -c 'cat $o/n.md'",
+            "o=$OLDPWD; export o; sh -c 'cat $o/n.md'",
+            "export o=$OLDPWD; printf 'cat $o/n.md' | sh",
+        )
+    ),
+    # a `cd` the walk doesn't follow: in a group, branch or loop, eval's text, a function, behind a precommand (B2)
+    "{ cd -; cat n.md; }",
+    'if true; then cd "$(pwd)/knowledge-base"; fi; cat top.md',
+    "! cd ~-; cat n.md",
+    "builtin cd -; cat n.md",
+    "eval 'cd ~-'; cat n.md",
+    'f(){ cd "$(pwd)/knowledge-base"; }; f; cat top.md',
+    "while true; do cd -; break; done; cat n.md",
+    *(f"{pre} cd -; cat n.md" for pre in ("time", "noglob", "nocorrect", "-", "repeat 1")),
+    # ... and the same to /dev, and code a here-string feeds that runs a shell on stdin (B3)
+    *(f'cd /dev && {pre} bash stdin <<< "{OLD_NOTE}"' for pre in ("env", "timeout 5", "stdbuf -o0", "/usr/bin/env")),
+    f"cd /dev && eval 'bash ./stdin' <<< \"{OLD_NOTE}\"",
+    f'cd /dev && f(){{ bash stdin; }}; f <<< "{OLD_NOTE}"',
+    f"cd /dev && bash -c 'bash stdin' <<< \"{OLD_NOTE}\"",
+    f'{{ cd /dev; }}; bash stdin <<< "{OLD_NOTE}"',
+    f'builtin cd /dev; bash stdin <<< "{OLD_NOTE}"',
+    f'eval cd /dev; bash stdin <<< "{OLD_NOTE}"',
+    f'cdpath=(/); cd dev; bash stdin <<< "{OLD_NOTE}"',
+    f"bash -c 'bash /dev/stdin' <<< '{NOTE}'",
+    # a pushd stack entry in a read word, and CDPATH set as a statement
+    *(f"{STACKED_TMP}; cat {entry}/n.md" for entry in ("~1", "~+1", "~-1", "$dirstack[1]", "${dirstack[1]}")),
+    "CDPATH=knowledge-base; cd projects; cat n.md",
+    "cdpath=(knowledge-base); cd projects; cat n.md",
+    "export CDPATH=knowledge-base; cd projects; cat n.md",
 ]
+
+# Forms that read the note only on macOS: APFS ignores case, the boot volume links to /, caffeinate.
+BOOT = "/Volumes/Macintosh HD"
+DENY_MACOS = [
+    f"printf '{NOTE}' | bash /DEV/stdin",
+    f"bash /Dev/fd/0 <<< '{NOTE}'",
+    f'cd /DEV && bash stdin <<< "{OLD_NOTE}"',
+    f'cd /dev && caffeinate -i bash stdin <<< "{OLD_NOTE}"',
+    pytest.param(
+        f"printf '{NOTE}' | bash \"{BOOT}/dev/stdin\"",
+        marks=pytest.mark.skipif(os.path.realpath(BOOT) != "/", reason="no boot volume link"),
+    ),
+]
+
+
+@pytest.mark.parametrize("command", DENY_MACOS)
+def test_a_device_spelt_as_macos_reads_it_is_denied(home: Path, command: str) -> None:
+    if sys.platform == "darwin":
+        out = _shell(home, command)
+        assert out is None or MARK in out, out
+    assert _denied(_gate(home, command)), command
 
 
 @pytest.mark.parametrize("command", DENY)
@@ -185,6 +249,11 @@ ALLOW = [
     "cd knowledge-base/projects; cd ../../docs; bash -c 'cd - >/dev/null; cat n.md'",
     "cd knowledge-base/projects; cd ../../docs; zsh -fc 'cd - >/dev/null; cat n.md'",
     "cd knowledge-base/projects; cd ../../docs; printf 'cd -; cat n.md\\n' | sh",
+    # a `cd` in text a program is given, or a child shell runs, doesn't move this shell: n.md is no file here
+    "echo 'cd -; x'; cat n.md",
+    'git log --grep "cd - fix" -1 >/dev/null; cat n.md',
+    "sh -c 'cd -'; cat n.md",
+    "(cd docs && ls); cat n.md",
 ]
 
 
@@ -241,11 +310,26 @@ def test_stdin_named_places_the_word_first(
         ("/dev/fd//3", "/dev/fd/3"),
         ("/dev/./fd/3", "/dev/fd/3"),
         ("x/..", "x/.."),  # a relative word keeps its steps: where it starts is the caller's to say
+        ("/DEV/stdin", "/dev/stdin"),  # APFS ignores case
+        ("/Dev/fd/0", "/dev/fd/0"),
+        ("/Users/U/Notes.md", "/Users/U/Notes.md"),  # only a device path is folded
+        ("/Volumes/no-such-volume/dev/stdin", "/Volumes/no-such-volume/dev/stdin"),  # not a link to /
         ("", ""),
     ],
 )
 def test_fd_normal_takes_each_step_as_the_kernel_does(word: str, folded: str) -> None:
     assert live_run._fd_normal(word) == folded
+
+
+def test_a_tail_glob_with_many_double_stars_stays_quick() -> None:
+    import re
+
+    assert gate._tail_glob("**/**/**/a/*.md") == gate._tail_glob("**/a/*.md")
+    assert gate._tail_glob("**/x*/" * 12 + "n.md") == gate._tail_glob("**/n.md")  # a superset: any path ending so
+    started = time.monotonic()
+    for tail in ("**/" * 24 + "zzz/n.md", "**/x*/" * 12 + "zzz/n.md"):
+        re.search(f"(?:^|/){gate._tail_glob(tail)}$", "knowledge-base/" + "xa/" * 30 + "n.md")
+    assert time.monotonic() - started < 1.0
 
 
 def test_reads_from_an_unplaced_folder_stay_quick_in_a_large_kb(home: Path) -> None:
