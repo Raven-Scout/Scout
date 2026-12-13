@@ -22,4 +22,22 @@ struct IconMenuAccessibilityTests {
         #expect(menus.contains("Copy format"), "\(nodes)")
         #expect(!menus.contains { $0.localizedCaseInsensitiveContains("down") }, "\(nodes)")
     }
+
+    @Test("a Lab thread's ⋯ menu is named for its thread, not read as its symbol")
+    func labThreadMenuIsNamed() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let url = try #require(Bundle(for: FixtureAnchor.self).url(forResource: "lab-thread", withExtension: "json"))
+        var doc = try LabDecode.thread(Data(contentsOf: url))
+        // An active thread's pause and close sit in the ⋯ menu.
+        doc.status = "active"
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/false") }, argumentsPrefix: [],
+                             runner: StubRunner(result: ProcessResult(exitCode: 1, stdout: Data(), stderr: Data())),
+                             vault: vault.root, fileEvents: NoopFS())
+        let view = LabThreadView(slug: doc.slug, initialPhase: .loaded(doc))
+            .environmentObject(lab).environmentObject(vault.state)
+        let nodes = await AccessibilityTree.nodes(of: view)
+        let menus = nodes.filter { ["AXMenuButton", "AXPopUpButton"].contains($0.role) }.map(\.label)
+        #expect(menus.contains("\(LabThreadCopy.more) for \(doc.title)"), "\(nodes)")
+        #expect(!menus.contains { $0.localizedCaseInsensitiveContains("ellipsis") }, "\(nodes)")
+    }
 }

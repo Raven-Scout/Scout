@@ -173,7 +173,8 @@ enum AccessibilityTree {
         for child in (copy(window, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
             if let subrole = copy(child, kAXSubroleAttribute) as? String, chrome.contains(subrole) { continue }
             if copy(child, kAXRoleAttribute) as? String == kAXStaticTextRole,
-               let windowTitle, copy(child, kAXValueAttribute) as? String == windowTitle { continue }
+               let windowTitle, !windowTitle.isEmpty,
+               copy(child, kAXValueAttribute) as? String == windowTitle { continue }
             walk(child, into: &out, depth: 0)
         }
         return out

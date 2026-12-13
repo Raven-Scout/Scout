@@ -5,5 +5,3 @@
 - **A failed step in first-launch setup reads its log to VoiceOver on macOS 27.** A selectable log added
   nothing to the step's combined label there, so the step read only its status and name. The label now spells out
   the status, the name and the log.
-- The app's accessibility tests read the tree out of process, through the API VoiceOver uses, instead of the
-  in-process `accessibility…` methods, which could pass on a name VoiceOver never reads.
