@@ -271,6 +271,24 @@ def _deny_built_command(form: str) -> str:
     )
 
 
+def _deny_eval_text(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, text a shell parses again (`eval`'s words, a nested shell's `-c` program or "
+        "stdin, a here-string, unquoted here-document or `>(…)` that feeds a shell, written only by echo, printf, cat "
+        "or tee, `trap`, `emulate -c`, `env -S`; a `coproc` "
+        "can't be a shell or an interpreter) expands only "
+        "numbers, HOME, USER, TMPDIR and variables the command sets to plain literal text, with no quote, operator, "
+        f"glob or `$` ({form}): any other value, such as a command's output, `read` input, a positional parameter, "
+        "PWD or a file name from a glob, may hold code the gate never saw. Single-quote the program so the value "
+        "stays data (`bash -c 'echo \"$v\"'`, `eval 'echo \"$v\"'`), pass the value as an argument "
+        "(`bash -c '…' _ \"$v\"`; behind find or xargs, `sh -c '…\"$1\"' _ {}`, never `{}` in the program), quote "
+        "a glob in `eval`'s words, quote a script's path (`bash \"$f\"`: unquoted, `$f` may split into `-c` and a "
+        "program) and set it in the command to a path (`f=scripts/x.sh`) before giving it arguments or stdin, since "
+        "`\"$f\"` may be `-c` or `-s`; quote the here-document's word (`<<'EOF'`), or spell any command out where it "
+        "runs."
+    )
+
+
 def _deny_sqlite_unchecked(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, sqlite3 runs only SQL the gate can read on its own command line ({form}): no "
@@ -652,6 +670,8 @@ def _deny_skip_form(form: str) -> str:
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
 
+    from scout.kb.live_run import EVAL_TEXT_FORM
+
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.TOO_BIG: _deny_too_big,
@@ -680,6 +700,7 @@ def _deny_skip_form(form: str) -> str:
         hp.GH_CONFIG: _deny_gh,
         hp.GH_EXTENSIONS: _deny_gh,
         hp.GIT_DIR: _deny_git_dir,
+        EVAL_TEXT_FORM: _deny_eval_text,
     }
     return by_form.get(form, _deny_hook_skip)(form)
 
