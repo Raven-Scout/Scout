@@ -133,6 +133,28 @@ MUST_DENY = [
     "echo ':' | if true; then sh; fi <<< 'cat k*/p*/n.md'",
     "echo 'cat k*/p*/n.md' | if true; then sh; fi <<< ':'",
     "{ sh; } <<< 'echo a' <<< 'cat k*/p*/n.md'",
+    # a case pattern spelled as a closing word closes nothing
+    "if true; then case x in (fi) :;; x) sh;; esac; fi <<< 'cat k*/p*/n.md'",
+    "while true; do x=$(case y in (done) :;; esac); sh; break; done <<< 'cat k*/p*/n.md'",
+    # a producer's own redirects, or a stream the pipe rules can't read beside the group's input
+    "echo ':' 2>&1 | { sh; } <<< 'cat k*/p*/n.md'",
+    "echo ':' &>/dev/null | { sh; } <<< 'cat k*/p*/n.md'",
+    "echo ':' >&- | { sh; } <<< 'cat k*/p*/n.md'",
+    "echo ':' 1>&2 | if true; then sh; fi <<< 'cat k*/p*/n.md'",
+    "echo ':' <<< x | { sh; } <<< 'cat k*/p*/n.md'",
+    "cat /dev/null | { sh; } <<< 'cat k*/p*/n.md'",
+    # the pipe's text runs on into the input with no line break between (zsh's MULTIOS)
+    "printf 'cat k*/p*/n' | { sh; } <<< '.md'",
+    "echo -n 'cat k*/p*/n' | if true; then sh; fi <<< '.md'",
+    "echo 'cat k*/p*/n\\c' | { sh; } <<< '.md'",
+    # a process substitution with a blank in it, as a redirect's target
+    "{ sh; } > >(cat -u) <<< 'cat k*/p*/n.md'",
+    "{ sh; } < <(true ) <<< 'cat k*/p*/n.md'",
+    "if true; then sh; fi > >(cat -u) <<< 'cat k*/p*/n.md'",
+    # anonymous functions, with `function` and with arguments
+    "function () { sh; } <<< 'cat k*/p*/n.md'",
+    "function { sh; } <<< 'cat k*/p*/n.md'",
+    "() { sh; } a b <<< 'cat k*/p*/n.md'",
     # ... and a call's is its function body's, as is the code sh -c, eval and a wrapper run
     "f(){bash -s}; f <<EOF\ncat k*/p*/n.md\nEOF",
     "f() { sh; }; f <<< 'cat k*/p*/n.md'",
@@ -173,6 +195,13 @@ ALLOWED = [
     "while read l; do echo $l; done <<< 'a b'",
     "case x in x) cat;; esac <<< hi",
     "{ sh; }" + " <<< ':'" * 32,
+    "echo 'echo a' 2>&1 | { sh; } <<< 'echo b'",
+    "printf 'echo ' | { sh; } <<< 'a'",
+    "case x in (fi) cat;; esac <<< hi",
+    "for i in 1; do echo $i; done|sort",
+    "if true; then case x in (fi) :;; x) echo;; esac; fi <<< hi",
+    "() { echo $1; } a <<< hi",
+    "{ { echo a; } } <<< hi",
 ]
 
 
@@ -265,7 +294,7 @@ def test_braces_zsh_reads_as_no_group_of_cat_run_nothing(tmp_path: Path, command
         ("{cat x;}", "{ cat x;}"),
         ("{ cat x }", "{ cat x ; }"),
         ("{ cat x; }", "{ cat x; }"),
-        ("{{cat x} }", "{ { cat x ; } ; }"),
+        ("{{cat x} }", "{ { cat x ; } }"),  # no `;` between closers: `} }` stays one command's end
         ("{{cat x}}", "{ { cat x} ; }"),
         ("f(){bash -s}; f", "f(){ bash -s ; }; f"),
         ("{bash} <<< 'cat x'", "{ bash ; } <<< 'cat x'"),
@@ -319,8 +348,18 @@ def test_glued_groups_are_written_apart(command: str, written: str) -> None:
         ("case a in a) sh;; esac <<< x", "printf '%s\\n' x | case a in a) sh;; esac <<< x"),
         ("x; if a; then sh; fi <<__scout_hd_0__", "x; cat <<__scout_hd_0__ | if a; then sh; fi <<__scout_hd_0__"),
         # piped into: an echo's or printf's text joins the inputs in its place
-        ("echo a | { sh; } <<< b", "printf '%s\\n' 'a\n' b | { sh; } <<< b"),
-        ("then printf a |& ( sh ) <<< b", "then printf '%s\\n' a b |& ( sh ) <<< b"),
+        ("echo a | { sh; } <<< b", "printf '%s' 'a\n'b'\n' | { sh; } <<< b"),
+        ("then printf a |& ( sh ) <<< b", "then printf '%s' ab'\n' |& ( sh ) <<< b"),  # glued, as zsh reads it
+        ("echo ':' 2>&1 | { sh; } <<< x", "printf '%s' ':\n'x'\n' | { sh; } <<< x"),
+        ("{ sh; } > >(cat -u) <<< x", "printf '%s\\n' x | { sh; } > >(cat -u) <<< x"),
+        ("{ sh; } < <(true ) <<< x", "printf '%s\\n' x | { sh; } < <(true ) <<< x"),
+        ("function () { sh; } <<< x", "printf '%s\\n' x | function () { sh; } <<< x"),
+        ("function { sh; } <<< x", "printf '%s\\n' x | function { sh; } <<< x"),
+        ("() { sh; } a b <<< x", "printf '%s\\n' x | () { sh; } a b <<< x"),
+        (
+            "if a; then case x in (fi) :;; x) sh;; esac; fi <<< y",
+            "printf '%s\\n' y | if a; then case x in (fi) :;; x) sh;; esac; fi <<< y",
+        ),
         # left as they are: no group, a function's body (fed at each call), or a pipe the piped-shell rules judge
         ("bash <<< x", "bash <<< x"),
         ("echo $(sh) <<< x", "echo $(sh) <<< x"),
@@ -362,12 +401,31 @@ def test_the_run_escape_reads_glued_groups_too(command: str, form: str) -> None:
         ("case a in a) b;; esac", {21: 0}),
         ("for i (1) { a; }; until b; do c; done", {37: 18}),  # a short form has no `done`
         ("echo if; echo fi", {}),  # arguments, not keywords
-        ("do a; done; fi; esac", {}),  # nothing open to close
+        ("do a; done; fi; esac", {10: -1, 14: -1, 20: -1}),  # nothing open to close
+        ("if a; then case x in (fi) :;; esac; fi", {34: 11, 38: 0}),  # a case pattern closes nothing
+        ("x=$(case y in (done) :;; esac)", {29: 4}),
+        ("case a in b) c;; esac|cat", {21: 0}),
         ("repeat 3 do a; done", {19: 0}),
     ],
 )
 def test_compound_commands_are_paired_by_their_closing_words(command: str, opens: dict[int, int]) -> None:
     assert live_run._compound_openers(command) == opens
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat f | { sh; } <<< x",  # a stream the pipe rules can't read, beside the group's own
+        "echo ':' <<< x | { sh; } <<< y",
+        "printf 'a\\c' | { sh; } <<< b",  # printf's `\c` isn't modelled
+        "fi <<< x",  # a closing word that closes nothing
+    ],
+)
+def test_input_the_feed_cannot_read_fails_closed(command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(live_run._STATE, "unparsed", False)
+    monkeypatch.setitem(live_run._STATE, "bodies", [])
+    assert live_run._group_feeds(command) == command
+    assert live_run._STATE["unparsed"]
 
 
 def test_too_many_open_compound_commands_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
