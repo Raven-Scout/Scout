@@ -14,7 +14,7 @@
     read with its slashes and `.` steps folded (`/dev/fd//63`, `/dev/./stdin`, `/dev/fd/00`, `/../dev/stdin`), and a shell or
     `source` given stdin's device that way or through a variable (`d=/dev; bash "$d/stdin"`,
     `d=/dev/fd/; bash "${d}0"`) runs its stdin as commands; a variable that names another device is refused, and so is a glob or brace word
-    that may name stdin (`/dev/std?n`, `/dev/{stdin,}`). An interpreter's options are read
+    that may name a path under `/dev` or `/proc` (`/dev/std?n`, `/dev/**/stdin`, `/dev/fd/[3]`, `/dev/{stdin,}`). An interpreter's options are read
     as far as the gate models them (all of Python's; each other's inline-program and a few plain flags), and past
     one it doesn't (`ruby -E UTF-8`, `node --title t`, `php -d x=y`, a script-running module such as `python3 -m
     cProfile`, or a value of one that loads code such as `node -r <(…)`), every substitution is judged as a

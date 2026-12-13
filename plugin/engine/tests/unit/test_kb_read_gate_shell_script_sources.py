@@ -126,6 +126,9 @@ JS_READ = 'console.log(require("fs").readFileSync("knowledge-base/people/alex.md
         f"f() {{ for x; do bash \"$x\"; done; }}; f -s <<< 'cat {NOTE}'",
         f"f() {{ for x do bash \"$x\"; done; }}; f -s <<< 'cat {NOTE}'",
         f"f() {{ . \"$1\"; }}; f /dev/stdin <<< 'cat {NOTE}'",
+        f'"f"() {{ bash "$1"; }}; f -s <<< \'cat {NOTE}\'',  # a quoted function name
+        f"'f'() {{ bash \"$1\"; }}; f -s <<< 'cat {NOTE}'",
+        f"$'f'() {{ bash \"$1\"; }}; f -s <<< 'cat {NOTE}'",
         # stdin past the root (`/..`), or as a glob or brace word
         f"printf 'cat {NOTE}' | bash /../dev/stdin",
         f"d=/..; printf 'cat {NOTE}' | bash \"$d/dev/stdin\"",
@@ -136,6 +139,9 @@ JS_READ = 'console.log(require("fs").readFileSync("knowledge-base/people/alex.md
         f"printf 'cat {NOTE}' | bash /dev/{{stdin,}}",
         f"printf 'cat {NOTE}' | bash /de?/stdin",
         f"printf 'cat {NOTE}' | source /dev/std?n",
+        f"printf 'cat {NOTE}' | bash /dev/**/stdin",
+        f"printf 'cat {NOTE}' | bash /[d]ev/stdin",
+        f"bash /dev/fd/{{3,}} 3<<< 'cat {NOTE}'",  # another fd, as a brace word
         f"sh < =(printf 'cat {NOTE}')",
         f"command sh <(printf 'cat {NOTE}')",
         f"x='cat {NOTE}'; sh <(printf '%s' \"$x\")",
@@ -186,6 +192,8 @@ def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(
         f"sh /dev/fd/../fd/63 <(printf 'cat {NOTE}')",
         f"printf 'cat {NOTE}' | bash /dev/fd/../fd/0",  # stdin where /dev/fd is /proc/self/fd (Linux)
         f"bash \"$argv\" <<< 'cat {NOTE}'",  # zsh's positionals, which a run may be given
+        f"bash /dev/fd/[3] 3<<< 'cat {NOTE}'",  # a glob under /dev, whatever it matches
+        f"printf 'cat {NOTE}' | bash /*/stdin",
         # an interpreter that runs a script its options name, or a module that runs one
         f"python3 -m pdb <(printf '{GLOB_READ}\\n')",
         f"python3 -m runpy <(printf '{GLOB_READ}\\n')",
@@ -317,6 +325,8 @@ def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e
         "python3 -c 'print()'; bash \"$1\"",
         'set -e; bash "$1"',
         'set -o pipefail; bash "$1"',
+        "bash *",  # a glob that can't reach /dev or /proc
+        "bash */*",
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:

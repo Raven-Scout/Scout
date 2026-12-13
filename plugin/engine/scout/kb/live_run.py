@@ -6510,7 +6510,7 @@ def _shell_stdin_program(words: list[str]) -> bool:
         # (`/dev//stdin`, `d=/dev; source "$d/stdin"`, `source -- /dev/stdin` too)
         operand = words[2] if words[1] == "--" and len(words) > 2 else words[1]
         values = [operand, *_substitute(operand)]
-        return _positional_word(operand) or any(map(_stdin_named, values)) or any(map(_may_glob_stdin, values))
+        return _positional_word(operand) or any(map(_stdin_named, values)) or any(map(_may_glob_device, values))
     if not words or _program(words[0]) not in _SHELLS:
         return False
     return _stdin_args_at(words[1:], _program(words[0])) is not None
@@ -9380,7 +9380,7 @@ def _operand_word(word: str) -> bool:
 _DEVICE_START = re.compile(r"/(?:dev|proc)(?:/|$)")
 # A function definition (`f() {`, `function f`), `set`, or `source`/`.`: what may give `$1`… a value.
 _SETS_POSITIONALS = re.compile(
-    r"(?:^|[\s;&|(){}])(?:function\s+\S+|[^\s;&|(){}=\0]+\s*\(\s*\))"  # `f() {`, `function f`
+    r"(?:^|[\s;&|(){}])(?:function\s+\S+|[^\s;&|(){}=]+\s*\(\s*\))"  # `f() {`, `"f"() {`, `function f`
     r"|(?:^|[\s;&|{])\(\s*\)\s*\{"  # zsh's anonymous function: `() { bash "$1"; } -s`
     r"|(?:^|[\s;&|(){}])source\s"  # `source x.sh -s`
     r"|(?:^|[;&|(){}\n]|\b(?:then|do|else|elif|if|while|until|time|exec|command|builtin|eval)\s)"
@@ -9488,7 +9488,7 @@ def _shell_reading(args: list[str], reading: str) -> _ShellArgs:
             i += 1
             continue
         expands = not (command or stdin) and ("$" in a or "`" in a)
-        if not (command or stdin) and any(map(_may_glob_stdin, [a, *(_substitute(a) if expands else [])])):
+        if not (command or stdin) and any(map(_may_glob_device, [a, *(_substitute(a) if expands else [])])):
             return _ShellArgs(i, command, stdin, True)  # `bash /dev/std?n`: maybe stdin, maybe another file
         if expands and any(_DEVICE_START.match(_fd_normal(v)) and not _stdin_named(v) for v in _substitute(a)):
             # `d=/dev/fd/; bash "${d}3" 3<<< …`: a device other than its stdin (that one, `d=/dev; bash "$d/stdin"`,
@@ -11681,17 +11681,17 @@ def _fd_normal(word: str) -> str:
         word = folded
 
 
-def _may_glob_stdin(word: str) -> bool:
-    """Whether ``word``, a glob or brace word, may name stdin once expanded: ``/dev/std[i]n``, ``/de?/stdin``,
-    ``/dev/{stdin,}``. Its other matches (``/dev/std*``: ``/dev/stderr`` first) make it a word the gate can't read."""
+def _may_glob_device(word: str) -> bool:
+    """Whether ``word``, a glob or brace word, may name a path under ``/dev`` or ``/proc`` once expanded, stdin
+    or another fd: ``/dev/std?n``, ``/de?/stdin``, ``/dev/**/stdin``, ``/dev/fd/[3]``, ``/dev/{stdin,}``. A
+    script the gate can't read. Its first folder is matched on its own, so ``*`` and ``*/*`` aren't one."""
     if not re.search(r"[*?\[{]", word):
         return False
     from scout.kb import raw_read
 
-    names = ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0")
     for each in raw_read.brace_expand(word) or [_brace_superset(word)]:
-        pattern = _fd_normal(each)
-        if any(fnmatch.fnmatchcase(name, pattern) for name in names):
+        path = _fd_normal(each)
+        if path.startswith("/") and any(fnmatch.fnmatchcase(top, path.split("/")[1]) for top in ("dev", "proc")):
             return True
     return False
 
