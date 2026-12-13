@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths
+from scout import error_log, paths
 from scout.custom_connectors import SHARED_READ_TOOLS
 
 GATE = "shared-read"
@@ -77,8 +77,8 @@ def _log(vault: Path, *, reader: str, records: list[Any]) -> None:
             private_paths=len(records),
             blocked=False,
         )
-    except Exception:  # noqa: BLE001, S110 - the record stands without its log row
-        pass
+    except Exception:  # noqa: BLE001 - the record stands without its log row
+        error_log.record("hook:shared-read-record:log", vault=vault)
 
 
 def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
@@ -90,6 +90,7 @@ def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -
     try:
         payload = json.load(src)
     except Exception:  # noqa: BLE001
+        error_log.record("hook:shared-read-record:payload")
         payload = None
     if not isinstance(payload, dict):
         text: str | None = f"{MARK} {RULE}"
@@ -114,6 +115,7 @@ def _context(payload: Mapping[str, Any], *, reader: str) -> str | None:
         else:
             records = shared_reads.record_tool_call(vault, payload.get("tool_input"), response)
     except Exception:  # noqa: BLE001 — fail closed: the session is told the check can't see this content
+        error_log.record("hook:shared-read-record")
         return f"{MARK} {UNRECORDED} {RULE}"
     if vault is not None:
         _log(vault, reader=reader, records=records)

@@ -17,6 +17,9 @@ struct SettingsWindowTests {
         #expect(SettingsTab(anchor: SettingsAnchor.engine) == .engine)
         #expect(SettingsTab(anchor: SettingsAnchor.updates) == .updates)
         #expect(SettingsTab(anchor: SettingsAnchor.authorship) == .general)
+        // A Health card's "Open Run protection" / "Open Sign-in" land on the Engine tab.
+        #expect(SettingsTab(anchor: SettingsAnchor.runProtection) == .engine)
+        #expect(SettingsTab(anchor: SettingsAnchor.signIn) == .engine)
         #expect(SettingsTab(anchor: "settings-nowhere") == nil)
     }
 
