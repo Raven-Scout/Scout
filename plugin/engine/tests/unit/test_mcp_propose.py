@@ -295,6 +295,21 @@ def test_an_edit_refusal_counts_only_what_the_agent_was_shown(vault: Path, inbox
     assert "as you're shown it" in many["structuredContent"]["error"]["message"]  # a count of what it was shown
 
 
+def test_a_note_edit_is_checked_against_the_commit_not_the_working_tree(server: ms.ScoutMCP, vault: Path) -> None:
+    """Nothing the owner hasn't committed changes the answer: an uncommitted note is denied as a missing one
+    is, and a copy of ``old`` on an uncommitted line doesn't make it appear twice."""
+    new = "knowledge-base/topics/uncommitted.md"
+    (vault / new).parent.mkdir(parents=True, exist_ok=True)
+    (vault / new).write_text("---\nname: uncommitted\ntype: topic\n---\n\nDraft body.\n", encoding="utf-8")
+    for path in (new, "knowledge-base/topics/no-such-note.md"):
+        out = tool(server, "propose_note_edit", path=path, edits=[{"old": "Draft", "new": "Final"}])
+        assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "denied", (path, out)
+    with (vault / PRIYA).open("a", encoding="utf-8") as fh:
+        fh.write("Not committed: also on (PROJ-1234).\n")
+    out = tool(server, "propose_note_edit", path=PRIYA, edits=[{"old": "(PROJ-1234).", "new": "(PROJ-1235)."}])
+    assert out["isError"] is False, out
+
+
 def test_a_slow_fetch_stops_before_the_rebase(
     server: ms.ScoutMCP, clone: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

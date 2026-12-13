@@ -50,7 +50,9 @@ def spawn_session(item: ActionItem) -> str:
     from scout.tui.spawn_cmd import build_terminal_applescript
 
     prompt = build_prompt(item)
-    cmd, apple_script = build_terminal_applescript(title=item.title, prompt=prompt)
+    from scout.tui.config import SCOUT_DIR
+
+    cmd, apple_script = build_terminal_applescript(title=item.title, prompt=prompt, vault=SCOUT_DIR)
 
     subprocess.Popen(
         ["osascript", "-e", apple_script],

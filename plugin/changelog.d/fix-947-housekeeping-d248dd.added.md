@@ -1,0 +1,1 @@
+- **`scoutctl --version`** prints the engine version and exits, like `scoutctl version` (`engine/scout/cli.py`). It used to fail with "No such option". It answers before any subcommand, so `scoutctl --version manifest show` prints the version too.

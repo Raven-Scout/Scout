@@ -58,7 +58,8 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, paths, safe_write
+from scout import events, jsonl_log, paths, run_steps, safe_write
+from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
@@ -283,38 +284,23 @@ def _read_last_fire_index(tracker_path: Path) -> dict[str, _dt.datetime]:
     """
     out: dict[str, _dt.datetime] = {}
     log_dir = tracker_path.parent
-    candidates = [tracker_path, log_dir / SESSION_TOKENS_FILENAME]
-    for path in candidates:
-        if not path.exists():
-            continue
-        try:
-            with path.open("r", encoding="utf-8") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    raw_key = row.get("scout_mode") or row.get("slot_key")
-                    if not isinstance(raw_key, str) or not raw_key:
-                        continue
-                    slot_key = _LEGACY_MODE_RENAME.get(raw_key, raw_key)
-                    ts_str = row.get("ts")
-                    if not isinstance(ts_str, str) or not ts_str:
-                        continue
-                    try:
-                        ts = _parse_iso_z(ts_str)
-                    except ValueError:
-                        continue
-                    prev = out.get(slot_key)
-                    if prev is None or ts > prev:
-                        out[slot_key] = ts
-        except OSError:
-            continue
+    # Through scout.jsonl_log: usage-tracker.1.jsonl, where the tracker moves at its cap, is read too (#939).
+    for path in (tracker_path, log_dir / SESSION_TOKENS_FILENAME):
+        for row in jsonl_log.newest_first(path):
+            raw_key = row.get("scout_mode") or row.get("slot_key")
+            if not isinstance(raw_key, str) or not raw_key:
+                continue
+            slot_key = _LEGACY_MODE_RENAME.get(raw_key, raw_key)
+            ts_str = row.get("ts")
+            if not isinstance(ts_str, str) or not ts_str:
+                continue
+            try:
+                ts = _parse_iso_z(ts_str)
+            except ValueError:
+                continue
+            prev = out.get(slot_key)
+            if prev is None or ts > prev:
+                out[slot_key] = ts
     return out
 
 
@@ -1068,7 +1054,9 @@ def _network_ready(
 # ----- runner spawn -------------------------------------------------------
 
 
-def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None) -> int:
+def _spawn_runner(
+    vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None, run_id: str | None = None
+) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
 
     ``trigger`` goes to the run as ``SCOUT_TRIGGER``, which the run ledger's
@@ -1081,6 +1069,9 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
     disk. We deliberately do NOT pre-check existence so that mocked
     Popen calls in tests still see the call.
 
+    ``run_id`` is the run's id (``SCOUT_RUN_ID``, #941), which the caller puts in its event too; one
+    is minted when it passes none.
+
     Raises ``ConfigError`` if ``slot.runtime == SlotRuntime.REMOTE`` — remote
     routine integration is reserved for a future plan and cannot be
     dispatched until that work lands.
@@ -1092,11 +1083,18 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
-    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger)
+    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger, run_id=run_id)
 
 
-def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | None = None) -> int:
-    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID."""
+def _spawn(
+    vault: Path, runner: str, mode: str, *, where: str, trigger: str | None = None, run_id: str | None = None
+) -> int:
+    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID.
+
+    The run gets its id in ``SCOUT_RUN_ID`` (``run_id``, else a new one) with ``SCOUT_RUN_ID_FRESH=1``, which
+    tells the runner it is its own (:mod:`scout.run_id`), and the start is the run's ``spawn`` step in
+    ``run-events.jsonl``.
+    """
     from scout.schedule import check_runner
 
     runner_path = vault / check_runner(runner, where)  # again: a Slot can be built in code
@@ -1108,15 +1106,19 @@ def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | No
     env["SCOUT_READER"] = "autonomous"
     if trigger is not None:
         env["SCOUT_TRIGGER"] = trigger
-    proc = subprocess.Popen(
-        [str(runner_path)],
-        cwd=str(vault),
-        env=env,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    rid = run_id if run_id is not None and run_ids.valid(run_id) else run_ids.mint()
+    env[run_ids.ENV] = rid
+    env[run_ids.FRESH_ENV] = "1"
+    with run_steps.step(vault, "spawn", run_id=rid, mode=mode):
+        proc = subprocess.Popen(
+            [str(runner_path)],
+            cwd=str(vault),
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     return proc.pid
 
 
@@ -1590,8 +1592,9 @@ def _do_tick(
         winner_slot = schedule[winner_key]
         winner_target = cand_index[winner_key].target
         winner_attempt = cand_index[winner_key].attempt
+        run_id = run_ids.mint()
         try:
-            pid = _spawn_runner(vault, winner_key, winner_slot)
+            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
@@ -1602,6 +1605,7 @@ def _do_tick(
                     "slot_type": winner_slot.type.value,
                     "target_local": winner_target.isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
+                    "run_id": run_id,
                 },
             )
             result.skipped.append({"slot_key": winner_key, "reason": "fire_failed"})
@@ -1628,6 +1632,7 @@ def _do_tick(
                     "target_utc": _target_utc_iso(winner_target),
                     "runner": winner_slot.runner,
                     "pid_spawned": pid,
+                    "run_id": run_id,
                     # Only when the slot is offered again: its earlier run for this target did not happen.
                     **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
                 },
@@ -1751,10 +1756,11 @@ def fire_now(slot_key: str) -> Event:
         # when the fire happened, and a manual fire has no scheduled target.
         target_local = now.isoformat()
         target_utc = _target_utc_iso(now)
+        run_id = run_ids.mint()
         try:
             # A person started it: the ledger says `trigger: manual` while the
             # slot names the schedule, so the app can mark it "Started by you".
-            pid = _spawn_runner(vault, slot_key, slot, trigger="manual")
+            pid = _spawn_runner(vault, slot_key, slot, trigger="manual", run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _emit_event(
                 log_dir,
@@ -1765,6 +1771,7 @@ def fire_now(slot_key: str) -> Event:
                     "slot_type": slot.type.value,
                     "target_local": target_local,
                     "error": f"{type(exc).__name__}: {exc}",
+                    "run_id": run_id,
                 },
             )
         # Snapshot the index BEFORE _record_fire so we don't lose entries:
@@ -1790,6 +1797,7 @@ def fire_now(slot_key: str) -> Event:
                 "target_utc": target_utc,
                 "runner": slot.runner,
                 "pid_spawned": pid,
+                "run_id": run_id,
                 "manual": True,
             },
         )
@@ -1958,8 +1966,9 @@ def run_once(kind: str) -> Event:
             return _run_once_refused(
                 log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
             )
+        run_id = run_ids.mint()
         try:
-            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual")
+            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual", run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _run_once_refused(
                 log_dir, kind, "spawn_failed", f"couldn't start {run.runner}: {type(exc).__name__}: {exc}"
@@ -1975,6 +1984,7 @@ def run_once(kind: str) -> Event:
                 "runner": run.runner,
                 "started_local": now.isoformat(),
                 "pid_spawned": pid,
+                "run_id": run_id,
                 "manual": True,
             },
         )
