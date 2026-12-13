@@ -88,6 +88,37 @@ struct HealthSummaryTests {
         #expect(HealthSummary(doctor: doctor).issues.map(\.title) == ["from the doctor", "w"])
     }
 
+    /// The engine's run-health check failing is broken, and its exception never reaches a title:
+    /// not the Settings headline, the menu bar or the card. It is under Technical details (spec §4.2).
+    @Test func aRunHealthCheckThatFailedNeverShowsItsException() throws {
+        let raw = "run health could not be evaluated: KeyError('slots') in scout/health.py"
+        let doctor = DoctorReport(severity: .green, errors: [], warnings: [], notes: [raw],
+                                  items: [.init(id: "note.x", check: "health.unavailable", group: "broken", severity: "note",
+                                                action: HealthAction(kind: "investigate"), text: raw, source: "note")])
+        let shared = HealthSummary(doctor: doctor)
+        let issue = try #require(shared.issues.first)
+        #expect(issue.group == .broken && issue.kind == "health.unavailable")
+        #expect(shared.headline == "Scout isn't working: Scout couldn't check its health")
+        #expect(shared.reason == "Scout couldn't check its health")
+
+        let install = EngineInstall(root: URL(fileURLWithPath: "/tmp/engine"), scoutctl: URL(fileURLWithPath: "/tmp/engine/scoutctl"),
+                                    python: nil, version: "0.20.0", vault: nil)
+        let state = EngineState.managed(install, vaultBootstrapped: true)
+        let settings = EngineSettingsModel(state: state, doctor: doctor, lastError: nil, bundledVersion: nil)
+        #expect(settings.healthLabel == shared.headline)
+        let status = ScoutStatus.derive(engine: state, doctor: doctor, doctorError: nil, latestRun: nil)
+        for text in [settings.healthLabel, status.title, status.detail ?? ""] {
+            #expect(!text.contains("KeyError") && !text.contains("could not be evaluated"), "\(text)")
+        }
+        // The raw text is under Technical details.
+        let card = HealthSummary.card(issue)
+        #expect(HealthCardDetails(card: card).parts.map(\.summary) == [raw])
+        // An older engine that sends no check: the line's opening words name it.
+        let older = HealthSummary(doctor: DoctorReport(severity: .yellow, errors: [], warnings: [raw]))
+        #expect(older.issues.first?.kind == "health.unavailable")
+        #expect(HealthSummary.plainTitle(try #require(older.issues.first)) == "Scout couldn't check its health")
+    }
+
     /// The acceptance case from the audit: every surface, one headline and one reason (spec §4.6.5).
     @Test func everySurfaceTellsTheSameStory() throws {
         let summaryLine = "privacy: 34 vault scripts read the knowledge base directly …"

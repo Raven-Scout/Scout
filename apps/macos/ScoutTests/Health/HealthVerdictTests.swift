@@ -127,7 +127,8 @@ struct HealthPanelGroupTests {
         // The expired sign-in stops every run.
         #expect(ids[.broken] == ["finding:auth.expired"])
         // The script that reads notes directly and mentions the network waits for the owner's review.
-        #expect(ids[.waiting] == ["issue:warning.2"])
+        // So does the engine branch a run made.
+        #expect(ids[.waiting] == ["finding:engine.review_pending", "issue:warning.2"])
         // A schedule that hasn't run, with no cause the owner can't fix by checking again.
         #expect(ids[.fix] == ["finding:slot.stale:morning-briefing"])
         // What Scout stopped: a run's engine push, and the privacy check's block.
@@ -136,7 +137,8 @@ struct HealthPanelGroupTests {
         // record how it ended, the last update, and the scripts that send nothing. The two script
         // warnings sit in different groups now, so they are no longer one card.
         #expect(ids[.fyi] == ["finding:slot.asleep_skipped:dreaming-evening", "finding:slot.fired_silent:weekly-research",
-                              "finding:slot.stale:dreaming-evening", "finding:update.last", "issue:warning.1"])
+                              "finding:slot.stale:dreaming-evening", "finding:update.last", "issue:note.0",
+                              "issue:warning.1"])
         #expect(!model.cardGroups.flatMap(\.cards).contains { $0.id.hasPrefix("merged:") })
         // The reviewed warning is not a card.
         #expect(model.reviewedCards.map(\.id) == model.reviewedIssues.map { "issue:\($0.id)" })

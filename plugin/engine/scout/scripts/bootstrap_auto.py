@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from scout import doctor_items
+from scout import doctor_items, health_groups
 from scout.plural import noun
 from scout.scripts.bootstrap import (
     BootstrapConfig,
@@ -111,6 +111,7 @@ def doctor_dict(report: DoctorReport | None) -> dict[str, Any] | None:
             getattr(report, "errors", None) or [],
             getattr(report, "notes", None) or [],
             getattr(report, "warning_triage", None) or [],
+            run_health_checks=[health_groups.check_of(f.id) for f in rh.findings] if rh else (),
         ),
     }
 

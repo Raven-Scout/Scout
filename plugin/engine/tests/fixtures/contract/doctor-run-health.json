@@ -68,9 +68,25 @@
       "severity": "note",
       "source": "warning",
       "text": "privacy: 2 vault scripts read the knowledge base directly, not through `scoutctl kb`, but mention no way to send what they read and no other vault script runs them, so their output likely stays in the vault: scripts/link-check.py, scripts/tag-audit.py. To fix, check they only feed checks inside the vault, then mark this warning reviewed; or make them read through `scoutctl kb files`; `scoutctl bootstrap drift` lists them all."
+    },
+    {
+      "action": {
+        "kind": "review_drift",
+        "target": null
+      },
+      "check": "install.vault_edits",
+      "group": "fyi",
+      "id": "note.00c2072aabbf",
+      "items": [],
+      "review": null,
+      "severity": "note",
+      "source": "note",
+      "text": "1 plugin-owned file carries vault edits that upgrades keep: scripts/heartbeat.sh \u2014 `scoutctl bootstrap drift --patch` turns them into a plugin PR"
     }
   ],
-  "notes": [],
+  "notes": [
+    "1 plugin-owned file carries vault edits that upgrades keep: scripts/heartbeat.sh \u2014 `scoutctl bootstrap drift --patch` turns them into a plugin PR"
+  ],
   "run_health": {
     "evaluated_at": "2026-10-11T12:00:00Z",
     "findings": [
@@ -94,6 +110,24 @@
       },
       {
         "action": {
+          "kind": "review_engine_branch",
+          "target": "fix-typo"
+        },
+        "cause": null,
+        "check": "engine.review_pending",
+        "detail": null,
+        "fix": "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it.",
+        "group": "waiting",
+        "id": "engine.review_pending",
+        "log": null,
+        "severity": "yellow",
+        "since": "2026-10-10T16:00:00Z",
+        "source": "state",
+        "summary": "1 engine branch a run made waits for your review: scout/fix-typo (1 commit, +2 lines). Nothing reaches Scout's repository until you promote it.",
+        "until": null
+      },
+      {
+        "action": {
           "kind": "check_again",
           "target": null
         },
@@ -112,7 +146,7 @@
       },
       {
         "action": null,
-        "cause": null,
+        "cause": "vault_words",
         "check": "engine.push_refused",
         "detail": null,
         "fix": "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the broker makes. Never run git in the clone itself: the run wrote its config, so git there can run the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts.",

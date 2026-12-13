@@ -249,7 +249,8 @@ class Finding:
     until: datetime | None = None
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
-    # slot.stale whose runs were dropped that way).
+    # slot.stale whose runs were dropped that way). VAULT_WORDS_CAUSE: an engine push refused because the branch
+    # held words from the vault (the names or vault-content check), so clients may say so.
     cause: str | None = None
     # Who has to act, and the fix as a verb the app turns into a button (scout.health_groups). A producer sets
     # them when its data decides; build_report fills in the rest from the table and sets severity to match.
@@ -1286,7 +1287,8 @@ def integrity_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) ->
     if recent:
         newest = recent[-1]
         log = _run_log(vault, newest)
-        still = newest.integrity == "unrestored"
+        # Any run in the window whose change is still there keeps it broken, not only the newest (spec §7 Q2).
+        still = any(r.integrity == "unrestored" for r in recent)
         return [
             Finding(
                 id="run.integrity_restored",
@@ -1430,12 +1432,14 @@ def kept_vault_edit(vault: Path, rel: str) -> bool:
     "edited", for one file (scout.scripts.vault_drift), which upgrades keep rather than overwrite."""
     from scout.scripts.vault_drift import SNAPSHOT_DIR
 
+    snap_path, live_path = vault / SNAPSHOT_DIR / rel, vault / rel
+    # Regular files only: a FIFO (or a device) there would hang the read, and health with it.
+    if not (snap_path.is_file() and live_path.is_file()):
+        return False
     try:
-        snap = (vault / SNAPSHOT_DIR / rel).read_bytes()
-        live = (vault / rel).read_bytes()
+        return live_path.read_bytes() != snap_path.read_bytes()
     except OSError:
         return False
-    return live != snap
 
 
 def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
@@ -1454,6 +1458,19 @@ def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
         and status is not None
         and status["status"] == "unavailable"
     ):
+        fix = (
+            "If the reason names an old git-safe-commit.sh, run /scout-update. Otherwise read the run log's "
+            "`broker:` lines; the next run tries again on its own."
+        )
+        group: str | None = None
+        act: dict[str, str | None] | None = None
+        if kept_vault_edit(vault, SAFE_COMMIT_SCRIPT):
+            # As for unbrokered commits: upgrades keep the vault's own edit, so /scout-update alone can't fix it.
+            fix = (
+                f"{SAFE_COMMIT_SCRIPT} carries this vault's own edit, which upgrades keep, so /scout-update alone "
+                "doesn't update it. Compare it with the plugin's version: scoutctl bootstrap drift --diff"
+            )
+            group, act = health_groups.FIX, health_groups.action(health_groups.REVIEW_DRIFT, SAFE_COMMIT_SCRIPT)
         findings.append(
             Finding(
                 id="runs.broker_unavailable",
@@ -1464,11 +1481,10 @@ def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
                     "write the vault's git dir and read the Telegram token: "
                     f"{status.get('reason') or 'no reason given'}."
                 ),
-                fix=(
-                    "If the reason names an old git-safe-commit.sh, run /scout-update. Otherwise read the run log's "
-                    "`broker:` lines; the next run tries again on its own."
-                ),
+                fix=fix,
                 source="state",
+                group=group,
+                action=act,
             )
         )
     problem = broker.queue_problem(vault)
@@ -1678,8 +1694,10 @@ def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
     return findings
 
 
-# Refusals from one run in a week that make "stopped" a pattern worth a look (spec §7 decision 1).
+# Refusals from one schedule in a week that make "stopped" a pattern worth a look (spec §7 decision 1).
 PUSH_REPEAT_AT = 3
+# The repeat bucket of push events that name no schedule (older engines, a push the owner asked for).
+PUSH_UNKNOWN_SLOT = "unknown"
 
 
 def _engine_push_finding(finding_id: str, rows: list[dict], *, verb: str, days: int) -> Finding:
@@ -1690,17 +1708,23 @@ def _engine_push_finding(finding_id: str, rows: list[dict], *, verb: str, days: 
     words = finding_id != "engine.push_failed" and any(
         by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
     )
+    # The names or vault-content check refused: the branch held the vault's own words (a secret is a credential).
+    vault_words = finding_id != "engine.push_failed" and any(
+        by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES)
+    )
     group: str | None = None
     act: dict[str, str | None] | None = None
     repeat = ""
     if finding_id == "engine.push_refused":
-        per_run = Counter(str(r.get("run") or "") for r in rows)
-        per_run.pop("", None)  # an event that names no run never makes a repeat
-        top = per_run.most_common(1)
-        if top and top[0][1] >= PUSH_REPEAT_AT:
-            run, n = top[0]
+        # Repeats count by schedule (the event's slot), never by the broker's per-run id. Events that name no
+        # slot (older engines, the owner's own pushes) share one bucket, so they still add up: fail toward
+        # Waiting, never toward hidden.
+        per_slot = Counter(str(r.get("slot") or "") or PUSH_UNKNOWN_SLOT for r in rows)
+        slot, n = per_slot.most_common(1)[0]
+        if n >= PUSH_REPEAT_AT:
             group, act = health_groups.WAITING, health_groups.action(health_groups.INVESTIGATE)
-            repeat = f" {run} asked {n} times: a run that keeps trying this is worth a look."
+            who = "Runs Scout couldn't tie to a schedule" if slot == PUSH_UNKNOWN_SLOT else f"The {slot} schedule"
+            repeat = f" {who} asked {n} times: a run that keeps trying this is worth a look."
         else:
             group = health_groups.GUARDED
     return Finding(
@@ -1724,6 +1748,7 @@ def _engine_push_finding(finding_id: str, rows: list[dict], *, verb: str, days: 
             "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
         ),
         source="state",
+        cause=VAULT_WORDS_CAUSE if vault_words else None,
         group=group,
         action=act,
     )
@@ -1864,6 +1889,7 @@ def last_tick_completed(vault: Path) -> datetime | None:
 ASLEEP_SKIP_REASON = "mac-asleep"
 # The finding cause (Finding.cause) clients key their wording on, so a reworded summary never changes it.
 ASLEEP_SKIP_CAUSE = "asleep_skip"
+VAULT_WORDS_CAUSE = "vault_words"
 # How many daily event logs to look back through for those skips (a slot goes stale after two of its gaps).
 ASLEEP_SKIP_LOGS = 8
 # A dropped run is listed for this long after it was dropped.

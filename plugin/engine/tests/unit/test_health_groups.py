@@ -112,21 +112,51 @@ def _pushes(home: Path) -> dict[str, Finding]:
 
 
 def test_engine_push_refused_by_names_is_guarded(tmp_path: Path) -> None:
-    _push_events(tmp_path, [{"status": "refused", "check": "names", "run": "r1"}] * 2)
+    _push_events(tmp_path, [{"status": "refused", "check": "names", "run": "scout-broker.a", "slot": "dreaming"}] * 2)
     found = _pushes(tmp_path)["engine.push_refused"]
     assert (found.group, found.severity, found.action) == ("guarded", "note", None)
 
 
-def test_engine_push_refused_three_times_from_one_run_waits(tmp_path: Path) -> None:
-    _push_events(tmp_path, [{"status": "refused", "check": "names", "run": "r1"}] * 3)
+def test_engine_push_refused_three_times_by_one_schedule_waits(tmp_path: Path) -> None:
+    # Three runs of the same schedule, each with its own broker id, one refusal each (Q1: the same kind of run).
+    events = [
+        {"status": "refused", "check": "names", "run": f"scout-broker.r{i}", "slot": "dreaming"} for i in range(3)
+    ]
+    _push_events(tmp_path, events)
     found = _pushes(tmp_path)["engine.push_refused"]
     assert (found.group, found.action) == ("waiting", {"kind": "investigate", "target": None})
-    assert "r1 asked 3 times" in found.summary
+    assert "The dreaming schedule asked 3 times" in found.summary
 
 
-def test_engine_push_refused_with_no_run_never_repeats(tmp_path: Path) -> None:
-    _push_events(tmp_path, [{"status": "refused", "check": "vault_content", "run": ""}] * 3 + [{"status": "refused"}])
+@pytest.mark.parametrize(("mode", "slot"), [("dreaming-evening", "dreaming-evening"), (None, None), ("../x", None)])
+def test_a_push_event_names_its_schedule(tmp_path: Path, mode: str | None, slot: str | None) -> None:
+    env = {"HOME": str(tmp_path / "home")} | ({"SCOUT_MODE": mode} if mode else {})
+    result = engine_push.PushResult(engine_push.EXIT_REFUSED, "refused", engine_push.CHECK_NAMES, "x")
+    engine_push.record(tmp_path / "vault", result, run="scout-broker.a", source="broker", env=env)
+    (row,) = engine_push.read_events(env, since=datetime(2000, 1, 1, tzinfo=UTC))
+    assert row.get("slot") == slot and row["run"] == "scout-broker.a"
+
+
+def test_engine_push_refused_by_different_schedules_stays_guarded(tmp_path: Path) -> None:
+    events = [{"status": "refused", "check": "names", "run": "scout-broker.a", "slot": s} for s in ("a", "b", "a")]
+    _push_events(tmp_path, events)
     assert _pushes(tmp_path)["engine.push_refused"].group == "guarded"
+
+
+def test_engine_push_refused_with_no_slot_still_adds_up(tmp_path: Path) -> None:
+    # Older events name no schedule: they share one bucket, so they still escalate (fail toward Waiting).
+    _push_events(tmp_path, [{"status": "refused", "check": "vault_content", "run": f"scout-broker.{i}"} for i in "xyz"])
+    found = _pushes(tmp_path)["engine.push_refused"]
+    assert found.group == "waiting"
+    assert "Runs Scout couldn't tie to a schedule asked 3 times" in found.summary
+
+
+@pytest.mark.parametrize(
+    ("check", "cause"), [("names", "vault_words"), ("vault_content", "vault_words"), ("branch", None)]
+)
+def test_a_refusal_for_the_vaults_words_says_so(tmp_path: Path, check: str, cause: str | None) -> None:
+    _push_events(tmp_path, [{"status": "refused", "check": check, "run": "scout-broker.a"}])
+    assert _pushes(tmp_path)["engine.push_refused"].cause == cause
 
 
 def test_engine_push_refused_by_secrets_is_a_credential(tmp_path: Path) -> None:
@@ -191,6 +221,37 @@ def test_kept_vault_edit_is_false_when_the_copy_matches_or_is_missing(tmp_path: 
     assert not health.kept_vault_edit(tmp_path, health.SAFE_COMMIT_SCRIPT)
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_broker_unavailable_names_a_kept_edit(tmp_path: Path, kept: bool) -> None:
+    from scout.sandbox import broker
+    from scout.scripts.vault_drift import SNAPSHOT_DIR
+
+    for base, text in ((tmp_path / SNAPSHOT_DIR, "plugin\n"), (tmp_path, "edited\n" if kept else "plugin\n")):
+        (base / health.SAFE_COMMIT_SCRIPT).parent.mkdir(parents=True, exist_ok=True)
+        (base / health.SAFE_COMMIT_SCRIPT).write_text(text, encoding="utf-8")
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    row = _row(started_at=started, finished_at=started + timedelta(minutes=4), outcome="ok", sandbox="enforced")
+    broker.write_status(tmp_path, "unavailable", "an old git-safe-commit.sh")
+    (found,) = [health_groups.classify(f) for f in health.broker_findings([row], vault=tmp_path)]
+    assert found.id == "runs.broker_unavailable" and found.group == "fix"
+    want = {"kind": "review_drift", "target": health.SAFE_COMMIT_SCRIPT} if kept else {"kind": "update_scout"}
+    assert {k: v for k, v in (found.action or {}).items() if v is not None} == want
+
+
+def test_kept_vault_edit_never_reads_a_fifo(tmp_path: Path) -> None:
+    import os
+
+    from scout.scripts.vault_drift import SNAPSHOT_DIR
+
+    snap = tmp_path / SNAPSHOT_DIR / health.SAFE_COMMIT_SCRIPT
+    snap.parent.mkdir(parents=True)
+    snap.write_text("x\n", encoding="utf-8")
+    live = tmp_path / health.SAFE_COMMIT_SCRIPT
+    live.parent.mkdir(parents=True)
+    os.mkfifo(live)  # a read would block forever
+    assert not health.kept_vault_edit(tmp_path, health.SAFE_COMMIT_SCRIPT)
+
+
 def test_unbrokered_without_a_broker_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     found = _unbrokered(monkeypatch, tmp_path, "no-broker")
     assert (found.group, found.action) == ("waiting", {"kind": "investigate", "target": None})
@@ -217,6 +278,16 @@ def test_integrity_put_back_waits_and_still_there_is_broken(tmp_path: Path, inte
     rows = [_row(outcome="ok", failure_class="ok", integrity=integrity)]
     (found,) = health.integrity_findings(rows, vault=tmp_path, now=NOW)
     assert health_groups.classify(found).group == group
+
+
+def test_an_older_unrestored_run_keeps_integrity_broken(tmp_path: Path) -> None:
+    rows = [
+        _row(outcome="ok", failure_class="ok", integrity="unrestored", finished_at=NOW - timedelta(days=2)),
+        _row(outcome="ok", failure_class="ok", integrity="restored", finished_at=NOW - timedelta(hours=1)),
+    ]
+    (found,) = health.integrity_findings(rows, vault=tmp_path, now=NOW)
+    assert health_groups.classify(found).group == "broken"
+    assert "tag or the" in found.summary
 
 
 @pytest.mark.parametrize(("klass", "group"), [("rate_limited", "fyi"), ("timeout", "fix")])
@@ -247,3 +318,19 @@ def test_cleared_red_still_recovers() -> None:
     report = health.build_report([], now=NOW, last_ok_at=None)
     pushes, _ = health_notify.plan(report, _state("engine.push_refused"), now=NOW)
     assert [p.kind for p in pushes] == ["recovered"]
+
+
+def test_the_downgrade_quiet_is_for_the_first_sweep_only() -> None:
+    # Under the new grouping already: a red that drops to a lower group is a real partial recovery.
+    state = _state("runs.failing") | {"groups_version": health_groups.GROUPS_VERSION}
+    report = health.build_report([_f("runs.failing", "yellow")], now=NOW, last_ok_at=None)
+    pushes, new_state = health_notify.plan(report, state, now=NOW)
+    assert [p.kind for p in pushes] == ["recovered"]
+    assert new_state["groups_version"] == health_groups.GROUPS_VERSION
+
+
+def test_a_red_renamed_by_the_upgrade_has_not_recovered() -> None:
+    # A secrets refusal was red engine.push_refused before the upgrade and is engine.push_credential after it.
+    report = health.build_report([_f("engine.push_credential", "yellow")], now=NOW, last_ok_at=None)
+    pushes, _ = health_notify.plan(report, _state("engine.push_refused"), now=NOW)
+    assert pushes == []

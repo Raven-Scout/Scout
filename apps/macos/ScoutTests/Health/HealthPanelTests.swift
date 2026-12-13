@@ -16,7 +16,9 @@ struct HealthPanelModelTests {
         // The run notes, then the doctor's: "Everything else" is gone, its lines are FYI cards.
         #expect(model.cardGroups[3].cards.map(\.id) == ["finding:lease.held", "finding:runs.failed_today", "issue:note.0"])
         let note = model.cardGroups[3].cards[2]
-        #expect(HealthPlainWords.words(for: note, context: .init(group: .fyi)).title == "write protection is on")
+        // The engine's own sentence is never the title (spec §4.2): it is under Technical details.
+        #expect(HealthPlainWords.words(for: note, context: .init(group: .fyi)).title == HealthPlainWords.noteTitle)
+        #expect(HealthCardDetails(card: note).parts.map(\.summary) == ["write protection is on"])
     }
 
     /// T4 review: healthy runs beside an engine problem named the runs healthy next to

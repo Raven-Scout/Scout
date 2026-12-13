@@ -184,7 +184,9 @@ RULES: tuple[Rule, ...] = (
         "run_protection",
     ),
     _rule("delegate.tracked_copies", W, r"^delegate inboxes: .* committed", hg.FIX, hg.INVESTIGATE),
-    _rule("delegate.sync", W, r"^delegate (?:mirror|inbox) (\S+?): ", hg.FIX, hg.SYNC_DELEGATE, "\\1"),
+    _rule("delegate.sync", W, r"^delegate mirror (\S+?): ", hg.FIX, hg.SYNC_DELEGATE, "\\1"),
+    # An inbox's pull: Investigate, since Sync now is the mirror's sync and pulls nothing in.
+    _rule("delegate.inbox", W, r"^delegate inbox \S+?: ", hg.FIX, hg.INVESTIGATE),
     _rule("delegate.sync", W, r"^delegate (?:mirrors|inboxes): ", hg.FIX, hg.INVESTIGATE),
     _rule("runs.timeout", W, r"^slot \S+: .*(?:run timeout|above)", hg.WAITING, hg.INVESTIGATE),
     _rule(
@@ -281,8 +283,29 @@ def _item(
     }
 
 
-def build_items(errors: Iterable[str], notes: Iterable[str], triage: Iterable[TriageEntry]) -> list[dict[str, Any]]:
-    """Every doctor line as an item: errors, then warnings (from *triage*, reviewed ones too), then notes."""
+# Doctor lines that run health also reports (spec 2026-12-12 §4.6.1): (doctor check, group) -> the run-health
+# checks that stand for the same condition. When run health reports one, the doctor's line is left out, so each
+# condition is one item. The group keeps the sandbox's two lines apart: "runs are skipped" is sandbox.failed.
+OVERLAPS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("gates.probe", hg.BROKEN): ("gates.probe_unsafe", "gates.not_loaded"),
+    ("delegate.inbox", hg.FIX): ("delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_untaken"),
+    ("delegate.sync", hg.FIX): ("delegate.sync_failed", "delegate.sync_stalled"),
+    ("auth.token_expiry", hg.FIX): ("auth.token_expiring",),
+    ("sandbox.status", hg.BROKEN): ("sandbox.failed",),
+    ("sandbox.status", hg.FIX): ("runs.sandbox_env_off",),
+    ("install.sidecar", hg.WAITING): ("update.sidecars",),
+}
+
+
+def build_items(
+    errors: Iterable[str],
+    notes: Iterable[str],
+    triage: Iterable[TriageEntry],
+    *,
+    run_health_checks: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    """Every doctor line as an item: errors, then warnings (from *triage*, reviewed ones too), then notes; less
+    the lines *run_health_checks* (the run-health findings' checks) already report (:data:`OVERLAPS`)."""
     seen: dict[str, int] = {}
 
     def unique(item_id: str) -> str:  # the same text twice keeps ids unique, as the triage does
@@ -294,4 +317,5 @@ def build_items(errors: Iterable[str], notes: Iterable[str], triage: Iterable[Tr
         review = {"reviewable": e.reviewable, "fingerprint": e.fingerprint, "reviewed_at": e.reviewed_at}
         out.append(_item(item_id=e.id, text=e.summary, source=WARNING, kind=e.kind, items=e.items, review=review))
     out.extend(_item(item_id=unique(_text_id(NOTE, t)), text=t, source=NOTE) for t in notes)
-    return out
+    reported = set(run_health_checks)
+    return [i for i in out if not reported.intersection(OVERLAPS.get((i["check"], i["group"]), ()))]

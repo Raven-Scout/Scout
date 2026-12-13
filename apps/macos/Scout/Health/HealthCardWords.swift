@@ -98,6 +98,11 @@ nonisolated enum HealthPlainWords {
     // MARK: Tables
 
     static let nothingToday = "Clean-up. It doesn't affect today's runs."
+    /// A note from the engine that no table words yet.
+    static let noteTitle = "A note from Scout's check"
+    /// The engine's cause on `engine.push_refused` when its names or vault_content check refused the
+    /// change: it held words from the notes.
+    static let vaultWordsCause = "vault_words"
 
     /// Run-health findings, by the id before any ":".
     static let findings: [String: Form] = [
@@ -198,7 +203,7 @@ nonisolated enum HealthPlainWords {
         "engine.push_refused": Form(title: "Scout stopped {n} changes to its own code from leaving your Mac",
                                     one: "Scout stopped 1 change to its own code from leaving your Mac",
                                     uncounted: "Scout stopped a change to its own code from leaving your Mac",
-                                    line: "They contained words from your notes. Nothing was sent. Nothing to do."),
+                                    line: "Nothing was sent. Nothing to do."),
         "engine.push_credential": Form(title: "A run put a credential into a change to Scout's own code",
                                        line: "Scout stopped it, but look at which run had it.", offer: .fixWithClaude),
         "engine.push_failed": Form(title: "Scout couldn't send {n} changes to its own code",
@@ -277,6 +282,9 @@ nonisolated enum HealthPlainWords {
                                   line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.leftover-backup": Form(title: "An update left a backup copy of one of your run scripts behind",
                                        line: "Nothing is broken. It can go once you've checked you don't need it."),
+        // The engine's run-health check itself failed: what failed is under Technical details.
+        "health.unavailable": Form(title: "Scout couldn't check its health",
+                                   line: "Scout's check of its scheduled runs stopped with an error. What it said is under Technical details."),
     ]
 
     /// The engine's install warnings that carry no kind of their own (it ranks them all as
@@ -293,6 +301,7 @@ nonisolated enum HealthPlainWords {
         ("run sandbox", [], "doctor.protection"),
         ("the last scheduled run ran without the write sandbox", [], "doctor.protection"),
         ("runner backup present:", [], "doctor.leftover-backup"),
+        ("run health could not be evaluated", [], "health.unavailable"),
     ]
 
     // MARK: Kinds
@@ -388,11 +397,23 @@ nonisolated enum HealthPlainWords {
             return pausedWords(finding, earlier: nil, context: context)
         case "runs.recurring":
             return recurringWords(finding, context: context)
-        case "engine.push_refused" where finding.group == "waiting":
-            // The same kind of run keeps trying (the engine's repeat rule, spec §7 Q1).
-            return HealthCardWords(title: "A run keeps trying to send Scout's code with words from your notes",
-                                   line: "Scout stopped it several times this week. Nothing was sent, but look at what the run is trying to do.",
-                                   action: .fixWithClaude(findingID: finding.id))
+        case "engine.push_refused":
+            // Only the engine says the change held words from the notes (its names or vault_content
+            // check refused it): never inferred from the finding's id.
+            let vaultWords = finding.cause == vaultWordsCause
+            if finding.group == "waiting" {
+                // The same kind of run keeps trying (the engine's repeat rule, spec §7 Q1).
+                let title = vaultWords ? "A run keeps trying to send Scout's code with words from your notes"
+                                       : "A run keeps trying to send changes to Scout's code that Scout's safety checks stop"
+                return HealthCardWords(title: title,
+                                       line: "Scout stopped it several times this week. Nothing was sent, but look at what the run is trying to do.",
+                                       action: .fixWithClaude(findingID: finding.id))
+            }
+            if let form = findings[base] {
+                var words = fill(form, count: leadingCount(finding.summary), findingID: finding.id)
+                if vaultWords, let line = words.line { words.line = "They contained words from your notes. \(line)" }
+                return words
+            }
         case "scheduler.stalled":
             let title = RunLedgerTime.parse(finding.since).map {
                 "Scout's scheduler hasn't run for \(RunOutcomeDisplay.age(context.now.timeIntervalSince($0)))"
@@ -409,18 +430,21 @@ nonisolated enum HealthPlainWords {
         if let form = findings[base] {
             return fill(form, count: leadingCount(finding.summary), findingID: finding.id)
         }
-        // A note is a status line ("Evening dreaming skipped a run…"): said as it is, not as "something".
-        if finding.severity == "note" {
-            return HealthCardWords(title: PlainText.codeSpansAsText(RunOutcomeDisplay.noteLine(finding)))
+        // A Skip schedule the Mac slept through is a status line the app words itself.
+        if finding.severity == "note", RunOutcomeDisplay.slotFinding(finding.id)?.kind == RunOutcomeDisplay.asleepSkipKind {
+            return HealthCardWords(title: RunOutcomeDisplay.noteLine(finding))
         }
-        return fallback(group: context.group, broken: finding.severity == "red", findingID: finding.id)
+        // The engine's own sentence is never a title (spec §4.2): it is under Technical details.
+        return fallback(group: context.group, broken: finding.severity == "red", findingID: finding.id,
+                        note: finding.severity == "note")
     }
 
     static func words(for issue: HealthSummary.Issue, kind: String?, context: Context = Context()) -> HealthCardWords {
         guard let kind, let form = issues[kind] else {
-            // The engine's notes are status lines no table words yet: said as they are.
-            if issue.severity == .note { return HealthCardWords(title: PlainText.codeSpansAsText(issue.title)) }
-            return fallback(group: context.group, broken: issue.severity == .problem, findingID: nil)
+            // A line no table words yet: the engine's own sentence is never a title (spec §4.2), it
+            // is under Technical details.
+            return fallback(group: context.group, broken: issue.severity == .problem, findingID: nil,
+                            note: issue.severity == .note)
         }
         // A grouped warning counts its files; any other, the number its sentence opens with.
         let count = issue.items.isEmpty ? leadingCount(issue.title) : issue.items.count
@@ -589,7 +613,9 @@ nonisolated enum HealthPlainWords {
     }
 
     /// The generic sentence for a card no table knows, by its group.
-    static func fallback(group: HealthGroup, broken: Bool, findingID: String?) -> HealthCardWords {
+    /// The words for a card no table words yet, by its group. The engine's own sentence stays under
+    /// Technical details; a note says it is one.
+    static func fallback(group: HealthGroup, broken: Bool, findingID: String?, note: Bool = false) -> HealthCardWords {
         switch group {
         case .broken, .waiting:
             let title = broken || group == .broken ? "Something in Scout's setup is broken" : "Something in Scout's setup needs a look"
@@ -603,6 +629,7 @@ nonisolated enum HealthPlainWords {
         case .guarded:
             return HealthCardWords(title: "Scout's safety checks stopped something", line: "Nothing got out. Nothing to do.")
         case .fyi:
+            if note { return HealthCardWords(title: noteTitle, line: "What it says is under Technical details. Nothing to do.") }
             return HealthCardWords(title: "Something happened that clears by itself", line: "Nothing to do.")
         }
     }

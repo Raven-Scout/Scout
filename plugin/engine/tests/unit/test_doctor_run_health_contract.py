@@ -72,6 +72,10 @@ def _build_vault(root: Path) -> Path:
         (v / rel).write_text("x\n", encoding="utf-8")
     state, logs = v / ".scout-state", v / ".scout-logs"
     (state / "last-assembled").mkdir(parents=True)
+    # One plugin-owned file the vault edited, which upgrades keep: its note offers review_drift.
+    rendered = state / "last-rendered" / "scripts" / "heartbeat.sh"
+    rendered.parent.mkdir(parents=True)
+    rendered.write_text("plugin\n", encoding="utf-8")
     logs.mkdir()
     for name in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
         (state / "last-assembled" / f"{name}.md").write_text("x\n", encoding="utf-8")
@@ -202,10 +206,25 @@ def _refused_push(home: Path) -> None:
         "files": 1,
         "bytes": 120,
         "added_lines": 2,
-        "run": "dreaming-evening",
+        # The broker's own folder name, random per run; the slot is the schedule health counts repeats by.
+        "run": "scout-broker.Q7fK2a",
+        "slot": "dreaming-evening",
     }
     row = {"ts": _ts(NOW - timedelta(days=1)), "payload": payload}
     (folder / engine_push.EVENTS_NAME).write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+    # One branch a run staged and the owner hasn't reviewed: its card offers review_engine_branch.
+    review = folder / engine_push.REVIEW_DIR
+    review.mkdir()
+    record = {
+        "name": "fix-typo",
+        "branch": "scout/fix-typo",
+        "at": _ts(NOW - timedelta(hours=20)),
+        "run": "scout-broker.Q7fK2a",
+        "status": "pending",
+        "commits": 1,
+        "diffstat": {"files": 1, "insertions": 2, "deletions": 0},
+    }
+    (review / "fix-typo.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _render(tmp_path: Path, monkeypatch) -> str:
@@ -269,17 +288,23 @@ def test_the_fixture_exercises_the_contract_shape(tmp_path, monkeypatch):
     assert by_id["slot.stale:dreaming-evening"]["cause"] == "asleep_skip"
     assert by_id["slot.asleep_skipped:dreaming-evening"]["severity"] == "note"
     assert by_id["slot.asleep_skipped:dreaming-evening"]["cause"] == "asleep_skip"
-    assert all(f["cause"] is None for i, f in by_id.items() if not i.endswith(":dreaming-evening"))
+    assert by_id["engine.push_refused"]["cause"] == "vault_words"  # the names check refused it
+    causes = {i: f["cause"] for i, f in by_id.items() if not i.endswith(":dreaming-evening")}
+    assert all(c is None for i, c in causes.items() if i != "engine.push_refused")
     # Every finding says which check it comes from, its group and what the app may offer (redesign step 1).
     assert all({"check", "group", "action"} <= set(f) for f in rh["findings"])
     assert by_id["auth.expired"]["group"] == "broken" and by_id["auth.expired"]["check"] == "auth.expired"
     assert by_id["engine.push_refused"]["group"] == "guarded" and by_id["engine.push_refused"]["severity"] == "note"
     assert by_id["slot.stale:dreaming-evening"]["check"] == "slot.stale"
+    review = by_id["engine.review_pending"]
+    assert review["action"] == {"kind": "review_engine_branch", "target": "fix-typo"}
     # The doctor's lines as items: one per warning (reviewed included) and note, each with check and group.
     items = d["items"]
     assert [i["id"] for i in items if i["source"] == "warning"] == [e["id"] for e in triage]
     assert {i["check"] for i in items if i["source"] == "warning"} >= {"privacy.blocked", "install.runner_backup"}
     assert all(sorted(i) == sorted(ITEM_KEYS) for i in items)
+    (edits,) = [i for i in items if i["check"] == "install.vault_edits"]
+    assert edits["action"]["kind"] == "review_drift" and edits["group"] == "fyi"
     assert "pytest" not in json.dumps(d)
 
 

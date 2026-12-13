@@ -45,7 +45,7 @@ struct DoctorReportTests {
         #expect(r?.severity == .yellow)                       // install severity is independent
         #expect(r?.runHealth?.severity == .red)
         #expect(r?.runHealth?.findings.first?.id == "auth.expired")
-        #expect(r?.runHealth?.findings.count == 7)
+        #expect(r?.runHealth?.findings.count == 8)
         #expect(r?.runHealth?.findings.last?.id == "update.last")
         #expect(r?.runHealth?.findings.last?.severity == "note")
         #expect(r?.runHealth?.slots.count == 3)
@@ -68,19 +68,27 @@ struct DoctorReportTests {
         #expect(r?.runHealth?.findings.last?.detail == nil)
         // Each finding's check, group and action (Health groups step 1); severity follows the group.
         let findings = r?.runHealth?.findings ?? []
-        #expect(findings.map(\.group) == ["broken", "fix", "guarded", "fyi", "fyi", "fyi", "fyi"])
-        #expect(findings.map(\.severity) == ["red", "yellow", "note", "note", "note", "note", "note"])
+        #expect(findings.map(\.group) == ["broken", "waiting", "fix", "guarded", "fyi", "fyi", "fyi", "fyi"])
+        #expect(findings.map(\.severity) == ["red", "yellow", "yellow", "note", "note", "note", "note", "note"])
         #expect(findings.allSatisfy { $0.check == HealthPlainWords.kind($0.id) })
         #expect(findings.first?.action == HealthAction(kind: "sign_in"))
         #expect(findings.first { $0.id == "slot.stale:dreaming-evening" }?.action
                 == HealthAction(kind: "edit_schedule", target: "dreaming-evening"))
         #expect(findings.first { $0.id == "engine.push_refused" }?.action == nil)
+        // The run's engine branch waiting for review names the branch to review.
+        #expect(findings.first { $0.id == "engine.review_pending" }?.action
+                == HealthAction(kind: "review_engine_branch", target: "fix-typo"))
+        // Only the engine says a refused push held words from the notes (its names or vault_content check).
+        #expect(causes["engine.push_refused"] == "vault_words")
         // The doctor's own lines as items: a warning's id is its triage id.
         let items = try #require(r?.items)
         #expect(items.map(\.check) == ["privacy.blocked", "privacy.script-raw-kb-read", "install.runner_backup",
-                                       "privacy.script-raw-kb-read.internal"])
-        #expect(items.map(\.group) == ["guarded", "waiting", "fyi", "fyi"])
-        #expect(items.allSatisfy { $0.source == "warning" })
+                                       "privacy.script-raw-kb-read.internal", "install.vault_edits"])
+        #expect(items.map(\.group) == ["guarded", "waiting", "fyi", "fyi", "fyi"])
+        #expect(items.map(\.source) == ["warning", "warning", "warning", "warning", "note"])
+        // The doctor's note about vault edits upgrades keep offers the drift review.
+        #expect(items[4].action == HealthAction(kind: "review_drift") && items[4].review == nil)
+        #expect(r?.notes.count == 1 && r?.notes.first == items[4].text)
         #expect(items[2].review?.reviewedAt == RunLedgerTime.parse("2026-10-10T12:00:00Z"))
         #expect(items[0].review?.reviewable == false)
         // Two KB-reading vault scripts that send nothing are ONE warning with both files (#505, UI audit R1).
@@ -123,8 +131,12 @@ struct DoctorReportTests {
         #expect(summary.reviewed.first?.group == .fyi)
         // The reviewed one counts for nothing: without it there'd be four install warnings.
         #expect(summary.issues(.warning, from: .install).count == 3)
-        // Counted: the expired sign-in (broken), the risky script (waiting), the stale briefing (fix).
-        #expect(summary.count(.broken) == 1 && summary.count(.waiting) == 1 && summary.count(.fix) == 1)
+        // Counted: the expired sign-in (broken), the engine branch and the risky script (waiting), the
+        // stale briefing (fix).
+        #expect(summary.count(.broken) == 1 && summary.count(.waiting) == 2 && summary.count(.fix) == 1)
+        // The doctor's note is an FYI card with the drift review's action.
+        let note = try #require(summary.issues.first { $0.id == "note.0" })
+        #expect(note.group == .fyi && note.action == HealthAction(kind: "review_drift"))
         // The stopped push and the privacy check's block are guarded; never counted in a headline.
         #expect(summary.count(.guarded) == 2)
         #expect(summary.headline.hasPrefix("Scout isn't working: "))

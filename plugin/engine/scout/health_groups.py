@@ -28,6 +28,9 @@ FIX = "fix"
 GUARDED = "guarded"
 FYI = "fyi"
 GROUPS = (BROKEN, WAITING, FIX, GUARDED, FYI)
+# Bumped by a release that moves findings between groups: the notifier's first sweep under a new version doesn't
+# announce "recovered" for a red that is still reported, only no longer red (scout.health_notify.plan).
+GROUPS_VERSION = 1
 
 _SEVERITY = {BROKEN: "red", WAITING: "yellow", FIX: "yellow", GUARDED: "note", FYI: "note"}
 
@@ -119,8 +122,9 @@ _TABLE: dict[str, _Rule] = {
     "engine.off_release": (WAITING, INVESTIGATE),
     # Delegates.
     "delegate.inbox_waiting": (WAITING, REVIEW_INBOX),
-    "delegate.inbox_failed": (FIX, SYNC_DELEGATE),
-    "delegate.inbox_stalled": (FIX, SYNC_DELEGATE),
+    # Sync now is the mirror's sync, which pulls nothing in: an inbox gets Investigate until an inbox sync exists.
+    "delegate.inbox_failed": (FIX, INVESTIGATE),
+    "delegate.inbox_stalled": (FIX, INVESTIGATE),
     "delegate.sync_failed": (FIX, SYNC_DELEGATE),
     "delegate.sync_stalled": (FIX, SYNC_DELEGATE),
     "delegate.inbox_untaken": (FIX, INVESTIGATE),

@@ -141,9 +141,9 @@ struct HealthCardWordsTests {
                 == HealthCardWords(title: "Scout's safety checks stopped something", line: "Nothing got out. Nothing to do."))
         #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .broken)).title
                 == "Something in Scout's setup is broken")
-        // A note no table words is a status line, said as it is.
+        // A note no table words: its own sentence is under Technical details, never the title (§4.2).
         #expect(HealthPlainWords.words(for: W.finding("lease.mystery", "note", summary: "A `lease` is held."),
-                                       context: W.context(group: .fyi)).title == "A lease is held.")
+                                       context: W.context(group: .fyi)).title == HealthPlainWords.noteTitle)
     }
 
     @Test func anUnknownEngineWarningReadsAsAGenericSentenceWithNoButton() {
@@ -393,6 +393,78 @@ struct HealthCardWordsTests {
         #expect(ids[.waiting] == ["issue:warning.1", "issue:warning.3"])
         #expect(ids[.fix] == ["issue:warning.2"])
         #expect(ids[.guarded] == ["issue:warning.0"])
+    }
+
+    /// "They contained words from your notes" only when the engine says so (its cause), never from
+    /// the finding's id alone.
+    @Test func aRefusedPushMentionsYourNotesOnlyWhenTheEngineSaysSo() {
+        let summary = "1 engine push a run asked for in the last 7 days was refused (by check: names 1)."
+        let plain = HealthPlainWords.words(for: W.finding("engine.push_refused", "note", summary: summary),
+                                           context: W.context(group: .guarded))
+        #expect(plain.title == "Scout stopped 1 change to its own code from leaving your Mac")
+        #expect(plain.line == "Nothing was sent. Nothing to do.")
+        let words = HealthPlainWords.words(for: W.finding("engine.push_refused", "note", summary: summary,
+                                                          cause: HealthPlainWords.vaultWordsCause),
+                                           context: W.context(group: .guarded))
+        #expect(words.title == plain.title)
+        #expect(words.line == "They contained words from your notes. Nothing was sent. Nothing to do.")
+
+        // The repeat rule's waiting card, the same way.
+        func waiting(_ cause: String?) -> HealthCardWords {
+            let f = RunHealth.Finding(id: "engine.push_refused", severity: "yellow", since: nil, summary: summary, fix: "",
+                                      source: "state", cause: cause, check: "engine.push_refused", group: "waiting")
+            return HealthPlainWords.words(for: f, context: W.context())
+        }
+        #expect(!waiting(nil).title.contains("your notes"))
+        #expect(waiting("vault_words").title == "A run keeps trying to send Scout's code with words from your notes")
+        #expect(waiting(nil).action == .fixWithClaude(findingID: "engine.push_refused"))
+    }
+
+    /// An engine line no table words yet never becomes a title (spec §4.2): each group has its own
+    /// generic words, and the engine's sentence is under Technical details.
+    @Test func aLineNoTableWordsHasAGenericTitleByGroup() {
+        let note = W.finding("example.status", "note")
+        let fyi = HealthPlainWords.words(for: note, context: W.context(group: .fyi))
+        #expect(fyi.title == HealthPlainWords.noteTitle)
+        #expect(fyi.line == "What it says is under Technical details. Nothing to do.")
+        #expect(HealthCardDetails(card: .finding(note)).parts.map(\.summary) == [W.engineSummary])
+        for group in HealthGroup.allCases {
+            let titles = [
+                HealthPlainWords.words(for: note, context: W.context(group: group)).title,
+                HealthPlainWords.words(for: W.finding("example.problem", "red"), context: W.context(group: group)).title,
+                HealthPlainWords.words(for: .issue(HealthSummary.Issue(id: "note.0", severity: .note, source: .install,
+                                                                         title: W.engineSummary), kind: nil),
+                                       context: W.context(group: group)).title,
+            ]
+            for title in titles { #expect(!title.contains("ENGINE-SUMMARY"), "\(group): \(title)") }
+        }
+        // The note about a Skip schedule the Mac slept through keeps the app's own words.
+        let asleep = W.finding("slot.asleep_skipped:dreaming-evening", "note", cause: RunOutcomeDisplay.asleepSkipCause)
+        #expect(HealthPlainWords.words(for: asleep, context: W.context(group: .fyi)).title
+                == "Evening dreaming skipped a run: the Mac was asleep or off at its time, and it's set to Skip.")
+    }
+
+    /// "Sync now" is the mirror sync: it pulls no suggestions in. The engine sends `investigate` for an
+    /// inbox that failed or stalled, and `sync_delegate` only for the mirror.
+    @Test func onlyTheMirrorOffersSyncNow() {
+        func card(_ id: String, _ action: HealthAction) -> HealthCardAction {
+            let kind = HealthPlainWords.kind(id)
+            let f = RunHealth.Finding(id: id, severity: "yellow", since: nil, summary: "s", fix: "", source: "state",
+                                      check: kind, group: "waiting", action: action)
+            return HealthPlainWords.words(for: HealthPanelModel.Card.finding(f), context: W.context()).action
+        }
+        for id in ["delegate.inbox_failed:alex", "delegate.inbox_stalled:alex"] {
+            #expect(card(id, HealthAction(kind: "investigate")) == .fixWithClaude(findingID: id))
+        }
+        for id in ["delegate.sync_failed:alex", "delegate.sync_stalled:alex"] {
+            #expect(card(id, HealthAction(kind: "sync_delegate", target: "alex")) == .syncDelegate(key: "alex"))
+        }
+        // A doctor line about an inbox (check `delegate.inbox`) keeps its own button too.
+        let issue = HealthSummary.Issue(id: "warning.0", severity: .warning, source: .install,
+                                        title: "delegate inbox alex: the last pull failed",
+                                        action: HealthAction(kind: "investigate"))
+        #expect(HealthPlainWords.words(for: .issue(issue, kind: nil), context: W.context()).action
+                != .syncDelegate(key: "alex"))
     }
 }
 

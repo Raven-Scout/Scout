@@ -346,8 +346,11 @@ def test_action_targets() -> None:
         "kind": hg.RUN_MAINTENANCE,
         "target": "action_items_fit",
     }
-    sync = doctor_items.classify_line("delegate inbox agent-b: the last pull failed (x); see why", "warning")
+    sync = doctor_items.classify_line("delegate mirror agent-b: the last sync failed (x); see why", "warning")
     assert sync == ("delegate.sync", hg.FIX, {"kind": hg.SYNC_DELEGATE, "target": "agent-b"})
+    # Sync now only syncs the mirror, which pulls nothing in: an inbox gets Investigate.
+    inbox = doctor_items.classify_line("delegate inbox agent-b: the last pull failed (x); see why", "warning")
+    assert inbox == ("delegate.inbox", hg.FIX, {"kind": hg.INVESTIGATE, "target": None})
 
 
 def test_a_rule_only_matches_its_own_source() -> None:
@@ -430,3 +433,21 @@ def test_doctor_dict_carries_items() -> None:
     ]
     # The doctor's own verdict is untouched (D2).
     assert d["severity"] == "red"
+
+
+def test_a_line_run_health_also_reports_is_one_item() -> None:
+    # Spec 4.6.1: the gate probe's doctor line and run health's gates.probe_unsafe are the same condition.
+    probe = _entry("gate probe failed: the hook didn't answer", wid="warning.probe")
+    mirror = _entry("delegate mirror agent-b: the last sync failed (x)", wid="warning.mirror")
+    items = doctor_items.build_items([], [], [probe, mirror], run_health_checks=["gates.probe_unsafe"])
+    assert [i["id"] for i in items] == ["warning.mirror"]
+    both = doctor_items.build_items([], [], [probe, mirror], run_health_checks=["delegate.sync_failed"])
+    assert [i["id"] for i in both] == ["warning.probe"]
+
+
+def test_the_sandbox_lines_dedupe_by_their_own_condition() -> None:
+    # Run health saying the sandbox is off by env never hides the doctor's "runs are skipped" line.
+    skipped = _entry("Scheduled runs are skipped until `scoutctl sandbox status` passes", wid="warning.skip")
+    items = doctor_items.build_items([], [], [skipped], run_health_checks=["runs.sandbox_env_off"])
+    assert [i["id"] for i in items] == ["warning.skip"]
+    assert doctor_items.build_items([], [], [skipped], run_health_checks=["sandbox.failed"]) == []
