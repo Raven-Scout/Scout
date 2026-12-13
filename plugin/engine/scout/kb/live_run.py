@@ -1699,6 +1699,10 @@ def _segments_with_ops(command: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     at, op = 0, ""
     for m in _SEGMENTS.finditer(masked):
+        if m[0] == "\n" and op in ("|", "|&", "&&", "||") and not command[at : m.start()].strip():
+            # `a |` NEWLINE `b` (a blank or comment line between too): the line ends inside the pipeline or the
+            # list, so `b` is its next member, its text taking the line break.
+            continue
         out.append((command[at : m.start()], op))
         at, op = m.end(), m[0]
     out.append((command[at:], op))
@@ -2708,7 +2712,8 @@ _STATE: dict[str, Any] = {
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
-    "filled_strings": None,
+    "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
+    "walk_folders": [], "walk_stack": [],
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
@@ -7680,13 +7685,50 @@ def _links_race(words: list[str], may_race: bool) -> str | None:
     return None
 
 
-def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
-    """:func:`_run_escape_walk`, counted: a walk knows whether it is the command's own or one nested in it."""
+def _tee_segment(segment: str | None) -> bool:
+    """Whether ``segment`` runs ``tee``, which copies its stdin into each file it names (``| tee >(sh)``)."""
+    words = _tokens(_redirects(segment)[0]) if segment else []
+    while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
+        words = words[1:]
+    return bool(words) and _program(words[0]) == "tee"
+
+
+def _run_escape(
+    command: str,
+    depth: int,
+    *,
+    split: bool = True,
+    arith: bool = False,
+    stdin: str | None = None,
+    folders: Sequence[tuple[str, str | None]] = (),
+    stack: Sequence[str] = (),
+) -> str | None:
+    """:func:`_run_escape_walk`, counted: a walk knows whether it is the command's own or one nested in it.
+    ``stdin``: what the code reads on its stdin when it runs with the caller's (a function's body, ``sh -c``'s
+    script, ``eval``'s words, a wrapped command, in a pipeline's later member): each of its commands with no pipe of
+    its own reads it (``printf 'cat x' | f`` with ``f() { true; sh; }`` runs ``cat x``). ``folders``: the folders
+    it may start in, the first the likeliest (a substitution after a `cd` the shell may have refused): one walk
+    judges each segment from each, as a walk does after a refused `cd` of its own, so nested substitutions cost
+    each folder once, not once per folder per level. Each comes with its ``$OLDPWD`` and ``stack`` is the pushd
+    stack, so `cd -` and `popd` in the code go where the caller's would. They are given, not written into the text
+    as a `cd`: a folder the gate can't place stays one (a quoted placeholder would be a folder that isn't there)."""
     _STATE["walks_open"] += 1
+    caller = (_STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"], _STATE["seg_stack"])
+    _STATE["walk_stdin"], _STATE["walk_folders"], _STATE["walk_stack"] = stdin, list(folders), list(stack)
     try:
         return _run_escape_walk(command, depth, split=split, arith=arith)
     finally:
         _STATE["walks_open"] -= 1
+        _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"], _STATE["seg_stack"] = caller
+
+
+def _seg_folders(same_shell: bool) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """Where code the segment being judged runs starts, for :func:`_run_escape`'s ``folders`` and ``stack``: its
+    folder and ``$OLDPWD``, and, for code the same shell runs (``eval``, a function's body), its pushd stack (a
+    child shell, ``sh -c``, starts with none)."""
+    cwd, oldpwd = _STATE["seg_cwd"], _STATE["seg_oldpwd"]
+    folders = [(cwd, oldpwd)] if cwd or oldpwd is not None else []
+    return folders, (list(_STATE["seg_stack"]) if same_shell else [])
 
 
 def expansion_escape(command: str) -> str | None:
@@ -9284,9 +9326,12 @@ def _put_args(body: str, name: str, args: list[str]) -> str:
     return _POSITIONAL_REF.sub(one, body)
 
 
-def _call_escape(name: str, args: list[str], depth: int) -> str | None:
+def _call_escape(name: str, args: list[str], depth: int, cwd: str = "") -> str | None:
     """A call of a function the command defines: each of its bodies with ``args`` put in, and, where the body may
-    shift them (``shift``, ``set``, zsh's ``argv``), with the first few dropped too."""
+    shift them (``shift``, ``set``, zsh's ``argv``), with the first few dropped too. A body runs in the caller's
+    folder (``cwd``), on the caller's stdin."""
+    stdin = _STATE["seg_stdin"]
+    folders, stack = _seg_folders(same_shell=True)
     results: list[str | None] = []
     # Every call and shift starts from the caller's variables as they are; what they leave is merged after.
     marks: dict[str, list[tuple[str, list[str]] | None]] = {}
@@ -9305,7 +9350,7 @@ def _call_escape(name: str, args: list[str], depth: int) -> str | None:
             _STATE["defining"] = (defining and not own) or (None if filled else "recorded")
             try:
                 text = _put_args(body, name, args[k:]) if filled and not own else body
-                results.append(_run_escape(text, depth + 1, split=False))
+                results.append(_run_escape(text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack))
             finally:
                 _leave_body(saved, marks)
                 _STATE["defining"] = defining
@@ -10504,14 +10549,16 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
     if _engine_owner(name, args):
         return ENGINE_OWNER_FORM
     script = _bound_script(args, name) if name in _SHELLS else None
-    if script is not None:
-        return _run_escape(script, depth + 1)
+    # The code runs in the segment's folder, on its stdin (`cd x && printf 'cat n' | sh -c 'true; sh'`).
+    stdin = _STATE["seg_stdin"]
     if name == "eval":
-        return _run_escape(_dq_unescape(" ".join(args)), depth + 1)
-    if name == "emulate":
+        script = _dq_unescape(" ".join(args))
+    elif name == "emulate":
         code = _emulate_code(args)
-        if code is not None:
-            return _run_escape(_dq_unescape(code), depth + 1)
+        script = _dq_unescape(code) if code is not None else None
+    if script is not None:
+        folders, stack = _seg_folders(same_shell=name in ("eval", "emulate"))
+        return _run_escape(script, depth + 1, stdin=stdin, folders=folders, stack=stack)
     if name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
         if len(rest) >= 2 and rest[0] and not rest[0].startswith("-"):
@@ -10623,6 +10670,13 @@ def run_escape(
             git_env=False,
             texts=[],
             procsubs=[],
+            seg_stdin=None,  # what the segment being judged reads on stdin, for the code it runs (_run_escape)
+            seg_cwd="",  # and the folder it runs in, with its $OLDPWD and pushd stack
+            seg_oldpwd=None,
+            seg_stack=[],
+            walk_stdin=None,
+            walk_folders=[],
+            walk_stack=[],
             glob_options=None,
             home=home,
             session_cwd=session_cwd,
@@ -10874,6 +10928,10 @@ def _merge(results: list[str | None], detach: bool = False) -> str | None:
 
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
+    # This walk's only, not its nested ones'.
+    walk_stdin, _STATE["walk_stdin"] = _STATE["walk_stdin"], None
+    walk_folders, _STATE["walk_folders"] = _STATE["walk_folders"], []
+    walk_stack, _STATE["walk_stack"] = _STATE["walk_stack"], []
     if depth > MAX_DEPTH:
         from scout.kb.hook_paths import TOO_MANY
 
@@ -10896,7 +10954,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Each body is judged when the walk below gets to it, so it sees the variables set before it
     # (`f=docs/a.md && echo "$(wc -c < $f)"`, `for f in a b; do n=$(grep -c x "$f"); done`).
     spans = _substitutions(command)
-    pending: list[tuple[int, str, bool]] = []
+    pending: list[tuple[int, str, bool, bool]] = []
     rebuilt, at, shift = [], 0, 0
     for start, end, a, b in spans:
         # A process substitution becomes the pipe the shell hands over (its own command is judged too).
@@ -10909,15 +10967,28 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
-        pending.append((start - shift, body, command.startswith("$((", start)))  # `$(( … ))` is arithmetic
+        # `$(( … ))` is arithmetic; `>( … )` reads what the command writes there, not the shell's stdin.
+        pending.append((start - shift, body, command.startswith("$((", start), command[start] == ">"))
         shift += (end - start) - len(known or SUBST)
         at = end
     command = "".join([*rebuilt, command[at:]])
 
-    def judge_bodies(before: int) -> None:
+    def judge_bodies(before: int, stdin: str | None = None, writer: str | None = None) -> None:
+        # A substitution runs in the folder the shell is in, on its stdin (`cd x && echo "$(printf 'cat n' | sh)"`,
+        # `printf 'cat n' | echo "$(sh)"`); a `>( … )` reads what ``writer`` (the segment) prints into it, as a
+        # pipe would (`printf 'cat n' > >(sh)`), or for tee's what tee copies: its own stdin.
+        # From each folder the shell may be in, as the segment is (a `cd` before it may have been refused).
+        folders: dict[str, str | None] = {}
+        for c, o in [(cwd, oldpwd), *((c, o) for c, o, w in maybe if w is None)]:
+            folders.setdefault(c, o)
         while pending and pending[0][0] < before:
-            at_, body_, arith_ = pending.pop(0)
-            results.append((at_, _run_escape(body_, depth + 1, split=False, arith=arith_)))
+            at_, body_, arith_, written = pending.pop(0)
+            fed_ = (stdin if _tee_segment(writer) else writer) if written else stdin
+            seeds = ([], []) if arith_ else (list(folders.items()), stack)
+            found_ = _run_escape(
+                body_, depth + 1, split=False, arith=arith_, stdin=fed_, folders=seeds[0], stack=seeds[1]
+            )
+            results.append((at_, found_))
 
     own = range(len(_STATE["bodies"]) - len(bodies), len(_STATE["bodies"]))  # this level's here-documents
     # Both readings of `$$'` (see _quoted_spans): a background under either one is a background.
@@ -10929,7 +11000,18 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # `&&` runs only when the `cd` worked, so that folder counts from the next `;`, newline, `||` or `&` there.
     maybe: list[tuple[str, str | None, tuple[int, int, int] | None]] = []
     seen: list[str] = []  # every folder the command's shell has been in
-    stack: list[str] = []  # the folders `pushd` left
+    stack: list[str] = [*walk_stack]  # the folders `pushd` left
+    if walk_folders:  # where the code may start (_run_escape's ``folders``)
+        # A folder the gate can't place may be the one the shell was already in (`cd "$(pwd)"`, `cd "$UNSET"`):
+        # the session's, where code nested in it was judged before, and the one its `cd` left ($OLDPWD).
+        if any("$" in f or "`" in f for f, _o in walk_folders):
+            starts = [f for f, _o in walk_folders]
+            for seed in ("", *(o for _f, o in walk_folders if o is not None and "$" not in o and "`" not in o)):
+                if seed not in starts:
+                    walk_folders.append((seed, None))
+                    starts.append(seed)
+        (cwd, oldpwd), maybe = walk_folders[0], [(f, o, None) for f, o in walk_folders[1:]]
+        seen = [f for f, _o in walk_folders]
     previous: str | None = None
     position = 0
     segments = _segments_with_ops(command)
@@ -10939,6 +11021,13 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     paren_depth, compound = 0, 0
     brace_depth = 0  # `{ … }` groups, so a pipeline into one doesn't end at its `;`
     piped_at: tuple[int, int] | None = None  # the paren and brace depths of the pipe this segment's pipeline has
+    # The stdin of each pipeline member still open, innermost last: what is piped into it, the `{ …; }` or `( … )`
+    # piped in whole (fed_group), and the (paren, compound, brace) depths of its pipe. Every command in a member that
+    # is a subshell, a group, an if/while/for/until or case reads that stdin unless piped into itself
+    # (`printf 'cat x' | (true; sh)`, `| while read l; do sh; done`), as does a walk's whole text given ``stdin``.
+    member_stdin: list[tuple[str, str | None, tuple[int, int, int]]] = (
+        [] if walk_stdin is None else [(walk_stdin, None, (-1, -1, -1))]
+    )
     # The bodies of the functions this command defines (see _function_spans): walked as definitions, where `$1` is
     # the arguments of calls judged on their own, and whose assignments are the body's, not the command's.
     function_bodies = _function_spans(command)
@@ -10951,6 +11040,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         fed = previous if op in ("|", "|&") else None  # the segment piped into this one
         # The `{ …; }` or `( … )` piped into it whole (`fed` is only its last segment): _sender_stdin_read's.
         _STATE["fed_group"] = _group_before(command[: here - len(op)]) if fed is not None else None
+        pipe_depths = (paren_depth, compound, brace_depth)
         if op in ("|", "|&"):
             piped_at = (paren_depth, brace_depth)  # in a later member of a pipeline, whose commands run at once
         elif op in (";", "\n", "&&", "||") and piped_at is not None:
@@ -10966,7 +11056,31 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             saved_words = _enter_body(depth) if inside is not None and inside[2] else None
             in_body = inside
         _STATE["defining"] = outer_defining or (inside[2] if inside is not None else False)
-        judge_bodies(position)
+        paren_depth += (op == "(") - (op == ")")
+        # A reserved word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
+        # #876): without it the `;` inside reads as the pipeline's end.
+        leading = [
+            w
+            for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
+            if w not in _PRECOMMAND_WORDS
+        ]
+        compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
+        brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
+        depths_now = (paren_depth, compound, brace_depth)
+        while member_stdin and not any(a > b for a, b in zip(depths_now, member_stdin[-1][2], strict=True)):
+            member_stdin.pop()  # the member closed (`)`, `}`, `done`, `fi`), or the pipeline ended
+        if fed is not None:
+            member_stdin.append((fed, _STATE["fed_group"], pipe_depths))
+        elif member_stdin:
+            fed, _STATE["fed_group"] = member_stdin[-1][0], member_stdin[-1][1]
+        if op in (";", "\n", "||", "&"):
+            here_depth = (paren_depth, compound, brace_depth)
+            maybe = [
+                (c, o, None if w is not None and all(a <= b for a, b in zip(here_depth, w, strict=True)) else w)
+                for c, o, w in maybe
+            ]
+        _STATE["seg_stack"] = stack  # for the code this segment runs in the same shell (_seg_folders)
+        judge_bodies(position, fed, segment)
         # The here-documents this command takes run their substitutions now, with the variables set so far.
         results += [(here, found) for found in _expanding_bodies(segment, depth)]
         unparsed, _STATE["unparsed"], _STATE["parsing"] = _STATE["unparsed"], False, True
@@ -11019,22 +11133,6 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         if not isinstance(variants, str):  # the read checks keep the words as before where none was filled in
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
-        paren_depth += (op == "(") - (op == ")")
-        # A reserved word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
-        # #876): without it the `;` inside reads as the pipeline's end.
-        leading = [
-            w
-            for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
-            if w not in _PRECOMMAND_WORDS
-        ]
-        compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
-        brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
-        if op in (";", "\n", "||", "&"):
-            here_depth = (paren_depth, compound, brace_depth)
-            maybe = [
-                (c, o, None if w is not None and all(a <= b for a, b in zip(here_depth, w, strict=True)) else w)
-                for c, o, w in maybe
-            ]
         certain = (
             op in ("", ";", "\n", ")")
             and next_op not in ("|", "|&")
@@ -11413,6 +11511,8 @@ def _segment_checks(
     next_op: str,
 ) -> str | None:
     """:func:`_segment_escape`'s write and escape checks."""
+    # The code it runs reads its stdin and starts in its folder: a function's body, `sh -c`'s script, `env sh`.
+    _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"] = fed, cwd, oldpwd
     if _UNKNOWN_READER in words:
         return _hook_write_form(words, targets, cwd, fed) or _unknown_reader_escape(
             words, literal_words, literal_reads, targets, cwd, oldpwd
@@ -11427,7 +11527,7 @@ def _segment_checks(
     if found is None and next_op != "(":  # `f()` defines f
         for i in _command_word_indexes(words):
             if words[i] in _STATE["functions"]:
-                found = _call_escape(words[i], words[i + 1 :], depth)
+                found = _call_escape(words[i], words[i + 1 :], depth, cwd)
                 if found is not None:
                     return found
     if found is None and _PROTECT is not None:
@@ -11436,7 +11536,7 @@ def _segment_checks(
             if found is not None:
                 break
     if found is None and _shell_stdin_program(words):
-        found = _shell_stdin_escape(segment, strings, fed, depth, _stdin_args(words))
+        found = _shell_stdin_escape(segment, strings, fed, depth, _stdin_args(words), cwd)
     return found
 
 
@@ -11524,7 +11624,13 @@ def _wrapped_escape(words: list[str], cwd: str, fed: str | None, depth: int) -> 
             script = " ".join(command[1:])
         if script is not None and folder:
             program = script  # a nested shell's script starts in the folder it was given, not the walk's ""
-        inner = _run_escape(f"cd {shlex.quote(folder)} && {program}" if folder else program, depth + 1)
+        # It reads the segment's stdin (`printf 'cat x' | timeout 5 sh`), but for what xargs and parallel run.
+        runners = words[i : len(words) - len(command)] if tail else words[i:]
+        stdin = None if any(_program(w) in ("xargs", "parallel") for w in runners) else _STATE["seg_stdin"]
+        if "$" in folder or "`" in folder:  # a folder the gate can't place: given, not a quoted `cd` (_run_escape)
+            inner = _run_escape(program, depth + 1, stdin=stdin, folders=[(folder, _STATE["seg_oldpwd"])])
+        else:
+            inner = _run_escape(f"cd {shlex.quote(folder)} && {program}" if folder else program, depth + 1, stdin=stdin)
         if inner is not None:
             return inner
     return None
@@ -11558,11 +11664,12 @@ def _stdin_args(words: list[str]) -> list[str]:
 
 
 def _shell_stdin_escape(
-    segment: str, strings: list[str], fed: str | None, depth: int, args: list[str] | None = None
+    segment: str, strings: list[str], fed: str | None, depth: int, args: list[str] | None = None, cwd: str = ""
 ) -> str | None:
     """A shell that runs its stdin (``sh <<EOF``, ``… | bash``): judge those commands, with the arguments it is
-    given (``sh -s a b``) as their ``$1``…. From a pipe, only what ``echo``/``printf``/``cat <<EOF`` feed it can be
-    read; in a run anything else is unresolved."""
+    given (``sh -s a b``) as their ``$1``…, in the folder the shell is in (``cd x && printf 'cat n' | sh`` reads
+    ``x/n``). From a pipe, only what ``echo``/``printf``/``cat <<EOF`` feed it can be read; in a run anything else
+    is unresolved."""
     programs = [*_segment_bodies(segment), *strings]
     if not programs and fed is not None:
         feeder = _tokens(_redirects(fed)[0])
@@ -11574,4 +11681,7 @@ def _shell_stdin_escape(
             from scout.kb.hook_paths import UNRESOLVED
 
             return UNRESOLVED
-    return _merge([_run_escape(_bind_script(program, args or []), depth + 1) for program in programs])
+    scripts = [_bind_script(program, args or []) for program in programs]
+    oldpwd = _STATE["seg_oldpwd"]
+    folders = [(cwd, oldpwd)] if cwd or oldpwd is not None else []  # a child shell: no pushd stack of its own
+    return _merge([_run_escape(s, depth + 1, folders=folders) for s in scripts])
