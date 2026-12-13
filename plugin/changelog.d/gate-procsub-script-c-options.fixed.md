@@ -10,13 +10,20 @@
     …`, `perl -e …`), so it gets the same checks as one written inline. Any other writer (`cat`, `curl`,
     `base64 -d`, a pipeline ending in `tr`, several commands) is one the gate can't read, and is refused, and so
     is a script word that may name a substitution through a variable (`for s in <(…); do sh $s; done`,
-    `a=<(…) sh -c 'sh $a'`). zsh's `=(…)` is now read as a process substitution wherever it starts a word, and
-    its `<<(…)` as `< <(…)`.
+    `a=<(…) sh -c 'sh $a'`), or may name stdin when that is one (`x=/dev/stdin; sh $x < <(…)`). An fd path is
+    read with its slashes and `.` steps folded (`/dev/fd//63`, `/dev/./stdin`). An interpreter's options are read
+    as far as the gate models them (all of Python's; each other's inline-program and a few plain flags), and past
+    one it doesn't (`ruby -E UTF-8`, `node --title t`, `php -d x=y`, a script-running module such as `python3 -m
+    cProfile`), every substitution is judged as a script it may run. zsh's `=(…)` is now read as a process
+    substitution wherever it starts a word, and its `<<(…)` as `< <(…)` wherever it stands outside quotes.
   - A `-c` program behind options the gate miscounted: zsh's glued `-oNAME` (`zsh -oextendedglob -c …`),
     `-c -` and `-c --`, and clusters with an option value (`bash -euo pipefail -c …`). The gate now reads
     options as each shell does (zsh takes the rest of `-oNAME` as the name; bash and dash take the next word
     for each `o`/`O`; `sh` and `ksh` both ways), and refuses the call when a word before the program holds an
-    expansion it can't fill in (`-o$o`, `--${o}glob`, a backquote or `$(…)`, an unknown `$flags` before more
-    words), may be several words (an array's: `f=(-c …); zsh "${f[@]}"`, `zsh $f`), or is a cluster bash would
-    refuse (`-Oextglob`). A variable the command set to a plain word is read with its value
-    (`o=extendedglob; zsh -o$o -c 'echo hi'` stays allowed).
+    expansion it can't fill in (`-o$o`, `--${o}glob`, a backquote or `$(…)`), or when the word in its script's
+    place holds one that may expand to options: an unknown `$f`, an array's or the arguments' words (`f=(-c
+    …); zsh $f[@]`, `${f:-x}`, `${(Q)f}`, `set -- -c …; zsh "$@"`), zsh's splitting forms (`$=x`, `${(s:,:)x}`)
+    or a command substitution's output (`zsh $(printf -- '-c …')`). A script word that starts with a literal
+    (`./$f`) or a variable and a `/` (`"$HOME/x.sh"`) is still read as a script, a variable the command set is
+    read with its values (`f=x.sh; bash "$f"`, `o=extendedglob; zsh -o$o -c 'echo hi'` stay allowed), and so is
+    a glob that can only name a script (`for f in *.sh; do sh "$f"; done`).

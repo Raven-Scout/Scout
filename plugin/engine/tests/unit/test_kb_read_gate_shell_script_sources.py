@@ -98,6 +98,9 @@ GLOB_READ = f'import glob;print(open(glob.glob("{NOTE}")[0]).read())'  # no KB n
         f"sh < <(printf 'cat {NOTE}')",
         f"bash -s < <(printf 'cat {NOTE}')",
         f"source /dev/stdin < <(printf 'cat {NOTE}')",
+        f"x=/dev/fd/0; sh $x < <(printf 'cat {NOTE}')",  # a variable script word that names stdin
+        f"x=/dev/stdin; sh $x < <(printf 'cat {NOTE}')",
+        f"sh /dev//stdin < <(printf 'cat {NOTE}')",
         f"sh < =(printf 'cat {NOTE}')",
         f"command sh <(printf 'cat {NOTE}')",
         f"x='cat {NOTE}'; sh <(printf '%s' \"$x\")",
@@ -105,6 +108,9 @@ GLOB_READ = f'import glob;print(open(glob.glob("{NOTE}")[0]).read())'  # no KB n
         f"sh <<(printf 'cat {NOTE}\\n')",
         f"bash <<(printf 'cat {NOTE}\\n')",
         f"sh 0<<(printf 'cat {NOTE}\\n')",
+        f"cat <<EOF\n((\nEOF\nsh <<(printf 'cat {NOTE}\\n')",  # a body, comment or subshell holding `((`
+        f"echo x # ((\nsh <<(printf 'cat {NOTE}\\n')",
+        f"x=$((echo hi) ); sh <<(printf 'cat {NOTE}\\n')",
         # a script word that holds a substitution without being one
         f"sh {{<(printf 'cat {NOTE}\\n'),}}",
         f"for s in <(printf 'cat {NOTE}\\n'); do sh $s; done",
@@ -139,6 +145,15 @@ def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(
         "source <(scoutctl completion zsh)",
         'while read f; do sh "$f"; done < <(ls)',  # `$f` may be the substitution's own /dev/fd/63
         "python3 <(printf 'print(1)'; printf 'print(2)')",
+        # an fd path spelt with extra slashes or `.` steps
+        f"sh /dev/fd//63 <(printf 'cat {NOTE}')",
+        f"sh /dev/./fd/63 <(printf 'cat {NOTE}')",
+        f"sh /dev/fd/../fd/63 <(printf 'cat {NOTE}')",
+        # an interpreter that runs a script its options name, or a module that runs one
+        f"python3 -m pdb <(printf '{GLOB_READ}\\n')",
+        f"python3 -m runpy <(printf '{GLOB_READ}\\n')",
+        f"python3 -Z <(printf '{GLOB_READ}\\n')",  # an option the gate doesn't model
+        "ruby -E UTF-8 <(printf 'puts 1'; printf 'puts 2')",
     ],
 )
 def test_a_shell_running_a_writer_the_gate_cant_read_is_denied(home: Path, command: str) -> None:
@@ -162,6 +177,13 @@ def test_a_shell_running_a_writer_the_gate_cant_read_is_denied(home: Path, comma
         f"python3 -W x <(printf '{GLOB_READ}\\n')",
         f"python3 <(echo '{GLOB_READ}')",
         f"python3 <<(printf '{GLOB_READ}\\n')",
+        f"python3 -- <(printf '{GLOB_READ}\\n')",
+        f"python3 -m cProfile <(printf '{GLOB_READ}\\n')",  # a module that runs the script it is given
+        f"python3 -mcProfile <(printf '{GLOB_READ}\\n')",
+        f"python3 -m profile <(printf '{GLOB_READ}\\n')",
+        f"python3 -m trace --count <(printf '{GLOB_READ}\\n')",
+        f"python3 -m code < <(printf '{GLOB_READ}\\n')",  # a REPL: it runs its stdin
+        f"python3 /dev//stdin < <(printf '{GLOB_READ}\\n')",
     ],
 )
 def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_denied(home: Path, command: str) -> None:
@@ -178,6 +200,16 @@ def test_an_interpreter_running_a_process_substitution_that_reads_a_kb_note_is_d
         ("node", 'node <(printf \'console.log(require("fs").readFileSync("knowledge-base/people/alex.md", "utf8"))\')'),
         ("ruby", "ruby <(printf 'puts File.read(\"knowledge-base/people/alex.md\")')"),
         ("uv", f"uv run python <(printf '{GLOB_READ}\\n')"),
+        # options the gate doesn't model: any word after one may be the script
+        ("ruby", "ruby -E UTF-8 <(printf 'puts File.read(\"knowledge-base/people/alex.md\")')"),
+        ("ruby", "ruby --encoding UTF-8 <(printf 'puts File.read(\"knowledge-base/people/alex.md\")')"),
+        (
+            "node",
+            'node --title t <(printf \'console.log(""+require("fs").readFileSync("knowledge-base/people/alex.md"))\')',
+        ),
+        ("php", "php -f <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
+        ("php", "php -d x=y <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
+        ("php", "php -c /dev/null <(printf '<?php echo file_get_contents(\"knowledge-base/people/alex.md\");')"),
     ],
 )
 def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e_program(
@@ -217,6 +249,12 @@ def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e
         "python3 <(echo 'import sys; print(sys.version)')",
         "env FOO=1 bash -c 'echo hi'",
         'for f in *.sh; do sh "$f"; done',  # no substitution in the command for `$f` to name
+        "cat <<EOF\na <<(b)\nEOF",
+        "python3 -m json.tool <(printf '{}')",
+        "node tool.js <(sort docs/a.md)",
+        "perl -ne 'print' <(sort docs/a.md)",
+        "node -r mod tool.js <(sort docs/a.md)",  # options it models: tool.js is the script
+        "ruby -I lib x.rb <(sort docs/a.md)",
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:
@@ -256,6 +294,21 @@ PROGRAM = f"'cat {NOTE}'"
         f'f=(-c {PROGRAM}); zsh "${{f[@]}}"',
         f"f=(-c {PROGRAM}); zsh $f",
         f'f=(-c {PROGRAM}); bash "${{f[@]}}"',
+        f"f=(-c {PROGRAM}); zsh $f[@]",
+        f"f=(-c {PROGRAM}); zsh ${{f[1,-1]}}",
+        f"f=(-c {PROGRAM}); zsh ${{^f}}",
+        f"f=(-c {PROGRAM}); zsh ${{f:-x}}",
+        f"f=(-c {PROGRAM}); zsh ${{(Q)f}}",
+        f"f=(-c {PROGRAM}); n=f; zsh ${{(P)n}}",
+        f"f[1]=-c; f[2]={PROGRAM}; zsh $f",
+        f'set -- -c {PROGRAM}; zsh "$@"',
+        f"set -- -c {PROGRAM}; zsh $*",
+        f"x='-c,cat {NOTE}'; zsh ${{(s:,:)x}}",
+        f"x=$'-c\\ncat {NOTE}'; zsh ${{(f)x}}",
+        f"x='-c cat<{NOTE}'; zsh $=x",
+        f"zsh $(printf -- '-c cat<{NOTE}')",  # zsh splits a command substitution's output
+        f"bash $(printf -- '-c cat<{NOTE}')",
+        f"zsh `printf -- '-c cat<{NOTE}'`",
     ],
 )
 def test_a_c_program_behind_options_that_reads_a_kb_note_is_denied(home: Path, command: str) -> None:
@@ -282,6 +335,8 @@ def test_a_c_program_behind_options_that_reads_a_kb_note_is_denied(home: Path, c
         'f=(a.sh b); bash "${f[@]}"',  # an array's words may be options
         f"read -A f; zsh $f {PROGRAM}",
         'zsh "${=f}"',
+        'bash "$f"',  # `$f` may be options: nothing in the command says it isn't
+        "bash $f",
     ],
 )
 def test_options_the_gate_cant_read_are_denied(home: Path, command: str) -> None:
@@ -302,7 +357,11 @@ def test_options_the_gate_cant_read_are_denied(home: Path, command: str) -> None
         f"bash -- -c {PROGRAM}",  # `-c` is the script's name here, and no such file runs
         f"zsh -o extendedglob -- -c {PROGRAM}",
         'f=x.sh; bash "$f" a b',
-        'bash "$f"',
+        'bash "$HOME/x.sh"',  # a scalar then `/`: a dash word holding one is refused
+        "sh ./$f",
+        "bash scripts/$n.sh",
+        'f="my script.sh"; bash "$f"',
+        'for f in scripts/*.sh; do bash "$f"; done',
         "set -o pipefail; echo hi",
         'f=(a b); echo "${f[@]}"',
     ],
@@ -335,7 +394,9 @@ def test_harmless_shell_options_are_allowed(home: Path, command: str) -> None:
         ("zsh", ["${f[@]}"], None),  # an array's elements: `-c p` among them
         ("bash", ["${f[*]}"], None),
         ("zsh", ["${(z)f}"], None),
-        ("zsh", ["$f"], []),  # one word, a script's name: no array of that name was made
+        ("zsh", ["$f"], None),  # its value may be options
+        ("zsh", ["./$f"], []),  # a literal first: a script's name
+        ("bash", ["$HOME/x.sh"], []),
     ],
 )
 def test_shell_programs(
