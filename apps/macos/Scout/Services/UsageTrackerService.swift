@@ -50,7 +50,19 @@ final class UsageTrackerService: ObservableObject {
         }
     }
 
+    /// The engine moves the tracker to `usage-tracker.1.jsonl` when it reaches its size cap
+    /// (`scout/log_retention.py`, #939) and starts a new one, so the older copy is read first:
+    /// right after a move the live file holds almost nothing.
+    nonisolated static func rotatedURL(_ url: URL) -> URL {
+        let stem = url.deletingPathExtension().lastPathComponent
+        return url.deletingLastPathComponent().appendingPathComponent("\(stem).1.\(url.pathExtension)")
+    }
+
     nonisolated private func parseFile(_ url: URL) -> [UsageEntry] {
+        parseOne(Self.rotatedURL(url)) + parseOne(url)
+    }
+
+    nonisolated private func parseOne(_ url: URL) -> [UsageEntry] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { dec in
