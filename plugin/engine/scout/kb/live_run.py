@@ -1861,6 +1861,53 @@ def _zsh_numbers(command: str) -> str:
     return "".join([*out, command[at:]])
 
 
+# zsh's `repeat N`, where a command may start: at the start, after an operator, a `(`, `{`, `)` (a case pattern's) or
+# a backquote, or after a word that starts a command (`then repeat …`, `! repeat …`, `time repeat …`).
+_REPEAT_WORD = re.compile(r"(?<![^\s;&|(){}`])repeat(?=[ \t])")
+_BEFORE_COMMAND = _RESERVED | {"nocorrect", "always", "repeat"}
+
+
+def _zsh_repeats(command: str) -> str:
+    """``command`` with each zsh ``repeat N`` followed by a separator: ``repeat N do sh; done`` is read as ``repeat
+    N; do sh; done``, ``repeat N { sh; }`` as ``repeat N; { sh; }`` and ``repeat N sh`` as ``repeat N; sh`` (all
+    the same to zsh, whose parser skips separators after the count). The body's first command is then a segment of
+    its own, a loop body's like ``while true; do sh``'s, so it reads what is piped into the loop (``printf 'cat x' |
+    repeat 1 do sh; done`` runs ``cat x``). The count stays where it is, judged as before."""
+    if "repeat" not in command:
+        return command
+    masked = _mask_quoted(command)
+    out: list[str] = []
+    at = 0
+    for m in _REPEAT_WORD.finditer(masked):
+        if m.start() < at:
+            continue  # inside a count already passed
+        before = masked[: m.start()].rstrip(" \t")
+        previous = re.split(r"[\s;&|(){}`]", before)[-1] if before else ""
+        if before and before[-1] not in ";&|(){}`\n" and previous not in _BEFORE_COMMAND and len(before) != at:
+            continue  # an argument (`echo repeat 1 x`), not a body (`repeat 1 repeat 2 x`: a `;` went after the 1)
+        i = m.end()
+        while i < len(masked) and masked[i] in " \t":
+            i += 1
+        start = i
+        while i < len(masked) and masked[i] not in " \t\n;&|<>)":  # the count: one word, `$((n))` and `${n}` whole
+            if masked.startswith(("$(", "${"), i):
+                i = _closing(masked, i + 1)
+            elif masked[i] == "`":
+                close = masked.find("`", i + 1)
+                i = len(masked) if close < 0 else close + 1
+            elif masked[i] == "\\":
+                i += 2
+            else:
+                i += 1
+        i = min(i, len(masked))
+        rest = masked[i:].lstrip(" \t")
+        if i == start or not rest or rest[0] in ";&|<>)\n":
+            continue  # no count, or a separator (or the end) after it already
+        out += [command[at:i], ";"]
+        at = i
+    return "".join([*out, command[at:]])
+
+
 _KSH_OPERATORS = ("@", "!", "+", "*", "?")
 
 
@@ -10914,7 +10961,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         _STATE["bodies"].extend(bodies)
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
     # cat), then the line continuations, as zsh's lexer reads them.
-    command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
+    command = _zsh_repeats(_strip_comments(_ansi_c(command)).replace("\\\n", " "))
     _scan_functions(command)
     if _KB_READ is not None:
         command = _zsh_groups(_zsh_numbers(command))
