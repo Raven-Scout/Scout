@@ -177,13 +177,26 @@ def constructs(body: str) -> Iterator[tuple[int, int, str]]:
         yield (*f.raw(a, b), kind)
 
 
+# The options the app's note reader renders with (apps/macos/Scout/KnowledgeBase/Web/kb-reader.js, ``markdownit``
+# and ``md.linkify.set``): markdown-it's default preset, so tables and strikethrough too, raw HTML and bare
+# links. Change both together; tests/unit/test_delegate_markup.py checks they match.
+READER_OPTIONS: dict[str, bool] = {"html": True, "linkify": True, "typographer": False, "breaks": False}
+READER_LINKIFY: dict[str, bool] = {"fuzzyLink": False, "fuzzyEmail": False}
+
+
 def _parse(body: str) -> list[Any]:
-    """``body``'s CommonMark block tokens (markdown-it-py). A note this can't parse is refused whole."""
+    """``body``'s block tokens as the app's reader parses it (:data:`READER_OPTIONS`; markdown-it-py with
+    linkify-it-py). A note this can't parse is refused whole."""
     try:
+        import linkify_it  # noqa: F401 - markdown-it's linkify needs it
         from markdown_it import MarkdownIt
     except ImportError as e:
         raise MarkupError("the note's structure can't be read here, so no edit to it can be checked") from e
-    return list(MarkdownIt("commonmark").parse(body))
+    md = MarkdownIt("js-default", dict(READER_OPTIONS))
+    if md.linkify is None:  # pragma: no cover - set whenever linkify-it-py imports
+        raise MarkupError("the note's structure can't be read here, so no edit to it can be checked")
+    md.linkify.set({"fuzzy_link": READER_LINKIFY["fuzzyLink"], "fuzzy_email": READER_LINKIFY["fuzzyEmail"]})
+    return list(md.parse(body))
 
 
 # Inline tokens that are the note's own words: an edit may add, remove or join them freely.
@@ -193,9 +206,11 @@ _VERBATIM = frozenset({"fence", "code_block", "html_block"})
 
 
 def _structure(body: str, folded: bool) -> list[tuple[Any, ...]]:
-    """The CommonMark structure of ``body`` (raw, or folded one character at a time): each block token's type,
-    tag, nesting, markup and info, the raw position its first line starts at, the markup of its inline content (a code
-    span, emphasis, a link and its target, an image, inline HTML; never plain text or a line break) and, for a
+    """The structure of ``body`` (raw, or folded one character at a time) as the app's reader parses it: each
+    block token's type, tag, nesting, markup, info and whether it is hidden (a tight list's paragraph), the raw
+    position its first line starts at, the markup of its inline content (a code
+    span, emphasis, strikethrough, a link and its target, a bare link, an image, inline HTML; never plain text
+    or a line break) and, for a
     code or HTML block, its text."""
     f = _Folded(body)
     text = f.text if folded else _LONE_CR.sub("\n", body)
@@ -220,7 +235,7 @@ def _structure(body: str, folded: bool) -> list[tuple[Any, ...]]:
             if c.type not in _PLAIN_INLINE
         )
         verbatim = tok.content if tok.type in _VERBATIM else None
-        out.append((tok.type, tok.tag, tok.nesting, tok.markup, tok.info, start, inline, verbatim))
+        out.append((tok.type, tok.tag, tok.nesting, tok.markup, tok.info, tok.hidden, start, inline, verbatim))
     return out
 
 
@@ -294,9 +309,11 @@ def _constructs(body: str) -> Iterator[tuple[int, int, str]]:
                 depth += {"(": 1, ")": -1}.get(body[at], 0)
                 at += 1
             yield a, at if depth == 0 else line_end, kind
-        elif kind == "url":  # to the next space: the app's reader links a bare address
+        elif kind == "url":  # the app's reader links a bare address up to the next space
+            # With the character before it and the space after it: either one decides where the link starts or
+            # ends, so an edit there would disable or redirect the owner's link (#1043 B4).
             stop = _SPACE.search(body, b, min(line(a, b)[1], b + _MAX_TARGET))
-            yield a, (stop.start() if stop else line(a, b)[1]), kind
+            yield max(a - 1, 0), (stop.end() if stop else line(a, b)[1]), kind
         elif kind == "html":
             k = bisect.bisect_left(angles, b)
             yield a, (angles[k] + 1 if k < len(angles) else end), kind
@@ -369,12 +386,19 @@ def check_edits(text: str, body_start: int, edits: Sequence[tuple[int, int, str]
         return p + sum(size - (b - a) for a, b, size, _n in ordered if b - body_start <= p)
 
     for folded in (False, True):  # what a renderer reads, and what the folded tokens above read
-        before = [(*t[:5], t[5] if t[5] is None else moved(t[5]), *t[6:]) for t in _structure(body, folded)]
+        if folded and _plain_fold(body) and _plain_fold(after):
+            break  # folding changes neither: the folded structure is the raw one
+        before = [(*t[:6], t[6] if t[6] is None else moved(t[6]), *t[7:]) for t in _structure(body, folded)]
         if _structure(after, folded) != before:
             raise MarkupError(
-                "the edits would change the note's structure (a paragraph, list, heading, code or HTML block, "
-                "emphasis, a code span or a link); edit plain text only"
+                "the edits would change the note's structure (a paragraph, list, table, heading, code or HTML "
+                "block, emphasis, strikethrough, a code span or a link); edit plain text only"
             )
+
+
+def _plain_fold(text: str) -> bool:
+    """Whether folding leaves ``text`` as it is (bar lone CRs), so its folded structure is its raw one."""
+    return _Folded(text).text == _LONE_CR.sub("\n", text)
 
 
 def _escaped(text: str, at: int) -> bool:

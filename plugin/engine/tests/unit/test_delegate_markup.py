@@ -397,9 +397,77 @@ def test_a_markdown_parser_that_will_not_import_refuses_every_edit(monkeypatch: 
     assert "can't be read" in e.value.message
 
 
+def test_a_linkify_that_will_not_import_refuses_every_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "linkify_it", None)
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits("plain words here\n", [{"old": "plain", "new": "simple"}], REL)
+    assert "can't be read" in e.value.message
+
+
 def test_too_many_tokens_refuses_every_edit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(markup, "MAX_TOKENS", 3)
     with pytest.raises(RepoSyncError) as e:  # four tokens
         dr.apply_note_edits("head words\n[[a]] [[b]]\n", [{"old": "head words", "new": "h"}], REL)
     assert "more than 3 markup tokens" in e.value.message
     dr.apply_note_edits("head words\n[[a]]\n", [{"old": "head words", "new": "h"}], REL)
+
+
+# ----- round 5 (#1043 review of afe65f3b) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("note", "edits"),
+    [
+        # B4: the space after a bare link, or the character before it, decides where the link ends or starts.
+        ("Docs at https://owner.example now.\n", [(" now", ".evil.example now")]),
+        ("Docs at https://owner.example now.\n", [(" now", "/redirect?to=evil now")]),
+        ("Docs at www.owner.example now.\n", [(" now", ".evil now")]),
+        ("Docs at https://owner.example now.\n", [("at ", "at")]),
+        # B5: the reader's tables and strikethrough.
+        ("Name | Role\nAlice\n", [("Name | Role\nAlice", "Name | Role\n--- | ---\nAlice")]),
+        ("| a | b |\n|---|---|\n| 1 | 2 |\n", [("|---|---|", "| x | y |")]),
+        ("Keep owner text here.\n", [("Keep ", "Keep ~~"), (" here.", "~~ here.")]),
+        # A tight list made loose.
+        ("- alpha\n- beta\n", [("alpha", "alpha\n")]),
+    ],
+)
+def test_r5_an_edit_can_not_change_what_the_reader_renders(note: str, edits: list[tuple[str, str]]) -> None:
+    with pytest.raises(RepoSyncError):
+        dr.apply_note_edits(note, [{"old": o, "new": n} for o, n in edits], REL)
+
+
+def test_r5_plain_edits_beside_a_bare_link_and_a_table_pass() -> None:
+    dr.apply_note_edits("Docs at https://owner.example now, then more.\n", [{"old": "then", "new": "and"}], REL)
+    table = "intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+    dr.apply_note_edits(table, [{"old": "intro", "new": "Intro"}], REL)
+
+
+def test_r5_a_bare_links_target_is_part_of_the_structure() -> None:
+    """Beside the address's region, the structure compares the reader's bare links by their targets."""
+    a = markup._structure("see https://owner.example now\n", False)
+    b = markup._structure("see https://owner.example.evil.example now\n", False)
+    assert "https://owner.example" in repr(a) and a != b
+
+
+def test_the_engine_parses_notes_with_the_readers_options() -> None:
+    """scout.delegate_markup checks an edit against the note as the app's reader renders it: the options must
+    match kb-reader.js's ``markdownit({...})`` and ``md.linkify.set({...})``."""
+    import json
+    import re
+    from pathlib import Path
+
+    js = Path(__file__).resolve().parents[4] / "apps/macos/Scout/KnowledgeBase/Web/kb-reader.js"
+    if not js.exists():
+        pytest.skip("the app's sources aren't beside the engine here")
+    source = js.read_text(encoding="utf-8")
+
+    def options(call: str) -> dict[str, object]:
+        found = re.search(re.escape(call) + r"\(\{(.*?)\}\)", source, re.S)
+        assert found is not None, call
+        pairs = re.findall(r"(\w+)\s*:\s*(\w+)", found.group(1))
+        return {k: json.loads(v) for k, v in pairs}
+
+    assert options("window.markdownit") == markup.READER_OPTIONS
+    assert options("md.linkify.set") == markup.READER_LINKIFY
