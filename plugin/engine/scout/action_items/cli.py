@@ -1201,7 +1201,9 @@ def cli_precommit(
     """Run every pre-commit check on today's action items, in order, and list what passed and failed.
 
     In order: tags (every task line has a [#TAG], none on two open tasks),
-    checked-rows (checked rows only in ✅ Recently Completed), check-continuity,
+    checked-rows (checked rows only in ✅ Recently Completed), layout (the fixed
+    sections in order, 🪵 Run notes last with at most 3 runs), parents (an open
+    parent has two or more open children, no Action:), check-continuity,
     check-review-requests, check-tier-ceiling, check-demotion, check-titles,
     check-linear-delta (Linear connected) and check-red-polls (Slack connected),
     both skipped on a weekend-briefing, and check-size (a warning). A failing

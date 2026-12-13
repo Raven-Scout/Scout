@@ -7,7 +7,9 @@ order, and prints one pass/fail list, so the phase says "run it and fix what it 
 
 The ``check-*`` commands are called in-process, through their own CLI functions, so their
 findings, fix instructions and exit codes are exactly what they print alone. The two greps are
-implemented here (:func:`tag_problems`, :func:`checked_row_problems`).
+implemented here (:func:`tag_problems`, :func:`checked_row_problems`), and so are two format rules
+the phase used to spell out for the model to keep by hand (:func:`layout_problems`,
+:func:`parent_problems`).
 
 Exit codes: 0 = every check passed (or does not apply), 1 = at least one failed (fix what it
 names and run this again), 2 = none failed, but a check warned or could not run (add the
@@ -40,6 +42,23 @@ _DONE_LINE = re.compile(r"^\s*- \[[xX]\]")
 _H2 = re.compile(r"^##\s+(.*)")
 _KEPT = "kept intentionally"
 _CANNOT = re.compile(r"cannot check — (.*)$")
+_RUN_ENTRY = re.compile(r"^- \*\*\d{4}-\d{2}-\d{2}\b")  # `- **YYYY-MM-DD HH:MM tz** (mode) — …`
+_PARENT = re.compile(r"^\s+- Parent:\s*\[?#([A-Z0-9]{2,8})\b")
+_ACTION = re.compile(r"^\s+- Action:")
+
+# *Action Items File Format*: the fixed sections by their leading emoji, in order. 🪵 Run notes is last.
+SECTION_ORDER: tuple[tuple[str, str], ...] = (
+    ("💡", "💡 Today's Focus"),
+    ("🔴", "🔴 Urgent"),
+    ("🟡", "🟡 To Do"),
+    ("🟢", "🟢 Watching"),
+    ("🅿", "🅿️ Parked"),
+    ("📅", "📅 Meetings"),
+    ("✅", "✅ Recently Completed"),
+    ("📋", "📋 Scout Digest"),
+    ("🪵", "🪵 Run notes"),
+)
+RUN_NOTES_KEEP = 3
 _SNIPPET = 80
 
 
@@ -188,6 +207,71 @@ def checked_row_problems(lines: Sequence[str]) -> list[str]:
     return problems
 
 
+def layout_problems(lines: Sequence[str]) -> list[str]:
+    """*Action Items File Format*: the fixed sections in order, each once, and 🪵 Run notes last with at
+    most :data:`RUN_NOTES_KEEP` runs. Sections the order doesn't name (🐾 Personal, 📥 Inbox, …) are free."""
+    problems: list[str] = []
+    headings = [(n, m.group(1).strip()) for n, line in enumerate(lines, start=1) if (m := _H2.match(line))]
+    seen: dict[int, int] = {}
+    last_rank, last_name = -1, ""
+    for number, heading in headings:
+        rank = next((i for i, (mark, _) in enumerate(SECTION_ORDER) if heading.startswith(mark)), None)
+        if rank is None:
+            continue
+        name = SECTION_ORDER[rank][1]
+        if rank in seen:
+            problems.append(f"line {number}: a second ## {name} section (the first is on line {seen[rank]})")
+            continue
+        seen[rank] = number
+        if rank < last_rank:
+            problems.append(f"line {number}: ## {name} comes after ## {last_name}")
+        else:
+            last_rank, last_name = rank, name
+    notes = seen.get(len(SECTION_ORDER) - 1)
+    if notes is None:
+        problems.append("no ## 🪵 Run notes & connector availability section")
+        return problems
+    after = [(n, h) for n, h in headings if n > notes]
+    if after:
+        problems.append(f"## 🪵 Run notes is not the last section: ## {after[0][1]} follows it")
+    end = after[0][0] - 1 if after else len(lines)
+    runs = sum(bool(_RUN_ENTRY.match(line)) for line in lines[notes:end])
+    if runs > RUN_NOTES_KEEP:
+        problems.append(f"## 🪵 Run notes holds {runs} runs; keep the newest {RUN_NOTES_KEEP}")
+    return problems
+
+
+def parent_problems(*files: Sequence[str]) -> list[str]:
+    """*Board Fields*: an open parent has two or more open children (across the daily file and the
+    backlog), and never an ``Action:``. A task is a parent when another task names it in ``- Parent:``."""
+    open_tags: set[str] = set()
+    with_action: set[str] = set()
+    named: set[str] = set()
+    open_children: Counter[str] = Counter()
+    for lines in files:
+        tag, is_open = None, False
+        for line in lines:
+            if _TASK_LINE.match(line) and not line[0].isspace():
+                tag, is_open = _tag_of(line), bool(_OPEN_LINE.match(line))
+                if tag and is_open:
+                    open_tags.add(tag)
+            elif line and not line[0].isspace():
+                tag = None
+            elif tag and (match := _PARENT.match(line)):
+                named.add(match.group(1))
+                open_children[match.group(1)] += is_open
+            elif tag and is_open and _ACTION.match(line):
+                with_action.add(tag)
+    problems = []
+    for parent in sorted(named & open_tags):
+        n = open_children[parent]
+        if n < 2:
+            problems.append(f"[#{parent}] is an open parent with {n} open child task{'s' if n != 1 else ''}")
+        if parent in with_action:
+            problems.append(f"[#{parent}] is a parent and carries `Action:`")
+    return problems
+
+
 def _daily(ctx: Context) -> list[str]:
     """Today's daily file with fenced lines blanked, so a finding's line number is the file's."""
     from scout import paths
@@ -237,6 +321,39 @@ def _run_checked_rows(ctx: Context) -> tuple[int, str]:
     )
 
 
+def _run_layout(ctx: Context) -> tuple[int, str]:
+    problems = layout_problems(_daily(ctx))
+    if not problems:
+        return 0, "layout: sections in order, 🪵 Run notes last\n"
+    body = "".join(f"  {p}\n" for p in problems)
+    order = " · ".join(name for _, name in SECTION_ORDER)
+    return 1, (
+        f"layout: {len(problems)} problem{'s' if len(problems) != 1 else ''} with the file's sections:\n{body}"
+        f"The order is {order} (other sections may sit between them). Merge a section that appears twice, move "
+        f"🪵 Run notes to the bottom with this run's entry first, and keep its newest {RUN_NOTES_KEEP} runs. "
+        "Then run this again.\n"
+    )
+
+
+def _run_parents(ctx: Context) -> tuple[int, str]:
+    from scout import paths
+
+    backlog = paths.action_items_dir(ctx.data_dir) / "backlog.md"
+    files = [_daily(ctx)]
+    if backlog.is_file():
+        files.append(backlog.read_text(encoding="utf-8").splitlines())
+    problems = parent_problems(*files)
+    if not problems:
+        return 0, "parents: every open parent has two or more open children\n"
+    body = "".join(f"  {p}\n" for p in problems)
+    return 1, (
+        f"parents: {len(problems)} problem{'s' if len(problems) != 1 else ''} with parent tasks:\n{body}"
+        "With one open child left, promote it (drop its `Parent:`) and close the parent; with none, close the "
+        "parent. Closing ticks it into ✅ Recently Completed with its children as the evidence. A parent never "
+        "carries `Action:`. Then run this again.\n"
+    )
+
+
 # ----- the check-* commands, called in-process -------------------------------
 
 
@@ -269,6 +386,8 @@ CHECKS: tuple[CheckSpec, ...] = (
     CheckSpec(
         "checked-rows", "Leave-State Compose Gate (close-outs)", "checked-row check could not run", _run_checked_rows
     ),
+    CheckSpec("layout", "Action Items File Format", "layout check could not run", _run_layout),
+    CheckSpec("parents", "Board Fields: Parent", "parent check could not run", _run_parents),
     # 2. Which tasks exist: nothing open yesterday may vanish, no pre-fetched review request may be missing.
     CheckSpec(
         "continuity",

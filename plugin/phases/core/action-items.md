@@ -23,7 +23,7 @@ Before building the list, read the mistake audit with `scripts/scoutctl kb read 
 2. If still unresolved and >24h old, surface it today. When {{USER_NAME}} has to act, make it a **🔴** item: "**Still blocked:** [pattern] — [what {{USER_NAME}} needs to do]". An approved governance change still waiting to be applied is Scout's own move: the next dreaming run applies it (`phases/modes/feedback-processing.md`, Steps 1d and 1e), so it is a 🟢 Watching item until then. A governance change still waiting for {{USER_NAME}}'s OK is not a blocker: it waits in the Changes tab, and the wrap already said so.
 3. If stuck 48h+, call it out explicitly in the run summary/notification so it isn't lost.
 
-This makes the mistake audit an active tracker, not a passive log — {{USER_NAME}} expects every run type (not just dreaming) to keep pushing critical blocks toward resolution. Track specifically: unresolved setup/integration tasks, open questions awaiting {{USER_NAME}}'s answer, and approved governance changes not yet applied.
+This makes the mistake audit an active tracker, not a passive log: every run pushes these blocks toward resolution.
 
 ## Pre-Commit Checks: One Command
 
@@ -33,7 +33,7 @@ Before committing a briefing or consolidation, run:
 scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}
 ```
 
-It runs every mechanical check on today's file, in order, and prints one line per check with a failing check's findings and fixes under it: `tags`, `checked-rows`, `continuity`, `review-requests`, `tier-ceiling`, `demotion`, `titles`, `linear-delta` and `red-polls` (when those connectors are set up; never on a `weekend-briefing`), and `size`. The rules below say what each enforces and decide how to fix what it names.
+It runs every mechanical check on today's file, in order, and prints one line per check with a failing check's findings and fixes under it: `tags`, `checked-rows`, `layout`, `parents`, `continuity`, `review-requests`, `tier-ceiling`, `demotion`, `titles`, `linear-delta` and `red-polls` (when those connectors are set up; never on a `weekend-briefing`), and `size`. The rules below say what each enforces and decide how to fix what it names.
 
 - **Exit 0:** commit.
 - **Exit 1:** fix each `FAIL` as its lines say, then run it again until none is left.
@@ -96,84 +96,63 @@ This is demotion within view: the task keeps its row and its `[#TAG]`, so the co
 
 ## Action Items File Format
 
-Create `action-items/action-items-YYYY-MM-DD.md` using today's date. Include:
+Create `action-items/action-items-YYYY-MM-DD.md` with today's date. Its fixed sections, in this order (others, such as 🐾 Personal, 📥 Inbox and 🧹 Loose ends, sit between them):
 
 ```markdown
 # Action Items — YYYY-MM-DD
 
+## 💡 Today's Focus            (≤ 5 bullets: Continuity Analysis)
 ## 🔴 Urgent
 
-- [ ] [#XXXX] **[Short natural imperative title, ≤ 80 chars — no ids/status/emoji/dates]** — [due/waiting-on, specific not vague] · → [[<project, topic or source note>]]
+- [ ] [#XXXX] **[Short natural imperative title, ≤ 80 chars]** — [next step, specific not vague] · due YYYY-MM-DD · → [[<project, topic or source note>]]
   - [Optional: the one blocker, or {{USER_NAME}}'s comment thread]
 
 ## 🟡 To Do
+## 🟢 Watching                 (due within 14 days; the rest is in the backlog)
 
-- [ ] [#XXXX] **[Item title]** — [one-line status] · → [[<note>]]
+- [ ] [#XXXX] **[Title]** — waiting on <who> since <date> · → [[<note>]]
 
-## 🟢 Watching
+## 🅿️ Parked                   (until `fit` moves it to the backlog)
+## 📅 Meetings
+## ✅ Recently Completed       (3 days, then the line is dropped; git keeps it)
 
-- [ ] [#XXXX] **[Item title]** — [what you're tracking] · → [[<note>]]
-
-## ✅ Done
-
-- [x] [#XXXX] **[Item title]** — [What was completed and how]
-  - Evidence: [Link to message, PR, calendar change, or other proof]
+- [x] [#XXXX] **[Title]** — [what was completed and how]
+  - Evidence: [link to the message, PR, calendar change or other proof]
   - Completed: [date/time]
 
-## Carryover
-
-Items carried forward from previous days that are still open.
-
-- [ ] [#XXXX] **[Item title]** — [one-line status since last check] · → [[<note>]]
-
+## 📋 Scout Digest — YYYY-MM-DD (HH:MM)   (Scout Digest, below)
 ## 🪵 Run notes & connector availability
-
-_Always the LAST section of the file — run metadata is a footer for review, never a hero block at the top. First-paint should be 🔴 Urgent, not run narrative. Append newest entry first; keep only the last 3 runs (older entries roll off)._
 
 - **YYYY-MM-DD HH:MM [timezone]** ([mode]) — X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
 ```
 
-An open item's sources, evidence, quotes and history go in its note, `action-items/context/<TAG>.md` (see **Item line format**), never in prose sub-bullets. Machine lines (plan markers, `- Refs:`) still go under the item.
+🪵 Run notes is a footer for review, so the file opens on 🔴 Urgent: always the last section, this run's entry first (one line, ≤ 300 chars), the last 3 runs only. The `layout` check (*Pre-Commit Checks*) names a section out of order or written twice, and a 🪵 Run notes section that is missing, not last, or over 3 runs.
 
 All action items files must include `[[wikilinks]]` to any KB files referenced by action items.
 
 ### Hard Rule — Daily-File Completeness Invariant
 
-`action-items/action-items-YYYY-MM-DD.md` must contain the **full carried-forward item list from the moment it exists**. Companion surfaces (scout-app, the TUI) render the daily file as the complete truth — a stub makes every open item invisible until the next full rewrite.
+`action-items/action-items-YYYY-MM-DD.md` must contain the **full carried-forward item list from the moment it exists**. The apps render it as the complete truth, so a stub hides every open item.
 
 - If today's file does not exist when your session starts, run the deterministic backstop FIRST, then edit on top of the complete file:
   ```bash
   scripts/scoutctl action-items materialize
   ```
-  It copies the most recent prior daily file (up to 7 days back) verbatim under a fresh date header and a provisional banner — minus any items it auto-archived as stale (see *Stale Items Auto-Archive* below), which the banner names. Idempotent — a no-op when today's file exists. The runner preambles already call it before every session; this in-session call covers sessions launched outside the runners.
+  It copies the most recent prior daily file (up to 7 days back) verbatim under today's date and a provisional banner, minus the items it auto-archived as stale (*Stale Items Auto-Archive*), which the banner names. It does nothing when today's file exists; the runners already call it before every session.
 - **NEVER write a section that points at a previous day's file in lieu of the items.** "Carry forward in full from yesterday — see that file" is FORBIDDEN, no matter how lightweight your session is. This binds every session type — briefing, consolidation, research, dreaming, and any auxiliary session that happens to be the day's first writer.
 - When you find the mechanical carry-forward banner at the top of today's file, you are the enriching pass: rewrite the header/focus sections for today, reconcile items normally, and remove the banner. Do not treat the banner as a reason to start a fresh file. If the banner reports auto-archived items, carry that count into this run's `🪵 Run notes` entry before removing it.
-- This rule complements the continuity rules below: the count-guard and dropoff audit protect the ledger *across* days; this invariant protects the rendered surface *within* the day.
 
 ### Hard Rule — Every Task Line Has a Stable `[#TAG]`
 
-**Every new task line you write MUST start with a stable `[#TAG]` identifier** — 2–8 uppercase letters/digits with at least one letter (e.g. `[#PLANREV]`, `[#XI7391]`, `[#NTX]`). The tag is the structural identifier scout-app uses to mark tasks done, snooze them, and attach comments — without it, the app falls back to brittle markdown-substring matching that fails on emoji, italics, em-dashes, embedded links, or any non-ASCII drift. Issue #10 of scout-app catalogs the failure modes.
+**Every new task line you write MUST start with a stable `[#TAG]` identifier**: 2–8 uppercase letters/digits with at least one letter (pure numbers like `[#555]` are GitHub refs, not tags), right after the checkbox and before the bold title: `- [ ] [#TAG] **<bold subject>** <body>`. The apps mark tasks done, snooze them and attach comments by this tag; without it they fall back to brittle text matching.
 
 **Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, `scripts/scoutctl action-items new-prefix` prints a random 4-character one; write the line with Edit.
 
-**Canonical task line shape:**
-```
-- [ ] [#TAG] **<bold subject>** <optional body, links, italic context>
-```
-The tag goes **after** the checkbox marker and **before** the bold subject. Exactly that order — the parser keys off the leading position.
-
 **Tag rules:**
-- 2–8 chars, `[A-Z0-9]`, at least one letter. (Pure-numeric like `[#555]` is reserved for GitHub issue refs and is NOT a valid tag.)
-- **Unique within the file** — never give two open tasks the same tag (scout-app's `--by-id` will refuse an ambiguous tag).
 - **Carry-forward keeps the original tag verbatim.** When propagating an item from yesterday into today, copy its `[#TAG]` exactly — do NOT mint a new one. The tag is the task's identity across days.
 - **Carry-forward rewrites the item into the canonical shape.** When carrying an open item into today's file: keep the `[#TAG]` verbatim and preserve every fact, but re-author the line — clean title per the *Clean Title, Prose Body, Refs Block* hard rule below, narrative into the body, all machine refs consolidated into the `- Refs:` sub-bullet, no inline priority emoji. Do NOT preserve legacy formatting for its own sake. This is how the corpus converges; there is no other migration.
 
-**Existing unprefixed lines (legacy carryover):** when you find a task that lacks a `[#TAG]`, give it one on first touch, or run the idempotent one-shot backfill (it leaves already-tagged lines alone):
-```bash
-scripts/scoutctl action-items backfill-prefixes "$DAILY_FILE"
-```
-
-Every `- [ ]`/`- [x]` line MUST carry a `[#TAG]`: the `tags` check (*Pre-Commit Checks*) names each line without one and each tag on two open tasks.
+Every `- [ ]`/`- [x]` line MUST carry a `[#TAG]`, and no two open tasks share one: the `tags` check (*Pre-Commit Checks*) names each line without one and each tag on two open tasks. Give a legacy line its tag on first touch, or run the idempotent `scripts/scoutctl action-items backfill-prefixes "$DAILY_FILE"`.
 
 ### Hard Rule — Clean Title, Prose Body, Refs Block
 
@@ -192,8 +171,6 @@ The **body** (after the ` — ` separator) is short human prose: the next step, 
 The `titles` check (*Pre-Commit Checks*) names each title over 80 characters that is new or changed since the most recent earlier daily file, this run's 5 longest carried 🔴 titles, and a 💡 Today's Focus over 5 bullets or with a bullet over 300 characters. Shorten each named title, keeping its `[#TAG]` and every fact (move them into the body or the note). A rewording restarts the item's stale clock, so leave other carried titles until a run touches the item for a real reason.
 
 **All machine refs go in ONE `- Refs:` sub-bullet** directly under the task line, ` · `-separated: Linear ids, GitHub refs, Slack permalinks, cross-reference hashtags, and entity wikilinks that are pure references (not part of a sentence). Omit the sub-bullet when a task has no refs.
-
-**Priority is expressed only by which section the item lives in** (🔴 Urgent / 🟡 To Do / 🟢 Watching). Do NOT prepend a priority emoji to a task line.
 
 Good vs bad (anonymized):
 
@@ -229,20 +206,13 @@ The app's topic board reads a few machine sub-bullets that a section can't expre
       - Cycle: current
 
 - `Topic:` is the `[#TAG]` of the workstream the task belongs to, described in `action-items/topics.md` (below). Tasks without one stand alone on the board.
-- `Parent:` is the `[#TAG]` of a task that groups several separate actions; the board nests the children under it. Never pack several actions into one task: give each its own task with `Parent:`. A parent exists only while it has two or more open children. With one left, promote that child (drop its `Parent:`) and close the parent; with none left, close it too. Closing means ticking it and moving it to ✅ Recently Completed with its children as the evidence, so the Continuity-Dropoff Audit sees a closure.
+- `Parent:` is the `[#TAG]` of a task that groups several separate actions; the board nests the children under it. Never pack several actions into one task: give each its own task with `Parent:`. A parent exists only while it has two or more open children, and the `parents` check (*Pre-Commit Checks*) names one that hasn't. With one left, promote that child (drop its `Parent:`) and close the parent; with none left, close it too. Closing means ticking it and moving it to ✅ Recently Completed with its children as the evidence, so the Continuity-Dropoff Audit sees a closure.
 - `State:` is written only as `doing` or `blocked`; everything else comes from where the task sits. Write `doing` only with proof of activity on that task itself: a commit or PR update in about the last hour, or its own session visibly working on it. An agent drafting while it works is `doing`; a related session merely running is not. Write `blocked` only for a blocker that is not a task (an outage, a decision outside this board). A task waiting on another task gets `Depends:` instead, and the board derives blocked from it.
 - `Action:` names the next step on a 🔴 Urgent or 🟡 To Do task, 1–3 words ("Merge", "Review + decide", "Answer agent", "Reply to session", "Decide"), when the title doesn't already say it. Never on a parent.
 - `Depends:` lists the tasks this one needs first, each written `#TAG`. The rule is functional, and it is the one rule for PR dependencies (the GitHub cross-check applies it too): a PR whose feature only works once another PR lands, in any repo, depends on it even when it would merge cleanly and does nothing alone (flag, config and chart PRs count). Find that from this PR's body and the other PRs fetched this run.
 - `Session:` is the Claude session working on it: a `claude.ai/code/session_…` link, or a local session's UUID.
 - `Priority:` is the linked Linear issue's priority, 1 urgent … 4 low; omit it for 0 (no priority). `Cycle: current` marks a Linear issue in the active cycle, on tasks someone is working. Omit both without a Linear issue, and rewrite either only when the Linear value actually changed.
 - Carry them forward verbatim with the task, like plan markers. Never fold them into `- Refs:`.
-
-**How the board places a task**, first rule that applies:
-1. A ticked `[x]` task is done.
-2. An active snooze (`snoozed-until` in the future) puts it on hold until that date.
-3. A `Depends:` on a task that is still open makes it blocked. A dependency that is done or gone no longer blocks.
-4. `State: doing` or `State: blocked` applies.
-5. Otherwise the section decides: 🔴 Urgent and 🟡 To Do are {{USER_NAME}}'s move, 🟢 Watching is waiting on someone else, 🅿️ Parked is on hold.
 
 **Topics** live in `action-items/topics.md`, one `##` heading per workstream, so they outlast the daily files:
 
@@ -291,14 +261,13 @@ The daily file holds today's work: 🔴, 🐾 Personal, the side sections, and �
 
 ### Hard Rule — Stale Items Auto-Archive
 
-An open item whose block (the task line plus its indented sub-bullets) has not changed for **60 days** is moved, verbatim, out of the daily file or `action-items/backlog.md` (at most 25 backlog items a day, oldest first) into `action-items/archive/stale-items-YYYY-MM.md`, under a dated heading and with an `_auto-archived YYYY-MM-DD · unchanged since YYYY-MM-DD_` note. `scoutctl action-items materialize` does this when it creates the day's file; nothing is deleted. Moving an item between sections does not count as touching it — only a change to its text does (a comment, a snooze, a status note, a rewrite), and not a change to its dates, times or ages alone. Items snoozed past today are never archived.
+An open item whose block (the task line plus its indented sub-bullets) has not changed for **60 days** moves verbatim, out of the daily file or `action-items/backlog.md`, into `action-items/archive/stale-items-YYYY-MM.md` with an `_auto-archived YYYY-MM-DD · unchanged since YYYY-MM-DD_` note. `scoutctl action-items materialize` does this when it creates the day's file; nothing is deleted. Only a change to an item's text touches it (a comment, a snooze, a status note, a rewrite): not a move between sections, and not a change to its dates, times or ages alone. Items snoozed past today are never archived.
 
 - **Do not re-add an auto-archived item** to keep the list "complete". It left on purpose, and the count-guard and dropoff audit below account for it.
 - **Restore it when it comes back to life.** If this run finds new activity on an archived item (a reply, a PR update, a meeting mention), or {{USER_NAME}} names it, copy its block back from the stale-items file into the right section of today's file, update it with what's new, and remove the `_auto-archived …_` note. The edit restarts its 60-day clock.
-- **Don't refresh text to keep an item alive.** Rewording an item you have no news about defeats the archive. Edit an item only when something about it actually changed.
-- **Age is not a touch.** Never rewrite an item only to update how old or overdue it is, and never add `_re-anchored <date>_` notes: its age follows from its due date. The archive ignores edits that change only dates, times or ages anyway, so they cost a rewrite and keep nothing alive.
+- **Edit an item only when something about it changed.** Rewording one you have no news about defeats the archive. Never rewrite an item only to update how old or overdue it is, and never add `_re-anchored <date>_` notes: its age follows from its due date.
 
-To apply the rule to a file that already exists (e.g. after a manual cleanup), run `scripts/scoutctl action-items archive-stale` (`--dry-run` lists what would move).
+`scripts/scoutctl action-items archive-stale` (`--dry-run` lists what would move) applies the rule to an existing file, e.g. after a manual cleanup.
 
 **Every open carried item MUST be rendered as its own `- [ ]` checkbox row in exactly one section.** Summary lines like "…plus the standing backlog (#A, #B, … etc.) — carried unchanged" are **FORBIDDEN** as a substitute for rendering individual items. An `etc.` that hides open items reads as a drop from {{USER_NAME}}'s perspective even when the IDs technically persist inside the prose string.
 
@@ -367,14 +336,14 @@ cd {{SCOUT_DIR}} && scripts/scoutctl kb query --type task --exclude-status "comp
 
 Each result carries its label; a `[private]` task renders in the daily file as usual (an owner-only surface) and keeps its label into the wrap, where the privacy phase decides which channel may name it.
 
-**Always filter terminal statuses — never query bare `--type task`.** A bare query returns *every* task entity, including ones already finished, so completed work resurfaces on the daily list as if it were still open (the classic regression: a task whose `status` flipped to `completed` weeks ago reappears tomorrow). Pass `--exclude-status "completed,cancelled"` to get the currently-actionable set — task entities use mixed statuses (`open` / `in-progress` / `scheduled` / …), so excluding the terminal ones is more robust than trying to enumerate the live ones. Narrow further with `--domain personal` / `--domain work` when you want a single slice, `--status <s>` for an exact status, and `--deadline-before <ISO-date>` for deadline sweeps.
+**Never query a bare `--type task`:** it returns finished tasks too, and completed work resurfaces as open. Exclude the terminal statuses as above (live ones vary: `open`, `in-progress`, `scheduled`, …). Narrow with `--domain personal|work`, `--status <s>` or `--deadline-before <ISO-date>`.
 
 **`surface_rule` windows are authoritative.** Before rendering any `type: task` entity into the daily file, read its `surface_rule:` block. If `default: do_not_surface` and **no** `windows` entry covers today's date AND **no** `always_visible_if` condition fires, the task is intentionally muted — do not render it, do not flag it stale, do not mention it in the wrap notification. If a window covers today, render at that window's `surface:` priority using its `task:` label override if present. If `always_visible_if` fires, force 🔴, unless the task is past due: then *Past-Due Tasks Step Down* applies. A task with no `surface_rule` falls back to surfacing daily until `status: completed` (back-compat). This stops long-window tasks (multi-week trips, future-dated deadlines) from polluting the daily surface during their idle phases.
 
 For the morning briefing, focus on:
 
 1. **Open personal tasks** — tasks with `domain: personal` and `status: open`. These carry forward into daily action items alongside work tasks.
-2. **Deadline escalation**: any task with a `deadline` field. Write the deadline in its body as `due <date>`; `check-tier-ceiling` holds it to *Deadline-Distance Ceiling* above. Under 7 days out, raise it to 🟡 if it is lower and the next step is {{USER_NAME}}'s. A task waiting on someone else stays in 🟢 until it is under 3 days out, then goes to 🟡 for {{USER_NAME}} to nudge. Past due: *Past-Due Tasks Step Down* applies.
+2. **Deadline escalation**: any task with a `deadline` field. Write the deadline in its body as `due <date>`; the `tier-ceiling` check holds it to *Deadline-Distance Ceiling* above. Under 7 days out, raise it to 🟡 if it is lower and the next step is {{USER_NAME}}'s. A task waiting on someone else stays in 🟢 until it is under 3 days out, then goes to 🟡 for {{USER_NAME}} to nudge. Past due: *Past-Due Tasks Step Down* applies.
 3. **Birthday alerts** — check if any person entity has a `birthday` field matching today's month/day. If so, add a reminder to the action items.
 
 Personal tasks appear in the action items file in a **Personal** section after work items.
@@ -459,7 +428,7 @@ Skip it in weekend briefings and when the user has already planned today.
 - **If code host connected (e.g., GitHub, GitLab):** Did {{USER_NAME}} already submit a PR, merge code, or commit changes related to this? Check recent activity.
 - **Always (regardless of connectors):** Is this the same item phrased differently? Deduplication pass across all candidates.
 
-For each candidate action item, apply every available cross-check from the list above. The number of checks scales with your connected services — a 2-connector setup uses 2 checks, a 5-connector setup uses all 5. Every check that CAN be run MUST be run before an item is written.
+Every check your connectors allow MUST run on each candidate before it is written.
 
 ## Source Equality for Action Items
 
@@ -503,19 +472,13 @@ Run every available cross-check (calendar, issue tracker, messaging, code host, 
 - If not started: write the full context from all sources into the item's note, not just the one that surfaced it
 - Always include source citations showing which connectors confirmed the item — in the note
 
-After reconciliation is complete, refresh the `## 🪵 Run notes & connector availability` block at the **bottom** of the action items file: keep **one line per run** (≤ 300 chars: timestamp, mode, counts, connector availability) for the last 3 runs only. Do not write run metadata at the top of the file.
-
-## Item line format (budget: 50 KB and 80 open tasks, 60 KB hard limit; 500-char lines)
+## Item line format
 
 Each item is **one line of up to 300 characters**, plus **at most one prose sub-bullet** of up to 300 characters (the blocker). Comments, `- Refs:`, board fields and plan markers don't count against it; the 500-character line limit still holds for them:
 
 `- [ ] [#XXXX] **Title** — next step · due YYYY-MM-DD · → [[<project, topic or source note>]]`
 
-A 🟢 Watching line says whom it waits on instead: `— waiting on <who> since <date>`. Tags and other refs go in `- Refs:` (*Clean Title, Prose Body, Refs Block*).
-
 **Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `created`, `updated` (YYYY-MM-DD). Body: what this is and why, current status, what blocks it, the evidence (quotes, timestamps, ticket and PR state), and links to the project, topic and source notes that hold the durable knowledge. When the item gains context, update the note (and its `updated` date), not the daily file. List notes with `scripts/scoutctl kb files --all --glob 'action-items/context/*.md'` and read one with `scripts/scoutctl kb read <path>`, never `ls` or `cat`. Carry-forward never touches the note. **A re-tag renames the note** to the new tag in the same commit (`mv`, naming both paths to `scripts/git-safe-commit.sh`), one of the write protocol's two exceptions to "never rename or move existing files". The `→ [[…]]` slot may point at the note as `→ [[action-items/context/<TAG>|context]]`; it is optional, because the apps find the note by tag. The only exception is machine lines: plan markers, `- Refs:` and the board fields in **Board Fields**, each written only when it adds something.
-
-**Fixed sections, in order:** `## 💡 Today's Focus` (≤ 5) · `## 🔴 Urgent` · `## 🟡 To Do` · `## 🟢 Watching` (due within 14 days; the rest is in the backlog) · `## 🅿️ Parked` (until `fit` moves it to the backlog) · `## 📅 Meetings` · `## ✅ Recently Completed` (3 days, then the line is dropped; git keeps it) · `## 📋 Scout Digest` (see below) · `## 🪵 Run notes & connector availability` (bottom).
 
 **A tier change moves the line.** Never write "Demoted by…", "Re-tiered by…", "Relocated from…" or "From this run…" sections. Git records why.
 

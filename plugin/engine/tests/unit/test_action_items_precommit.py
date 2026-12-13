@@ -31,6 +31,8 @@ from scout.action_items.precommit import (
     CheckSpec,
     checked_row_problems,
     enabled_connectors,
+    layout_problems,
+    parent_problems,
     render,
     run_precommit,
     tag_problems,
@@ -41,6 +43,8 @@ YESTERDAY = "2026-04-14"
 ORDER = [
     "tags",
     "checked-rows",
+    "layout",
+    "parents",
     "continuity",
     "review-requests",
     "tier-ceiling",
@@ -146,7 +150,7 @@ def _only(statuses: dict[str, str], name: str, status: str) -> None:
 def test_a_clean_vault_passes_every_check_in_order(vault: Path) -> None:
     code, out = _run(vault)
     assert code == 0, out
-    assert out.startswith(f"precommit: 10 checks on {TODAY}: all clear\n")
+    assert out.startswith(f"precommit: 12 checks on {TODAY}: all clear\n")
     rows = [line.split()[1].rstrip(":") for line in out.splitlines()[1:] if line.startswith("  pass")]
     assert rows == ORDER
     assert "Run notes entry" not in out and "FAIL" not in out
@@ -178,7 +182,7 @@ def test_an_untagged_task_line_fails_tags_and_the_rest_still_run(vault: Path) ->
     assert "line 6 has no [#TAG]: - [ ] **Book the venue** — before Friday" in out
     assert "backfill-prefixes" in out
     assert out.rstrip().endswith("then run `scripts/scoutctl action-items precommit` again.")
-    assert sum(line.startswith("  pass") for line in out.splitlines()) == 9
+    assert sum(line.startswith("  pass") for line in out.splitlines()) == 11
 
 
 def test_a_fenced_example_is_not_a_task_and_line_numbers_are_the_files(vault: Path) -> None:
@@ -367,7 +371,7 @@ def test_json_shape(vault: Path) -> None:
     assert set(report) == {"schema_version", "date", "mode", "exit_code", "passed", "counts", "checks", "notes"}
     assert report["schema_version"] == 1 and report["date"] == TODAY and report["mode"] is None
     assert report["exit_code"] == 1 and report["passed"] is False
-    assert report["counts"] == {"pass": 9, "fail": 1, "warn": 0, "error": 0, "skipped": 0}
+    assert report["counts"] == {"pass": 11, "fail": 1, "warn": 0, "error": 0, "skipped": 0}
     assert [c["name"] for c in report["checks"]] == ORDER
     for check in report["checks"]:
         assert set(check) == {"name", "command", "rule", "status", "exit_code", "summary", "output", "note"}
@@ -461,6 +465,115 @@ def test_a_warning_with_no_numbers_still_writes_a_note(vault: Path) -> None:
     assert report.results[0].status == WARN
     assert report.notes == ["action items over budget: see `check-size`"]
     assert "1 to note in 🪵 Run notes" in render(report)
+
+
+# ----- layout: the fixed sections ------------------------------------------------------
+
+
+def _lines(text: str) -> list[str]:
+    return text.splitlines()
+
+
+def test_layout_passes_the_fixed_order_with_free_sections_between() -> None:
+    text = _daily_text(TODAY).replace("## 🟢 Watching", "## 📥 Inbox\n\n## 🟢 Watching")
+    text = "## 💡 Today's Focus\n\n- **Finish X** — why\n\n" + text.replace(
+        "## 🅿️ Parked", "## 🐾 Personal\n\n## 🅿️ Parked"
+    )
+    assert layout_problems(_lines(text)) == []
+
+
+def test_layout_names_a_section_out_of_order() -> None:
+    text = "## 🟡 To Do\n\n## 🔴 Urgent\n\n" + RUN_NOTES
+    assert layout_problems(_lines(text)) == ["line 3: ## 🔴 Urgent comes after ## 🟡 To Do"]
+
+
+def test_layout_names_a_second_copy_of_a_section() -> None:
+    text = "## 🔴 Urgent\n\n## 🟡 To Do\n\n## 🔴 Urgent\n\n" + RUN_NOTES
+    assert layout_problems(_lines(text)) == ["line 5: a second ## 🔴 Urgent section (the first is on line 1)"]
+
+
+def test_layout_needs_a_run_notes_section() -> None:
+    assert layout_problems(["## 🔴 Urgent", ""]) == ["no ## 🪵 Run notes & connector availability section"]
+
+
+def test_layout_keeps_run_notes_last_and_counts_only_its_own_runs() -> None:
+    runs = "".join(f"- **2026-04-1{i} 07:40 UTC** (consolidation) — ok\n" for i in range(4))
+    text = (
+        "## 🔴 Urgent\n\n"
+        + RUN_NOTES
+        + "  - Skipped review request example-org/api#40 — merged\n## 🐾 Personal\n\n"
+        + runs
+    )
+    assert layout_problems(_lines(text)) == ["## 🪵 Run notes is not the last section: ## 🐾 Personal follows it"]
+
+
+def test_layout_keeps_the_newest_three_runs() -> None:
+    runs = "".join(f"- **2026-04-1{i} 07:40 UTC** (consolidation) — ok\n" for i in range(3))
+    text = "## 🔴 Urgent\n\n" + RUN_NOTES + runs
+    assert layout_problems(_lines(text)) == ["## 🪵 Run notes holds 4 runs; keep the newest 3"]
+
+
+def test_a_misplaced_section_fails_layout(vault: Path) -> None:
+    _write_today(vault, notes="\n## 🔴 Urgent\n\n")
+    code, out = _run(vault)
+    assert code == 1
+    assert "  FAIL          layout: 2 problems with the file's sections:" in out
+    assert "a second ## 🔴 Urgent section (the first is on line 3)" in out
+    assert "The order is 💡 Today's Focus · 🔴 Urgent" in out
+
+
+# ----- parents: two open children, no Action ----------------------------------------------
+
+
+def _task(tag: str, *subs: str, done: bool = False) -> str:
+    box = "x" if done else " "
+    return f"- [{box}] [#{tag}] **Do the {tag.lower()} part** — next step\n" + "".join(f"  - {s}\n" for s in subs)
+
+
+def test_a_parent_with_two_open_children_passes() -> None:
+    text = _task("PAR") + _task("KIDA", "Parent: #PAR") + _task("KIDB", "Topic: #STRM", "Parent: #PAR")
+    assert parent_problems(_lines(text)) == []
+
+
+def test_a_parent_needs_two_open_children() -> None:
+    text = _task("PAR") + _task("KIDA", "Parent: #PAR") + _task("KIDB", "Parent: #PAR", done=True)
+    assert parent_problems(_lines(text)) == ["[#PAR] is an open parent with 1 open child task"]
+    text = _task("PAR") + _task("KIDB", "Parent: #PAR", done=True)
+    assert parent_problems(_lines(text)) == ["[#PAR] is an open parent with 0 open child tasks"]
+
+
+def test_a_parent_never_carries_an_action() -> None:
+    text = (
+        _task("PAR", "Action: Reply") + _task("KIDA", "Parent: #PAR", "Action: Merge") + _task("KIDB", "Parent: #PAR")
+    )
+    assert parent_problems(_lines(text)) == ["[#PAR] is a parent and carries `Action:`"]
+
+
+def test_children_in_the_backlog_count_and_a_closed_parent_is_not_checked() -> None:
+    daily = _lines(
+        _task("PAR") + _task("KIDA", "Parent: #PAR") + _task("OLD", done=True) + _task("KIDC", "Parent: #OLD")
+    )
+    backlog = _lines("## 🟡 To Do (soon)\n\n" + _task("KIDB", "Parent: #PAR"))
+    assert parent_problems(daily, backlog) == []
+
+
+def test_a_parent_line_outside_a_task_block_is_ignored() -> None:
+    text = _task("PAR") + _task("KIDA", "Parent: #PAR") + "\nSome note\n  - Parent: #PAR\n"
+    assert parent_problems(_lines(text)) == ["[#PAR] is an open parent with 1 open child task"]
+
+
+def test_a_lone_child_fails_parents_and_the_backlog_is_read(vault: Path) -> None:
+    _write_today(vault, red=TASK + _task("PAR") + _task("KIDA", "Parent: #PAR"))
+    code, out = _run(vault)
+    assert code == 1
+    assert "  FAIL          parents: 1 problem with parent tasks:" in out
+    assert "[#PAR] is an open parent with 1 open child task" in out
+    (vault / "action-items" / "backlog.md").write_text(
+        "# Backlog\n\n" + _task("KIDB", "Parent: #PAR"), encoding="utf-8"
+    )
+    code, statuses = _statuses(vault)
+    assert code == 0, statuses
+    assert statuses["parents"] == PASS
 
 
 # ----- the phase text ---------------------------------------------------------------
