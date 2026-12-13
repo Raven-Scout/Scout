@@ -1362,6 +1362,9 @@ GH_COPILOT_CALLS = [
     "/usr/local/bin/gh copilot -p x",
     "nice -n 5 gh copilot -p x",
     "zsh -c 'gh copilot -p x'",
+    # zsh's `(c)` is `c`: the word before the command word is `copilot` itself, read as written
+    "gh -R (c)opilot pr list",
+    "gh -R copilot pr list",
 ]
 
 
@@ -1399,7 +1402,6 @@ GH_HIDDEN_WRITERS = [
     "gh --remove *(N) pr list",
     "gh --hostname c*(N) pr list",
     "gh -R (cop|x)ilot pr list",
-    "gh -R (c)opilot pr list",
 ]
 
 
