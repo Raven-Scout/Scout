@@ -52,6 +52,7 @@ def main(argv: list[str]) -> int:
     try:
         hook_main = import_module(HOOKS[argv[0]]).main
     except Exception as exc:
+        _note(f"hook:{argv[0]}:import", exc)
         if argv[0] in TAKES_FLAGS:
             # Codex and Gemini block on exit 2 with stderr (an uncaught exit 1 lets the call through), and the
             # generated hook command prints the runtime's own deny on any failure.
@@ -63,6 +64,16 @@ def main(argv: list[str]) -> int:
     if argv[0] in TAKES_FLAGS:
         return int(hook_main(argv[1:]))
     return int(hook_main())
+
+
+def _note(where: str, exc: BaseException) -> None:
+    """Keep ``exc`` in the engine error log (#941); nothing when the engine itself is what can't be imported."""
+    try:
+        from scout import error_log
+
+        error_log.record(where, exc)
+    except Exception:  # noqa: BLE001, S110 - the engine may be what is broken
+        pass
 
 
 def _deny_mcp_call(exc: Exception) -> int:
@@ -127,6 +138,7 @@ def run(argv: list[str]) -> int:
     try:
         return main(argv)
     except Exception as exc:
+        _note("hooks", exc)
         print(f"scoutctl: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return INTERNAL_ERROR_EXIT_CODE
 

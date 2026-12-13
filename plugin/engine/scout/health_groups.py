@@ -112,6 +112,9 @@ _TABLE: dict[str, _Rule] = {
     "changes.unbrokered_attribution": (FIX, UPDATE_SCOUT),
     "changes.shallow_vault": (FIX, INVESTIGATE),
     "kb.interpreter_edits": (FYI, None),
+    # Brain files grown in place rather than assembled (#929): runs work; moving the rules to keep into
+    # phases.local/ is the fix, and Claude can sort them.
+    "brain.drift": (FIX, INVESTIGATE),
     # Scout's own code.
     "engine.review_pending": (WAITING, REVIEW_ENGINE_BRANCH),
     "engine.push_refused": (GUARDED, None),

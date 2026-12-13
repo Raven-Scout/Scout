@@ -1178,6 +1178,74 @@ def _check_plugin_drift(*, vault: Path) -> tuple[list[str], list[str]]:
     return warnings, notes
 
 
+def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
+    """How far each live brain file has drifted from its assembly plus ``phases.local/`` (#929), as (warnings, notes).
+
+    One note with every known figure, when any file has drifted at all; a warning per file at or above
+    ``brain_overlay.DRIFT_WARN_SHARE``; a warning when ``phases.local/`` holds rules its brain file doesn't carry
+    yet, or a local rule file was left out.
+    """
+    from scout.scripts import brain_overlay
+
+    warnings: list[str] = []
+    notes: list[str] = []
+    report = brain_overlay.brain_drift(vault)
+    known = [d for d in report if d.share is not None]
+    if any(d.drift_bytes for d in known):
+        figures = ", ".join(f"{d.name} {d.percent()}" for d in known)
+        notes.append(
+            f"brain drift (share of each brain file not from its assembly plus phases.local/): {figures} — "
+            "`scoutctl phases drift` for the figures"
+        )
+    for d in report:
+        if d.warns:
+            warnings.append(
+                f"{d.name}: {d.percent()} of it ({d.drift_bytes} of {d.live_bytes} bytes) was edited in place, not "
+                f"assembled from the plugin's phases or phases.local/, so runs follow rules no eval tests — move the "
+                f"rules to keep into phases.local/{d.name.removesuffix('.md')}/ (then `scoutctl phases apply-local`) "
+                "and offer the rest upstream with `scoutctl phases backport`"
+            )
+        if d.overlay_pending:
+            warnings.append(
+                f"phases.local/{d.name.removesuffix('.md')}/ has rules {d.name} doesn't carry yet — "
+                "run `scoutctl phases apply-local`"
+            )
+        warnings += [f"{p} — it is left out of {d.name}" for p in d.problems]
+    uncommitted = _uncommitted_overlay(vault)
+    if uncommitted:
+        shown = ", ".join(uncommitted[:3]) + (f" and {len(uncommitted) - 3} more" if len(uncommitted) > 3 else "")
+        it = "it" if len(uncommitted) == 1 else "them"
+        warnings.append(
+            f"{count(len(uncommitted), 'phases.local/ path')} not committed ({shown}) — assembly folds a rule into "
+            "the brain files all the same, but the Changes tab shows one only once it's committed: commit "
+            f"{it}, or delete {it} and run `scoutctl phases apply-local`"
+        )
+    return warnings, notes
+
+
+def _uncommitted_overlay(vault: Path) -> list[str]:
+    """``phases.local/`` paths git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
+    uncommitted, in any case of the folder's name, a nested repository included (listed as its folder). Assembly
+    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. Empty when the
+    vault isn't a git repository or git can't say."""
+    from scout.changes.backstop import OVERLAY_PATHSPEC
+    from scout.changes.scan import _git, is_overlay_path
+
+    args = ("--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional")
+    raw = _git(vault, "status", *args, "--", OVERLAY_PATHSPEC)
+    if not raw:
+        return []
+    out: set[str] = set()
+    fields = iter(raw.split("\0"))
+    for entry in fields:
+        code, path = entry[:2], entry[3:]
+        if code[:1] in "RC":
+            next(fields, None)  # a rename or copy names its source next
+        if is_overlay_path(path):
+            out.add(path.rstrip("/"))
+    return sorted(out)
+
+
 def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
     """A warning when a lab thread holds comments attributed to the owner that the owner's record doesn't vouch for
     (:mod:`scout.lab.vouch`, review of #831): a line a run wrote by hand, or one the owner typed in an editor. Runs
@@ -1388,6 +1456,21 @@ def _check_kb_search_rg(*, home: Path) -> list[str]:
         "kb search: no rg (ripgrep) binary on the PATH scheduled runs get, so every search reads the vault "
         "in Python, which is slower on a large vault (Claude Code's shell function named rg doesn't count). "
         "Install it: `brew install ripgrep`."
+    ]
+
+
+def _check_engine_errors(*, vault: Path, now: datetime | None) -> list[str]:
+    """Exceptions the engine caught and went on from in the last days (``scout.error_log``, #941): a note with how
+    many, and when, where and what the newest was. Never the exception's text: the log keeps none."""
+    from scout import error_log
+
+    found = error_log.summary(vault, now=now)
+    if not found.recent or found.newest is None:
+        return []
+    newest = found.newest
+    return [
+        f"engine: {count(found.recent, 'caught error')} in the last {error_log.RECENT_DAYS} days "
+        f"(.scout-logs/{error_log.FILENAME}); the newest at {newest['ts']}, a {newest['type']} in {newest['where']}"
     ]
 
 
@@ -1942,6 +2025,13 @@ def run_doctor(
     for bak in vault.glob("run-*.sh.bak.*"):
         warnings.append(f"runner backup present: {bak.name} (hand-edit detected on prior update)")
 
+    try:  # brain drift and the phases.local/ overlay (#929)
+        brain_warnings, brain_notes = _check_brain_drift(vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        brain_warnings, brain_notes = [], [f"could not measure brain drift: {e}"]
+    warnings.extend(brain_warnings)
+    notes.extend(brain_notes)
+
     warnings.extend(_check_custom_connectors(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
@@ -1978,6 +2068,10 @@ def run_doctor(
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_kb_search_rg(home=home))
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
+    try:
+        notes.extend(_check_engine_errors(vault=vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not read the engine error log: {type(e).__name__}")
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
     warnings.extend(delegate_warnings)
     notes.extend(delegate_notes)

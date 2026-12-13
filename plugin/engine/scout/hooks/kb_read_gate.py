@@ -67,7 +67,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from scout import paths
+from scout import error_log, paths
 from scout.kb.live_run import (
     _DIGIT_PARAMS,
     _PARAM,
@@ -852,6 +852,7 @@ def _first_in_run(
             path.parent.mkdir(parents=True, exist_ok=True)
             safe_write.atomic_write_text(path, json.dumps({"runs": runs}, sort_keys=True) + "\n", fsync=False)
         except Exception:  # noqa: BLE001 - it can't keep what it recorded: record every one this time and next
+            error_log.record("hook:kb-read-gate:scripts-seen")
             return set(scripts)
     return fresh | always
 
@@ -887,8 +888,8 @@ def flush_audit() -> None:
         vault, kind, payload = _PENDING_AUDIT.pop(0)
         try:
             append_event(paths.logs_dir(vault), kind=kind, source=f"hook:{GATE}", payload=payload)
-        except Exception:  # noqa: BLE001, S110 - the deny stands without the event
-            pass
+        except Exception:  # noqa: BLE001 - the deny stands without the event
+            error_log.record("hook:kb-read-gate:audit", vault=vault)
 
 
 def _deny_delegate_read() -> str:
@@ -943,6 +944,7 @@ def _decide_bash(
         even_dollar_escape,
         expansion_escape,
         run_escape,
+        zsh_glued_groups,
     )
 
     if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
@@ -1488,7 +1490,11 @@ def _decide_bash(
     if escape is not None:
         _record_hook_skip(vault, escape, mode)
         return _deny_skip_form(escape)
-    flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) or any(
+    # Each text as written and with zsh's glued brace groups written apart (`{cat x}`: zsh_glued_groups).
+    texts = dict.fromkeys([command, zsh_glued_groups(command)])
+    flagged = any(
+        raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) for text in texts
+    ) or any(
         raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
         for text in list(RESOLVED)  # a program named at run time, as the gate filled it in
     )
@@ -2447,6 +2453,7 @@ def _run(*, stdin: IO[str] | None, env: Mapping[str, str] | None) -> dict[str, A
         reader = resolve_reader(None, env)
         reason = decide(payload, reader=reader, mode=env.get("SCOUT_MODE") or reader, env=env)
     except Exception as exc:  # noqa: BLE001 — a run fails closed
+        error_log.record("hook:kb-read-gate", exc)
         reason = (
             f"{MARK} Scout's KB read gate could not check this call ({type(exc).__name__}), so it is blocked in "
             f"this scheduled run. {_REPLACEMENT}"
