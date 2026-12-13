@@ -318,7 +318,6 @@ INTERACTIVE = [
     f"printf -v ENV /dev/stdin; export ENV; sh -i -c ':' <<< '{READ}'",
     f"read -r ENV <<< /dev/stdin; export ENV; sh -i -c ':' <<< '{READ}'",
     # A feed inside `$(…)` stays there only when what it runs starts no shell (round 13, with #1020's `bash "$f"`).
-    f"g(){{ bash -i; }}; x=$(echo '{READ}' | g)",
     f"o=$(echo -i | head -1); bash \"$o\" <<< '{READ}'",
 ]
 
@@ -365,6 +364,8 @@ EARLIER_REASON = [
     f"x=$(cat <<< '{READ}' | xargs bash -i)",
     f"x='PS4=$({READ})'; f(){{ c=$1; shift; $c -e \"$x\" -arm64 bash -xc :; }}; f arch",
     f"env $'PROMPT\\x5fCOMMAND={READ}' bash --norc -i <<< ':'",
+    # A function that starts `bash -i`, fed inside `$(…)`: #1034's piped-shell walk judges the fed text first.
+    f"g(){{ bash -i; }}; x=$(echo '{READ}' | g)",
 ]
 
 
