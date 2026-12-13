@@ -25,7 +25,11 @@ design spec at
   7. Spawn the runner with ``SCOUT_FORCE_MODE=<slot_key>``; record fire
      timestamp; emit ``slot.fired``. The fire's second phase is the run
      ledger's row, written when the run ends: step 3 reads it.
-  8. Emit ``schedule.tick.completed`` summarizing the tick. A skip is
+  8. Drain the run queue (``_drain_queue``, ``scout.run_queue``): drop expired
+     and superseded runs and, on a tick that started no slot and while no run
+     is going or starting (``scout.run_state``), start one run that lost its
+     wait for the session lock (#936).
+  9. Emit ``schedule.tick.completed`` summarizing the tick. A skip is
      reported once per slot, target and reason (``_SkipsReported``).
 
 ``explain`` (``scoutctl schedule tick --explain``) runs steps 1-4 and 6
@@ -58,7 +62,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, paths, safe_write
+from scout import events, paths, run_queue, run_state, safe_write
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
@@ -532,8 +536,12 @@ def _next_attempt(
     by itself, ends the offers for this target. So a slot that ran is not run again because a
     later Run now failed early.
     """
-    attempts = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
+    mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
+    # A `queued` row is not how a run ended: the run queue starts that run again, and its own row says (#936).
+    attempts = [(i, r) for i, r in mine if r.outcome != run_queue.QUEUED]
     if not attempts:
+        if mine:
+            return Reoffer(None, "its run lost its wait for the lock and is queued: the run queue starts it again")
         return Reoffer(None, f"fired at {_clock(fired, now)}; its run has not ended yet")
     clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff) for i, r in attempts]
     for (_, r), at in zip(attempts, clears, strict=True):
@@ -1014,7 +1022,7 @@ def _report_closed_holds(
 
 def _run_busy(vault: Path, log_dir: Path, now: _dt.datetime) -> bool:
     """Whether a run holds the vault's session lock, or a runner spawned for one has not taken it yet."""
-    return _live_run_mode(vault) is not None or _starting_run(log_dir, now) is not None
+    return run_state.run_state(vault, now=now, log_dir=log_dir).busy
 
 
 # ----- priority filter ----------------------------------------------------
@@ -1636,7 +1644,80 @@ def _do_tick(
             reported.release(winner_key)  # a held re-offer that fired is settled
 
     reported.save(schedule)
+    # A run that lost its wait for the lock (scout.run_queue) starts again on a tick that started nothing else.
+    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=winner_key is None)
     return _finalize_tick(log_dir, result, started_at=started_at)
+
+
+# ----- the run queue (#936) -----------------------------------------------
+
+_QUEUE_SOURCE = "cli:schedule_tick"
+
+
+def _spawn_queued(vault: Path, entry: run_queue.Entry) -> int:
+    """Start a queued run's runner again, detached, as the same run (``run_queue.spawn_env``)."""
+    from scout.schedule import check_runner
+
+    script = check_runner(run_queue.RUNNER_SCRIPTS[entry.runner], f"queued {entry.kind} run")
+    proc = subprocess.Popen(
+        [str(vault / script)],
+        cwd=str(vault),
+        env=run_queue.spawn_env(vault, entry),
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc.pid
+
+
+def _queue_payload(entry: run_queue.Entry) -> dict[str, Any]:
+    return {
+        "kind": entry.kind,
+        "mode": entry.mode,
+        "slot_key": entry.slot or entry.mode,
+        "runner": run_queue.RUNNER_SCRIPTS[entry.runner],
+        "trigger": entry.trigger,
+        "requested_utc": _utc_iso(_dt.datetime.fromtimestamp(entry.requested_at, _dt.UTC)),
+    }
+
+
+def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Schedule, may_start: bool) -> None:
+    """Settle the run queue and, when ``may_start`` and no run is going or starting, start one queued run
+    (``run_queue.drain``). Each start, expiry and supersession is an event; the last two also get the ledger row
+    the run's lost wait would have had. Never raises: the queue must not stop the schedule."""
+    try:
+        drained = run_queue.drain(
+            vault,
+            now=now,
+            busy=lambda: not may_start or _run_busy(vault, log_dir, now),
+            ready=lambda: _network_ready(retries=2),
+            spawn=lambda entry: _spawn_queued(vault, entry),
+            outcomes=lambda: _run_outcomes(vault),
+            schedule=schedule,
+        )
+    except Exception as exc:  # noqa: BLE001 - a queue the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: run queue not drained: {type(exc).__name__}", file=sys.stderr)
+        return
+    for entry in drained.expired:
+        run_queue.record_row(vault, entry, "skipped_lock", "it expired before the lock was free")
+        _emit_event(log_dir, kind="queue.expired", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
+    for entry in drained.superseded:
+        run_queue.record_row(vault, entry, "skipped_redundant", f"a {entry.kind} run finished ok while it was queued")
+        _emit_event(log_dir, kind="queue.superseded", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
+    for entry, error in drained.failed:
+        run_queue.record_row(vault, entry, "skipped_lock", f"its runner couldn't be started ({error})")
+        _emit_event(
+            log_dir, kind="queue.fire_failed", source=_QUEUE_SOURCE, payload={**_queue_payload(entry), "error": error}
+        )
+    if drained.started is not None and drained.pid is not None:
+        # `pid_spawned` and `runner` make it a starting run until it takes the lock (run_state.starting_run).
+        _emit_event(
+            log_dir,
+            kind="queue.fired",
+            source=_QUEUE_SOURCE,
+            payload={**_queue_payload(drained.started), "pid_spawned": drained.pid},
+        )
 
 
 def _candidate_target_iso(candidates: list[SlotCandidate], slot_key: str) -> str | None:
@@ -1796,7 +1877,6 @@ def fire_now(slot_key: str) -> Event:
 
 
 _RUN_ONCE_SOURCE = "cli:schedule_run_once"
-_SESSION_LOCK = Path(".scout-logs") / ".scout-session.lock"
 
 
 def _run_once_refused(log_dir: Path, kind: str, reason: str, error: str) -> Event:
@@ -1807,94 +1887,15 @@ def _run_once_refused(log_dir: Path, kind: str, reason: str, error: str) -> Even
 
 def _live_run_mode(vault: Path) -> str | None:
     """The mode of the run holding the vault's session lock, "" when that can't be told, or None when no live
-    process holds the lock. bootstrap and other scoutctl work take it too, without a run marker: the marker
-    names the mode only when it is the holder's own, since a crashed run can leave its marker behind."""
-    from scout.scripts.bootstrap_lock import _pid_alive, _read_lock_pid
-
-    lock = vault / _SESSION_LOCK
-    holder = _read_lock_pid(lock)
-    if holder is None or not _pid_alive(holder):
-        return None
-    try:
-        parts = lock.with_name(lock.name + ".run").read_text(encoding="utf-8").split()
-    except OSError:
-        return ""
-    if len(parts) != 2 or parts[0] != str(holder) or not parts[1].replace("-", "").isalnum():
-        return ""
-    return parts[1]
-
-
-# A runner is spawned before it takes the session lock (run-scout.sh takes it a few lines in). Until it does,
-# the lock says nothing, so a second start in that gap would spawn a second runner that waits for the first
-# and then runs again: a queued duplicate. The schedule events name every runner the tick, Run now, run-once
-# and a trigger's run_skill spawned (`pid_spawned`); one that is still alive inside the window and is still its
-# runner is a run starting. The window covers the runner's own wait for a busy lock (scout-lock.sh's
-# SCOUT_LOCK_WAIT_SECS) and bounds how far back a reused PID could be mistaken for one.
-_LOCK_WAIT_DEFAULT_S = 1800  # scout-lock.sh's LOCK_WAIT_SECS default
-_STARTING_MARGIN = _dt.timedelta(minutes=5)
-# Every event that names a runner it spawned: the tick and Run now, run-once, and a trigger's run_skill action.
-_STARTED_KINDS = ("slot.fired", "oneoff.started", "trigger.fired")
-
-
-def _starting_window() -> _dt.timedelta:
-    """How far back a spawned runner can still be starting: its wait for a busy lock plus a margin. The wait is
-    ``SCOUT_LOCK_WAIT_SECS``, read as scout-lock.sh reads it (digits, else 1800); a runner inherits the
-    environment of whatever started it, the same one this reads."""
-    raw = os.environ.get("SCOUT_LOCK_WAIT_SECS", "")
-    wait = int(raw) if raw.isdigit() else _LOCK_WAIT_DEFAULT_S
-    return _dt.timedelta(seconds=wait) + _STARTING_MARGIN
-
-
-def _process_command(pid: int) -> str | None:
-    """The command line of ``pid`` (``ps``), or None when it can't be read. A seam for tests."""
-    try:
-        out = subprocess.run(
-            ["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5, check=False
-        )
-    except Exception:  # noqa: BLE001 - can't tell: the caller counts an alive PID
-        return None
-    if out.returncode != 0 or not isinstance(out.stdout, str):
-        return None
-    return out.stdout.strip()
+    process holds the lock (:func:`scout.run_state.run_state`)."""
+    return run_state.run_state(vault).mode
 
 
 def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
-    """The mode of a runner spawned in the last ``_starting_window()`` that is still running, or None.
-
-    Called once no live process holds the session lock, so such a runner has not taken it yet: it is starting.
-    A PID that is alive but now runs something else (reused) is not one; when ``ps`` can't say, a PID still
-    alive after it counts, since refusing a start is the safe side of a duplicate run.
-    """
-    from scout.scripts.bootstrap_lock import _pid_alive
-
-    since = now - _starting_window()
-    found: tuple[_dt.datetime, str] | None = None
-    for log in sorted(log_dir.glob(f"{EVENT_LOG_PREFIX}*.jsonl"))[-2:]:  # UTC-dated: the window spans two at most
-        try:
-            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            try:
-                row = json.loads(line)
-                if row.get("kind") not in _STARTED_KINDS:
-                    continue
-                ts = _parse_iso_z(row["ts"])
-                payload = row["payload"]
-                pid = int(payload["pid_spawned"])
-                mode = str(payload.get("mode") or payload.get("slot_key") or "")
-                runner = str(payload.get("runner") or "")
-            except (ValueError, TypeError, KeyError, AttributeError):
-                continue
-            if ts < since or (found is not None and ts <= found[0]) or not _pid_alive(pid):
-                continue
-            command = _process_command(pid)
-            if command is None and not _pid_alive(pid):
-                continue  # it exited between the two looks: ps found nothing
-            if command is not None and (not runner or runner not in command):
-                continue  # the PID was reused
-            found = (ts, mode)
-    return found[1] if found is not None else None
+    """The mode of a runner spawned recently that has not taken the session lock yet, or None
+    (:func:`scout.run_state.starting_run`). A spawned runner's lock says nothing until it takes it, so a second
+    start in that gap would spawn a second runner that waits for the first and then runs again."""
+    return run_state.starting_run(log_dir, now)
 
 
 def _usage_hold_until(vault: Path, now: _dt.datetime, *, caller: str = "run-once") -> _dt.datetime | None:
@@ -2043,6 +2044,13 @@ def explain() -> str:
         lines.append(
             f"  {key} [{slot.fires_at_local} {','.join(slot.weekdays)}, on_miss {slot.on_miss.value}, "
             f"window {slot.missed_window_hours}h]: {verdict}"
+        )
+    for entry in sorted(run_queue.read(vault).values(), key=lambda e: run_queue.KINDS.index(e.kind)):
+        asked = _dt.datetime.fromtimestamp(entry.requested_at, _dt.UTC)
+        until = _dt.datetime.fromtimestamp(entry.expires_at, _dt.UTC)
+        lines.append(
+            f"Queued: a {entry.kind} run ({entry.mode}) that lost its wait for the lock, asked for at "
+            f"{_clock(asked, now)}; it starts on a tick once no run is going, until {_clock(until, now)}."
         )
     lifts = _usage_hold_until(vault, now, caller="schedule tick --explain")
     if lifts is not None:

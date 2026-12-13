@@ -3676,6 +3676,61 @@ def budget_set_cmd(
     typer.echo(f"skip at: {payload['skip_at_pct']:.0f}% → ${payload['skip_threshold_usd']:.2f}")
 
 
+run_queue_app = typer.Typer(help="Runs that lost their wait for the vault lock, started again once it frees (#936).")
+app.add_typer(run_queue_app, name="run-queue")
+
+
+@run_queue_app.command("add")
+def cli_run_queue_add(
+    vault: str = typer.Option(..., "--vault", help="The vault whose session lock the run waited for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    run_start: int = typer.Option(..., "--run-start", help="When the run started, epoch seconds."),
+    log: str = typer.Option("", "--log", help="The run's log."),
+) -> None:
+    """Queue a run that lost its wait for the session lock, so the schedule tick starts it again once the lock frees.
+
+    Called by scripts/scout-lock.sh (scout_lock_lost), never by hand. Prints what happened. Exit 0: queued (the
+    run's row says queued); 4: a run of its kind is already queued (skipped_redundant); 3: not queued, for an
+    expired, refused or unreadable run (skipped_lock). See scout/run_queue.py.
+    """
+    from pathlib import Path as _Path
+
+    from scout import run_queue
+    from scout.scripts.schedule_tick import _load_or_default
+
+    root = _Path(vault)
+    try:
+        schedule = _load_or_default(root)
+    except Exception:  # noqa: BLE001 - a schedule that can't be read only loses the slot's window cap
+        schedule = None
+    got = run_queue.add(root, runner=runner, mode=mode, run_start=run_start, log=log, schedule=schedule)
+    typer.echo(got.message)
+    raise typer.Exit(got.code)
+
+
+@run_queue_app.command("list")
+def cli_run_queue_list(
+    as_json: bool = typer.Option(False, "--json", help="Print the queue as JSON."),
+) -> None:
+    """The runs waiting in the queue: one per kind, with when each asked for the lock and when it expires."""
+    import json as _json
+    from dataclasses import asdict as _asdict
+
+    from scout import paths as _paths
+    from scout import run_queue
+
+    entries = sorted(run_queue.read(_paths.data_dir()).values(), key=lambda e: run_queue.KINDS.index(e.kind))
+    if as_json:
+        typer.echo(_json.dumps({"entries": [_asdict(e) for e in entries]}, indent=2))
+        return
+    if not entries:
+        typer.echo("No run is queued.")
+        return
+    for e in entries:
+        typer.echo(f"{e.kind}: {e.mode} ({e.trigger}), asked for at {e.requested_at}, expires at {e.expires_at}")
+
+
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
 app.add_typer(progress_app, name="progress")
 

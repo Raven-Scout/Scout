@@ -9,7 +9,9 @@
 # and then calls, in order:
 #   scout_lock_acquire          0 = the lock is ours (released on EXIT), with
 #                               the run marker beside it (#595);
-#                               1 = it stayed busy for the whole wait
+#                               1 = it stayed busy for the whole wait: call
+#                               scout_lock_lost and exit 0
+#   scout_lock_lost             queue the run (#936) and record how it ended
 #   scout_redundant_wait_guard  0 = run; 1 = a session of this kind just did
 #                               this run's work, so skip it (#218)
 #   scout_record_skip <outcome> record a deliberate skip in the run ledger
@@ -525,6 +527,29 @@ _scout_lock_try() {
     return 1
 }
 
+# A run that waited the whole LOCK_WAIT_SECS is queued, not dropped (#936):
+# `scoutctl run-queue add` records it in .scout-state/run-queue.json and the
+# schedule tick starts it again, as the same run, once no run is going
+# (engine/scout/run_queue.py: one entry per kind of run, an expiry, a run of a
+# kind already queued is redundant). Its row says queued; the run the queue
+# starts writes the real outcome. Without scoutctl, or when it won't queue the
+# run (expired, refused), the row says skipped_lock as before.
+scout_lock_lost() {
+    local rc=0 said=""
+    if [ -x "${SCOUTCTL_BIN:-}" ]; then
+        said=$("$SCOUTCTL_BIN" run-queue add --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE" \
+            --run-start "$RUN_START" --log "$LOG_FILE" </dev/null 2>>"$LOG_FILE") || rc=$?
+    else
+        rc=3
+    fi
+    [ -z "$said" ] || echo "=== Run queue: $said ===" >> "$LOG_FILE"
+    case "$rc" in
+        0) scout_record_skip queued ;;
+        4) scout_record_skip skipped_redundant ;;
+        *) scout_record_skip skipped_lock ;;
+    esac
+}
+
 # Take the lock, waiting up to LOCK_WAIT_SECS for a busy one. Every poll is a
 # full try, so a holder that dies or wedges during the wait is still recovered.
 scout_lock_acquire() {
@@ -613,6 +638,11 @@ PY
 # only logs (#218, second comment).
 scout_redundant_wait_guard() {
     local policy="${SCOUT_REDUNDANT_WAIT:-}" witness w_finished w_slot w_log ago
+    # A run the run queue started (#936) waited from its first request: SCOUT_QUEUED_SINCE.
+    local since="$RUN_START" contended="$SCOUT_LOCK_CONTENDED" waited="$SCOUT_LOCK_WAITED"
+    if _scout_uint "${SCOUT_QUEUED_SINCE:-}" && [ "$SCOUT_QUEUED_SINCE" -le "$RUN_START" ]; then
+        since="$SCOUT_QUEUED_SINCE"; contended=1; waited=$(( $(date +%s) - since ))
+    fi
     case "$policy" in
         off) return 0 ;;
         warn|enforce) ;;
@@ -622,8 +652,8 @@ scout_redundant_wait_guard() {
     [ -n "$witness" ] || return 0
     read -r w_finished w_slot w_log <<<"$witness"
     ago=$(( $(date +%s) - w_finished ))
-    if [ "$policy" = enforce ] && [ "$SCOUT_LOCK_CONTENDED" = 1 ] && [ "$w_finished" -ge "$RUN_START" ]; then
-        echo "=== Redundant run: a $RUNNER_KIND run (slot $w_slot, log $w_log) finished ok ${ago}s ago, during this run's ${SCOUT_LOCK_WAITED}s lock wait — skipping ===" >> "$LOG_FILE"
+    if [ "$policy" = enforce ] && [ "$contended" = 1 ] && [ "$w_finished" -ge "$since" ]; then
+        echo "=== Redundant run: a $RUNNER_KIND run (slot $w_slot, log $w_log) finished ok ${ago}s ago, during this run's ${waited}s lock wait — skipping ===" >> "$LOG_FILE"
         return 1
     fi
     echo "=== Note: a $RUNNER_KIND run (slot $w_slot, log $w_log) finished ok ${ago}s ago — running anyway ===" >> "$LOG_FILE"

@@ -73,7 +73,7 @@ fi
 # shellcheck source=scripts/scout-lock.sh
 . "$LOCK_LIB"
 if ! scout_lock_acquire; then
-    scout_record_skip skipped_lock
+    scout_lock_lost
     exit 0
 fi
 if ! scout_redundant_wait_guard; then

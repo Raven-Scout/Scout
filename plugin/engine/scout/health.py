@@ -21,12 +21,12 @@ from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
 from pathlib import Path
 
+from scout import run_state
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
 from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
-from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
 from scout.update_outcomes import read as read_updates
@@ -41,6 +41,9 @@ SKIP_OUTCOMES = frozenset(
         "skipped_gates",
         "skipped_sandbox",
         "skipped_runtime",
+        # Not a skip, but no run yet either: the run lost its wait for the session lock and was queued
+        # (scout.run_queue). The queued run writes its own row when it runs; a row that never gets one expired.
+        "queued",
     }
 )
 # A run skipped because the gate probe found claude not loading Scout's hooks (spec 2026-11-13 §3.5).
@@ -2185,8 +2188,8 @@ def _live_session_slot(vault: Path, fires: dict[str, datetime]) -> str | None:
     held records a skip row. So the holder is the slot with the newest fire at
     or before the lock's mtime.
     """
-    lock = vault / ".scout-logs" / ".scout-session.lock"
-    if not is_lock_held_by_live_pid(lock):
+    lock = run_state.session_lock(vault)
+    if not run_state.lock_held(vault):
         return None
     try:
         taken = datetime.fromtimestamp(lock.stat().st_mtime, tz=UTC)
@@ -2971,7 +2974,7 @@ def progress_findings(vault: Path, *, now: datetime, env: Mapping[str, str] | No
 
     lock = vault / ".scout-logs" / run_progress.LOCK_NAME
     beat = run_progress.read_fresh(run_progress.heartbeat_path(vault), now=now.timestamp())
-    if beat is None or not is_lock_held_by_live_pid(lock) or run_progress.lock_pid(lock) != beat.runner_pid:
+    if beat is None or not run_state.lock_held(vault) or run_progress.lock_pid(lock) != beat.runner_pid:
         return []
     ceiling = run_progress.env_secs(
         run_progress.MAX_AGE_SECS_ENV,

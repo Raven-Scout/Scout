@@ -858,12 +858,16 @@ def test_a_reoffer_fires_when_no_run_is_going_and_busy_is_asked_only_for_one() -
 
 
 def test_run_busy_is_a_live_lock_or_a_runner_starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(st, "_live_run_mode", lambda _v: None)
-    monkeypatch.setattr(st, "_starting_run", lambda _l, _n: None)
+    # _run_busy asks scout.run_state (#936), which reads the lock holder and the recent start events.
+    from scout import run_state
+
+    monkeypatch.setattr(run_state, "_holder", lambda _v: None)
+    monkeypatch.setattr(run_state, "starting_run", lambda _l, _n: None)
     assert st._run_busy(tmp_path, tmp_path, NOW) is False
-    monkeypatch.setattr(st, "_starting_run", lambda _l, _n: "b")
+    monkeypatch.setattr(run_state, "starting_run", lambda _l, _n: "b")
     assert st._run_busy(tmp_path, tmp_path, NOW) is True
-    monkeypatch.setattr(st, "_live_run_mode", lambda _v: "")
+    monkeypatch.setattr(run_state, "starting_run", lambda _l, _n: None)
+    monkeypatch.setattr(run_state, "_holder", lambda _v: 4242)
     assert st._run_busy(tmp_path, tmp_path, NOW) is True
 
 

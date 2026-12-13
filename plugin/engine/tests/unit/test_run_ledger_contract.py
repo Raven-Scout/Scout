@@ -5,9 +5,9 @@
 ``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below — never edit
 it by hand. The vault holds one row per outcome family the app must name: a clean run, a timeout, a
 usage limit with its reset, an integrity restore, and every skip (privacy checks, write protection,
-agent runtime, writer lease, lock, budget, redundant). One lock skip started in the same minute as the
-run it was skipped for, so it logs to the seconds+PID name (``<runner>-YYYY-MM-DD_HH-MM-SS-PID.log``)
-and its row never shares a log with that run's.
+agent runtime, writer lease, lock, budget, redundant) plus a run queued after losing its lock wait. One lock skip
+started in the same minute as the run it was skipped for, so it logs to the seconds+PID name
+(``<runner>-YYYY-MM-DD_HH-MM-SS-PID.log``) and its row never shares a log with that run's.
 """
 
 from __future__ import annotations
@@ -126,6 +126,8 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
         },
     ),
     (6, 0, "evening-consolidation", "scout", {"outcome": "skipped_runtime"}),
+    # Lost its wait for the session lock and went into the run queue (#936); the tick starts it later.
+    (5.5, 0, "evening-consolidation", "scout", {"outcome": "queued"}),
     (5, 0, "evening-consolidation", "scout", {"outcome": "skipped_sandbox", "sandbox": "failed"}),
     (
         4,
