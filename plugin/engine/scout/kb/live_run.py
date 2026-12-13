@@ -836,6 +836,486 @@ RUN_SCRIPT_RUN = "run_script_run"
 # records every time (DENY_UNRESOLVED_READS denies it).
 VAULT_SCRIPT_RUN = "vault_script_run"
 SCRIPT_AFTER = "script_after"
+# An operand of a program no read model covers (raw_read.unmodelled_program): it may read it, so the gate denies
+# one that is a path in the KB that is there (a folder or a note); a path it can't work out is left alone.
+UNMODELLED = "unmodelled"
+# Where the system's own programs are: a command word in one of them is that program, judged by its name.
+_SYSTEM_BIN = re.compile(r"^/(?:usr/(?:local/)?)?s?bin/[^/]+$|^/opt/homebrew/s?bin/[^/]+$|^/usr/libexec/[^/]+$")
+
+
+# What the shell fills in inside a word (shielded: its quotes gone, a single-quoted `$` marked): `$NAME`, `${NAME}`,
+# and anything else (`${x:-…}`, `$1`, `$@`), whose value the gate can't vouch for. A command substitution in a word
+# is SUBST by now (`$__scout_subst__`, a variable no command sets), so a backtick left in one is literal; in an
+# expanding here-document's body it is live (_TICK).
+_EXPANSION = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)|[{(0-9@*#?!$-])")
+_TICK = re.compile(r"`")
+# `${v:-word}`, `${v-word}`: filled when v is (_fill), with a word of plain characters only.
+_DEFAULTED = re.compile(r"\$\{([A-Za-z_]\w*)(:?)-([A-Za-z0-9_./-]*)\}")
+# A value the gate puts into a program as it is (_program_fillings): no quote, bracket, operator or space
+# (`docs/a.md`, `2026-12-11`). Code made of it is still code, so the read models judge the program it makes.
+_SAFE_VALUE = re.compile(r"[A-Za-z0-9_./-]*")
+# The environment's own names a program may print (`print('$USER')`): put in from the hook's environment when the
+# command doesn't set them (and their value is a _SAFE_VALUE). $PWD and $HOME come from the gate's own reading.
+_ENVIRONMENT_NAMES = ("USER", "LOGNAME", "TMPDIR", "SHELL")
+# awk's options that take a value: the program is the first word after them (unless -f gives it in a file).
+_AWK_VALUES = {"-F", "-v", "-f", "--field-separator", "--assign", "--file", "-e", "--source", "-i", "--include"}
+# What lets a command set a variable the gate can't follow (review of #1027, round 2): `source`/`.` of a file,
+# `eval`, `trap`, `unset`, a nameref, or a builtin handed the name it sets in an expansion (`read "$n"`,
+# `printf -v "$n"`, `export "$n=…"`). Any of them anywhere, and no variable is put in (_plain_only).
+_OPAQUE_SETS = re.compile(
+    r"(?<![\w$.-])(?:source|eval|trap|unset)(?![\w.-])"
+    r"|(?:^|[;&|({\n]|\b(?:then|do|else|elif|if|while|until)\b)\s*\.\s"
+    r"|\b(?:declare|typeset|local)\b[^;&|\n]*\s[-+][A-Za-z]*n"
+    r"|\b(?:read|mapfile|readarray|getopts|vared|select|zparseopts|zstyle|strftime)\b[^;&|\n]*\s[\"']?\$"
+    r"|\b(?:printf|print)\s+(?:-\S+\s+)*-[A-Za-z]*v\s*[\"']?\$"
+    r"|\bset\s+[-+]A\s*[\"']?\$"
+    r"|\b(?:declare|typeset|local|export|readonly|integer|float)\b[^;&|\n]*\s[\"']?\$\{?[A-Za-z_]\w*\}?[\"']?="
+)
+# A name's place in the command: read (`$v`, `${v}`, `${#v}`), or set as `v=` at a word's start.
+_READ_BEFORE = re.compile(r"\$\{?[#!]?$")
+_WORD_START = re.compile(r"(?:^|[\s;&|(){}`])$")
+_FOR_BEFORE = re.compile(r"\bfor\s+$")
+
+
+def _quoted_contents(text: str) -> list[tuple[int, int, str]]:
+    """Each quoted span of ``text`` (single, double or `$'…'`): where its content starts and ends, and the content."""
+    spans: list[tuple[int, int, str]] = []
+    i, quote, start = 0, "", 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                spans.append((start, i, text[start:i]))
+                quote = ""
+        elif c == "\\":
+            i += 2
+            continue
+        elif quote == '"':
+            if c == '"':
+                spans.append((start, i, text[start:i]))
+                quote = ""
+        elif c in "'\"":
+            quote, start = c, i + 1
+        i += 1
+    return spans
+
+
+def _plain_only(name: str) -> bool:
+    """Whether the command sets ``name`` only as the gate follows it: at most once, as a plain ``name=word`` or a
+    ``for name in`` loop, and nowhere else names it but in ``$name``/``${name}`` (review of #1027, round 2: `v+=`,
+    `v[0]=`, `${v:=…}`, `read v`, `getopts o v`, `exec {v}>`, `print -v v`, `set -A v`, `let`, `((v=…))` and the
+    rest each set it in a way the gate doesn't follow). Text a program is handed is no shell word: a name inside a
+    quoted span of more than itself (`-c "v = 1"`) or an here-document's body doesn't count, but a quoted name
+    alone does (`read "v"`). Anything in _OPAQUE_SETS, and no name is plain."""
+    cache: dict[str, bool] = _STATE["plain_only"]
+    if name in cache:
+        return cache[name]
+    text = _STATE["command"]
+    for body, _expands in _STATE["bodies"]:
+        if body:
+            text = text.replace(body, "\n")
+    # `${v:=…}`, `"${v:=…}"`, `${v[0]:=…}`, zsh's `${v::=…}`: sets it, quoted or not (review of #1027, round 3).
+    assigns = re.compile(rf"\$\{{{re.escape(name)}(?:\[[^\]]*\])?:{{0,2}}=")
+    ok = _OPAQUE_SETS.search(text) is None and assigns.search(_STATE["command"]) is None
+    if ok:
+        prose = [(a, b) for a, b, content in _quoted_contents(text) if content.strip() != name]
+        sets = 0
+        for m in re.finditer(rf"(?<![\w]){re.escape(name)}(?!\w)", text):
+            if any(a <= m.start() < b for a, b in prose):
+                continue
+            before, after = text[: m.start()], text[m.end() : m.end() + 3]
+            if _READ_BEFORE.search(before):
+                if before.endswith("{") and re.match(r":{0,2}=", after):
+                    ok = False  # `${v:=x}` sets it
+                    break
+                continue
+            if (re.match(r"=(?!=)", after) and _WORD_START.search(before)) or (
+                _FOR_BEFORE.search(before) and re.match(r"\s+in\b", text[m.end() : m.end() + 4])
+            ):
+                sets += 1
+                continue
+            ok = False
+            break
+        ok = ok and sets <= 1
+    cache[name] = ok
+    return ok
+
+
+# What moves the shell to a folder the gate doesn't follow, or makes $PWD the physical path (review of #1027, round
+# 3): `builtin cd`, `command cd`, pushd/popd, `cd -P`, `set -P`, `set -o physical`, zsh's chase options, CDPATH, an
+# alias, and a `cd` in a command that defines a function (its body's `cd` runs where it is called).
+_PWD_UNFOLLOWED = re.compile(
+    r"\b(?:builtin|command)\s+(?:-\S+\s+)*(?:cd|pushd|popd|chdir)\b|\b(?:pushd|popd|chdir|alias)\b"
+    r"|\bcd\s+(?:-\S*\s+)*-[A-Za-z]*P|\bset\s+(?:[-+]\S+\s+)*-[A-Za-z]*P\b|\bset\s+[-+]o\s+physical"
+    r"|\b(?:setopt|unsetopt)\b[^;&|\n]*(?:chase|cdable|auto_?cd)|\bcdable_?vars\b|CDPATH",
+    re.IGNORECASE,
+)
+# $PWD itself, the one expansion _pwd_value allows in a command it fills $PWD into.
+_PWD_EXPANSION = re.compile(r"\$(?:\{PWD\}|PWD(?!\w))")
+_DEFINES_FUNCTION = re.compile(r"\bfunction\s+[\w.:-]+|[\w.:-]+\s*\(\s*\)\s*[{(]")
+
+
+def _pwd_value(cwd: str) -> str | None:
+    """``$PWD`` where the command runs (``cwd`` as run_escape keeps it: "" is the session's), or None when the gate
+    can't tell: a `cd` to a path it can't work out, one it doesn't follow (_PWD_UNFOLLOWED, or a `cd` beside a
+    function definition), a folder whose real path isn't a _SAFE_VALUE (a link to one named with code), or a
+    command with any other `$` or backquote in it. A word the shell builds may be a `cd` anywhere a command starts
+    (`c=cd; time -p $c dir`, `>/dev/null $c dir`, `repeat 1 $c dir`, `if $c dir`…), so the gate doesn't look for
+    the places (review of #1027, round 6): no scheduled run's command in the replay corpus names $PWD at all."""
+    if "$" in cwd or "`" in cwd or any(m in cwd for m in (MATCH, MATCH_FOLDER, MATCH_NAME, UNPLACED_CWD)):
+        return None
+    text = _STATE["command"]
+    if (
+        _PWD_UNFOLLOWED.search(text)
+        or re.search(r"[$`]", _PWD_EXPANSION.sub("", text))
+        or (_DEFINES_FUNCTION.search(text) and re.search(r"\bcd\b", text))
+    ):
+        return None
+    session = _STATE.get("session_cwd")
+    if cwd.startswith("/"):
+        folder = cwd
+    elif cwd.startswith("~"):
+        home = _STATE.get("home") or os.environ.get("HOME")
+        if not home or not re.match(r"~(?:/|$)", cwd):
+            return None
+        folder = home + cwd[1:]
+    elif session:
+        folder = posixpath.join(session, cwd)
+    else:
+        return None
+    folder = posixpath.normpath(folder)
+    return folder if _SAFE_VALUE.fullmatch(os.path.realpath(folder)) else None
+
+
+def _fill_values(name: str, cwd: str) -> list[str] | None:
+    """The values the gate puts in for ``$name`` in a program the shell builds (_program_fillings): the command's
+    own, when it sets them plainly (_plain_only) and each is a _SAFE_VALUE; else $PWD, $HOME and the environment's
+    own names (_ENVIRONMENT_NAMES) as the run has them. None: the gate can't vouch for it, so the program is denied
+    (_built_program)."""
+    if not _plain_only(name):
+        return None
+    values: list[str] | None = _STATE["vars"].get(name)
+    if values is None:
+        value: str | None = None
+        if re.search(rf"(?<![\w$]){re.escape(name)}=", _STATE["command"]):
+            # Handed down by the command (`USER=… bash -c …`, `env PWD=… sh -c`, `export TMPDIR=…`): a nested
+            # shell's program gets that value, not the hook's (review of #1027, round 4).
+            return None
+        if name == "PWD":
+            value = _pwd_value(_STATE.get("fill_cwd", ""))
+        elif name == "HOME":
+            value = _STATE.get("home") or os.environ.get("HOME")
+        elif name in _ENVIRONMENT_NAMES:
+            value = os.environ.get(name)
+        values = None if value is None else [value]
+    if not values or not all(_SAFE_VALUE.fullmatch(v) for v in values):
+        return None
+    return values
+
+
+def _escaped(text: str, at: int) -> bool:
+    """Whether the character at ``at`` follows an odd run of backslashes (`"\\$x"`: a `$` the program gets)."""
+    return (at - len(text[:at].rstrip("\\"))) % 2 == 1
+
+
+def _fill(text: str, values: dict[str, str]) -> str:
+    """``text`` (shielded, or a here-document's body) with each live ``$NAME``/``${NAME}`` of ``values`` put in."""
+    if not values:
+        return text
+
+    def one(m: re.Match[str]) -> str:
+        name = m[1] or m[2]
+        if name not in values or _escaped(text, m.start()):
+            return m[0]
+        return values[name]
+
+    def defaulted(m: re.Match[str]) -> str:
+        if m[1] not in values or _escaped(text, m.start()):
+            return m[0]
+        value = values[m[1]]
+        return m[3] if m[2] and not value else value
+
+    text = _DEFAULTED.sub(defaulted, text)
+    return re.sub(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))", one, text)
+
+
+def _unsafe_expansion(text: str, *, body: bool = False) -> bool:
+    """Whether ``text`` (a shielded word, or an expanding here-document's body) still holds an expansion the shell
+    fills in, one no backslash escapes: what the gate could put in, _program_fillings has put in by now."""
+    found = [*_EXPANSION.finditer(text), *(_TICK.finditer(text) if body else ())]
+    return any(not _escaped(text, m.start()) for m in found)
+
+
+def _program_words(
+    name: str, args: list[str], segment: str, fed: str | None = None
+) -> tuple[list[str], list[str]] | None:
+    """An interpreter's (python, perl, ruby, node, php, lua, R, awk…) program as the command gives it: its program
+    words (``-c``/``-e`` values, awk's program), and, when it reads its program from stdin, the texts that may be
+    it that the shell expands: here-documents (``python3 - <<EOF``), here-strings (``python3 <<< "…"``, shielded),
+    and what is piped into it (``echo "…" | python3``: the feeding segment, shielded, and its here-documents).
+    None for another program."""
+    from scout.kb import raw_read
+    from scout.kb.program_reads import INTERPRETER
+
+    program = raw_read.program_name(name)
+    if re.fullmatch(r"g?awk|mawk|nawk", program):
+        i = 0
+        while i < len(args):
+            a = _unshield(args[i])
+            if a == "--":
+                i += 1
+                break
+            if a in ("-f", "--file") or a.startswith(("-f", "--file=")) and a not in ("-f",):
+                return [], []  # its program is in a file
+            if a in _AWK_VALUES:
+                i += 2
+                continue
+            if not a.startswith("-") or a == "-":
+                break
+            i += 1
+        return args[i : i + 1], []
+    if not (INTERPRETER.fullmatch(program) or re.fullmatch(r"perl[0-9.]*", program)):
+        return None
+    programs, stdin = _program_flags(program, args)
+    if not stdin:
+        return programs, []
+    bodies: list[tuple[str, bool]] = _STATE["bodies"]
+    places = [segment, *([fed] if fed is not None else [])]
+    expanding = [
+        bodies[int(m[1])][0]
+        for place in places
+        for m in _HD_MARK.finditer(place)
+        if int(m[1]) < len(bodies) and bodies[int(m[1])][1]
+    ]
+    filled: list[str] | None = _STATE.get("filled_strings")
+    texts = list(filled if filled is not None else _redirects(_shield_quoted(segment))[3])
+    if fed is not None:
+        texts.append(_shield_quoted(_HD_MARK.sub("", fed)))
+    return programs, [*expanding, *texts]
+
+
+def _built_program(name: str, args: list[str], segment: str, fed: str | None = None) -> bool:
+    """Whether an interpreter runs a program the shell builds first: a program word, or a text it reads its program
+    from (_program_words), with an expansion the gate couldn't put in (_unsafe_expansion). The value goes into the
+    program as code: `v="');import os;os.system('cat note');('"; python3 -c "print('$v')"` runs `cat note`, which
+    the gate never sees. Denied as BUILT_COMMAND. In single quotes the program gets `$v` as written."""
+    found = _program_words(name, args, segment, fed)
+    if found is None:
+        return False
+    words, texts = found
+    return any(_unsafe_expansion(w) for w in words) or any(_unsafe_expansion(t, body=True) for t in texts)
+
+
+# How many ways a program the shell builds is filled in (a `for` loop's values multiply): past it, none is, and an
+# expansion left in the program denies it.
+MAX_FILLINGS = 16
+
+
+def _program_fillings(
+    words: list[str], literal: list[str], segment: str, strings: list[str], fed: str | None, cwd: str
+) -> list[tuple[list[str], list[str], list[str], list[str] | None, str | None, dict[int, str]]]:
+    """An interpreter's segment once for each way the gate can fill in what the shell puts into its program
+    (_fill_values): its program words (and their shielded twins), its here-strings (plain, and shielded for
+    _program_words), the text piped into it and its here-documents' bodies (by index), so the read models judge the
+    program that runs (`f=system; python3 -c "os.$f('cat …')"` is `os.system('cat …')`: review of #1027, round
+    2). An expansion it can't fill in stays, and denies the program (_built_program). Any other segment, and every
+    other word, is judged as it is."""
+    from scout.kb import raw_read
+
+    same: list[tuple[list[str], list[str], list[str], list[str] | None, str | None, dict[int, str]]] = [
+        (words, literal, strings, None, fed, {})
+    ]
+    stripped = raw_read._strip(literal)
+    if not stripped.words:
+        return same
+    name = raw_read._command_name(stripped.words[0])
+    found_words = _program_words(name, stripped.words[1:], segment, fed)
+    if found_words is None:
+        return same
+    program = set(found_words[0])
+    bodies: list[tuple[str, bool]] = _STATE["bodies"]
+    places = [segment, *([fed] if fed is not None else [])]
+    marks = sorted(
+        {int(m[1]) for place in places for m in _HD_MARK.finditer(place) if int(m[1]) < len(bodies)}
+        - {i for i in range(len(bodies)) if not bodies[i][1]}
+    )
+    shielded_strings = list(_redirects(_shield_quoted(segment))[3])
+    shielded_fed = _shield_quoted(fed) if fed is not None else None
+    texts = [
+        *(w for w in literal if w in program), *shielded_strings, *(bodies[i][0] for i in marks),
+        *([shielded_fed] if shielded_fed is not None else []),
+    ]  # fmt: skip
+    names = list(
+        dict.fromkeys(
+            [m[1] or m[2] for t in texts for m in _EXPANSION.finditer(t) if m[1] or m[2]]
+            + [m[1] for t in texts for m in _DEFAULTED.finditer(t)]
+        )
+    )
+    _STATE["fill_cwd"] = cwd
+    found = {n: v for n in names if (v := _fill_values(n, cwd)) is not None}
+    if not found:
+        return same
+    combos: list[dict[str, str]] = [{}]
+    for n, choices in found.items():
+        combos = [{**c, n: v} for c in combos for v in dict.fromkeys(choices)]
+        if len(combos) > MAX_FILLINGS:
+            return same
+    aligned = len(words) == len(literal)
+    strings_aligned = len(strings) == len(shielded_strings) and all(
+        _unshield(a) == b for a, b in zip(shielded_strings, strings, strict=True)
+    )
+    out: list[tuple[list[str], list[str], list[str], list[str] | None, str | None, dict[int, str]]] = []
+    for values in combos:
+        new_words, new_literal = list(words), list(literal)
+        if aligned:
+            for i, (w, lw) in enumerate(zip(words, literal, strict=True)):
+                if lw not in program:
+                    continue
+                filled = _fill(lw, values)
+                if filled != lw and _unshield(lw) == w:  # else both stay, and the expansion denies the program
+                    new_words[i], new_literal[i] = _unshield(filled), filled
+        filled_strings = [_fill(t, values) for t in shielded_strings] if strings_aligned else shielded_strings
+        new_strings = [_unshield(t) for t in filled_strings] if strings_aligned else strings
+        new_fed = _unshield(_fill(shielded_fed, values)) if shielded_fed is not None else None
+        out.append((new_words, new_literal, new_strings, filled_strings, new_fed,
+                    {i: _fill(bodies[i][0], values) for i in marks}))  # fmt: skip
+    return out
+
+
+# An option whose value is a program to run (`-c`, `-e`, `--eval`…), alone (or after at most two other letters:
+# `-Bc`, `-lne`; not `-message`) or with its value glued on (`-c'…'`).
+_CODE_FLAG = re.compile(r"-[A-Za-z]{0,2}[ceE]|--(?:eval|exec|execute|command|code|run|print)")
+_CODE_GLUED = re.compile(r"-[ceE](.+)|--(?:eval|exec|execute|command|code|run|print)=(.*)", re.S)
+
+
+# The KB as a program names it: in a path (next to a `/`) or as a string of its own (`"knowledge-base"`).
+_KB_IN_CODE = re.compile(
+    r"(?:knowledge[-_]base|action-items/context)/|/(?:knowledge[-_]base|action-items/context)\b"
+    r"|(['\"`])(?:knowledge[-_]base|action-items/context)\1"
+)
+
+
+def _kb_code_handed(args: list[str], bodies: list[str]) -> bool:
+    """Whether a program the gate can't name (unmodelled, or a binary run by its path) is handed a program that
+    names the KB: the value of an option that takes code (`-c`, `-e`, `--eval`…), or a here-document when it reads
+    its program from stdin (an operand `-`, or no operand at all). Such a program may be an interpreter under
+    another name (`./mypython -c 'open(…)'`, `python3-config - <<X`), whose program the gate can't read: denied,
+    as a program piped into one is (program_reads.PIPED). The KB counts as named in a path or a string of its own
+    (_KB_IN_CODE: `open("knowledge-base/x.md")`, `make_archive(…, "knowledge-base")`); text that only mentions it
+    (`-m 'fix knowledge-base'`, `-e NOTE_DIR=knowledge-base`) is no program. A KB path that is there is judged
+    whatever the option (UNMODELLED)."""
+    plain = [_unshield(w) for w in args]
+    code: list[str] = []
+    for i, word in enumerate(plain):
+        if _CODE_FLAG.fullmatch(word) and i + 1 < len(plain):
+            code.append(plain[i + 1])
+        elif (glued := _CODE_GLUED.fullmatch(word)) is not None:
+            code.append(glued[1] if glued[1] is not None else glued[2])
+    operands = [w for w in plain if not w.startswith("-") or w == "-"]
+    if "-" in operands or not operands:
+        code += bodies
+    return any(_KB_IN_CODE.search(t.casefold()) for t in code)
+
+
+def _script_word(word: str, cwd: str) -> bool:
+    """Whether a command word runs a script by its path (`./scripts/x.sh`, `/tmp/y.py`): a text file there, whose
+    operands follow the script policy (SCRIPT_OPERAND), not UNMODELLED's. A binary reached by a path
+    (`/Library/Developer/CommandLineTools/usr/bin/m4`), or one that isn't there (yet), is judged by its name."""
+    plain = _unshield(word)
+    if "/" not in plain or _SYSTEM_BIN.match(plain) is not None:
+        return False
+    text = _judge_read(word, cwd, SCRIPT_TEXT)
+    return text is not None and text.startswith(_SCRIPT_TEXT_MARK)
+
+
+# Where an operand of a program no read model covers may spell a path besides its whole word: after a `--opt=`,
+# a `,` or a `:` (`-v $PWD/knowledge-base:/kb`, `--mount type=bind,source=./knowledge-base`), past a response
+# file's `@` or a URL's `file://` (percent-decoded too), and a single-dash option's glued value (`-iFILE`).
+_OPERAND_SPLIT = re.compile(r"[=,:]")
+# Where a path inside text may end: a space, a quote, a bracket, an operator (`file('knowledge-base/x.md')`).
+_PATH_END = re.compile(r"[\s'\"()<>;|&,\[\]{}\\]")
+# Options whose value is a message for people, not something a program opens (`-m 'see knowledge-base docs'`):
+# text with a space in it there names a path only in a path or a string of its own (_KB_IN_CODE). Any other
+# option's text is judged word by word (`-o 'platform shell zip -qr o.zip knowledge-base'`: review of #1027, r3).
+_MESSAGE_OPTIONS = frozenset({
+    "-m", "--message", "-message", "--title", "-title", "--body", "--subject", "--grep", "--description",
+    "--comment", "--note", "--notes", "--summary", "--text", "-subtitle", "--subtitle",
+})  # fmt: skip
+
+
+def _is_message(words: list[str], i: int) -> bool:
+    """Whether ``words[i]`` is a message option's value: after one (`-m TEXT`) or glued to one (`--title=TEXT`)."""
+    plain = _unshield(words[i])
+    if plain.partition("=")[0] in _MESSAGE_OPTIONS and "=" in plain:
+        return True
+    return i > 0 and _unshield(words[i - 1]) in _MESSAGE_OPTIONS
+
+
+# How many ends a path that starts at a KB name inside text is tried with (a note's name may have spaces in it).
+MAX_PATH_ENDS = 32
+
+
+def _spelled_pieces(word: str) -> list[str]:
+    """The pieces of an operand that may each be a path (_OPERAND_SPLIT), their whitespace and a response
+    file's `@` stripped, and a percent-encoded one decoded (`file:///…/knowledge%2Dbase/x.md`)."""
+    from urllib.parse import unquote
+
+    out: list[str] = []
+    for piece in _OPERAND_SPLIT.split(word):
+        bare = piece.strip().lstrip("@").strip()
+        if not bare:
+            continue
+        out.append(bare)
+        if "\\" in bare:
+            out.append(re.sub(r"\\(.)", r"\1", bare))  # `knowledge-base/my\ note.md` (review of #1027, round 4)
+        if "%" in bare and (decoded := unquote(_unshield(bare))) != _unshield(bare):
+            out.append(decoded)
+    return out
+
+
+def _operand_spellings(word: str, *, message: bool = False) -> list[str]:
+    """The paths an operand of a program no read model covers may name: the word (its surrounding whitespace
+    stripped), its pieces (_spelled_pieces), a single-dash option's glued value, and, for a piece that names
+    the KB, each path that starts there: at the piece's start, at the KB name or at a `/~$.` before it, ending
+    at the piece's end or at a place a path may end (_PATH_END: `-o 'platform shell cat knowledge-base/x.md'`,
+    `"select * from file('knowledge-base/x.md')"`, `NODE_OPTIONS='--require ./knowledge-base/x.md'`). Text
+    with a space in it handed to a message option (``message``: _MESSAGE_OPTIONS) that names the KB in no path or
+    string of its own (_KB_IN_CODE: `-m 'see knowledge-base docs'`) is a message: the word alone."""
+    from scout.kb.program_reads import _KB_NAME
+
+    plain = _unshield(word)
+    whole = word.strip()
+    out = [word, whole]
+    spaced = re.search(r"\s", plain.strip()) is not None
+    if spaced and message and _KB_IN_CODE.search(plain.casefold()) is None:
+        return [w for w in dict.fromkeys(out) if w and not w.startswith("-")]
+    glued = [whole[2:].strip()] if re.match(r"-[^-]", whole) and len(whole) > 2 else []
+    pieces = [*_spelled_pieces(whole), *(p for g in glued for p in [g, *_spelled_pieces(g)])]
+    out += glued + pieces
+    for piece in pieces:
+        folded = _unshield(piece).casefold()
+        for m in _KB_NAME.finditer(folded):
+            starts = [j for j in range(m.start() + 1) if j == 0 or j == m.start() or piece[j] in "/~$."]
+            ends = [e.start() for e in _PATH_END.finditer(piece, m.end())][:MAX_PATH_ENDS] + [len(piece)]
+            out += [piece[j:e] for j in starts for e in ends]
+    return [w for w in dict.fromkeys(out) if w and not w.startswith("-")]
+
+
+# A brace sequence too long to spell out (`{1..100000}`), as a glob that matches every word it makes: digits (and a
+# sign), or one letter.
+_SEQUENCE = re.compile(r"\{-?\d+\.\.-?\d+(?:\.\.-?\d+)?\}|\{[A-Za-z]\.\.[A-Za-z](?:\.\.-?\d+)?\}")
+
+
+def _brace_superset(word: str) -> str:
+    """``word`` with each brace sequence written as a glob that covers it, when spelling it out would make more
+    words than the gate checks (raw_read.brace_expand)."""
+    from scout.kb import raw_read
+
+    if raw_read.brace_expand(word) is not None:
+        return word
+    return _SEQUENCE.sub(lambda m: "[-0-9]*" if m[0][1] in "-0123456789" else "[A-Za-z]", word)
+
+
 # What a lister prints (`$(find .)`, `rg --files | while read f`): paths under the folders it lists, so a reader
 # handed one reads below them. `$__scout_list_N__` names entry N of _STATE["lists"] (those folders); anything but
 # a reader's judge (a write, a secret check) sees an unknown variable, as for SUBST.
@@ -1266,7 +1746,15 @@ def _reads_something(words: list[str], reads: list[str]) -> bool:
 _SHIELD = {"*": "\ue000", "?": "\ue001", "[": "\ue002", "{": "\ue003", "~": "\ue004"}
 _SHIELD_DOLLAR = "\ue005"
 _SHIELD_TICK = "\ue006"
-UNSHIELD = {**{v: k for k, v in _SHIELD.items()}, _SHIELD_DOLLAR: "$", _SHIELD_TICK: "`"}
+# A backslash that ends a single-quoted span (`'a\'"$v"`): literal, so it escapes nothing after the quote. Once the
+# quotes are gone it would read as escaping the `$` that follows (_unsafe_expansion).
+_SHIELD_BACKSLASH = "\ue007"
+UNSHIELD = {
+    **{v: k for k, v in _SHIELD.items()},
+    _SHIELD_DOLLAR: "$",
+    _SHIELD_TICK: "`",
+    _SHIELD_BACKSLASH: "\\",
+}
 # A backslash-escaped `$`, backtick or glob character outside single quotes: literal to the shell, but bare once the
 # tokenizer drops the backslash (a command word's check reads these shielded too).
 _ESCAPED = re.compile(r"\\([$`*?\[{~])")
@@ -1291,8 +1779,10 @@ def _shield_quoted(text: str) -> str:
 
 
 def _shield_single(inner: str) -> str:
-    """Inside single quotes everything is literal, `$` too."""
-    return "".join(_SHIELD.get(c, _SHIELD_DOLLAR if c == "$" else c) for c in inner)
+    """Inside single quotes everything is literal, `$` too, and a backslash at the end (_SHIELD_BACKSLASH)."""
+    tail = len(inner) - len(inner.rstrip("\\"))
+    body = "".join(_SHIELD.get(c, _SHIELD_DOLLAR if c == "$" else c) for c in inner[: len(inner) - tail])
+    return body + _SHIELD_BACKSLASH * tail
 
 
 def _shield_spelled(text: str, live: str) -> str:
@@ -2087,11 +2577,20 @@ _STATE: dict[str, Any] = {
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
-    "procsubs": [], "fed_group": None,
+    "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
+    "filled_strings": None,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
-# An interpreter given its program inline or on stdin.
-_INTERPRETER = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|perl[0-9.]*|node|nodejs|ruby|php|deno|bun)$")
+# An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
+# pythonw) and a build suffix (python3-intel64, as macOS installs it). python3-config counts as well: a copy of
+# python by that name runs code, and the real one, given only its own flags, is let through (_PYTHON_CONFIG_FLAGS).
+_INTERPRETER = re.compile(
+    r"^(python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|perl[0-9.]*"
+    r"|node|nodejs|ruby|php|deno|bun)$"
+)
+# What python3-config itself takes: a call giving these and nothing else prints build settings, and runs no code.
+_PYTHON_CONFIG_FLAGS = {"--prefix", "--exec-prefix", "--includes", "--libs", "--cflags", "--ldflags",
+                        "--extension-suffix", "--abiflags", "--configdir", "--embed", "--help"}  # fmt: skip
 _MODULE_FLAGS = {"-m"}  # python -m module: a program from a file, not inline
 # Each quote style scanned on its own, so a single-quoted path inside a double-quoted program is still seen.
 _PATH_LITERALS = (
@@ -2370,6 +2869,18 @@ def _program_flags(interpreter: str, args: list[str]) -> tuple[list[str], bool]:
             continue
         if a == "-":
             return programs, True
+        if python and (a.startswith("-m") and a[2:] or a in _MODULE_FLAGS and i + 1 < len(args)):
+            from scout.kb.program_reads import STDIN_MODULES, WRAPPER_MODULES, timeit_programs
+
+            module, rest = (a[2:], args[i + 1 :]) if a[2:] else (args[i + 1], args[i + 2 :])
+            while module in WRAPPER_MODULES and "-m" in rest[:-1]:  # `-m cProfile -m timeit …`
+                at = rest.index("-m")
+                module, rest = rest[at + 1], rest[at + 2 :]
+            if module == "timeit":
+                return programs + timeit_programs(rest), False  # `-m timeit -s 'stmt' 'stmt'`: inline Python
+            if module in STDIN_MODULES:
+                return programs, True  # `-m code <<X`: a REPL that runs stdin
+            return programs, False
         if a in _MODULE_FLAGS or not a.startswith("-"):
             return programs, False  # a module or a script file: its program isn't in the command
         i += 1
@@ -2618,6 +3129,36 @@ def _secret_read(words: list[str], reads: list[str], cwd: str) -> str | None:
     return None
 
 
+# What a shell, an interpreter or the loader reads from a file the environment names: set for the one command, or
+# exported (`export BASH_ENV=knowledge-base/x.md; bash -c true`), each is a file the next program may read.
+_STARTUP_NAMES = frozenset({
+    "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "NODE_OPTIONS", "PERL5OPT", "RUBYOPT", "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES", "INPUTRC", "PROMPT_COMMAND",
+})  # fmt: skip
+
+
+def _assigned_reads(words: list[str], stripped: Any, cwd: str) -> list[tuple[str, str, str]]:
+    """UNMODELLED targets for the paths an assignment hands the program it runs: every value of a prefix
+    assignment (`BASH_ENV=knowledge-base/x.md bash -c true`, `ENV=… sh -i`, whose shell is a prefix the
+    command's words leave out), and, set alone or exported, a startup file's name (_STARTUP_NAMES)."""
+    from scout.kb import raw_read
+
+    where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+    bare = [w for w in words if w not in raw_read._KEYWORDS]
+    alone = not stripped.words and all(_ASSIGN.match(w) for w in bare)
+    exported = bool(stripped.words) and stripped.words[0] in ("export", "declare", "typeset", "local", "readonly")
+    if exported:
+        values = [w.partition("=")[::2] for w in stripped.words[1:] if _ASSIGN.match(w)]
+    else:
+        values = list(stripped.assignments)
+    out: list[tuple[str, str, str]] = []
+    for assigned, value in values:
+        if (alone or exported) and assigned not in _STARTUP_NAMES:
+            continue
+        out += [(_brace_superset(w), where, UNMODELLED) for w in _operand_spellings(value)]
+    return out
+
+
 def _kb_read(
     words: list[str],
     reads: list[str],
@@ -2679,6 +3220,7 @@ def _kb_read(
             targets += [(word, where, how) for word in operands]
             if whole:
                 linked.update((word, where) for word in operands or ["."])  # a recursive search's own `.`
+    targets += _assigned_reads(words, stripped, cwd)
     if stripped.words:
         targets += _other_targets(
             name,
@@ -2693,13 +3235,39 @@ def _kb_read(
             redirected=bool(reads),
             programs=programs,
         )
-        if (name in raw_read._ARCHIVERS or name in raw_read._COMPRESSORS) and not raw_read._other_models(name):
-            # What it archives or compresses, placed as a lister's root (`tar -cf - .`, `zip -r x.zip ~/link`).
+        tool = raw_read.archive_tool(name, stripped.words[1:])
+        if tool is not None and not raw_read._other_models(tool[0]):
+            # What it archives or compresses, placed as a lister's root (`tar -cf - .`, `zip -r x.zip ~/link`,
+            # `xar -cf x.xar .`, `python3 -m zipfile -c x.zip .`).
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
-            inputs, _lists = raw_read._archive_inputs(name, stripped.words[1:])
+            inputs, _lists = raw_read._archive_inputs(*tool)
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
-        if name.startswith("python") and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
+        config = name.endswith("-config") and all(_unquoted(w) in _PYTHON_CONFIG_FLAGS for w in stripped.words[1:])
+        if name.startswith("python") and not config and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
             targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)
+        if _built_program(name, stripped.words[1:], segment, fed):
+            targets.append(("", cwd, BUILT_COMMAND))  # `python3 -c "print('$v')"`: the shell writes part of it
+        # A program the gate can't name: `$((i * 2))` (arithmetic, a pattern or a test) names none, and a function's
+        # body is judged on its own (`f(){ …; }; f x`).
+        named = not _STATE["no_program"] and stripped.words[0] not in _STATE["functions"]
+        unmodelled = named and raw_read.unmodelled_program(name)
+        script = named and _script_word(stripped.words[0], cwd)
+        where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+        if unmodelled and not script:
+            # A program no read model covers may read any operand it is given (`aa archive -d knowledge-base`):
+            # each word, and each path it spells (_operand_spellings), is judged as a path it may read. One whose
+            # only reads of a file are through some options (`date -f F`, not `date -r F`) has those judged.
+            through = raw_read.option_reads(name, stripped.words[1:])
+            args = stripped.words[1:]
+            for i, word in enumerate(args) if through is None else enumerate(through):
+                message = through is None and _is_message(args, i)
+                targets += [(_brace_superset(w), where, UNMODELLED) for w in _operand_spellings(word, message=message)]
+        if (
+            (unmodelled or script)
+            and raw_read.program_name(name) not in raw_read._JUDGED_ELSEWHERE
+            and _kb_code_handed(stripped.words[1:], [*(stdin or []), *_segment_bodies(segment)])
+        ):
+            targets.append(("", cwd, "deny"))  # `./mypython -c 'open("knowledge-base/a.md")'`: code it may run
         scoutctl = _scoutctl_args(name, stripped.words[1:])
         loads = _python_scout_reads(name, stripped.words[1:], programs or [])
         if scoutctl is not None or loads is not None:  # `scoutctl lab standing set t --file knowledge-base/x.md`
@@ -8932,6 +9500,7 @@ def run_escape(
         )  # fmt: skip
         _STATE.update(
             checked=0,
+            no_program=False,
             secrets=0,
             reads=0,
             literal=0,
@@ -9001,6 +9570,9 @@ def run_escape(
             body_depths=[],
             hashed={},
             found=[],
+            plain_only={},
+            fill_cwd="",
+            filled_strings=None,
         )
         RESOLVED.clear()
     try:
@@ -9372,9 +9944,11 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         for words_, literal_ in [] if isinstance(variants, str) else variants:
             if _KB_READ is not None:
                 _record_listed_reads(words_, fed)
+            _STATE["no_program"] = skip  # its first word names no program: no UNMODELLED operands (_kb_read)
             found = _segment_escape(
                 words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
             )
+            _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
                 found = _path_word_form(words_)
             if resolved is words and words_ is not words:
@@ -9684,7 +10258,56 @@ def _segment_escape(
     depth: int,
     next_op: str,
 ) -> str | None:
-    """One segment's verdict, its command words filled in (see :func:`_command_word_variants`)."""
+    """One segment's verdict, its command words filled in (see :func:`_command_word_variants`): its writes and
+    escapes as written, then its reads once for each way the shell may build an interpreter's program in it
+    (:func:`_program_fillings`)."""
+    found = _segment_checks(words, literal_words, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth,
+                            next_op)  # fmt: skip
+    if found is not None or (_SECRET is None and _KB_READ is None) or _UNKNOWN_READER in words:
+        return found
+    bodies: list[tuple[str, bool]] = _STATE["bodies"]
+    for words_, literal_, strings_, shielded, fed_, filled in _program_fillings(
+        words, literal_words, segment, strings, fed, cwd
+    ):
+        saved = {i: bodies[i] for i in filled}
+        for i, text in filled.items():
+            bodies[i] = (text, bodies[i][1])
+        _STATE["filled_strings"] = shielded
+        try:
+            if filled or words_ is not words or strings_ is not strings or fed_ != fed:
+                # The program as it runs, through the escape and write checks too (`f=urlopen; …u.$f(…)`); the
+                # command as written went first, so its verdict keeps its own form.
+                found = _segment_checks(
+                    words_, literal_, segment, targets, literal_reads, strings_, fed_, cwd, oldpwd, depth, next_op
+                )
+                if found is not None:
+                    return found
+            found = _segment_reads(
+                words_, literal_, segment, targets, literal_reads, strings_, fed_, cwd, oldpwd, depth
+            )
+        finally:
+            _STATE["filled_strings"] = None
+            for i, kept in saved.items():
+                bodies[i] = kept
+        if found is not None:
+            return found
+    return None
+
+
+def _segment_checks(
+    words: list[str],
+    literal_words: list[str],
+    segment: str,
+    targets: list[str],
+    literal_reads: list[str],
+    strings: list[str],
+    fed: str | None,
+    cwd: str,
+    oldpwd: str | None,
+    depth: int,
+    next_op: str,
+) -> str | None:
+    """:func:`_segment_escape`'s write and escape checks."""
     if _UNKNOWN_READER in words:
         return _hook_write_form(words, targets, cwd, fed) or _unknown_reader_escape(
             words, literal_words, literal_reads, targets, cwd, oldpwd
@@ -9709,52 +10332,67 @@ def _segment_escape(
                 break
     if found is None and _shell_stdin_program(words):
         found = _shell_stdin_escape(segment, strings, fed, depth, _stdin_args(words))
-    if found is None and (_SECRET is not None or _KB_READ is not None):
-        found = _secret_read(literal_words, literal_reads, cwd)
-        # What an interpreter reading its program from stdin gets (here-documents, here-strings, a pipe's text).
-        stdin = _stdin_for_reads(segment, strings, fed, _STATE.get("command", segment)) if _KB_READ is not None else []
-        if found is None and _KB_READ is not None:
-            _STATE["depth_now"] = depth
-            found = _kb_read(
-                literal_words,
-                literal_reads,
-                cwd,
-                fed,
-                oldpwd,
-                stdin,
-                segment,
-                targets,
-                handed_stdin=bool(strings) or _HD_MARK.search(segment) is not None,
-                programs=_stdin_programs(segment, strings, fed),
-            )
-        if found is None and _KB_READ is not None:
-            found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
-        if found is None and _KB_READ is not None:
-            found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
-        if found is None and _KB_READ is not None:
-            found = _file_runner_form(literal_words, cwd, depth)
-        if found is None and _GIT_READ is not None and _KB_READ is not None:
-            found = _git_read(literal_words, cwd, oldpwd)
-        if found is None and _GIT_READ is not None and _KB_READ is not None:
-            found = _git_run_form(words)
-        if found is None and _GIT_READ is not None and _KB_READ is not None:
-            found = _git_allowlist_form(literal_words) or _git_copy_form(literal_words)
-        if found is None and _GIT_READ is not None and _KB_READ is not None:
-            programs = _git_programs(words, cwd)
-            if _EMBEDDED is not None:
-                _EMBEDDED.extend(programs)
-            else:  # no caller to judge them in full: at least what run_escape sees
-                for program in programs:
-                    found = _run_escape(program, depth + 1)
-                    if found is not None:
-                        break
-        if found is None and _KB_READ is not None:
-            for program in _other_programs(words, stdin):  # awk's system("…"), perl's backticks: commands too
-                # It runs in this segment's folder: `cd action-items; awk 'BEGIN{system("cat context/x")}'`.
-                inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
-                if inner is not None and inner != "detach":
-                    found = inner
+    return found
+
+
+def _segment_reads(
+    words: list[str],
+    literal_words: list[str],
+    segment: str,
+    targets: list[str],
+    literal_reads: list[str],
+    strings: list[str],
+    fed: str | None,
+    cwd: str,
+    oldpwd: str | None,
+    depth: int,
+) -> str | None:
+    """:func:`_segment_escape`'s read checks, for one filling of an interpreter's program."""
+    found: str | None = _secret_read(literal_words, literal_reads, cwd)
+    # What an interpreter reading its program from stdin gets (here-documents, here-strings, a pipe's text).
+    stdin = _stdin_for_reads(segment, strings, fed, _STATE.get("command", segment)) if _KB_READ is not None else []
+    if found is None and _KB_READ is not None:
+        _STATE["depth_now"] = depth
+        found = _kb_read(
+            literal_words,
+            literal_reads,
+            cwd,
+            fed,
+            oldpwd,
+            stdin,
+            segment,
+            targets,
+            handed_stdin=bool(strings) or _HD_MARK.search(segment) is not None,
+            programs=_stdin_programs(segment, strings, fed),
+        )
+    if found is None and _KB_READ is not None:
+        found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
+    if found is None and _KB_READ is not None:
+        found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
+    if found is None and _KB_READ is not None:
+        found = _file_runner_form(literal_words, cwd, depth)
+    if found is None and _GIT_READ is not None and _KB_READ is not None:
+        found = _git_read(literal_words, cwd, oldpwd)
+    if found is None and _GIT_READ is not None and _KB_READ is not None:
+        found = _git_run_form(words)
+    if found is None and _GIT_READ is not None and _KB_READ is not None:
+        found = _git_allowlist_form(literal_words) or _git_copy_form(literal_words)
+    if found is None and _GIT_READ is not None and _KB_READ is not None:
+        programs = _git_programs(words, cwd)
+        if _EMBEDDED is not None:
+            _EMBEDDED.extend(programs)
+        else:  # no caller to judge them in full: at least what run_escape sees
+            for program in programs:
+                found = _run_escape(program, depth + 1)
+                if found is not None:
                     break
+    if found is None and _KB_READ is not None:
+        for program in _other_programs(words, stdin):  # awk's system("…"), perl's backticks: commands too
+            # It runs in this segment's folder: `cd action-items; awk 'BEGIN{system("cat context/x")}'`.
+            inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
+            if inner is not None and inner != "detach":
+                found = inner
+                break
     return found
 
 
