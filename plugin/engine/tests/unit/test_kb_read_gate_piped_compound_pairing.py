@@ -274,27 +274,38 @@ def test_case_pattern_lists_are_found(
     assert _roles(command) == (patterns, neutral, brace_close)
 
 
-def test_finding_the_pattern_lists_is_linear() -> None:
-    """One pass, nested cases on a stack: 40,000 patterns and 2,000 nested cases are read at once."""
-    for shape in (
-        "case x in " + "(esac) :;; " * 40000 + "x) sh;; esac",
-        "case x in x) " * 2000 + "sh" + ";; esac" * 2000,
-    ):
-        segments = live_run._segments_with_ops(shape)
+def _case_roles_seconds(shape: str) -> float:
+    segments = live_run._segments_with_ops(shape)
+    best = float("inf")
+    for _ in range(3):
         started = time.perf_counter()
         live_run._case_roles(segments)
-        assert time.perf_counter() - started < 1
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+def test_finding_the_pattern_lists_is_linear() -> None:
+    """One pass, nested cases on a stack: four times the patterns or the nesting takes about four times as long, not
+    sixteen. The bound is the growth, not a clock: a shared CI runner is several times slower than a laptop."""
+    for shape in (
+        lambda n: "case x in " + "(esac) :;; " * n + "x) sh;; esac",
+        lambda n: "case x in x) " * (n // 20) + "sh" + ";; esac" * (n // 20),
+    ):
+        small, large = _case_roles_seconds(shape(10000)), _case_roles_seconds(shape(40000))
+        assert large < 8 * small + 0.05, (small, large)
+        assert large < 5  # a backstop only
 
 
 def test_long_compound_commands_are_judged_within_the_watchdog(home: Path) -> None:
     """The walk judges each segment against the whole text (main's `_arith_through_value` among others), so its
-    time grows with the square of a command's length, as it did before: these sizes stay well inside the gate's
-    8 s watchdog, and a longer one is denied by it."""
+    time grows with the square of a command's length, as it did before. These sizes stay inside the gate's 8 s
+    watchdog even on a shared CI runner, and a command too long for it is denied by the watchdog."""
     for shape in (
-        _FEED + "case x in " + "(esac) :;; " * 150 + "x) sh;; esac",
-        _FEED + "if " + "[[ x || fi ]] && " * 150 + "true; then sh; fi",
-        _FEED + "foreach x (1) " * 150 + "sh" + "; end" * 150,
+        _FEED + "case x in " + "(esac) :;; " * 60 + "x) sh;; esac",
+        _FEED + "if " + "[[ x || fi ]] && " * 60 + "true; then sh; fi",
+        _FEED + "foreach x (1) " * 60 + "sh" + "; end" * 60,
     ):
         started = time.perf_counter()
         _denied(_run(home, shape))
+        # A backstop only: the denial is the check. A shared CI runner took 6.7 s for 150 nested foreach loops.
         assert time.perf_counter() - started < 5, shape[:60]
