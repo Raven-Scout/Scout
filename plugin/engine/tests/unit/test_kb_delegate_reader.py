@@ -30,7 +30,7 @@ from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.privacy import Label, policy_from_config_text, policy_from_overlay, visible_to
 from scout.kb.reader import FAIL_CLOSED_READER, is_scheduled, resolve_reader
 from scout.scripts import pre_session_data as psd
-from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, commit_files
 
 runner = CliRunner()
 NORMAL_ONLY = "delegate:grok-personal"
@@ -80,6 +80,7 @@ def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
     for rel, text in PROVENANCE.items():
         (vault / rel).write_text(text, encoding="utf-8")
+    commit_files(vault, "list the delegates", "scout-config.yaml", *PROVENANCE)
     return vault
 
 

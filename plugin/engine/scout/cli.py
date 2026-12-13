@@ -2040,6 +2040,7 @@ def _kb_run(
     body: Callable[[str, Path], object],
     kb_root: str | None = None,
     pinned: bool = False,
+    served: bool = False,
 ) -> None:
     """Resolve the reader and vault, run ``body(reader, vault)`` (a ``scout.kb.read.Output``), print.
 
@@ -2047,6 +2048,8 @@ def _kb_run(
     too: a refused ``--reader``, a missing argument, a bad pattern or path
     (exit 2), a KB error, each with ``paths_returned`` 0. ``pinned``: a
     scheduled run never chooses the vault (:func:`_scheduled_vault`).
+    ``served``: a plain read, which a delegate reader runs over its view (what its mirror would hold,
+    :mod:`scout.delegate_view`): ``body`` gets that folder, and is refused (exit 3) when it can't be built.
     """
     import json
     import os
@@ -2074,8 +2077,20 @@ def _kb_run(
     except typer.BadParameter:
         audit(vault, resolve_reader(None, os.environ), args[0], args, Output(data=None))
         raise
+    root = vault
+    if served:
+        from scout.delegate_view import ViewError, root_for
+
+        try:
+            root = root_for(vault, who)
+        except ViewError as e:
+            audit(vault, who, args[0], args, Output(data=None, denied=1))
+            if as_json:
+                print(json.dumps({"refused": str(e)}, indent=2))
+            print(f"refused: Scout can't show {who} the vault as its mirror would: {e}", file=sys.stderr)
+            raise typer.Exit(3) from e
     try:
-        out = body(who, vault)
+        out = body(who, root)
     except UsageError as e:
         audit(vault, who, args[0], args, Output(data=None))
         print(f"error: {e}", file=sys.stderr)
@@ -2095,6 +2110,21 @@ def _kb_run(
         for line in out.lines:
             print(line)
     raise typer.Exit(out.code)
+
+
+def _view_rel(repo: Path | None, root: Path, path: str) -> str:
+    """``path`` as a read over ``root`` takes it: when ``root`` is a delegate's view (:func:`_kb_run`'s ``served``),
+    a path spelled from the vault is made vault-relative first, so it names the view's copy. Else ``path``."""
+    from scout.delegate_view import is_mirror
+    from scout.kb.privacy import normalize_rel
+    from scout.kb.read import graph_vault
+
+    if not Path(path).is_absolute() or not is_mirror(root):
+        return path
+    try:
+        return normalize_rel(graph_vault(_kb_repo(repo), None).resolve(), path)
+    except ValueError:
+        return path
 
 
 def _kb_graph_cmd(
@@ -2197,7 +2227,7 @@ def kb_files(
                 print(line, file=sys.stderr)
         return out
 
-    _kb_run(args, reader, repo, as_json, body)
+    _kb_run(args, reader, repo, as_json, body, served=True)
 
 
 @kb_app.command("usage")
@@ -2365,7 +2395,7 @@ def kb_search(
                 print(line, file=sys.stderr)
         return out
 
-    _kb_run(args, reader, repo, as_json, body)
+    _kb_run(args, reader, repo, as_json, body, served=True)
 
 
 @kb_app.command("read")
@@ -2388,7 +2418,10 @@ def kb_read(
     args = _kb_args("read", params)
     from scout.kb.read import cmd_read
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_read(vault, who, path, lines))
+    def body(who: str, vault: Path) -> object:
+        return cmd_read(vault, who, _view_rel(repo, vault, path), lines)
+
+    _kb_run(args, reader, repo, as_json, body, served=True)
 
 
 @kb_app.command("stat")
@@ -2406,7 +2439,10 @@ def kb_stat(
     args = _kb_args("stat", dict(locals()))
     from scout.kb.read import cmd_stat
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_stat(vault, who, paths or (), glob or ()))
+    def body(who: str, vault: Path) -> object:
+        return cmd_stat(vault, who, [_view_rel(repo, vault, p) for p in paths or ()], glob or ())
+
+    _kb_run(args, reader, repo, as_json, body, served=True)
 
 
 @kb_app.command("edit")
