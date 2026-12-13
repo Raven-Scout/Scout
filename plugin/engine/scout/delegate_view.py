@@ -47,6 +47,7 @@ import json
 import os
 import posixpath
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -55,6 +56,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from scout.safe_write import atomic_write_bytes_at, nofollow_dir
 
 if TYPE_CHECKING:
     from scout.kb.privacy import Policy
@@ -285,8 +288,10 @@ def _finished(folder: Path, key: str) -> View | None:
 @contextlib.contextmanager
 def _locked(base: Path) -> Iterator[None]:
     """One build per delegate at a time, across threads and processes (each open of the lock file is its own)."""
+    from scout.safe_write import open_lock
+
     base.mkdir(parents=True, exist_ok=True)
-    with (base / ".lock").open("a") as fh:
+    with open_lock(base / ".lock") as fh:  # never through a link or a hard link put at the lock's name
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield
@@ -363,37 +368,44 @@ def _build(
             raise ViewError(e.code, str(e.message).removeprefix("refused: ")) from e
         prev = _previous(base)
         tmp.mkdir(parents=True)
-        (tmp / ".git").write_text("gitdir: .no-repository\n", encoding="utf-8")  # git here finds no repository
+        # Every write below goes through scout.safe_write, by a folder fd opened from tmp down with O_NOFOLLOW: a
+        # link put anywhere in the build (or a symlink the plan itself holds) is refused, never written through.
+        _write(tmp, ".git", b"gitdir: .no-repository\n")  # git here finds no repository
         files: dict[str, str] = {}
         linked: set[str] = set()
+        links: list[tuple[str, str]] = []
+        by_folder: dict[str, list[dm.MirrorFile]] = {}
         for f in the_plan.files:
-            dest = tmp / f.path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            data = f.data if f.data is not None else blobs.read(f.sha)
-            if f.mode == dm.SYMLINK_MODE:
-                target = _link_text(f.path, data)
-                if target is not None:
-                    os.symlink(target, dest)
-                continue
-            digest = hashlib.sha256(data).hexdigest()
-            files[f.path] = digest
-            if prev is not None and prev[1].get(f.path) == digest:
-                with contextlib.suppress(OSError):
-                    os.link(prev[0] / f.path, dest)
-                    linked.add(f.path)
-                    continue
-            dest.write_bytes(data)
-            if f.mode == "100755":
-                dest.chmod(0o755)
+            by_folder.setdefault(posixpath.dirname(f.path), []).append(f)
+        for folder_rel, planned in by_folder.items():
+            with nofollow_dir(tmp, _parts(folder_rel), create=True) as fd:
+                assert fd is not None
+                for f in planned:
+                    name = posixpath.basename(f.path)
+                    data = f.data if f.data is not None else blobs.read(f.sha)
+                    if f.mode == dm.SYMLINK_MODE:
+                        target = _link_text(f.path, data)
+                        if target is not None:
+                            links.append((f.path, target))  # made last: no file is written past one
+                        continue
+                    digest = hashlib.sha256(data).hexdigest()
+                    files[f.path] = digest
+                    if prev is not None and prev[1].get(f.path) == digest and _hard_link(prev[0] / f.path, fd, name):
+                        linked.add(f.path)
+                        continue
+                    atomic_write_bytes_at(fd, name, data, mode=0o755 if f.mode == "100755" else None, fsync=False)
+        for rel, target in links:
+            with nofollow_dir(tmp, _parts(posixpath.dirname(rel)), create=True) as fd:
+                assert fd is not None
+                os.symlink(target, posixpath.basename(rel), dir_fd=fd)
         # What an engine in a mirror clone reads besides the files: its policy and its manifest. Not the clone's
         # AGENTS.md and CLAUDE.md, which tell an agent how to use a clone, not anything about the vault.
         generated = {POLICY_PATH: the_plan.policy_document(), dm.MANIFEST_PATH: the_plan.manifest()}
         for rel, data in generated.items():
-            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-            (tmp / rel).write_bytes(data)
+            _write(tmp, rel, data)
         carried = _carried(prev[0], linked) if prev is not None and linked else None
         marker = {"schema_version": SCHEMA_VERSION, "key": key, "head": head, "files": files}
-        (tmp / MARKER).write_text(json.dumps(marker, sort_keys=True), encoding="utf-8")
+        _write(tmp, MARKER, json.dumps(marker, sort_keys=True).encode("utf-8"))
         try:
             tmp.rename(folder)
         except OSError:  # pragma: no cover - the lock makes this the only build of this folder
@@ -406,6 +418,35 @@ def _build(
         blobs.close()
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _parts(folder_rel: str) -> list[str]:
+    return [p for p in folder_rel.split("/") if p]
+
+
+def _write(tmp: Path, rel: str, data: bytes) -> None:
+    """Write ``rel`` under ``tmp`` with :func:`scout.safe_write.atomic_write_bytes_at`, from a folder fd opened with
+    ``O_NOFOLLOW`` at every level below ``tmp``."""
+    with nofollow_dir(tmp, _parts(posixpath.dirname(rel)), create=True) as fd:
+        assert fd is not None
+        atomic_write_bytes_at(fd, posixpath.basename(rel), data, fsync=False)
+
+
+def _hard_link(source: Path, dir_fd: int, name: str) -> bool:
+    """Hard-link the last view's ``source`` as ``name`` in ``dir_fd``, keeping it only when it is a regular file
+    (a link put at ``source`` is linked as itself, never followed, and then removed). False when it isn't kept."""
+    try:
+        os.link(source, name, dst_dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    try:
+        kept = stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        kept = False
+    if not kept:
+        with contextlib.suppress(OSError):
+            os.unlink(name, dir_fd=dir_fd)
+    return kept
 
 
 def _link_text(rel: str, target: bytes) -> str | None:
