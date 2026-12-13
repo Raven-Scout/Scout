@@ -572,6 +572,11 @@ REVIEWED: dict[str, str] = {
     # runs folder, a protected tree no run can write; copytree refuses an existing dest and copies links as links.
     "scout/agent_runtimes/run_home.py::_clone::shutil.copytree": "a new, unguessable run home in the 0700 runs folder",
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
+    # The note index (#940): a derived SQLite file in the owner's protected folder, never the vault. The folder is
+    # walked to without following a link (owner_folder), and SQLite's own writes can't go through safe_write.
+    "scout/kb/owner_folder.py::open_owner_folder::os.open": "_DIR: the account's home, a read-only folder fd",
+    "scout/kb/note_index.py::_check_sides::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a check, never a write",
+    "scout/kb/note_index.py::_connect::os.open": "the index, O_NOFOLLOW under a no-follow 0700 folder fd, then fstat",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     # The capped append-only logs (run-events.jsonl, engine-errors.jsonl, #941): O_APPEND | O_NOFOLLOW |
     # O_NONBLOCK, and a fd that isn't a regular file with one link is closed, the name unlinked and made O_EXCL.
