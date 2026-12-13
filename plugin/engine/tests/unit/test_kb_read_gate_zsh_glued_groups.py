@@ -155,6 +155,14 @@ MUST_DENY = [
     "function () { sh; } <<< 'cat k*/p*/n.md'",
     "function { sh; } <<< 'cat k*/p*/n.md'",
     "() { sh; } a b <<< 'cat k*/p*/n.md'",
+    "function -T { sh; } <<< 'cat k*/p*/n.md'",
+    # an `in` that ends no `case … in` header leaves the closing word after it a closing word
+    "while true; do sh; break; (while :; do break; : in; done); done <<< 'cat k*/p*/n.md'",
+    "if true; then sh; (if :; then : in; fi); fi <<< 'cat k*/p*/n.md'",
+    "if true; then sh; if :; then echo in; fi|cat; fi <<< 'cat k*/p*/n.md'",
+    "for x in 1; do sh; (for y in 2; do : in; done); done <<< 'cat k*/p*/n.md'",
+    # `<<-` drops the body's leading tabs before it is joined to the pipe's text
+    "printf 'cat k*/p*/n' | { sh; } <<-EOF\n\t.md\nEOF",
     # ... and a call's is its function body's, as is the code sh -c, eval and a wrapper run
     "f(){bash -s}; f <<EOF\ncat k*/p*/n.md\nEOF",
     "f() { sh; }; f <<< 'cat k*/p*/n.md'",
@@ -202,6 +210,10 @@ ALLOWED = [
     "if true; then case x in (fi) :;; x) echo;; esac; fi <<< hi",
     "() { echo $1; } a <<< hi",
     "{ { echo a; } } <<< hi",
+    "ls docs | while read f; do wc -l \"docs/$f\"; done <<< ''",
+    "while read l; do case $l in a|done) break;; esac; done <<< hi",
+    "function -T f { echo a; } <<< hi",
+    "printf 'echo ' | { sh; } <<-EOF\n\ta\nEOF",
 ]
 
 
@@ -355,6 +367,9 @@ def test_glued_groups_are_written_apart(command: str, written: str) -> None:
         ("{ sh; } < <(true ) <<< x", "printf '%s\\n' x | { sh; } < <(true ) <<< x"),
         ("function () { sh; } <<< x", "printf '%s\\n' x | function () { sh; } <<< x"),
         ("function { sh; } <<< x", "printf '%s\\n' x | function { sh; } <<< x"),
+        ("function -T { sh; } <<< x", "printf '%s\\n' x | function -T { sh; } <<< x"),
+        ("function -T f { sh; } <<< x", "function -T f { sh; } <<< x"),  # a named function's body
+        ("ls d | { sh; } <<< ''", "ls d | { sh; } <<< ''"),  # an empty line after the pipe: the pipe rules
         ("() { sh; } a b <<< x", "printf '%s\\n' x | () { sh; } a b <<< x"),
         (
             "if a; then case x in (fi) :;; x) sh;; esac; fi <<< y",
@@ -405,11 +420,26 @@ def test_the_run_escape_reads_glued_groups_too(command: str, form: str) -> None:
         ("if a; then case x in (fi) :;; esac; fi", {34: 11, 38: 0}),  # a case pattern closes nothing
         ("x=$(case y in (done) :;; esac)", {29: 4}),
         ("case a in b) c;; esac|cat", {21: 0}),
+        ("while a; do : in; done", {22: 0}),  # `in` ends no case header: `done` closes the loop
+        ("if a; then echo in; fi|cat", {22: 0}),
+        ("while a; do case $l in a|done) b;; esac; done", {39: 12, 45: 0}),  # an alternative is a pattern
+        ("case x in\n fi) a;; esac", {23: 0}),
         ("repeat 3 do a; done", {19: 0}),
     ],
 )
 def test_compound_commands_are_paired_by_their_closing_words(command: str, opens: dict[int, int]) -> None:
     assert live_run._compound_openers(command) == opens
+
+
+def test_a_here_document_mark_without_a_body_still_feeds_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(live_run._STATE, "bodies", [])
+    command = "{ sh; } <<__scout_hd_3__"
+    assert live_run._group_feeds(command) == "cat <<__scout_hd_3__ | " + command
+
+
+def test_a_tab_stripped_here_document_body_drops_its_leading_tabs() -> None:
+    assert live_run._split_heredocs("x <<-EOF\n\t\t.md\n\ta\tb\n\tEOF\n")[1] == [(".md\na\tb", True)]
+    assert live_run._split_heredocs("x <<EOF\n\t.md\nEOF\n")[1] == [("\t.md", True)]
 
 
 @pytest.mark.parametrize(

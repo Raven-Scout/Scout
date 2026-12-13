@@ -1474,7 +1474,10 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
     bodies: list[tuple[str, bool]] = []
     for number, (at, end, expands, body, body_end, after) in enumerate(docs):
         edits.append((at, end, f"<<__scout_hd_{start + number}__"))
-        bodies.append((command[body:body_end] if body >= 0 else "", expands))
+        lines = command[body:body_end] if body >= 0 else ""
+        if re.match(r"\d*<<-", command[at:end]):
+            lines = re.sub(r"(?m)^\t+", "", lines)  # `<<-`: the shell drops each line's leading tabs
+        bodies.append((lines, expands))
         if body >= 0:
             edits.append((body, after, ""))
     text, kept = "", 0
@@ -1961,15 +1964,23 @@ def _compound_openers(masked: str) -> dict[int, int]:
     stack: list[list[Any]] = []  # each open word, where it starts, and (a loop) whether its `do` came
     previous, previous_end = "", 0
     count = 0  # 1: this word is `repeat`'s count; 2: the word after it (`repeat 3 do …`)
+    subject = 0  # 1: this word is `case`'s subject; 2: the word after it, the header's `in` if it is one
+    header = alternative = False  # the previous word ended a `case WORD in` header; it was a pattern
     for m in re.finditer(r"[^\s;&|()<>`\0]+", masked):
         word = m[0]
         between = masked[previous_end : m.start()]
         commands = previous_end == 0 or any(c in ";&|\n()`" for c in between)
         stage, count = count, 2 if count == 1 else 0
+        heading, subject = subject, 2 if subject == 1 else 0
         pattern = masked[m.end() : m.end() + 1] in (")", "|") and (
             masked[m.start() - 1 : m.start()] == "("  # `(fi)`; `;; esac)` is the case's end
-            or (word != "esac" and (previous == "in" or re.search(r";[;&|]", between) is not None))
+            or (alternative and between.strip(" \t\n") == "|")  # `a|done)`
+            or (
+                word != "esac"
+                and ((header and not any(c in ";&|" for c in between)) or re.search(r";[;&|]", between) is not None)
+            )
         )
+        header, alternative = heading == 2 and word == "in", pattern
         if pattern:
             pass  # a case pattern: `(fi) …;;`
         elif commands or previous in _COMMAND_AFTER or (word == "do" and stage == 2):
@@ -1979,6 +1990,7 @@ def _compound_openers(masked: str) -> dict[int, int]:
                     return out
                 stack.append([word, m.start(), False])
                 count = 1 if word == "repeat" else count
+                subject = 1 if word == "case" else subject
             elif word == "do":
                 loop = next((e for e in reversed(stack) if e[0] in _LOOP_OPENERS and not e[2]), None)
                 if loop is not None:
@@ -2046,6 +2058,14 @@ def _group_feeds(command: str) -> str:
             return a
         return None
 
+    def function_at(k: int) -> tuple[int, bool] | None:
+        """Where a ``function`` header ending at ``k`` starts, and whether it is an anonymous function's: no name,
+        only options (``function -T { …; }``)."""
+        m = re.search(r"(?:^|[\s;&|(){}`])function((?:[ \t]+[^\s;&|()<>{}`]+)*)$", masked[max(0, k - 200) : k])
+        if m is None:
+            return None
+        return k - len(m[0]) + m[0].index("function"), all(w.startswith("-") for w in m[1].split())
+
     def opened(o: int) -> tuple[list[int], bool]:
         """Where the compound command whose group opens at ``o`` starts (two places for ``always``'s), and whether
         it is an anonymous function's (which may take arguments); none for a named function's body or no group."""
@@ -2060,19 +2080,17 @@ def _group_feeds(command: str) -> str:
             p = pairs.get(j - 1)
             if p is not None and not masked[p + 1 : j - 1].strip(" \t"):
                 named = back(p)
-                anonymous = word_before(named, "function")
-                if anonymous is not None:
-                    return [anonymous], True  # `function () { …; }`
+                header = function_at(named)
+                if header is not None:
+                    return ([header[0]], True) if header[1] else ([], False)  # `function -T () { …; }`
                 if named and masked[named - 1] not in ";&|\n(){}`":
                     return [], False  # `f() { …; }`: a function's body
                 return [p], True  # an anonymous function, run where it is defined: `() { …; } <<< x`
             return [o], False  # a case pattern's `)`, `for i (1)`'s list
-        anonymous = word_before(j, "function")
-        if anonymous is not None:
-            return [anonymous], True  # `function { …; }`
+        header = function_at(j)
+        if header is not None:
+            return ([header[0]], True) if header[1] else ([], False)  # `function { …; }`; `function f { …; }`
         window = masked[max(0, j - 200) : j]
-        if re.search(r"(?:^|[\s;&|(){}`])function\s+\S+$", window):
-            return [], False  # `function f { …; }`
         m = re.search(r"(?:^|[\s;&|(){}`])(repeat\s+\S+)$", window)
         if m:
             return [j - len(window) + m.start(1)], False  # `repeat 3 { …; }`: from `repeat`
@@ -2144,6 +2162,8 @@ def _group_feeds(command: str) -> str:
             if "\\c" in text:  # echo stops at `\c`, with no newline; printf's %b too, unread
                 stops = [t[: t.find("\\c")] for t in printed if "\\c" in t]
                 printed = [] if text.lstrip().startswith("printf") else [*printed, *stops]
+            if not printed and all(re.fullmatch(r"(?:''|\"\")+", t) for t in inputs):
+                continue  # only empty lines after the pipe's text: the pipe rules judge the pipe as on main
             if not printed:
                 _STATE["unparsed"] = True  # a stream the pipe rules can't read beside the inputs: fail closed
                 continue
