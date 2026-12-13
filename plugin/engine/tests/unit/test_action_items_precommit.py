@@ -390,16 +390,18 @@ def test_tag_problems() -> None:
         "- [ ] [#AAA1] **One** — a",
         "  - [ ] sub-step without a tag",
         "- [x] [#AAA1] **One, closed earlier** — done",
-        "- [ ] 🔴 [#BBB2] **Legacy order still carries a tag** — b",
+        "- [ ] 🔴 [#BBB2] **A priority emoji before the tag hides it from the parser** — b",
         "- [ ] [#BBB2] **Two** — c",
         "- [ ] [#555] **A GitHub ref is not a tag** — d",
         "- not a task line",
+        "- [ ] ✅ [#BBB2] **The parser strips a status emoji, so this is BBB2 again** — e",
     ]
     long_line = "- [ ] **" + "x" * 100 + "**"
     assert tag_problems([*lines, long_line]) == [
         "line 3 has no [#TAG]: - [ ] sub-step without a tag",
+        "line 5 has no [#TAG]: - [ ] 🔴 [#BBB2] **A priority emoji before the tag hides it from the parser** — b",
         "line 7 has no [#TAG]: - [ ] [#555] **A GitHub ref is not a tag** — d",
-        "line 9 has no [#TAG]: " + long_line[:79] + "…",
+        "line 10 has no [#TAG]: " + long_line[:79] + "…",
         "[#BBB2] is on 2 open tasks: each task has its own tag",
     ]
 
@@ -465,6 +467,20 @@ def test_a_warning_with_no_numbers_still_writes_a_note(vault: Path) -> None:
     assert report.results[0].status == WARN
     assert report.notes == ["action items over budget: see `check-size`"]
     assert "1 to note in 🪵 Run notes" in render(report)
+
+
+def test_a_tag_in_the_body_is_a_reference_not_the_lines_tag() -> None:
+    """The parser reads only the tag right after the checkbox; a later `[#TAG]` names another task."""
+    lines = [
+        "- [ ] [#PLANREV] **Review the plan** — next step",
+        "- [ ] **Ship the rollout** — after [#PLANREV] lands",
+        "- [ ] [#SHIP] **Ship it** — waits on [#PLANREV]",
+    ]
+    assert tag_problems(lines) == ["line 2 has no [#TAG]: - [ ] **Ship the rollout** — after [#PLANREV] lands"]
+    parents = _lines(
+        _task("PAR") + "- [ ] **Untagged** — see [#PAR]\n  - Action: Reply\n" + _task("KIDA", "Parent: #PAR")
+    )
+    assert parent_problems(parents) == ["[#PAR] is an open parent with 1 open child task"]
 
 
 # ----- layout: the fixed sections ------------------------------------------------------
@@ -587,7 +603,7 @@ def test_the_action_items_phase_runs_precommit_and_names_every_check_in_order() 
     listed = text.split("## Pre-Commit Checks: One Command", 1)[1].split("\n## ", 1)[0]
     positions = [listed.index(f"`{name}`") for name in ORDER]
     assert positions == sorted(positions)
-    for exit_line in ("- **Exit 0:** commit.", "- **Exit 1:** fix each `FAIL`", "- **Exit 2:** nothing to fix."):
+    for exit_line in ("- **Exit 0:** commit.", "- **Exit 1:** fix each `FAIL`", "- **Exit 2:** no `FAIL` is left."):
         assert exit_line in listed
 
 

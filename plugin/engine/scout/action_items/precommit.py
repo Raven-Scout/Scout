@@ -169,9 +169,14 @@ def _snippet(line: str) -> str:
 
 
 def _tag_of(line: str) -> str | None:
-    from scout.ids import short_prefix_pattern
+    """The task's own `[#TAG]`, read as the parser reads it: right after the checkbox (and a status emoji the
+    parser strips). A tag later in the line (``after [#PLANREV] lands``, ``🔴 [#TAG]``) is not this task's id."""
+    from scout.action_items.parser import STATUS_EMOJI
+    from scout.ids import leading_prefix_pattern
 
-    match = short_prefix_pattern().search(line)
+    box = _TASK_LINE.match(line)
+    rest = STATUS_EMOJI.sub("", line[box.end() :] if box else line).strip()
+    match = leading_prefix_pattern().match(rest)
     return match.group(1) if match else None
 
 
@@ -302,7 +307,8 @@ def _run_tags(ctx: Context) -> tuple[int, str]:
     return 1, (
         f"tags: {len(problems)} problem{'s' if len(problems) != 1 else ''} with task tags:\n{body}"
         "Give each untagged line a tag (`scripts/scoutctl action-items backfill-prefixes <daily file>` tags them "
-        "all; a carried task keeps the tag it had). For a tag on two open tasks: the same task twice becomes one "
+        "all; a carried task keeps the tag it had). A line whose tag sits later in it, as after a priority emoji, "
+        "gets it moved to right after the checkbox. For a tag on two open tasks: the same task twice becomes one "
         "row; two different tasks keep the older one's tag and the other gets a new one from "
         "`scripts/scoutctl action-items new-prefix` (rename its context note too). Then run this again.\n"
     )

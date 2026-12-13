@@ -4,7 +4,8 @@ The brain used to carry this as a multi-line shell script (variables, command su
 function, process substitution), which a run's permission rules can refuse (#545). It is one call now:
 ``scoutctl action-items check-continuity``. Same rule: the open ``[#TAG]`` rows in today's file and the
 working ``backlog.md`` must be at least those in the latest earlier daily file and the committed backlog,
-minus the rows closed today and the rows auto-archived today.
+minus the rows closed today, the rows auto-archived today, and the rows the user dropped on an explicit
+directive, which this run records in today's 🪵 Run notes as ``- Dropped [#TAG] — <the directive>`` (#931).
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from scout import paths
 OPEN_TAG = re.compile(r"^[ \t]*- \[ \] \[#([A-Z0-9]{2,8})\]")
 CLOSED = re.compile(r"^\s*- \[x\] ")
 OPEN_ROW = re.compile(r"^[ \t]*- \[ \] ")
+DROP_FORMAT = "- Dropped [#TAG] — <the directive>"
+_DROP = re.compile(r"^[-*]\s+Dropped\s+\[#([A-Z0-9]{2,8})\]\s+[—–-]\s*\S")
 
 
 class ContinuityError(Exception):
@@ -33,11 +36,12 @@ class Continuity:
     today_open: int
     closed_today: int
     archived_today: int
+    dropped_today: int  # open before, not open now, with a `- Dropped [#TAG] — …` line in today's Run notes
     missing: tuple[str, ...]  # open before, not open now: what the dropoff audit accounts for
 
     @property
     def dropped(self) -> bool:
-        return self.today_open < self.prev_open - self.closed_today - self.archived_today
+        return self.today_open < self.prev_open - self.closed_today - self.archived_today - self.dropped_today
 
 
 def _read(path: Path) -> str:
@@ -64,6 +68,18 @@ def _committed(folder: Path, name: str) -> str:
 
 def open_tags(*texts: str) -> set[str]:
     return {m.group(1) for text in texts for line in text.splitlines() if (m := OPEN_TAG.match(line))}
+
+
+def directive_drops(text: str) -> set[str]:
+    """Tags with a ``- Dropped [#TAG] — <the directive>`` line in ``text``'s 🪵 Run notes."""
+    from scout.action_items.prefetched import run_note_entries
+
+    return {
+        m.group(1)
+        for entry in run_note_entries(text.splitlines())
+        for line in entry
+        if (m := _DROP.match(line.strip()))
+    }
 
 
 def archived_on(archive: Path, day: _dt.date) -> int:
@@ -100,5 +116,6 @@ def check_continuity(data_dir: Path | None, day: _dt.date) -> Continuity:
         today_open=len(today),
         closed_today=sum(1 for line in today_text.splitlines() if CLOSED.match(line)),
         archived_today=archived_on(folder / "archive", day),
+        dropped_today=len(directive_drops(today_text) & (prev - today)),
         missing=tuple(sorted(prev - today)),
     )

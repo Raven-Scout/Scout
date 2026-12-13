@@ -93,6 +93,29 @@ def test_closed_and_auto_archived_rows_account_for_the_drop(vault: Path) -> None
     assert got["missing"] == ["BBB2", "CCC3"] and got["dropped"] is False
 
 
+RUN_NOTES = "\n## 🪵 Run notes & connector availability\n\n- **2026-04-18 07:40 UTC** (morning-briefing) — ok\n"
+
+
+def test_a_directive_drop_recorded_in_run_notes_accounts_for_the_drop(vault: Path) -> None:
+    """The phase: an item dropped on an explicit directive accounts for one, once the run records it."""
+    _today(vault, _rows("AAA1", "BBB2"))
+    code, out = _check(vault)
+    assert code == 1 and "`- Dropped [#TAG] — <the directive>`" in out
+    _today(vault, _rows("AAA1", "BBB2") + RUN_NOTES + "  - Dropped [#CCC3] — Alex: //==<< drop this, not needed\n")
+    code, out = _check(vault)
+    assert code == 0, out
+    assert "0 auto-archived, 1 dropped on a directive: the count holds" in out
+    assert out.rstrip().endswith("Open before, not open now (account for each): CCC3")
+
+
+def test_a_drop_line_counts_only_for_a_vanished_tag_in_run_notes(vault: Path) -> None:
+    drops = "  - Dropped [#AAA1] — still open, so it accounts for nothing\n"
+    _today(vault, "- Dropped [#CCC3] — above the run notes, not a record\n" + _rows("AAA1", "BBB2") + RUN_NOTES + drops)
+    code, out = _check(vault, "--json")
+    assert code == 1
+    assert json.loads(out)["dropped_today"] == 0
+
+
 def test_the_committed_backlog_counts_before_and_the_working_one_now(vault: Path) -> None:
     """An item moved from the backlog into today's file is carried; one dropped from both is missing."""
     _today(vault, _rows("AAA1", "BBB2", "CCC3", "BKL1"))

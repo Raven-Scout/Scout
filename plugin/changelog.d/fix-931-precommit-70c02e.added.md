@@ -8,8 +8,12 @@
   `check-red-polls` (Slack connected; neither on a `weekend-briefing`) and `check-size` (a warning). It prints one
   pass/fail line per check with a failing check's own findings under it, or `--json`. Exit 0 = commit, 1 = fix
   each FAIL and run it again, 2 = nothing to fix, add the 🪵 Run notes lines it prints. Each `check-*` command
-  still works alone and is called in-process, so its findings are the same.
+  still works alone and is called in-process, so its findings are the same. `tags` reads a task's tag as the
+  parser does, right after the checkbox: a `[#TAG]` later in the line is a reference, not the task's id.
+- **`check-continuity` counts an item the user dropped on an explicit directive** (#931) once the run records it
+  under its 🪵 Run notes entry as `- Dropped [#TAG] — <the directive>`. The phase always said such a drop accounts
+  for one, but the count could not see it, so a run with one had no way to pass.
 - **The action-items phase is shorter** (#931): it says "run `precommit` and fix what it reports" in place of eight
   separate commands, two greps and their exit-code handling, and drops text it said twice. One file template now
   shows the fixed sections in order (the old one still had `## ✅ Done` and `## Carryover` headings the section list
-  contradicted). 59.5 KB → 54.3 KB, and the assembled briefing/consolidation brain ~48,450 → ~47,157 tokens.
+  contradicted). 59.5 KB → 54.8 KB, and the assembled briefing/consolidation brain ~48,450 → ~47,266 tokens.

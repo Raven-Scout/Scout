@@ -37,7 +37,7 @@ It runs every mechanical check on today's file, in order, and prints one line pe
 
 - **Exit 0:** commit.
 - **Exit 1:** fix each `FAIL` as its lines say, then run it again until none is left.
-- **Exit 2:** nothing to fix. If it says to, run `scripts/scoutctl pre-session data <run mode>` once and run it again. Then add the 🪵 Run notes lines it prints (a check that could not run, the size warning) and commit.
+- **Exit 2:** no `FAIL` is left. If it says to, run `scripts/scoutctl pre-session data <run mode>` once and run it again. Add the 🪵 Run notes lines it prints (a check that could not run, the size warning), do any shortening the size warning names, and commit.
 
 Never edit `session-context.json`, and never hide, merge or drop items, to make a check pass.
 
@@ -101,32 +101,32 @@ Create `action-items/action-items-YYYY-MM-DD.md` with today's date. Its fixed se
 ```markdown
 # Action Items — YYYY-MM-DD
 
-## 💡 Today's Focus            (≤ 5 bullets: Continuity Analysis)
+## 💡 Today's Focus
 ## 🔴 Urgent
 
 - [ ] [#XXXX] **[Short natural imperative title, ≤ 80 chars]** — [next step, specific not vague] · due YYYY-MM-DD · → [[<project, topic or source note>]]
   - [Optional: the one blocker, or {{USER_NAME}}'s comment thread]
 
 ## 🟡 To Do
-## 🟢 Watching                 (due within 14 days; the rest is in the backlog)
+## 🟢 Watching
 
 - [ ] [#XXXX] **[Title]** — waiting on <who> since <date> · → [[<note>]]
 
-## 🅿️ Parked                   (until `fit` moves it to the backlog)
+## 🅿️ Parked
 ## 📅 Meetings
-## ✅ Recently Completed       (3 days, then the line is dropped; git keeps it)
+## ✅ Recently Completed
 
 - [x] [#XXXX] **[Title]** — [what was completed and how]
   - Evidence: [link to the message, PR, calendar change or other proof]
   - Completed: [date/time]
 
-## 📋 Scout Digest — YYYY-MM-DD (HH:MM)   (Scout Digest, below)
+## 📋 Scout Digest — YYYY-MM-DD (HH:MM)
 ## 🪵 Run notes & connector availability
 
 - **YYYY-MM-DD HH:MM [timezone]** ([mode]) — X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
 ```
 
-🪵 Run notes is a footer for review, so the file opens on 🔴 Urgent: always the last section, this run's entry first (one line, ≤ 300 chars), the last 3 runs only. The `layout` check (*Pre-Commit Checks*) names a section out of order or written twice, and a 🪵 Run notes section that is missing, not last, or over 3 runs.
+Write the headings exactly as shown. 💡 Today's Focus holds at most 5 bullets (*Continuity Analysis*); 🟢 Watching, the tasks due within 14 days (the rest is in the backlog); 🅿️ Parked, a task until `fit` moves it to the backlog; ✅ Recently Completed, each line for 3 days (then it is dropped; git keeps it); 📋 Scout Digest, as *Scout Digest* below says. 🪵 Run notes is a footer for review, so run narrative never opens the file: always the last section, this run's entry first (a top line of at most 300 characters, with the lines the checks ask for under it), the last 3 runs only. The `layout` check (*Pre-Commit Checks*) names a section out of order or written twice, and a 🪵 Run notes section that is missing, not last, or over 3 runs.
 
 All action items files must include `[[wikilinks]]` to any KB files referenced by action items.
 
@@ -271,14 +271,14 @@ An open item whose block (the task line plus its indented sub-bullets) has not c
 
 **Every open carried item MUST be rendered as its own `- [ ]` checkbox row in exactly one section.** Summary lines like "…plus the standing backlog (#A, #B, … etc.) — carried unchanged" are **FORBIDDEN** as a substitute for rendering individual items. An `etc.` that hides open items reads as a drop from {{USER_NAME}}'s perspective even when the IDs technically persist inside the prose string.
 
-**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run and those auto-archived today. It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows (an item dropped on an explicit {{USER_NAME}} directive also accounts for one). Its last line lists the ids the dropoff audit below must account for.
+**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run, those auto-archived today, and those {{USER_NAME}} dropped on an explicit directive, which this run records under its 🪵 Run notes entry as `- Dropped [#TAG] — <the directive>`. It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows. Its last line lists the ids the dropoff audit below must account for.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 
 The count-guard catches *how many* dropped; this catches *which*. The `continuity` check lists every id open in N-1 (its file and the committed backlog) but not open now (today's file and the working `backlog.md`), even when the count holds; an id that moved between the two files is carried. For each one:
 
 1. It has a ✅ Recently Completed entry in today's file → confirmed closure, OK.
-2. It has an explicit `//==<<` drop directive since N-1 → confirmed drop, OK.
+2. It has an explicit `//==<<` drop directive since N-1 → confirmed drop, OK. Record it as `- Dropped [#TAG] — <the directive>` under this run's 🪵 Run notes entry (the count-guard reads that line).
 3. It appears in `action-items/archive/stale-items-*.md` with an `_auto-archived <today>` note → stale auto-archive, OK. Do not re-add it (see *Stale Items Auto-Archive*).
 4. **Otherwise → silent dropoff.** Re-add it to today's file with a `[carried-via-audit]` annotation, surface `🚨 N items silently dropped from yesterday — please verify` in the notification, and write a `review-queue.md` entry. Never let an open item vanish without one of (1)–(3).
 

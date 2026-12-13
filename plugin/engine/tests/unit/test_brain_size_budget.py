@@ -107,11 +107,11 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-11-30, merging Lab plans 2-3 into plan 4: RESEARCH re-pinned to the merged measure (10,925 -> 11,369): plan
 # 4's migration check plus plan 2's verified-comment rule and its review-round lines (switches, run log, collect
 # markers), each pinned separately above.
-# 2026-12-13 (#931 part 1): SKILL re-pinned to the new measure (48,450 on main -> 47,157, -1,293): the action-items
+# 2026-12-13 (#931 part 1): SKILL re-pinned to the new measure (48,450 on main -> 47,266, -1,184): the action-items
 # phase runs one `scoutctl action-items precommit` instead of eight check commands and two greps, each with its
 # own exit-code text; its new `layout` and `parents` checks replace prose, and duplicated text is gone (one file
 # template in the fixed section order, the board's placement steps, the restated budget and run-notes rules).
-PINS = {"SKILL": 47_157, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
+PINS = {"SKILL": 47_266, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 
