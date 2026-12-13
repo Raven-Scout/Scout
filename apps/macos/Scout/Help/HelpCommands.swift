@@ -47,6 +47,10 @@ nonisolated enum SettingsAnchor {
     static let updates = "settings-updates"
     /// General ▸ Your name, which Scout asks for while it's unset (audit #85).
     static let authorship = "settings-authorship"
+    /// Engine ▸ Run protection, which a Health item about the run gates opens at.
+    static let runProtection = "settings-run-protection"
+    /// Engine ▸ Sign-in, which a Health item about the runs' sign-in opens at.
+    static let signIn = "settings-sign-in"
 }
 
 /// The actions Help ▸ … and Settings ▸ Engine ▸ Troubleshooting share, so the
