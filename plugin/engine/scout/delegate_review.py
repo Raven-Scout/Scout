@@ -519,12 +519,12 @@ def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
         out += [text[here:a], new]
         here = b
     after = "".join([*out, text[here:]])
+    if _body_start(after) != start:  # #1043 N1: text before the body that becomes a frontmatter, say
+        raise _refuse("the edits would change where the note's frontmatter ends", rel)
     try:
         markup.check_edits(text, start, spans, after)
     except markup.MarkupError as e:
         raise _refuse(str(e), rel) from e
-    if _body_start(after) != start:  # #1043 N1: text before the body that becomes a frontmatter, say
-        raise _refuse("the edits would change where the note's frontmatter ends", rel)
     return after
 
 

@@ -134,6 +134,8 @@ RECORD_STEMS = frozenset(
         "archive",
     }
 )
+# Characters that can hide or forge text: every control (Cc; ``text`` alone keeps \n and \t), format (Cf: bidi,
+# zero-width, soft hyphen, the tag characters U+E0000-E007F), surrogate (Cs), private-use (Co) and unassigned (Cn)
 # character, the line and paragraph separators (Zl, Zp), and invisible marks that aren't in those categories.
 _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _INVISIBLE = frozenset(
@@ -205,14 +207,17 @@ def _exact_keys(obj: dict[str, Any], required: set[str], optional: set[str], whe
         raise ProposalError("unknown_field", f"{where}: {', '.join(sorted(keys - required - optional))}")
 
 
-def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 1) -> str:
+def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 1, addresses: bool = False) -> str:
+    """``value`` checked as agent text. ``addresses``: a web address is allowed, for an observation's ``source``,
+    which is kept in the note's frontmatter (``agent_source``) and shown as text, never in its body."""
     if not isinstance(value, str):
         raise ProposalError("bad_field", f"{field} isn't a string")
     if not minimum <= len(value) <= limit or not value.strip():
         raise ProposalError("bad_field", f"{field} must be {minimum}-{limit} characters, not blank")
     if _hidden(value, keep="" if one_line else "\n\t"):
         raise ProposalError("bad_field", f"{field} holds a control, format, invisible or unassigned character")
-    found = markup.banned(value) or ("checkbox" if _CHECKBOX_RE.search(markup.fold(value)) else None)
+    allow = frozenset({"url"}) if addresses else frozenset()
+    found = markup.banned(value, allow) or ("checkbox" if _CHECKBOX_RE.search(markup.fold(value)) else None)
     squeezed = re.sub(r"\s+", "", markup.fold(value))
     if found is None and any(d in squeezed for d in _DIRECTIVES):
         found = "directive_open"
@@ -220,7 +225,8 @@ def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 
         raise ProposalError(
             "bad_field",
             f"{field} holds markup ({markup.name(found)}): no [[, [#, [!, <!--, -->, ![, ](, %%, [from-agent, HTML "
-            "tags, ``` or ~~~, scout: user:, task checkboxes, [label]: link definitions or owner-directive markers",
+            "tags, ``` or ~~~, scout: user:, task checkboxes, [label]: link definitions, web addresses (http:, www., "
+            "//) or owner-directive markers",
         )
     return value
 
@@ -418,7 +424,7 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
         if "about" in doc:
             body["about"] = _text(doc["about"], "about", 200, one_line=True)
         if "source" in doc:
-            body["source"] = _text(doc["source"], "source", 500, one_line=True)
+            body["source"] = _text(doc["source"], "source", 500, one_line=True, addresses=True)
     elif kind == "note_edit":
         body = {"path": _note_path(doc["path"]), "edits": _edits(doc["edits"])}
         if "reason" in doc:

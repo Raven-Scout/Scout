@@ -332,3 +332,74 @@ def test_n7_a_long_line_is_checked_in_bounded_time() -> None:
         dr.apply_note_edits("head words\n" + "[[a " * 80000, [{"old": "head words", "new": "h"}], REL)
     assert "more than" in e.value.message
     assert time.monotonic() - started < 10
+
+
+# ----- round 4 (#1043 review of 845cfa34) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("note", "old", "new"),
+    [
+        # The blank line above an indented code block decides it exists: joining it dissolves the block.
+        ("para\n\n    see [[Secret]] <b>x</b> [l](https://o.example)\n", "para\n", "para words"),
+        # ... and the same for a type-7 HTML block.
+        ("para\n\n<custom-x>\n*owner* raw\n</custom-x>\n", "para\n", "para words"),
+        # The reverse: a blank line makes the owner's indented line a code block.
+        ("alpha words\n    beta [[Link]] words\n", "alpha words", "alpha words\n"),
+        # Two of the owner's backtick runs joined into a code span (the N4 residual).
+        ("a `x` and b ` c\n", " and b ", ""),
+    ],
+)
+def test_b3_an_edit_can_not_make_or_dissolve_a_block(note: str, old: str, new: str) -> None:
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits(note, [{"old": old, "new": new}], REL)
+    assert "structure" in e.value.message
+
+
+@pytest.mark.parametrize(
+    ("note", "old", "new"),
+    [
+        ("Plain words here.\nMore words.\n", "words here", "text here"),
+        ("- item one\n- item two\n\npara\n", "item two", "item 2"),
+        ("# Head\n\nBody text\n", "Body text", "Body text, longer now\nand two lines"),
+    ],
+)
+def test_b3_plain_edits_keep_the_structure(note: str, old: str, new: str) -> None:
+    dr.apply_note_edits(note, [{"old": old, "new": new}], REL)
+
+
+@pytest.mark.parametrize(
+    "text", ["see https://evil.example", "go to www.evil.example", "//evil.example", "mailto:x@evil.example"]
+)
+def test_n5_agent_text_holds_no_web_address(text: str) -> None:
+    with pytest.raises(dp.ProposalError) as e:
+        dp.make(D, "observation", {"text": text})
+    assert "web address" in str(e.value)
+    dp.make(D, "observation", {"text": "and/or a 3:1 ratio at 10:30"})
+    # The source field cites one: it is kept in the frontmatter and shown as text, never in the note's body.
+    dp.make(D, "observation", {"text": "plain words", "source": "https://example.com/thread/1"})
+
+
+def test_n5_an_edit_can_not_change_or_make_a_web_address() -> None:
+    with pytest.raises(RepoSyncError) as e:  # the owner's address runs to the next space
+        dr.apply_note_edits("ok see https://o.example/path now\n", [{"old": "o.example", "new": "x.example"}], REL)
+    assert "a web address" in e.value.message
+    with pytest.raises(RepoSyncError):  # made from the owner's own bytes
+        dr.apply_note_edits("ok see www .example now\n", [{"old": " .example", "new": ".example"}], REL)
+
+
+def test_a_markdown_parser_that_will_not_import_refuses_every_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "markdown_it", None)  # the import fails
+    with pytest.raises(RepoSyncError) as e:
+        dr.apply_note_edits("plain words here\n", [{"old": "plain", "new": "simple"}], REL)
+    assert "can't be read" in e.value.message
+
+
+def test_too_many_tokens_refuses_every_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(markup, "MAX_TOKENS", 3)
+    with pytest.raises(RepoSyncError) as e:  # four tokens
+        dr.apply_note_edits("head words\n[[a]] [[b]]\n", [{"old": "head words", "new": "h"}], REL)
+    assert "more than 3 markup tokens" in e.value.message
+    dr.apply_note_edits("head words\n[[a]]\n", [{"old": "head words", "new": "h"}], REL)

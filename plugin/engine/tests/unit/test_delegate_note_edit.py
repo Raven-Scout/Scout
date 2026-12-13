@@ -299,7 +299,7 @@ def _refused_at_accept(v: Path, *edits: tuple[str, str], path: str = STRUCT) -> 
         ((("hidden owner aside", "shown"),), "comment"),
         ((("an Obsidian aside", "shown"),), "Obsidian comment"),
         ((("Callout title", "Another"),), "callout"),
-        ((("https://example.com/docs", "https://example.com/elsewhere"),), "link's target"),
+        ((("example.com/docs", "example.com/elsewhere"),), "link's target"),
         ((("code sample", "other code"),), "code block"),
         # A task-tag line, and the line break that joins it to the line above.
         ((("Book the room", "Cancel the room"),), "task's tag"),
@@ -359,6 +359,16 @@ def test_an_edit_to_a_note_another_agent_reads_is_refused(noted: Path) -> None:
     assert "delegate-duet" in message
 
 
+def test_a_note_the_vaults_own_log_globs_name_is_refused_at_accept(noted: Path) -> None:
+    """A record the vault's kb-lint config adds (never a shipped one) is checked at accept (#1043 N3)."""
+    cfg = noted / "scout-config.yaml"  # the delegates' own entries stay
+    text = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
+    assert "kb_lint" not in text
+    globs = "kb_lint:\n  log_globs:\n    - knowledge-base/projects/*/widget.md\n"
+    _commit(noted, "scout-config.yaml", text + "\n" + globs, "cfg")
+    assert "record files" in _refused_at_accept(noted, ("ships in March", "ships in April"), path=NOTE)
+
+
 def test_an_edit_to_a_shared_note_is_refused(noted: Path) -> None:
     assert "shared" in _refused_at_accept(noted, ("in May", "in June"), path=SHARED)
 
@@ -409,7 +419,7 @@ def test_a_waiting_item_that_fails_todays_rules_is_refused_by_apply(
 
     v = noted
     with monkeypatch.context() as m:
-        m.setattr(markup, "banned", lambda text: None)
+        m.setattr(markup, "banned", lambda text, allow=frozenset(): None)
         ulid = _take(v, "observation", {"text": "see <span>this</span>"}).id
     with pytest.raises(RepoSyncError) as e:
         dr.accept(v, ulid, confirm=ulid)

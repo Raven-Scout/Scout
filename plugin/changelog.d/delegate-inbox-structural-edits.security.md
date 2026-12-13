@@ -10,7 +10,10 @@
   `scout: user:`, a callout's `[!`, `]:` or `][` anywhere, or a line starting with `[`. Link definitions are
   hidden when rendered but read raw by runs, and their labels may span lines or escape a bracket. A note edit's
   text also holds no backtick or backslash, and fenced code, indented code and HTML blocks end where a
-  CommonMark parser ends them. Full-width forms count too. A proposal taken before this rule that breaks it is recorded refused
+  CommonMark parser ends them. An edit that would change the note's CommonMark structure is refused: it can't
+  make or dissolve a code or HTML block, a list or a heading, even from the blank line above it. Agent text may
+  hold no web address (`http:`, `https:`, `www.`, `//host`, `mailto:`), since the app's reader links them; an
+  observation's `source` may still cite one. Full-width forms count too. A proposal taken before this rule that breaks it is recorded refused
   by the next `inbox apply`, never accepted. `scoutctl inbox review audit` counts accepted agent text that holds
   such markup, as ids and kinds only, never the text.
 - A note edit may target only notes under `knowledge-base/` `projects/`, `people/`, `topics/`, `sources/` and

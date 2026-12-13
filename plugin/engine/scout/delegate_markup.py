@@ -33,6 +33,7 @@ Tokens (case-insensitive; the owner-directive markers and ``scout: user:`` match
 ``checkbox``        a list item's ``[ ]``, ``[x]`` (any one character) at a line's start
 ``linkref``         ``[label]:`` at a line's start: a link (or footnote) definition, hidden when rendered
 ``ref_colon``       ``]:`` anywhere, and ``ref_link`` ``][``: labels may span lines or escape a bracket
+``url``             ``http:``, ``https:``, ``ftp:``, ``mailto:``, ``//host`` or ``www.``: an address the app links
 ==================  =========================================================================
 
 Agent text also may not hold ``` or ~~~ anywhere (:data:`_FENCE_RUN`), where a note would only count them at a
@@ -46,6 +47,7 @@ import bisect
 import re
 import unicodedata
 from collections.abc import Iterator, Sequence
+from typing import Any
 
 
 def _spaced(literal: str) -> str:
@@ -70,6 +72,7 @@ _TOKENS: tuple[tuple[str, str], ...] = (
     ("tag", r"\[#"),
     ("callout", r"\[!"),
     ("html", r"<[a-z/!?]"),
+    ("url", r"(?:https?|ftp|mailto):|//(?=\w)|www\."),
     ("fence", rf"^[ \t>]*(?:{_LIST}[ \t]+)*(?:`{{3,}}|~{{3,}})"),
     ("checkbox", rf"^[ \t>]*{_LIST}[ \t]*\[[^\]\n]\]"),
     ("linkref", rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[[^\]\n]*\]:"),
@@ -82,6 +85,7 @@ _FENCE_RUN = re.compile(r"`{3}|~{3}")
 # finished either (#1043 B1).
 _LINE_BRACKET = re.compile(rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[", re.MULTILINE)
 _LONE_CR = re.compile(r"\r(?!\n)")
+_SPACE = re.compile(r"\s")
 # Past this many tokens a note's structure isn't checked: every edit is refused (fail closed, and bounded).
 MAX_TOKENS = 10_000
 # How far a link's target is followed for its closing ")"; past it, the target runs to the end of its line.
@@ -133,11 +137,12 @@ def tokens(text: str) -> list[str]:
     return [kind for _a, _b, kind, _t in located(text)]
 
 
-def banned(text: str) -> str | None:
+def banned(text: str, allow: frozenset[str] = frozenset()) -> str | None:
     """The first kind of markup ``text`` holds (a :data:`KINDS` name, or ``fence`` for ``` or ~~~ anywhere), or
-    None when it holds none. Folded whole and one character at a time, so neither way hides a token."""
+    None when it holds none; ``allow`` names kinds a field may hold. Folded whole and one character at a time,
+    so neither way hides a token."""
     for folded in (_LONE_CR.sub("\n", fold(text)), _Folded(text).text):
-        found = TOKEN_RE.search(folded)
+        found = next((m for m in TOKEN_RE.finditer(folded) if m.lastgroup not in allow), None)
         if found is not None:
             return found.lastgroup
         if _FENCE_RUN.search(folded):
@@ -172,16 +177,59 @@ def constructs(body: str) -> Iterator[tuple[int, int, str]]:
         yield (*f.raw(a, b), kind)
 
 
+def _parse(body: str) -> list[Any]:
+    """``body``'s CommonMark block tokens (markdown-it-py). A note this can't parse is refused whole."""
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError as e:
+        raise MarkupError("the note's structure can't be read here, so no edit to it can be checked") from e
+    return list(MarkdownIt("commonmark").parse(body))
+
+
+# Inline tokens that are the note's own words: an edit may add, remove or join them freely.
+_PLAIN_INLINE = frozenset({"text", "softbreak", "hardbreak"})
+# Blocks whose text is the owner's verbatim: an edit may not change it (#1043 B2, B3).
+_VERBATIM = frozenset({"fence", "code_block", "html_block"})
+
+
+def _structure(body: str, folded: bool) -> list[tuple[Any, ...]]:
+    """The CommonMark structure of ``body`` (raw, or folded one character at a time): each block token's type,
+    tag, nesting, markup and info, the raw position its first line starts at, the markup of its inline content (a code
+    span, emphasis, a link and its target, an image, inline HTML; never plain text or a line break) and, for a
+    code or HTML block, its text."""
+    f = _Folded(body)
+    text = f.text if folded else _LONE_CR.sub("\n", body)
+    to_raw = f.start if folded else range(len(text) + 1)
+    starts = [0, *(i + 1 for i, ch in enumerate(text) if ch == "\n")]
+    end = len(text)
+    out: list[tuple[Any, ...]] = []
+    for tok in _parse(text):
+        start = None  # where it starts; a block's text is compared whole, a paragraph's lines may change
+        if tok.map:
+            start = to_raw[starts[tok.map[0]] if tok.map[0] < len(starts) else end]
+        inline = tuple(
+            (
+                c.type,
+                c.tag,
+                c.nesting,
+                c.markup,
+                c.content if c.type in ("code_inline", "html_inline") else None,
+                tuple(sorted((k, str(v)) for k, v in (c.attrs or {}).items())),
+            )
+            for c in tok.children or ()
+            if c.type not in _PLAIN_INLINE
+        )
+        verbatim = tok.content if tok.type in _VERBATIM else None
+        out.append((tok.type, tok.tag, tok.nesting, tok.markup, tok.info, start, inline, verbatim))
+    return out
+
+
 def _block_regions(body: str, line_starts: Sequence[int]) -> Iterator[tuple[int, int, str]]:
     """The code blocks (fenced or indented) and HTML blocks a CommonMark parser finds in ``body``, from the line
     break before their first line through their last line's break (#1043 B2: a closer's indent, a tab or a
     ``>`` decide where a fence ends, which no regex here models). A note this can't parse is refused whole."""
-    try:
-        from markdown_it import MarkdownIt  # rich's own dependency
-    except ImportError as e:  # pragma: no cover - rich always brings it
-        raise MarkupError("the note's structure can't be read here, so no edit to it can be checked") from e
     end = len(body)
-    for tok in MarkdownIt("commonmark").parse(body):
+    for tok in _parse(body):
         if tok.type in ("fence", "code_block", "html_block") and tok.map:
             first, last = tok.map
             start = line_starts[first] - 1 if 0 < first < len(line_starts) else 0
@@ -246,6 +294,9 @@ def _constructs(body: str) -> Iterator[tuple[int, int, str]]:
                 depth += {"(": 1, ")": -1}.get(body[at], 0)
                 at += 1
             yield a, at if depth == 0 else line_end, kind
+        elif kind == "url":  # to the next space: the app's reader links a bare address
+            stop = _SPACE.search(body, b, min(line(a, b)[1], b + _MAX_TARGET))
+            yield a, (stop.start() if stop else line(a, b)[1]), kind
         elif kind == "html":
             k = bisect.bisect_left(angles, b)
             yield a, (angles[k] + 1 if k < len(angles) else end), kind
@@ -278,16 +329,19 @@ def check_edits(text: str, body_start: int, edits: Sequence[tuple[int, int, str]
     - an ``old`` that lies inside, overlaps or contains a construct (:func:`constructs`: an owner directive,
       comment or code block from its opener to its closer, or to the end of the note when it never closes; a
       ``scout: user:``, tag, callout or link-definition line; a link, an HTML tag, a checkbox, a lone closer);
+    - a result whose CommonMark structure (:func:`_structure`) isn't the original's, each block at the place the
+      edits moved it to: so an edit can't make or dissolve a code or HTML block, a list or a heading, even from
+      the blank line above it (#1043 B3), nor join two of the owner's backtick runs into a code span;
     - a result whose tokens, in order, aren't the original's, each at the place the edits moved it to, of the
       same kind and text, and backslash-escaped only if it was. Compared by position, never as a multiset, so a
       token can't be swapped for another of its kind; and since no ``new`` holds a token, any token the edits
       make with each other or the note's own neighbouring bytes (a ``[x]`` after an existing ``- ``, a ``]:``
       after an owner's ``[label``) shows here.
 
-    Left to rendering, never to what a run reads (#1043 N4/N5): an edit's text holds no backtick or backslash
-    (scout.delegate_proposals), but deleting text between two of the owner's backtick runs can still join them
-    into a code span; and a bare ``[label]`` (a shortcut reference) links only where the owner's note defines
-    that label, a bare URL or ``www.`` shows as the text it is."""
+    A web address (``http:``, ``https:``, ``ftp:``, ``mailto:``, ``//host``, ``www.``) is a token and runs to the
+    next space, so an edit can neither write one nor change the owner's (#1043 N5: the app's reader links them).
+    A bare ``[label]`` (a shortcut reference) links only where the owner's note defines that label, and the
+    structure check refuses an edit that makes one a link."""
     ordered = sorted((a, b, len(new), n) for n, (a, b, new) in enumerate(edits, 1))
     for a, _b, _len, n in ordered:
         if a < body_start:
@@ -310,6 +364,17 @@ def check_edits(text: str, body_start: int, edits: Sequence[tuple[int, int, str]
         raise MarkupError(
             "the edits together would add, move or remove markup (a directive, comment, link, task or tag)"
         )
+
+    def moved(p: int) -> int:
+        return p + sum(size - (b - a) for a, b, size, _n in ordered if b - body_start <= p)
+
+    for folded in (False, True):  # what a renderer reads, and what the folded tokens above read
+        before = [(*t[:5], t[5] if t[5] is None else moved(t[5]), *t[6:]) for t in _structure(body, folded)]
+        if _structure(after, folded) != before:
+            raise MarkupError(
+                "the edits would change the note's structure (a paragraph, list, heading, code or HTML block, "
+                "emphasis, a code span or a link); edit plain text only"
+            )
 
 
 def _escaped(text: str, at: int) -> bool:
@@ -337,6 +402,7 @@ _NAMES = {
     "linkref": "a link definition",
     "ref_link": "a reference link",
     "ref_colon": "a link definition",
+    "url": "a web address",
 }
 
 
