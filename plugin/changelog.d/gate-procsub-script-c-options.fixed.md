@@ -11,9 +11,10 @@
     `base64 -d`, a pipeline ending in `tr`, several commands) is one the gate can't read, and is refused, and so
     is a script word that may name a substitution through a variable (`for s in <(…); do sh $s; done`,
     `a=<(…) sh -c 'sh $a'`), or may name stdin when that is one (`x=/dev/stdin; sh $x < <(…)`). An fd path is
-    read with its slashes and `.` steps folded (`/dev/fd//63`, `/dev/./stdin`, `/dev/fd/00`), and a shell or
+    read with its slashes and `.` steps folded (`/dev/fd//63`, `/dev/./stdin`, `/dev/fd/00`, `/../dev/stdin`), and a shell or
     `source` given stdin's device that way or through a variable (`d=/dev; bash "$d/stdin"`,
-    `d=/dev/fd/; bash "${d}0"`) runs its stdin as commands; a variable that names another device is refused. An interpreter's options are read
+    `d=/dev/fd/; bash "${d}0"`) runs its stdin as commands; a variable that names another device is refused, and so is a glob or brace word
+    that may name stdin (`/dev/std?n`, `/dev/{stdin,}`). An interpreter's options are read
     as far as the gate models them (all of Python's; each other's inline-program and a few plain flags), and past
     one it doesn't (`ruby -E UTF-8`, `node --title t`, `php -d x=y`, a script-running module such as `python3 -m
     cProfile`, or a value of one that loads code such as `node -r <(…)`), every substitution is judged as a
@@ -25,7 +26,8 @@
     options as each shell does (zsh takes the rest of `-oNAME` as the name; bash and dash take the next word
     for each `o`/`O`; `sh` and `ksh` both ways), and refuses the call when a word before the program holds an
     expansion it can't fill in (`-o$o`, `--${o}glob`, a backquote or `$(…)`), or when the word in its script's
-    place holds one that may expand to options: an unknown `$f` with words after it, a positional the commands may set (`f() { bash "$1"; }; f -s`), an array's or the
+    place holds one that may expand to options: an unknown `$f` with words after it, a positional the commands may set (`f() { bash "$1"; }; f -s`, zsh's `() { … } -s` and `$argv`, a `for x;`
+    loop's variable, `f() { . "$1"; }; f /dev/stdin`), an array's or the
     arguments' words (`f=(-c …); zsh $f[@]`, `${f:-x}`, `${(Q)f}`, `set -- -c …; zsh "$@"`), zsh's splitting
     forms (`$=x`, `${(s:,:)x}`)
     or a command substitution's output (`zsh $(printf -- '-c …')`). A script word that starts with a literal

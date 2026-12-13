@@ -120,6 +120,22 @@ JS_READ = 'console.log(require("fs").readFileSync("knowledge-base/people/alex.md
         f"printf 'cat {NOTE}' | source /dev//stdin",
         f"d=/dev; source \"$d/stdin\" <<< 'cat {NOTE}'",
         f"source -- /dev/stdin <<< 'cat {NOTE}'",
+        # positionals set another way: zsh's anonymous function, `$argv`, `for x;`, `source "$1"`
+        f"() {{ bash \"$1\"; }} -s <<< 'cat {NOTE}'",
+        f"f() {{ bash \"$argv\"; }}; f -s <<< 'cat {NOTE}'",
+        f"f() {{ for x; do bash \"$x\"; done; }}; f -s <<< 'cat {NOTE}'",
+        f"f() {{ for x do bash \"$x\"; done; }}; f -s <<< 'cat {NOTE}'",
+        f"f() {{ . \"$1\"; }}; f /dev/stdin <<< 'cat {NOTE}'",
+        # stdin past the root (`/..`), or as a glob or brace word
+        f"printf 'cat {NOTE}' | bash /../dev/stdin",
+        f"d=/..; printf 'cat {NOTE}' | bash \"$d/dev/stdin\"",
+        f"printf 'cat {NOTE}' | bash /tmp/../../dev/stdin",
+        f"printf 'cat {NOTE}' | bash /dev/std[i]n",
+        f"printf 'cat {NOTE}' | bash /dev/std?n",
+        f"printf 'cat {NOTE}' | bash /dev/stdi*",
+        f"printf 'cat {NOTE}' | bash /dev/{{stdin,}}",
+        f"printf 'cat {NOTE}' | bash /de?/stdin",
+        f"printf 'cat {NOTE}' | source /dev/std?n",
         f"sh < =(printf 'cat {NOTE}')",
         f"command sh <(printf 'cat {NOTE}')",
         f"x='cat {NOTE}'; sh <(printf '%s' \"$x\")",
@@ -169,6 +185,7 @@ def test_a_shell_running_a_process_substitution_that_prints_a_kb_read_is_denied(
         f"sh /dev/./fd/63 <(printf 'cat {NOTE}')",
         f"sh /dev/fd/../fd/63 <(printf 'cat {NOTE}')",
         f"printf 'cat {NOTE}' | bash /dev/fd/../fd/0",  # stdin where /dev/fd is /proc/self/fd (Linux)
+        f"bash \"$argv\" <<< 'cat {NOTE}'",  # zsh's positionals, which a run may be given
         # an interpreter that runs a script its options name, or a module that runs one
         f"python3 -m pdb <(printf '{GLOB_READ}\\n')",
         f"python3 -m runpy <(printf '{GLOB_READ}\\n')",
@@ -296,6 +313,10 @@ def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e
         "perl -MData::Dumper -e 1 <(sort docs/a.md)",
         "printf 'echo hi' | bash /dev//stdin",
         'f() { echo "$1"; }; f hi',
+        # what doesn't set the positionals: `set` with only options, a `()` in quotes
+        "python3 -c 'print()'; bash \"$1\"",
+        'set -e; bash "$1"',
+        'set -o pipefail; bash "$1"',
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:
@@ -446,7 +467,8 @@ def test_harmless_shell_options_are_allowed(home: Path, command: str) -> None:
 def test_shell_programs(
     shell: str, args: list[str], expected: list[int] | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(live_run._STATE, "texts", [])  # no command walked: no arrays made
+    monkeypatch.setitem(live_run._STATE, "texts", [])  # no command walked: no arrays made, no positionals set
+    monkeypatch.setitem(live_run._STATE, "vars", {})  # and no variable assigned (an earlier test's `f=…`)
     assert live_run._shell_programs(args, shell) == expected
 
 

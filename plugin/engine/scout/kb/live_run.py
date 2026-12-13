@@ -41,6 +41,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 
 from __future__ import annotations
 
+import fnmatch
 import itertools
 import os
 import posixpath
@@ -6508,7 +6509,8 @@ def _shell_stdin_program(words: list[str]) -> bool:
         # `source /dev/stdin <<EOF`, `. /dev/fd/0`: the shell runs its stdin (review of #817, round 7)
         # (`/dev//stdin`, `d=/dev; source "$d/stdin"`, `source -- /dev/stdin` too)
         operand = words[2] if words[1] == "--" and len(words) > 2 else words[1]
-        return any(map(_stdin_named, [operand, *_substitute(operand)]))
+        values = [operand, *_substitute(operand)]
+        return _positional_word(operand) or any(map(_stdin_named, values)) or any(map(_may_glob_stdin, values))
     if not words or _program(words[0]) not in _SHELLS:
         return False
     return _stdin_args_at(words[1:], _program(words[0])) is not None
@@ -9377,13 +9379,38 @@ def _operand_word(word: str) -> bool:
 # A device or /proc path, once its slashes and `.`/`..` steps are folded: never a script file (`/dev/stdin`).
 _DEVICE_START = re.compile(r"/(?:dev|proc)(?:/|$)")
 # A function definition (`f() {`, `function f`), `set`, or `source`/`.`: what may give `$1`… a value.
-_SETS_POSITIONALS = re.compile(r"(?:^|[\s;&|(){}])(?:function\s+\S+|[^\s;&|(){}=]+\s*\(\s*\)|(?:set|source|\.)\s)")
+_SETS_POSITIONALS = re.compile(
+    r"(?:^|[\s;&|(){}])(?:function\s+\S+|[^\s;&|(){}=\0]+\s*\(\s*\))"  # `f() {`, `function f`
+    r"|(?:^|[\s;&|{])\(\s*\)\s*\{"  # zsh's anonymous function: `() { bash "$1"; } -s`
+    r"|(?:^|[\s;&|(){}])source\s"  # `source x.sh -s`
+    r"|(?:^|[;&|(){}\n]|\b(?:then|do|else|elif|if|while|until|time|exec|command|builtin|eval)\s)"
+    r"\s*(?:[A-Za-z_]\w*=\S*\s+)*\.\s"  # `. x.sh -s`, in a command's place
+    r"|(?:^|[\s;&|(){}])set(?:\s+(?:[-+][A-Za-z]*o\s+[^\s;&|()<>\0]+|[-+][A-Za-z]+))*+\s+(?:--?(?:\s|$)|[^-+\s;&|()<>\0])"
+    # ^ `set -- -s`, `set a`; not `set -e`, `set -o pipefail`
+    r"|(?:^|[\s;&|(){}/])[a-z]*sh\s+(?:[^;&|\n\0]*\s)?-[A-Za-z]*c(?:\s|$)"  # a `-c` program: `bash -c … _ -s`
+)
+# `for x; do`, `for x do`: a loop over the positionals, so its variable is one.
+_POSITIONAL_LOOP = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s*(?:;|\n|\s+do\b)")
 
 
 def _positionals_settable() -> bool:
     """Whether the commands walked so far may set ``$1``…: a function (its calls' words), ``set``, or a sourced file
     given words."""
-    return _SETS_POSITIONALS.search("\n".join(_STATE["texts"])) is not None
+    return any(_SETS_POSITIONALS.search(_mask_quoted(text)) for text in _STATE["texts"])
+
+
+def _positional_word(word: str) -> bool:
+    """Whether ``word`` is one positional the commands may set (:func:`_positionals_settable`): ``$1``, ``${0}``,
+    zsh's ``$argv``, or a ``for x;`` loop's variable."""
+    m = re.fullmatch(r"\$\{?([0-9]+|argv|[A-Za-z_]\w*)\}?", word)
+    if m is None:
+        return False
+    name = m[1]
+    if name == "argv":
+        return True
+    if not name[0].isdigit():
+        return any(name in _POSITIONAL_LOOP.findall(text) for text in _STATE["texts"])
+    return _positionals_settable()
 
 
 def _operand_value(value: str) -> bool:
@@ -9461,6 +9488,8 @@ def _shell_reading(args: list[str], reading: str) -> _ShellArgs:
             i += 1
             continue
         expands = not (command or stdin) and ("$" in a or "`" in a)
+        if not (command or stdin) and any(map(_may_glob_stdin, [a, *(_substitute(a) if expands else [])])):
+            return _ShellArgs(i, command, stdin, True)  # `bash /dev/std?n`: maybe stdin, maybe another file
         if expands and any(_DEVICE_START.match(_fd_normal(v)) and not _stdin_named(v) for v in _substitute(a)):
             # `d=/dev/fd/; bash "${d}3" 3<<< …`: a device other than its stdin (that one, `d=/dev; bash "$d/stdin"`,
             # is _stdin_args_at's), whose text the gate can't see
@@ -9473,9 +9502,9 @@ def _shell_reading(args: list[str], reading: str) -> _ShellArgs:
             arrays = _assigned_arrays() & set(_EXPANDED_NAME.findall(a))
             if 0 < len(found) <= 8 and not arrays and all(map(_operand_value, found)):
                 break
-            scalar = r"\$\{?(?:[A-Za-z_]\w*|[0-9])\}?" if not _positionals_settable() else r"\$\{?[A-Za-z_]\w*\}?"
-            lone = i == len(args) - 1 and re.fullmatch(scalar, a) is not None
-            if lone and not arrays and all(re.fullmatch(scalar, v) for v in found):
+            scalar = r"\$\{?(?:[A-Za-z_]\w*|[0-9])\}?"
+            lone = i == len(args) - 1 and re.fullmatch(scalar, a) is not None and not _positional_word(a)
+            if lone and not arrays and all(re.fullmatch(scalar, v) and not _positional_word(v) for v in found):
                 # `bash "$f"`, `bash "$1"`: one scalar the command didn't set, and no word after it to be a program.
                 # Whether it is quoted (`bash $f` may split) and what feeds its stdin are the eval-text check's
                 # (_command_code_words), which sees the quotes. Not `$1` where the command may set it (a function's
@@ -9916,7 +9945,7 @@ def _command_code_words(
         operand = args[0] if args else ""
         if operand.startswith(_PROCSUB):
             out += _procsub_sinks(operand[len(_PROCSUB) :])
-        if operand.startswith(_PROCSUB) or _stdin_named(_plain_word(operand) or ""):
+        if operand.startswith(_PROCSUB) or _stdin_named(_plain_word(operand) or "") or _positional_word(operand):
             out += _stdin_sinks(command, bodies)
     elif after_prefix and "eval" in (plains := [_plain_word(w) for w in args]):
         out += [(w, "word") for w in args[plains.index("eval") + 1 :]]  # `sudo -u x eval`, `coproc NAME { eval`
@@ -10092,7 +10121,7 @@ def _reads_code(inner: str) -> bool:
             programs = _shell_programs(args, shell)  # None: options it can't read, so maybe stdin's code
             if programs is None or (not programs and _stdin_args_at(args, shell) is not None):
                 return True
-        elif name in ("source", ".") and (not args or _stdin_named(args[0])):
+        elif name in ("source", ".") and (not args or _stdin_named(args[0]) or _positional_word(args[0])):
             return True
         elif name in _CODE_READERS or _INTERPRETER.match(name):
             return True
@@ -11474,6 +11503,15 @@ def _segment_checks(
             found = _program_escape(program, cwd, depth, _program_argv(words, program))
             if found is not None:
                 break
+    lead = words  # past assignments and keywords (`{ . "$1"; }`), as _shell_stdin_program reads them
+    while lead and (_ASSIGN.match(lead[0]) or lead[0] in _KEYWORDS or _program(lead[0]) in _PREFIX):
+        lead = lead[1:]
+    if found is None and _PROTECT is not None and lead[:1] in (["source"], ["."]) and len(lead) > 1:
+        operand = lead[2] if lead[1] == "--" and len(lead) > 2 else lead[1]
+        if _positional_word(operand):
+            from scout.kb.hook_paths import UNRESOLVED
+
+            return UNRESOLVED  # `f() { . "$1"; }; f /dev/stdin <<< …`: a script a call names, maybe its stdin
     if found is None and _shell_stdin_program(words):
         found = _shell_stdin_escape(segment, strings, fed, depth, _stdin_args(words))
     return found
@@ -11637,9 +11675,25 @@ def _fd_normal(word: str) -> str:
     word = re.sub(r"/+", "/", word)
     while True:
         folded = re.sub(r"/[^/]+/\.\.(?=/|$)", "", re.sub(r"/\.(?=/|$)", "", word))
+        folded = re.sub(r"^/\.\.(?=/)", "", folded)  # `/../dev/stdin`: the root's parent is the root
         if folded == word:
             return word
         word = folded
+
+
+def _may_glob_stdin(word: str) -> bool:
+    """Whether ``word``, a glob or brace word, may name stdin once expanded: ``/dev/std[i]n``, ``/de?/stdin``,
+    ``/dev/{stdin,}``. Its other matches (``/dev/std*``: ``/dev/stderr`` first) make it a word the gate can't read."""
+    if not re.search(r"[*?\[{]", word):
+        return False
+    from scout.kb import raw_read
+
+    names = ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0")
+    for each in raw_read.brace_expand(word) or [_brace_superset(word)]:
+        pattern = _fd_normal(each)
+        if any(fnmatch.fnmatchcase(name, pattern) for name in names):
+            return True
+    return False
 
 
 def _stdin_named(word: str) -> bool:
