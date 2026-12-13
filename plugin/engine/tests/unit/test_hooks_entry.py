@@ -338,6 +338,20 @@ def test_a_hook_that_raises_is_one_line_and_exit_70(monkeypatch, capsys):
     assert capsys.readouterr().err == "scoutctl: internal error: RuntimeError: no label today\n"
 
 
+def test_a_hook_that_raises_still_answers_when_the_error_log_is_broken_too(monkeypatch, capsys):
+    """The engine error log (#941) is the engine too: if recording fails, the hook answers as it would."""
+    import scout.hooks.kb_read_label as label
+    from scout import error_log
+
+    def boom(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("no label today")
+
+    monkeypatch.setattr(label, "main", boom)
+    monkeypatch.setattr(error_log, "record", boom)
+    assert entry.run(["kb-read-label"]) == 70
+    assert capsys.readouterr().err == "scoutctl: internal error: RuntimeError: no label today\n"
+
+
 def test_run_leaves_the_exit_codes_the_entry_already_gives(monkeypatch, capsys, gate_vault):
     # Usage, the mcp-tool-gate's deny, and pre-tool's exit 2: each has its own answer before run()'s handler.
     assert entry.run(["nope"]) == 2

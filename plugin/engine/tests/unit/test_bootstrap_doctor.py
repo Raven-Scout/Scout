@@ -233,7 +233,16 @@ def test_doctor_json_carries_run_health(tmp_path):
     _populate_minimal_vault(tmp_path)
     _expired_ledger(tmp_path)
     payload = doctor_dict(run_doctor(vault=tmp_path, check_jobs=False))
-    assert set(payload) == {"severity", "errors", "warnings", "notes", "run_health", "warning_groups", "warning_triage"}
+    assert set(payload) == {
+        "severity",
+        "errors",
+        "warnings",
+        "notes",
+        "run_health",
+        "warning_groups",
+        "warning_triage",
+        "items",
+    }
     assert payload["warning_groups"] == []
     assert payload["run_health"]["findings"][0]["id"] == "auth.expired"
 
@@ -1132,3 +1141,17 @@ def test_a_lab_comment_check_that_crashes_is_a_note_not_a_broken_doctor(tmp_path
     monkeypatch.setattr(bootstrap_doctor, "_check_lab_unverified_comments", broken)
     report = run_doctor(vault=tmp_path, check_jobs=False)
     assert "could not check the Lab's owner comments: record went sideways" in report.notes
+
+
+def test_an_engine_error_log_check_that_crashes_is_a_note_not_a_broken_doctor(tmp_path, monkeypatch):
+    """The engine error log check (#941) can't take the doctor down, and its note names only the type."""
+    from scout.scripts import bootstrap_doctor
+
+    def broken(*, vault, now):
+        raise RuntimeError("text that is never shown")
+
+    _populate_minimal_vault(tmp_path)
+    monkeypatch.setattr(bootstrap_doctor, "_check_engine_errors", broken)
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert "could not read the engine error log: RuntimeError" in report.notes
+    assert not any("never shown" in n for n in report.notes)

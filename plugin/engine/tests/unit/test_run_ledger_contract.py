@@ -253,7 +253,7 @@ def test_the_fixture_carries_findings_with_fixes(tmp_path, monkeypatch):
     assert any(i.startswith("gates.") for i in ids), ids
     # Today's failed research run stays on the panel after the later briefing finished (R1).
     today = next(f for f in rh["findings"] if f["id"] == "runs.failed_today")
-    assert today["severity"] == "yellow" and today["summary"].startswith("weekly-research (at 05:00, network)")
+    assert today["group"] == "fyi" and today["summary"].startswith("weekly-research (at 05:00, network)")
     assert all(f["fix"] for f in rh["findings"] if f["severity"] != "note")
     assert all({"detail", "log", "until"} <= set(f) for f in rh["findings"])
 
@@ -265,7 +265,7 @@ def test_the_fixture_carries_an_agy_run_with_denied_calls(tmp_path, monkeypatch)
     # Every other run is Claude Code's or a skip: null, never 0.
     assert all(r["denied_actions"] is None for r in doc["runs"] if r is not agy)
     denied = next(f for f in doc["health"]["findings"] if f["id"] == "agent_runtime.denied_calls")
-    assert denied["severity"] == "yellow" and "3 tool calls denied" in denied["summary"]
+    assert denied["group"] == "guarded" and "3 tool calls denied" in denied["summary"]
     assert denied["log"] == f".scout-logs/{agy['log']}"
 
 

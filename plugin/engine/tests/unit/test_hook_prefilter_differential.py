@@ -146,7 +146,7 @@ CASE_RULES = (
     r"|ipython[0-9.]*"
     r"|node|nodejs|ruby|php|deno|bun)"
     r"([^A-Za-z0-9_.-]|$)",
-    _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
+    _W + r"((ba|z|da|k)?sh(-?[0-9][0-9.]*)?)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
     _W + r"git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n",
     # The decompressing reads of ADDED_ALTERNATIVES (ZGREP, GREP -Z).
@@ -367,6 +367,10 @@ CREDENTIALS_ALT = (
     r"|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])|[Gg][Cc][Ll][Oo][Uu][Dd]"
     r"|[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]"
 )
+SHELL_VERSION_REASON = (
+    "a shell by a versioned name (bash5, zsh-5.9) runs a quoted program or its stdin as bash and zsh do"
+    " (review of #1017, round 6)"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -391,7 +395,10 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         PYTHON_SUFFIX_REASON,
     ),
     ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
+    ("((ba|z|da|k)?sh|eval|source)", "((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)", SHELL_VERSION_REASON),
 )
+# A command that runs a shell by a versioned name.
+SHELL_VERSION_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ba|z|da|k)?sh-?[0-9]", re.IGNORECASE)
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
 # A command that runs a python whose name has a d, m, t or w or a build suffix (python3-intel64, python3.13t), one
@@ -465,6 +472,8 @@ def _intended(case: Case) -> str | None:
         re.sub(r"[\'\"\\\\]", "", case.payload)
     ):
         return CREDENTIALS_REASON
+    if case.entry == "kb-read-gate" and SHELL_VERSION_WORD.search(case.payload):
+        return SHELL_VERSION_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
         return NO_CWD_TO_READ
     return None
@@ -1840,6 +1849,14 @@ def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_glued_brace_group_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every zsh brace group written without blanks the gate must refuse (test_kb_read_gate_zsh_glued_groups)."""
+    from tests.unit.test_kb_read_gate_zsh_glued_groups import MUST_DENY
 
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
 

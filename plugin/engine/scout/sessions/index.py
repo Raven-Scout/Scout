@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scout import paths
+from scout import error_log, paths
 from scout.errors import error_site
 from scout.sessions import cli_home, derive, desktop, github
 from scout.sessions._atomic import atomic_write_text
@@ -140,6 +140,7 @@ def _head(path: Path, cache: dict[str, CachedTranscript], stats: BuildStats) -> 
     try:
         return transcript_head(path, cache=cache, stats=stats)
     except Exception:  # step 3's lookup fails the same way and records the error (spec §4.12)
+        error_log.record("sessions.index:head")
         stats.cli_only_heads_read += 1
         return read_transcript_head(path)
 
@@ -271,6 +272,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
                 continue
             sess = _cli_only_session(uuid, path, known_dirs, cache=tcache, stats=stats)
         except Exception as exc:  # spec §4.12: one bad transcript never aborts the build
+            error_log.record("sessions.index:cli-only", exc, vault=opts.data_dir)
             errors.append(SourceError(source="transcript", message=f"{path.name}: {exc}"))
             continue
         sessions.append(sess)
@@ -300,6 +302,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
                     if sess.transcript.last_turn.at is not None:
                         sess.last_activity_at = _latest(own, sess.transcript.last_turn.at)
             except Exception as exc:  # spec §4.12: one bad transcript never aborts the build
+                error_log.record("sessions.index:transcript", exc, vault=opts.data_dir)
                 errors.append(SourceError(source="transcript", message=f"{tpath.name}: {exc}"))
         if cli_uuid is not None and cli_uuid in live:
             sess.is_open = True
@@ -380,6 +383,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
 
         update_from_index(opts, sessions, stats, transcripts=looked_paths)
     except Exception as exc:  # noqa: BLE001
+        error_log.record("sessions.index:kb-usage", exc, vault=opts.data_dir)
         stats.kb_usage_errors += 1
         # The type and the engine line that raised, never the text: it can name a path.
         print(f"scout: kb usage: {error_site(exc)}", file=sys.stderr)

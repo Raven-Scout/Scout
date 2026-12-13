@@ -70,7 +70,8 @@ from operator import itemgetter
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths, safe_write
+from scout import error_log, paths, safe_write
+from scout import run_id as run_ids
 from scout.config import resolve_timezone
 from scout.events import Event, now_iso
 from scout.hooks import run_context
@@ -798,8 +799,8 @@ def _carry_over(old_fd: int, start: int, dir_fd: int, name: str) -> None:
         late = _pread(old_fd, os.fstat(old_fd).st_size, start)
         if late.strip():
             _append_bytes(dir_fd, name, late if late.endswith(b"\n") else late + b"\n")
-    except Exception:  # noqa: BLE001, S110 - best-effort, see above
-        pass
+    except Exception:  # noqa: BLE001 - best-effort, see above
+        error_log.record("hook:session-tokens:carry-over")
 
 
 def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -860,14 +861,15 @@ def _write_row(record: dict[str, Any], vault: Path | None = None) -> dict[str, A
     held too long, the rewrite fails for any reason at all) it is appended, as
     before #924: whatever is in the file, a Stop must leave its row.
     """
+    run_ids.stamp(record)  # the run's id, when this session is a run's (#941)
     tracker = _tracker_path(vault)
     try:
         tracker.parent.mkdir(parents=True, exist_ok=True)
         with _rows_lock(tracker) as held:
             if held:
                 return _replace_row(tracker, record)
-    except Exception:  # noqa: BLE001, S110 - anything the file's content can raise: fall back to the append
-        pass
+    except Exception:  # noqa: BLE001 - anything the file's content can raise: fall back to the append
+        error_log.record("hook:session-tokens:rewrite", vault=vault)
     _append_row(record, vault)
     return record
 
@@ -948,8 +950,8 @@ def _record_reliance(payload: dict[str, Any], transcript_path: Path | None, ctx:
         from scout.changes import reliance
 
         reliance.record_reliance(payload, transcript_path, ctx, os.environ, now=datetime.now(UTC))
-    except Exception:
-        pass
+    except Exception:  # a side effect: nothing it raises escapes the hook
+        error_log.record("hook:session-tokens:reliance", vault=ctx.vault)
 
 
 def run(*, stdin: IO[str] | None = None) -> Event | None:
@@ -1058,7 +1060,6 @@ def main() -> int:
     """CLI entry point: scoutctl hook session-tokens. Always returns 0."""
     try:
         run()
-    except Exception:
-        # Hooks must never break a session.
-        pass
+    except Exception:  # hooks must never break a session
+        error_log.record("hook:session-tokens")
     return 0

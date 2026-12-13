@@ -256,10 +256,7 @@ SINKS = [
     # 3: a shell or interpreter in `>(…)` runs what the command writes into it
     f'{HIDE}echo "echo $v" > >(sh)',
     f'{HIDE}echo "echo $v" | tee >(sh)',
-    f'{HIDE}{{ echo "echo $v"; }} > >(bash)',
-    f'{HIDE}exec 3> >(sh); echo "echo $v" >&3',
     f'{HIDE}echo "echo $v" >> >(bash -s)',
-    f'{HIDE}echo "print($v)" > >(python3)',
     # smaller items: more code readers as a coprocess, parallel's other replacement strings
     "coproc ed; print -p '!cat k*/p*/priya.md'",
     "coproc vim -es; print -p ':!cat k*/p*/priya.md'",
@@ -274,10 +271,6 @@ SINKS = [
     ". ./opts.zsh; eval echo docs/^a.md",
     "ZDOTDIR=zd zsh -c 'eval echo docs/^a.md'",
     # 3: only echo, printf, cat or tee may write into a `>(…)` that reads code
-    f'{HIDE}g() {{ echo "echo $v"; }}; g > >(sh)',
-    f"{HIDE}eval 'echo \"echo $v\"' > >(sh)",
-    f"{HIDE}export v; printenv v > >(sh)",
-    f"{HIDE}set > >(sh)",
     f'{HIDE}echo() {{ printf "echo %s" "$v"; }}; echo hi > >(sh)',
     # 4: zsh's `=(…)` names a file holding its output, which a shell runs
     f'{HIDE}bash =(echo "echo $v")',
@@ -286,8 +279,6 @@ SINKS = [
     "coproc env -u HOME sh",
     "coproc timeout -s KILL 9 sh",
     # round 6, 2: a writer's own `<(…)` argument, which it copies into the reader
-    f'{HIDE}cat <(echo "echo $v") > >(sh)',
-    f'{HIDE}cat <(echo "echo $v") | tee >(sh)',
     # 3: zsh's options array assigned any way, and an option name built at run time after any `-o`/`+o`
     "k=extended; options+=([${k}glob]=on); eval echo docs/^a.md",
     "options=(extendedglob on); eval echo docs/^a.md",
@@ -382,6 +373,17 @@ DENIED_FIRST = [
     f"TMPDIR=-c; f=$TMPDIR; bash \"$f\" '{READ}'",
     f'{HIDE}sh =(print -r -- "echo $v")',
     f"f=/dev/stdin; bash \"$f\" <<< '{READ}'",
+    # the write gate (`>(…)` given a value it can't resolve) or a built program (`> >(python3)`, its program text
+    # piped in since #1034) denies these first
+    f'{HIDE}{{ echo "echo $v"; }} > >(bash)',
+    f'{HIDE}exec 3> >(sh); echo "echo $v" >&3',
+    f'{HIDE}echo "print($v)" > >(python3)',
+    f'{HIDE}g() {{ echo "echo $v"; }}; g > >(sh)',
+    f"{HIDE}eval 'echo \"echo $v\"' > >(sh)",
+    f"{HIDE}export v; printenv v > >(sh)",
+    f"{HIDE}set > >(sh)",
+    f'{HIDE}cat <(echo "echo $v") > >(sh)',
+    f'{HIDE}cat <(echo "echo $v") | tee >(sh)',
 ]
 
 
