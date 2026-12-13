@@ -188,6 +188,17 @@ READER_OPTIONS: dict[str, bool] = {"html": True, "linkify": True, "typographer":
 READER_LINKIFY: dict[str, bool] = {"fuzzyLink": False, "fuzzyEmail": False}
 
 
+PARSER_MODULES = ("markdown_it", "linkify_it")  # markdown-it-py[linkify]
+
+
+def parser_missing() -> list[str]:
+    """The modules :func:`_parse` needs that this Python can't import (none when it can check an edit). Cheap:
+    it looks for them, never imports them. ``bootstrap doctor`` and the MCP server name the fix with it."""
+    import importlib.util
+
+    return [name for name in PARSER_MODULES if importlib.util.find_spec(name) is None]
+
+
 def _parse(body: str) -> list[Any]:
     """``body``'s block tokens as the app's reader parses it (:data:`READER_OPTIONS`; markdown-it-py with
     linkify-it-py). A note this can't parse is refused whole."""

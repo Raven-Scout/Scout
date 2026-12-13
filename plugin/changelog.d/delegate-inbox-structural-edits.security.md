@@ -38,4 +38,7 @@
   new dependency). An existing editable venv doesn't pick it up from a `git pull`: until it does, every agent
   note edit is refused at accept, and `scoutctl bootstrap doctor` warns with the fix. `/scout-update` now runs
   `scripts/install-venv.sh --if-stale`, which installs a missing declared dependency in place (keeping what
-  else the venv holds); to fix a venv by hand, run `bash <plugin-root>/scripts/install-venv.sh --if-stale`.
+  else the venv holds), and says so when it can't (offline, say); to fix a venv by hand, run
+  `bash <plugin-root>/scripts/install-venv.sh --if-stale`. The Scout MCP server has its own venv
+  (`~/.scout-mcp`), which the doctor can't see: there, without the parser, `propose_note_edit` answers
+  `server_incomplete` and asks for the server to be reinstalled.

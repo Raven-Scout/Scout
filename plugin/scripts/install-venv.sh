@@ -129,6 +129,10 @@ if [ -n "$IF_STALE" ] && [ -x "$VENV/bin/scoutctl" ] && [ -x "$VENV/bin/python" 
     exit 0
 fi
 
+# --if-stale with no scoutctl or no runnable bin/python (a dangling interpreter
+# symlink, say) falls through to the rebuild below: only a venv already broken
+# is removed there.
+
 # Choose the builder BEFORE touching an existing venv: a machine with neither
 # uv nor a Python >= 3.11 must keep the venv it has, not lose it to the error.
 PYTHON=""

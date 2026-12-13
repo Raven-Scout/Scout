@@ -1594,9 +1594,9 @@ def _check_delegate_markup_parser(*, vault: Path) -> list[str]:
     dependency a `git pull` adds, so name the fix."""
     if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
         return []
-    import importlib.util
+    from scout.delegate_markup import parser_missing
 
-    missing = [name for name in ("markdown_it", "linkify_it") if importlib.util.find_spec(name) is None]
+    missing = parser_missing()
     if not missing:
         return []
     root = Path(__file__).resolve().parents[3]  # <plugin-root>/engine/scout/scripts/bootstrap_doctor.py

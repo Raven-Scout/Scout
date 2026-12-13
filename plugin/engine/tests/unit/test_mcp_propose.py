@@ -287,6 +287,18 @@ def test_a_clone_that_cant_be_written_is_a_tool_error(server: ms.ScoutMCP, monke
     assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "inbox_unwritable", out
 
 
+def test_a_server_without_the_markdown_parser_says_so(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP server's own venv (never the one bootstrap doctor reads) without markdown-it-py[linkify]: a
+    distinct answer naming the fix, never edit_doesnt_apply, which would send the agent hunting its own mistake."""
+    from scout import delegate_markup
+
+    monkeypatch.setattr(delegate_markup, "parser_missing", lambda: ["linkify_it"])
+    edits = [{"old": "Engineer at example-org", "new": "Staff engineer at example-org"}]
+    out = tool(server, "propose_note_edit", path=DUETS, edits=edits, reason="promoted")
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "server_incomplete", out
+    assert out["structuredContent"]["error"]["message"] == ms.PARSER_MISSING
+
+
 def _gemini(inbox: Path, vault: Path, tmp_path: Path) -> ms.ScoutMCP:
     c = tmp_path / "gemini-clone"
     _run("git", "-C", str(inbox.parent), "clone", "-q", str(inbox), str(c))

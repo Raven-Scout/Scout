@@ -501,6 +501,12 @@ def _proposal(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
 
 # The one answer for an edit that doesn't apply, whatever the reason, so no answer tells an agent anything about
 # the note beyond what it is shown.
+# A server whose Python lacks markdown-it-py[linkify] can't check any note edit (#1043): say so, never
+# EDIT_DOESNT_APPLY, which would send the agent looking for a mistake in its edit.
+PARSER_MISSING = (
+    "this Scout server's Python lacks the markdown parser (markdown-it-py[linkify]) that checks a note edit, so "
+    "no note edit can be proposed: ask the owner to reinstall the Scout MCP server"
+)
 EDIT_DOESNT_APPLY = (
     "the edits can't be proposed as they stand: each edit's old text must appear exactly once in the note as you're "
     "shown it (lines that name notes you can't see are left out), hold no markup and touch none (directives, "
@@ -516,6 +522,7 @@ def _check_note_edit(vault: Path, agent: str, reader: str, body: Mapping[str, An
     make or break markup all get :data:`EDIT_DOESNT_APPLY`, one answer, so none says what a hidden line holds. A
     note that reaches anyone but the owner and this agent is refused too. The review checks again, against the
     whole note and what the mirror showed."""
+    from scout.delegate_markup import parser_missing
     from scout.delegate_review import apply_note_edits, edit_audience, shown_to
     from scout.repo_sync import RepoSyncError
 
@@ -533,6 +540,8 @@ def _check_note_edit(vault: Path, agent: str, reader: str, body: Mapping[str, An
         raise aq.QueryError(
             "edit_doesnt_apply", "this note doesn't take edits from agents: it reaches others than you and the owner", 2
         ) from e
+    if parser_missing():  # every edit would be refused, for no reason the agent or the owner could see
+        raise aq.QueryError("server_incomplete", PARSER_MISSING, 3)
     try:
         apply_note_edits(shown, edits, rel)
     except RepoSyncError as e:
