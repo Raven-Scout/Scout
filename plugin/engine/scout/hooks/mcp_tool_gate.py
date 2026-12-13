@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths
+from scout import error_log, paths
 from scout.custom_connectors import CUSTOM_FILE, GATE_ALL, tool_gate, tool_gate_problem
 
 
@@ -76,6 +76,7 @@ def run(*, stdin: IO[str] | None = None) -> dict[str, Any] | None:
         data = json.load(src)
         tool_name = data.get("tool_name")
     except Exception:
+        error_log.record("hook:mcp-tool-gate:payload")
         return None  # not a tool-call payload: nothing to gate
     if not isinstance(tool_name, str) or not tool_name.startswith("mcp__"):
         return None
@@ -86,6 +87,7 @@ def run(*, stdin: IO[str] | None = None) -> dict[str, Any] | None:
         gate = tool_gate(vault)
         reason = decide(tool_name, gate, tool_gate_problem(vault) if GATE_ALL in gate else None)
     except Exception as exc:  # noqa: BLE001 — fail closed: an unknown gate denies
+        error_log.record("hook:mcp-tool-gate", exc)
         reason = f"Scout's MCP tool gate failed ({exc!r}), so {tool_name} is blocked in this session."
     if reason is None:
         return None
