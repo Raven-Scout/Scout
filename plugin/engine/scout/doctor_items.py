@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -283,18 +283,58 @@ def _item(
     }
 
 
-# Doctor lines that run health also reports (spec 2026-12-12 §4.6.1): (doctor check, group) -> the run-health
-# checks that stand for the same condition. When run health reports one, the doctor's line is left out, so each
-# condition is one item. The group keeps the sandbox's two lines apart: "runs are skipped" is sandbox.failed.
-OVERLAPS: dict[tuple[str, str], tuple[str, ...]] = {
-    ("gates.probe", hg.BROKEN): ("gates.probe_unsafe", "gates.not_loaded"),
-    ("delegate.inbox", hg.FIX): ("delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_untaken"),
-    ("delegate.sync", hg.FIX): ("delegate.sync_failed", "delegate.sync_stalled"),
-    ("auth.token_expiry", hg.FIX): ("auth.token_expiring",),
-    ("sandbox.status", hg.BROKEN): ("sandbox.failed",),
-    ("sandbox.status", hg.FIX): ("runs.sandbox_env_off",),
-    ("install.sidecar", hg.WAITING): ("update.sidecars",),
-}
+@dataclass(frozen=True)
+class Overlap:
+    """A doctor line that run health also reports (spec 2026-12-12 §4.6.1): a line of ``check`` whose text
+    matches ``line`` is the same condition as a run-health finding of one of ``covers``; when ``keyed``, only a
+    finding about the same delegate (the key the line names)."""
+
+    check: str
+    line: re.Pattern[str]
+    covers: tuple[str, ...]
+    keyed: bool = False
+
+
+# The line's own key, and the key a run-health delegate finding names ("Delegate mirror <key> failed ...").
+_LINE_KEY = re.compile(r"^delegate (?:mirror|inbox) (\S+?): ")
+_FINDING_KEY = re.compile(r"^Delegate (?:mirror|inbox) (\S+?)(?::|\s)")
+
+OVERLAPS: tuple[Overlap, ...] = (
+    Overlap("gates.probe", re.compile(r"^gate probe failed"), ("gates.probe_unsafe", "gates.not_loaded")),
+    Overlap(
+        "delegate.inbox",
+        _LINE_KEY,
+        ("delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_untaken"),
+        keyed=True,
+    ),
+    Overlap("delegate.sync", _LINE_KEY, ("delegate.sync_failed", "delegate.sync_stalled"), keyed=True),
+    Overlap("auth.token_expiry", re.compile(r"^the long-lived Claude token"), ("auth.token_expiring",)),
+    # The sandbox's lines are told apart by their words: a conflict or a check that couldn't run is its own item.
+    Overlap(
+        "sandbox.status", re.compile(r"Scheduled runs are skipped until `scoutctl sandbox status`"), ("sandbox.failed",)
+    ),
+    Overlap(
+        "sandbox.status",
+        re.compile(r"^the last scheduled run ran without the write sandbox"),
+        ("runs.sandbox_env_off",),
+    ),
+    # Only the pending sidecar is update.sidecars; conflict markers or a removed file are the doctor's alone.
+    Overlap("install.sidecar", re.compile(r"\.proposed-merge pending"), ("update.sidecars",)),
+)
+
+
+def covered_by(item: Mapping[str, Any], run_health: Iterable[tuple[str, str]]) -> str | None:
+    """The run-health check that already reports *item*'s condition, given each finding's (check, summary)."""
+    for o in OVERLAPS:
+        if o.check != item["check"] or not (m := o.line.search(item["text"])):
+            continue
+        for check, summary in run_health:
+            if check not in o.covers:
+                continue
+            if o.keyed and not ((k := _FINDING_KEY.match(summary)) and k.group(1) == m.group(1)):
+                continue
+            return check
+    return None
 
 
 def build_items(
@@ -302,10 +342,12 @@ def build_items(
     notes: Iterable[str],
     triage: Iterable[TriageEntry],
     *,
-    run_health_checks: Iterable[str] = (),
+    run_health: Iterable[tuple[str, str]] = (),
 ) -> list[dict[str, Any]]:
-    """Every doctor line as an item: errors, then warnings (from *triage*, reviewed ones too), then notes; less
-    the lines *run_health_checks* (the run-health findings' checks) already report (:data:`OVERLAPS`)."""
+    """Every doctor line as an item: errors, then warnings (from *triage*, reviewed ones too), then notes. A line
+    that a run-health finding (*run_health*: each finding's check and summary) already reports keeps its item,
+    with ``covered_by`` that finding's check, so a client shows the condition once (:data:`OVERLAPS`); older
+    clients, which don't know the key, still show the line."""
     seen: dict[str, int] = {}
 
     def unique(item_id: str) -> str:  # the same text twice keeps ids unique, as the triage does
@@ -317,5 +359,7 @@ def build_items(
         review = {"reviewable": e.reviewable, "fingerprint": e.fingerprint, "reviewed_at": e.reviewed_at}
         out.append(_item(item_id=e.id, text=e.summary, source=WARNING, kind=e.kind, items=e.items, review=review))
     out.extend(_item(item_id=unique(_text_id(NOTE, t)), text=t, source=NOTE) for t in notes)
-    reported = set(run_health_checks)
-    return [i for i in out if not reported.intersection(OVERLAPS.get((i["check"], i["group"]), ()))]
+    findings = list(run_health)
+    for i in out:
+        i["covered_by"] = covered_by(i, findings)
+    return out

@@ -4,6 +4,7 @@
     {
       "action": null,
       "check": "privacy.blocked",
+      "covered_by": null,
       "group": "guarded",
       "id": "protection.90742a4d3a52",
       "items": [],
@@ -22,6 +23,7 @@
         "target": null
       },
       "check": "privacy.script-raw-kb-read",
+      "covered_by": null,
       "group": "waiting",
       "id": "privacy.script-raw-kb-read:scripts/weekly-digest.py",
       "items": [
@@ -39,6 +41,7 @@
     {
       "action": null,
       "check": "install.runner_backup",
+      "covered_by": null,
       "group": "fyi",
       "id": "warning.69242de3f041",
       "items": [],
@@ -54,6 +57,7 @@
     {
       "action": null,
       "check": "privacy.script-raw-kb-read.internal",
+      "covered_by": null,
       "group": "fyi",
       "id": "privacy.script-raw-kb-read.internal",
       "items": [
@@ -75,6 +79,7 @@
         "target": null
       },
       "check": "install.vault_edits",
+      "covered_by": null,
       "group": "fyi",
       "id": "note.00c2072aabbf",
       "items": [],

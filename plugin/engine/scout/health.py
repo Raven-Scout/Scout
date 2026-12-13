@@ -2187,6 +2187,7 @@ def delegate_findings(
                     f"{link.last_sync or 'when it was linked'}",
                     fix=f"Retry now with: scoutctl delegate sync {key} (a manual sync skips the backoff)",
                     source="state",
+                    action=health_groups.action(health_groups.SYNC_DELEGATE, key),  # Sync now, for this mirror
                 )
             )
             continue
@@ -2201,6 +2202,7 @@ def delegate_findings(
                     "is the schedule tick running?",
                     fix="Sync now with: scoutctl delegate sync --all (and check scoutctl bootstrap doctor)",
                     source="state",
+                    action=health_groups.action(health_groups.SYNC_DELEGATE, key),
                 )
             )
     return found

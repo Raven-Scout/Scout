@@ -57,6 +57,10 @@ struct HealthGroupTests {
         ("privacy.script-raw-kb-read.internal", .fix),
         ("doctor.privacy-blocked", .guarded),
         ("doctor.kb-lint", .fix),
+        // What the engine files as broken: never amber from an engine that sends no group.
+        ("doctor.protection-off", .broken),
+        ("doctor.privacy-unchecked", .broken),
+        ("health.unavailable", .broken),
     ] as [(String, HealthGroup)])
     func knownIdsMapAsWritten(id: String, group: HealthGroup) {
         #expect(HealthGroup.resolve(engine: nil, kind: id, severity: .warning) == group)
@@ -69,6 +73,7 @@ struct HealthGroupTests {
             "runs.paused", "runs.recurring", "slot.fired_silent",
             "changes.unbrokered_attribution", "privacy.script-raw-kb-read", "privacy.script-raw-kb-read.internal",
             "doctor.privacy-blocked", "doctor.kb-lint",
+            "doctor.protection-off", "doctor.privacy-unchecked", "health.unavailable",
         ])
     }
 

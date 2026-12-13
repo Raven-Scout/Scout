@@ -394,6 +394,7 @@ def test_build_items_shapes_and_ids() -> None:
         "items": [],
         "source": "error",
         "review": None,
+        "covered_by": None,
     }
     assert items[2]["severity"] == "note"
 
@@ -435,19 +436,51 @@ def test_doctor_dict_carries_items() -> None:
     assert d["severity"] == "red"
 
 
-def test_a_line_run_health_also_reports_is_one_item() -> None:
-    # Spec 4.6.1: the gate probe's doctor line and run health's gates.probe_unsafe are the same condition.
+def _covered(entries: list, run_health: list[tuple[str, str]]) -> dict[str, str | None]:
+    return {i["id"]: i["covered_by"] for i in doctor_items.build_items([], [], entries, run_health=run_health)}
+
+
+def test_a_line_run_health_also_reports_is_marked_covered() -> None:
+    # Spec 4.6.1: the gate probe's doctor line and run health's gates.probe_unsafe are the same condition. The
+    # item stays (older apps still show the line) and says which finding covers it.
     probe = _entry("gate probe failed: the hook didn't answer", wid="warning.probe")
     mirror = _entry("delegate mirror agent-b: the last sync failed (x)", wid="warning.mirror")
-    items = doctor_items.build_items([], [], [probe, mirror], run_health_checks=["gates.probe_unsafe"])
-    assert [i["id"] for i in items] == ["warning.mirror"]
-    both = doctor_items.build_items([], [], [probe, mirror], run_health_checks=["delegate.sync_failed"])
-    assert [i["id"] for i in both] == ["warning.probe"]
+    assert _covered([probe, mirror], [("gates.probe_unsafe", "s")]) == {
+        "warning.probe": "gates.probe_unsafe",
+        "warning.mirror": None,
+    }
+    assert _covered([probe, mirror], []) == {"warning.probe": None, "warning.mirror": None}
 
 
-def test_the_sandbox_lines_dedupe_by_their_own_condition() -> None:
-    # Run health saying the sandbox is off by env never hides the doctor's "runs are skipped" line.
-    skipped = _entry("Scheduled runs are skipped until `scoutctl sandbox status` passes", wid="warning.skip")
-    items = doctor_items.build_items([], [], [skipped], run_health_checks=["runs.sandbox_env_off"])
-    assert [i["id"] for i in items] == ["warning.skip"]
-    assert doctor_items.build_items([], [], [skipped], run_health_checks=["sandbox.failed"]) == []
+@pytest.mark.parametrize(
+    ("line", "finding", "covered"),
+    [
+        ("delegate mirror agent-b: the last sync failed (x)", "Delegate mirror agent-b failed to sync (x)", True),
+        ("delegate mirror agent-b: the last sync failed (x)", "Delegate mirror agent-c failed to sync (x)", False),
+        ("delegate inbox agent-b: the last pull failed (x)", "Delegate inbox agent-b: the last pull failed", True),
+        ("delegate inbox agent-b: the last pull failed (x)", "Delegate inbox agent-bb: the last pull failed", False),
+    ],
+)
+def test_a_delegate_line_is_covered_only_by_its_own_delegate(line: str, finding: str, covered: bool) -> None:
+    check = "delegate.sync_failed" if "mirror" in line else "delegate.inbox_failed"
+    assert _covered([_entry(line, wid="w")], [(check, finding)]) == {"w": check if covered else None}
+
+
+@pytest.mark.parametrize(
+    ("line", "finding", "covered"),
+    [
+        ("run sandbox: failed (x). Scheduled runs are skipped until `scoutctl sandbox status` says enforced.",
+         "sandbox.failed", True),
+        ("run sandbox: failed (x). Scheduled runs are skipped until `scoutctl sandbox status` says enforced.",
+         "runs.sandbox_env_off", False),
+        ("the last scheduled run ran without the write sandbox: SCOUT_RUN_SANDBOX=off was in the environment",
+         "runs.sandbox_env_off", True),
+        ("run sandbox: couldn't check (x); see `scoutctl sandbox status`", "runs.sandbox_env_off", False),
+        ("run sandbox: conflict (x). Scheduled runs go ahead under Claude Code's sandbox only.",
+         "runs.sandbox_env_off", False),
+        ("SKILL.md.proposed-merge pending: merge it with Claude", "update.sidecars", True),
+        ("SKILL.md has conflict markers", "update.sidecars", False),
+    ],
+)  # fmt: skip
+def test_only_the_same_problem_is_covered(line: str, finding: str, covered: bool) -> None:
+    assert _covered([_entry(line, wid="w")], [(finding, "s")]) == {"w": finding if covered else None}

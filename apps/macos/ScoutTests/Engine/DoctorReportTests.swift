@@ -91,6 +91,9 @@ struct DoctorReportTests {
         #expect(r?.notes.count == 1 && r?.notes.first == items[4].text)
         #expect(items[2].review?.reviewedAt == RunLedgerTime.parse("2026-10-10T12:00:00Z"))
         #expect(items[0].review?.reviewable == false)
+        // Nothing in the fixture is a line run health already reports (spec §4.6.1).
+        #expect(items.allSatisfy { $0.coveredBy == nil })
+        #expect(r?.openWarnings == r?.warnings)
         // Two KB-reading vault scripts that send nothing are ONE warning with both files (#505, UI audit R1).
         #expect(r?.warnings.count == 3)
         let group = try #require(r?.warningGroups.first)

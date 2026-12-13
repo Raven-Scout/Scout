@@ -103,8 +103,9 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
             return ScoutStatus(kind: .needsAttention, title: "Can't read Scout's engine",
                                detail: "Its health check didn't answer", tone: .err, fix: .openSettings)
         }
-        if let doctor, doctor.severity == .red {
-            let n = max(doctor.errors.count, 1)
+        // An error run health already reports (spec §4.6.1) is said once, by the run-health status.
+        if let doctor, doctor.severity == .red, doctor.openErrors.count > 0 || doctor.errors.isEmpty {
+            let n = max(doctor.openErrors.count, 1)
             return ScoutStatus(kind: .needsAttention, title: "Scout needs attention",
                                detail: "\(n) problem\(n == 1 ? "" : "s") with the engine", tone: .err, fix: .openHealth)
         }

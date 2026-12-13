@@ -64,6 +64,13 @@ nonisolated enum HealthGroup: Int, CaseIterable, Sendable, Identifiable {
         // The privacy check doing its job: it stopped something, and nothing was sent. (The engine
         // gives this warning no kind of its own; `HealthPlainWords.issueKind` names it.)
         "doctor.privacy-blocked": .guarded,
+        // What the engine files as broken (doctor_items.py): an older engine that sends no group still
+        // shows them as broken, never amber. Its errors are broken already (no row needed); a warning
+        // or note needs its row. (`doctor.protection` itself also names the sandbox's fix-level
+        // warnings and its status notes, so only the kind for protection that is off is broken.)
+        "doctor.protection-off": .broken,
+        "doctor.privacy-unchecked": .broken,
+        "health.unavailable": .broken,
         "changes.unbrokered_attribution": .fix,
         "privacy.script-raw-kb-read": .fix,
         "privacy.script-raw-kb-read.internal": .fix,

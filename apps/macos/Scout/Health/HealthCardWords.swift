@@ -278,6 +278,8 @@ nonisolated enum HealthPlainWords {
                                          one: "1 save in the last week was made while the privacy check couldn't run",
                                          uncounted: "Some saves in the last week were made while the privacy check couldn't run",
                                          line: "They weren't checked for private notes in shared files, so those files are worth a look."),
+        "doctor.protection-off": Form(title: "Scout's protection for scheduled runs isn't working, so scheduled runs are skipped",
+                                      line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.protection": Form(title: "Scout's protection for scheduled runs needs a look",
                                   line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.leftover-backup": Form(title: "An update left a backup copy of one of your run scripts behind",
@@ -297,7 +299,9 @@ nonisolated enum HealthPlainWords {
         ("kb-lint:", ["report_exclude_globs"], "doctor.kb-lint"),
         ("privacy:", ["blocked outbound"], "doctor.privacy-blocked"),
         ("privacy:", ["privacy check could not run"], "doctor.privacy-unchecked"),
-        ("gate probe", [], "doctor.protection"),
+        // Protection that isn't working, so scheduled runs are skipped: broken, before the rows below.
+        ("gate probe failed", [], "doctor.protection-off"),
+        ("", ["scheduled runs are skipped until"], "doctor.protection-off"),
         ("run sandbox", [], "doctor.protection"),
         ("the last scheduled run ran without the write sandbox", [], "doctor.protection"),
         ("runner backup present:", [], "doctor.leftover-backup"),
@@ -321,7 +325,7 @@ nonisolated enum HealthPlainWords {
         "privacy.blocked": "doctor.privacy-blocked",
         "privacy.unchecked": "doctor.privacy-unchecked",
         "privacy.runner_no_reader": "privacy.runner-no-reader",
-        "gates.probe": "doctor.protection",
+        "gates.probe": "doctor.protection-off",
         "sandbox.status": "doctor.protection",
         "install.runner_backup": "doctor.leftover-backup",
     ]

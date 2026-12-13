@@ -88,6 +88,87 @@ struct HealthSummaryTests {
         #expect(HealthSummary(doctor: doctor).issues.map(\.title) == ["from the doctor", "w"])
     }
 
+    // MARK: Lines run health already reports (spec §4.6.1, the item's `covered_by`)
+
+    /// A doctor line whose item names the run-health check that already reports it is no card, no
+    /// count and no headline of its own: the finding says it once, on every surface.
+    @Test func aCoveredLineIsNoCardAndNoCount() throws {
+        let probe = "gate probe failed: Scout couldn't check its write protection"
+        let skipped = "the scheduled runs are skipped: the sandbox failed"
+        let doctor = DoctorReport(
+            severity: .red, errors: [skipped], warnings: [probe],
+            runHealth: runs(.red, [finding("gates.probe_unsafe", "red", "The last scheduled run was skipped.")]),
+            items: [.init(id: "error.a", check: "sandbox.status", group: "broken", severity: "red", text: skipped,
+                          source: "error", coveredBy: "gates.probe_unsafe"),
+                    .init(id: "warning.a", check: "gates.probe", group: "broken", severity: "yellow", text: probe,
+                          source: "warning", coveredBy: "gates.probe_unsafe")])
+        #expect(doctor.isCovered("error", skipped) && doctor.isCovered("warning", probe))
+        #expect(doctor.openErrors.isEmpty && doctor.openWarnings.isEmpty)
+        let shared = HealthSummary(doctor: doctor)
+        #expect(shared.issues.map(\.id) == ["gates.probe_unsafe.0"])
+        #expect(shared.count(.broken) == 1)
+        let page = HealthPanelModel(ledger: RunLedger(runs: [], health: doctor.runHealth), doctor: doctor, now: Date())
+        #expect(page.cardGroups.flatMap(\.cards).map(\.id) == ["finding:gates.probe_unsafe"])
+
+        let install = EngineInstall(root: URL(fileURLWithPath: "/tmp/engine"), scoutctl: URL(fileURLWithPath: "/tmp/engine/scoutctl"),
+                                    python: nil, version: "0.20.0", vault: nil)
+        let state = EngineState.managed(install, vaultBootstrapped: true)
+        let settings = EngineSettingsModel(state: state, doctor: doctor, lastError: nil, bundledVersion: nil)
+        #expect(settings.healthLabel == shared.headline)
+        // The menu bar doesn't count the covered error as a problem with the engine.
+        let status = ScoutStatus.derive(engine: state, doctor: doctor, doctorError: nil, latestRun: nil)
+        #expect(!status.detail.contains("with the engine"))
+        #expect(status.kind == .needsAttention)
+    }
+
+    /// `covered_by: null`, and an item from an older engine with no `covered_by` at all: the line shows.
+    @Test func anUncoveredLineStillShows() throws {
+        let json = #"""
+        {"severity": "yellow", "errors": [], "warnings": ["gate probe failed: x", "repo sync: y"],
+         "items": [{"id": "w.0", "check": "gates.probe", "group": "broken", "severity": "yellow",
+                    "text": "gate probe failed: x", "source": "warning", "covered_by": null},
+                   {"id": "w.1", "check": "privacy.repo_sync_cache", "group": "fix", "severity": "yellow",
+                    "text": "repo sync: y", "source": "warning"}]}
+        """#
+        let doctor = try #require(DoctorReport.parse(stdout: Data(json.utf8), stderr: Data()))
+        #expect(doctor.items?.map(\.coveredBy) == [nil, nil])
+        #expect(!doctor.isCovered("warning", "gate probe failed: x") && !doctor.isCovered("warning", "repo sync: y"))
+        let shared = HealthSummary(doctor: doctor)
+        #expect(shared.issues.map(\.id) == ["warning.0", "warning.1"])
+        #expect(shared.issues.map(\.group) == [.broken, .fix])
+        // A covered one decodes its check.
+        let covered = try #require(DoctorReport.parse(stdout: Data(json.replacingOccurrences(of: #""covered_by": null"#,
+                                                                                           with: #""covered_by": "sandbox.failed""#).utf8),
+                                                      stderr: Data()))
+        #expect(covered.items?.first?.coveredBy == "sandbox.failed")
+        #expect(HealthSummary(doctor: covered).issues.map(\.id) == ["warning.1"])
+    }
+
+    /// What the engine files as broken stays broken from an older engine that sends no group: never
+    /// amber. The sandbox's status notes stay notes.
+    @Test func brokenProtectionLinesAreBrokenWithoutTheEnginesGroup() {
+        let withGroup = DoctorReport(severity: .yellow, errors: [], warnings: ["run sandbox: failed"],
+                                     items: [.init(id: "w", check: "sandbox.status", group: "broken", severity: "yellow",
+                                                   text: "run sandbox: failed", source: "warning")])
+        #expect(HealthSummary(doctor: withGroup).issues.first?.group == .broken)
+        let older = DoctorReport(
+            severity: .yellow, errors: [],
+            warnings: ["gate probe failed: the probe couldn't start",
+                       "write protection is off. Scheduled runs are skipped until `scoutctl sandbox status` says it works",
+                       "privacy: 3 saves in the last 7 days were made while the privacy check could not run"],
+            notes: ["run sandbox: enforced (this session runs inside it)", "gate probe passed",
+                    "run health could not be evaluated: KeyError"])
+        let issues = HealthSummary(doctor: older).issues
+        let groups = Dictionary(uniqueKeysWithValues: issues.map { ($0.id, $0.group) })
+        #expect(groups["warning.0"] == .broken && groups["warning.1"] == .broken && groups["warning.2"] == .broken)
+        #expect(groups["note.2"] == .broken)
+        #expect(groups["note.0"] == .fyi && groups["note.1"] == .fyi)
+        #expect(issues.first { $0.id == "warning.0" }?.kind == "doctor.protection-off")
+        // An engine error no table knows is broken too.
+        let error = HealthSummary(doctor: DoctorReport(severity: .red, errors: ["something new broke"], warnings: []))
+        #expect(error.issues.first?.group == .broken)
+    }
+
     /// The engine's run-health check failing is broken, and its exception never reaches a title:
     /// not the Settings headline, the menu bar or the card. It is under Technical details (spec §4.2).
     @Test func aRunHealthCheckThatFailedNeverShowsItsException() throws {
@@ -107,7 +188,7 @@ struct HealthSummaryTests {
         let settings = EngineSettingsModel(state: state, doctor: doctor, lastError: nil, bundledVersion: nil)
         #expect(settings.healthLabel == shared.headline)
         let status = ScoutStatus.derive(engine: state, doctor: doctor, doctorError: nil, latestRun: nil)
-        for text in [settings.healthLabel, status.title, status.detail ?? ""] {
+        for text in [settings.healthLabel, status.title, status.detail] {
             #expect(!text.contains("KeyError") && !text.contains("could not be evaluated"), "\(text)")
         }
         // The raw text is under Technical details.

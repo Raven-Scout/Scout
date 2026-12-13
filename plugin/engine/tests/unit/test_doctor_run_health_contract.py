@@ -308,7 +308,7 @@ def test_the_fixture_exercises_the_contract_shape(tmp_path, monkeypatch):
     assert "pytest" not in json.dumps(d)
 
 
-ITEM_KEYS = ("id", "check", "group", "severity", "action", "text", "items", "source", "review")
+ITEM_KEYS = ("id", "check", "group", "severity", "action", "text", "items", "source", "review", "covered_by")
 TRIAGE_KEYS = ("id", "kind", "risk", "reason", "summary", "items", "fingerprint", "reviewed_at", "reviewable")
 
 

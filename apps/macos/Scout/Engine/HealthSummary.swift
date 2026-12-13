@@ -91,11 +91,9 @@ nonisolated struct HealthSummary: Equatable, Sendable {
             issue.finding = f
             issues.append(issue)
         }
-        let items = doctor?.items ?? []
         /// The engine's item for a line: a warning by its triage id, any line by its text.
         func item(_ source: String, _ text: String, id: String? = nil) -> DoctorReport.DoctorItem? {
-            if let id, let hit = items.first(where: { $0.id == id }) { return hit }
-            return items.first { $0.source == source && $0.text == text }
+            doctor?.item(source, text, id: id)
         }
         /// An install line's kind, group, check and action, from its item when the engine sent one.
         func classified(_ issue: Issue, _ item: DoctorReport.DoctorItem?, engineID: String?, text: String) -> Issue {
@@ -107,7 +105,9 @@ nonisolated struct HealthSummary: Equatable, Sendable {
             return issue
         }
 
-        for (i, text) in (doctor?.errors ?? []).enumerated() {
+        // A line run health already reports (its item's `covered_by`, spec §4.6.1) is shown once, as
+        // the finding: never a card, a count or a headline of its own. Its index stays its id.
+        for (i, text) in (doctor?.errors ?? []).enumerated() where item("error", text)?.coveredBy == nil {
             let issue = Issue(id: "error.\(i)", severity: .problem, source: .install, title: text)
             issues.append(classified(issue, item("error", text), engineID: nil, text: text))
         }
@@ -115,7 +115,8 @@ nonisolated struct HealthSummary: Equatable, Sendable {
         let triage = doctor?.warningTriage ?? []
         let open = Dictionary(triage.filter { $0.reviewedAt == nil }.map { ($0.summary, $0) },
                               uniquingKeysWith: { a, _ in a })
-        for (i, text) in (doctor?.warnings ?? []).enumerated() {
+        for (i, text) in (doctor?.warnings ?? []).enumerated()
+        where item("warning", text, id: open[text]?.id)?.coveredBy == nil {
             var issue: Issue
             var engineID: String?
             if let entry = open[text] {
@@ -133,7 +134,7 @@ nonisolated struct HealthSummary: Equatable, Sendable {
             }
             issues.append(classified(issue, item("warning", text, id: open[text]?.id), engineID: engineID, text: text))
         }
-        for (i, text) in (doctor?.notes ?? []).enumerated() {
+        for (i, text) in (doctor?.notes ?? []).enumerated() where item("note", text)?.coveredBy == nil {
             let issue = Issue(id: "note.\(i)", severity: .note, source: .install, title: text)
             issues.append(classified(issue, item("note", text), engineID: nil, text: text))
         }
@@ -144,7 +145,7 @@ nonisolated struct HealthSummary: Equatable, Sendable {
                 < (b.element.group.rawValue, order(b.element.source), rank(b.element), b.offset)
         }.map(\.element)
         self.reviewed = triage.enumerated().compactMap { i, entry in
-            guard let at = entry.reviewedAt else { return nil }
+            guard let at = entry.reviewedAt, item("warning", entry.summary, id: entry.id)?.coveredBy == nil else { return nil }
             var issue = Self.issue(kind: entry.kind, summary: entry.summary, items: entry.items, id: "reviewed.\(i)")
             issue.risk = entry.risk
             issue.riskReason = entry.reason

@@ -57,13 +57,19 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
         /// `error`, `warning` or `note`.
         let source: String
         let review: Review?
+        /// The run-health check that already reports the same condition (spec §4.6.1), e.g.
+        /// `gates.probe_unsafe`: the line is shown once, as that finding. nil when nothing covers it,
+        /// and from an older engine that sends no `covered_by`.
+        let coveredBy: String?
 
-        private enum CodingKeys: String, CodingKey { case id, check, group, severity, action, text, items, source, review }
+        private enum CodingKeys: String, CodingKey {
+            case id, check, group, severity, action, text, items, source, review, coveredBy = "covered_by"
+        }
 
         init(id: String, check: String? = nil, group: String? = nil, severity: String? = nil, action: HealthAction? = nil,
-             text: String, items: [String] = [], source: String, review: Review? = nil) {
+             text: String, items: [String] = [], source: String, review: Review? = nil, coveredBy: String? = nil) {
             self.id = id; self.check = check; self.group = group; self.severity = severity; self.action = action
-            self.text = text; self.items = items; self.source = source; self.review = review
+            self.text = text; self.items = items; self.source = source; self.review = review; self.coveredBy = coveredBy
         }
 
         init(from decoder: Decoder) throws {
@@ -77,6 +83,7 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
             action = try? c.decodeIfPresent(HealthAction.self, forKey: .action)
             items = (try? c.decodeIfPresent([String].self, forKey: .items)) ?? []
             review = try? c.decodeIfPresent(Review.self, forKey: .review)
+            coveredBy = (try? c.decodeIfPresent(String.self, forKey: .coveredBy)).flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 
@@ -183,6 +190,25 @@ nonisolated struct DoctorReport: Equatable, Sendable, Decodable {
         // The same: an item this build can't read costs that item; its line still shows, by the old rules.
         items = (try? c.decodeIfPresent([LossyItem].self, forKey: .items))?.compactMap(\.value)
     }
+
+    /// The engine's item for a line: a warning by its open triage id, any line by its text.
+    func item(_ source: String, _ text: String, id: String? = nil) -> DoctorItem? {
+        let items = self.items ?? []
+        if let id, let hit = items.first(where: { $0.id == id }) { return hit }
+        return items.first { $0.source == source && $0.text == text }
+    }
+
+    /// Whether run health already reports this line's condition (spec §4.6.1, the item's
+    /// `covered_by`): then the line is no card and no count of its own anywhere, only the finding.
+    /// A line with no item (an older engine) is never covered.
+    func isCovered(_ source: String, _ text: String) -> Bool {
+        let id = source == "warning" ? warningTriage.first { $0.summary == text && $0.reviewedAt == nil }?.id : nil
+        return item(source, text, id: id)?.coveredBy != nil
+    }
+
+    /// The errors and warnings that are the owner's to see: those run health doesn't already report.
+    var openErrors: [String] { errors.filter { !isCovered("error", $0) } }
+    var openWarnings: [String] { warnings.filter { !isCovered("warning", $0) } }
 
     private nonisolated struct LossyTriage: Decodable, Sendable {
         let value: TriageEntry?
