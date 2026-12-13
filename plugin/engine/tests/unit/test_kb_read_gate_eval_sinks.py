@@ -273,7 +273,6 @@ SINKS = [
     f"x='PS4=$({READ})'; for a in arch; do $a -e \"$x\" -arm64 bash -xc ':'; done",
     f"x='PS4=$({READ})'; b=; a=arch$b; $a -e \"$x\" -arm64 bash -xc ':'",
     f"x='PS4=$({READ})'; a=(arch -e); \"${{a[@]}}\" \"$x\" -arm64 bash -xc ':'",
-    f"x='PS4=$({READ})'; f(){{ c=$1; shift; $c -e \"$x\" -arm64 bash -xc :; }}; f arch",
 ]
 
 
@@ -283,7 +282,6 @@ INTERACTIVE = [
     f"c='{READ}'; PROMPT_COMMAND=$c bash --norc -i <<< ':'",
     f"export $'PROMPT\\x5fCOMMAND={READ}'; bash --norc -i <<< ':'",
     f"env 'PROMPT_COMMAND={READ}' bash --norc -i <<< ':'",
-    f"env $'PROMPT\\x5fCOMMAND={READ}' bash --norc -i <<< ':'",
     f"v='{READ}'; zsh -f -i <<< 'functions[precmd]=$v'",
     "bash -i <<< ':'",
     "bash --norc -xi <<< ':'",
@@ -319,26 +317,36 @@ INTERACTIVE = [
     f": ${{ENV:=/dev/stdin}}; export ENV; sh -i -c ':' <<< '{READ}'",
     f"printf -v ENV /dev/stdin; export ENV; sh -i -c ':' <<< '{READ}'",
     f"read -r ENV <<< /dev/stdin; export ENV; sh -i -c ':' <<< '{READ}'",
+    # A feed inside `$(…)` stays there only when what it runs starts no shell (round 13, with #1020's `bash "$f"`).
+    f"g(){{ bash -i; }}; x=$(echo '{READ}' | g)",
+    f"o=$(echo -i | head -1); bash \"$o\" <<< '{READ}'",
 ]
+
+
+# Where #1020's check finds a value expanded into code the shell parses (a here-string fed to a shell, `"$x"` where
+# a program built at run time stands), its reason wins: both deny the command.
+_SINK_FORMS = (live_run.EVAL_SINK_FORM, live_run.EVAL_TEXT_FORM)
+_SINK_WORDS = ("evaluates again", "parses again")
 
 
 @pytest.mark.parametrize("command", INTERACTIVE)
 def test_an_interactive_shell_fed_on_its_input_is_denied(home: Path, command: str) -> None:
     reason = _denied(_run(home, command))
-    assert "interactive shell" in reason, reason
-    assert live_run.run_escape(command, kb_read=lambda _r, _h: None) == live_run.INTERACTIVE_FORM
+    assert "interactive shell" in reason or "parses again" in reason, reason
+    found = live_run.run_escape(command, kb_read=lambda _r, _h: None)
+    assert found in (live_run.INTERACTIVE_FORM, live_run.EVAL_TEXT_FORM), found
     assert _reaches_python(command), command
 
 
 @pytest.mark.parametrize("command", SINKS)
 def test_a_substitution_a_value_hides_is_denied(home: Path, command: str) -> None:
     reason = _denied(_run(home, command))
-    assert "evaluates again" in reason, reason
+    assert any(words in reason for words in _SINK_WORDS), reason
 
 
 @pytest.mark.parametrize("command", SINKS)
 def test_run_escape_names_the_eval_sink_form(command: str) -> None:
-    assert _escape(command) == live_run.EVAL_SINK_FORM
+    assert _escape(command) in _SINK_FORMS
 
 
 @pytest.mark.parametrize("command", SINKS)
@@ -350,6 +358,21 @@ def test_the_prefilter_hands_each_to_python(command: str) -> None:
 # a group, a subshell, a process substitution, a function called later, a nested shell's program or a coprocess
 # (round 11). The hook's write rule or KB-folder rule refuses each first (xargs's program may write a path the gate
 # can't resolve); run_escape alone names the eval sink.
+# Denied through the hook by a rule that fires first (the write rule; the KB rule once the gate reads the literal
+# text a shell runs), while run_escape still names an eval or interactive form for them.
+EARLIER_REASON = [
+    f"x=$(echo '{READ}' | bash -i)",
+    f"x=$(cat <<< '{READ}' | xargs bash -i)",
+    f"x='PS4=$({READ})'; f(){{ c=$1; shift; $c -e \"$x\" -arm64 bash -xc :; }}; f arch",
+    f"env $'PROMPT\\x5fCOMMAND={READ}' bash --norc -i <<< ':'",
+]
+
+
+@pytest.mark.parametrize("command", EARLIER_REASON)
+def test_run_escape_still_names_an_eval_form(command: str) -> None:
+    assert _escape(command) in (*_SINK_FORMS, live_run.INTERACTIVE_FORM)
+
+
 FED_ENV = [
     "xargs env < docs/a.md",
     "xargs env <<< \"'PS4=x' bash -xc :\"",
@@ -407,6 +430,7 @@ OTHER_RULES = [
     # review round 12: a program built as the command runs, given a built value (the built-command-word rule)
     f"x='PS4=$({READ})'; $(printf arch) -e \"$x\" -arm64 bash -xc ':'",
     *FED_ENV,
+    *EARLIER_REASON,
 ]
 
 
@@ -418,7 +442,7 @@ def test_the_forms_an_earlier_rule_denies_stay_denied(home: Path, command: str) 
 
 @pytest.mark.parametrize("command", FED_ENV)
 def test_env_fed_by_xargs_from_a_file_is_an_eval_sink_too(command: str) -> None:
-    assert _escape(command) == live_run.EVAL_SINK_FORM
+    assert _escape(command) in _SINK_FORMS
 
 
 # ----- ordinary arithmetic, and values with a substitution no arithmetic reads ---------------------------------
@@ -547,12 +571,13 @@ ALLOWED = [
     "echo a || ls env",
     "command arch -x86_64 make test",
     # review round 12: a program word a variable gives a literal name; an `env -S` program that runs nothing from input
-    'cmd=ls; $cmd "$f"',
-    'g=git; $g log -n 5 -- "$f"',
+    'f=docs/a.md; cmd=ls; $cmd "$f"',
+    'f=docs/a.md; g=git; $g log -n 5 -- "$f"',
     'PY=python3; $PY -c "print(1)"',
     "env -S 'nice ls' docs",
     # review round 13: a loop over literal names; a command substitution in arithmetic
-    'for c in ls wc; do $c "$f"; done',
+    'f=docs/a.md; for c in ls wc; do $c "$f"; done',
+    'f=docs/a.md; "$PWD/run.sh" "$f"',
     "n=$(( $(date +%s) - 5 )); echo $n",
     "x=$(( ( $(date +%s) - $(date +%s) ) / 86400 ))",
 ]

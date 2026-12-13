@@ -5845,7 +5845,9 @@ def _runner_names(word: str, values: tuple[dict[str, set[str]], set[str], set[st
     names = {_runner_name(word)} | {_runner_name(value) for value in literal.get(name or "", set())}
     settled = name is not None and name in literal and name not in unsettled
     wrapper = name is not None and name in positional and name not in unsettled and name not in literal
-    built = _bare_word(word) is None and not _POSITIONAL.match(word) and "$(" not in word
+    # A path whose last part is written out names its program (`"$PWD/run.sh"`; `"$d/arch"` is arch by its name).
+    tail = word.rsplit("/", 1)[1] if "/" in word else word
+    built = re.search(r"[$`]", tail) is not None and not _POSITIONAL.match(word) and "$(" not in word
     if program and built and not settled and not wrapper:
         names |= {"arch", "env"}
     return names
@@ -5950,17 +5952,21 @@ def _env_unplaced(texts: list[str]) -> bool:
 _SHELL_VALUE_OPTIONS = frozenset(("--rcfile", "--init-file"))
 
 
-def _interactive_args(args: list[str]) -> tuple[bool, bool]:
+def _interactive_args(args: list[str], script: Callable[[str], bool] = lambda _w: False) -> tuple[bool, bool]:
     """Whether a shell's arguments ``args`` make it interactive: ``-i``, alone or in a cluster (``-xi``),
     ``--interactive`` or zsh's ``-o interactive``; or an option built as the command runs (``bash $o``). And whether
     they give it ``-c`` (alone or in a cluster: ``-ic``), so it runs that string, with no prompt shown, and no
-    startup file of their own: ``bash --rcfile /dev/stdin -i -c ':' <<< '…'`` runs its input first (round 7)."""
+    startup file of their own: ``bash --rcfile /dev/stdin -i -c ':' <<< '…'`` runs its input first (round 7). A
+    built word ``script`` says can only be a script's path (``f=docs/x.sh; bash "$f"``: :func:`_script_value`) is
+    the script, which ends the options, like any other operand."""
     previous = ""
     interactive = string = rcfile = False
     for word in args:
         if word in _COMMAND_START or word in ("<", ">"):
             break
         bare = _bare_word(word)
+        if bare is None and previous not in ("-o", "+o", *_SHELL_VALUE_OPTIONS) and script(word):
+            break
         if bare is None:
             return True, False
         if previous in ("-o", "+o"):
@@ -5981,6 +5987,35 @@ def _interactive_args(args: list[str]) -> tuple[bool, bool]:
     return interactive, string and not rcfile
 
 
+# Programs that run nothing and read only what they are given: a `$(…)` of only these feeds no shell outside it.
+_LOCAL_FEEDERS = frozenset(
+    ("ls", "head", "tail", "sort", "uniq", "cut", "wc", "tr", "cat", "grep", "egrep", "fgrep", "basename", "dirname")
+)
+
+
+def _local_feed(text: str, texts: list[str], words: list[str], sourced: bool) -> bool:
+    """Whether ``text`` is a ``$(…)`` body whose feeds (``ls docs/*.md | head -1``) reach only its own commands, so
+    no interactive shell outside it is fed (:func:`_interactive_fed`): it names no shell, and every command in it is
+    a written-out :data:`_LOCAL_FEEDERS` program that is no function or alias, with nothing sourced. Anything else
+    may hand its input on (`$(echo x | g)` with `g` a function that starts a shell), so its feeds count."""
+    if sourced or not any(f"$({text})" in other for other in texts if other is not text):
+        return False
+    if any(_SHELL_NAME.fullmatch(_runner_name(w)) for w in words) or re.search(r"\b(?:ba|z|da|k)?sh\b", text):
+        return False
+    defined = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
+    head = True
+    for word in words:
+        if word in _COMMAND_START or word in ("|", "<", ">"):
+            head = word != "<" and word != ">"
+            continue
+        if head and not _ASSIGN_WORD.match(word):
+            bare = _bare_word(word)
+            if bare is None or bare not in _LOCAL_FEEDERS or bare in defined:
+                return False
+            head = False
+    return True
+
+
 def _interactive_fed(texts: list[str]) -> bool:
     """Whether the command starts an interactive bash or zsh (:func:`_interactive_args`) while it feeds some
     command's input: a here-string, a here-document, a redirect from a file or a pipe (round 5 of #1017). Such a
@@ -5996,8 +6031,18 @@ def _interactive_fed(texts: list[str]) -> bool:
     startup = any(
         re.search(r"(?<![\w$])(?:ENV|ZDOTDIR|HOME)\b", re.sub(r"[\\'\"]", "", _ansi_c(text))) for text in texts
     )
+    # `bash "$f"` with `f` only ever a script's path runs that script, as #1020's eval-text check reads it.
+    sourced = bool(_STATE.get("sourced")) or any(_RENAMES_PROGRAMS.search(text) for text in texts)
+    written, unknown = _value_facts(texts)
+
+    def script(word: str) -> bool:
+        m = _ONE_EXPANSION.fullmatch(word)
+        return m is not None and not sourced and _script_value(m[1] or m[2] or m[3], written, unknown)
+
     for text in texts:
         words = [w for _at, w in _shell_words(_split_heredocs(text)[0])]
+        if _local_feed(text, texts, words, sourced):
+            continue
         for k, word in enumerate(words):
             if word == "<" or (word == "|" and "|" not in (words[k - 1 : k] + words[k + 1 : k + 2])):
                 fed = True
@@ -6010,7 +6055,7 @@ def _interactive_fed(texts: list[str]) -> bool:
                 program = _runner_name(word)
             if program in _TEXT_PROGRAMS or not _SHELL_NAME.fullmatch(_runner_name(word)):
                 continue
-            is_interactive, string = _interactive_args(words[k + 1 :])
+            is_interactive, string = _interactive_args(words[k + 1 :], script)
             if is_interactive and (not string or startup):
                 interactive = True
     return interactive and fed
@@ -11375,7 +11420,12 @@ def run_escape(
                 if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
-        if found is None and outer and _interactive_fed(_STATE["texts"] or [command]):
+        if (
+            found is None
+            and outer
+            and _interactive_fed(_STATE["texts"] or [command])
+            and not _eval_text_sink(_STATE["texts"] or [command])  # #1020's reason, where it finds one, wins
+        ):
             return INTERACTIVE_FORM  # `bash -i <<< …`: its prompts and hooks run what the gate never reads
         if found is None and outer:
             # `PROMPT_COMMAND='cmd' bash -i`: an interactive bash runs the value before each prompt, like a trap's
@@ -11389,7 +11439,10 @@ def run_escape(
         # keeps its reason then, unless a value holds code as written or is read again outside arithmetic.
         if outer and (found is None or found == PATH_FORM):
             sink = _eval_sink(_STATE["texts"] or [command])
-            if sink == "held" or (sink is not None and found is None):
+            # A value #1020's check finds expanded into code keeps that reason (and its TOO_MANY on a guessed parse).
+            if (sink == "held" or (sink is not None and found is None)) and not (
+                found is None and _eval_text_sink(_STATE["texts"] or [command])
+            ):
                 return EVAL_SINK_FORM
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
