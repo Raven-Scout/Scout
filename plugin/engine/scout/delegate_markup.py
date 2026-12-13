@@ -33,6 +33,7 @@ Tokens (case-insensitive; the owner-directive markers and ``scout: user:`` match
 ``checkbox``        a list item's ``[ ]``, ``[x]`` (any one character) at a line's start
 ``linkref``         ``[label]:`` at a line's start: a link (or footnote) definition, hidden when rendered
 ``ref_colon``       ``]:`` anywhere, and ``ref_link`` ``][``: labels may span lines or escape a bracket
+``fm_line``         a line that is only ``---`` or ``...``: where a frontmatter may end
 ``url``             ``http:``, ``https:``, ``ftp:``, ``mailto:``, ``//host`` or ``www.``: an address the app links
 ==================  =========================================================================
 
@@ -73,6 +74,9 @@ _TOKENS: tuple[tuple[str, str], ...] = (
     ("callout", r"\[!"),
     ("html", r"<[a-z/!?]"),
     ("url", r"(?:https?|ftp|mailto):|//(?=\w)|www\."),
+    # A line that is only --- or ... (around any spaces): it can close a frontmatter, for the engine (either)
+    # or the app's reader (---, after trimming), so an edit could hide the owner's text as properties (#1043).
+    ("fm_line", r"^[^\S\n]*(?:---|\.\.\.)[^\S\n]*$"),
     ("fence", rf"^[ \t>]*(?:{_LIST}[ \t]+)*(?:`{{3,}}|~{{3,}})"),
     ("checkbox", rf"^[ \t>]*{_LIST}[ \t]*\[[^\]\n]\]"),
     ("linkref", rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[[^\]\n]*\]:"),
@@ -93,7 +97,7 @@ _MAX_TARGET = 1_000
 # A construct a token opens and its closer ends: everything between is the construct's.
 _PAIRS = {"directive_open": "directive_close", "comment_open": "comment_close", "obsidian_comment": "obsidian_comment"}
 # A construct that is its whole line: an edit may not touch the line, nor the line breaks around it.
-_WHOLE_LINE = frozenset({"tag", "callout", "owner_comment", "agent_mark", "linkref"})
+_WHOLE_LINE = frozenset({"tag", "callout", "owner_comment", "agent_mark", "linkref", "fm_line"})
 
 
 def fold(text: str) -> str:
@@ -427,6 +431,7 @@ _NAMES = {
     "ref_link": "a reference link",
     "ref_colon": "a link definition",
     "url": "a web address",
+    "fm_line": "a --- or ... line",
 }
 
 

@@ -139,7 +139,9 @@ fi
 NEW_ROOT="${NEW_ROOT%/}"
 [ -n "$NEW_ROOT" ] || { echo "PLUGIN_ROOT_NOT_FOUND"; exit 1; }
 echo "Upgrading vault against plugin root: $NEW_ROOT"
-[ -x "$NEW_ROOT/.venv/bin/scoutctl" ] || /bin/bash "$NEW_ROOT/scripts/install-venv.sh"
+# Builds the venv when it is missing; when it is there, installs in place any dependency the engine
+# declares that it lacks (an editable venv never picks one up from a `git pull`), keeping the rest.
+/bin/bash "$NEW_ROOT/scripts/install-venv.sh" --if-stale
 SCOUTCTL="$NEW_ROOT/.venv/bin/scoutctl"
 ```
 

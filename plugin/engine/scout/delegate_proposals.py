@@ -226,7 +226,7 @@ def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 
             "bad_field",
             f"{field} holds markup ({markup.name(found)}): no [[, [#, [!, <!--, -->, ![, ](, %%, [from-agent, HTML "
             "tags, ``` or ~~~, scout: user:, task checkboxes, [label]: link definitions, web addresses (http:, www., "
-            "//) or owner-directive markers",
+            "//), lines of only --- or ... or owner-directive markers",
         )
     return value
 

@@ -3,6 +3,8 @@ bulk-review spec, holes H1 and H2). Pure: no vault. All text is stand-in text.""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from scout import delegate_markup as markup
@@ -451,12 +453,44 @@ def test_r5_a_bare_links_target_is_part_of_the_structure() -> None:
     assert "https://owner.example" in repr(a) and a != b
 
 
+def test_r6_a_line_that_can_close_a_frontmatter_is_refused() -> None:
+    """The engine ends a frontmatter at ``...`` too, the reader only at ``---`` (trimmed): an indented ``---``
+    under such a note would make the reader hide the owner's text as properties."""
+    note = "---\ntitle: x\n...\nOwner para words\nmore owner words\n"
+    for new in ("    ---", "...", " \t--- "):
+        with pytest.raises(dp.ProposalError):
+            dp.make(D, "note_edit", {"path": REL, "edits": [{"old": "more owner words", "new": new}]})
+        with pytest.raises(RepoSyncError):
+            dr.apply_note_edits(note, [{"old": "more owner words", "new": new}], REL)
+    with pytest.raises(RepoSyncError):  # made from the owner's own "--" and an agent's "-"
+        dr.apply_note_edits("intro words\n\n--x\n", [{"old": "x", "new": "-"}], REL)
+    dr.apply_note_edits("intro\n\n---\n\nafter words\n", [{"old": "after words", "new": "later words"}], REL)
+    dp.make(D, "observation", {"text": "so... yes, a -- b"})
+
+
+def test_r6_doctor_names_the_fix_when_the_markup_parser_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    from scout.scripts import bootstrap_doctor as bd
+
+    vault = tmp_path / "v"
+    assert bd._check_delegate_markup_parser(vault=vault) == []  # no delegate inbox: nothing to say
+    (vault / ".scout-state" / "delegate-inbox").mkdir(parents=True)
+    (vault / ".scout-state" / "delegate-inbox" / "state.json").write_text("{}", encoding="utf-8")
+    assert bd._check_delegate_markup_parser(vault=vault) == []  # installed here
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "linkify_it" else real(name))
+    (warning,) = bd._check_delegate_markup_parser(vault=vault)
+    assert "lacks linkify_it" in warning and "install-venv.sh --if-stale" in warning
+
+
 def test_the_engine_parses_notes_with_the_readers_options() -> None:
     """scout.delegate_markup checks an edit against the note as the app's reader renders it: the options must
     match kb-reader.js's ``markdownit({...})`` and ``md.linkify.set({...})``."""
     import json
     import re
-    from pathlib import Path
 
     js = Path(__file__).resolve().parents[4] / "apps/macos/Scout/KnowledgeBase/Web/kb-reader.js"
     if not js.exists():

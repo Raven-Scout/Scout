@@ -13,8 +13,8 @@
   CommonMark parser ends them. An edit that would change the note's structure, as the app's reader parses it
   (tables, strikethrough and bare links included), is refused: it can't make or dissolve a code or HTML block,
   a table, a list or a heading, even from the blank line above it, nor redirect or disable a bare link. Agent text may
-  hold no web address (`http:`, `https:`, `www.`, `//host`, `mailto:`), since the app's reader links them; an
-  observation's `source` may still cite one. Full-width forms count too. A proposal taken before this rule that breaks it is recorded refused
+  hold no web address (`http:`, `https:`, `www.`, `//host`, `mailto:`), since the app's reader links them (an
+  observation's `source` may still cite one), nor a line of only `---` or `...`, which could end a frontmatter. Full-width forms count too. A proposal taken before this rule that breaks it is recorded refused
   by the next `inbox apply`, never accepted. `scoutctl inbox review audit` counts accepted agent text that holds
   such markup, as ids and kinds only, never the text.
 - A note edit may target only notes under `knowledge-base/` `projects/`, `people/`, `topics/`, `sources/` and
@@ -34,3 +34,8 @@
   "edited", never the proposal or your decision.
 - Over MCP, every refused note edit gets one answer, judged only on the lines the agent is shown, so no answer
   tells it what a line it can't see holds.
+- Checking a note edit needs markdown-it-py with linkify-it-py in the engine's venv (`markdown-it-py[linkify]`, a
+  new dependency). An existing editable venv doesn't pick it up from a `git pull`: until it does, every agent
+  note edit is refused at accept, and `scoutctl bootstrap doctor` warns with the fix. `/scout-update` now runs
+  `scripts/install-venv.sh --if-stale`, which installs a missing declared dependency in place (keeping what
+  else the venv holds); to fix a venv by hand, run `bash <plugin-root>/scripts/install-venv.sh --if-stale`.
