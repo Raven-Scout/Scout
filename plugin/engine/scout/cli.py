@@ -4892,8 +4892,9 @@ def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 
     The runners call `resolve --slot "$MODE"`, then `check`, then launch through
-    `exec` (by way of claude-with-retry.sh). Only `claude-code` is registered in
-    Phase 1, and `exec` launches it exactly as the runners did.
+    `exec` (by way of claude-with-retry.sh). `exec` launches `claude-code` exactly as
+    the runners did; `claude-code-local` is the same CLI on a model server on this
+    machine (spec 2026-12-12).
     """
     import json as _json
     import os as _os
@@ -5325,9 +5326,11 @@ def _register_agent_runtime() -> None:
             binary=Path(binary) if binary else None,
             env=_os.environ,
         )
-        if _exec.is_anthropic(adapter) and req.binary is not None and not _exec.is_claude_binary(req.binary):
+        keeps_env = _exec.is_anthropic(adapter) or _exec.is_local(adapter)
+        if keeps_env and req.binary is not None and not _exec.is_claude_binary(req.binary):
             # Claude's launch keeps the runner's whole environment and skips the refusal check: only Claude's own
-            # binary may have it, never another CLI passed as --bin (review of #898).
+            # binary may have it, never another CLI passed as --bin (review of #898). A local runtime is Claude
+            # Code too and keeps most of that environment, so the same holds for it.
             typer.echo(
                 f"[scout:agent-runtime] can't start {adapter.display_name}: --bin {req.binary} isn't the claude CLI",
                 err=True,
