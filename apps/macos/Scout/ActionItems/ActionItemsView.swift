@@ -93,10 +93,12 @@ struct ActionItemsView: View {
                         NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()])
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    // Named by an icon-only Label's title, not `.accessibilityLabel`: on
+                    // macOS 27 that modifier left a menu button reading its symbol's own
+                    // name as its label (#1024).
+                    Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
                 .help("More: select items to copy, show the day's file")
-                .accessibilityLabel("More")
             }
         }
         .overlay(alignment: .top) {
@@ -788,14 +790,16 @@ struct ActionItemsView: View {
                     }
                 }
             } label: {
-                Image(systemName: "chevron.down")
+                // Named by an icon-only Label's title, not `.accessibilityLabel`: on
+                // macOS 27 that modifier left a menu button reading its symbol's own
+                // name as its label (#1024).
+                Label("Copy format", systemImage: "chevron.down").labelStyle(.iconOnly)
                     .frame(width: 22, height: 22)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .disabled(selectedTaskIDs.isEmpty)
             .help("Choose a concise or Markdown copy format")
-            .accessibilityLabel("Copy format")
 
             Button("Done") { endSelectionMode() }
                 .buttonStyle(.borderless)

@@ -163,3 +163,89 @@ def test_no_builder_leaves_an_existing_venv_untouched(tmp_path):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "uv" in proc.stderr
     assert (venv / "bin" / "marker").read_text(encoding="utf-8") == "working venv\n"
+
+
+def _existing_venv(tmp_path: Path, check_exit: int) -> Path:
+    """A venv already built: a scoutctl, a marker, and a python whose dependency check exits ``check_exit``
+    (0 current, 1 a dependency missing, 3 installed from another tree)."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "scoutctl").write_text("#!/bin/sh\n", encoding="utf-8")
+    (venv / "bin" / "scoutctl").chmod(0o755)
+    (venv / "bin" / "python").write_text(f"#!/bin/sh\nexit {check_exit}\n", encoding="utf-8")
+    (venv / "bin" / "python").chmod(0o755)
+    (venv / "bin" / "marker").write_text("dev tools\n", encoding="utf-8")
+    return venv
+
+
+def _if_stale(tmp_path: Path, venv: Path) -> tuple[subprocess.CompletedProcess[str], str]:
+    uv = _fake_uv(tmp_path)
+    log = tmp_path / "uv.log"
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "--if-stale"],
+        env={
+            "HOME": str(tmp_path / "home"),
+            "PATH": "/usr/bin:/bin",
+            "SCOUT_UV": str(uv),
+            "SCOUT_VENV_DIR": str(venv),
+            "FAKE_UV_LOG": str(log),
+        },  # fmt: skip
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return proc, log.read_text() if log.exists() else ""
+
+
+def test_if_stale_keeps_a_current_venv(tmp_path):
+    venv = _existing_venv(tmp_path, 0)
+    proc, log = _if_stale(tmp_path, venv)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "is current" in proc.stdout and log == ""
+    assert (venv / "bin" / "marker").exists()
+
+
+def test_if_stale_installs_a_missing_dependency_in_place(tmp_path):
+    """A `git pull` that adds a dependency (#1043: linkify-it-py): installed into the venv as it is, so a
+    contributor's [dev] tools stay; never rebuilt."""
+    venv = _existing_venv(tmp_path, 1)
+    proc, log = _if_stale(tmp_path, venv)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.splitlines() == [f"uv pip install --python {venv}/bin/python --quiet -e {PLUGIN_ROOT}/engine"]
+    assert (venv / "bin" / "marker").exists()
+
+
+def test_if_stale_leaves_a_venv_from_another_tree_alone(tmp_path):
+    venv = _existing_venv(tmp_path, 3)
+    proc, log = _if_stale(tmp_path, venv)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "another tree" in proc.stdout and log == ""
+
+
+def test_if_stale_builds_a_missing_venv(tmp_path):
+    venv = tmp_path / "venv"
+    proc, log = _if_stale(tmp_path, venv)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.splitlines()[0] == f"uv venv --python 3.12 {venv}"
+
+
+def test_the_dependency_check_reads_this_engines_pyproject(tmp_path):
+    """The check itself, run with this venv's python against pyproject files: a declared package or an extra's
+    package missing is stale, an install from another tree is left alone."""
+    import re
+    import sys
+
+    check = re.search(r"^DEPS_CHECK='\n(.*?)^'$", SCRIPT.read_text(encoding="utf-8"), re.S | re.M)
+    assert check is not None
+    engine = PLUGIN_ROOT / "engine"
+
+    def run(deps: str, tree: Path = engine) -> int:
+        pp = tmp_path / "pyproject.toml"
+        pp.write_text(f"[project]\ndependencies = [{deps}]\n", encoding="utf-8")
+        return subprocess.run([sys.executable, "-I", "-c", check.group(1), str(pp), str(tree)], check=False).returncode
+
+    assert run('"pyyaml>=6.0"') == 0
+    assert run('"not-a-real-package-x"') == 1
+    assert run('"rich[jupyter]"') == 1  # rich is there, its jupyter extra's packages aren't
+    assert run('"pyyaml>=6.0"', tmp_path) == 3

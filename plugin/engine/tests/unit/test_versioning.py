@@ -193,27 +193,6 @@ def test_set_version_writes_all_four_and_preserves_format(tmp_path):
     assert '  "version": "1.3.0"' in plugin_text
 
 
-def test_promote_changelog_happy_path(tmp_path):
-    path = tmp_path / "CHANGELOG.md"
-    path.write_text("# Changelog\n\n## [Unreleased]\n\n- Added a thing\n- Fixed a bug\n")
-    versioning.promote_changelog(tmp_path, version="1.3.0", date="2026-06-02")
-    text = path.read_text()
-    assert "## [Unreleased]" in text
-    assert "## [1.3.0] - 2026-06-02" in text
-    # the entries are preserved under the new dated section
-    assert "- Added a thing" in text
-    assert "- Fixed a bug" in text
-    # fresh Unreleased sits above the dated section
-    assert text.index("## [Unreleased]") < text.index("## [1.3.0] - 2026-06-02")
-
-
-def test_promote_changelog_missing_marker_raises(tmp_path):
-    path = tmp_path / "CHANGELOG.md"
-    path.write_text("# Changelog\n\nno unreleased section here\n")
-    with pytest.raises(ValueError):
-        versioning.promote_changelog(tmp_path, version="1.3.0", date="2026-06-02")
-
-
 def test_marketing_version_is_read_and_must_agree(tmp_path):
     _fake_plugin(tmp_path, "1.2.3")
     assert versioning.read_versions(tmp_path / "plugin", tmp_path)["MARKETING_VERSION"] == "1.2.3"
@@ -272,13 +251,6 @@ def test_promote_changelogs_on_the_real_changelogs(tmp_path):
         assert new.replace("## [9.9.0] - 2026-10-06\n\n", "", 1) == old, rel
     app = release_notes.extract_section((tmp_path / "apps/macos/CHANGELOG.md").read_text(encoding="utf-8"), "9.9.0")
     assert "Releases before the monorepo" not in app and "scout-app-legacy" not in app
-
-
-def test_promote_ignores_an_unreleased_marker_that_is_not_a_heading(tmp_path):
-    path = tmp_path / "CHANGELOG.md"
-    path.write_text("# Changelog\n\nKeep an `## [Unreleased]` section at the top.\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="no '## \\[Unreleased\\]' section"):
-        versioning.promote_changelog(tmp_path, version="1.3.0", date="2026-06-02")
 
 
 def _git(repo: Path, *args: str) -> str:

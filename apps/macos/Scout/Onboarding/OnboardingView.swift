@@ -315,15 +315,7 @@ struct OnboardingView: View {
     private func progressList(_ steps: [InstallStep]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(steps, id: \.rawValue) { s in
-                let p = model.progress[s]
-                HStack(alignment: .top, spacing: 10) {
-                    InstallStepStatusIcon(status: p?.status)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(s.title).font(DS.font(.body, weight: .medium)).foregroundStyle(DS.Ink.p1)
-                        if let log = p?.log, !log.isEmpty { InstallStepLog(log: log, failed: p?.status.isFailed == true) }
-                    }
-                }
-                .accessibilityElement(children: .combine)
+                InstallStepRow(title: s.title, progress: model.progress[s])
             }
             if model.canRetry {
                 // While a step can be retried, Continue is off, so Retry is
@@ -447,6 +439,37 @@ struct InstallStepStatusIcon: View {
         .frame(width: 16, height: 16)
         .accessibilityElement()
         .accessibilityLabel((status ?? .pending).spokenStatus)
+    }
+}
+
+/// One install step: its status, its name, and its log under it.
+struct InstallStepRow: View {
+    let title: String
+    let progress: InstallProgress?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            InstallStepStatusIcon(status: progress?.status)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(DS.font(.body, weight: .medium)).foregroundStyle(DS.Ink.p1)
+                if let log = progress?.log, !log.isEmpty {
+                    InstallStepLog(log: log, failed: progress?.status.isFailed == true)
+                }
+            }
+        }
+        // Spelled out rather than taken from the combined texts: on macOS 27
+        // selectable text (the log) adds nothing to a combined label, so a
+        // failed step would read "Failed, <step>" without its log (#1024).
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.accessibilityLabel(title: title, status: progress?.status, log: progress?.log))
+    }
+
+    /// What VoiceOver reads for a step: its status, its name, then its log
+    /// as it shows, in the order a combined row read them on macOS 26.
+    nonisolated static func accessibilityLabel(title: String, status: StepStatus?, log: String?) -> String {
+        var parts = [(status ?? .pending).spokenStatus, title]
+        if let log, !log.isEmpty { parts.append(log) }
+        return parts.joined(separator: ", ")
     }
 }
 
