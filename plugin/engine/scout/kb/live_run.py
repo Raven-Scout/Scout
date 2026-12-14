@@ -5675,9 +5675,16 @@ INTERACTIVE_FORM = "an interactive shell that reads commands from its input"
 # The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
 # bare word may then be any file.
 _ANY_WORD = "\0"
-# The key in ``_STATE["hashed"]`` for `hash -d` and `enable -a`/`-f` (_record_hashed): no word, so the PATH check
-# passes it by, but a name rebound all the same.
+# The key in ``_STATE["hashed"]`` for an alias, a `functions` table entry or `enable -a`/`-f` (_record_hashed): no
+# word, so the PATH check passes it by, but a name rebound all the same.
 _REBOUND = "\0rebound"
+# zsh's tables of names besides `commands`: each entry makes a name run text the gate never reads.
+_NAME_TABLE_NAMES = "aliases|galiases|saliases|functions"
+# An assignment to one of zsh's tables through a parameter expansion, its flags in any form (the walk drops their
+# parentheses: `${(AA)=commands::=…}` reaches it as `${AA=commands::=…`): `${commands[ls]::=…}`, `${aliases=…}`.
+_TABLE_EXPANSION = re.compile(
+    rf"\$\{{[^}}\s]*?(?<![\w$])(?P<name>commands|{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?:{{0,2}}=(?!=)"
+)
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
@@ -7137,9 +7144,11 @@ def _env_alt_path(words: list[str]) -> bool:
 
 def _record_hashed(words: list[str]) -> None:
     """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``,
-    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out. zsh's ``hash -d`` (its
-    named folders) and ``enable -a``/bash's ``enable -f`` (aliases turned back on, builtins loaded from a file) are
-    noted under :data:`_REBOUND`: they bind no command word the PATH check reads, but run_escape refuses them too."""
+    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out. Aliases (``alias
+    s=sqlite3``, zsh's ``alias -g``/``-s`` and its ``aliases``, ``galiases`` and ``saliases`` tables), zsh's
+    ``functions`` table and ``enable -a``/bash's ``enable -f`` naming a builtin (aliases turned back on, builtins
+    loaded from a file) are noted under :data:`_REBOUND`: they bind no command word the PATH check reads, but
+    run_escape refuses them too."""
 
     def place(value: str) -> str | None:
         value = _unshield(value)
@@ -7151,28 +7160,39 @@ def _record_hashed(words: list[str]) -> None:
             key = table[1].strip("\"'")
             # `commands[$k]=…`, `commands[(e)ls]=…`: a key the gate can't read, so any word (round 3 of #879)
             _STATE["hashed"][_ANY_WORD if _dynamic(key) or key.startswith("(") else key] = place(w[table.end() :])
-        elif re.match(r"commands\+?=", w) or re.search(r"\$\{commands\[[^\]]*\]:{0,2}=", w):
-            # `commands=(ls tmp/ls)`, `${commands[ls]::=…}`: entries the gate doesn't work out (review of #879)
+        elif re.match(r"commands\+?=", w):
+            # `commands=(ls tmp/ls)`: entries the gate doesn't work out (review of #879)
             _STATE["hashed"][_ANY_WORD] = None
+        elif re.match(rf"(?:{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?\+?=", w):
+            _STATE["hashed"][_REBOUND] = None  # `aliases[s]=sqlite3`, `functions[s]=…`, `galiases=(…)`
+        for expansion in _TABLE_EXPANSION.finditer(_unshield(w)):
+            # `${commands[ls]::=…}`, `${(AA)=commands::=s /x}`, `${aliases[s]::=…}`: any entry
+            _STATE["hashed"][_ANY_WORD if expansion["name"] == "commands" else _REBOUND] = None
     while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
         words = words[1:]
-    if words and _PATH_SETTER.match(_program(words[0])) and "commands" in (_unshield(a) for a in words[1:]):
-        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A commands`: the whole table
+    named = {_unshield(a) for a in words[1:]}
+    if words and _PATH_SETTER.match(_program(words[0])) and named & {"commands", *_NAME_TABLE_NAMES.split("|")}:
+        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A aliases`: the whole table
     head = _program(words[0]) if words else ""
-    if head not in ("hash", "enable"):
+    if head not in ("hash", "enable", "alias"):
         return
     args = words[1:]
-    letters = "".join(_unshield(a)[1:] for a in args if re.match(r"-[^-]", _unshield(a)))
-    if re.search("[af]" if head == "enable" else "d", letters):
-        _STATE["hashed"][_REBOUND] = None  # `enable -a x`, `enable -f ./x.so x`, `hash -d k=/x`
+    options = [_unshield(a) for a in args if re.match(r"[-+][^-]", _unshield(a))]
+    operands = [_unshield(a) for a in args if not re.match(r"[-+]", _unshield(a))]
+    if head == "alias":
+        if any("=" in a or _dynamic(a) for a in operands):
+            _STATE["hashed"][_REBOUND] = None  # `alias s=sqlite3`, `alias -g S=…`, `alias -s md=sh`, `alias $v`
+        return
     if head == "enable":
+        if operands and (any(_dynamic(a) for a in args) or re.search("[af]", "".join(options))):
+            _STATE["hashed"][_REBOUND] = None  # `enable -a s`, `enable -f ./x.so s`; bare `enable -a` lists
         return
     for k, a in enumerate(args):
         m = _ASSIGN_ANY.match(a)
         if m is not None:
             _STATE["hashed"][m[1]] = place(a[m.end() :])
-        elif not a.startswith("-") and "=" in a and _dynamic(a.split("=", 1)[0]):
-            _STATE["hashed"][_ANY_WORD] = None  # `hash $k=/x`: a name built as the command runs
+        elif not a.startswith("-") and _dynamic(a):
+            _STATE["hashed"][_ANY_WORD] = None  # `hash $k=/x`, `hash $v`: a binding built as the command runs
         elif a.startswith("-") and "p" in a[1:] and not a.startswith("--"):
             names = args[k + 2 :]
             if names[:1] in (["--"], ["-"]):
@@ -13162,6 +13182,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
                 found = _path_word_form(words_)
+            if words_ is not words:
+                _record_hashed(words_)  # `H=hash; $H s=/x`, `for c in hash; do $c s=/x`: as the walk filled it in
             if resolved is words and words_ is not words:
                 resolved = words_
             if found is not None:

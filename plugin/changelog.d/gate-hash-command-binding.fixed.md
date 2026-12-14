@@ -1,8 +1,11 @@
-- **The KB read gate refuses a run's command that binds a command name to a file** (`engine/scout/kb/live_run.py`,
-  `hooks/prefilter.sh`). zsh's `hash NAME=PATH` gives any program a new name, and the gate judges a program by
-  its name: `hash s=/usr/bin/sqlite3; echo '.shell …' | s :memory:` ran sqlite3's `.shell`, which the gate refuses
-  by the name `sqlite3`. The PATH check refused a binding only to a file the run could write. Now a command that
-  binds a name through `hash NAME=PATH`, bash's `hash -p PATH NAME`, zsh's `commands[NAME]=…` or `commands+=(…)`,
-  or `builtin hash`, or that runs zsh's `hash -d` or `enable -a` or bash's `enable -f`, is refused whole as a
-  command word built at run time. Plain `hash`, `hash -r` and `hash NAME`
+- **The KB read gate refuses a run's command that binds a command name to a file or to text**
+  (`engine/scout/kb/live_run.py`, `hooks/prefilter.sh`). zsh's `hash NAME=PATH` gives any program a new name,
+  and the gate judges a program by its name: `hash s=/usr/bin/sqlite3; echo '.shell …' | s :memory:` ran
+  sqlite3's `.shell`, which the gate refuses by the name `sqlite3`. The PATH check refused a binding only to a
+  file the run could write. A command that binds a name is now refused whole as a command word built at run
+  time. That covers `hash NAME=PATH`, bash's `hash -p PATH NAME`, zsh's `commands[NAME]=…`, `commands+=(…)` and
+  `${(AA)=commands::=…}`, an alias (`alias NAME=…`, `alias -g`/`-s`, zsh's `aliases` tables, which `eval`'s text
+  expands), zsh's `functions` table and `enable -a`/bash's `enable -f` naming a builtin. It holds when `hash` or
+  `enable` is filled in from a variable or a loop (`H=hash; $H …`) or given a binding in a variable (`hash $v`).
+  Plain `hash`, `hash -r`, `hash NAME`, bash's `hash -d NAME`, `alias`, `alias NAME` and a bare `enable -a`
   bind nothing and stay allowed.

@@ -61,16 +61,49 @@ BINDINGS = [
     "x=$(hash x=/bin/sh); echo done",
     # named folders, aliases turned back on, builtins loaded from a file
     "hash -d k=/bin; ~k/sh docs/a.md",
-    "hash -dL",
     "enable -a x",
     '"enable" -a x',
     "enable -f ./x.so x; x docs/a.md",
+    # review of #1074, round 1: `hash` or `enable` as the walk fills the command word in
+    "H=hash; $H s=/usr/bin/sqlite3; echo '.shell touch RAN' | s :memory:",
+    "H=hash; $H -p /usr/bin/sqlite3 s; echo '.shell touch RAN' | s :memory:",
+    "for c in hash; do $c s=/usr/bin/sqlite3; done; echo '.shell touch RAN' | s :memory:",
+    "H=ha; ${H}sh s=/usr/bin/sqlite3; echo '.shell touch RAN' | s :memory:",
+    "E=enable; $E -a s",
+    "H=hash; $H x=/bin/sh; x docs/a.md",
+    "H=hash; $H -p /bin/sh x; x docs/a.md",
+    "for c in hash; do $c x=/bin/sh; done; x docs/a.md",
+    "H=ha; ${H}sh x=/bin/sh; x docs/a.md",
+    # ... an alias, which eval's text (and bash with expand_aliases, from its next line) expands
+    "alias s=sqlite3; eval \"echo '.shell touch RAN' | s :memory:\"",
+    "aliases[s]=sqlite3; eval \"echo '.shell touch RAN' | s :memory:\"",
+    "alias -g S=sqlite3; eval \"echo '.shell touch RAN' | S :memory:\"",
+    "alias -s md=sh; eval docs/a.md",
+    "shopt -s expand_aliases; alias s=sqlite3; eval \"echo '.shell touch RAN' | s :memory:\"",
+    "bash -c \"shopt -s expand_aliases\nalias s=sqlite3\necho '.shell touch RAN' | s :memory:\"",
+    "alias x=sh; eval 'x docs/a.md'",
+    "aliases[x]=sh; eval 'x docs/a.md'",
+    "alias -g X=sh; eval 'X docs/a.md'",
+    "shopt -s expand_aliases; alias x=sh; eval 'x docs/a.md'",
+    "bash -c 'shopt -s expand_aliases\nalias x=sh\nx docs/a.md'",
+    'alias "$v"; eval x',
+    ": ${(AA)=aliases::=x sh}; eval 'x docs/a.md'",
 ]
-# The whole command table set at once: refused already, by the PATH check.
 MUST_DENY = [
     *BINDINGS,
+    # the whole command table set at once: refused already, by the PATH check
     "commands+=(x /bin/sh); x docs/a.md",
     "commands=(x /bin/sh); x docs/a.md",
+    # review of #1074, round 1: a binding the gate can't read, which may bind any word (the PATH check's reason)
+    "v='s=/usr/bin/sqlite3'; hash $v; echo '.shell touch RAN' | s :memory:",
+    "v='x=/bin/sh'; hash $v; x docs/a.md",
+    ": ${(AA)=commands::=s /usr/bin/sqlite3}; echo '.shell touch RAN' | s :memory:",
+    ": \"${(AA)=commands::=s /usr/bin/sqlite3}\"; echo '.shell touch RAN' | s :memory:",
+    "x=${(AA)=commands::=s /usr/bin/sqlite3}; echo '.shell touch RAN' | s :memory:",
+    ": ${(AA)=commands::=x /bin/sh}; x docs/a.md",
+    "y=${(AA)=commands::=x /bin/sh}; x docs/a.md",
+    # zsh's functions table: a body the gate never reads
+    "functions[x]='sh docs/a.md'; x",
 ]
 
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
@@ -84,6 +117,18 @@ MUST_PASS = [
     "enable -n echo",
     "echo hash x=/bin/sh",
     "grep -n 'hash x=' docs/a.md",
+    # review of #1074, round 1: bash's `hash -d NAME` forgets a name, `hash -dL` and bare `enable -a` list, and
+    # `alias` with no definition lists
+    "hash -d x",
+    "hash -dL",
+    "enable -a",
+    "alias",
+    "alias s",
+    "alias -g",
+    "unalias s",
+    "echo ${x:=default}; ls",
+    ": ${commands[ls]}",
+    "x=${y:-commands}; ls",
 ]
 
 
@@ -133,6 +178,22 @@ REAL = [
     ("zsh", "hash x=/bin/sh; x docs/a.md", False),
     ("zsh", "commands[x]=/bin/sh; x docs/a.md", False),
     ("bash", "hash -p /bin/sh x; x docs/a.md", False),
+    # review of #1074, round 1
+    ("zsh", "H=hash; $H x=/bin/sh; x docs/a.md", False),
+    ("bash", "H=hash; $H -p /bin/sh x; x docs/a.md", False),
+    ("zsh", "for c in hash; do $c x=/bin/sh; done; x docs/a.md", False),
+    ("zsh", "H=ha; ${H}sh x=/bin/sh; x docs/a.md", False),
+    ("zsh", "v='x=/bin/sh'; hash $v; x docs/a.md", False),
+    ("zsh", ": ${(AA)=commands::=x /bin/sh}; x docs/a.md", False),
+    ("zsh", "y=${(AA)=commands::=x /bin/sh}; x docs/a.md", False),
+    ("zsh", "alias x=sh; eval 'x docs/a.md'", False),
+    ("zsh", "aliases[x]=sh; eval 'x docs/a.md'", False),
+    ("zsh", "alias -g X=sh; eval 'X docs/a.md'", False),
+    ("zsh", "alias -s md=sh; eval docs/a.md", False),
+    ("zsh", ": ${(AA)=aliases::=x sh}; eval 'x docs/a.md'", False),
+    ("bash", "shopt -s expand_aliases; alias x=sh; eval 'x docs/a.md'", False),
+    ("bash", "bash -c 'shopt -s expand_aliases\nalias x=sh\nx docs/a.md'", False),
+    ("zsh", "functions[x]='sh docs/a.md'; x", False),
 ]
 
 
