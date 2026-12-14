@@ -164,3 +164,21 @@ def test_two_processes_both_land(tmp_path: Path) -> None:
         p.join(120)
         assert p.exitcode == 0
     assert len(inbox.read(v)) == 30
+
+
+@pytest.mark.parametrize(
+    ("verb", "qid", "at"),
+    [
+        ("approve", "q-3f9a1c2b7d10", "2026-12-14 10:32"),
+        ("answer", "q-3F9A1C2B7D10", "2026-12-14 10:32"),
+        ("answer", "q-3f9a1c2b7d1", "2026-12-14 10:32"),
+        ("answer", "q-3f9a1c2b7d10\n## q-0000000000aa", "2026-12-14 10:32"),
+        ("answer", "q-3f9a1c2b7d10", "2026-12-14"),
+        ("answer", "q-3f9a1c2b7d10", "2026-12-14 10:32\n## forged"),
+    ],
+)
+def test_put_refuses_a_bad_verb_id_or_time(tmp_path: Path, verb: str, qid: str, at: str) -> None:
+    vault = _vault(tmp_path)
+    with pytest.raises(QuestionError):
+        inbox.put(vault, Entry(qid, verb, at, "f.md", "pick-one", "Which one, Alex?", ""))
+    assert inbox.read(vault) == []

@@ -22,6 +22,8 @@ HEADER = (
     "<!-- scout:answers v1 - written by `scoutctl questions`; a run removes an entry once it has acted on it -->\n\n"
 )
 _HEADING = re.compile(r"^## (q-[0-9a-f]+) · (answer|decide|dismiss) · (\S.*?)\s*$")
+_ID = re.compile(r"^q-[0-9a-f]{12}$")
+_AT = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
 _FIELD = re.compile(r"^- (file|reason|question): ?(.*)$")
 
 
@@ -145,6 +147,12 @@ def _join(preamble: str, chunks: list[str]) -> str:
 
 def put(vault: Path, entry: Entry) -> Path:
     """Add ``entry``, or replace the entry with the same id in place; every other section keeps its bytes."""
+    if entry.verb not in VERBS:
+        raise QuestionError(f"unknown verb {entry.verb!r}; use one of {', '.join(VERBS)}")
+    if not _ID.fullmatch(entry.id):
+        raise QuestionError(f"bad question id {entry.id!r}; it looks like q-0123456789ab")
+    if not _AT.fullmatch(entry.at):
+        raise QuestionError(f"bad time {entry.at!r}; use YYYY-MM-DD HH:MM")
     path = _require_v2(vault)
     with questions_lock(vault):
         text = _read_text(path)

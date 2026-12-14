@@ -173,6 +173,16 @@ first.** The two have different languages, test runners, and release flows.
   `apps/macos/ScoutTests/Fixtures/delegate-status.json` and update the pins in
   `apps/macos/ScoutTests/Engine/DelegateStatusTests.swift` — all in one commit.
   It never carries a key, token, vault path or note name.
+- **The questions document has one canonical copy too:**
+  `plugin/engine/tests/fixtures/contract/questions.json`, the output of
+  `scoutctl questions list --json` (`scout/questions/report.py`, versioned by
+  `schema_version`), which the app's Questions page reads (`QuestionsDocument.parse`).
+  Generate it from `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_questions_contract.py`,
+  then from the repo root `cp` it to
+  `apps/macos/ScoutTests/Fixtures/questions.json` and update the pins in
+  `apps/macos/ScoutTests/Questions/QuestionsContractTests.swift`, all in one commit.
+  A new case goes into the test's vault builder, never the JSON.
 - **The vault layout has one canonical copy too:**
   `plugin/engine/tests/fixtures/contract/vault-layout.json`, the output of
   `scoutctl vault layout --json` (`scout/layout.py`, layout v2, ADR 0011,

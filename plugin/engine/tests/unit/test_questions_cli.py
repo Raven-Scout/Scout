@@ -1,0 +1,224 @@
+"""``scoutctl questions``: the six commands, the report and the run's read gate."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from scout import cli
+
+WORK = "knowledge-base/work/projects/client-renewals.md"
+PRIVATE = "knowledge-base/personal/health.md"
+Q1 = "Who owns the renewal thread now: Priya or Sam?"
+Q2 = "Which bank should hold the new reserve account?"
+
+
+def _write(vault: Path, rel: str, text: str) -> None:
+    path = vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    v = tmp_path / "vault"
+    _write(v, "scout/brain/SKILL.md", "brain\n")
+    _write(
+        v,
+        "scout-config.yaml",
+        "plugin:\n  applied_migrations:\n    - layout-v2\nspaces:\n  - key: work\n    default: true\n"
+        "    visibility: normal\n  - key: personal\n    visibility: private\n",
+    )
+    _write(v, WORK, f"# Client renewals\n\nPriya took the thread over on 3 Dec. [needs:ambiguous-record: {Q1}]\n")
+    _write(v, PRIVATE, f"# Health\n\nChecked the plan. [needs:pick-one: {Q2}]\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    monkeypatch.setenv("SCOUT_EVAL_TODAY", "2026-12-14")
+    return v
+
+
+def _qid(vault: Path, question: str) -> str:
+    return next(q["id"] for q in _list(vault)["questions"] if q["question"] == question)
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    """Through ``cli.main`` (which maps ``QuestionError`` to exit 2); returns (code, stdout, stderr)."""
+    monkeypatch.setattr("sys.argv", ["scoutctl", "questions", *args])
+    code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+@pytest.fixture
+def run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):  # type: ignore[no-untyped-def]
+    def call(*args: str) -> tuple[int, str, str]:
+        return _run(monkeypatch, capsys, *args)
+
+    return call
+
+
+def _list(vault: Path) -> dict:  # type: ignore[type-arg]
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(cli.app, ["questions", "list", "--json"], env={"SCOUT_DATA_DIR": str(vault)})
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)  # type: ignore[no-any-return]
+
+
+def _state_of(vault: Path, qid: str) -> dict:  # type: ignore[type-arg]
+    return next(q for q in _list(vault)["questions"] if q["id"] == qid)
+
+
+def test_answer_then_list_shows_answered_with_the_text(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    code, out, _ = run("answer", qid, "--text", "Priya, since 3 Dec.", "--json")
+    assert code == 0
+    assert json.loads(out) == {"schema_version": 1, "changed": ["inbox/answers.md"]}
+    q = _state_of(vault, qid)
+    assert q["state"] == "answered"
+    assert q["answer"]["text"] == "Priya, since 3 Dec."
+    assert q["answer"]["at"].startswith("2026-")
+    assert _list(vault)["counts"] == {"open": 1, "snoozed": 0, "waiting": 1}
+
+
+def test_decide_dismiss_snooze_and_reopen_move_the_state(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    code, out, _ = run("decide", qid)
+    assert code == 0 and out.startswith("changed ")
+    q = _state_of(vault, qid)
+    assert q["state"] == "deciding" and q["answer"]["text"] is None
+
+    code, out, _ = run("dismiss", qid, "--json")
+    assert code == 0
+    assert json.loads(out)["changed"] == ["inbox/answers.md", ".scout-state/questions.json"]
+    assert _state_of(vault, qid)["state"] == "dismissed"
+    assert "no longer" not in out
+
+    code, out, _ = run("reopen", qid, "--json")
+    assert code == 0
+    assert json.loads(out)["changed"] == ["inbox/answers.md", ".scout-state/questions.json"]
+    assert _state_of(vault, qid)["state"] == "open"
+
+    code, out, _ = run("snooze", qid, "--json")
+    assert code == 0 and json.loads(out)["changed"] == [".scout-state/questions.json"]
+    q = _state_of(vault, qid)
+    assert (q["state"], q["snoozed_until"]) == ("snoozed", "2026-12-15")
+    assert _list(vault)["counts"] == {"open": 1, "snoozed": 1, "waiting": 0}
+
+    run("reopen", qid)
+    assert _state_of(vault, qid)["state"] == "open"
+
+
+def test_a_second_verb_replaces_the_first(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    run("answer", qid, "--text", "Priya.")
+    run("decide", qid)
+    assert _state_of(vault, qid)["state"] == "deciding"
+    assert (vault / "inbox" / "answers.md").read_text(encoding="utf-8").count("## q-") == 1
+
+
+def test_an_unknown_id_exits_2_no_longer_there(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    for args in (
+        ("answer", "q-000000000000", "--text", "x"),
+        ("decide", "q-000000000000"),
+        ("dismiss", "q-000000000000"),
+        ("snooze", "q-000000000000"),
+        ("reopen", "q-000000000000"),
+    ):
+        code, _, err = run(*args)
+        assert code == 2, args
+        assert "that question is no longer there" in err
+    assert not (vault / "inbox" / "answers.md").exists()
+
+
+def test_an_empty_answer_is_refused(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    code, _, err = run("answer", qid, "--text", "  \n ")
+    assert code == 2 and "text" in err
+    assert not (vault / "inbox" / "answers.md").exists()
+
+
+def test_snooze_until_must_be_after_today(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    assert run("snooze", qid, "--until", "2026-12-14")[0] == 2
+    assert run("snooze", qid, "--until", "soon")[0] == 2
+    assert run("snooze", qid, "--until", "2026-12-20")[0] == 0
+    assert _state_of(vault, qid)["snoozed_until"] == "2026-12-20"
+
+
+def test_a_snooze_ends_on_its_date(vault: Path, run, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    run("snooze", qid, "--until", "2026-12-16")
+    monkeypatch.setenv("SCOUT_EVAL_TODAY", "2026-12-16")
+    assert _state_of(vault, qid)["state"] == "open"
+
+
+def test_dismiss_then_a_rewritten_marker_is_reasked(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    from scout.questions import inbox
+
+    qid = _qid(vault, Q1)
+    run("dismiss", qid)
+    inbox.drop(vault, qid)  # a run acted on it and removed the entry
+    doc = _list(vault)
+    assert qid not in [q["id"] for q in doc["questions"]]
+    assert [(r["id"], r["file"]) for r in doc["reasked"]] == [(qid, WORK)]
+    assert doc["reasked"][0]["dismissed"] == "2026-12-14"
+
+
+def test_an_entry_whose_marker_is_gone_is_still_listed(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    run("answer", qid, "--text", "Priya.")
+    (vault / WORK).write_text("# Client renewals\n\nPriya owns it.\n", encoding="utf-8")
+    q = _state_of(vault, qid)
+    assert (q["state"], q["file"], q["reason"], q["question"]) == ("answered", WORK, "ambiguous-record", Q1)
+    assert q["line"] is None and q["passage"] is None
+
+
+def test_plain_list_has_counts_by_reason_and_no_passage(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    code, out, _ = run("list")
+    assert code == 0
+    assert out.splitlines()[0] == "open 2, snoozed 0, waiting 0"
+    assert "by reason: ambiguous-record 1, pick-one 1" in out
+    assert Q1 in out and "Priya took the thread over" not in out
+
+
+def test_list_orders_by_due_then_age(vault: Path) -> None:
+    _write(
+        vault,
+        "knowledge-base/work/projects/late.md",
+        "# Late\n\n- Pay it. [needs:go-ahead by 2026-12-20: Shall Scout pay the invoice on Friday?]\n"
+        "- Later. [needs:go-ahead by 2026-12-18: Shall Scout book the room for Monday?]\n",
+    )
+    due = [q["due"] for q in _list(vault)["questions"]]
+    assert due == ["2026-12-18", "2026-12-20", None, None]
+
+
+def test_for_run_leaves_out_a_passage_the_read_gate_refuses(
+    vault: Path,
+    run,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    monkeypatch.setenv("SCOUT_READER", "elsewhere")
+    code, out, _ = run("list", "--json")
+    assert code == 0
+    by_file = {q["file"]: q for q in json.loads(out)["questions"]}
+    assert by_file[WORK]["passage"] is not None
+    assert by_file[PRIVATE]["passage"] is None
+    assert by_file[PRIVATE]["question"] == Q2
+
+
+def test_the_app_always_gets_passages(vault: Path) -> None:
+    assert all(q["passage"] for q in _list(vault)["questions"])
+
+
+def test_a_run_may_not_write(vault: Path, run, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    code, _, err = run("answer", qid, "--text", "me")
+    assert code == 2 and "owner" in err
