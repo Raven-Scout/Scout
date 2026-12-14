@@ -216,6 +216,22 @@ def test_a_run_told_the_sandbox_is_there_still_fails_closed(linux: None, tmp_pat
     assert result.status == "failed" and result.profile == ""
 
 
+def test_the_enforced_label_names_the_backend_that_ran_the_self_test(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Not the one ``platform`` names: that only words the ``unavailable`` reason."""
+    ran: list[str] = []
+    monkeypatch.setattr(backend, "current", lambda: backend.SandboxExec(tmp_path / "sandbox-exec"))
+    monkeypatch.setattr(sbx, "claude_sandbox_enabled", lambda *_a, **_k: False)
+
+    def self_test(_profile: str) -> None:
+        ran.append(backend.current().name)
+
+    env = {"HOME": str(tmp_path)}
+    result = launch.prepare(tmp_path, env, available=lambda: True, self_test=self_test, platform="linux")
+    assert (result.status, result.reason) == ("enforced", "sandbox-exec, self-test ok") and ran == ["sandbox-exec"]
+
+
 # -- what doctor says -----------------------------------------------------------------------------------------------
 
 

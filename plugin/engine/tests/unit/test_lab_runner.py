@@ -628,7 +628,7 @@ def test_a_script_that_exits_while_a_limit_trips_keeps_its_exit(
     real_poll = subprocess.Popen.poll
 
     def poll(self: subprocess.Popen[bytes]) -> int | None:
-        if tripped and isinstance(self.args, list) and self.args[:1] == [str(profile.SANDBOX_EXEC)]:
+        if tripped and isinstance(self.args, list) and self.args[:1] == [str(backend.SANDBOX_EXEC)]:
             return self.wait()  # the script's own exit
         return real_poll(self)
 

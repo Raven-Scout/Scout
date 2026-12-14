@@ -142,7 +142,8 @@ def prepare(
         text = sbx.build_profile(vault, build_env, runtime_paths=runtime_paths, runtime_id=runtime_id)
     except sbx.ProfileError as e:
         return Prepared("failed", str(e))
+    box = backend.current()  # the backend the self-test runs the profile in (sbx.self_test asks the same)
     problem = self_test(text)
     if problem is not None:
         return Prepared("failed", f"self-test: {problem}")
-    return Prepared("enforced", f"{backend.for_platform(platform or sys.platform).name}, self-test ok", text)
+    return Prepared("enforced", f"{box.name}, self-test ok", text)
