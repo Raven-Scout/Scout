@@ -2001,6 +2001,7 @@ def _zsh_groups(command: str) -> str:
     masked = _mask_quoted(command)
     out: list[str] = []
     at = 0
+    rewritten: list[int] = []  # where each group's rewrite ends in the result
     for m in re.finditer(r"\(", masked):
         i = m.start()
         if i < at:
@@ -2039,7 +2040,33 @@ def _zsh_groups(command: str) -> str:
         else:
             out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
         at = close + 1
-    return "".join([*out, command[at:]])
+        rewritten.append(sum(map(len, out)))
+    result = "".join([*out, command[at:]])
+    _mark_paren_words(result, rewritten)
+    return result
+
+
+def _mark_paren_words(text: str, ends: list[int]) -> None:
+    """Note each word of ``text`` that a glob group or qualifier was rewritten in (the group ending at each of
+    ``ends``), as the walk's words spell it (quotes taken out) and each word its brace list makes, so the checks of
+    a search's or pager's arguments refuse it (:func:`_unfollowed_word`): a zsh qualifier adds or rewrites words
+    (``docs/a.md(P:--pre=bash:)``, ``(:t:s/a.md/--pre=bash/)``, ``(+f)``), and the rewrite drops its parentheses
+    (review of #1036, round 14)."""
+    from scout.kb import raw_read
+
+    masked = _mask_quoted(text)
+    for end in ends:
+        start = end
+        while start > 0 and masked[start - 1] not in _WORD_ENDS:
+            start -= 1
+        while end < len(masked) and masked[end] not in _WORD_ENDS:
+            end += 1
+        word = raw_read._unquoted(text[start:end])
+        _STATE["paren_words"].update([word, *(raw_read.brace_expand(word) or [])])
+
+
+# What ends a word for :func:`_mark_paren_words`.
+_WORD_ENDS = frozenset(" \t\n;&|<>()`")
 
 
 # zsh's brace groups need no blank around their braces when IGNORE_BRACES and IGNORE_CLOSE_BRACES are unset, as in a
@@ -3280,7 +3307,7 @@ _STATE: dict[str, Any] = {
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
     "walk_folders": [], "walk_stack": [], "cdpath_set": False,
-    "carries_oldpwd": False, "named_dirs": False, "sets_functions": False,
+    "carries_oldpwd": False, "named_dirs": False, "sets_functions": False, "paren_words": set(),
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
@@ -4980,36 +5007,6 @@ _SAFE_START = re.compile(r"[A-Za-z0-9_./]")
 _HOME_NAMED = re.compile(r"(?<![A-Za-z0-9_])HOME(?![A-Za-z0-9_])")
 # A plain read of HOME, which sets nothing (`${HOME::=…}`, `$HOME[1]` and `${HOME:s/…/}` are not one).
 _HOME_READ = re.compile(r"\$(?:HOME|\{HOME\})(?![\w\[:])")
-# Where a command's text ends or another's starts, for :func:`_paren_word`.
-_GROUP_REGION = re.compile(r"\$\(|[<>]\(|`|[;&|\n]")
-
-
-def _paren_word(text: str) -> bool:
-    """Whether a command that a program judged here runs (:func:`scout.kb.file_runners.program`), or a ``for``,
-    ``foreach`` or ``select`` loop's list, holds an unquoted ``(`` in ``text`` after its first word (review of
-    #1036, rounds 11–12): a KSH_GLOB or EXTENDED_GLOB group (``!(a)``, ``(a|-)x``) or a zsh glob qualifier, which
-    can add or rewrite words (``docs/a.md(P:--pre=bash:)``, ``(:t:s/a.md/--pre=bash/)``, ``(+f)``). The walk
-    rewrites them before the checks see its words (``!(a)`` is ``!a`` there), so the command's own text is read, and
-    only its shell text: here-document bodies are cut out (an expanding one keeps what its substitutions run), quoted
-    and escaped text is masked, and another program's text never counts (a Python here-doc's ``f (a)``, prose's
-    ``word (aside``)."""
-    from scout.kb import file_runners
-
-    shell, bodies = _split_heredocs(text.replace("\\\n", " "))
-    pieces = [(shell, False)] + [(body, True) for body, expands in bodies if expands]
-    for piece, body in pieces:
-        regions = _GROUP_REGION.split(re.sub(r"\\.", "\0\0", _mask_quoted(piece), flags=re.S))
-        for region in regions[body:]:  # a body's text before its first substitution is the body's own
-            words = region.split()
-            # The program may be any word, not only the first: nothing before it is stripped one form at a time
-            # (`>/dev/null rg …`, `<<<x rg …`, `case a in a) rg …`, `f() rg …`; review of #1036, round 13).
-            for k, word in enumerate(words):
-                bare = word.lstrip("(")
-                if bare in ("for", "foreach", "select") or file_runners.program([bare, *words[k + 1 :]]) is not None:
-                    if "(" in " ".join(words[k + 1 :]):
-                        return True
-                    break
-    return False
 
 
 def _quoted_char(c: str) -> str:
@@ -5114,9 +5111,10 @@ def _starts_plain(skeleton: str) -> bool:
 def _loop_values_safe(values: list[str]) -> bool:
     """Whether a loop variable's ``values`` (as :func:`_substitute` gives them) can't hand a program a word starting
     with ``-`` once double-quoted: each is judged as an unquoted word would be (:func:`_starts_plain`), so a glob
-    must start with a plain character (``docs/*.md``, ``./*.md``). A command's output (a placeholder) never: a name
-    that holds a blank splits into words in both shells (``docs/x --pre=bash.md``)."""
-    return all(_starts_plain(v) for v in values)
+    must start with a plain character (``docs/*.md``, ``./*.md``), with no glob group or qualifier
+    (:func:`_mark_paren_words`). A command's output (a placeholder) never: a name that holds a blank splits into
+    words in both shells (``docs/x --pre=bash.md``)."""
+    return all(_starts_plain(v) and v not in _STATE["paren_words"] for v in values)
 
 
 def _braces_safe(word: str) -> bool:
@@ -5454,8 +5452,6 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
     from scout.kb import file_runners
 
     name, _, args = file_runners._name(words) or ("", "", [])
-    if args and any(_paren_word(text) for text in _STATE["texts"]):
-        return "a word with an unquoted `(`: a glob group or qualifier"
     skeletons = _skeletons(segment)
     # it may set HOME, and `~/x` is anything: HOME named other than as a plain read (`"$HOME"`, `${HOME}`)
     home_named = any(_HOME_NAMED.search(_HOME_READ.sub("", text)) for text in _STATE["texts"])
@@ -5464,6 +5460,8 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
     for arg in args:
         if arg == "--":
             return None  # every word after it is an operand
+        if arg in _STATE["paren_words"]:
+            return f"{arg}, a word with an unquoted `(`: a glob group or qualifier"
         skeleton = skeletons.get(arg, arg)
         if pattern_next:
             pattern_next = False
@@ -13166,6 +13164,7 @@ def run_escape(
             sets_functions=_SETS_FUNCTIONS.search(command) is not None,
         )
         _STATE.update(
+            paren_words=set(),
             words={},
             functions={},
             calls=0,
