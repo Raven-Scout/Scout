@@ -70,7 +70,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import IO, Any
 
-from scout import error_log, paths, safe_write
+from scout import error_log, log_retention, paths, safe_write
 from scout import run_id as run_ids
 from scout.config import resolve_timezone
 from scout.events import Event, now_iso
@@ -715,7 +715,25 @@ def _settled(row: dict[str, Any], earlier: dict[str, Any] | None) -> dict[str, A
     return {**earlier, **{key: row[key] for key in ("ts", "ts_et") if key in row}}
 
 
-def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+def _within(lines: dict[object, bytes], cap: int) -> dict[object, bytes]:
+    """``lines`` cut to about ``cap`` bytes (#939): the rows written longest ago go first, a line that isn't a row
+    with them. The last line (the row this Stop writes) and the last row of each mode (the schedule's last-fire
+    index reads it, see :func:`_row_key`) always stay, so the file can end a few rows over ``cap``."""
+    total = sum(len(line) + 1 for line in lines.values())
+    if total <= cap:
+        return lines
+    keep = {key[1]: key for key in lines if isinstance(key, tuple)}
+    kept = set(keep.values()) | {next(reversed(lines))}
+    out = dict(lines)
+    for key in lines:
+        if total <= cap:
+            break
+        if key not in kept:
+            total -= len(out.pop(key)) + 1
+    return out
+
+
+def _merged_rows(data: bytes, record: dict[str, Any], cap: int | None = None) -> tuple[bytes, dict[str, Any]]:
     """The tracker's new content, and ``record`` as it goes in: last at the end, one row per session and mode.
 
     Of several rows for one session and mode the last in the file wins, where it
@@ -723,7 +741,7 @@ def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, 
     wins over one that has some (``_settled``), whether it is ``record`` or was
     appended to the file by an older engine or a Stop that could not get the
     lock. A line that isn't a row, and a row with no session id, are kept as
-    they are.
+    they are, until the content passes ``cap`` (:func:`_within`).
     """
     lines: dict[object, bytes] = {}
     rows: dict[object, dict[str, Any]] = {}
@@ -748,6 +766,8 @@ def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, 
         lines.pop(own, None)
         written = _settled(record, rows.get(own))
     lines[own if own is not None else -1] = _dumped(written).encode("utf-8")
+    if cap is not None:
+        lines = _within(lines, cap)
     return b"\n".join(lines.values()) + b"\n", written
 
 
@@ -831,13 +851,16 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
             fd = f.fileno()
             wait_until = time.monotonic() + _LATE_WAIT_S
             tries = 0
+            cap: int | None = None
             while tries < _REWRITE_TRIES:
                 size = os.fstat(fd).st_size
                 data = _pread(fd, size)
                 if data[-1:] not in (b"", b"\n") and time.monotonic() < wait_until:
                     time.sleep(_LOCK_POLL_S)  # a row half written: let its writer finish it in this file
                     continue
-                content, written = _merged_rows(data, record)
+                if cap is None and size > log_retention.MIN_BYTES:  # under the least cap there is, no config read
+                    cap = log_retention.max_bytes(tracker.parent.parent)
+                content, written = _merged_rows(data, record, cap)
 
                 def unchanged(size: int = size) -> bool:
                     return os.fstat(fd).st_size == size
@@ -888,26 +911,20 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     session's running total, so each row carries only what is new since this session's
     earlier rows. Best-effort — never raises.
 
-    The tracker is read as the append below opens it: no link followed, no FIFO
-    waited on (``safe_write.open_read``). One that can't be read that way counts
-    as no earlier rows, and the append refuses it too.
+    The tracker is read and appended through ``scout.jsonl_log``: no link followed,
+    no FIFO waited on, ``usage-tracker.1.jsonl`` read too, so a rotation between
+    two Stops never makes the session's earlier rows look unwritten, and the file
+    moved aside at the vault's log cap (``scout.log_retention``, #939). One that
+    can't be read counts as no earlier rows.
     """
-    tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
+    from scout import jsonl_log
+
+    tracker = vault / ".scout-logs" / log_retention.TRACKER
     already = 0.0
     try:
-        # errors="replace": a bad byte spoils its own line, not the sum of every row after it.
-        with safe_write.open_read(tracker, encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                try:
-                    prior = json.loads(raw)
-                except (ValueError, RecursionError):  # RecursionError: a line nested deeper than the decoder goes
-                    continue
-                if (
-                    isinstance(prior, dict)
-                    and prior.get("source") == USAGE_SOURCE
-                    and prior.get("session_id") == session_id
-                ):
-                    already += float(prior.get("budget_spent") or 0)
+        for prior in jsonl_log.newest_first(tracker):
+            if prior.get("source") == USAGE_SOURCE and prior.get("session_id") == session_id:
+                already += float(prior.get("budget_spent") or 0)
     except (OSError, TypeError, ValueError):
         pass
     delta = round(cost_usd - already, 6)
@@ -926,10 +943,8 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     if model:
         row["model"] = model
     try:
-        tracker.parent.mkdir(parents=True, exist_ok=True)
-        with safe_write.open_append(tracker) as f:
-            f.write(json.dumps(row, separators=(",", ":")) + "\n")
-    except OSError:
+        log_retention.append_tracker(vault, row)
+    except (OSError, ValueError):
         return 0.0
     return delta
 

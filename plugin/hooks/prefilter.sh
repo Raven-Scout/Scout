@@ -293,6 +293,9 @@ case_pattern() {
     word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
     alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
     alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
+    #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
+    alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
     alt "$word"'scoutctl kb .*(xargs|while |mapfile|readarray)'
     alt '(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb '
     alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'

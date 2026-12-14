@@ -36,7 +36,7 @@ from scout.kb.privacy import (
     policy_from_overlay,
     visible_to,
 )
-from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, commit_files
 
 runner = CliRunner()
 OWNER = "delegate:me"
@@ -253,6 +253,7 @@ def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
     vault = build_privacy_vault(tmp_path_factory.mktemp("kb-owner-profile"))
     config = vault / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    commit_files(vault, "list the delegates")
     state = vault / ".scout-state"
     state.mkdir(exist_ok=True)
     (state / "plumbing.md").write_text("CANARY-PLUMBING-1Z\n", encoding="utf-8")
