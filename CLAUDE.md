@@ -223,7 +223,8 @@ cd plugin/engine
   `--timeout SECONDS` gives up (exit 75) instead of waiting forever.
 - The command runs in its own process group. SIGINT, SIGTERM and SIGHUP go to
   the whole group, and after one the lock is released only once nothing in the
-  group is left (what is still running 10 s later is killed). Otherwise the
+  group is left (what is still running 10 s later is killed; a process the
+  helper may not kill stops holding it 10 s after that). Otherwise the
   lock is released when the command exits. The exit status is the command's,
   or 128+N after signal N.
 - The command inherits the lock, so killing only the helper with SIGKILL keeps
