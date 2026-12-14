@@ -8,9 +8,8 @@ import AppKit
 /// supported), or Claude Desktop (a new Claude Code session in the Code tab,
 /// the main chat, or a Cowork task).
 ///
-/// The full action-item context is always copied to the clipboard so the
-/// user can paste it with Cmd+V as a reliable fallback if the platform's
-/// native prefill mechanism is flaky.
+/// The launch prompt is copied to the clipboard so the user can paste it
+/// with Cmd+V if the platform drops the prefilled prompt.
 enum ClaudeLauncher {
     enum CopyFormat: String, CaseIterable, Identifiable {
         case fullContext
@@ -55,6 +54,13 @@ enum ClaudeLauncher {
     enum Target {
         case cli(cwd: URL, config: CLIConfig)
         case claudeDesktop(DesktopMode)
+
+        var usesReferences: Bool {
+            switch self {
+            case .cli, .claudeDesktop(.code): true
+            case .claudeDesktop(.chat), .claudeDesktop(.cowork): false
+            }
+        }
     }
 
     /// Why a CLI session is being opened. An action item starts a fresh
@@ -164,6 +170,32 @@ enum ClaudeLauncher {
     /// moment of the action (see `TaskContextNote`).
     static func prompt(for task: ActionTask, contextNote: String? = nil) -> String {
         prompt(for: task, format: .fullContext, contextNote: contextNote)
+    }
+
+    /// Vault-scoped sessions read the source files themselves. Copy keeps using `prompt`.
+    static func referencePrompt(for task: ActionTask, dayFile: String?, hasContextNote: Bool) -> String {
+        guard let tag = task.shortPrefix else { return prompt(for: task) }
+        let source = dayFile ?? "today's file in \(VaultLayout.actionItemsDir)/"
+        var lines = [
+            "Help me make progress on this action item: [#\(tag)] \(subjectLine(for: task))",
+            "",
+            "Read these in this vault before you start:",
+            "- The action item: \(source), the line tagged [#\(tag)]",
+        ]
+        if hasContextNote {
+            lines.append("- Its context note: \(VaultLayout.contextNotesDir)/\(tag).md")
+        }
+        lines += task.deepLinks.compactMap { link in
+            link.openURL.map { "- \(link.displayLabel): \($0.absoluteString)" }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Chat and Cowork cannot read vault references. Untagged action items keep their full content too.
+    static func launchPrompt(for task: ActionTask, dayFile: String?, contextNote: String?,
+                             usesReferences: Bool = true, hasContextNote: Bool? = nil) -> String {
+        guard usesReferences, task.shortPrefix != nil else { return prompt(for: task, contextNote: contextNote) }
+        return referencePrompt(for: task, dayFile: dayFile, hasContextNote: hasContextNote ?? (contextNote != nil))
     }
 
     static func prompt(for task: ActionTask, format: CopyFormat, contextNote: String? = nil) -> String {

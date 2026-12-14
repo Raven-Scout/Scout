@@ -19,6 +19,7 @@ struct TaskActionsView: View {
     /// Copy), after the page's own read-only line (the prototype's `.pastnote`).
     var writeControls = true
 
+    @Environment(\.actionItemDayFile) private var dayFile
     @State private var launchError: String?
     @State private var didCopy = false
     @State private var copyResetTask: Task<Void, Never>?
@@ -65,7 +66,7 @@ struct TaskActionsView: View {
                                               help: "Tell Claude what to do about this action item",
                                               action: startAgent)
                     }
-                    LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, style: .icon,
+                    LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, dayFile: dayFile, style: .icon,
                                      launchError: $launchError)
                 }
                 copyMenu
@@ -146,9 +147,13 @@ struct TaskActionsView: View {
 
     /// What "Start an agent session" tells Claude about the action item: its row, where it stands, and its
     /// context note. Read when the note is sent, not when the row is drawn.
-    static func agentContext(_ task: ActionTask, kind: ActionSection.Kind, scoutDirectory: URL) -> String {
-        BoardPrompt.step(task, state: ActionItemRow.plainState(task, kind: kind),
-                         contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory))
+    static func agentContext(_ task: ActionTask, kind: ActionSection.Kind, scoutDirectory: URL,
+                             dayFile: String? = nil, usesReferences: Bool = true) async -> String {
+        let note = await TaskContextNote.launchContext(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
+                                                       usesReferences: usesReferences)
+        return BoardPrompt.step(task, state: ActionItemRow.plainState(task, kind: kind),
+                                contextNote: note.body, dayFile: dayFile,
+                                usesReferences: usesReferences, hasContextNote: note.exists)
     }
 
     /// Puts one action item on the clipboard in `format`. Also a row's Copy and its context menu's.

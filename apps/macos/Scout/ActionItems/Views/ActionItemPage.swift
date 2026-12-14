@@ -51,6 +51,8 @@ struct ActionItemPage: View {
     @State private var linked: [LinkedNotes.Entry] = []
     /// Whether the read has run, so the page doesn't say "no context note yet" before it looked.
     @State private var noteRead = false
+    @Environment(\.askFieldFocused) private var askFieldFocused
+    @Environment(\.actionItemDayFile) private var dayFile
     /// The workstream's name from `topics.md` (or the user's from `topic-names.md`), read in `.task`.
     @State private var workstreamName: String?
     @State private var snoozeShown = false
@@ -155,6 +157,8 @@ struct ActionItemPage: View {
         } bar: {
             bar
         }
+        .preference(key: AskContextPreference.self,
+                    value: .actionItem(task: task, dayFile: dayFile))
         .dsFocusContainer($pageFocused, showsCursor: pageOwnsKeys)
         .briefingPageTracksTab(pageFocused, byTab: $keysByTab)
         .onKeyPress(phases: .down) { press in
@@ -167,11 +171,11 @@ struct ActionItemPage: View {
         .onPreferenceChange(CommentEditorFocusedKey.self) { focused in
             // A comment sent or cancelled, the box let go with Esc, or the prompt closed, takes its field away:
             // the page has the keys again.
-            if editorFocused, !focused { pageFocused = true }
+            if editorFocused, !focused, !askFieldFocused { pageFocused = true }
             editorFocused = focused
         }
-        .onChange(of: asking) { _, open in if !open { pageFocused = true } }
-        .onChange(of: snoozeShown) { _, open in if !open { pageFocused = true } }
+        .onChange(of: asking) { _, open in if !open, !askFieldFocused { pageFocused = true } }
+        .onChange(of: snoozeShown) { _, open in if !open, !askFieldFocused { pageFocused = true } }
         // The day turned read only (midnight, or the page shows an earlier day now): the Snooze popover goes,
         // and the keys come back to the page. A comment draft stays, in its disabled box; the agent prompt,
         // which writes no file, stays open.
@@ -719,8 +723,8 @@ struct ActionItemPage: View {
     }
 
     /// What the agent is told about this action item, as a row's prompt builds it.
-    private func agentContext() -> String {
-        TaskActionsView.agentContext(task, kind: kind, scoutDirectory: scoutDirectory)
+    private func agentContext() async -> String {
+        await TaskActionsView.agentContext(task, kind: kind, scoutDirectory: scoutDirectory, dayFile: dayFile)
     }
 }
 

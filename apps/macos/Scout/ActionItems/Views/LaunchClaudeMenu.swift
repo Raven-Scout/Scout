@@ -10,7 +10,7 @@ struct LaunchClaudeMenu: View {
     /// Built only when a launch happens, not on every render. May fetch it (the
     /// engine builds "Resolve with Claude" prompts); a throw launches nothing and
     /// goes to `launchError`.
-    let prompt: @MainActor () async throws -> String
+    let prompt: @MainActor (_ usesReferences: Bool) async throws -> String
     let scoutDirectory: URL
     var style: Style = .split
     /// The split button's label.
@@ -22,8 +22,12 @@ struct LaunchClaudeMenu: View {
     /// Where the host shows a failed launch.
     @Binding var launchError: String?
 
-    init(prompt: @escaping () -> String, scoutDirectory: URL, style: Style = .split, session: String? = nil, launchError: Binding<String?>) {
-        self.prompt = { prompt() }
+    init(prompt: @escaping @MainActor () async -> String, scoutDirectory: URL, style: Style = .split, session: String? = nil,
+         referencePrompt: (@MainActor () async -> String)? = nil, launchError: Binding<String?>) {
+        self.prompt = { usesReferences in
+            if usesReferences, let referencePrompt { return await referencePrompt() }
+            return await prompt()
+        }
         self.scoutDirectory = scoutDirectory
         self.style = style
         self.session = session
@@ -33,25 +37,25 @@ struct LaunchClaudeMenu: View {
     /// A launcher whose prompt is fetched at click time, under its own title.
     init(title: String, help: String, asyncPrompt: @escaping @MainActor () async throws -> String,
          scoutDirectory: URL, launchError: Binding<String?>) {
-        self.prompt = asyncPrompt
+        self.prompt = { _ in try await asyncPrompt() }
         self.scoutDirectory = scoutDirectory
         self.title = title
         self.helpText = help
         _launchError = launchError
     }
 
-    init(task: ActionTask, scoutDirectory: URL, style: Style = .split, launchError: Binding<String?>) {
-        self.init(
-            prompt: {
-                ClaudeLauncher.prompt(
-                    for: task,
-                    contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory)
-                )
-            },
-            scoutDirectory: scoutDirectory,
-            style: style,
-            launchError: launchError
-        )
+    init(task: ActionTask, scoutDirectory: URL, dayFile: String? = nil, style: Style = .split,
+         launchError: Binding<String?>) {
+        self.prompt = { usesReferences in
+            let note = await TaskContextNote.launchContext(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
+                                                           usesReferences: usesReferences)
+            return ClaudeLauncher.launchPrompt(for: task, dayFile: dayFile, contextNote: note.body,
+                                                usesReferences: usesReferences, hasContextNote: note.exists)
+        }
+        self.scoutDirectory = scoutDirectory
+        self.style = style
+        self.session = task.fields.session
+        _launchError = launchError
     }
 
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
@@ -165,15 +169,15 @@ struct LaunchClaudeMenu: View {
     @ViewBuilder
     private func sessionItem(_ session: String) -> some View { // ds-guard: menu items
         switch SessionReference(session) {
-        case .cloud(let url):
+        case .cloud:
             Button {
-                NSWorkspace.shared.open(url)
+                resume(session)
             } label: {
                 Label("Open this item's Claude session", systemImage: "arrow.up.forward.app")
             }
-        case .local(let id):
+        case .local:
             Button {
-                resume(id)
+                resume(session)
             } label: {
                 Label("Resume this item's Claude session", systemImage: "arrow.uturn.forward")
             }
@@ -182,16 +186,13 @@ struct LaunchClaudeMenu: View {
         }
     }
 
-    /// `claude --resume` finds a session only from the folder it ran in, read
-    /// from its transcript. Without a transcript on this Mac, a new session
-    /// starts instead.
-    private func resume(_ id: String) {
-        guard let folder = ClaudeSessionFolder.folder(forSessionID: id) else {
-            launch(.claudeDesktop(.code(folder: scoutDirectory)))
-            return
-        }
+    /// Existing sessions receive the prompt on the clipboard, just as in the board's prompt box.
+    private func resume(_ session: String) {
         let config = cliConfig
-        run { try await ClaudeLauncher.resume(cliSessionID: id, cwd: folder, config: config) }
+        run {
+            let text = try await prompt(true)
+            _ = try await BoardPromptSender.send(text, session: session, scoutDirectory: scoutDirectory, cli: config)
+        }
     }
 
     private var cliConfig: CLIConfig {
@@ -218,9 +219,8 @@ struct LaunchClaudeMenu: View {
     /// The prompt is built (or fetched) inside `run`, so `isLaunching` covers it.
     private func launch(_ target: ClaudeLauncher.Target) {
         guard !isLaunching else { return }
-        let make = prompt
         run {
-            let text = try await make()
+            let text = try await prompt(target.usesReferences)
             try await ClaudeLauncher.launch(target: target, prompt: text)
         }
     }

@@ -48,6 +48,7 @@ struct ActionItemsView: View {
     @State var pendingScrollID: UUID?
     /// The action item a page last wrote to and its place in the list before the write (`putCursor`).
     @State var leftRow: LeftRow?
+    @Environment(\.askFieldFocused) private var askFieldFocused
     @FocusState private var searchFocused: Bool
     /// The keyboard-current row (#50) and the list's own focus, which the
     /// arrow keys need. See `ActionItemsKeyboardContext`.
@@ -134,6 +135,7 @@ struct ActionItemsView: View {
                                  Self.writesEnabled(envCheck.result, displayed: displayedDate, today: now()))
             }
         }
+        .environment(\.actionItemDayFile, currentDayFile)
         // The page slot's key holder, outside the page and its `.id(top)` (a modifier after `.id` is rebuilt
         // with the page): when a page replaces another it holds the keys until the new page takes them a
         // turn later, and an Esc in that turn goes Back (`stackChanged`).
@@ -331,6 +333,11 @@ struct ActionItemsView: View {
         }
     }
 
+    private var currentDayFile: String? {
+        guard case .loaded(let document) = docService.state else { return nil }
+        return BoardWriter.relativePath(of: document.sourceURL, in: scoutDirectory)
+    }
+
     // MARK: - Header
 
     private var header: some View {
@@ -498,7 +505,7 @@ struct ActionItemsView: View {
                     // A comment sent or cancelled takes its editor (and the
                     // focus) away: hand the keys back to the list unless
                     // another field took them.
-                    if commentEditorFocused, !focused, !searchFocused { listFocused = true }
+                    if commentEditorFocused, !focused, !searchFocused, !askFieldFocused { listFocused = true }
                     commentEditorFocused = focused
                 }
                 // The list takes keyboard focus (a click on a row, or opening
@@ -572,7 +579,8 @@ struct ActionItemsView: View {
             ringID: keyboardCursorVisible
                 ? KeyboardListNavigation.ringed(cursorTaskID, in: navigableRows.map(\.id)) : nil,
             // Under a page the list's cursor row keeps its Done, but not ⌘↵: that is the page's comment box's.
-            commitKeyFree: stack.top == nil && rowAgentID == nil && !commentEditorFocused && !searchFocused,
+            commitKeyFree: stack.top == nil && rowAgentID == nil && !commentEditorFocused
+                && !searchFocused && !askFieldFocused,
             openRequest: openRequest,
             focusCard: StableAction { id in
                 keyboardCursorVisible = false

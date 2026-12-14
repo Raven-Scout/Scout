@@ -75,6 +75,8 @@ struct BriefingNotePage: View {
         } bar: {
             EmptyView()
         }
+        .preference(key: AskContextPreference.self,
+                    value: openPath.map { .note(title: BriefingBreadcrumb.noteName(target), path: $0) })
         .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
         .onAppear { if loadsIndex { knowledgeBase.load() } }
         .task(id: readKey) {

@@ -35,6 +35,14 @@ struct MainWindowView: View {
         max(0, bar - inherited)
     }
 
+    private var showsSetup: Bool {
+        Self.showsOnboarding(gatesTabs: appState.engineGatesTabs, onboardingActive: appState.onboarding != nil)
+    }
+
+    private var statusClearance: CGFloat {
+        Self.statusBarClearance(bar: statusBarHeight, inherited: inheritedBottomInset)
+    }
+
     var body: some View {
         // The NavigationSplitView must be the root view of the window — not
         // wrapped in a VStack. On macOS 26, embedding it in an intermediate
@@ -57,8 +65,7 @@ struct MainWindowView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
         } detail: {
             Group {
-                if Self.showsOnboarding(gatesTabs: appState.engineGatesTabs,
-                                        onboardingActive: appState.onboarding != nil) {
+                if showsSetup {
                     if let onboarding = appState.onboarding {
                         // Identity per flow, so a new flow's `.task` runs `start()`.
                         OnboardingView(model: onboarding).id(ObjectIdentifier(onboarding))
@@ -69,6 +76,9 @@ struct MainWindowView: View {
                     }
                 } else {
                     detail
+                        .modifier(AskBar(scoutDirectory: appState.scoutDirectory))
+                        // Keep the entire Ask group, including its background, above the status strip.
+                        .padding(.bottom, statusClearance)
                 }
             }
             // Every page, onboarding included: a new version is worth
@@ -79,8 +89,8 @@ struct MainWindowView: View {
             // The status bar is the split view's bottom inset, but the detail column is hosted in its own
             // view and is not told (its bottom safe area reads 0 on macOS 26): a page's pinned bar ended under
             // the strip at the minimum window. So the column clears it itself, by whatever the inset it
-            // inherits leaves uncovered. Scroll views still scroll under the strip, their ends above it.
-            .safeAreaPadding(.bottom, Self.statusBarClearance(bar: statusBarHeight, inherited: inheritedBottomInset))
+            // inherits leaves uncovered. Only setup still scrolls under the strip.
+            .safeAreaPadding(.bottom, showsSetup ? statusClearance : 0)
             .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inset in
                 inheritedBottomInset = inset
                 inheritedInsetProbe?(inset)
@@ -95,7 +105,8 @@ struct MainWindowView: View {
             .overlay(alignment: .bottomTrailing) {
                 // An overlay is outside the column's safe-area padding: it clears the status bar the same way.
                 WriteFeedbackOverlay(controller: appState.vaultUndo)
-                    .padding(.bottom, Self.statusBarClearance(bar: statusBarHeight, inherited: inheritedBottomInset))
+                    .padding(.bottom, showsSetup ? 0 : AskBar.height)
+                    .padding(.bottom, statusClearance)
             }
             .sheet(isPresented: upgradeSheetPresented) {
                 EngineUpgradeSheet(
@@ -244,6 +255,7 @@ struct MainWindowView: View {
                               openLab: { [appState] in appState.requestedSidebar = .lab })
                 .environmentObject(appState.knowledgeBaseService)
                 .environmentObject(appState.knowledgeBaseWriterBox)
+                .modifier(KnowledgeBaseAskContext(service: appState.knowledgeBaseService))
         }
     }
 }

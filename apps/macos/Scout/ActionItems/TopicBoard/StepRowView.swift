@@ -11,6 +11,7 @@ struct StepRowView: View {
 
     @AppStorage("topicBoard.open") private var openRaw: String = ""
     @State private var asking = false
+    @Environment(\.actionItemDayFile) private var dayFile
 
     private var task: ActionTask { step.item.task }
     private var rootSession: String? { topic?.meta?.session }
@@ -23,12 +24,11 @@ struct StepRowView: View {
         return step.item.task.fields.action
     }
 
-    private func prompt() -> String {
-        BoardPrompt.step(
-            step.item,
-            topic: topic?.title,
-            contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory)
-        )
+    private func prompt(usesReferences: Bool = true) async -> String {
+        let note = await TaskContextNote.launchContext(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
+                                                       usesReferences: usesReferences)
+        return BoardPrompt.step(step.item, topic: topic?.title, contextNote: note.body, dayFile: dayFile,
+                                usesReferences: usesReferences, hasContextNote: note.exists)
     }
 
     static func expansionKey(_ key: String) -> String { "step:\(key)" }
@@ -53,7 +53,7 @@ struct StepRowView: View {
             }
             if asking {
                 PromptBox(
-                    context: prompt,
+                    context: { await prompt() },
                     session: task.fields.session,
                     scoutDirectory: scoutDirectory,
                     isOpen: $asking
@@ -63,7 +63,8 @@ struct StepRowView: View {
                 StepDetailView(
                     task: task,
                     rootSession: rootSession,
-                    prompt: prompt,
+                    prompt: { await prompt() },
+                    fullContext: { await prompt(usesReferences: false) },
                     scoutDirectory: scoutDirectory
                 )
                 if !step.nested.isEmpty {

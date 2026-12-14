@@ -3,7 +3,7 @@ import SwiftUI
 /// A prompt editor under a board row, or the floating Daily Briefing row agent bar. Enter sends and
 /// Escape cancels. Board editors show confirmation before closing; the row bar closes on Start.
 struct PromptBox: View {
-    let context: () -> String
+    let context: @MainActor () async -> String
     let session: String?
     let scoutDirectory: URL
     @Binding var isOpen: Bool
@@ -19,6 +19,8 @@ struct PromptBox: View {
     var onFailure: ((String) -> Void)? = nil
     /// Only the list overlay opts in; tagged standalone editors retain their original behaviour.
     var isFloatingRowBar = false
+    /// Chat and Cowork need content rather than references to files they cannot read.
+    var fullContext: (@MainActor () async -> String)? = nil
 
     /// The original app's primary launch: a new Claude Code session in Claude Desktop.
     @AppStorage("briefingAgentLauncher") private var launcher = "code"
@@ -124,37 +126,8 @@ struct PromptBox: View {
         .preference(key: CommentEditorFocusedKey.self, value: !isFloatingRowBar && focused)
     }
 
-    private var launcherLabel: String {
-        switch launcher {
-        case "session": "This action item's session"
-        case "cli": "Claude Code in a terminal"
-        case "chat": "Claude Desktop - new Chat"
-        case "cowork": "Claude Desktop - new Cowork task"
-        default: "Claude Desktop - new Claude Code session"
-        }
-    }
-
     private var launcherPicker: some View {
-        // Size the native picker by its selected label, rather than its longest menu entry.
-        Text(launcherLabel)
-            .padding(.horizontal, 18)
-            .frame(height: DS.fieldHeight)
-            .hidden()
-            .accessibilityHidden(true)
-            .overlay {
-                Picker("Where to start the session", selection: $launcher) {
-                    Text("Claude Desktop - new Claude Code session").tag("code")
-                    Text("This action item's session").tag("session")
-                    Text("Claude Code in a terminal").tag("cli")
-                    Text("Claude Desktop - new Chat").tag("chat")
-                    Text("Claude Desktop - new Cowork task").tag("cowork")
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity)
-            }
-            .font(DS.font(.label, weight: .medium))
-            .fixedSize()
+        AgentLauncherPicker(selection: $launcher, offersSession: true)
     }
 
     @ViewBuilder
@@ -174,11 +147,7 @@ struct PromptBox: View {
 
     private var taggedField: some View {
         TextField("What should the agent do? Leave empty to just open the item.", text: $draft)
-            .textFieldStyle(.plain)
-            .focused($focused)
-            .dsFont(.headline, .serif)
-            .foregroundStyle(DS.Ink.p1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .dsField(focus: $focused, inline: true)
             .layoutPriority(1)
     }
 
@@ -196,24 +165,22 @@ struct PromptBox: View {
             terminal: CLITerminal(rawValue: cliTerminal) ?? .auto,
             customCommand: customLaunchCommand
         )
-        let prompt = text.isEmpty ? context() : BoardPromptSender.prompt(note: text, context: context())
+        // The board and page editors have no picker and always use the session route.
+        let destination = AgentLauncher(tag == nil ? "session" : launcher, directory: scoutDirectory, cli: cli)
+        let makeContext = destination.usesReferences ? context : (fullContext ?? context)
+        let sender = promptSender ?? BoardPromptSender.send
         sending = true
         if isFloatingRowBar { isOpen = false }
         Task {
             defer { sending = false }
             do {
-                if tag == nil || launcher == "session" {
-                    note = try await (promptSender ?? BoardPromptSender.send)(prompt, session, scoutDirectory, cli)
-                } else {
-                    let target: ClaudeLauncher.Target
-                    switch launcher {
-                    case "cli": target = .cli(cwd: scoutDirectory, config: cli)
-                    case "chat": target = .claudeDesktop(.chat)
-                    case "cowork": target = .claudeDesktop(.cowork(folder: scoutDirectory))
-                    default: target = .claudeDesktop(.code(folder: scoutDirectory))
-                    }
+                let content = await makeContext()
+                let prompt = text.isEmpty ? content : BoardPromptSender.prompt(note: text, context: content)
+                if let target = destination.target {
                     try await ClaudeLauncher.launch(target: target, prompt: prompt)
                     note = "Sent to Claude"
+                } else {
+                    note = try await sender(prompt, session, scoutDirectory, cli)
                 }
                 failure = nil
                 // Directly, as `cancel()` does: with the note shown the field is gone, and its `onChange`

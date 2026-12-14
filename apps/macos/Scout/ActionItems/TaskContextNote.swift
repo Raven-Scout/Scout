@@ -25,9 +25,19 @@ nonisolated enum TaskContextNote {
     static func url(for tag: String, scoutDirectory: URL) -> URL? {
         guard isValidTag(tag) else { return nil }
         return scoutDirectory
-            .appendingPathComponent("action-items", isDirectory: true)
-            .appendingPathComponent("context", isDirectory: true)
+            .appendingPathComponent(VaultLayout.contextNotesDir, isDirectory: true)
             .appendingPathComponent("\(tag).md", isDirectory: false)
+    }
+
+    /// Read at launch time off the main actor. An empty note is still a valid reference.
+    static func launchContext(tag: String?, scoutDirectory: URL,
+                              usesReferences: Bool) async -> (body: String?, exists: Bool) {
+        guard let tag, let url = url(for: tag, scoutDirectory: scoutDirectory) else { return (nil, false) }
+        return await Task.detached(priority: .userInitiated) { () -> (String?, Bool) in
+            if usesReferences { return (nil, FileManager.default.fileExists(atPath: url.path)) }
+            let body = load(tag: tag, scoutDirectory: scoutDirectory)
+            return (body, body != nil)
+        }.value
     }
 
     /// A context note read once: where it lives, its body without frontmatter, and its dates.

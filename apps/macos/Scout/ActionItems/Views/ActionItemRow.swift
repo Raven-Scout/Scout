@@ -128,6 +128,7 @@ struct ActionItemRow: View {
     /// VoiceOver opened a row that was neither hovered nor the keyboard cursor.
     @State private var returningAgentFocus = false
     @State private var showingSnooze = false
+    @Environment(\.actionItemDayFile) private var dayFile
     @State private var inlineError: String?
     @State private var didCopy = false
     @State private var copyReset: Task<Void, Never>?
@@ -463,7 +464,7 @@ struct ActionItemRow: View {
                     .anchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchor in
                         [task.id: RowAgentAnchor(bounds: anchor, task: task, kind: effectiveKind,
                                                 scoutDirectory: scoutDirectory,
-                                                onFailure: { inlineError = $0 })]
+                                                onFailure: { inlineError = $0 }, dayFile: dayFile)]
                     }
             }
         }

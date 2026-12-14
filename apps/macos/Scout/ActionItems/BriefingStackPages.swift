@@ -35,15 +35,23 @@ struct BriefingStackPages {
     /// for its Status.
     func meetingPage(_ ref: MeetingRef, route: BriefingRoute, today: String, crumbs: [BriefingBreadcrumb.Crumb],
                      railRows: [MeetingRow]) -> some View {
-        MeetingPage(ref: ref, pageID: stack.wrappedValue.topID ?? 0, editors: editors,
-                    scoutDirectory: scoutDirectory, today: today, crumbs: crumbs, railRows: railRows,
-                    onBack: { stack.wrappedValue.back() }, onCrumb: crumb, openNote: openNote,
-                    openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
-                    onFound: { [stack] path in
-                        // Its file appeared: the page moves onto the file's path, keeping its id and drafts.
-                        guard let depth = stack.wrappedValue.path.firstIndex(of: route) else { return }
-                        stack.wrappedValue.renormalise(meetingAt: depth, to: path)
-                    })
+        let pageID = stack.wrappedValue.topID ?? 0
+        return MeetingPage(ref: ref, pageID: pageID, editors: editors,
+                           scoutDirectory: scoutDirectory, today: today, crumbs: crumbs, railRows: railRows,
+                           onBack: { stack.wrappedValue.back() }, onCrumb: crumb, openNote: openNote,
+                           openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
+                           onFound: { [stack] path in
+                               // Its file appeared: the page moves onto the file's path, keeping its id and drafts.
+                               guard let depth = stack.wrappedValue.path.firstIndex(of: route) else { return }
+                               stack.wrappedValue.renormalise(meetingAt: depth, to: path)
+                           })
+            // Resolve the title only for a reader of the preference. The stack that owns the
+            // catalog load must not observe another editor property on behalf of Ask.
+            .transformPreference(AskContextPreference.self) { [editors] context in
+                guard ref.isResolved else { return }
+                let title = editors.editor(for: pageID)?.file.title ?? ref.name
+                context = .meeting(title: title, path: ref.target)
+            }
     }
 
     /// The read-only note page for `target`.

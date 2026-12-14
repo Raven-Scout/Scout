@@ -31,10 +31,27 @@ final class DSFocusSinkView: NSView {
     }
 }
 
+/// A sibling field can return the keys to the visible page's existing focus container.
+@MainActor
+final class DSFocusReturn {
+    weak var sink: NSView?
+    weak var previous: NSView?
+}
+
+extension EnvironmentValues {
+    @Entry var dsFocusReturn: DSFocusReturn? = nil
+}
+
 /// `DSFocusSinkView` in SwiftUI. Only `dsFocusContainer` uses it.
 struct DSFocusSink: NSViewRepresentable {
     func makeNSView(context: Context) -> DSFocusSinkView { DSFocusSinkView() }
-    func updateNSView(_ view: DSFocusSinkView, context: Context) {}
+
+    func updateNSView(_ view: DSFocusSinkView, context: Context) {
+        guard let focusReturn = context.environment.dsFocusReturn else { return }
+        // A list under a pushed page stays mounted but disabled.
+        if context.environment.isEnabled { focusReturn.sink = view }
+        else if focusReturn.sink === view { focusReturn.sink = nil }
+    }
 }
 
 extension View {

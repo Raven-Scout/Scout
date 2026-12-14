@@ -12,7 +12,8 @@ struct StepDetailView: View {
     let task: ActionTask
     let rootSession: String?
     /// The board's prompt for this step, the same one the inline box sends.
-    let prompt: () -> String
+    let prompt: @MainActor () async -> String
+    var fullContext: (@MainActor () async -> String)? = nil
     let scoutDirectory: URL
 
     @State private var launchError: String?
@@ -47,10 +48,11 @@ struct StepDetailView: View {
                 }
                 Spacer(minLength: 0)
                 LaunchClaudeMenu(
-                    prompt: prompt,
+                    prompt: fullContext ?? prompt,
                     scoutDirectory: scoutDirectory,
                     style: .split,
                     session: task.fields.session,
+                    referencePrompt: prompt,
                     launchError: $launchError
                 )
             }

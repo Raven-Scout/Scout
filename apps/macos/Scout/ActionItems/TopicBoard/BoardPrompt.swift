@@ -3,8 +3,10 @@ import Foundation
 /// Ask-Claude prompts for the topic board: the item's own context plus where
 /// it sits on the board — its topic, its state and what it waits on.
 enum BoardPrompt {
-    static func step(_ item: BoardItem, topic: String?, contextNote: String? = nil) -> String {
-        var out = ClaudeLauncher.prompt(for: item.task, contextNote: contextNote)
+    static func step(_ item: BoardItem, topic: String?, contextNote: String? = nil,
+                     dayFile: String? = nil, usesReferences: Bool = true, hasContextNote: Bool? = nil) -> String {
+        var out = ClaudeLauncher.launchPrompt(for: item.task, dayFile: dayFile, contextNote: contextNote,
+                                              usesReferences: usesReferences, hasContextNote: hasContextNote)
         out += "\n\nOn the board:\n" + boardLines(item, topic: topic).joined(separator: "\n")
         return out
     }
@@ -12,8 +14,10 @@ enum BoardPrompt {
     /// What Claude is told when the reader types a note under an item's card
     /// in the List: the item's own context plus where it stands and what it
     /// waits on.
-    static func step(_ task: ActionTask, state: BoardState, contextNote: String? = nil) -> String {
-        var out = ClaudeLauncher.prompt(for: task, contextNote: contextNote)
+    static func step(_ task: ActionTask, state: BoardState, contextNote: String? = nil,
+                     dayFile: String? = nil, usesReferences: Bool = true, hasContextNote: Bool? = nil) -> String {
+        var out = ClaudeLauncher.launchPrompt(for: task, dayFile: dayFile, contextNote: contextNote,
+                                              usesReferences: usesReferences, hasContextNote: hasContextNote)
         out += "\n\nWhere it stands:\n" + standingLines(task, state: state).joined(separator: "\n")
         return out
     }

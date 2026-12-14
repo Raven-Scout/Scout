@@ -1,0 +1,1 @@
+- Claude Code launches and resumed sessions now point to the tagged action item and its context note. Copy, Chat and Cowork still include the full content.

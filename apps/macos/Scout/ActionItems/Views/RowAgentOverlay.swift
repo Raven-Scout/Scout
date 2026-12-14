@@ -18,6 +18,7 @@ struct RowAgentAnchor {
     let kind: ActionSection.Kind
     let scoutDirectory: URL
     let onFailure: (String) -> Void
+    var dayFile: String? = nil
 }
 
 struct RowAgentAnchorKey: PreferenceKey {
@@ -57,10 +58,14 @@ struct RowAgentOverlay: View {
             if !open, activeID == id { activeID = nil }
         })
         return PromptBox(context: {
-            TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory)
+            await TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory,
+                                               dayFile: row.dayFile)
         }, session: row.task.fields.session, scoutDirectory: row.scoutDirectory,
            isOpen: open, leadingInset: 0, tag: row.task.shortPrefix, onFailure: row.onFailure,
-           isFloatingRowBar: true)
+           isFloatingRowBar: true, fullContext: {
+               await TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory,
+                                                  dayFile: row.dayFile, usesReferences: false)
+           })
         .id(id)
         .onKeyPress(.escape) {
             if activeID == id { activeID = nil }

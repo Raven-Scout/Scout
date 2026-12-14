@@ -13,6 +13,8 @@ nonisolated enum AppShortcut {
     static let commit = KeyboardShortcut(.return, modifiers: .command)
     /// Find on the current page (Action Items search, find in a KB note).
     static let find = KeyboardShortcut("f", modifiers: .command)
+    /// The global Ask field in the main window.
+    static let ask = KeyboardShortcut("k", modifiers: .command)
     static let findNext = KeyboardShortcut("g", modifiers: .command)
     static let findPrevious = KeyboardShortcut("g", modifiers: [.command, .shift])
     /// Knowledge Base: search every note, from anywhere on the page.

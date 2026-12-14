@@ -45,8 +45,16 @@ struct BoardPromptTests {
 
     @Test func stepPromptAddsBoardContext() throws {
         let blocked = try #require(try board().topics.first?.steps.first?.blocked.first?.item)
-        let prompt = BoardPrompt.step(blocked, topic: "Stream reattach")
-        #expect(prompt.hasPrefix("Help me make progress on this action item:"))
+        let day = "action-items/archive/action-items-2026-07-20.md"
+        let prompt = BoardPrompt.step(blocked, topic: "Stream reattach", contextNote: "Full note", dayFile: day)
+        let reference = ClaudeLauncher.referencePrompt(for: blocked.task, dayFile: day, hasContextNote: true)
+        #expect(prompt.hasPrefix(reference + "\n\nOn the board:\n"))
+        #expect(!prompt.contains("Full note"))
+        let portable = BoardPrompt.step(blocked, topic: nil, contextNote: "Full note", usesReferences: false)
+        #expect(portable.hasPrefix(ClaudeLauncher.prompt(for: blocked.task, contextNote: "Full note")))
+        let row = BoardPrompt.step(blocked.task, state: .blocked, contextNote: "Full note", dayFile: day)
+        let typed = BoardPromptSender.prompt(note: "  Review it. ", context: row)
+        #expect(typed.hasPrefix("Review it.\n\n" + reference + "\n\nWhere it stands:\n- State: Blocked"))
         #expect(prompt.hasSuffix("""
         On the board:
         - Topic: Stream reattach

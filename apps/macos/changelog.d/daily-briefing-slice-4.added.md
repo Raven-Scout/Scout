@@ -4,3 +4,4 @@
 - Rows say "New today" or "Changed today" against the previous daily file.
 - Rows and the action item page show a due label from the action item's `due <date>`.
 - Rows and the action item page show an explicit context-note space when present, and a space filter narrows the page to one space when the day has more than one.
+- Press ⌘K on any page to ask Claude about your vault, the open action item, meeting or note.

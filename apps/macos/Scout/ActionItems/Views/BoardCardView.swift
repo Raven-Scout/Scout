@@ -15,6 +15,7 @@ struct BoardCardView: View {
     /// Opens the action item's page. `nil`: the card does not open.
     var onOpen: (() -> Void)?
 
+    @Environment(\.actionItemDayFile) private var dayFile
     @State private var launchError: String?
     @Environment(\.openKBNote) private var openKBNote
 
@@ -83,7 +84,8 @@ struct BoardCardView: View {
             }
             Spacer(minLength: 0)
             if Self.showsLaunchMenu(for: task) {
-                LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, style: .icon, launchError: $launchError)
+                LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, dayFile: dayFile,
+                                 style: .icon, launchError: $launchError)
             }
             if task.done {
                 Image(systemName: "checkmark.circle.fill")
