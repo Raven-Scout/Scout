@@ -672,8 +672,10 @@ def test_a_half_row_nobody_finishes_is_kept_as_it_is_after_a_short_wait(
     half = _old_row("late-1", 3, turns=9)[:60]
     tracker.write_text(_old_row("old-1", 0) + half, encoding="utf-8")
     monkeypatch.setattr(session_tokens, "_LATE_WAIT_S", 0.05)
-    # The wait for the writer is short and has an end. Counted, not timed: each poll sleeps at least
-    # _LOCK_POLL_S, so a wait that keeps to _LATE_WAIT_S polls at most 0.05 / 0.01 + 1 times on any machine.
+    # The wait for the writer is short and has an end. Counted, not timed: every sleep, whatever it is for, is
+    # recorded with what it asked for. Each lasts at least that long, so a wait that keeps to _LATE_WAIT_S sleeps at
+    # most 0.05 / 0.01 + 1 times and asks for no more than about 0.05 s in all, on any machine (a busy one sleeps
+    # fewer times, never more).
     polls: list[float] = []
     real_sleep = time.sleep
 
@@ -685,8 +687,8 @@ def test_a_half_row_nobody_finishes_is_kept_as_it_is_after_a_short_wait(
     _stop(_write(tmp_path / "t.jsonl", range(1)))
     monkeypatch.setattr(session_tokens.time, "sleep", real_sleep)
 
-    late = [s for s in polls if s == session_tokens._LOCK_POLL_S]
-    assert len(late) <= math.ceil(0.05 / session_tokens._LOCK_POLL_S) + 1, len(late)
+    assert len(polls) <= math.ceil(0.05 / session_tokens._LOCK_POLL_S) + 1, polls
+    assert sum(polls) <= 0.05 + 2 * session_tokens._LOCK_POLL_S, polls
     lines = tracker.read_text(encoding="utf-8").splitlines()
     assert lines.count(half) == 1 and tracker.read_bytes().endswith(b"\n")
     assert [r["session_id"] for r in _rows_tolerant(lines)] == ["old-1", "sess-a"]
