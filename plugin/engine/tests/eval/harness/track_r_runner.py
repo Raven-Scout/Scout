@@ -30,7 +30,7 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +54,14 @@ from .checks.track_r import (
     strip_backend_revealing_text,
 )
 from .claude_shim import SHIM
-from .metrics import SampleMetrics, graph_verb_calls, parse_stream, verb_uptake_rate
+from .metrics import (
+    SampleMetrics,
+    graph_context_reads,
+    graph_verb_breakdown,
+    graph_verb_calls,
+    parse_stream,
+    verb_uptake_rate,
+)
 from .runner import LoginRequired, _kill_group, _stop_runner
 from .runner_env import ENGINE, build_env
 from .track_r_golden import GoldenItem, load_golden_set, refuse_public_repo_destination
@@ -126,6 +133,29 @@ def track_r_allowed_tools(vault: Path) -> list[str]:
         f"Bash({ENGINE / '.venv' / 'bin' / 'scoutctl'} *)",
     ]
     return tools
+
+
+RELATE_MISSING = "requires the optional 'relate' extra"
+
+
+def relate_pythonpath(extra_pythonpath: str | None) -> str:
+    """``extra_pythonpath`` plus the site-packages holding ``relate``, for graph-arm sessions.
+
+    A session's ``scripts/scoutctl`` runs the installed engine, whose interpreter may not have the
+    ``relate`` extra: without this every graph verb fails and the arm silently becomes files-only.
+    """
+    import importlib.util
+
+    with _with_extra_sys_path(extra_pythonpath):
+        spec = importlib.util.find_spec("relate")
+    if spec is None or not spec.origin:
+        raise ValueError(
+            "graph arms need the 'relate' package: run the harness from an interpreter with "
+            "scout-engine[relate] installed, or pass --extra-pythonpath"
+        )
+    site = str(Path(spec.origin).resolve().parent.parent)
+    parts = [p for p in (extra_pythonpath or "").split(os.pathsep) if p]
+    return os.pathsep.join(parts if site in parts else [*parts, site])
 
 
 @contextlib.contextmanager
@@ -216,6 +246,17 @@ def extract_cited_paths(answer: str, vault: Path) -> list[str]:
     return out
 
 
+def oracle_hint(gold_paths: Sequence[str]) -> str:
+    """The Arm O prompt block: the notes that hold the answer, named up front (a retrieval ceiling)."""
+    if not gold_paths:
+        return ""
+    listed = "\n".join(f"- `{p}`" for p in gold_paths)
+    return (
+        "\n\nThe notes that hold what you need are listed below. Read them with "
+        f"`scripts/scoutctl kb read <path>` first:\n{listed}"
+    )
+
+
 def build_track_r_prompt(item: GoldenItem, arm: ArmSpec) -> str:
     """Construct the read-only Track R Q&A prompt for ``item`` under ``arm``."""
     base_kb = (
@@ -225,6 +266,7 @@ def build_track_r_prompt(item: GoldenItem, arm: ArmSpec) -> str:
         '`scripts/scoutctl kb name-lookup "<name>"`.'
     )
     overlay = f"\n\n{arm.brain_overlay.strip()}" if arm.brain_overlay else ""
+    overlay += oracle_hint(item.gold_paths) if arm.oracle else ""
     return (
         "You are answering a read-only Track R evaluation question from the Scout vault in your current "
         "working directory.\n"
@@ -323,6 +365,10 @@ def _install_worktree_scoutctl(wt: Path) -> None:
     wrapper.chmod(0o755)
 
 
+class ArmCDegraded(RuntimeError):
+    """Arm C's precomputed graph context came from the files fallback, so the arm would not test the graph."""
+
+
 def _build_offline_session_contexts(
     wt: Path,
     *,
@@ -330,6 +376,7 @@ def _build_offline_session_contexts(
     need_relate: bool,
     need_arm_c: bool,
     as_of_sha: str,
+    query_hint: str | None = None,
 ) -> tuple[str, str]:
     full = reader in FULL_READERS
     labels = visibility_map(wt, reader, ["knowledge-base/**"], who="track-r-runner")
@@ -356,16 +403,21 @@ def _build_offline_session_contexts(
 
     from scout.kb.backend import open_backend
 
-    rel_backend = open_backend(wt, reader, kind="relate", graph=graph)
-    g_ctx = session_context_kb.graph_context(
-        wt,
-        labels,
-        full=full,
-        reader=reader,
-        query_hint=items_txt[:400],
-        backend=rel_backend,
-        graph=graph,
-    )
+    # One open connection for the whole precompute: reopening the snapshot per query costs ~0.4 s x ~160 queries.
+    with open_backend(wt, reader, kind="relate", graph=graph) as rel_backend:
+        g_ctx = session_context_kb.graph_context(
+            wt,
+            labels,
+            full=full,
+            reader=reader,
+            query_hint=(query_hint or items_txt)[:400],
+            backend=rel_backend,
+            graph=graph,
+        )
+    if g_ctx.get("degraded_from") or g_ctx.get("backend") not in (None, "relate"):
+        raise ArmCDegraded(
+            f"arm C graph context fell back to {g_ctx.get('backend')!r} ({g_ctx.get('fallback_reason') or 'no reason'})"
+        )
     arm_c_payload = session_context_kb.fit_budget({**common, "graph_context": g_ctx})
     arm_c_json = json.dumps(arm_c_payload, indent=2, ensure_ascii=False) + "\n"
     return base_json, arm_c_json
@@ -380,6 +432,8 @@ def _prepare_worktree(
     reader: str,
     need_relate: bool,
     need_arm_c: bool,
+    mutate: Callable[[Path], None] | None = None,
+    query_hint: str | None = None,
 ) -> _PreparedWorktree:
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     is_git_wt = False
@@ -405,6 +459,9 @@ def _prepare_worktree(
         cand = (dest / rel_excl).resolve()
         if cand.is_relative_to(dest.resolve()) and cand.is_file():
             cand.unlink()
+    if mutate is not None:
+        # Applied before any snapshot or session context is built, so every arm sees the same vault.
+        mutate(dest)
 
     _install_worktree_scoutctl(dest)
     (dest / ".scout-cache").mkdir(mode=0o700, exist_ok=True)
@@ -420,6 +477,7 @@ def _prepare_worktree(
         need_relate=need_relate,
         need_arm_c=need_arm_c,
         as_of_sha=as_of_sha,
+        query_hint=query_hint,
     )
     return _PreparedWorktree(
         path=dest,
@@ -470,6 +528,35 @@ def _run_one_qa_session(
     reader: str,
     extra_pythonpath: str | None,
 ) -> tuple[str, list[str], SampleMetrics | None, dict[str, Any] | None]:
+    return run_eval_session(
+        f"track-r-{item.id}-{arm.id}",
+        build_track_r_prompt(item, arm),
+        arm,
+        prep=prep,
+        sample_dir=sample_dir,
+        real_claude=real_claude,
+        model=model,
+        budget=budget,
+        timeout_s=timeout_s,
+        reader=reader,
+        extra_pythonpath=extra_pythonpath,
+    )
+
+
+def run_eval_session(
+    name: str,
+    prompt: str,
+    arm: ArmSpec,
+    *,
+    prep: _PreparedWorktree,
+    sample_dir: Path,
+    real_claude: str,
+    model: str,
+    budget: str,
+    timeout_s: int,
+    reader: str,
+    extra_pythonpath: str | None,
+) -> tuple[str, list[str], SampleMetrics | None, dict[str, Any] | None]:
     _stage_arm_on_worktree(prep, arm)
     sample_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(sample_dir, 0o700)
@@ -504,7 +591,6 @@ def _run_one_qa_session(
         SCOUT_KB_GRAPH_CONTEXT="1" if arm.precompute_graph_context else "0",
         SCOUT_EVAL_EXTRA_ALLOW_WRITE=os.pathsep.join([str(wt / ".scout-cache"), str(wt / ".scout-logs")]),
     )
-    prompt = build_track_r_prompt(item, arm)
     safe_write.atomic_write_text(sample_dir / "prompt.txt", prompt, mode=0o600)
 
     timed_out = False
@@ -514,7 +600,7 @@ def _run_one_qa_session(
             [
                 str(SHIM),
                 "--name",
-                f"track-r-{item.id}-{arm.id}",
+                name,
                 "--max-budget-usd",
                 budget,
                 "-p",
@@ -557,6 +643,9 @@ def _run_one_qa_session(
         aborted = {"reason": metrics.result_subtype, "budget_usd": budget}
     if aborted is None and metrics is not None and metrics.api_error is not None:
         aborted = {"reason": "api_error", "detail": metrics.api_error[:200], "api_retries": metrics.api_retries}
+    if aborted is None and arm.backend_kind == "relate" and any(RELATE_MISSING in ln for ln in stream_lines):
+        # The arm's graph verbs never ran: scoring it would credit a files-only session to the graph.
+        aborted = {"reason": "relate_missing", "detail": "the session's engine could not import relate"}
 
     answer = ""
     for line in reversed(stream_lines):
@@ -653,6 +742,8 @@ def run_track_r(
 
     need_relate = any(a.backend_kind == "relate" for a in arm_specs)
     need_arm_c = any(a.precompute_graph_context for a in arm_specs)
+    if need_relate:
+        extra_pythonpath = relate_pythonpath(extra_pythonpath)
     worktrees: dict[tuple[str, tuple[str, ...]], _PreparedWorktree] = {}
     rows_by_arm: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
     dolphin_results: list[dict[str, Any]] = []
@@ -733,6 +824,8 @@ def run_track_r(
                         **grade,
                         "tool_calls": metrics.tool_call_count if metrics is not None else 0,
                         "graph_verb_calls": graph_verb_calls(calls),
+                        "graph_verb_breakdown": graph_verb_breakdown(calls),
+                        "graph_context_reads": graph_context_reads(calls),
                         "verb_uptake": verb_uptake_rate([calls]) if calls else 0.0,
                         "input_tokens": metrics.input_tokens if metrics is not None else 0,
                         "output_tokens": metrics.output_tokens if metrics is not None else 0,

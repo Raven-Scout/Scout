@@ -16,6 +16,10 @@
 # committed "Before the lab" section instead. And the lock every lab write takes: empty, this host's.
 .scout-state/lab-migration.json
 .scout-state/lab.lock
+# The run queue (scoutctl run-queue): runs waiting for this host's session lock. Never committed: a run's
+# commit or the integrity check's restore would put back an entry the tick already started.
+.scout-state/run-queue.json
+.scout-state/run-queue.lock
 .obsidian/
 .DS_Store
 __pycache__/

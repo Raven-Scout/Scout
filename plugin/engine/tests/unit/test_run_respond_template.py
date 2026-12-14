@@ -68,9 +68,7 @@ def test_run_respond_takes_the_shared_session_lock_before_claude() -> None:
     assert 'LOCK_FILE="$LOG_DIR/.scout-session.lock"' in text
     assert 'LOCK_LIB="$SCOUT_DIR/scripts/scout-lock.sh"' in text
     assert '\n. "$LOCK_LIB"\n' in text
-    acquire = text.index(
-        "if ! scout_step lock scout_lock_acquire; then\n    scout_record_skip skipped_lock\n    exit 0\nfi\n"
-    )
+    acquire = text.index("if ! scout_step lock scout_lock_acquire; then\n    scout_lock_lost\n    exit 0\nfi\n")
     assert text.index('. "$LOCK_LIB"') < acquire < text.index(CLAUDE_LAUNCH)
 
 
