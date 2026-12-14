@@ -159,6 +159,21 @@ def test_lock_busy_at_the_vault_step_defers(tmp_path):
     assert "doctor" not in world.keys()
 
 
+def test_a_deferred_vault_step_is_retried_not_counted(tmp_path):
+    """The next release's engine answers "the vault can't change yet" with `deferred` (its layout move waits
+    for a pending sidecar, a queued run or an older plugin): a retry, outside the failure cap, never applied."""
+    deps, world, _ = make_deps(tmp_path)
+    world.auto_result = {"action": "deferred", "mutated": False, "error": "a brain skill merge is pending"}
+    attempt = sur.run_update(deps, scheduled=True)
+    assert attempt.row.result == "deferred" and attempt.row.step == "vault" and not attempt.settled
+    assert "a brain skill merge is pending" in attempt.row.detail
+    assert "doctor" not in world.keys()
+
+
+def test_the_vault_step_says_it_reads_deferred():
+    assert sur._vault_env(Path("/v"))["SCOUT_BOOTSTRAP_DEFERRAL_OK"] == "1"
+
+
 @pytest.mark.parametrize(
     "result",
     [
