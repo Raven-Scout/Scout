@@ -1,5 +1,5 @@
-- Vault Markdown notes open read only even outside the Knowledge Base index.
-- Action item pages show a summary lede, Key facts and a dated timeline with all entries visible and separate carried detail initially collapsed.
+- Any Markdown note in the vault opens as a read-only page, including context notes that are not in the Knowledge Base index.
+- The action item page opens with a one-paragraph summary, then Key facts and a dated timeline of what Scout found. Older detail carried over from earlier notes starts folded.
 - The Daily Briefing header says which run last updated the day and when.
 - Rows say "New today" or "Changed today" against the previous daily file.
 - Rows and the action item page show a due label from the action item's `due <date>`.
