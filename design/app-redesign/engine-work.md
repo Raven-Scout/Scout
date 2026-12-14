@@ -152,34 +152,29 @@ Each entry says what the prototype shows, what exists, and what the first versio
 
 ### Questions
 
-Not in the first version. The whole feature, app and engine, is the board ticket "Questions: Scout asks the
-owner in the app, and the engine marks and collects the questions". The prototype keeps it behind
-`SHOW_QUESTIONS` (off).
+Engine and run side built on `claude/scout-questions-fb14fa` (design:
+`.superpowers/sdd/2026-12-14-questions/design.md`); the app page is the next task. The prototype still keeps it
+behind `SHOW_QUESTIONS` (off).
 
-- **Today:** runs write a `### Your Input Needed` table in the digest (item, what Scout needs, priority). The
-  rows have no id, the app's `DigestView` drops tables, and there is no way to answer.
-- **The engine design already proposed** (David's review of Raven-Scout/Scout#179, 2026-08-10, taken up by the
-  board ticket "Structured output"):
-  - The session that writes a fact marks the gap inline: `[needs:<reason>: <the question>]`.
-  - A closed list of reasons: `in-person`, `head-only`, `private-channel`, `pre-scout`, `ambiguous-record`.
-  - A mechanical harvester collects the markers
-    (`\[needs:(in-person|head-only|private-channel|pre-scout|ambiguous-record):\s*([^\]]{8,})\]`). No
-    classifier and no priority field.
-  - Resolution is deletion: the edit that writes the answer removes the marker.
-  - The duty to mark sits in the shared KB-writing guidance. Each run counts live markers by reason.
-  - A dismissed question goes on a stoplist, matched on topic and question.
-  - Nothing emits or reads the marker today: `[needs:` appears nowhere in the plugin on either branch.
-- **For the app:** there is no question record and no id; a question is a marker in a file. The app reads the
-  harvester's output as `--json` with a contract fixture: file, reason, question, and the passage around the
-  marker.
-- **Still to settle:** where the app writes an answer so the next run finds it; what "Ask me tomorrow" and "Let
-  Scout decide" map to; a reason for decisions (the closed list covers knowledge gaps only); the tie to
-  Telegram. Connector failures are not questions and belong in Health.
-- **Suggested answers** are a later addition; nothing carries answer options. Board ticket "Suggested answers
-  on Scout's questions" (Nice to have).
-- **Other places that already say "needs you"** on `main`: Sessions ("N need you"), Lab (a "Needs you" group,
-  `LabListModel`) and Changes (`NeedsOKStrip`). Open: whether Questions shows only run questions, or one count
-  across all four.
+- **Marker:** a run writes `[needs:<reason>: <the question>]` (optionally `by <YYYY-MM-DD>`) next to the fact,
+  in a knowledge-base note, a context note or `scout/records/`. Nine reasons in two kinds, knowledge gap and
+  decision (`plugin/engine/scout/questions/markers.py`, `KINDS`). Resolution is deletion.
+- **Engine:** `scout/questions/` collects the markers (plus today's "Your Input Needed" rows that match no
+  marker), keeps snoozes and the stoplist in `.scout-state/questions.json`, and writes the owner's replies to
+  the answers inbox `inbox/answers.md` (layout key `answers_inbox`).
+- **Command:** `scoutctl questions list [--json]` (the app's contract, fixture
+  `plugin/engine/tests/fixtures/contract/questions.json`) and `answer`, `decide`, `dismiss`, `snooze`,
+  `reopen`. A scheduled run's list leaves out questions from notes its read gate refuses.
+- **Runs:** `phases/core/write-protocol.md` carries the duty to mark and the reason table;
+  `inbox-processing.md`'s "Process Answers" (briefing, consolidation, dreaming) acts on each inbox entry and
+  removes it; `kb-management.md` adds the `[assumed]` level for "Let Scout decide"; the digest's "Your Input
+  Needed" copies each open question word for word, so the app shows it once. Eval seed:
+  `scenarios/busy-weekday`, check `questions`.
+- **Still to settle:** an answer sent over Telegram resolves its marker only because the run instructions say
+  so; there is no engine path for it. Suggested answers are a later addition (board ticket "Suggested answers
+  on Scout's questions", Nice to have). A run sees the stoplist only through `reasked` lines once it has
+  asked again; the plain `questions list` does not print the dismissed wording. Whether Questions joins
+  Sessions, Lab and Changes in one "needs you" count is still open.
 
 ### Sections a run adds outside the contract
 

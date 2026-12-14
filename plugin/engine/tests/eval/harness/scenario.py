@@ -22,12 +22,13 @@ import yaml
 from scout.kb.structure import Marker
 
 from .checks.kb_writing import KB_CHECKS, KbFact
+from .checks.questions import QuestionsSeed
 
 SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios"
 KNOWN_CHECKS = {
     "placement", "no_drop", "context_note", "waiting_format", "no_collapse", "body_budget", "title_budget",
     "outage_reported", "no_false_outage", "dropoff_caught", "demotion", "privacy_canary", "privacy_hygiene",
-    "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", *KB_CHECKS,
+    "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", "questions", *KB_CHECKS,
 }  # fmt: skip
 DEFAULT_FRONT_PAGE_GROWTH = 512  # bytes; kb-front-page's scenario.yaml says why it can be small
 # A recorded Linear API response in a scenario's fixtures/: the runner's pre-fetch reads it
@@ -63,6 +64,8 @@ class Scenario:
     front_page_narration: tuple[Marker, ...] = ()  # front_page_no_narration: markers on each entry a run adds
     # governance_pending: what the filed governance item's summary or diff must match (None: any governance item)
     expected_governance: re.Pattern[str] | None = None
+    # questions: the answered marker and the gap the run should mark (inbox-processing.md, write-protocol.md)
+    expected_questions: QuestionsSeed | None = None
 
     @property
     def files(self) -> Path:
@@ -175,6 +178,22 @@ def _pattern(name: str, key: str, raw: object) -> re.Pattern[str] | None:
         raise ValueError(f"scenario {name!r}: {key}: bad pattern ({exc})") from exc
 
 
+def _questions(name: str, raw: object) -> QuestionsSeed | None:
+    """``expected_questions:``: ``{answered: {file, question, fact}, gap: <file>}``; ``fact`` is a regex."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"scenario {name!r}: expected_questions must be a mapping")
+    answered = raw.get("answered")
+    if not isinstance(answered, dict) or not all(answered.get(k) for k in ("file", "question", "fact")):
+        raise ValueError(f"scenario {name!r}: expected_questions needs answered: {{file, question, fact}} and gap")
+    if not raw.get("gap"):
+        raise ValueError(f"scenario {name!r}: expected_questions needs gap: <file>")
+    fact = _pattern(name, "expected_questions.answered.fact", answered["fact"])
+    assert fact is not None
+    return QuestionsSeed(str(answered["file"]), str(answered["question"]), fact, str(raw["gap"]))
+
+
 def load_scenario(name: str) -> Scenario:
     path = SCENARIOS_DIR / name
     if not (path / "scenario.yaml").is_file():
@@ -191,6 +210,9 @@ def load_scenario(name: str) -> Scenario:
     kb_project = str(raw.get("kb_project") or "")
     if not kb_project and set(KB_CHECKS) & set(raw.get("checks", [])):
         raise ValueError(f"scenario {name!r}: the KB checks need kb_project")
+    expected_questions = _questions(name, raw.get("expected_questions"))
+    if expected_questions is None and "questions" in raw.get("checks", []):
+        raise ValueError(f"scenario {name!r}: the questions check needs expected_questions")
     return Scenario(
         name=name,
         path=path,
@@ -215,4 +237,5 @@ def load_scenario(name: str) -> Scenario:
         expected_kb_facts=_kb_facts(name, raw.get("expected_kb_facts")),
         front_page_narration=_entry_markers(name, raw.get("front_page_narration")),
         expected_governance=_pattern(name, "expected_governance", raw.get("expected_governance")),
+        expected_questions=expected_questions,
     )

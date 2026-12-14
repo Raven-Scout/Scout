@@ -265,6 +265,37 @@ _Avoid_: wrap, run summary
 The footer of the daily action-items file where each run logs its counts and connector availability.
 _Avoid_: run log, digest
 
+### Questions
+
+**Question**:
+Something a run could not settle without the user: a fact only the user knows, or a choice that is theirs. The
+app's Questions page lists them, and the user answers there.
+_Avoid_: input needed, using "question" for a lab thread's open question (that is a "lab question")
+
+**Question marker**:
+The `[needs:<reason>: <question>]` text a run writes next to the fact it is about, in a knowledge-base note, a
+context note or Scout's records. The marker is the question; the edit that writes the answer deletes it.
+_Avoid_: gap marker, tag
+
+**Kind**:
+One of the two groups of questions: a knowledge gap or a decision. It follows from the reason and is never
+written.
+_Avoid_: category, type
+
+**Reason**:
+Why a question exists, from one closed list (such as `in-person` or `pick-one`); each reason belongs to one
+kind.
+_Avoid_: priority, label (the label is the reason's wording in the app)
+
+**Answers inbox**:
+The vault file where `scoutctl questions` records the user's answer, "Let Scout decide" or dismissal of a
+question, for the next run to act on and remove.
+_Avoid_: a bare "inbox" (that is the **Inbox**), answers file
+
+**Stoplist**:
+The questions the user dismissed, kept with their wording so no run asks them again in any wording.
+_Avoid_: blocklist, ignore list
+
 ### Install
 
 **Engine**:

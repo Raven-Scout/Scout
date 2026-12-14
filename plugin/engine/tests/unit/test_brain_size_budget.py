@@ -114,7 +114,12 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-12-07, merging main into de-scout-next: every kind re-pinned to the merged measure. Layout v2's longer paths
 # (above) now apply to main's Lab, Changes tab and kb-edit text too (scout/scripts/scoutctl, scout/brain/...,
 # scout/records/...), on top of each side's own growth: SKILL 49,371, DREAMING 25,133, RESEARCH 11,834, RESPOND 6,763.
-PINS = {"SKILL": 49_371, "DREAMING": 25_133, "RESEARCH": 11_834, "RESPOND": 6_763}
+# 2026-12-14, Questions: every pin raised by this change's added text only (measured before and after on the same
+# tree). write-protocol.md's question markers, the only place a run learns to ask (the syntax, the nine reasons
+# with when to use each, where markers go, checking `scoutctl questions list` first), reach every mode (+545).
+# inbox-processing.md's Process Answers (+~330), kb-management.md's `[assumed]` level and "Your Input Needed" taking
+# one row per open question add the rest: SKILL +912, DREAMING +911, RESEARCH +545, RESPOND +545.
+PINS = {"SKILL": 50_283, "DREAMING": 26_044, "RESEARCH": 12_379, "RESPOND": 7_308}
 GROWTH = 0.05
 SHRINK = 0.10
 
