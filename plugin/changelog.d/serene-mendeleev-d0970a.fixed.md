@@ -14,11 +14,13 @@
   variables. It refuses them given a word the gate can't fill in with plain words where an option may be (a
   command's output, a `read`, `printf -v` or `typeset -l` name, an array or a copy of one, `"$@"`, a `${X…}`
   modifier or zsh's `$f:t` and `$f[…]`, an unset name, or, once the command changes IFS, any unquoted
-  expansion): `rg -e "$p"`, words past `--`, a double-quoted word that starts as no option does, and a loop's own
-  variable over a folder's glob, double-quoted (`for f in docs/*.md; do grep x "$f"; done`) stay allowed, and a
-  backquote in single quotes, or escaped in double quotes, is text to the search. It refuses words xargs,
-  `gxargs`, `busybox xargs` or parallel add, unless they land past a `--` (`xargs rg PATTERN --`), and counts
-  ripgrep's `--no-config` only as an option. A variable's words are judged in order
+  expansion, or a brace list or range such as `{--pre=bash,x}`): `rg -e "$p"`, words past `--`, a double-quoted
+  word that starts as no option does, and a loop's own variable over a folder's glob, double-quoted and set by
+  nothing else in the command (`for f in docs/*.md; do grep x "$f"; done`), stay allowed, and a backquote in
+  single quotes, or escaped in double quotes, is text to the search. It refuses words xargs or parallel add,
+  unless they land past a `--` (`xargs rg PATTERN --`), and counts ripgrep's `--no-config` only as an option.
+  Both run gates now read Homebrew's `genv`, `gnice`, `gnohup`, `gtimeout`, `gstdbuf`, `gxargs` and `gtime` as
+  the prefixes they are, and `busybox` or `toybox` before an applet as that applet. A variable's words are judged in order
   (`X='--pre bash'; rg $X …` is `rg --pre bash …`). A plain decompressor (`--pre zcat`), a plain pager (`cat`,
   `less -R`) and an empty value stay allowed; `rg --pre ./script` is judged as that script's run. The hook's shell
   prefilter now hands every `man`, `less` and `more` call, a grep's `--filter`/`--pager`/`--view`/`--config`, and any

@@ -255,6 +255,33 @@ MUST_DENY = [
     "ls docs | gxargs grep x",
     "ls docs | busybox xargs grep x",
     "ls docs | /opt/homebrew/bin/gxargs rg x",
+    # review round 6: a loop variable set again in the body (zsh `${f::=…}`, an option glued to the name)
+    'for f in docs/*.md; do : ${f::=--pre=bash}; rg x "$f"; done',
+    'for f in docs/*.md; do echo ${f::=--pre=bash}; rg x "$f"; done',
+    'for f in docs/*.md; do : ${${f::=--pre=bash}}; grep x "$f"; done',
+    'for f in docs/*.md; do : ${f:=--pre=bash}; man "$f"; done',
+    'for f in docs/*.md; do : ${f::=--filter=sh:bash}; ugrep x "$f"; done',
+    'for f in docs/*.md; do printf -vf %s --pre=bash; rg x "$f"; done',
+    'for f in docs/*.md; do print -vf -- --pre=bash; rg x "$f"; done',
+    'for f in docs/*.md; do (( f = 1 )); rg x "$f"; done',
+    'for f in docs/*.md; do f=--pre=bash; rg x "$f"; done',
+    # review round 6: a brace list or range, which the shell makes into several words
+    "rg {--pre=bash,x} docs",
+    'for f in {--pre=bash,docs/a}; do rg x "$f"; done',
+    "for f in {--pre=bash,docs/a}; do rg x $f; done",
+    "ugrep {--filter=sh:bash,x} docs",
+    "man {-Pbash,ls}",
+    "less {-k./k,docs/a.md}",
+    "rg x{1..3} docs",
+    # review round 6: Homebrew's g-named prefixes and a multi-call binary run what follows
+    "cat docs/l | genv xargs rg x",
+    "gnice xargs rg x < docs/l",
+    "gtimeout 5 xargs rg x < docs/l",
+    "gstdbuf -oL xargs rg x < docs/l",
+    "genv -u X xargs rg x < docs/l",
+    "ls docs | toybox xargs rg x",
+    'busybox sh -c "rg --pre bash x docs"',
+    'gnice sh -c "rg --pre bash x docs"',
     # xargs splits its input on blanks: even NUL-ended names aren't known to start with a folder
     "find notes -name '*.md' -print0 | xargs -0 grep -l TODO",
     "git ls-files -z docs | xargs -0 rg x",
@@ -385,6 +412,17 @@ MUST_PASS = [
     "find notes -name '*.md' -print0 | xargs -0 grep -l TODO --",
     "ls docs | gxargs grep x --",
     "ls docs | busybox xargs rg -e x --",
+    # review round 6: what stays allowed beside those forms
+    'for f in docs/*.md; do echo "== $f"; grep -c x "$f"; done',
+    'for f in {docs,notes}/*.md; do rg -n TODO "$f"; done',
+    'for f in docs/{a,b}.md; do rg -n TODO "$f"; done',
+    "rg '{a,b}' docs",
+    'rg "x{2,3}" docs',
+    "rg -e 'a{2,3}' docs",
+    'X=docs; rg x "${X}"',
+    "gnice rg x docs",
+    "busybox rg x docs",
+    "cat docs/l | genv xargs rg x --",
 ]
 
 
@@ -440,6 +478,16 @@ def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest
     assert live_run._file_runner_form(["rg", "$a", "$b", "docs"], "/v", 0) == (
         f"{RUNS_FILES} (more values than are checked)"
     )
+
+
+@pytest.mark.parametrize(
+    ("word", "safe"),
+    [("{docs,notes}/*.md", True), ("{--pre=bash,docs/a}", False), ("{a..c}", False), ("{x", False)],
+)
+def test_a_leading_brace_list_is_safe_only_when_every_branch_is(word: str, safe: bool) -> None:
+    from scout.kb import live_run
+
+    assert live_run._brace_branches_safe(word) is safe
 
 
 def test_quoted_backquotes_are_text_only_in_words_that_line_up(monkeypatch: pytest.MonkeyPatch) -> None:

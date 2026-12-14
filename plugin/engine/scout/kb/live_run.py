@@ -465,8 +465,13 @@ _DETACH = {
     "daemonize", "start-stop-daemon", "systemd-run", "ssh", "mosh",
 }  # fmt: skip
 # The words that run the next one as written (scout.kb.shell_prefixes.MODIFIERS: zsh's `noglob`, `nocorrect`,
-# `-`, `builtin`, and sudo, nice, time, xargs). env, nohup and the shells are judged here on their own.
-_PREFIX = set(shell_prefixes.MODIFIERS)
+# `-`, `builtin`, and sudo, nice, time, xargs; their Homebrew `g` names; busybox and toybox before an applet).
+# env, nohup and the shells are judged here on their own.
+_PREFIX = (
+    set(shell_prefixes.MODIFIERS)
+    | {gnu for gnu, name in shell_prefixes.GNU.items() if name in shell_prefixes.MODIFIERS}  # gnice, gxargs, gtime
+    | shell_prefixes.MULTICALL  # `busybox sh -c …` runs sh
+)
 _SHELLS = set(shell_prefixes.SHELLS)
 _KEYWORDS = {"{", "!", "if", "then", "elif", "else", "do", "while", "until"}
 # An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one. The operators are
@@ -777,8 +782,8 @@ _IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
 # GNU coreutils as Homebrew names them (gcp, gmv, grm, gsed…): judged as the program they are. A copy or extract
 # program's own spellings are scout.kb.other_reads.COPY_PROGRAMS' rows.
 _GNU_NAMES = {
-    f"g{name}": name
-    for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed", "env", "nice", "nohup", "xargs", "time", "find")
+    **{f"g{name}": name for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed", "find")},
+    **shell_prefixes.GNU,  # genv, gnice, gnohup, gtimeout, gstdbuf, gxargs, gtime: the one shared table
 }
 _SED_IN_PLACE = re.compile(r"^(?:--in-place|-[A-Za-z]*i)")
 
@@ -4893,23 +4898,25 @@ def _array_copies() -> set[str]:
 
 
 def _loop_only(name: str) -> bool:
-    """Whether ``name`` is only ever a ``for`` loop's variable in this command (``for f in docs/*.md``): set by
-    nothing else (no ``f=``, ``read f``, ``printf -v f``, ``typeset -l f``), so its values are the loop's words."""
-    bare = re.compile(rf"(?<![\w$]){re.escape(name)}(?!\w)")
-    loop = re.compile(rf"(?:^|[\s;&|({{]){'(?:for|select)'}\s+{re.escape(name)}\s+in\b")
+    """Whether ``name`` is only ever one ``for`` loop's variable in this command (``for f in docs/*.md``), so its
+    values are that loop's words: past the loop's own header the name is only read (``$f``, ``${f}``), and appears
+    nowhere else, however it might be set: ``f=``, ``read f``, ``printf -vf``, ``${f::=…}``, ``(( f = … ))``, another
+    loop. Failing closed, a word or path holding it as a whole word counts too (review of #1036, round 6)."""
+    n = re.escape(name)
+    header = re.compile(rf"(?:^|(?<=[\s;&|({{]))(?:for|select)\s+{n}\s+in\b.*?(?:;|\n)\s*do\b", re.S)
     texts = _STATE["texts"]
-    if not any(loop.search(t) for t in texts):
+    if not any(header.search(t) for t in texts) or any(len(header.findall(t)) > 1 for t in texts):
         return False
-    for text in texts:
-        text = re.sub(rf"\$\{{?{re.escape(name)}\}}?(?!\w)", "", loop.sub(" ", text))
-        if bare.search(text):
-            return False
-    return True
+    read = re.compile(rf"\$(?:{n}|\{{{n}\}})(?!\w)")
+    named = re.compile(rf"(?<![A-Za-z0-9_]){n}(?![A-Za-z0-9_])|(?<![\w-])-[A-Za-z]+{n}(?![A-Za-z0-9_])")
+    return not any(named.search(read.sub("", header.sub(" ", t))) for t in texts)
 
 
 # A glob that can't expand to a word starting with `-`: its first character a plain one (`docs/*.md`, not `*.md`,
 # `[-a]*`, `{-x,y}`, zsh's `^x` or `(a|-b)`).
 _SAFE_START = re.compile(r"[A-Za-z0-9_./]")
+# A brace list or range the shell expands into several words (`{--pre=bash,x}`, `{a..c}`); not `${…}`.
+_EXPANDED_BRACES = re.compile(r"(?<!\$)\{[^{}]*(?:,|\.\.)[^{}]*\}")
 # zsh's modifiers and subscripts on a bare name (`$f:t`, `$f[6,-1]`): part of the expansion there, which can
 # make `docs/--pre=bash.md` into `--pre=bash.md`.
 _ZSH_MODIFIED = re.compile(r"\$\w+(?::[A-Za-z&]|\[)")
@@ -4922,7 +4929,20 @@ def _loop_values_safe(values: list[str]) -> bool:
     a name that holds a blank splits into words in both shells (``docs/x --pre=bash.md``)."""
     if any("$" in v or "`" in v for v in values):
         return False
-    return all(_SAFE_START.match(v) for v in values if _GLOB_CHARS.search(v) or re.search(r"[{^(]", v))
+    return all(
+        _SAFE_START.match(v) or (v.startswith("{") and _brace_branches_safe(v))
+        for v in values
+        if _GLOB_CHARS.search(v) or re.search(r"[{^(]", v)
+    )
+
+
+def _brace_branches_safe(word: str) -> bool:
+    """Whether every word a leading brace list expands to starts with a plain character: ``{docs,notes}/*.md`` yes,
+    ``{--pre=bash,docs/a}`` and a range (``{a..c}``) no."""
+    match = re.match(r"\{([^{}]*)\}", word)
+    if match is None or ".." in match[1]:
+        return False
+    return all(_SAFE_START.match(branch) for branch in match[1].split(","))
 
 
 def _followed(value: str, quoted: bool) -> bool:
@@ -4932,13 +4952,19 @@ def _followed(value: str, quoted: bool) -> bool:
     words can't become an option (:func:`_loop_values_safe`)."""
     if _ZSH_MODIFIED.search(value):
         return False
+    known: dict[str, list[str]] = _STATE["vars"]
+    for one in _EXPANDED_NAME.findall(value):  # a loop over `{--pre=bash,x}` runs once per branch
+        if any(
+            _EXPANDED_BRACES.search(v) and not _brace_branches_safe(v) and not _SAFE_START.match(v)
+            for v in known.get(one) or []
+        ):
+            return False
     if _value_kind(value)[0] == "literal":
         return True
     bare = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", value)
     if not quoted or bare is None:
         return False
     name = bare[1] or bare[2]
-    known: dict[str, list[str]] = _STATE["vars"]
     return _loop_only(name) and _loop_values_safe(known.get(name) or ["$__scout_subst__"])
 
 
@@ -4971,13 +4997,14 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
     """The first of a search's or pager's arguments that may become an option the walk can't see, else None: one
     that holds an expansion whose value the walk doesn't know as plain words (a command substitution, a ``read``,
     ``printf -v`` or ``typeset -l`` name, an array or a copy of one, the positionals, any ``${X…}`` modifier, an
-    unset name), or, once the command changes IFS, any unquoted expansion. A word past ``--`` is an operand
+    unset name), an unquoted brace list or range (``{--pre=bash,x}``), or, once the command changes IFS, any unquoted
+    expansion. A word past ``--`` is an operand
     whatever it holds, and so is a double-quoted pattern option's value (``rg -e "$l"``). Failing closed: such a
     word may be ``--pre bash`` (review of #1036, B1a)."""
     from scout.kb import file_runners
 
     name, _, args = file_runners._name(words) or ("", "", [])
-    if not any("$" in a or "`" in a for a in args):
+    if not any("$" in a or "`" in a or _EXPANDED_BRACES.search(a) for a in args):
         return None
     arrays = _array_copies()
     texts = _ticked_words(segment)  # `rg '^| `x'`, `rg "a\\$b"`: text, not a substitution
@@ -4990,6 +5017,8 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
         pattern_next = False
         if arg == "--":
             return None  # every word after it is an operand
+        if _EXPANDED_BRACES.search(arg):
+            return arg  # unquoted, the shell makes it several words: `rg {--pre=bash,x} docs`, a pattern's too
         if arg in patterns:
             pattern_next = True
             continue
