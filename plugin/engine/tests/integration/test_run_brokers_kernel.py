@@ -121,7 +121,11 @@ def broker_dir() -> Iterator[Path]:
 
 
 @pytest.fixture
-def world(tmp_path: Path, broker_dir: Path) -> Iterator[World]:
+def world(tmp_path: Path, broker_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    # build_profile waits for the broker this fixture just started to answer, 10 s as in a run. A loaded macOS CI
+    # runner took longer than that to start its Python once (#921); waiting a minute here changes no answer, only
+    # how long a broker that never comes up takes to fail the test.
+    monkeypatch.setattr(broker, "SOCKET_WAIT_S", 60.0)
     w = World(tmp_path.resolve(), broker_dir)
     proc = w.serve()
     try:
