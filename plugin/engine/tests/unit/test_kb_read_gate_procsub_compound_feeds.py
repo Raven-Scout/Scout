@@ -114,12 +114,6 @@ MUST_DENY = [
     f"sh < <(case a in a) printf 'cat {NOTE}\\n';; esac)",
 ]
 
-# What a `repeat N do …; done` loop is fed reaches its body only once #1049 lands: main reads
-# `printf 'cat n' | repeat 1 do sh; done` and `repeat 1 do sh; done <<< 'cat n'` as allowed too. This change pipes
-# the substitution in (test_a_compound_commands_process_substitution_is_piped_into_it); #1049 judges the pipe. Strict,
-# so the mark must go when #1049 merges.
-WAITS_ON_1049 = {c for c in MUST_DENY if c.startswith("repeat 1 do ")}
-
 # Each runs nothing the substitution prints, or prints only text that reads no note.
 ALLOWED = [
     "while read l; do echo $l; done < <(ls)",
@@ -178,15 +172,7 @@ def _zsh(home: Path, command: str) -> str | None:
     return res.stdout + res.stderr
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        pytest.param(c, marks=pytest.mark.xfail(strict=True, reason="a repeat loop's feed: #1049"))
-        if c in WAITS_ON_1049
-        else c
-        for c in MUST_DENY
-    ],
-)
+@pytest.mark.parametrize("command", MUST_DENY)
 def test_a_compound_command_fed_a_process_substitution_that_runs_a_kb_read_is_denied(home: Path, command: str) -> None:
     out = _zsh(home, command)
     assert out is None or MARK in out, out  # the shell really runs the read
