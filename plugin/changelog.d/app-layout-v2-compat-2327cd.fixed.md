@@ -1,0 +1,1 @@
+- A layout v2 vault with a governance change waiting no longer reports `governance-pending/` as an unknown file in the vault root (`layout.unknown_root` and the doctor's layout check). The engine writes that folder itself.

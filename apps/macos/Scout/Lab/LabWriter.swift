@@ -312,7 +312,7 @@ actor LabWriter {
     /// thread folder and directly in its `experiments/` folder. An experiment's own folder
     /// holds a running experiment's outputs, so it is never snapshotted or committed.
     private nonisolated static func candidates(slug: String, vault: URL) -> [URL] {
-        let lab = vault.appendingPathComponent("knowledge-base/lab")
+        let lab = vault.appendingPathComponent(VaultLayout.labDir)
         let thread = lab.appendingPathComponent(slug)
         return [lab.appendingPathComponent("lab.md")]
             + markdownFiles(in: thread)

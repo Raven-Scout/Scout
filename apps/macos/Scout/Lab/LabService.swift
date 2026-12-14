@@ -79,8 +79,8 @@ final class LabService: ObservableObject {
         // FSEvents reports real paths, so a vault reached through a symlink is resolved once
         // here, or no event would ever fall under the lab (as `KnowledgeBaseService`).
         let resolved = vault.resolvingSymlinksInPath()
-        self.watchedDirectory = resolved.appendingPathComponent("knowledge-base")
-        self.labDirectory = resolved.appendingPathComponent("knowledge-base/lab")
+        self.watchedDirectory = resolved.appendingPathComponent(VaultLayout.knowledgeBase)
+        self.labDirectory = resolved.appendingPathComponent(VaultLayout.labDir)
         self.fileEvents = fileEvents
     }
 

@@ -50,6 +50,7 @@
     "inbox_dir": "inbox",
     "kb_index": "knowledge-base/knowledge-base.md",
     "knowledge_base": "knowledge-base",
+    "lab_dir": "knowledge-base/lab",
     "meetings_registry": "knowledge-base/meetings.md",
     "mistake_audit": "scout/records/scout-mistake-audit.md",
     "mistake_audit_dir": "scout/records/scout-mistake-audit",
@@ -73,6 +74,22 @@
     "system_dir": "scout",
     "wishlist_dir": "scout/records/wishlist"
   },
+  "reserved_space_keys": [
+    "decisions-log",
+    "from-agents",
+    "inbox",
+    "lab",
+    "meetings",
+    "ontology",
+    "organizations",
+    "people",
+    "projects",
+    "recurring-tasks",
+    "research-queue",
+    "review-queue",
+    "sources",
+    "topics"
+  ],
   "runners": {
     "run-dreaming.sh": "scout/runners/run-dreaming.sh",
     "run-research.sh": "scout/runners/run-research.sh",

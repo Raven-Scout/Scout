@@ -205,7 +205,7 @@ final class AppState: ObservableObject {
     /// directory and keep the background work switched off.
     init(configuration: Configuration) {
         let scoutDir = configuration.scoutDirectory
-        let actionItemsDir = scoutDir.appendingPathComponent("action-items")
+        let actionItemsDir = scoutDir.appendingPathComponent(VaultLayout.actionItemsDir)
         let events = configuration.fileEvents
         let runner = configuration.runner
         let defaults = configuration.defaults
@@ -456,7 +456,7 @@ final class AppState: ObservableObject {
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             logsDirectory: scoutDir.appendingPathComponent(".scout-logs"),
-            pendingDirectory: scoutDir.appendingPathComponent("governance-pending"),
+            pendingDirectory: scoutDir.appendingPathComponent(GovernanceReviewModel.pendingFolder),
             fileEvents: events
         )
         self.changesService = changesService

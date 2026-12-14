@@ -227,4 +227,119 @@ struct KBTreeGroupingTests {
         #expect(KBTreeGrouping.containsDraft(under: Self.folder("people", note: "alex"),
                                              in: ["knowledge-base/people/alex.md"]))
     }
+
+    // MARK: - Layout v2: one folder per space
+
+    /// A layout v2 knowledge base: a folder per space holding the per-kind folders, the Scout-wide people and
+    /// organizations, and the Scout-wide indexes, queues, ontology and Lab.
+    private static func note(_ rel: String) -> KBNode { file(rel) }
+    private static func space(_ key: String) -> KBNode {
+        dir("knowledge-base/\(key)", [
+            dir("knowledge-base/\(key)/projects", [note("knowledge-base/\(key)/projects/the-demo.md"),
+                                                    note("knowledge-base/\(key)/projects/projects.md")]),
+            dir("knowledge-base/\(key)/topics", [note("knowledge-base/\(key)/topics/a-topic.md")]),
+        ])
+    }
+    private let v2Tree: [KBNode] = [
+        Self.folder("lab"),
+        Self.folder("ontology"),
+        Self.folder("organizations", note: "example-org"),
+        Self.folder("people", note: "alex"),
+        Self.space("personal"),
+        Self.folder("review-queue"),
+        Self.space("svj"),
+        Self.space("work"),
+        Self.file("knowledge-base/decisions-log.md"),
+        Self.file("knowledge-base/people.md"),
+    ]
+    private let spaces: Set<String> = ["work", "personal", "svj"]
+
+    @Test("on layout v2 the spaces come first, the default one leading, then people and organizations")
+    func spacesFirst() throws {
+        let grouped = KBTreeGrouping.grouped(v2Tree, spaces: spaces)
+        #expect(grouped.map(\.name) == ["work", "personal", "svj", "people", "organizations", "Indexes and queues"])
+        // Nothing in a space is hidden in the closed group, and no note is lost or listed twice.
+        let group = try #require(grouped.last)
+        #expect(KBTreeGrouping.isRecordsGroup(group))
+        #expect(group.children.map(\.name) == ["lab", "ontology", "review-queue", "decisions-log.md"])
+        #expect(grouped.flatMap(\.allFiles).map(\.relativePath).sorted()
+                == v2Tree.flatMap(\.allFiles).map(\.relativePath).sorted())
+        // The people index is still listed inside people/.
+        #expect(grouped[3].children.first?.relativePath == "knowledge-base/people.md")
+    }
+
+    @Test("without the spaces (layout v1 rules) the same tree would hide the work space in the closed group")
+    func whyTheSpacesAreNeeded() throws {
+        let group = try #require(KBTreeGrouping.grouped(v2Tree).last)
+        #expect(group.children.map(\.name).contains("work"))
+        #expect(group.name == "Scout's records")
+    }
+
+    @Test("on layout v2 a note in a space is the owner's, and the Scout-wide pages are Scout's own")
+    func recordsOnLayoutV2() {
+        for path in ["knowledge-base/work/projects/the-demo/the-demo.md", "knowledge-base/svj/meetings/board/2031-03-04.md",
+                     "knowledge-base/personal/a-loose-note.md", "knowledge-base/work/people/alex.md",
+                     "knowledge-base/people/alex.md", "knowledge-base/organizations/example-org.md"] {
+            #expect(!KBTreeGrouping.isRecord(path, spaces: spaces), "\(path)")
+        }
+        for path in ["knowledge-base/review-queue/2031-03.md", "knowledge-base/lab/a-thread/a-thread.md",
+                     "knowledge-base/ontology/entities/acme.md", "knowledge-base/decisions-log.md",
+                     "knowledge-base/field-notes/projects/a.md"] {
+            #expect(KBTreeGrouping.isRecord(path, spaces: spaces), "\(path)")
+        }
+        // Layout v1 (no spaces): a folder the app has no rule for is one of the records, as before.
+        #expect(KBTreeGrouping.isRecord("knowledge-base/work/projects/the-demo/the-demo.md"))
+        #expect(KBTreeGrouping.isRecord("knowledge-base/organizations/example-org.md"))
+    }
+
+    @Test("opening a note in a space opens its folders, never the closed group")
+    func openingANoteInASpace() {
+        let note = "knowledge-base/work/projects/the-demo.md"
+        #expect(KBTreeGrouping.rowsToOpen(for: note, in: v2Tree, spaces: spaces)
+                == ["knowledge-base", "knowledge-base/work", "knowledge-base/work/projects"])
+        // A note the tree hasn't picked up yet is placed by its path.
+        #expect(!KBTreeGrouping.rowsToOpen(for: "knowledge-base/svj/topics/new.md", in: v2Tree, spaces: spaces).contains(records))
+        #expect(KBTreeGrouping.rowsToOpen(for: "knowledge-base/review-queue/new.md", in: v2Tree, spaces: spaces).contains(records))
+    }
+
+    @Test("the service reads the spaces from disk with the tree, and groups by them")
+    @MainActor
+    func theServiceGroupsALayoutV2Vault() async throws {
+        let fm = FileManager.default
+        let vault = fm.temporaryDirectory.appendingPathComponent("KBTreeV2-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: vault) }
+        for rel in ["scout/brain/SKILL.md", "scout/records/scout-mistake-audit.md",
+                    "knowledge-base/work/projects/the-demo/the-demo.md", "knowledge-base/work/projects/projects.md",
+                    "knowledge-base/personal/projects/projects.md", "knowledge-base/zebra/projects/projects.md",
+                    "knowledge-base/people/alex.md", "knowledge-base/people.md", "knowledge-base/review-queue.md",
+                    "knowledge-base/lab/a-thread/a-thread.md"] {
+            let url = vault.appendingPathComponent(rel)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "# note".write(to: url, atomically: true, encoding: .utf8)
+        }
+        let service = KnowledgeBaseService(scoutDirectory: vault, fileEvents: NoopFS(), drafts: KBDraftStore())
+        await service.reparseAndWait()
+        #expect(service.spaces == ["work", "personal", "zebra"])
+        #expect(service.browseTree.map(\.name) == ["work", "personal", "zebra", "people", "Indexes and queues"])
+        service.open("knowledge-base/work/projects/the-demo/the-demo.md")
+        #expect(!service.expanded.contains(records))
+
+        // The Projects hub link opens the default space's index, though the stem alone resolves to the last
+        // space in the tree; People and Review open the Scout-wide pages.
+        #expect(service.resolveWikilink("projects") == "knowledge-base/zebra/projects/projects.md")
+        let present = Set(service.tree.flatMap(\.allFiles).map(\.relativePath))
+        let links = KBOverviewView.presentQuickLinks(present: present, resolve: service.resolveWikilink)
+        #expect(links.map(\.path) == ["knowledge-base/people.md", "knowledge-base/work/projects/projects.md",
+                                      "knowledge-base/review-queue.md"])
+    }
+
+    @Test("a hub that isn't at its layout path is still found by its name (layout v1, a moved hub)")
+    func hubLinksFallBackToTheStem() {
+        let present: Set<String> = ["knowledge-base/projects.md", "knowledge-base/hubs/people.md"]
+        let byStem = ["projects": "knowledge-base/projects.md", "people": "knowledge-base/hubs/people.md",
+                      "issues": "knowledge-base/gone.md"]
+        let links = KBOverviewView.presentQuickLinks(present: present, resolve: { byStem[$0] })
+        #expect(links.map(\.path) == ["knowledge-base/hubs/people.md", "knowledge-base/projects.md"])
+        #expect(links.map(\.label) == ["People", "Projects"])
+    }
 }

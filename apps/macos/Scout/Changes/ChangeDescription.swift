@@ -183,17 +183,19 @@ nonisolated enum ChangeDescription {
     static func filesPhrase(_ files: [String]) -> String? {
         let paths = unique(files)
         var phrases: [String] = []
-        var scripts: [String] = [], wishes: [String] = [], notes: [String] = []
+        var scripts: [String] = [], wishes: [String] = [], notes: [String] = [], records: [String] = []
         var settings = false, actionItems = false, other = 0
         var instructions = Set<String>()
         for path in paths {
             // Layout v2 paths (scout/brain, scout/scripts, scout/records/wishlist) and, for older commits, v1.
             if let file = instructionFile(path) { instructions.insert(file) }
             else if path == "scout-config.yaml" { settings = true }
-            else if path.hasPrefix("scripts/") || path.hasPrefix(VaultLayout.scriptsDir + "/") { scripts.append(path) }
-            else if path.hasPrefix("docs/wishlist/") || path.hasPrefix(VaultLayout.wishlistDir + "/") { wishes.append(path) }
-            else if path.hasPrefix("knowledge-base/") || path.hasPrefix("knowledge_base/") { notes.append(path) }
-            else if path.hasPrefix("action-items/") { actionItems = true }
+            else if path.hasPrefix(VaultLayout.V1.scriptsDir + "/") || path.hasPrefix(VaultLayout.scriptsDir + "/") { scripts.append(path) }
+            else if path.hasPrefix(VaultLayout.V1.wishlistDir + "/") || path.hasPrefix(VaultLayout.wishlistDir + "/") { wishes.append(path) }
+            // After the wishlist, which is inside the records folder: the session log, mistake audit, connector health.
+            else if path.hasPrefix(VaultLayout.recordsDir + "/") { records.append(path) }
+            else if path.hasPrefix(VaultLayout.knowledgeBase + "/") || path.hasPrefix("knowledge_base/") { notes.append(path) }
+            else if path.hasPrefix(VaultLayout.actionItemsDir + "/") { actionItems = true }
             else { other += 1 }
         }
         for file in instructionOrder where instructions.contains(file) { phrases.append(instructionNames[file] ?? "") }
@@ -201,6 +203,7 @@ nonisolated enum ChangeDescription {
         if let phrase = group(scripts, one: "the script", many: "scripts", name: readableName) { phrases.append(phrase) }
         if let phrase = group(wishes, one: "the wish-list item", many: "wish-list items", name: readableName) { phrases.append(phrase) }
         if let phrase = group(notes, one: "the note", many: "notes", name: KBNode.displayName(forPath:)) { phrases.append(phrase) }
+        if !records.isEmpty { phrases.append("Scout's own records") }
         if actionItems { phrases.append("the action items") }
         guard !phrases.isEmpty else { return nil }
         if other > 0 { phrases.append("\(other) other \(other == 1 ? "file" : "files")") }
