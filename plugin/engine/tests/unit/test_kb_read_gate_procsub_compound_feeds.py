@@ -109,6 +109,9 @@ MUST_DENY = [
     # a `)` in a comment or a case pattern doesn't close it (N2): refused, unread
     f"{{ sh; }} < <(printf 'cat {NOTE}\\n' # )\n)",
     f"{{ sh; }} < <(case a in a) printf 'cat {NOTE}\\n';; esac)",
+    # so does a plain segment's, a call's or a shell's (review of #1060)
+    f"f() {{ sh; }}; f < <(case a in a) printf 'cat {NOTE}\\n';; esac)",
+    f"sh < <(case a in a) printf 'cat {NOTE}\\n';; esac)",
 ]
 
 # What a `repeat N do …; done` loop is fed reaches its body only once #1049 lands: main reads

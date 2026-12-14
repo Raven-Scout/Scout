@@ -12832,6 +12832,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             if command[start] in "<=":
                 _STATE["procsubs"].append(body)  # what a sender reading /dev/fd/63 gets (_sender_stdin_read)
                 readable.append((start - shift, body))
+                if _UNREAD_WRITER.search(_mask_quoted(body)):
+                    # A case pattern's `)` may have ended it early (`sh < <(case a in a) …;; esac)`): what the
+                    # command reads is unread, so a run's read fails closed (review of #1060).
+                    _STATE["unparsed"] = True
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
