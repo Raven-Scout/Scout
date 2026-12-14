@@ -28,8 +28,10 @@ A ``delegate:<id>`` reader (#550 §4.1) sees only the paths ``visible_to``
 shows it, and a commit subject only when every path the commit touched is one
 of them: a run's subject summarises what it did, hidden notes included, so
 the subject of a commit that also touched a hidden path reads
-:data:`WITHHELD_SUBJECT`. A shallow-clone boundary commit, whose paths are
-unknown, is left out for a delegate.
+:data:`WITHHELD_SUBJECT`. A delegate-inbox commit (``inbox: …``) reads
+:data:`INBOX_SUBJECT`: never the proposal or the owner's decision. A
+shallow-clone boundary commit, whose paths are unknown, is left out for a
+delegate.
 
 Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 ``scout/kb/read.py`` from growing further.
@@ -43,6 +45,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from scout.changes.models import INBOX_PREFIX
 from scout.kb.git_io import (
     BlobHeads,
     BlobUnreadable,
@@ -205,6 +208,10 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 
 
 WITHHELD_SUBJECT = "(subject withheld)"
+# What any reader but a full one sees for a delegate-inbox commit ("inbox: …"; scout.changes.models.INBOX_PREFIX):
+# its subject names the proposal and the owner's decision on it, which no agent learns (delegate inbox Phase 0,
+# H7; #1039 D7). Its visible paths are listed as for any commit.
+INBOX_SUBJECT = "edited"
 # A delegate reading through its view (``shown``) gets this for every commit, and no author, as the MCP ``changes``
 # verb gives it: a subject or an author can name what its view leaves out.
 DELEGATE_SUBJECT = "edited"
@@ -303,6 +310,8 @@ def _labelled(
             else:
                 whole = len(paths) == len(touched) and subjects.may_show(commit.subject)
                 subject, author = (commit.subject if whole else WITHHELD_SUBJECT), commit.author
+                if not full and commit.subject.startswith(INBOX_PREFIX):
+                    subject = INBOX_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
             yield Commit(sha=commit.sha, subject=subject, author=author, paths=paths, diff=diff, date=commit.date)
 

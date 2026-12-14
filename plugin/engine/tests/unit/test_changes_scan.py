@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from scout.changes import run_commits
 from scout.changes.models import Change, Why
 from scout.changes.report import changes_report
 from scout.changes.scan import classify, derive, infer_why, lane_of, parse_trailers, scan, scan_new
@@ -178,8 +179,24 @@ def test_helpers():
     assert lane_of("trading [15:31]: x") is None
     assert lane_of("scout: x") == "interactive"
     assert lane_of("chore(scout-update): x") == "update"
+    accepted = "inbox: note edit to knowledge-base/x.md from delegate-a (01J), accepted by the owner"
+    assert lane_of(accepted) == "agent_accepted"
+    assert lane_of("inbox: x", run_commits.RunCommit(sha="0" * 40, by="run", mode="briefing")) == "briefing"
     assert infer_why("nothing", "").type == "unknown"
     assert classify([("M", "README.md")], "scout: x", lambda p: "") is None
+
+
+@pytest.mark.parametrize("by", ["broker", "run"])
+def test_a_run_commit_titled_inbox_stays_in_its_runs_lane(repo, monkeypatch, by):
+    """The run-commit ledger beats the subject (#1039 rev 3, H11): a run can't title its own commit ``inbox:``
+    (or give it a ``Scout-Proposal`` trailer) to leave its lane and escape verdicts and auto-rollback."""
+    message = "inbox: note edit from delegate-a (01J), accepted by the owner\n\nScout-Proposal: 01J"
+    sha = commit(repo, "SKILL.md", message)
+    assert scan(repo, since=None) == []  # no ledger row: the owner's accept, out of engagement and verdicts
+    ledger = run_commits.Ledger(commits={sha: run_commits.RunCommit(sha=sha, mode="dreaming", by=by)})
+    monkeypatch.setattr(run_commits, "read", lambda *a, **k: ledger)
+    [c] = scan(repo, since=None)
+    assert (c.commit, c.author_lane, c.kind) == (sha, "dreaming", "brain-edit")
 
 
 def test_wishlist_why_needs_a_wishlist_path_somewhere():
