@@ -1487,12 +1487,67 @@ def _force_private(path: Path) -> None:
     safe_write.atomic_write_text(path, new)
 
 
-def parity_problem(vault: Path, plan_: Plan) -> str | None:
-    """Why the move would make a note less private, or None (§4.5 step 10, checked before anything is written).
+def _known_paths(plan_: Plan) -> set[str]:
+    """Every v1 file the move takes, and each folder above one: what a bare path in note prose must name to be
+    rewritten (review of 2026-12-11, finding 2)."""
+    out: set[str] = set()
+    for mv in plan_.moves:
+        parts = mv.src.split("/")
+        out.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    return out
 
-    Each moved note is labelled at its new path under the policy the move leaves behind (the rewritten config,
-    plus the space registry it writes); a split's role note keeps a private origin's label (split_note). The
-    reason names folders and counts, never a note.
+
+def _private_keys(plan_: Plan) -> list[str]:
+    return [s.key for s in plan_.spaces if s.visibility == "private"]
+
+
+def config_after(vault: Path, plan_: Plan, text: str) -> str:
+    """The vault's config text as the move leaves it: rewritten, plus the space registry it writes."""
+    keys = [s.key for s in plan_.spaces]
+    after = rewrite(
+        text,
+        plan_.refs,
+        kind="config",
+        space=plan_.default_space,
+        spaces=keys,
+        private_spaces=_private_keys(plan_),
+        roles=True,
+    )
+    if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
+        after = (after if after.endswith("\n") or not after else after + "\n") + scout_config.render_spaces_yaml(
+            plan_.spaces
+        )
+    return after
+
+
+def loosened(before: Any, after: Any, *, keep_visibility: bool = False) -> list[str]:
+    """What ``after`` lets through that ``before`` didn't: ``visibility``, ``local_only``, ``ceiling``,
+    ``federation`` (review of 2026-12-11, finding 1). ``keep_visibility``: the move writes the visibility itself."""
+    from scout.kb import privacy
+
+    out = []
+    if not keep_visibility and before.visibility == "private" and after.visibility != "private":
+        out.append("visibility")
+    if before.local_only and not after.local_only:
+        out.append("local_only")
+    if privacy._level(after.ceiling) > privacy._level(before.ceiling):
+        out.append("ceiling")
+    b_scope, a_scope = before.federation_scope, after.federation_scope
+    if privacy._narrower_scope(b_scope, a_scope) != a_scope and not (
+        isinstance(a_scope, tuple) and isinstance(b_scope, tuple) and set(a_scope) <= set(b_scope)
+    ):
+        out.append("federation")
+    return out
+
+
+def parity_problem(vault: Path, plan_: Plan) -> str | None:
+    """Why the move would loosen a label, or None (§4.5 step 10, checked before anything is written).
+
+    Every knowledge-base note and every moved file is labelled before the move at its old path and after it at
+    its new one, under the policy the move leaves behind (the rewritten config plus the space registry it
+    writes). Any loosening defers: a private note that would read normal, a local-only file that would sync, a
+    folder ceiling or federation scope that would widen. A split's role and identity note keep a private
+    origin's visibility (split_note writes it). The reason names folders and counts, never a note.
     """
     from scout.kb import privacy
 
@@ -1503,34 +1558,42 @@ def parity_problem(vault: Path, plan_: Plan) -> str | None:
         text = config.read_text(encoding="utf-8") if config.exists() else ""
     except (OSError, UnicodeDecodeError):
         return None  # the policy can't be read now either: the move's own parity check stays the guard
-    keys = [s.key for s in plan_.spaces]
-    after = rewrite(text, plan_.refs, kind="config", space=plan_.default_space, spaces=keys)
-    if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
-        after = (after if after.endswith("\n") or not after else after + "\n") + scout_config.render_spaces_yaml(
-            plan_.spaces
-        )
     before_policy = privacy.load_policy(vault)
-    after_policy = privacy.policy_from_config_text(after)
-    split_roles = {s.origin for s in plan_.splits if s.private_origin}
-    worse: dict[str, int] = {}
-    for m in plan_.moves:
-        if not m.src.endswith(".md") or m.src in split_roles:
-            continue
+    after_policy = privacy.policy_from_config_text(config_after(vault, plan_, text))
+    moved = {m.src: m.dst for m in plan_.moves}
+    splits = {s.origin: s for s in plan_.splits}
+    pairs: list[tuple[str, str, bool]] = []  # (before path, after path, the move writes its visibility)
+    for src, dst in moved.items():
+        sp = splits.get(src)
+        pairs.append((src, dst, bool(sp and sp.private_origin)))
+        if sp is not None and sp.identity != sp.origin:
+            pairs.append((src, sp.identity, sp.private_origin))
+    for rel in sorted(_walk(vault, [KB])):
+        if rel.endswith(".md") and rel not in moved and rel not in plan_.removes:
+            pairs.append((rel, rel, False))
+    worse: dict[tuple[str, str], int] = {}
+    for src, dst, keep_vis in pairs:
         try:
-            head, unreadable = privacy.read_head(vault / m.src)
+            head, unreadable = privacy.read_head(vault / src)
         except OSError:
             continue
-        if privacy.classify(m.src, head, before_policy, unreadable=unreadable).visibility != "private":
-            continue
-        if privacy.classify(m.dst, head, after_policy, unreadable=unreadable).visibility == "normal":
-            folder = "/".join(m.dst.split("/")[:2])
-            worse[folder] = worse.get(folder, 0) + 1
+        before = privacy.classify(src, head, before_policy, unreadable=unreadable)
+        after = privacy.classify(dst, head, after_policy, unreadable=unreadable)
+        for what in loosened(before, after, keep_visibility=keep_vis):
+            folder = "/".join(dst.split("/")[:2]) if "/" in dst else dst
+            worse[(folder, what)] = worse.get((folder, what), 0) + 1
     if not worse:
         return None
-    where = ", ".join(f"{count(n, 'note')} in {f}/" for f, n in sorted(worse.items()))
+    words = {
+        "visibility": "less private",
+        "local_only": "no longer local-only",
+        "ceiling": "a wider ceiling",
+        "federation": "a wider federation scope",
+    }
+    where = ", ".join(f"{count(n, 'file')} in {f}/ ({words[w]})" for (f, w), n in sorted(worse.items()))
     return (
-        f"the move would make notes less private ({where}); register that space with `visibility: private` in "
-        "spaces:, or mark the notes `visibility: private`, then run this again"
+        f"the move would loosen privacy labels: {where}; register the space with `visibility: private` in "
+        "spaces:, or label the notes in their frontmatter, or adjust the privacy: overlay, then run this again"
     )
 
 
@@ -1606,7 +1669,10 @@ def apply(vault: Path, plan_: Plan, *, plugin_root: Path | None = None, today: s
                     safe_write.atomic_write_bytes(d, f.read_bytes())
         pre_dir.mkdir(parents=True, exist_ok=True)
         safe_write.atomic_write_text(
-            pre_dir / "labels.json", json.dumps(_labels(vault, [m.src for m in plan_.moves if m.src.endswith(".md")]))
+            pre_dir / "labels.json",
+            json.dumps(
+                _labels(vault, [p for p in [*(m.src for m in plan_.moves), *plan_.removes] if p.endswith(".md")])
+            ),
         )
         # The registry text the merge needs, before its file goes in commit 1.
         for i, src in enumerate(plan_.registry_sources):
@@ -1686,6 +1752,15 @@ def apply(vault: Path, plan_: Plan, *, plugin_root: Path | None = None, today: s
     return res
 
 
+def _pre_label(pre_dir: Path, rel: str) -> str | None:
+    """A file's visibility before the move, from ``pre/labels.json``."""
+    try:
+        labels = json.loads((pre_dir / "labels.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return labels.get(rel) if isinstance(labels, dict) else None
+
+
 def _engine_version() -> str:
     import scout
 
@@ -1707,9 +1782,20 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
     space = plan_.default_space
     keys = [s.key for s in plan_.spaces]
     vault_abs = _vault_abs(vault)
+    known = _known_paths(plan_)
 
     def rw(text: str, kind: str) -> str:
-        return rewrite(text, plan_.refs, kind=kind, space=space, spaces=keys, vault_abs=vault_abs)
+        return rewrite(
+            text,
+            plan_.refs,
+            kind=kind,
+            space=space,
+            spaces=keys,
+            vault_abs=vault_abs,
+            private_spaces=_private_keys(plan_),
+            roles=True,
+            known_paths=known,
+        )
 
     if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
         _write_spaces(vault, plan_.spaces)
@@ -1729,6 +1815,12 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
             matches=_calendar_matches(vault / layout.space_dir(space, "meetings")),
         )
         safe_write.atomic_write_text(vault / plan_.registry_dst, text)
+        # The merged registry carries both registries' text: it is as private as the most private of them
+        # (review of 2026-12-11, finding 1), as the role fold takes the strictest label (§3.2).
+        if any(_pre_label(pre_dir, src) == "private" for src in plan_.registry_sources):
+            _force_private(vault / plan_.registry_dst)
+            res.made_private.append(plan_.registry_dst)
+            _log_wrote(vault, "made_private", plan_.registry_dst)
         if clashes and len(plan_.registry_sources) > 1:
             pre_ref = journal.get("pre", "")
             lost = plan_.registry_sources[1]
@@ -1903,7 +1995,17 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
             ".scout-state",
         )
     )
-    res.commit2 = _commit(vault, COMMIT2 + "\n\nScout-Migration: layout-v2 content", hooks=False, only=[*staged, *gone])
+    ours = {*staged, *gone}
+    pending = ours & set(_z(_git(vault, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")))
+    head_subject = _git(vault, "log", "-1", "--format=%s", check=False).strip()
+    if not pending and head_subject == COMMIT2:
+        # A pass after a crash between commit 2 and the cleanup: nothing new to commit (review of 2026-12-11).
+        res.commit2 = _git(vault, "rev-parse", "HEAD").strip()
+    else:
+        res.commit2 = _commit(
+            vault, COMMIT2 + "\n\nScout-Migration: layout-v2 content", hooks=False, only=[*staged, *gone]
+        )
+    _log_progress(vault, {"phase": "commit2", "sha": res.commit2})
     _git(vault, "update-ref", layout.POST_REF, res.commit2)
     res.commit1 = res.commit1 or _commit1_sha(vault)
     _finish(vault)
@@ -1943,6 +2045,9 @@ def recover(vault: Path, *, plugin_root: Path | None = None) -> str:
         return "none"
     journal = json.loads(jp.read_text(encoding="utf-8"))
     plan_ = Plan.from_json(journal["plan"])
+    if _phase_done(vault, "commit2"):
+        _finish(vault)  # only the cleanup was left
+        return "finished"
     if _phase_done(vault, "commit1"):
         _content(
             vault,
