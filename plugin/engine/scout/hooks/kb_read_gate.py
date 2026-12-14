@@ -780,8 +780,11 @@ def _first_in_run(run: object, scripts: dict[str, set[str]], vault: Path) -> tup
     What the run has had recorded is read back from the gate's own audit rows (:func:`_scripts_recorded`), not kept
     in a store of its own. The hook runs inside the run's OS sandbox, which denies it the owner's store (a protected
     root: every write there failed with EPERM and fell back to recording every time), and anywhere the hook can
-    write, the run can too. Read back from the audit, the record is as hard to tamper with as the audit itself: a row
-    a run forges to skip a script's record is that record, and one it removes gets the script recorded again. Fails
+    write, the run can too. The event log isn't protected from runs either: a run can append to it, truncate it or
+    back-date a row (in yesterday's file, with any ``mode`` or ``ts``, keys for content it hasn't written yet). But
+    read back from the audit, editing it lets a run do no more than it already could, which is delete rows after the
+    fact: a row it forges to skip a script's record still records that category in that run, and one it removes gets
+    the script recorded again. Fails
     toward recording: without a run id, a script it can't hash, or a log it can't read, every category is recorded.
     It only ever skips a record, never a decision."""
     import hashlib
@@ -856,7 +859,12 @@ def _logged_payloads(log: Path, tag: str) -> list[dict[str, Any]]:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and row.get("kind") == UNRESOLVED_READ and isinstance(row.get("payload"), dict):
+        if (
+            isinstance(row, dict)
+            and row.get("kind") == UNRESOLVED_READ
+            and row.get("source") == f"hook:{GATE}"  # the gate's own rows: another writer's never count
+            and isinstance(row.get("payload"), dict)
+        ):
             payloads.append(row["payload"])
     return payloads
 

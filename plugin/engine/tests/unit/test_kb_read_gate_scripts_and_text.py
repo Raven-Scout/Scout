@@ -186,12 +186,19 @@ def test_a_row_the_run_removes_gets_the_script_recorded_again(home: Path) -> Non
     assert _categories(home) == [["program_path:vault_script"]]  # the cleared log holds the new record
 
 
-def _forge(home: Path, payload: dict, *, day: dt.date | None = None, kind: str = gate.UNRESOLVED_READ) -> None:
+def _forge(
+    home: Path,
+    payload: dict,
+    *,
+    day: dt.date | None = None,
+    kind: str = gate.UNRESOLVED_READ,
+    source: str | None = "hook:kb-read-gate",
+) -> None:
     day = day or dt.datetime.now(tz=dt.UTC).date()
     log = home / "Vault/.scout-logs" / f"schedule-events-{day.isoformat()}.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a") as fh:
-        fh.write(json.dumps({"kind": kind, "source": "hook:kb-read-gate", "payload": payload}) + "\n")
+        fh.write(json.dumps({"kind": kind, "source": source, "payload": payload}) + "\n")
 
 
 def _key(home: Path, category: str = "program_path:vault_script") -> str:
@@ -235,13 +242,18 @@ def test_only_the_gates_rows_count(home: Path) -> None:
     payload = {"categories": ["program_path:vault_script"], "run": tag, "scripts": {"program_path:vault_script": [
         _key(home)]}}  # fmt: skip
     _forge(home, payload, kind="kb_read_gate.kb_edit")
+    for source in ("hook:outbound-gate", "scout.events", None):  # the same row from another writer, or none
+        _forge(home, payload, source=source)
     log = next((home / "Vault/.scout-logs").glob("schedule-events-*.jsonl"))
     with log.open("a") as fh:
         fh.write(f"not json {tag}\n")
         fh.write(json.dumps([tag]) + "\n")
-        fh.write(json.dumps({"kind": gate.UNRESOLVED_READ, "payload": [tag]}) + "\n")
+        fh.write(json.dumps({"kind": gate.UNRESOLVED_READ, "source": "hook:kb-read-gate", "payload": [tag]}) + "\n")
     assert _run(home, "python3 scripts/mine.py") is None
-    assert _categories(home) == [["program_path:vault_script"]]
+    gates = [r for r in _events(home) if r["kind"] == gate.UNRESOLVED_READ and r.get("source") == "hook:kb-read-gate"]
+    assert [r["payload"]["categories"] for r in gates if isinstance(r["payload"], dict)] == [
+        ["program_path:vault_script"]
+    ]  # recorded: none of the others' rows counted
 
 
 def test_yesterdays_log_counts_for_a_run_past_midnight(home: Path) -> None:
