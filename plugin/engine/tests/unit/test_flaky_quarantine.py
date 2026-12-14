@@ -47,6 +47,21 @@ def test_always_fails(n):
 
 def test_z_a_flake_after_the_retries_ran_out():
     _fails_first_time("late")
+
+
+@pytest.fixture
+def breaks_its_teardown_once():
+    yield
+    _fails_first_time("teardown")
+
+
+def test_a_broken_teardown_is_reported(breaks_its_teardown_once):
+    _fails_first_time("call")
+
+
+def test_records_a_property_then_flakes(record_property):
+    record_property("attempt", "recorded")
+    _fails_first_time("recorded")
 """
 
 
@@ -108,5 +123,25 @@ def test_a_test_that_fails_twice_fails_and_retries_stop_after_the_limit(tmp_path
     # A retry would have passed it (its marker file exists after the first try), so failing means it got none.
     failed = [line for line in r.stdout.splitlines() if line.startswith("FAILED ")]
     assert len(failed) == 12
-    assert failed[-1].endswith("test_reruns.py::test_z_a_flake_after_the_retries_ran_out")
+    # The short summary adds " - <message>" only on CI (the CI variable) or with -vv, so match the node id alone.
+    assert "test_reruns.py::test_z_a_flake_after_the_retries_ran_out" in failed[-1]
     assert (tmp_path / "late").exists()
+
+
+def test_an_attempt_whose_teardown_failed_too_is_not_retried(tmp_path: Path) -> None:
+    """A retry would drop the first attempt's reports, its teardown error with them: the attempt is reported."""
+    report = tmp_path / "flaky.md"
+    r = _run(tmp_path, "-k", "broken_teardown", "--retry-failed-once", f"--flaky-report={report}")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "1 failed" in r.stdout and "1 error" in r.stdout
+    assert "flaky:" not in r.stdout
+    assert report.read_text() == ""
+
+
+def test_a_flakes_junit_properties_are_its_passing_attempts_only(tmp_path: Path) -> None:
+    junit = tmp_path / "junit.xml"
+    r = _run(tmp_path, "-k", "records_a_property", "--retry-failed-once", f"--junitxml={junit}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (case,) = ET.parse(junit).getroot().iter("testcase")
+    names = [p.get("name") for p in case.iter("property")]
+    assert names == ["attempt", "flaky", "flaky-first-failure"]

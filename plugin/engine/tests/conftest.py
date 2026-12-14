@@ -33,8 +33,11 @@ from _pytest.runner import runtestprotocol
 # ``--flaky-report=PATH``, in a Markdown list CI adds to the job's summary, so a
 # new flake is named the day it appears instead of turning a run red at random.
 # A test that fails twice fails the run. Each process retries at most
-# MAX_RETRIES failures: past that the change is broken, not flaky, and
-# retrying would only double a long run.
+# MAX_RETRIES failures, so under pytest-xdist each worker has its own
+# MAX_RETRIES (CI's 8 workers: up to 80 in all): past that the change is
+# broken, not flaky, and retrying would only double a long run. An attempt
+# whose setup or teardown failed too is never retried, so that error is
+# reported rather than dropped with the attempt.
 
 # ---- SCOUT_TEST_NO_KERNEL: the ubuntu legs' view of the macOS sandbox, on a Mac --------
 #
@@ -86,9 +89,11 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def _call_failure(reports: list[pytest.TestReport]) -> str | None:
-    """The first line of the call phase's failure, or None when the call didn't fail (or never ran)."""
+    """The first line of the call phase's failure, or None when there is nothing to retry: the call didn't fail
+    (or never ran), or the attempt's teardown failed too. A retry would drop that error with the attempt's reports,
+    so such an attempt is reported as it is."""
     call = next((r for r in reports if r.when == "call"), None)
-    if call is None or not call.failed:
+    if call is None or not call.failed or any(r.failed for r in reports if r.when != "call"):
         return None
     crash = getattr(call.longrepr, "reprcrash", None)
     return crash.message.splitlines()[0] if crash and crash.message else "failed"
@@ -108,7 +113,15 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
         return None
 
     item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
-    reports = runtestprotocol(item, nextitem=nextitem, log=False)
+    # record_property appends to the item, which every attempt shares: each attempt starts from what was there
+    # before the first, so the reports carry only the attempt that's reported.
+    recorded = list(item.user_properties)
+
+    def attempt_once() -> list[pytest.TestReport]:
+        item.user_properties[:] = recorded
+        return runtestprotocol(item, nextitem=nextitem, log=False)
+
+    reports = attempt_once()
     properties: list[tuple[str, str]] = []
     for attempt in range(1, reruns + 1):
         why = _call_failure(reports)
@@ -118,12 +131,13 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
             if _RETRIES_LEFT[0] <= 0:
                 break
             _RETRIES_LEFT[0] -= 1
-            reports = runtestprotocol(item, nextitem=nextitem, log=False)
-            if _call_failure(reports) is None and any(r.when == "call" for r in reports):
+            reports = attempt_once()
+            call = next((r for r in reports if r.when == "call"), None)
+            if call is not None and call.passed:
                 properties += [(_FLAKY_PASS_PROPERTY, item.nodeid), (_FIRST_FAILURE_PROPERTY, why[:300])]
             break
         properties.append((_FLAKY_RERUN_PROPERTY, f"{item.nodeid} attempt {attempt}/{reruns + 1}: {why} ({issue})"))
-        reports = runtestprotocol(item, nextitem=nextitem, log=False)
+        reports = attempt_once()
     # The lines ride on the reports, not straight into the stash: under
     # pytest-xdist this runs in a worker, whose stash the controller never
     # prints, while user_properties are serialized back with the report (and

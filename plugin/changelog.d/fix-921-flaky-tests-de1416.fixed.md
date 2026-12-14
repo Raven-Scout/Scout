@@ -14,4 +14,5 @@
 
   CI's two pytest steps now give a failed test one retry (`--retry-failed-once`, in `tests/conftest.py`, no new
   dependency). A test that passes on it is named in the job's summary, as a warning on the run and in the JUnit
-  XML; one that fails twice fails the job, and each process retries at most 10 failures.
+  XML; one that fails twice fails the job, as does one whose teardown failed too (it isn't retried), and each
+  process (each xdist worker) retries at most 10 failures.
