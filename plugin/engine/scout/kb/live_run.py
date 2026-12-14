@@ -1947,9 +1947,13 @@ _STARTS_COMMANDS = frozenset(
 _LIST_WORD = re.compile(r"\{[^{}\s;&|<>()`\\]*(?:,|\.\.)[^{}\s;&|<>()`\\]*\}")
 
 
-# The most here-strings and here-documents one compound command is fed (:func:`_group_feeds`): past it the walk of
-# the text a shell in it would run grows too slow for the gate's watchdog, and a run's read is denied unchecked.
+# The most here-strings, here-documents and process substitutions one compound command is fed (:func:`_group_feeds`):
+# past it the walk of the text a shell in it would run grows too slow for the gate's watchdog, and a run's read is
+# denied unchecked.
 MAX_GROUP_INPUTS = 32
+# A redirect of stdin from a process substitution (`< <(…)`, `< =(…)`, zsh's `<<(…)`): what :func:`_group_feeds`
+# looks for besides `<<`.
+_STDIN_PROCSUB = re.compile(r"<\s*[<=]\(")
 # The words a compound command opens with, and the word that closes each kind (zsh's short forms, `for i (1) { … }`,
 # close with their group's `}`: their group is fed as a group).
 _LOOP_OPENERS = frozenset({"while", "until", "for", "select", "repeat"})
@@ -2025,7 +2029,8 @@ def _compound_openers(masked: str) -> dict[int, int]:
 
 
 def _group_feeds(command: str) -> str:
-    """``command`` with the here-strings and here-documents each compound command takes also piped into it: a
+    """``command`` with the here-strings, here-documents and process substitutions each compound command takes on
+    its stdin also piped into it: a
     ``{ …; }`` or ``( … )`` group, an ``if``/``case``/loop (``if …; fi <<< x``), and what zsh runs as one
     (``repeat N { …; }``, ``{ …; } always { …; }``, a group a case pattern runs, an anonymous function and its
     arguments). ``{ bash; } <<< 'cat x'`` is read as ``printf '%s\\n' 'cat x' | { bash; } <<< 'cat x'``,
@@ -2037,9 +2042,15 @@ def _group_feeds(command: str) -> str:
     ``cat x.md``). Anything else piped in, and a closing word the reading can't pair, fail closed (the walk's
     TOO_MANY), as do more than :data:`MAX_GROUP_INPUTS` inputs. The walk calls this once :func:`_split_heredocs`
     has made each here-document a mark (``<<__scout_hd_N__``) whose body is in the walk's state. A named
-    function's body (``f() { …; } <<< x``) is left alone: each call is fed (:func:`_segment_input`). Linear in the
+    function's body (``f() { …; } <<< x``) is left alone: each call is fed (:func:`_segment_input`).
+
+    A process substitution on stdin (``< <(…)``, ``< =(…)``, zsh's ``<<(…)``, ``0< <(…)``) feeds the command what
+    it prints: ``while true; do sh; break; done < <(printf 'cat x')`` is read as ``printf 'cat x' | while …; done
+    < <(printf 'cat x')``, as ``sh < <(…)`` is (the piped-shell rules judge the writer). Several commands in it, or
+    several inputs (zsh's MULTIOS reads them all, in their order), are one ``{ …; }`` group writing them, which the
+    pipe rules can't read: a shell given it is refused. One that is piped into as well fails closed. Linear in the
     text."""
-    if "<<" not in command:
+    if "<<" not in command and _STDIN_PROCSUB.search(command) is None:
         return command
     masked = _mask_quoted(command)
     pairs: dict[int, int] = {}  # each closing brace or parenthesis -> its opening one
@@ -2049,6 +2060,7 @@ def _group_feeds(command: str) -> str:
             stack.append(i)
         elif c in "})" and not _escaped(masked, i) and stack and masked[stack[-1]] == "{("[c == ")"]:
             pairs[i] = stack.pop()
+    closes = {o: c for c, o in pairs.items()}  # each opening parenthesis -> its closing one
     compounds = _compound_openers(masked)
     redirects = list(_REDIRECT.finditer(masked))
     starts: dict[int, int] = {}  # each redirect's end (its trailing blanks off) -> its start
@@ -2114,7 +2126,9 @@ def _group_feeds(command: str) -> str:
                 return [pairs[k - 1], o], False  # `{ …; } always { …; }`: both run on the input
         return [o], False
 
-    feeds: dict[int, tuple[list[int], list[str]]] = {}  # the compound command's start -> where to feed, the inputs
+    # Each compound command's start -> where to feed it, and its inputs in order: ("text", a here-string's word or
+    # `<<` and a here-document's mark), ("sub", a process substitution's command).
+    feeds: dict[int, tuple[list[int], list[tuple[str, str]]]] = {}
     for m in redirects:
         k = back(m.start())
         while True:  # back over the command's other redirects (`{ sh; } 2>/dev/null <<< x`), each passed already,
@@ -2128,7 +2142,12 @@ def _group_feeds(command: str) -> str:
         passed[m.start()] = k
         cut = re.match(r"[^;&()`]*", masked[m.start(2) : m.end(2)])  # the word ends at a separator (`<<< x; …`)
         word = command[m.start(2) : m.start(2) + (len(cut[0]) if cut else 0)]
-        if not (m[1] == "<<<" and word) and not (m[1] in ("<<", "<<-") and _HD_MARK.fullmatch(word)):
+        sub = _stdin_procsub(m, masked, closes)
+        if sub is not None:
+            given = ("sub", command[sub[0] + 1 : sub[1]])
+        elif (m[1] == "<<<" and word) or (m[1] in ("<<", "<<-") and _HD_MARK.fullmatch(word)):
+            given = ("text", word if m[1] == "<<<" else "<<" + word)
+        else:
             continue
         points: list[int] = []
         if masked[k - 1 : k] in ("}", ")") and k - 1 in pairs:
@@ -2146,25 +2165,43 @@ def _group_feeds(command: str) -> str:
                 found, anonymous = opened(pairs[a - 1])
                 points = found if anonymous else []
         if points:
-            feeds.setdefault(points[0], (points, []))[1].append(word if m[1] == "<<<" else "<<" + word)
+            feeds.setdefault(points[0], (points, []))[1].append(given)
     edits: list[tuple[int, int, str]] = []
     bodies: list[tuple[str, bool]] = _STATE["bodies"]
-    for first, (points, inputs) in feeds.items():
-        if len(inputs) > MAX_GROUP_INPUTS:
+    for first, (points, fed_in) in feeds.items():
+        if len(fed_in) > MAX_GROUP_INPUTS:
             _STATE["unparsed"] = True  # fail closed (_run_escape's TOO_MANY), and fast
             continue
+        inputs = [text for kind, text in fed_in if kind == "text"]
         texts: list[str] = []  # each input as shell words that give its text, without the here-string's newline
-        for text in inputs:
-            mark = _HD_MARK.fullmatch(text[2:]) if text.startswith("<<") else None
+        writers: list[str] = []  # each input as a command that prints it, in their order
+        for kind, text in fed_in:
+            mark = _HD_MARK.fullmatch(text[2:]) if kind == "text" and text.startswith("<<") else None
+            if kind == "sub":
+                writers.append(text)
+                continue
             if mark is None:
                 texts.append(text)
             elif int(mark[1]) < len(bodies):
                 body, expands = bodies[int(mark[1])]
                 texts.append(_arg_text(body.removesuffix("\n")) if expands else shlex.quote(body.removesuffix("\n")))
+            else:
+                continue
+            writers.append("printf '%s\\n' " + texts[-1])
         k = back(first)
         if masked[k - 1 : k] == "&" and masked[k - 2 : k - 1] == "|":
             k -= 1  # `|&`
-        if masked[k - 1 : k] == "|" and masked[k - 2 : k - 1] != "|":
+        piped = masked[k - 1 : k] == "|" and masked[k - 2 : k - 1] != "|"
+        if len(writers) > len(texts):  # a process substitution among the inputs
+            if piped:
+                _STATE["unparsed"] = True  # the pipe and the substitution, read as one stream: fail closed
+                continue
+            writer = writers[0]
+            if len(writers) > 1 or re.search(r"[;&\n]|\|\|", _mask_quoted(writer)):
+                writer = "{ " + "; ".join(writers) + "; }"  # several commands: one group writes them, in order
+            edits += [(o, o, writer + " | ") for o in points]
+            continue
+        if piped:
             # Piped into: an echo or printf's text, then the inputs, as one stream in its place.
             pipe = p = k - 1
             while p and (masked[p - 1] not in ";&|\n(){}`" or (masked[p - 1] == "&" and _redirect_amp(masked, p - 1))):
@@ -2194,6 +2231,21 @@ def _group_feeds(command: str) -> str:
     for a, b, text in sorted(edits, reverse=True):
         command = command[:a] + text + command[b:]
     return command
+
+
+def _stdin_procsub(m: re.Match[str], masked: str, closes: dict[int, int]) -> tuple[int, int] | None:
+    """Where the process substitution the redirect ``m`` (of :data:`_REDIRECT`, in ``masked``) feeds stdin from
+    opens and closes: ``< <(…)``, ``<<(…)`` (zsh's), ``< =(…)`` (a file holding its output), on no descriptor or
+    0; None for any other redirect."""
+    if masked[m.start() : m.start(1)] not in ("", "0"):
+        return None  # another descriptor's (`3< <(…)`): not the command's stdin
+    o = -1
+    if m[1] == "<" and masked[m.start(2) : m.start(2) + 2] in ("<(", "=("):
+        o = m.start(2) + 1
+    elif m[1] == "<<" and masked[m.end(1) : m.end(1) + 1] == "(":
+        o = m.end(1)
+    c = closes.get(o)
+    return None if c is None else (o, c)
 
 
 def zsh_glued_groups(command: str) -> str:
