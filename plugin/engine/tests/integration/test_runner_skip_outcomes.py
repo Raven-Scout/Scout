@@ -72,7 +72,8 @@ def vault(tmp_path: Path) -> Path:
     (v / ".scout-logs").mkdir(parents=True)
     # health notify is a no-op stand-in; the fake notifiers keep the
     # engine-unreachable floor from ever reaching a real desktop.
-    _script(v / "bin" / "scoutctl", "#!/bin/bash\nexit 0\n")
+    # `run-queue add` answers "not queued" (3) unless a test says otherwise: a lost wait then records skipped_lock.
+    _script(v / "bin" / "scoutctl", '#!/bin/bash\n[ "${1:-}" = run-queue ] && exit "${FAKE_RUN_QUEUE_RC:-3}"\nexit 0\n')
     for name in ("osascript", "notify-send"):
         _script(tmp_path / "fakebin" / name, "#!/bin/bash\ncat > /dev/null\n")
     _render(TEMPLATES / "scripts" / "run-outcome.sh.tmpl", v / "scripts" / "run-outcome.sh", v)

@@ -566,6 +566,27 @@ def test_a_skip_is_recorded_with_its_outcome(
     assert _notices(calls) == [["health", "notify", "--quiet"]]
 
 
+@pytest.mark.parametrize(
+    ("offset", "kept"),
+    [(-30, True), (-200, False), (120, False), (None, False)],  # inside the run; before it; in the future; junk
+)
+def test_a_finish_time_the_run_queue_names_is_kept_only_inside_the_run(
+    vault: Path, outcome: Path, offset: int | None, kept: bool
+) -> None:
+    """#936: a queued run that expired is recorded at its expiry (SCOUT_FINISHED_AT), never outside its own span."""
+    at = "soon" if offset is None else str(int(time.time()) + offset)
+    before = int(time.time())
+
+    _record(outcome, "dreaming-nightly", 0, _log(vault, ""), "skipped_lock", SCOUT_FINISHED_AT=at)
+
+    (row,) = _ledger(vault)
+    if kept:
+        assert row["finished_at"] == int(at)
+        assert row["duration_s"] == int(at) - row["started_at"]
+    else:
+        assert row["finished_at"] >= before
+
+
 @pytest.mark.parametrize("bogus", ["", "skipped", "ok; rm -rf /", "failed"])
 def test_an_unknown_outcome_falls_back_to_the_exit_code(vault: Path, outcome: Path, bogus: str) -> None:
     _record(outcome, "dreaming-nightly", 0, _log(vault, ""), bogus)
