@@ -51,6 +51,8 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
             bar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The trackpad's two-finger swipe goes Back, as Esc and the Back button do.
+        .swipeBack(onBack)
     }
 
     // MARK: - Breadcrumb row
