@@ -9,6 +9,8 @@ Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/
 
 ## [0.18.36] - 2026-12-14
 
+**If you run Scout's MCP server (`~/.scout-mcp`): update it after upgrading.** It has its own engine, which neither `/scout-update` nor the app updates. Run `sh mac-setup.sh` again (see `docs/mcp-server.md`, "On your Mac"); it updates the engine and keeps the token and the inbox clone. From this release, `scoutctl bootstrap doctor` warns while a running server's engine differs from the vault's.
+
 ### Added
 - **`scoutctl action-items precommit` runs every pre-commit check on today's action items in one call** (#931,
   part 1; `engine/scout/action_items/precommit.py`, `phases/core/action-items.md`). In order: `tags` (every task
