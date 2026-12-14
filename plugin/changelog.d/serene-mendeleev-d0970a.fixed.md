@@ -21,7 +21,8 @@
   built as it runs, a shell's `-c`) and the shell never sets it itself (`OPTARG`, `REPLY`, `MATCH`, `IFS`,
   `HOME`); `IFS=… read` sets IFS for that command alone and is fine. A glob or brace list after the `=` of a
   value option that runs nothing (`grep -r --include=*.md`, `rg --glob=*.md`) stays allowed: every word it makes
-  starts with that option. A pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the
+  starts with that option. A ksh or zsh glob group (`!(a)`, `(a|-)x`) is looked for only in a search's or
+  pager's own command, never in a here-document's body, another program's text (`python3 - <<'EOF'`) or quotes. A pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the
   command, also stay allowed: double-quoted over a folder's glob (`for f in docs/*.md; do grep x "$f"; done`),
   or unquoted over literal words. It refuses words xargs or parallel add,
   unless they land past a `--` (`xargs rg PATTERN --`), and counts ripgrep's `--no-config` only as an option.

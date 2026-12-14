@@ -4985,9 +4985,29 @@ _GROUP_WORD = re.compile(r"(?:^|(?<=[\s;&|]))[!@+*?]\(|(?P<before>[^\s;&|(]+)[ \
 _GROUP_KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "time", "!", "{", "coproc", "nohup"))
 
 
+# Where a command's text ends or another's starts, for :func:`_group_word`.
+_GROUP_REGION = re.compile(r"\$\(|[<>]\(|`|[;&|\n]")
+
+
 def _group_word(text: str) -> bool:
-    """Whether ``text`` holds a word that starts with a glob group (:data:`_GROUP_WORD`), outside quotes."""
-    return any(m["before"] not in _GROUP_KEYWORDS for m in _GROUP_WORD.finditer(_mask_quoted(text)))
+    """Whether a command that a program judged here runs (:func:`scout.kb.file_runners.program`) holds a word that
+    starts with a glob group (:data:`_GROUP_WORD`) in ``text``. Only shell text is read (review of #1036, round 11):
+    here-document bodies are cut out (an expanding one keeps what its substitutions run), quoted text is masked, and
+    another program's text never counts (a Python here-doc's ``f (a)``, prose's ``word (aside``)."""
+    from scout.kb import file_runners
+
+    shell, bodies = _split_heredocs(text.replace("\\\n", " "))
+    pieces = [(shell, False)] + [(body, True) for body, expands in bodies if expands]
+    for piece, body in pieces:
+        regions = _GROUP_REGION.split(_mask_quoted(piece))
+        for region in regions[body:]:  # a body's text before its first substitution is the body's own
+            words = region.replace("(", " ", 1).split() if region.lstrip().startswith("(") else region.split()
+            while words and words[0] in _COMPOUND_WORDS:
+                words.pop(0)
+            if words and file_runners.program(words) is not None:
+                if any(m["before"] not in _GROUP_KEYWORDS for m in _GROUP_WORD.finditer(region)):
+                    return True
+    return False
 
 
 def _quoted_char(c: str) -> str:

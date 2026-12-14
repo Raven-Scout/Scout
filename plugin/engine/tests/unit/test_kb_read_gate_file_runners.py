@@ -394,6 +394,13 @@ MUST_DENY = [
     "x=$(IFS=,; echo); f=docs/a.md; grep x $f",
     "case a in a) IFS=,;; esac; f=docs/a.md; grep x $f",
     'grep x "$f" <(echo); f=docs/a.md',
+    # review round 11: a glob group in a search's own command, wherever that command sits
+    "echo $(rg x !(a) docs)",
+    "(rg x !(a) docs)",
+    "if true; then rg x !(a) docs; fi",
+    "rg x \\\n !(a) docs",
+    "diff <(rg x !(a) docs) a",
+    "sudo rg x !(a) docs",
     "for f in docs/*.md; do rg x $f; done",
     "for f in docs/a.md docs/b.md; do IFS=/; rg x $f; done",
     # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
@@ -600,6 +607,13 @@ MUST_PASS = [
     'f=docs/a.md; diff <(grep x "$f") <(grep y "$f")',
     "A=Foo B=Bar\n(cd docs && rg x a.md)",  # a subshell on its own line, not a zsh glob group
     "echo Done\n(cd docs && rg x a.md)",
+    # review round 11: `(` in another program's text or in prose is no glob group
+    "python3 - <<'EOF'\na = f (p).read()\nprint(a.count('## x'))\nEOF\nrg x docs",
+    "cat <<EOF\nResults (count 3) $(date) (more\nEOF\nrg x docs",
+    "cat <<'EOF'\nTotal (-9.99 %, a = 9.999)\nEOF\ngrep x docs/a.md",
+    "python3 -c 'f (a)'; rg x docs",
+    "ls !(a); rg x docs",
+    "cd docs; for f in a.md b.md; do grep -e '^status: *(open|done)' $f; done",
     "rg -n TODO ~/repo/src",
     'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
     'rg --regexp="$P" docs',
