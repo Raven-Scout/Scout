@@ -7,10 +7,15 @@ judge of them in a scheduled run.
 - ugrep's ``--filter``, ``--pager`` and ``--view`` run commands on files or on what it prints; ``--config`` (``---``)
   reads flags from a file, and ``ug``/``ug+`` read ``.ugrep`` by default. The shell snapshot's ``grep`` is ugrep
   (scout.kb.raw_read.SHADOWED), so ``grep`` takes them too.
-- ag's and ack's ``--pager``, ack's ``--ackrc`` and ``ACK_*`` variables.
+- ag's and ack's ``--pager``, ack's ``--ackrc`` and ``ACK_*`` variables. (ack also reads ``.ackrc`` files from the
+  folders above unless given ``--noenv``; a run writing one is the write gate's to refuse.)
 - man's pager (``-P``, ``--pager``, ``MANPAGER``, ``PAGER``, ``MANOPT``), which a shell runs on the rendered page,
-  and its ``-H`` browser and ``-C`` config file.
-- less's (and so man's and more's) ``LESSOPEN``/``LESSCLOSE`` input preprocessor, and ``LESS``/``LESSKEY*``.
+  its ``-H`` browser and ``-C`` config file, and the formatters macOS's man (a shell script) evals on the page
+  (``NROFF``, ``TROFF``, ``TBL``, ``EQN``, ``PIC``, ``REFER``, ``VGRIND``, their per-language forms, ``MANROFFSEQ``).
+- less's (and so man's and more's) ``LESSOPEN``/``LESSCLOSE`` input preprocessor, ``LESS``/``LESSKEY*``, and a
+  lesskey file or text (``-k``, ``--lesskey-src``, ``--lesskey-file``, ``--lesskey-content``, the default one under
+  ``XDG_CONFIG_HOME``), whose ``#env`` section may set LESSOPEN.
+- Any of these after a ``source FILE`` or ``. FILE`` in the same command: the file may set any variable they read.
 
 A shell or interpreter there runs a file as a program, a file the run may have written, by a path the gate never
 sees (the class of #840: script files run by a shell). Each is refused as :data:`RUNS_FILES`, failing closed: only a
@@ -63,8 +68,17 @@ def _safe_pager(value: str) -> bool:
     return value == "" or _SAFE_PAGER.fullmatch(value) is not None
 
 
-# The variables each program reads that name a command or a file of options, and what value of each is fine.
-_MAN_VARS: dict[str, Callable[[str], bool]] = {"MANPAGER": _safe_pager, "PAGER": _safe_pager, "MANOPT": _empty}
+# The variables each program reads that name a command or a file of options, and what value of each is fine. A name
+# ending in `_*` stands for itself and its per-language forms (`NROFF_ja_JP.UTF-8`).
+_MAN_VARS: dict[str, Callable[[str], bool]] = {
+    "MANPAGER": _safe_pager,
+    "PAGER": _safe_pager,
+    "MANOPT": _empty,
+    # macOS's /usr/bin/man is a shell script: with these set it evals `$cattool | $TBL | $NROFF … | $MANPAGER`
+    # on the page, and MANROFFSEQ picks the preprocessors it runs.
+    "MANROFFSEQ": _empty,
+    **{f"{tool}_*": _empty for tool in ("NROFF", "TROFF", "TBL", "EQN", "PIC", "REFER", "VGRIND")},
+}
 _LESS_VARS: dict[str, Callable[[str], bool]] = {
     "LESSOPEN": _empty,
     "LESSCLOSE": _empty,
@@ -74,6 +88,7 @@ _LESS_VARS: dict[str, Callable[[str], bool]] = {
     "LESSKEY_CONTENT": _empty,
     "LESSKEYIN_SYSTEM": _empty,
     "LESSKEY_SYSTEM": _empty,
+    "XDG_CONFIG_HOME": _empty,  # where less looks for its default lesskey file
 }
 _ENV: dict[str, dict[str, Callable[[str], bool]]] = {
     "rg": {"RIPGREP_CONFIG_PATH": _empty},
@@ -93,6 +108,15 @@ _UGREP_RUNS = ("filter", "pager", "view", "config")
 # long ones that run something.
 _MAN_VALUES = set("MPSsmpCRLeErTX")
 _MAN_RUNS = ("pager", "html", "config-file")
+# less's options that take a value (the rest of the word, or the next word), and its long ones that read a lesskey
+# file or text: a lesskey's `#env LESSOPEN=|…` runs the file being read. less takes an unambiguous prefix of a long
+# option.
+_LESS_VALUES = set("bhjkoOpPtTxyzD#")
+_LESSKEY_LONG = ("lesskey-file", "lesskey-src", "lesskey-content")
+# A `source FILE` or `. FILE` in command position: the file may set any variable the program reads.
+_SOURCED = re.compile(
+    r"(?:^|[;&|(){}\n`]|\$\(|\b(?:then|do|else)\b)\s*(?:(?:builtin|command)\s+)?(?:source|\.)\s+[^\s;&|]"
+)
 
 
 def runs_files_form(words: list[str], texts: Sequence[str]) -> tuple[str | None, list[list[str]]]:
@@ -113,7 +137,10 @@ def runs_files_form(words: list[str], texts: Sequence[str]) -> tuple[str | None,
         name = "ugrep"  # the shell snapshot's grep is ugrep: it takes ugrep's options
     env = _ENV.get(name)
     if env is not None:
-        bad = _env_named(texts, env, skip=name == "rg" and "--no-config" in args)
+        skip = name == "rg" and "--no-config" in args
+        if not skip and any(_SOURCED.search(t) for t in texts):
+            return _form(f"{name} after a sourced file"), []  # the file may set any variable it reads
+        bad = _env_named(texts, env, skip=skip)
         if bad is not None:
             return _form(bad), []
     if name == "rg":
@@ -124,6 +151,8 @@ def runs_files_form(words: list[str], texts: Sequence[str]) -> tuple[str | None,
         return _pager_option(name, args), []
     if name == "man":
         return _man(args), []
+    if name in ("less", "more"):
+        return _less(name, args), []
     return None, []
 
 
@@ -136,8 +165,10 @@ def _env_named(texts: Sequence[str], judges: dict[str, Callable[[str], bool]], *
     set, exported, read, unset or named in a way the gate can't follow (``MAN''PAGER``), anywhere in the command."""
     if skip:
         return None
-    for name, judge in judges.items():
-        pattern = re.compile(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])")
+    for key, judge in judges.items():
+        name = key.removesuffix("_*")
+        langs = r"(?:_[A-Za-z0-9_.@-]*)?" if key.endswith("_*") else ""
+        pattern = re.compile(rf"(?<![A-Za-z0-9_]){name}{langs}(?![A-Za-z0-9_])")
         for text in texts:
             found = list(pattern.finditer(text))
             if len(pattern.findall(raw_read._unquoted(text))) > len(found):
@@ -148,7 +179,7 @@ def _env_named(texts: Sequence[str], judges: dict[str, Callable[[str], bool]], *
                 if value is None or not _VALUE_END.match(rest[1 + value.end() :]):
                     return name
                 if not judge(next(g for g in value.groups() if g is not None)):
-                    return f"{name}={value[0]}"
+                    return f"{m[0]}={value[0]}"
     return None
 
 
@@ -222,6 +253,30 @@ def _pager_option(name: str, args: list[str]) -> str | None:
             return _form("ack --ackrc")
         if flag == "--pager" and not (value is not None and _safe_pager(value)):
             return _form(f"{name} --pager {value}")
+    return None
+
+
+def _less(name: str, args: list[str]) -> str | None:
+    """A lesskey file or text given on the command line (``-k FILE``, ``--lesskey-src=FILE``): its ``#env`` section
+    may set LESSOPEN, which runs every file less reads."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            option = a[2:].partition("=")[0]
+            if len(option) >= 2 and any(o.startswith(option) for o in _LESSKEY_LONG):
+                return _form(f"{name} {a}")
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], 1):
+                if ch == "k":
+                    return _form(f"{name} -k")
+                if ch in _LESS_VALUES:
+                    if j + 1 == len(a):
+                        i += 1  # the value is the next word
+                    break
     return None
 
 

@@ -121,6 +121,35 @@ MUST_DENY = [
     "LESSCLOSE='bash %s' less docs/a.md",
     "LESSKEY=./k less docs/a.md",
     "LESS='+!bash' less docs/a.md",
+    # a variable's words, in order (review of #1036, B1)
+    "X='--pre bash'; rg $X cat docs",
+    "for p in '--pre bash'; do rg $p cat docs; done",
+    "X='-P bash'; man $X cat",
+    # macOS's man is a shell script that evals its formatters on the page (B2)
+    "TBL=/bin/sh NROFF=/bin/cat TROFF=/bin/cat EQN=/bin/cat PIC=/bin/cat REFER=/bin/cat MANPAGER=cat man ./docs/x.1",
+    "export NROFF='/bin/sh -s --'; man ./docs/a.md",
+    "TROFF=/bin/sh man -t ls",
+    "MANROFFSEQ=t man -t ls",
+    "VGRIND=/bin/sh man ls",
+    "NROFF_ja=/bin/sh man ls",
+    "export TBL_ja_JP=/bin/sh; man ls",
+    # a lesskey file or text, whose #env may set LESSOPEN (B3)
+    "less --lesskey-src=./docs/k docs/a.md",
+    "less --lesskey-src ./docs/k docs/a.md",
+    "less --lesskey-s=./docs/k docs/a.md",
+    "less --lesskey-file=./docs/k docs/a.md",
+    "less --lesskey-content='#env' docs/a.md",
+    "less -k ./docs/k docs/a.md",
+    "less -k./docs/k docs/a.md",
+    "less -Rk ./docs/k docs/a.md",
+    "more --lesskey-src=./docs/k docs/a.md",
+    "X=XDG_CONFIG_HOME; less docs/a.md",  # named at all (setting it is refused earlier, as git's hook settings)
+    # a sourced file may set any of those variables (B4)
+    ". ./docs/envfile; man ls",
+    "source ./docs/envfile; less docs/a.md",
+    "source ./docs/envfile && rg x docs",
+    "{ . ./docs/envfile; }; more docs/a.md",
+    "builtin source ./docs/envfile; man ls",
 ]
 
 
@@ -162,6 +191,18 @@ MUST_PASS = [
     "LESS=-R less docs/a.md",
     "less docs/a.md",
     "echo MANPAGER=bash",  # no man runs
+    # controls for the review's fixes: none of these hands a file to a program
+    "rg --pre-glob '*.gz' x docs",
+    "rg --pre /usr/local/bin/zcat x docs",
+    "X='-n -i'; rg $X x docs",  # a variable's words, none of them --pre
+    "less -R docs/a.md",
+    "less -Ps'page k' docs/a.md",  # a prompt holding a k, not -k
+    "less -j5 -R docs/a.md",
+    "man -w ls",
+    "man -t ls",
+    "LESS=-R git log",
+    "rg -e '. x' docs",
+    "cd docs && less a.md",
 ]
 
 
@@ -177,6 +218,27 @@ def test_a_pre_script_is_judged_as_that_scripts_run(vault: Path) -> None:
     assert _run(vault, "rg --hostname-bin ./docs/stand-in.sh x docs") is None
     reason = _denied(_run(vault, "rg --pre ./docs/stand-in.sh x knowledge-base"))
     assert RUNS_FILES not in reason
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#840: the walk judges the script's run, `bash docs`, and a shell running a file isn't judged yet "
+    "(`bash docs/a.md` is allowed on its own)",
+)
+def test_a_pre_script_that_runs_its_file_is_denied(vault: Path) -> None:
+    # rg runs the script once per file it searches, that file its $1: one that runs "$1" with a shell runs every
+    # searched file as a script (review of #1036, N3).
+    (vault / "docs/runner.sh").write_text('bash "$1"\n')
+    assert _denied(_run(vault, "rg --pre ./docs/runner.sh x docs"))
+
+
+def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:
+    # less reads its default lesskey file under XDG_CONFIG_HOME; the gate refuses setting it before the file-runner
+    # judge sees it (as one of git's hook settings), and the judge refuses it too.
+    assert _denied(_run(vault, "XDG_CONFIG_HOME=./docs less docs/a.md"))
+    assert runs_files_form(["less", "docs/a.md"], ["XDG_CONFIG_HOME=./docs less docs/a.md"])[0] == (
+        f"{RUNS_FILES} (XDG_CONFIG_HOME=./docs)"
+    )
 
 
 def test_a_pre_script_hands_the_walk_its_run() -> None:

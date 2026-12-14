@@ -4742,17 +4742,19 @@ def _file_runner_form(words: list[str], cwd: str | None, depth: int) -> str | No
     script is judged as that script's run on what rg searches."""
     from scout.kb import file_runners
 
-    choices = [[w] if (s := _substitute(w)) == [w] else [p for one in s for p in one.split() or [""]] for w in words]
-    choices = [[_unshield(w) for w in c] for c in choices]
+    # Each word's possible values, each value the words it splits into, in order (`X='--pre bash'; rg $X` is
+    # `rg --pre bash`, never `rg --pre` or `rg bash`).
+    choices = [[(w,)] if (s := _substitute(w)) == [w] else [tuple(one.split()) or ("",) for one in s] for w in words]
+    choices = [[tuple(_unshield(w) for w in value) for value in c] for c in choices]
     texts = [_ansi_c(t) for t in _STATE["texts"]]
     variants = list(itertools.islice(itertools.product(*choices), MAX_CHECKED_PATHS + 1))
     if len(variants) > MAX_CHECKED_PATHS:
         # More ways to read it than are checked: refused when any word may be the program judged.
-        if file_runners.runs_files_form([w for c in choices for w in c], texts) != (None, []):
+        if file_runners.runs_files_form([w for c in choices for value in c for w in value], texts) != (None, []):
             return f"{file_runners.RUNS_FILES} (more values than are checked)"
         variants = variants[:MAX_CHECKED_PATHS]
     for variant in variants:
-        form, scripts = file_runners.runs_files_form(list(variant), texts)
+        form, scripts = file_runners.runs_files_form([w for value in variant for w in value], texts)
         if form is not None:
             return form
         for script in scripts:

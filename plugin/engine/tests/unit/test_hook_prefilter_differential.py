@@ -166,9 +166,9 @@ CASE_RULES = (
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)",
     # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
     _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
-    # a search or pager that hands what it reads to another program: man, a grep's --filter and kin, and the
-    # variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
-    _W + r"man([^A-Za-z0-9_.-]|$)",
+    # a search or pager that hands what it reads to another program: man, less, more, a grep's --filter and kin,
+    # and the variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
+    _W + r"(man|less|more)([^A-Za-z0-9_.-]|$)",
     _W + r"[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))",
     r"(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)",
     # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
