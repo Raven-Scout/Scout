@@ -1916,6 +1916,12 @@ def _zsh_groups(command: str) -> str:
                 continue  # `then (cd x; ls)`, `if ((n > 1))`, `{ …; } (…)`: a subshell or arithmetic
             # anything else is an argument, a redirect's target too (`cat < (kn*|x)-base/a.md`)
         close = masked.find(")", i + 1)
+        if not glued and close > 0 and _opens_word_list(before) and not re.search(r"[(|]", masked[i + 1 : close]):
+            # A short-form loop's word list (`foreach x (a b) cmd; end`, `for i (1 2) cmd`): its words as `in`'s,
+            # and a line break where the list ends, so the command after it is a command of its own.
+            out += [command[at:i], "in ", command[i + 1 : close], "\n"]
+            at = close + 1
+            continue
         inner = command[i + 1 : close] if close > 0 else ""
         if close < 0 or "(" in masked[i + 1 : close] or "\0" in masked[i + 1 : close] or re.search(r"[$`\\]", inner):
             _STATE["unparsed"] = True
@@ -1970,7 +1976,8 @@ def _redirect_amp(masked: str, i: int) -> bool:
 
 
 def _compound_openers(masked: str) -> dict[int, int]:
-    """Where each ``if``/``case``/loop that a ``fi``/``esac``/``done`` closes opens, by the closing word's end, in
+    """Where each ``if``/``case``/loop that a ``fi``/``esac``/``done`` closes opens (zsh's ``foreach`` closed by its
+    ``end`` too), by the closing word's end, in
     ``masked`` (quotes masked); -1 for a closing word that closes nothing the reading found open. A word counts
     where a command may start: after a separator or one of :data:`_COMMAND_AFTER`, but for a case pattern's
     (``(fi)``, ``;; done|x)``, ``in esac)``). A closer pairs with the nearest open word of its kind (a ``done`` with a
@@ -1983,10 +1990,21 @@ def _compound_openers(masked: str) -> dict[int, int]:
     count = 0  # 1: this word is `repeat`'s count; 2: the word after it (`repeat 3 do …`)
     subject = 0  # 1: this word is `case`'s subject; 2: the word after it, the header's `in` if it is one
     header = alternative = False  # the previous word ended a `case WORD in` header; it was a pattern
+    naming = 0  # 1: this word is a for/foreach/select loop's name, which a short-form `(…)` list may follow
+    listed_to = -1  # where a short-form loop's word list ends (`foreach x (fi end) …`): its words are no keywords
     for m in re.finditer(r"[^\s;&|()<>`\0]+", masked):
         word = m[0]
         between = masked[previous_end : m.start()]
         commands = previous_end == 0 or any(c in ";&|\n()`" for c in between)
+        listed = m.start() < listed_to
+        if naming and word not in ("in", "do"):
+            rest = masked[m.end() : m.end() + 200].lstrip(" \t")
+            if rest[:1] == "(":  # the list: `foreach x (a b)`
+                close = masked.find(")", m.end())
+                listed_to = len(masked) if close < 0 else close
+            naming = 1 if rest[:1] not in ("(", ";", "&", "|", "\n", "") else 0  # `for a b (…)`: more names
+        else:
+            naming = 0
         stage, count = count, 2 if count == 1 else 0
         heading, subject = subject, 2 if subject == 1 else 0
         pattern = masked[m.end() : m.end() + 1] in (")", "|") and (
@@ -1998,26 +2016,28 @@ def _compound_openers(masked: str) -> dict[int, int]:
             )
         )
         header, alternative = heading == 2 and word == "in", pattern
-        if pattern:
-            pass  # a case pattern: `(fi) …;;`
+        if pattern or listed:
+            pass  # a case pattern (`(fi) …;;`), a short-form loop's list (`foreach x (end) …`)
         elif commands or previous in _COMMAND_AFTER or (word == "do" and stage == 2):
-            if word in ("if", "case") or word in _LOOP_OPENERS:
+            if word in ("if", "case", "foreach") or word in _LOOP_OPENERS:
                 if len(stack) >= MAX_GROUP_INPUTS * 8:
                     _STATE["unparsed"] = True
                     return out
                 stack.append([word, m.start(), False])
                 count = 1 if word == "repeat" else count
                 subject = 1 if word == "case" else subject
+                naming = 1 if word in ("for", "foreach", "select") else naming
             elif word == "do":
                 loop = next((e for e in reversed(stack) if e[0] in _LOOP_OPENERS and not e[2]), None)
                 if loop is not None:
                     loop[2] = True
-            elif word in ("fi", "esac", "done"):
+            elif word in ("fi", "esac", "done", "end"):
                 at = next(
                     (
                         j
                         for j in range(len(stack) - 1, -1, -1)
-                        if stack[j][0] == {"fi": "if", "esac": "case"}.get(word) or (word == "done" and stack[j][2])
+                        if stack[j][0] == {"fi": "if", "esac": "case", "end": "foreach"}.get(word)
+                        or (word == "done" and stack[j][2])
                     ),
                     None,
                 )
@@ -9423,12 +9443,134 @@ _RUNNER_LONG_VALUES = {
     "--conflict-exit-code", "--command",
 }  # fmt: skip
 _FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
-# The words that open and close a compound command, whose inner commands may not run.
-_OPENERS = {"if", "case", "for", "while", "until", "select", "repeat"}
-_CLOSERS = {"fi", "esac", "done"}
+# The words that open and close a compound command, whose inner commands may not run. zsh's `foreach x (…) …; end`
+# is a loop its `end` closes.
+_OPENERS = {"if", "case", "for", "foreach", "while", "until", "select", "repeat"}
+_CLOSERS = {"fi", "esac", "done", "end"}
 _COMPOUND_WORDS = _OPENERS | _CLOSERS | {"{", "}", "!", "then", "elif", "else", "do"}
 # Words a command can follow that aren't programs: zsh's `} always {`, `coproc`, a closing brace.
 _HEAD_WORDS = {"}", "always", "coproc"}
+# The words a `case` may follow in its segment (`! case …`, `then case …`, `{ case …`, `if case …`).
+_CASE_LEAD = frozenset({"!", "{", "then", "do", "else", "elif", "if", "while", "until", "time", "nocorrect", "coproc"})
+# A short-form loop's opening, up to its word list's `(` (`for i (…)`, `foreach x (…)`, `select s (…)`), as the
+# command's own first words: matched against the text since the last separator.
+_WORD_LIST_OPENER = re.compile(
+    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+[A-Za-z_]\w*)+\s*"
+)
+
+
+def _opens_word_list(text: str) -> bool:
+    """Whether a ``(`` right after ``text`` (quotes masked) opens a short-form loop's word list: the command it is
+    in starts with ``for NAME``, ``foreach NAME`` or ``select NAME``, past any reserved words."""
+    return _WORD_LIST_OPENER.fullmatch(re.split(r"[;&|\n(){}`]", text)[-1]) is not None
+
+
+class _CaseRoles(NamedTuple):
+    """What :func:`_case_roles` finds, by segment: its words are a case pattern list's (``pattern``), the operator
+    before it is a pattern list's ``(``, ``|`` or ``)`` (``neutral``), or it is the ``}`` that closes zsh's
+    ``case x { … }`` (``brace_close``)."""
+
+    pattern: list[bool]
+    neutral: list[bool]
+    brace_close: list[bool]
+
+
+def _case_roles(segments: list[tuple[str, str]]) -> _CaseRoles:
+    """Which of ``segments`` (:func:`_segments_with_ops`) are a ``case``'s pattern lists, as zsh reads them (checked
+    in /bin/zsh 5.9): after ``in`` (or zsh's ``{``) and after each ``;;``, ``;&`` or ``;|``, the words up to the
+    ``)`` are patterns, whatever they spell (``(esac)``, ``x|done)``, ``({)``), and their ``(``, ``|`` and ``)``
+    are no subshell and no pipe. Only an unparenthesised first word ``esac`` (``}`` for the brace form) there
+    closes the ``case``; in a branch's body a command ``esac`` does. Without this the walk took ``(esac)`` for the
+    closing word, ended the pipeline member early, and a shell later in the branch read no pipe
+    (``echo 'cat …' | case x in (esac) :;; x) sh;; esac``). One pass, nested cases on a stack."""
+    n = len(segments)
+    pattern, neutral, brace_close = [False] * n, [False] * n, [False] * n
+    # Each open case: its mode ("in": waiting for `in`, "start": a pattern list or the closing word next, "list":
+    # more patterns after a `|`, "body": a branch's commands), whether it is the brace form, and the brace groups
+    # open in its branch (the brace form's `}` closes it only outside them).
+    stack: list[list[Any]] = []
+    for k, (segment, op) in enumerate(segments):
+        words = _mask_quoted(segment).split()
+        nxt = segments[k + 1][1] if k + 1 < n else ""
+        top = stack[-1] if stack else None
+        if top is not None and top[0] == "body":
+            # `;;` is `("", ";")` then this one at ";"; `;|` the same at "|"; `;&` leaves its `&` on this segment.
+            ended = k > 0 and segments[k - 1] == ("", ";") and op in (";", "|")
+            if op == ";" and segment.startswith("&") and not segment.startswith("&&"):
+                words = _mask_quoted(segment[1:]).split()  # `;&`, not `; &>f cmd`: the `&` is glued to the `;`
+                ended = True
+            if ended:
+                top[0], top[2] = "start", 0
+                neutral[k] = op == "|"
+        if top is not None and top[0] == "in":
+            if not words:
+                continue
+            if words[0] in ("in", "{"):
+                top[0], top[1] = "start", words[0] == "{"
+                words = words[1:]
+                if not words:
+                    continue
+            else:
+                stack.pop()  # not a case zsh reads: let the walk's own rules have it
+                top = stack[-1] if stack else None
+        if top is not None and top[0] in ("start", "list"):
+            if top[0] == "start" and op != "(" and not words:
+                pattern[k] = True  # a line break or `;;`'s empty half, no command: the list is still to come
+                continue
+            if top[0] == "start" and op != "(" and words[0] == ("}" if top[1] else "esac"):
+                stack.pop()
+                brace_close[k] = top[1]
+                continue
+            pattern[k] = True
+            neutral[k] = neutral[k] or op in ("(", "|")
+            if nxt == "|":
+                top[0] = "list"
+            else:
+                top[0] = "body"
+                if nxt == ")":
+                    neutral[k + 1] = True
+            continue
+        at = 0
+        while at < len(words) and words[at] in _CASE_LEAD:
+            at += 1
+        head = words[at] if at < len(words) else ""
+        if top is not None and top[0] == "body":
+            if top[1]:
+                top[2] += words[:at].count("{") - words[:at].count("}")
+                if head == "}" and top[2] <= 0 and words[:at].count("{") == 0:
+                    stack.pop()
+                    brace_close[k] = True
+                    continue
+                top[2] -= head == "}"
+            elif head == "esac":
+                stack.pop()
+                continue
+        if head != "case":
+            continue
+        stack.append(["in", False, 0])
+        rest = words[at + 2 :]  # past the word it matches
+        if not rest:
+            continue
+        if rest[0] not in ("in", "{"):
+            stack.pop()
+            continue
+        stack[-1][0], stack[-1][1] = "start", rest[0] == "{"
+        rest = rest[1:]
+        if not rest:
+            continue
+        if rest[0] == ("}" if stack[-1][1] else "esac"):
+            stack.pop()  # `case x in esac`
+            continue
+        # The first patterns are this segment's own words (`case x in x|y) …`): what follows them is the list's.
+        if nxt == "|":
+            stack[-1][0] = "list"
+        else:
+            stack[-1][0] = "body"
+            if nxt == ")":
+                neutral[k + 1] = True
+    return _CaseRoles(pattern, neutral, brace_close)
+
+
 # Function definitions the gate can't take a body from (`f() cmd`, `f g () {…}`, `function f g {…}`): each name
 # is a program it can't read (_STATE["aliased"]).
 _NAMES_DEFINED = re.compile(
@@ -10544,10 +10686,12 @@ def _resolved_text(segment: str, words: list[str], resolved: list[str]) -> str:
 def _inner_starts(words: list[str]) -> list[int]:
     """Where a second command starts inside one segment's words: after a closing brace, zsh's ``always`` or an
     opening brace past the first command (``{ true } always { cat x }``), and, in zsh's short ``for i (1 2) cmd``
-    (its list written out by _zsh_groups), at each word after the name, since the list's end is lost."""
+    and ``foreach x (1 2) cmd; end`` (its list written out by _zsh_groups), at each word after the name, since the
+    list's end is lost."""
     first = next((k for k, w in enumerate(words) if w not in _KEYWORDS), len(words))
     out = {j for j in range(first + 1, len(words)) if words[j - 1] in ("}", "always", "{") and words[j] != "}"}
-    if words[first : first + 1] == ["for"] and len(words) > first + 2 and words[first + 2] != "in":
+    loop = words[first : first + 1] in (["for"], ["foreach"])
+    if loop and len(words) > first + 2 and words[first + 2] != "in":
         out.update(range(first + 2, min(len(words), first + 18)))
     return sorted(out)[:24]
 
@@ -12734,7 +12878,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     previous: str | None = None
     position = 0
     segments = _segments_with_ops(command)
-    in_case, patterns, arith_depth, in_test = 0, False, 0, False
+    roles = _case_roles(segments)  # the segments that are case pattern lists
+    arith_depth, in_test = 0, False
     # Where a segment surely runs when its body does: not in a subshell, an if/case branch or a loop, nor after
     # `&&`/`||`, nor in a pipeline but its last element (_record_command_words' `certain`).
     paren_depth, compound = 0, 0
@@ -12761,18 +12906,20 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         inputs = [
             body for at_, body in readable if here <= at_ < position and re.search(r"<>?[ \t]*$", command[here:at_])
         ]
-        fed = previous if op in ("|", "|&") else None  # the segment piped into this one
+        # A case pattern list's `(`, `|` and `)` (_case_roles) are no subshell and no pipe: as syntax, no operator.
+        syntax = "" if roles.neutral[k] else op
+        fed = previous if syntax in ("|", "|&") else None  # the segment piped into this one
         # The `{ …; }` or `( … )` piped into it whole (`fed` is only its last segment): _sender_stdin_read's.
         _STATE["fed_group"] = _group_before(command[: here - len(op)]) if fed is not None else None
         pipe_depths = (paren_depth, compound, brace_depth)
-        if op in ("|", "|&"):
+        if syntax in ("|", "|&"):
             piped_at = (paren_depth, brace_depth)  # in a later member of a pipeline, whose commands run at once
         elif op in (";", "\n", "&&", "||") and piped_at is not None:
             if paren_depth <= piped_at[0] and brace_depth <= piped_at[1]:
                 piped_at = None  # the pipeline ended: what follows runs after it
         _links_passed(op, command, paren_depth, brace_depth)
         may_race = _links_may_race()
-        next_op = segments[k + 1][1] if k + 1 < len(segments) else ""
+        next_op = "" if k + 1 >= len(segments) or roles.neutral[k + 1] else segments[k + 1][1]
         inside = next((span for span in function_bodies if here < span[1] and position > span[0]), None)
         if inside != in_body:
             if saved_words is not None:
@@ -12780,19 +12927,45 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             saved_words = _enter_body(depth) if inside is not None and inside[2] else None
             in_body = inside
         _STATE["defining"] = outer_defining or (inside[2] if inside is not None else False)
-        paren_depth += (op == "(") - (op == ")")
+        paren_depth += (syntax == "(") - (syntax == ")")
+        # Where a word is no program: a `case` pattern list (`*.md|*.txt)`), arithmetic (`(( ($n + 1) * 2 ))`,
+        # `$(( $n + 1 ))`), a `[[ … ]]` test's operands (split at its `||`), an array's words (`arr=("$@")`), and a
+        # short-form loop's word list (`foreach x (…)`). A test ends with its simple command.
+        if op in (";", "\n", "&"):
+            in_test = False
+        if arith_depth:
+            arith_depth += (op == "(") - (op == ")")
+        elif op == "(" and k > 0 and segments[k - 1] == ("", "("):
+            arith_depth = 2
+        test = in_test
+        items = op == "(" and k > 0 and segments[k - 1][0].rstrip().endswith("=")
+        word_list = op == "(" and k > 0 and _opens_word_list(_mask_quoted(segments[k - 1][0]))
         # A reserved word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
-        # #876): without it the `;` inside reads as the pipeline's end.
-        leading = [
-            w
-            for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
-            if w not in _PRECOMMAND_WORDS
-        ]
+        # #876): without it the `;` inside reads as the pipeline's end. Words that are no command's (a pattern,
+        # a test's or arithmetic's operand, a list's item) open and close nothing, though they spell `esac`,
+        # `fi`, `done` or `}`: `case x in (esac) …`, `[[ x || fi ]]`, `(( 1 || done ))`, `foreach x (done) …`.
+        if roles.pattern[k] or test or arith_depth > 0 or items or word_list:
+            leading = []
+        elif roles.brace_close[k]:
+            leading = ["esac"]  # zsh's `case x { … }` closes with a `}`, its own and no group's
+        else:
+            leading = [
+                w
+                for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
+                if w not in _PRECOMMAND_WORDS
+            ]
         compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
         brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
         depths_now = (paren_depth, compound, brace_depth)
-        while member_stdin and not any(a > b for a, b in zip(depths_now, member_stdin[-1][2], strict=True)):
-            member_stdin.pop()  # the member closed (`)`, `}`, `done`, `fi`), or the pipeline ended
+        # A member ends where its depths fall back to its pipe's: a `)` back at them ends no member, though
+        # (`| () ( sh )`, `| foreach x (1) sh; end`: an anonymous function's or a list's parentheses), the next
+        # separator does.
+        while (
+            member_stdin
+            and not any(a > b for a, b in zip(depths_now, member_stdin[-1][2], strict=True))
+            and not (syntax == ")" and depths_now == member_stdin[-1][2])
+        ):
+            member_stdin.pop()  # the member closed (`)`, `}`, `done`, `fi`, `end`), or the pipeline ended
         if fed is not None:
             member_stdin.append((fed, _STATE["fed_group"], pipe_depths))
         elif member_stdin:
@@ -12824,32 +12997,13 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             literal_words = _tokens(kb_clean)
         escaped = _shield_escaped(shielded)
         word_literals = literal_words if escaped == shielded else _tokens(_redirects(escaped)[0])
-        # Where a word is no program: a `case` pattern list (`*.md|*.txt)`), arithmetic (`(( ($n + 1) * 2 ))`,
-        # `$(( $n + 1 ))`), a `[[ … ]]` test's operands (split at its `||`), and an array's words (`arr=("$@")`).
-        # `case` and `[[` count only as the keyword itself, bare in the text (`"case"` is a program's name), and a
-        # pattern list or a test ends with its simple command.
+        # `case`, `esac` and `[[` count only as the keyword itself, bare in the text (`"case"` is a program's name).
         head = _raw_head(segment)
-        if op in (";", "\n", "&"):
-            in_test = False  # a test ends with its simple command
-        if head == "case":
-            in_case, patterns = in_case + 1, True
-        elif in_case and op == ";" and k > 0 and segments[k - 1] == ("", ";"):
-            patterns = True  # after `;;`
-        pattern = patterns and head != "case"
-        if next_op not in ("|", "("):
-            patterns = False  # the list ends at its `)`, and with its simple command (`(` may open a pattern)
-        if head == "esac" and in_case:
-            in_case, patterns = in_case - 1, False
-        if arith_depth:
-            arith_depth += (op == "(") - (op == ")")
-        elif op == "(" and k > 0 and segments[k - 1] == ("", "("):
-            arith_depth = 2
-        test = in_test
+        pattern = roles.pattern[k] or roles.brace_close[k] or head == "esac"
         if head == "[[":
             in_test = "]]" not in words  # the words without their redirects: `]]>/dev/null` ends it too
         elif in_test and "]]" in words:
             in_test = False
-        items = op == "(" and k > 0 and segments[k - 1][0].rstrip().endswith("=")
         if items and next_op == ")":
             _record_array(segments[k - 1][0], words)  # `cmd=(git status)`: "${cmd[@]}" is those words
         skip = pattern or arith or arith_depth > 0 or test or items or _STATE["literals"] > 0
