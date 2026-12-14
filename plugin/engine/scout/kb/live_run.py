@@ -1715,43 +1715,20 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
 
 
 def _qualifier_runs_code(inner: str) -> bool:
-    """Whether ``inner``, a group glued to a word, read as zsh glob qualifiers holds one that runs code:
-    ``e:cmd:`` (any delimiter) or ``+fn``, which the shell runs for each name and the walk never sees (review of
-    #1036, round 16; a quoted one was already refused). The arguments of ``P``, ``u``, ``g`` and ``f`` (delimited),
-    ``o``/``O`` (one letter) and ``[…]`` are skipped, and ``:`` starts modifiers, which run nothing. A group with a
-    `|` is a glob group, never qualifiers."""
-    if "|" in inner:
-        return False
-    pairs = {"{": "}", "[": "]", "<": ">", "(": ")"}
-    i = 2 if inner.startswith("#q") else 0
-    while i < len(inner):
-        c = inner[i]
-        if c == "+" or (c == "e" and i + 1 < len(inner) and not inner[i + 1].isalnum()):
-            return True
-        if c == ":":
-            return False
-        if c in "Pugf" and i + 1 < len(inner) and not inner[i + 1].isalnum():
-            delimiter = pairs.get(inner[i + 1], inner[i + 1])
-            end = inner.find(delimiter, i + 2)
-            i = len(inner) if end < 0 else end + 1
-            continue
-        if c in "oO":
-            i += 2
-            continue
-        if c == "[":
-            end = inner.find("]", i + 1)
-            i = len(inner) if end < 0 else end + 1
-            continue
-        i += 1
-    return False
+    """Whether ``inner``, a group glued to a word, may be zsh glob qualifiers that run code: any ``e`` or ``+``
+    (``e:cmd:`` with any delimiter, ``+fn``, the sort keys ``oe:…:`` and ``o+fn``), which the shell runs for each
+    name and the walk never sees. Read by character, never by the qualifier grammar (review of #1036, rounds 16
+    and 17): it also refuses a harmless ``(mh+1)`` or an odd group like ``docs/(readme)``, which runs don't write.
+    A group with a `|` is a glob group, never qualifiers."""
+    return "|" not in inner and ("e" in inner or "+" in inner)
 
 
 # A word shaped like an array's assignment (`a=(x y)`, `a+=(z)`, `a[k]=(…)`), up to its `=`; what comes before it
 # in its command (reserved words, other assignments, a declaration builtin and its options).
-_ARRAY_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(`{}])([A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=)$")
+_ARRAY_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(`])([A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=)$")
 _ASSIGNMENT_HEAD = re.compile(
     r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|coproc|nocorrect)\s+)*"
-    r"(?:(?:builtin\s+|command\s+)?(?:typeset|declare|local|export|readonly|integer|float|private)\s.*"
+    r"(?:(?:typeset|declare|local|export|readonly|integer|float)\s.*"
     r"|(?:[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=\S*\s+)*)",
     re.S,
 )
@@ -1759,9 +1736,11 @@ _ASSIGNMENT_HEAD = re.compile(
 
 def _array_assignment(before: str) -> bool:
     """Whether the `(` after ``before`` (masked text ending in `NAME=`) opens an array's list: the word is in
-    command position (after nothing, reserved words or other assignments) or a declaration builtin's argument
-    (`a=(x y)`, `declare -a a=(…)`, `options+=([k]=on)`). Anywhere else `NAME=(…)` is a glob pattern and the `(`
-    its qualifier (`echo a=(+f)` runs `f` once a file `a=` exists; review of #1036, round 16)."""
+    command position (after nothing, reserved words or other assignments) or an argument of a declaration that
+    zsh parses as a reserved word (`a=(x y)`, `declare -a a=(…)`, `options+=([k]=on)`): never after `builtin` or
+    `command` (which make it a plain command whose words are globbed), nor `private` (a module's builtin), nor
+    glued to a brace (`{a=(…),b}`, `}a=(…)`; review of #1036, round 17). Anywhere else `NAME=(…)` is a glob
+    pattern and the `(` its qualifier (`echo a=(+f)` runs `f` once a file `a=` exists; review of #1036, round 16)."""
     m = _ARRAY_ASSIGNMENT.search(before)
     if m is None:
         return False
@@ -2108,20 +2087,25 @@ def _zsh_groups(command: str) -> str:
             out += [command[at:i], "in ", command[i + 1 : close], "\n"]
             at = close + 1
             continue
+        # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `*(x)`.
+        ksh = glued and before[-1:] in _KSH_OPERATORS and _glob_options()
+        # Never qualifiers: a parameter's flags (`${(e)v}`, which the eval-sink rules judge) and a ksh group other
+        # than `*(…)` (zsh still runs `docs/*(e:cmd:)`'s qualifier under KSH_GLOB; review of #1036, round 17).
+        flags = before.endswith("${") or (ksh and before[-1:] != "*")
         inner = command[i + 1 : close] if close > 0 else ""
         if (
             close < 0
             or "(" in masked[i + 1 : close]
             or "\0" in masked[i + 1 : close]
             or re.search(r"[$`\\]", inner)
-            or (glued and _qualifier_runs_code(inner))
+            or (glued and not flags and _qualifier_runs_code(inner))
         ):
             _STATE["unparsed"] = True
             return command
         if not inner:
             continue  # `f()`: a function, not a glob
         alts = inner.split("|")
-        if glued and before[-1:] in _KSH_OPERATORS and _glob_options():
+        if ksh:
             # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `+(x)`, `*(x)`, `?(x)`: the gate doesn't model them,
             # so the group is also any name (`*`), beside what it spells with the operator as a character.
             out += [command[at : i - 1], "{" + ",".join([*(before[-1] + a for a in alts), "*"]) + "}"]

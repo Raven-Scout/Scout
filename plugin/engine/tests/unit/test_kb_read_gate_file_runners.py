@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -600,7 +601,13 @@ MUST_DENY = [
 @pytest.mark.parametrize("command", MUST_DENY)
 def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command: str) -> None:
     reason = _denied(_run(vault, command))
+    if any(live_run._qualifier_runs_code(m[1]) for m in _GLUED_GROUP.finditer(command)):
+        return  # review round 17: a qualifier with an `e` or `+` in it (`(P:--pre=bash:)`) fails closed first
     assert RUNS_FILES in reason and "runs each file as a script" in reason
+
+
+# A group glued to a word (a zsh glob qualifier where it has no `|`).
+_GLUED_GROUP = re.compile(r"(?<=[^\s;&|(<>])\(([^()]*)\)")
 
 
 @pytest.mark.parametrize(
@@ -609,6 +616,46 @@ def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command:
         "rg x } (docs/a.md)(P:--pre=bash:)",
         "rg x } (docs)(P:--pre=bash:)",
         "for f (docs)(P:--pre=bash:) rg x docs",
+        # review round 17: sort keys and any delimiter, and NAME=( after builtin, command or private, or a brace
+        "setopt kshglob; echo docs/*(e:touch:)",
+        "setopt kshglob; echo docs/*(a)(e:touch:)",
+        "echo docs/@(e:touch:)",
+        "echo docs/a.md(oe:touch RAN:)",
+        "echo docs/a.md(Oe:touch RAN:)",
+        "echo docs/a.md(n.oe:touch RAN:)",
+        "echo docs/a.md(oe:touch RAN:N)",
+        "f(){touch RAN}; echo docs/a.md(o+f)",
+        "f(){touch RAN}; echo docs/a.md(O+f)",
+        "echo docs/a.md(oe:rg --pre bash x docs:)",
+        "echo docs/a.md(eXtouch RANX)",
+        "echo docs/a.md(eatouch RANa)",
+        "echo docs/a.md(e9touch RAN9)",
+        "echo docs/a.md(oe:touch:)",
+        "echo docs/a.md(eXtouchX)",
+        "touch a=; builtin typeset a=(e:touch RAN:)",
+        "touch a=; builtin local a=(e:touch RAN:)",
+        "touch a=; builtin export a=(e:touch RAN:)",
+        "touch a=; builtin declare a=(e:touch RAN:)",
+        "touch a=; command typeset a=(e:touch RAN:)",
+        "touch a=; private a=(e:touch RAN:)",
+        "touch a=; builtin typeset a+=(e:touch RAN:)",
+        "touch a=; if true; then builtin typeset a=(e:touch RAN:); fi",
+        "touch a=; { builtin local a=(e:touch RAN:) }",
+        "touch a=; (command typeset a=(e:touch RAN:))",
+        "touch a=; time builtin typeset a=(e:touch RAN:)",
+        "touch a=; ! builtin typeset a=(e:touch RAN:)",
+        "touch a=; repeat 1 builtin typeset a=(e:touch RAN:)",
+        "touch a=; for i in 1; do builtin typeset a=(e:touch RAN:); done",
+        "touch a=; true && builtin typeset a=(e:touch RAN:)",
+        "touch a=; echo | builtin typeset a=(e:touch RAN:)",
+        "touch a=; f() { builtin typeset a=(e:touch RAN:) }; f",
+        "touch '}a='; echo }a=(e:touch RAN:)",
+        "touch 'x{a='; echo x{a=(e:touch RAN:)",
+        "echo {a=(e:touch RAN:),b}",
+        "a=(x(e:touch:))",
+        "a=(docs/a.md(+f))",
+        "touch a=; builtin typeset a=(eXtouchX)",
+        "touch a=; private a=(+f)",
         # review round 16: a qualifier that runs code (quoted or not), or one the walk can't place
         "echo a=(+f)",
         "echo a[1]=(e:touch:)",
@@ -808,6 +855,16 @@ MUST_PASS = [
     "rg x -- docs/a.md(N)",
     "ls docs/*(.); rg x docs/a.md",
     # review round 16: `=(…)` starting a word, a backquote's own subshell, harmless qualifiers
+    "setopt kshglob; ls docs/@(readme).md",
+    "setopt kshglob; ls docs/+(e).md",
+    'local -a arr=("$@")',
+    "path=(/usr/bin $path); ls",
+    "{ a=(x y) }; rg x docs",
+    "ls docs/*(.)",
+    "echo docs/(one|two).md",
+    "ls docs/*(/)",
+    "readonly -a r=(1 2)",
+    "integer -a n=(1 2)",
     "x=1 a=(x y); rg x docs",
     "if true; then a=(x y); fi; rg x docs",
     "typeset -gA m=([a]=1); rg x docs",
@@ -1078,26 +1135,32 @@ def test_outside_a_scheduled_run_nothing_changes(vault: Path) -> None:
         ("#qe:x:", True),
         ("P:x:e:y:", True),
         ("a+b", True),
-        ("P:--pre=bash:", False),
-        ("P{e:x:}", False),
+        ("P:--pre=bash:", True),
+        ("P{e:x:}", True),
         ("P:x", False),
+        ("oe:touch:", True),
+        ("o+f", True),
+        ("eXtouchX", True),
+        ("e9touch9", True),
+        ("mh+1", True),
+        ("/", False),
         ("N", False),
         (".", False),
-        ("e", False),
+        ("e", True),
         ("om[1]", False),
-        ("Oe", False),
-        ("[1,e]", False),
-        ("[e", False),
-        (":s/a/e:x/", False),
-        ("u:alex:", False),
-        ("f:u+x:", False),
-        ("readme", False),
+        ("Oe", True),
+        ("[1,e]", True),
+        ("[e", True),
+        (":s/a/e:x/", True),
+        ("u:alex:", True),
+        ("f:u+x:", True),
+        ("readme", True),
         ("one|two", False),
     ],
 )
-def test_a_qualifier_that_runs_code_is_found_past_other_qualifiers_arguments(inner: str, runs: bool) -> None:
-    # Review round 16: `e…` and `+…` run code; the arguments of `P`, `u`, `g`, `f`, `o`, `O` and `[…]` and the
-    # modifiers after `:` don't, though they may spell an `e` or a `+`.
+def test_a_qualifier_with_an_e_or_a_plus_may_run_code(inner: str, runs: bool) -> None:
+    # Review rounds 16 and 17: `e…`, `+…` and the sort keys `oe…`/`o+…` run code, with any delimiter. Read by
+    # character, so a harmless `(mh+1)` or an argument's `e` fails closed too; a group with a `|` never does.
     assert live_run._qualifier_runs_code(inner) is runs
 
 
