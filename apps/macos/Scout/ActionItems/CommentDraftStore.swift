@@ -71,7 +71,7 @@ final class CommentSendState {
 /// so that collapsing a card, which tears its composer and comment editors
 /// down, never drops what the owner typed. The editors write their text here
 /// on every change and read it back when they are built again. Same model as
-/// `KBDraftStore` and `SlotDraftStore`.
+/// `SlotDraftStore`.
 ///
 /// A kept draft is discarded only when
 /// - the owner cancels it (Cancel in the composer or the comment editor),

@@ -325,7 +325,10 @@ struct ScheduleEditServiceTests {
 ///
 /// Validate calls (arguments contain "validate") return a configurable
 /// exit code + stderr (no stdout); list calls drain the queued stdouts.
-actor QueueProcessRunner: ProcessRunner {
+///
+/// Conforms in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.
+actor QueueProcessRunner {
     struct Call: Sendable {
         let executable: URL
         let arguments: [String]
@@ -351,6 +354,23 @@ actor QueueProcessRunner: ProcessRunner {
         self.validateStderr = validateStderr
     }
 
+    private func record(_ call: Call) {
+        calls.append(call)
+    }
+
+    private func consume() -> Data {
+        if outputs.count > 1 {
+            return outputs.removeFirst()
+        }
+        return outputs.first ?? Data()
+    }
+
+    private func validateResult() -> ProcessResult {
+        ProcessResult(exitCode: validateExitCode, stdout: Data(), stderr: validateStderr)
+    }
+}
+
+extension QueueProcessRunner: ProcessRunner {
     nonisolated func run(
         executable: URL,
         arguments: [String],
@@ -368,21 +388,6 @@ actor QueueProcessRunner: ProcessRunner {
         }
         let payload = await consume()
         return ProcessResult(exitCode: exitCode, stdout: payload, stderr: Data())
-    }
-
-    private func record(_ call: Call) {
-        calls.append(call)
-    }
-
-    private func consume() -> Data {
-        if outputs.count > 1 {
-            return outputs.removeFirst()
-        }
-        return outputs.first ?? Data()
-    }
-
-    private func validateResult() -> ProcessResult {
-        ProcessResult(exitCode: validateExitCode, stdout: Data(), stderr: validateStderr)
     }
 }
 

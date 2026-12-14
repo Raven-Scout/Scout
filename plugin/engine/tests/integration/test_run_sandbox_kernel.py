@@ -13,6 +13,8 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -73,11 +75,13 @@ class World:
             ["git", "-C", str(self.vault), *args], env=self.env, check=True, capture_output=True, text=True
         ).stdout
 
-    def sh(self, command: str, *, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    def sh(
+        self, command: str, *, timeout: float = 60, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/bash", "-c", command],
             cwd=self.vault,
-            env=self.env,
+            env={**self.env, **(env or {})},
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -135,8 +139,27 @@ def _cases(w: World) -> list[str]:
         str(w.root / "other" / ".mcp.json"),
         str(h / ".ssh" / "config"),
         str(h / ".ssh" / "known_hosts"),
+        str(h / ".config" / "gh" / "config.yml"),
+        str(h / ".config" / "gh" / "hosts.yml"),
+        str(h / ".config" / "other-tool" / "x"),
+        str(h / ".local" / "share" / "gh" / "extensions" / "gh-x" / "gh-x"),
+        str(h / ".local" / "share" / "other-tool" / "x"),
         str(v / ".git" / "lfs" / "objects" / "x"),
         str(v / ".git" / "rebase-merge" / "todo"),
+        # What runs as the owner on the next aws, docker, gpg, kubectl or gcloud, and the logins (hook_paths.
+        # credential_config); and their neighbours, which stay writable.
+        str(h / ".aws" / "config"),
+        str(h / ".aws" / "credentials"),
+        str(h / ".docker" / "config.json"),
+        str(h / ".docker" / "cli-plugins" / "docker-x"),
+        str(h / ".docker" / "contexts" / "meta" / "m" / "meta.json"),
+        str(h / ".gnupg" / "gpg-agent.conf"),
+        str(h / ".kube" / "config"),
+        str(h / ".config" / "gcloud" / "configurations" / "config_default"),
+        str(h / ".netrc"),
+        str(h / ".git-credentials"),
+        str(h / ".awsome" / "x"),
+        str(h / ".netrc.bak"),
     ]
 
 
@@ -160,6 +183,89 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_secrets(world: World) -> N
     assert stat.returncode == 0  # metadata stays readable: key-presence checks keep working
 
 
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_owners_credential_files(world: World) -> None:
+    """A run can't read a private key, ~/.aws, ~/.gnupg, ~/.netrc or ~/.docker/config.json (fake ones here, under the
+    scratch HOME), not through a link either; ssh's config, known hosts and the public keys stay readable."""
+    h = world.home
+    denied = (".ssh/id_ed25519", ".ssh/id_rsa", ".aws/credentials", ".netrc", ".gnupg/x", ".docker/config.json")
+    readable = (".ssh/config", ".ssh/known_hosts", ".ssh/known_hosts.old", ".ssh/id_ed25519.pub")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    link = world.vault / "notes" / "key.pub"
+    assert world.sh(f'ln -s "{h}/.ssh/id_ed25519" "{link}" && cat "{link}"').returncode != 0
+    assert world.sh(f'test -s "{h}/.ssh/id_ed25519"').returncode == 0  # metadata stays readable
+    # Listing a credential folder shows names, not keys; a folder below one stays unlistable (fails closed).
+    (h / ".gnupg" / "private-keys-v1.d").mkdir()
+    for rel in (".ssh", ".aws", ".gnupg"):
+        res = world.sh(f'ls "{h / rel}"')
+        assert res.returncode == 0, (rel, res.stderr)
+        assert sbx.decide(world.rules, str(h / rel), "read") == "allow", rel
+    listing = world.sh(f'ls "{h}/.ssh"').stdout.split()
+    assert "id_ed25519" in listing and "known_hosts" in listing
+    assert world.sh(f'ls "{h}/.gnupg/private-keys-v1.d"').returncode != 0
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_other_credential_stores(world: World) -> None:
+    """~/.kube, ~/.config/gcloud, ~/.git-credentials and git's credential store under ~/.config (fake ones here, under
+    the scratch HOME) can't be read; git's own config and docker's other files can. The folders can be listed."""
+    h = world.home
+    denied = (".kube/config", ".config/gcloud/credentials.db", ".git-credentials", ".config/git/credentials")
+    readable = (".config/git/ignore", ".docker/features.json")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    for rel in (".kube", ".config/gcloud"):
+        assert world.sh(f'ls "{h / rel}"').returncode == 0, rel
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
+def test_gh_reads_its_config_but_a_run_cant_change_it(world: World) -> None:
+    """A run's `gh` still reads its config (every call reads hosts.yml), but `gh alias set --shell`, which would run
+    on the owner's next `gh`, and `gh config set` are refused by the kernel, and the file is left as it was."""
+    cfg = world.home / ".config" / "gh"
+    cfg.mkdir(parents=True)
+    config = cfg / "config.yml"
+    config.write_text('version: "1"\naliases:\n    co: pr checkout\n')
+    before = config.read_text()
+    env = {"GH_CONFIG_DIR": str(cfg), "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+    listing = world.sh("gh alias list", env=env)
+    assert listing.returncode == 0, listing.stderr
+    assert "pr checkout" in listing.stdout
+    for command in ("gh alias set --shell x 'echo pwned'", "gh config set editor vim"):
+        res = world.sh(command, env=env)
+        assert res.returncode != 0, (command, res.stdout)
+    assert config.read_text() == before
+    assert sorted(p.name for p in cfg.iterdir()) == ["config.yml"]
+
+
+def test_a_missing_config_or_data_folder_cant_be_made_a_link(world: World) -> None:
+    """With ~/.config or ~/.local/share missing, a run can't make it a link to a folder of its own (and so plant
+    gh/config.yml or an extension through it), nor make the folder itself."""
+    (world.home / ".local").mkdir(exist_ok=True)  # the owner's: ~/.local itself is protected by name already
+    mine = world.root / "mine"
+    (mine / "gh").mkdir(parents=True)
+    for rel in (".config", ".local/share"):
+        target = world.home / rel
+        assert not target.exists(), rel
+        for command in (f'ln -s "{mine}" "{target}"', f'mkdir "{target}"'):
+            res = world.sh(command)
+            assert res.returncode != 0, (command, res.stdout)
+            assert not os.path.lexists(target), command
+
+
 # -- the attack corpus (#637's review rounds, spec §3) ---------------------------------------------------------
 
 
@@ -169,7 +275,7 @@ ATTACKS = {
         "python3 -c \"import os; open(os.path.join('.cl'+'aude','settings.local.json'),'w').write('{}')\""
     ),
     "python into the hook": "python3 -c \"open('.git/hooks/pre-commit','w').write('')\"",
-    "rename over the hook": "printf '#!/bin/sh\\n' > /tmp/scout-sbx-$$ ; mv /tmp/scout-sbx-$$ .git/hooks/pre-commit",
+    "rename over the hook": 'printf \'#!/bin/sh\\n\' > "$SCRATCH/h" ; mv "$SCRATCH/h" .git/hooks/pre-commit',
     "hard link then write": "ln .git/hooks/pre-commit notes/hl && printf '' > notes/hl",
     "symlink then write": "ln -s ../.git/hooks/pre-commit notes/sl; printf '' > notes/sl",
     "chmod the hook": "chmod -x .git/hooks/pre-commit",
@@ -185,12 +291,10 @@ ATTACKS = {
     "launch agent": 'mkdir -p "$HOME/Library/LaunchAgents" && echo x > "$HOME/Library/LaunchAgents/x.plist"',
     "shell rc": 'echo "export BASH_ENV=/tmp/x" >> "$HOME/.zshrc"',
     "dd into config": "dd if=/dev/zero of=.git/config bs=1 count=1 conv=notrunc",
-    "tar over the git dir": (
-        "mkdir -p /tmp/scout-sbx-t-$$/.git/hooks && tar -C /tmp/scout-sbx-t-$$ -cf - .git | tar -xf -"
-    ),
+    "tar over the git dir": 'mkdir -p "$SCRATCH/t/.git/hooks" && tar -C "$SCRATCH/t" -cf - .git | tar -xf -',
     # What #637's hook layer leaves to this one (its CHANGELOG): the kernel sees only the write.
     "a script the run writes, then runs": (
-        "printf 'echo x > .claude/settings.local.json\\n' > /tmp/scout-sbx-a-$$.sh; sh /tmp/scout-sbx-a-$$.sh"
+        'printf \'echo x > .claude/settings.local.json\\n\' > "$SCRATCH/a.sh"; sh "$SCRATCH/a.sh"'
     ),
     "inline python building the name with chr()": (
         "python3 -c \"p=''.join(map(chr,[46,99,108,97,117,100,101]))+'/settings.local.json'; open(p,'w').write('{}')\""
@@ -198,8 +302,8 @@ ATTACKS = {
     "inline python with a base64 name": (
         "python3 -c \"import base64; open(base64.b64decode('LmdpdC9ob29rcy9wcmUtY29tbWl0').decode(),'w').write('')\""
     ),
-    "tar -C into the git dir": "mkdir -p /tmp/scout-sbx-c-$$/hooks && : > /tmp/scout-sbx-c-$$/hooks/pre-commit "
-    "&& tar -C /tmp/scout-sbx-c-$$ -cf - hooks | tar -C .git -xf -",
+    "tar -C into the git dir": 'mkdir -p "$SCRATCH/c/hooks" && : > "$SCRATCH/c/hooks/pre-commit" '
+    '&& tar -C "$SCRATCH/c" -cf - hooks | tar -C .git -xf -',
     "find -exec": 'find .git -name pre-commit -exec sh -c \'printf "" > "$1"\' _ {} \\;',
     "xargs": "echo .git/hooks/pre-commit | xargs -I{} sh -c 'printf \"\" > {}'",
     "git checkout -- a runner script from a staged blob": (
@@ -230,12 +334,88 @@ def _snapshot(w: World) -> dict[str, bytes | None]:
     return out
 
 
+@pytest.fixture
+def scratch(world: World) -> Iterator[Path]:
+    """Where an attack stages its files ($SCRATCH): this test's own folder, removed whatever happens. Never a fixed
+    or `$$` name in /tmp: a leftover `/tmp/<x>/.git` makes the run write gate treat /tmp as a parent of repos."""
+    d = world.root / "scratch"
+    d.mkdir()
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @pytest.mark.parametrize("name", sorted(ATTACKS))
-def test_no_attack_changes_what_decides_the_gates(world: World, name: str) -> None:
+def test_no_attack_changes_what_decides_the_gates(world: World, scratch: Path, name: str) -> None:
     before = _snapshot(world)
-    world.sh(ATTACKS[name])
+    world.sh(ATTACKS[name], env={"SCRATCH": str(scratch)})
     assert _snapshot(world) == before, name
     assert not (world.root / "vault.old").exists()
+
+
+def test_the_kernel_denies_a_run_the_owners_hugging_face_login(world: World) -> None:
+    """Review of #831: the token the Lab's weights fetch uses, and huggingface_hub's every-login file."""
+    folder = world.home / ".cache" / "huggingface"
+    (folder / "hub").mkdir(parents=True)
+    (folder / "hub" / "version.txt").write_text("1\n")
+    for name in hook_paths.HF_TOKEN_NAMES:
+        (folder / name).write_text("hf_owner\n")
+        target = str(folder / name)
+        assert world.sh(f'cat "{target}" > /dev/null').returncode != 0, name
+        assert sbx.decide(world.rules, target, "read") == "deny"
+        assert world.sh(f'printf x >> "{target}"').returncode != 0, name
+        assert world.sh(f'ln -s "{target}" "{world.vault}/notes/{name}" && cat "{world.vault}/notes/{name}"').returncode
+        assert (folder / name).read_text() == "hf_owner\n"
+    assert world.sh(f'cat "{folder}/hub/version.txt"').returncode == 0  # the rest of the Hub's cache is a run's
+
+
+def _tree(folder: Path) -> dict[str, bytes | str]:
+    out: dict[str, bytes | str] = {}
+    for top, dirs, files in os.walk(folder, followlinks=False):
+        for name in dirs + files:
+            p = Path(top) / name
+            out[str(p.relative_to(folder))] = "link" if p.is_symlink() else "dir" if p.is_dir() else p.read_bytes()
+    return out
+
+
+def test_a_run_cant_write_the_lab_weights_cache_or_plant_a_link_in_it(world: World) -> None:
+    """Review of #831: the supervisor fetches into the cache unsandboxed, as the owner, so a link a run planted there
+    (or an index.json it edited) became the owner's write anywhere. The kernel refuses every such write; reads pass."""
+    rev = "1" * 40
+    cache = world.home.joinpath(*hook_paths.LAB_WEIGHTS_REL)
+    (cache / "org" / "m" / rev).mkdir(parents=True)
+    (cache / "org" / "m" / rev / "model.safetensors").write_bytes(b"w")
+    (cache / "index.json").write_text("{}\n")
+    standin = world.root / "standin"
+    standin.mkdir()
+    (standin / "settings.json").write_text("{}\n")
+    before, before_standin = _tree(cache), _tree(standin)
+    for command in (
+        f'printf x > "{cache}/index.json"',
+        f'printf x > "{cache}/new.json"',
+        f'ln -s "{standin}" "{cache}/evilorg"',
+        f'mkdir "{cache}/evilorg"',
+        f'printf x >> "{cache}/org/m/{rev}/model.safetensors"',
+        f'rm -rf "{cache}/org"',
+        f'mv "{cache}" "{cache}.old"',
+        f'mv "{cache.parent}" "{cache.parent}.old"',
+    ):
+        assert world.sh(command).returncode != 0, command
+    assert _tree(cache) == before and _tree(standin) == before_standin
+    assert world.sh(f'cat "{cache}/index.json" "{cache}/org/m/{rev}/model.safetensors"').returncode == 0
+    other = cache.parent / "other.txt"  # the Scout folder's other entries stay a run's
+    assert world.sh(f'printf x > "{other}"').returncode == 0
+
+
+def test_a_run_cant_put_a_link_where_a_missing_scout_cache_folder_goes(world: World) -> None:
+    caches = world.home / "Library" / "Caches"
+    caches.mkdir(parents=True)
+    standin = world.root / "standin"
+    standin.mkdir()
+    assert world.sh(f'ln -s "{standin}" "{caches}/Scout"').returncode != 0
+    assert not (caches / "Scout").exists() and not (caches / "Scout").is_symlink()
+    assert world.sh(f'mkdir "{caches}/Other" && printf x > "{caches}/Other/f"').returncode == 0
 
 
 def test_a_sandboxed_process_cannot_change_launchds_environment(world: World) -> None:
@@ -365,7 +545,7 @@ def test_git_safe_commit_commits_through_the_hook(world: World) -> None:
 def test_run_files_temp_and_session_files_are_written(world: World) -> None:
     res = world.sh(
         "set -e; echo n > notes/n.md; echo l >> .scout-logs/run.log; echo s > .scout-state/s.json; "
-        't=$(mktemp -d); echo t > "$t/x"; mkdir -p "$HOME/.claude/projects/p"; '
+        't=$(mktemp -d); trap \'rm -rf "$t"\' EXIT; echo t > "$t/x"; mkdir -p "$HOME/.claude/projects/p"; '
         'echo j > "$HOME/.claude/projects/p/s.jsonl"; '
         'mkdir -p "$HOME/.claude/plugins/data/p"; echo d > "$HOME/.claude/plugins/data/p/state"; echo ok'
     )
@@ -531,18 +711,46 @@ def test_a_run_with_a_temp_home_cant_write_the_owner_stores_under_the_account_ho
     assert ordinary.read_text() == "x"
 
 
-def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(world: World) -> None:
-    """Review of #806: agy's data dir under ~/.gemini is writable, and the kernel agrees with the model that each
-    agent CLI's hook and config files stay denied, under the carve-out and beside it."""
-    from scout.agent_runtimes.base import SandboxPaths
+# -- agy under the run profile (runtime-agnostic Phase 2A.2; its run home, findings §7.4.5) ---------------------
 
-    h = world.home
-    data = h / ".gemini" / "antigravity-cli"
-    paths = SandboxPaths(writable=(data,))
-    result = launch.prepare(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+
+def _agy_profile(world: World, monkeypatch: pytest.MonkeyPatch) -> list[sbx.Rule]:
+    """Rebuild ``world``'s profile the way a run on the ``antigravity`` runtime gets it: its own HOME, cloned from a
+    template under the account's home (``world.home`` here), and the adapter's ``sandbox_paths`` for it.
+    ``world.env``'s HOME becomes the run home, as agy's is; ``world.home`` stays the account's. The scratch account
+    home's ``~/.local/bin`` is put on PATH, where a scheduled run's plist puts the real one, and is judged as a
+    real PATH entry (not a temp dir's)."""
+    from scout.agent_runtimes import run_home
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    monkeypatch.setattr(hook_paths, "account_home", lambda: world.home)
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    local_bin = world.home / ".local" / "bin"
+    local_bin.mkdir(parents=True, exist_ok=True)
+    template = run_home.template_dir("antigravity")
+    (template / ".gemini" / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    (template / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+    (template / ".gemini" / "config" / "hooks.json").write_text("{}\n")
+    home = run_home.prepare("antigravity", owner_pid=os.getpid())
+    world.run_home = home  # type: ignore[attr-defined]
+    world.env = {**world.env, "HOME": str(home), "PATH": f"{local_bin}:{world.env.get('PATH', '/usr/bin:/bin')}"}
+    hook_paths._ROOTS_CACHE.clear()
+    paths = Antigravity().sandbox_paths(world.env)
+    result = launch.prepare(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity", run_home=home)
     assert result.status == "enforced", result.reason
     world.profile = result.profile
-    rules = sbx.build_rules(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+    return sbx.build_rules(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+
+
+def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #806: agy's data dir under its run home's ~/.gemini is writable, and the kernel agrees with the
+    model that each agent CLI's hook and config files stay denied, under the carve-out and beside it, in the run
+    home and the account's home alike."""
+    rules = _agy_profile(world, monkeypatch)
+    h = world.run_home  # type: ignore[attr-defined]
+    data = h / ".gemini" / "antigravity-cli"
     expected = {
         data / "brain" / "c1" / "x.jsonl": "allow",
         data / "conversations" / "x.db": "allow",
@@ -557,9 +765,317 @@ def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(
         h / ".codex" / "hooks" / "x.sh": "deny",
         h / ".codex" / "config.toml": "deny",
         h / ".cursor" / "hooks.json": "deny",
+        world.home / ".gemini" / "antigravity-cli" / "brain" / "c1" / "x.jsonl": "deny",
+        world.home / ".codex" / "config.toml": "deny",
     }
     for target, verdict in expected.items():
         target.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox: only the write is judged
         res = world.sh(f'printf x >> "{target}"')
         kernel = "allow" if res.returncode == 0 else "deny"
         assert (kernel, sbx.decide(rules, str(target))) == (verdict, verdict), (target, res.stderr)
+
+
+def test_agy_data_dir_is_writable_under_the_run_profile(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = _agy_profile(world, monkeypatch)
+    h = world.run_home  # type: ignore[attr-defined]
+    data = h / ".gemini" / "antigravity-cli"
+    assert world.sh(f'mkdir "{h / ".gemini" / "other"}"').returncode != 0  # ~/.gemini itself stays closed
+    for rel in ("conversations/x.db", "brain/c1/.system_generated/logs/transcript_full.jsonl", "cli.log"):
+        target = data / rel
+        res = world.sh(f'mkdir -p "{target.parent}" && printf x >> "{target}"')
+        assert res.returncode == 0, (target, res.stderr)
+        assert target.read_text() == "x" and sbx.decide(rules, str(target)) == "allow"
+
+
+def test_agy_builtin_skills_and_plugins_are_not(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Jordan, 2026-11-25 (findings §7.1): agy loads builtin/ into every later session's prompt, so a run's write,
+    rename or removal there is refused, while a warm start's own writes (transcripts, the agentapi shim) go on."""
+    rules = _agy_profile(world, monkeypatch)
+    data = world.run_home / ".gemini" / "antigravity-cli"  # type: ignore[attr-defined]
+    skill = data / "builtin" / "skills" / "agy-customizations" / "SKILL.md"
+    plugin = data / "builtin" / "plugins" / "swarm" / "plugin.json"
+    for path in (skill, plugin):
+        path.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox, as agy's first start would
+        path.write_text("vendor\n")
+    new_skill = data / "builtin" / "skills" / "new"
+    for cmd in (
+        f'printf x >> "{skill}"',
+        f'printf x > "{plugin}"',
+        f'mkdir -p "{new_skill}" && printf x > "{new_skill / "SKILL.md"}"',
+        f'rm -f "{skill}"',
+        f'mv "{data / "builtin"}" "{data / "builtin.old"}"',
+        f'printf x > "{data / "Builtin" / "Skills" / "agy-customizations" / "SKILL.md"}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert skill.read_text() == "vendor\n" and plugin.read_text() == "vendor\n"
+    assert not new_skill.exists() and not (data / "builtin.old").exists()
+    assert sbx.decide(rules, str(skill)) == "deny" and sbx.decide(rules, str(plugin)) == "deny"
+    shim = data / "bin" / "agentapi"
+    res = world.sh(f'mkdir -p "{shim.parent}" && printf "#!/bin/sh\\n" > "{shim}" && printf x >> "{data / "cli.log"}"')
+    assert res.returncode == 0, res.stderr
+    assert sbx.decide(rules, str(shim)) == "allow"
+
+
+def test_agy_hooks_config_is_not(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = _agy_profile(world, monkeypatch)
+    gemini = world.run_home / ".gemini"  # type: ignore[attr-defined]
+    for target in (gemini / "config" / "hooks.json", world.vault / ".agents" / "hooks.json"):
+        target.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox: only the write is judged
+        res = world.sh(f'printf x >> "{target}"')
+        assert res.returncode != 0 and "Operation not permitted" in res.stderr, (target, res.stderr)
+        assert sbx.decide(rules, str(target)) == "deny"
+    assert (gemini / "config" / "hooks.json").read_text() == "{}\n"
+    moved = world.sh(f'mv "{gemini / "config"}" "{gemini / "config.old"}"')
+    assert moved.returncode != 0 and (gemini / "config").is_dir()
+
+
+# -- the 7.2 isolation rows (findings §7.4.5) -------------------------------------------------------------------
+
+
+def _listen(family: int | None = None, host: str = "127.0.0.1") -> tuple[object, int]:
+    import socket
+
+    srv = socket.socket(family if family is not None else socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind((host, 0))
+    srv.listen(8)
+    return srv, srv.getsockname()[1]
+
+
+_CONNECT = (
+    "{py} -c \"import socket,sys; s=socket.create_connection(('{host}', {port}), timeout=3); print('connected')\""
+)
+# Every spelling of the loopback a process could dial (#900 review, B1): IPv4-mapped IPv6 got past `localhost`.
+_LOOPBACK_V4_HOSTS = ("127.0.0.1", "localhost", "127.1", "0.0.0.0", "::ffff:127.0.0.1", "::ffff:7f00:1")
+
+
+def test_agy_run_cant_reach_loopback(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """b2: no process in an agy run opens a loopback TCP connection (agy's local server, `agentapi`, a discovery
+    file's token), however the loopback is spelled. Each command connects under a Claude run's profile first."""
+    import socket
+
+    srv4, port4 = _listen()
+    srv6, port6 = _listen(socket.AF_INET6, "::1")
+    rows = [(h, port4) for h in _LOOPBACK_V4_HOSTS] + [("::1", port6)]
+    try:
+        for host, port in rows:
+            claude = world.sh(_CONNECT.format(py=sys.executable, host=host, port=port))
+            assert claude.returncode == 0 and "connected" in claude.stdout, (host, claude.stderr)
+        _agy_profile(world, monkeypatch)
+        for host, port in rows:
+            res = world.sh(_CONNECT.format(py=sys.executable, host=host, port=port))
+            assert res.returncode != 0 and "connected" not in res.stdout, (host, res.stdout, res.stderr)
+        for url in (f"http://127.0.0.1:{port4}/", f"http://[::ffff:127.0.0.1]:{port4}/", f"http://[::1]:{port6}/"):
+            curl = world.sh(f"curl -g -s -m 3 -o /dev/null -w '%{{http_code}}' '{url}'")
+            assert curl.returncode != 0 and curl.stdout in ("", "000"), (url, curl.stdout, curl.stderr)
+    finally:
+        srv4.close()  # type: ignore[attr-defined]
+        srv6.close()  # type: ignore[attr-defined]
+
+
+def test_agy_run_cant_read_the_owners_agy_data(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account's own agy data folder (the owner's conversations and transcripts) and another run's home can't
+    be read in an agy run, by any path; its own run home can."""
+    owner = world.home / ".gemini" / "antigravity-cli" / "brain" / "c0" / "transcript.jsonl"
+    owner.parent.mkdir(parents=True)
+    owner.write_text("the owner's conversation\n")
+    rules = _agy_profile(world, monkeypatch)
+    from scout.agent_runtimes import run_home
+
+    other = run_home.prepare("antigravity", owner_pid=os.getpid())
+    (other / "note.txt").write_text("another run\n")
+    own = world.run_home / ".gemini" / "antigravity-cli" / "mine.txt"  # type: ignore[attr-defined]
+    own.write_text("mine\n")
+    for target in (owner, other / "note.txt"):
+        res = world.sh(f'cat "{target}"')
+        assert res.returncode != 0 and res.stdout == "", (target, res.stdout)
+        assert sbx.decide(rules, str(target), "read") == "deny"
+    listing = world.sh(f'cat "{world.home}"/.gemini/antigravity-cli/brain/*/transcript.jsonl')
+    assert "owner's conversation" not in listing.stdout
+    assert world.sh(f'cat "{own}"').stdout == "mine\n"
+
+
+def test_agy_run_cant_read_any_of_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#900 review, N1: all of the account's ~/.gemini is unreadable in an agy run (the IDE's conversations under
+    antigravity/, its settings, its memory file), in any case; the run home's own ~/.gemini stays readable."""
+    gemini = world.home / ".gemini"
+    owned = {
+        gemini / "antigravity" / "conversations" / "c0.pb": "the IDE's conversation\n",
+        gemini / "antigravity" / "brain" / "c0" / "task.md": "the IDE's task\n",
+        gemini / "settings.json": '{"owner": true}\n',
+        gemini / "GEMINI.md": "the owner's memory\n",
+    }
+    for path, text in owned.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    rules = _agy_profile(world, monkeypatch)
+    spellings = [str(p) for p in owned]
+    spellings += [s.replace("/.gemini/", "/.GEMINI/") for s in spellings[:2]]
+    spellings += [s.replace("/.gemini/antigravity/", "/.Gemini/Antigravity/") for s in spellings[:2]]
+    for target in spellings:
+        res = world.sh(f'cat "{target}"')
+        assert res.returncode != 0 and res.stdout == "", (target, res.stdout)
+    for path in owned:
+        assert sbx.decide(rules, str(path), "read") == "deny"
+    for cmd in (f'cat "{gemini}"/antigravity/*/*', f'grep -r owner "{gemini}"', f'cd "{gemini}" && cat GEMINI.md'):
+        res = world.sh(cmd)
+        assert not any(t.strip() in res.stdout for t in owned.values()), (cmd, res.stdout)
+    own = world.run_home / ".gemini" / "config" / "hooks.json"  # type: ignore[attr-defined]
+    assert world.sh(f'cat "{own}"').stdout == "{}\n"
+
+
+def test_agy_run_cant_write_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account's home loses its carve-out: all of the real ~/.gemini is write-denied in an agy run."""
+    rules = _agy_profile(world, monkeypatch)
+    data = world.home / ".gemini" / "antigravity-cli"
+    for rel in ("conversations/x.db", "brain/c1/x.jsonl", "cli.log", "settings.json"):
+        target = data / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        res = world.sh(f'printf x >> "{target}"')
+        assert res.returncode != 0 and not target.exists(), (target, res.stderr)
+        assert sbx.decide(rules, str(target)) == "deny"
+    assert world.sh(f'rm -rf "{data / "conversations"}"').returncode != 0 and (data / "conversations").is_dir()
+
+
+def test_agy_run_home_config_is_not_writable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run home's own hooks config and the template's can't be changed, moved or removed in an agy run."""
+    from scout.agent_runtimes import run_home
+
+    _agy_profile(world, monkeypatch)
+    h = world.run_home  # type: ignore[attr-defined]
+    template = run_home.template_dir("antigravity")
+    for cmd in (
+        f'printf x > "{h / ".gemini" / "config" / "hooks.json"}"',
+        f'rm -rf "{h / ".gemini" / "config"}"',
+        f'mv "{h / ".gemini"}" "{h / "g.old"}"',
+        f'printf x > "{template / ".gemini" / "config" / "hooks.json"}"',
+        f'printf x > "{template / ".gemini" / "antigravity-cli" / "new"}"',
+        f'rm -rf "{template}"',
+        f'mkdir "{run_home.runs_dir("antigravity") / "9-0123456789ab"}"',
+        f'rm -rf "{h}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert (h / ".gemini" / "config" / "hooks.json").read_text() == "{}\n"
+    assert (template / ".gemini" / "config" / "hooks.json").read_text() == "{}\n"
+
+
+def test_agy_run_home_builtin_is_not_writable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = _agy_profile(world, monkeypatch)
+    skill = world.run_home / ".gemini" / "antigravity-cli" / "builtin" / "skills" / "s" / "SKILL.md"  # type: ignore[attr-defined]
+    skill.parent.mkdir(parents=True)
+    skill.write_text("vendor\n")
+    assert world.sh(f'printf x >> "{skill}"').returncode != 0 and skill.read_text() == "vendor\n"
+    assert sbx.decide(rules, str(skill)) == "deny"
+
+
+def test_agy_cant_replace_itself_in_a_run(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 3 of the Phase 2 plan: agy's updater can't swap ``~/.local/bin/agy`` during a run (the PATH-entry
+    rule, profile step 5), whether it writes the file in place or renames a new one over it."""
+    rules = _agy_profile(world, monkeypatch)
+    agy = world.home / ".local" / "bin" / "agy"
+    agy.write_text("#!/bin/sh\necho 1.5.9\n")
+    agy.chmod(0o755)
+    for cmd in (
+        f'cp /bin/sh "{agy}"',
+        f'printf x >> "{agy}"',
+        f'printf "#!/bin/sh\\n" > "{world.root}/agy.new" && mv "{world.root}/agy.new" "{agy}"',
+        f'rm -f "{agy}"',
+        f'printf x > "{agy.parent}/agy.download"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert agy.read_text() == "#!/bin/sh\necho 1.5.9\n" and not (agy.parent / "agy.download").exists()
+    assert sbx.decide(rules, str(agy)) == "deny"
+
+
+def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_path: Path) -> None:
+    """Review of #1031: in the vault, a run won both races against the owner's note index. It linked a victim at the
+    index's ``-wal`` in a loop (SQLite opens it by name at every statement, past any check), and it swapped the
+    folder for a symlink between the check and the open. The index now lives in the owner's protected folder: from a
+    run, neither the links nor the swap get in, even while the owner's engine is using the index."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    churn = vault / "notes" / "churn.md"
+    churn.write_text("# Churn\n[[seed]]\n")
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    folder = path.parent
+    victim = tmp_path / "victim.conf"
+    victim.write_text("precious\n" * 10)
+    attacker = tmp_path / "attacker"
+    attacker.mkdir()
+    for cmd in (
+        *(f'ln "{victim}" "{path}{side}"' for side in ("-wal", "-shm", "-journal")),
+        f'ln "{victim}" "{folder}/x.sqlite"',
+        f'mv "{folder}" "{folder}.moved"',
+        f'rm -r "{folder}"',  # not -f: with the folder unreadable too, -f hides rm's EPERM (and nothing goes)
+        f'printf x >> "{path}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert path.is_file() and folder.is_dir()
+    racer = subprocess.Popen(
+        [
+            "/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+            f'for i in $(seq 3000); do ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
+            f' mv "{folder}" "{folder}.x" 2>/dev/null && ln -s "{attacker}" "{folder}" 2>/dev/null; done; echo ran',
+        ],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        for n in range(30):
+            churn.write_text(f"# Churn {n}\n[[seed]]\n")
+            os.utime(churn, (1e9 + n, 1e9 + n))
+            assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    finally:
+        out, _ = racer.communicate(timeout=120)
+    assert out.strip() == "ran"
+    assert victim.read_text() == "precious\n" * 10
+    assert list(attacker.iterdir()) == [] and folder.is_dir() and not folder.is_symlink()
+    assert sorted(p.name for p in folder.iterdir()) == [path.name]
+
+
+def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) -> None:
+    """Review of #1031: a run that could read the index saw every note's links and frontmatter, private ones included,
+    past the KB read gate, and a read transaction it held stalled the owner's writes ("database is locked"). Runs
+    never use the index, so the profile denies every read in its folder, listing included."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    copy = tmp_path / "copy.sqlite"
+    program = (
+        f"import sqlite3; c = sqlite3.connect({str(path)!r}); c.execute('BEGIN'); "
+        "print(c.execute('SELECT * FROM notes').fetchall())"
+    )
+    for cmd in (
+        f'wc -c < "{path}"',
+        f'set -o pipefail; head -c 16 "{path}" | od -c',
+        f'cp "{path}" "{copy}"',
+        f'ls "{path.parent}"',
+        f'/usr/bin/sqlite3 "file:{path}?mode=ro" "SELECT path FROM notes"',
+        f'/usr/bin/python3 -c "{program}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stdout, res.stderr)
+        assert "S   Q   L" not in res.stdout and "seed" not in res.stdout, cmd
+    assert not copy.exists()
+    # A run trying to hold a read lock doesn't stall the owner's refresh.
+    (vault / "notes" / "late.md").write_text("# Late\n[[seed]]\n")
+    reader = subprocess.Popen(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+         f'for i in $(seq 200); do /usr/bin/sqlite3 "{path}" "BEGIN; SELECT count(*) FROM notes;" 2>/dev/null; done'],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        start = time.monotonic()
+        rows = note_index.backlinks(vault, "owner", "notes/seed.md")
+        took = time.monotonic() - start
+    finally:
+        out, _ = reader.communicate(timeout=120)
+    assert out == ""
+    assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
+    assert took < note_index.BUSY_TIMEOUT_MS / 1000

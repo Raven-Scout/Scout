@@ -114,6 +114,7 @@ _OUTCOMES = frozenset(
         "skipped_gates",
         "skipped_sandbox",
         "skipped_runtime",
+        "queued",
     }
 )
 _FAILURE_CLASSES = frozenset(
@@ -125,6 +126,8 @@ _FAILURE_CLASSES = frozenset(
         "budget",
         "oauth_expired",
         "auth_race",
+        "org_settings",
+        "start_timeout",
         "network",
         "git_lock",
         "rate_limited",
@@ -141,8 +144,10 @@ _FAILURE_CLASSES = frozenset(
         "off",
         "conflict",
         "failed",
+        "mode_needs_connectors",
         "version_unverified",
         "tier_too_low",
+        "signed_out",
         "restrict_tools_unenforceable",
         "provider_not_consented",
         "local_only_unenforced",

@@ -57,7 +57,7 @@ nonisolated enum RunOutcomeDisplay {
     }
 
     /// The one-line reason a failed run failed, from its run-ledger failure
-    /// class ("Claude login was busy"); nil for a run that didn't fail, or
+    /// class ("Couldn't sign in to Claude"); nil for a run that didn't fail, or
     /// failed before the ledger could say why.
     static func failureReason(_ run: Run) -> String? {
         failureClass(run).map { DisplayName.failureClass($0).title }
@@ -186,6 +186,8 @@ nonisolated enum RunOutcomeDisplay {
             // `since` is the last fire: usually the session's end, not its start.
             guard let since else { return "Ran, but Scout has no record of how the run ended" }
             return "Ran \(age(now.timeIntervalSince(since))) ago, but Scout has no record of how the run ended"
+        case asleepSkipKind:
+            return "Skipped its last run: the Mac was asleep or off then"
         default:
             // A kind this build doesn't know: the engine's own sentence, with
             // the schedule's name in place of its key.
@@ -193,20 +195,55 @@ nonisolated enum RunOutcomeDisplay {
         }
     }
 
+    /// The engine's note for a run of a Skip schedule it dropped because the
+    /// Mac was asleep or off at the run's time (`slot.asleep_skipped:<key>`,
+    /// `health._asleep_skip_finding`). Not a warning: it is what Skip is for.
+    static let asleepSkipKind = "asleep_skipped"
+
     /// Every schedule's warning lines, keyed by slot key, worst first.
-    /// Notes stay on the Health page.
+    /// Notes stay on the Health page, except a Skip schedule's dropped run,
+    /// which its row names as information so the run doesn't seem to vanish.
     static func slotWarnings(_ health: RunHealth?, now: Date = Date()) -> [String: [SlotWarning]] {
         var out: [String: [SlotWarning]] = [:]
         for finding in health?.findings ?? [] {
-            guard let (_, key) = slotFinding(finding.id) else { continue }
+            guard let (kind, key) = slotFinding(finding.id) else { continue }
             let group = Group(severity: finding.severity)
-            guard group != .note else { continue }
+            let severity: Problem.Severity
+            switch group {
+            case .red: severity = .error
+            case .yellow: severity = .warning
+            case .note:
+                guard kind == asleepSkipKind else { continue }
+                severity = .info
+            }
             out[key, default: []].append(SlotWarning(text: slotLine(finding, now: now),
-                                                     severity: group == .red ? .error : .warning,
-                                                     id: finding.id))
+                                                     severity: severity, id: finding.id))
         }
         return out.mapValues { $0.sorted { $0.severity > $1.severity } }
     }
+
+    /// A note on the Health page's "Everything else" list: plain words for a
+    /// Skip schedule's dropped run, the engine's own sentence for any other.
+    static func noteLine(_ finding: RunHealth.Finding) -> String {
+        guard let (kind, key) = slotFinding(finding.id), kind == asleepSkipKind else { return finding.summary }
+        return "\(DisplayName.slotKey(key)) skipped a run: the Mac was asleep or off at its time, and it's set to Skip."
+    }
+
+    /// The engine's cause for a Skip schedule's runs dropped because the Mac
+    /// was asleep or off (`health.ASLEEP_SKIP_CAUSE`), on its
+    /// `slot.asleep_skipped` note and on a `slot.stale` it caused. The shared
+    /// doctor fixture carries both.
+    static let asleepSkipCause = "asleep_skip"
+
+    /// Whether a finding is about a Skip schedule whose runs were dropped
+    /// because the Mac was asleep or off.
+    static func becauseAsleep(_ finding: RunHealth.Finding) -> Bool {
+        finding.cause == asleepSkipCause
+    }
+
+    /// A Skip schedule that hasn't run because the Mac keeps sleeping through
+    /// its time: what to do about it.
+    static let skipAsleepFix = "It's set to Skip, so a run the Mac is asleep or off for is skipped. Keep this Mac awake at its scheduled time, or set the schedule to Run late."
 
     /// "40 min", "5 hours", "3 days".
     static func age(_ seconds: TimeInterval) -> String {
@@ -240,7 +277,16 @@ nonisolated enum RunOutcomeDisplay {
     /// for `bannerGrace`; while only graced reds make health red, there is
     /// no banner. The Health page and its sidebar dot don't wait.
     static func bannerProblem(_ health: RunHealth?, firstSeen: [String: Date] = [:],
-                              now: Date = Date()) -> Problem? {
+                              now: Date = Date(), runs: [RunLedgerEntry] = []) -> Problem? {
+        banner(health, firstSeen: firstSeen, now: now, runs: runs)?.problem
+    }
+
+    /// `bannerProblem`, and which sign-in fixes it (`ClaudeSignIn.signInFlow`): the worst finding is the
+    /// sign-in's own, or `runs.failing` after runs that couldn't sign in (`runs`, the ledger rows).
+    /// `mode` is how scheduled runs sign in now (`auth status`), nil when unknown.
+    static func banner(_ health: RunHealth?, firstSeen: [String: Date] = [:], now: Date = Date(),
+                       runs: [RunLedgerEntry] = [], mode: ClaudeSignIn.Status.Mode? = nil)
+        -> (problem: Problem, signIn: ClaudeSignIn.Flow?, useLogin: Bool)? {
         guard let health, health.severity == .red else { return nil }
         let actionable = health.findings.filter { Group(severity: $0.severity) != .note }
         func held(_ f: RunHealth.Finding) -> Bool {
@@ -254,16 +300,87 @@ nonisolated enum RunOutcomeDisplay {
                 ?? (anyHeld ? nil : shown.first)
         else {
             if anyHeld { return nil }
-            return Problem(severity: .error, title: overall(.red),
-                           fix: "Open the Health page to see what went wrong.")
+            return (Problem(severity: .error, title: overall(.red),
+                            fix: "Open the Health page to see what went wrong."), nil, false)
         }
-        var problem = plainProblem(worst, now: now)
+        let signIn = ClaudeSignIn.signInFlow(for: worst, runs: runs, mode: mode)
+        var problem = signIn.map { signInProblem(worst, flow: $0, mode: mode) }
+            ?? connectorProblem(worst, mode: mode) ?? raceProblem(worst, runs: runs) ?? plainProblem(worst, now: now)
         problem.severity = .error
         let more = shown.count - 1
         if more > 0 {
             problem.impact = more == 1 ? "1 more problem is on the Health page."
                                        : "\(more) more problems are on the Health page."
         }
+        return (problem, signIn, ClaudeSignIn.offersLoginInstead(worst, mode: mode))
+    }
+
+    /// A finding a sign-in fixes, in the words every surface uses (#894). The engine's sentence, its
+    /// fix and the run's own error line stay under Details. The connector findings get their own words
+    /// (`connectorProblem`).
+    static func signInProblem(_ finding: RunHealth.Finding, flow: ClaudeSignIn.Flow,
+                              mode: ClaudeSignIn.Status.Mode? = nil) -> Problem {
+        if let connectors = connectorProblem(finding, mode: mode) { return connectors }
+        let details = engineDetails(finding)
+        var problem: Problem
+        switch (flow, finding.id) {
+        case (.login, "auth.login_ending"):
+            problem = ClaudeSignIn.loginProblem(details: details, ending: finding.severity != "red")
+        case (.login, "auth.expired"), (.login, "runs.failing"):
+            problem = ClaudeSignIn.loginProblem(details: details)
+        case (.login, _):
+            return Problem(finding: finding)
+        default:
+            problem = ClaudeSignIn.cannotSignInProblem(details: details, renew: finding.id == "auth.token_expiring")
+        }
+        problem.resolveSubject = .finding(finding.id)
+        return problem
+    }
+
+    /// The engine's sentence, its fix and the run's own error line: what Details shows for a finding the app
+    /// words itself, so engine commands never sit next to the app's buttons.
+    static func engineDetails(_ finding: RunHealth.Finding) -> String {
+        [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// The findings about scheduled runs' claude.ai connectors, in plain words (#917): runs lost them to the
+    /// fallback sign-in, or can't load them. The engine's own words, which name commands and settings, stay
+    /// under Details. nil for any other finding.
+    static func connectorProblem(_ finding: RunHealth.Finding, mode: ClaudeSignIn.Status.Mode?) -> Problem? {
+        let severity = Problem(finding: finding).severity
+        var problem: Problem
+        switch finding.id {
+        case "connectors.off_by_token":
+            let fix = mode == .token
+                ? "Choose \(ClaudeSignIn.signOutTitle) so runs sign in with your Claude login and get its connectors."
+                : "Runs are given the fallback sign-in where they start, not by Scout. Remove that setting (Details names it) and runs use your Claude login."
+            problem = Problem(severity: severity, title: "Scheduled runs don't get your claude.ai connectors",
+                              impact: "They sign in with the fallback sign-in, which has no connectors.",
+                              fix: fix, details: engineDetails(finding))
+        case "connectors.unavailable":
+            problem = Problem(severity: severity, title: "Scheduled runs can't load your claude.ai connectors",
+                              impact: "Runs that need a connector go without it.",
+                              fix: "Choose \(ClaudeSignIn.loginButtonTitle) and approve in your browser.",
+                              details: engineDetails(finding))
+        default:
+            return nil
+        }
+        problem.resolveSubject = .finding(finding.id)
+        return problem
+    }
+
+    /// A `runs.failing` streak whose newest failure is `auth_race`, in the run row's words: signing in again
+    /// doesn't fix it, and no button (spec §6.2). The engine's own fix, which still names the token sign-in,
+    /// stays under Details. nil for any other finding.
+    static func raceProblem(_ finding: RunHealth.Finding, runs: [RunLedgerEntry]) -> Problem? {
+        guard finding.id == "runs.failing",
+              let newest = runs.filter({ $0.outcome == "failed" }).max(by: { $0.finishedAt < $1.finishedAt }),
+              DisplayName.normalized(newest.failureClass ?? "") == "authrace" else { return nil }
+        var problem = Problem(failureClass: "auth_race")
+        problem.title = ClaudeSignIn.cannotSignInTitle
+        problem.details = engineDetails(finding)
+        problem.resolveSubject = .finding(finding.id)
         return problem
     }
 
@@ -284,6 +401,8 @@ nonisolated enum RunOutcomeDisplay {
             let name = DisplayName.slotKey(key)
             let line = slotLine(finding, now: now)
             switch kind {
+            case "stale" where becauseAsleep(finding):
+                plain = ("\(name): \(line)", skipAsleepFix)
             case "stale", "never_fired":
                 plain = ("\(name): \(line)", awakeFix)
             case "fired_silent":

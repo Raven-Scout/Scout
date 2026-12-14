@@ -21,7 +21,9 @@ private let showAfterSetJSON = """
 
 private let setJSON = #"{"config_path": "/Users/alex/Scout/scout-config.yaml", "default": "haiku", "changed": true}"#
 
-private actor StubModelRunner: ProcessRunner {
+/// (Conforms in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.)
+private actor StubModelRunner {
     private(set) var calls: [[String]] = []
     private var stdouts: [String]
     private let exitCode: Int32
@@ -35,6 +37,14 @@ private actor StubModelRunner: ProcessRunner {
 
     func recordedCalls() -> [[String]] { calls }
 
+    private func next(_ arguments: [String]) -> String {
+        calls.append(arguments)
+        if stdouts.count > 1 { return stdouts.removeFirst() }
+        return stdouts.first ?? ""
+    }
+}
+
+extension StubModelRunner: ProcessRunner {
     nonisolated func run(
         executable: URL,
         arguments: [String],
@@ -43,12 +53,6 @@ private actor StubModelRunner: ProcessRunner {
     ) async throws -> ProcessResult {
         let out = await next(arguments)
         return ProcessResult(exitCode: exitCode, stdout: Data(out.utf8), stderr: Data(stderr.utf8))
-    }
-
-    private func next(_ arguments: [String]) -> String {
-        calls.append(arguments)
-        if stdouts.count > 1 { return stdouts.removeFirst() }
-        return stdouts.first ?? ""
     }
 }
 

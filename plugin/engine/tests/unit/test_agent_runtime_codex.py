@@ -1,0 +1,267 @@
+"""The codex adapter's no-model groundwork (runtime-agnostic Phase 3, findings §8): who it is, where codex lives,
+its sign-in, its launch line, its models and failures, and that no run can choose it yet."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from scout.agent_runtimes import exec as rt_exec
+from scout.agent_runtimes import registry
+from scout.agent_runtimes.base import (
+    HOOK_CAPABILITIES,
+    AgentRuntime,
+    Capability,
+    FailureKind,
+    RunRequest,
+    caps_own_spend,
+)
+from scout.agent_runtimes.codex import DECLARED_CAPABILITIES, MARKER_WORDS, Codex
+from scout.errors import ConfigError
+from scout.kb import hook_paths
+from scout.sandbox import launch
+from scout.sandbox import profile as sbx
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    root = tmp_path.resolve()
+    home, v = root / "home", root / "vault"
+    (home / ".claude").mkdir(parents=True)
+    v.mkdir()
+    subprocess.run(["git", "init", "-q", str(v)], check=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "SCOUT_SECRETS_DIR", "GIT_DIR")}
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+    env.pop("GIT_CONFIG_GLOBAL", None)
+    env.pop(launch.ENV_SWITCH, None)
+    hook_paths._ROOTS_CACHE.clear()
+    return home, v, env
+
+
+def _fake(tmp_path: Path, body: str, name: str = "codex") -> Path:
+    path = tmp_path / "bin" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def _req(binary: Path, **kw: object) -> RunRequest:
+    base: dict[str, object] = dict(
+        vault=Path("/v/vault"),
+        mode="dreaming",
+        run_name="dreaming-night",
+        prompt="/scout:run-dreaming",
+        model="gpt-5.5",
+        budget_cap="4.00",
+        reader="autonomous",
+        binary=binary,
+        timeout_s=2700,
+    )
+    base.update(kw)
+    return RunRequest(**base)  # type: ignore[arg-type]
+
+
+def test_who_it_is() -> None:
+    c = Codex()
+    assert (c.id, c.provider, c.display_name, c.interactive_host) == ("codex", "openai", "Codex CLI", False)
+    assert not caps_own_spend(c)  # so its runs get the timeout and the token ceiling by default
+    assert not (c.declared_capabilities & HOOK_CAPABILITIES)
+    assert Capability.MCP_TOOL_ALLOWLIST not in c.declared_capabilities  # restrict_tools isn't translated yet
+
+
+def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
+    c = Codex()
+    assert isinstance(c, AgentRuntime)
+    registry.check_adapter(c)
+    assert c.capabilities(Path("/v"), Path("/bin/true"), "0.172.0") == DECLARED_CAPABILITIES
+
+
+def test_it_isnt_registered_yet() -> None:
+    """It joins the registry with its gate translation and probe, not before (findings §8.3)."""
+    assert "codex" not in registry.ids()
+    with pytest.raises(KeyError):
+        registry.get("codex")
+    with pytest.raises(NotImplementedError):
+        Codex().default_model()
+
+
+def test_golden_argv(tmp_path: Path) -> None:
+    binary = _fake(tmp_path, "exit 0")
+    launch_ = Codex().headless_argv(_req(binary))
+    assert launch_.argv == (
+        str(binary),
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--ignore-user-config",
+        "--dangerously-bypass-hook-trust",
+        "--sandbox",
+        "danger-full-access",
+        "-c",
+        'approval_policy="never"',
+        "--color",
+        "never",
+        "--model",
+        "gpt-5.5",
+        "--cd",
+        "/v/vault",
+        "--",
+        "/scout:run-dreaming",
+    )
+    assert launch_.cwd == Path("/v/vault")
+    assert dict(launch_.env) == {} and launch_.env_unset == () and launch_.stdin is None
+    assert "4.00" not in launch_.argv  # no spend flag: the cap is ignored
+
+
+def test_a_prompt_that_looks_like_a_flag_stays_the_prompt(tmp_path: Path) -> None:
+    argv = Codex().headless_argv(_req(_fake(tmp_path, "exit 0"), prompt="--profile evil")).argv
+    assert argv[-2:] == ("--", "--profile evil")
+
+
+def test_the_run_never_uses_codexs_own_sandbox_or_skips_approvals(tmp_path: Path) -> None:
+    argv = Codex().headless_argv(_req(_fake(tmp_path, "exit 0"))).argv
+    assert "--dangerously-bypass-approvals-and-sandbox" not in argv
+    assert "--trust" not in argv and "--full-auto" not in argv
+    assert argv[argv.index("--sandbox") + 1] == "danger-full-access"  # Scout's sandbox is the boundary (§2.1)
+
+
+def test_a_bad_model_never_reaches_the_launch(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="Codex model"):
+        Codex().headless_argv(_req(_fake(tmp_path, "exit 0"), model="claude-opus-5-5"))
+
+
+def test_the_runners_keys_never_reach_codex(tmp_path: Path) -> None:
+    """The non-Anthropic allowlist (#806) is what keeps keys out; this pins it for codex."""
+    c = Codex()
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/h",
+        "SCOUT_MODE": "dreaming",
+        "OPENAI_API_KEY": "sk-x",
+        "CODEX_HOME": "/elsewhere",
+        "CODEX_API_KEY": "x",
+        "CLAUDE_CODE_OAUTH_TOKEN": "t",
+        "ANTHROPIC_API_KEY": "a",
+        "GH_TOKEN": "g",
+    }
+    env = rt_exec.launch_env(c, c.headless_argv(_req(_fake(tmp_path, "exit 0"))), base)
+    assert env == {"PATH": "/usr/bin", "HOME": "/h", "SCOUT_MODE": "dreaming"}
+
+
+@pytest.mark.parametrize("value", ["gpt-5.5", "GPT-5.3-codex", " o4-mini ", "codex-mini-latest", "gpt-5.6-terra"])
+def test_validate_model_takes_openai_ids(value: str) -> None:
+    assert Codex().validate_model(value, where="slot 'x'") == value.strip().lower()
+
+
+@pytest.mark.parametrize("value", ["opus", "claude-sonnet-5-5", "gemini-3-pro", "gpt", "o", "", None, 5, "gpt-5 x"])
+def test_validate_model_rejects_other_vendors_ids(value: object) -> None:
+    with pytest.raises(ConfigError, match="slot 'x'"):
+        Codex().validate_model(value, where="slot 'x'")
+
+
+@pytest.mark.parametrize(
+    ("tail", "code", "kind"),
+    [
+        ("", 0, FailureKind.OTHER),
+        ('{"type":"error","message":"stream disconnected before completion: idle timeout"}', 1, FailureKind.TRANSIENT),
+        ("error: exceeded retry limit, last status: 502", 1, FailureKind.TRANSIENT),
+        ("Not logged in", 1, FailureKind.AUTH),
+        (
+            "Your access token could not be refreshed because your refresh token has expired. "
+            "Please log out and sign in again.",
+            1,
+            FailureKind.AUTH,
+        ),
+        ("You've hit your usage limit. Upgrade to Pro to continue using Codex.", 1, FailureKind.USAGE_LIMIT),
+        ("Workspace is out of credits. Add credits to continue using Codex.", 1, FailureKind.USAGE_LIMIT),
+        ("something else broke", 3, FailureKind.OTHER),
+    ],
+)
+def test_classify_failure(tail: str, code: int, kind: FailureKind) -> None:
+    assert Codex().classify_failure(tail, code).kind == kind
+
+
+def test_a_usage_limit_carries_codexs_try_again_time() -> None:
+    f = Codex().classify_failure("You've hit your usage limit. Try again at 3:15 PM.", 1)
+    assert f.kind == FailureKind.USAGE_LIMIT
+    assert isinstance(f.resets_at, datetime)
+    local = f.resets_at.astimezone()
+    assert (local.hour, local.minute) == (15, 15)
+
+
+def test_a_usage_limit_without_a_time_has_no_reset() -> None:
+    f = Codex().classify_failure("You've hit your usage limit.", 1)
+    assert f.kind == FailureKind.USAGE_LIMIT and f.resets_at is None
+
+
+def test_process_markers_are_all_in_a_runs_argv_and_not_in_an_interactive_codex(tmp_path: Path) -> None:
+    c = Codex()
+    markers = c.process_markers()
+    assert markers.argv_words == MARKER_WORDS and dict(markers.env) == {}
+    run_argv = c.headless_argv(_req(_fake(tmp_path, "exit 0"))).argv
+    assert all(w in run_argv for w in markers.argv_words)
+    assert not all(w in ("codex", "--model", "gpt-5.5") for w in markers.argv_words)
+
+
+def test_nothing_is_carved_out_of_dot_codex(world: tuple[Path, Path, dict[str, str]]) -> None:
+    """~/.codex holds auth, config.toml, hooks.json and state side by side: no carve-out until the macOS spike."""
+    home, vault, env = world
+    c = Codex()
+    assert c.sandbox_paths(env).writable == () and c.sandbox_paths(env).protected == ()
+    assert "codex" not in sbx.AGENT_DATA_DIRS
+    rules = sbx.build_rules(vault, env, runtime_paths=c.sandbox_paths(env), runtime_id="codex")
+    for rel in ("hooks.json", "config.toml", "auth.json", "sessions/2026/11/28/rollout-x.jsonl", ".env"):
+        assert sbx.decide(rules, str(home / ".codex" / rel)) == "deny", rel
+    assert c.home_dir(env) == home / ".codex"
+
+
+def test_locate_prefers_the_hint_then_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/nonexistent")
+    c = Codex()
+    assert c.locate(None) is None
+    on_path = _fake(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", f"{on_path.parent}:/usr/bin:/bin")
+    assert c.locate(None) == on_path
+    hint = _fake(tmp_path / "hint", "exit 0")
+    assert c.locate(hint) == hint
+    assert c.locate(tmp_path / "missing") == on_path
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('echo "codex-cli 0.172.0"', "0.172.0"),
+        ('echo "WARNING: proceeding" >&2; echo "codex-cli 0.169.0"', "0.169.0"),
+        ("echo unknown", None),
+        ('echo "codex-cli 0.172.0"; exit 2', None),
+    ],
+)
+def test_version_is_the_first_semver_or_none(tmp_path: Path, body: str, expected: str | None) -> None:
+    assert Codex().version(_fake(tmp_path, body)) == expected
+
+
+def test_version_of_a_missing_binary_is_none(tmp_path: Path) -> None:
+    assert Codex().version(tmp_path / "nope") is None
+
+
+@pytest.mark.parametrize(
+    ("body", "signed_in", "mode"),
+    [
+        ('echo "Logged in using ChatGPT"', True, "chatgpt"),
+        ('echo "Logged in using an API key - sk-***"', True, "api-key"),
+        ('echo "WARNING: x" >&2; echo "Not logged in" >&2; exit 1', False, "login"),
+        ("exit 3", None, "login"),
+    ],
+)
+def test_auth_status_reads_codex_login_status(tmp_path: Path, body: str, signed_in: bool | None, mode: str) -> None:
+    log = tmp_path / "argv"
+    binary = _fake(tmp_path, f'echo "$@" > {log}\n{body}')
+    auth = Codex().auth_status(binary)
+    assert (auth.signed_in, auth.mode) == (signed_in, mode)
+    assert log.read_text().strip() == "login status"  # never a model turn
+    assert "sk-" not in auth.detail or "***" in auth.detail

@@ -6,7 +6,7 @@ import SwiftUI
 ///
 /// CC-8: previously used `NavigationLink` to push detail into a stack,
 /// which buried the sessions list. Now exposes a tap callback so the
-/// parent (ControlCenterView) can open the detail as a side panel — and
+/// parent (Health's `HealthEveryRunView`) can open the detail as a side panel — and
 /// surfaces selected-row highlight + a hover chevron so the row is
 /// obviously clickable.
 struct SessionsListView: View {
@@ -50,6 +50,11 @@ struct SessionsListView: View {
     }
 
     var body: some View {
+        // The services this reads; AppState re-publishes none of their changes.
+        Observing(state.sessionLogService, state.scheduleEditService, state.scheduleService) { observedBody }
+    }
+
+    @ViewBuilder private var observedBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             let runs = filtered

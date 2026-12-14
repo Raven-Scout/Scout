@@ -40,9 +40,6 @@ struct SettingsView: View {
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
-    @AppStorage("dreamingProposalsPath") private var dreamingProposalsPath: String = ""
-    @AppStorage("wishlistPath")          private var wishlistPath: String = ""
-    @AppStorage("researchQueuePath")     private var researchQueuePath: String = ""
     @State private var detectedClaudePath: String?
     /// Settings ▸ Engine's Set up / Repair sheet. It shows `AppState`'s one
     /// onboarding flow, so it closes by itself when that flow finishes.
@@ -181,6 +178,12 @@ struct SettingsView: View {
                 }
             }
         }
+
+        section(label: "Changes map") {
+            SettingsCard {
+                ChangesMapSettingsSection(decisions: appState.changesDecisions)
+            }
+        }
     }
 
     @ViewBuilder private var engineTab: some View {
@@ -194,15 +197,23 @@ struct SettingsView: View {
                 onUpdate: { Task { await appState.runEngineUpgrade() } },
                 onSetUp: {
                     if appState.beginOnboarding() != nil { showingSetup = true }
-                })
-            if !appState.engineHealth.state.gatesTabs {
+                },
+                onOpenHealth: { appState.openHealth() })
+            if !appState.engineGatesTabs {
                 RunProtectionSection(service: appState.runProtection, vault: appState.scoutDirectory)
+                    .id(SettingsAnchor.runProtection)
             }
         }
         .id(SettingsAnchor.engine)
 
+        // How scheduled runs sign in to Claude: the login and "Sign in to Claude again", then the fallback (#894). Labels itself.
+        if !appState.engineGatesTabs {
+            ClaudeSignInSection(service: appState.claudeSignIn)
+                .id(SettingsAnchor.signIn)
+        }
+
         // Labels itself, and shows only once the engine reports an agent copy (#550).
-        if !appState.engineHealth.state.gatesTabs {
+        if !appState.engineGatesTabs {
             AgentCopiesSection(service: appState.delegateStatus, review: appState.inboxReview)
         }
     }
@@ -282,17 +293,6 @@ struct SettingsView: View {
                 }
             }
         }
-
-        section(label: "Folders") {
-            SettingsCard {
-                folderField("Dreaming proposals folder", path: $dreamingProposalsPath,
-                            defaultRelative: "dreaming-proposals", reads: "Proposals")
-                folderField("Wishlist folder", path: $wishlistPath,
-                            defaultRelative: PerFileTabConfig.wishlist.directoryDefaultRelative, reads: "Wishlist")
-                folderField("Research queue folder", path: $researchQueuePath,
-                            defaultRelative: PerFileTabConfig.research.directoryDefaultRelative, reads: "Research")
-            }
-        }
     }
 
     @ViewBuilder private var updatesTab: some View {
@@ -303,23 +303,8 @@ struct SettingsView: View {
             SettingsCard(padding: 14) {
                 VStack(alignment: .leading, spacing: 0) {
                     aboutKV("Version", value: appVersion)
-                    aboutKV("Bundle",  value: bundleId)
                 }
             }
-        }
-    }
-
-    /// A folder that defaults to `defaultRelative` inside the Scout folder,
-    /// shown as `<Scout folder>/…` since the Scout folder itself can move.
-    private func folderField(_ label: String, path: Binding<String>, defaultRelative: String, reads page: String) -> some View {
-        let defaultLabel = "<Scout folder>/\(defaultRelative)"
-        return SettingsField(
-            label: label,
-            help: "The folder the \(page) page reads. Use Default reads `\(defaultLabel)`. Takes effect after restarting Scout."
-        ) {
-            SettingsPathPicker(path: path, defaultLabel: defaultLabel, kind: .folder,
-                               panelMessage: "Choose the \(label.lowercased())",
-                               defaultURL: appState.scoutDirectory.appendingPathComponent(defaultRelative))
         }
     }
 
@@ -453,10 +438,6 @@ struct SettingsView: View {
         return fmt.string(from: date)
     }
     #endif
-
-    private var bundleId: String {
-        Bundle.main.bundleIdentifier ?? "com.scout.Scout"
-    }
 }
 
 /// Settings ▸ General ▸ Text size. macOS has no system text size for apps

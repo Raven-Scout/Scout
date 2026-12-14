@@ -146,6 +146,29 @@ def test_matching_event_fires_and_is_logged(fake_data_dir: Path):
     assert fired_events[0]["payload"]["event_id"] == "ev-1"
 
 
+def test_a_run_skill_fire_names_the_runner_it_started(fake_data_dir: Path):
+    """`scoutctl schedule run-once` reads `pid_spawned` from trigger.fired, as from slot.fired, to refuse while
+    that runner has not taken the session lock yet; a notify fire starts no runner and names none."""
+    run_skill = _notify_trigger(id="slack_dream", action={"kind": "run_skill", "skill": "scout-dream"})
+    _write_triggers(fake_data_dir, [run_skill])
+    emitted: list[dict] = []
+
+    _evaluate(
+        fake_data_dir, {"slack": FakeSource("slack", [_mention("ev-1")])}, emitted=emitted, spawn=lambda c, e: 777
+    )
+
+    (fired,) = [e for e in emitted if e["kind"] == "trigger.fired"]
+    assert fired["payload"]["status"] == "ok"
+    assert (fired["payload"]["pid_spawned"], fired["payload"]["runner"]) == (777, "run-scout.sh")
+    assert fired["payload"]["mode"] == "scout-dream"
+
+    _write_triggers(fake_data_dir, [_notify_trigger(id="slack_note")])
+    emitted.clear()
+    _evaluate(fake_data_dir, {"slack": FakeSource("slack", [_mention("ev-2")])}, emitted=emitted)
+    (note,) = [e for e in emitted if e["kind"] == "trigger.fired"]
+    assert "pid_spawned" not in note["payload"]
+
+
 def test_same_event_does_not_refire_on_next_tick(fake_data_dir: Path):
     _write_triggers(fake_data_dir, [_notify_trigger()])
     events = [_mention("ev-1")]

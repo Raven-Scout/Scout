@@ -25,6 +25,7 @@ from scout.lab import experiments, ops, paths, runner, summary, writer
 from scout.lab.lint import index_findings, lab_findings
 from scout.lab.parser import parse_experiment, parse_front_page
 from scout.sandbox import broker
+from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 SLUG = "summary-drift"
@@ -42,6 +43,7 @@ cli_runner = CliRunner()
 def _vault(tmp_path: Path) -> Path:
     vault = tmp_path / "vault"
     shutil.copytree(FIXTURES / SLUG, paths.thread_dir(vault, SLUG))
+    vouch_owner_comments(vault, SLUG)  # as if the owner had posted them through the app
     return vault
 
 
@@ -58,6 +60,19 @@ def _front_with(value: str) -> str:
         .read_text(encoding="utf-8")
         .replace("visibility: normal", f"visibility: {value}")
     )
+
+
+def test_a_study_note_missing_from_the_map_is_left_out_of_every_part(tmp_path: Path) -> None:
+    """A study note the reader's map doesn't label ``normal`` leaves the feed, the running list and the count."""
+    vault = _vault(tmp_path)
+    shutil.copytree(FIXTURES.parent / "lab-projects", vault / "knowledge-base" / "projects")
+    study = "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md"
+    base = {FRONT: "normal", E1: "normal"}
+    doc = summary.lab_thread(vault, SLUG, labels=base, full=False, now=NOW)
+    assert all(item["kind"] != "study" for item in doc["feed"])
+    assert doc["in_progress"] == [] and doc["private_results"] == 4  # T1, T2, T3 and T4
+    shown = summary.lab_thread(vault, SLUG, labels={**base, study: "normal"}, full=False, now=NOW)
+    assert [i["id"] for i in shown["feed"] if i["kind"] == "study"] == ["T1"]
 
 
 # --- 1. visibility is read with the privacy layer's parser -----------------------------------------------------
@@ -305,7 +320,7 @@ def test_list_leaves_the_hidden_experiment_out_of_its_id_lists(tmp_path: Path) -
     vault = _private_e2(tmp_path)
     labels = visibility_map(vault, "elsewhere", ["knowledge-base/**"])
     [row] = summary.lab_list(vault, labels, full=False, now=NOW)["threads"]
-    assert row["experiments"] == {"planned": [], "running": [], "due": [], "held": []}
+    assert row["experiments"] == {"planned": [], "running": [], "due": [], "held": [], "running_detail": []}
     [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
     assert row["experiments"]["due"] == ["E2"] and row["experiments"]["held"] == ["E2"]
 

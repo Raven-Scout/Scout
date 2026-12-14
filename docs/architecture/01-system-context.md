@@ -1,5 +1,11 @@
 # Level 1 — System context
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 Scout, the people and systems around it, and what crosses each boundary.
 Everything inside the single `Scout` box is unpacked in
 [02-containers.md](02-containers.md). The seven work tools are drawn as one
@@ -59,7 +65,8 @@ C4Context
 - **The companion apps are readers.** The macOS and iOS apps parse the same
   action-item markdown (a byte-identical parser corpus is vendored in all three
   repos) and read `session-tokens.jsonl`; the desktop app can also run
-  `scoutctl schedule fire-now` and `scoutctl schedule list --json`.
+  `scoutctl schedule fire-now`, `scoutctl schedule run-once` and
+  `scoutctl schedule list --json`.
 - **Not drawn:** two connectors listed in the engine registry that have no phase
   module or probe yet (Google Messages through the Claude-in-Chrome extension,
   and a local WhatsApp bridge). They cannot be exercised by an assembled prompt

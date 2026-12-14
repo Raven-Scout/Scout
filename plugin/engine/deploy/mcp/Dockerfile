@@ -1,0 +1,20 @@
+# Scout's MCP server, serving one delegate mirror from GitHub (docs/mcp-server.md).
+# Build from this folder: docker build -t scout-mcp . (or `fly deploy`, which reads fly.toml here).
+FROM python:3.12-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 10001 scout
+
+# The engine release to install. `stable` is the latest release; a branch or tag works too.
+ARG SCOUT_REF=stable
+RUN pip install --no-cache-dir \
+    "scout-engine @ git+https://github.com/Raven-Scout/Scout@${SCOUT_REF}#subdirectory=plugin/engine"
+
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/scout-mcp-entrypoint
+USER scout
+WORKDIR /home/scout
+ENV PORT=8080
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/scout-mcp-entrypoint"]

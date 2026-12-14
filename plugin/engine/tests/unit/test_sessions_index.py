@@ -13,12 +13,14 @@ import pytest
 
 import scout.sessions.github as gh
 import scout.sessions.index as index_mod
+import scout.sessions.transcript as transcript_mod
 from scout.sessions import cli_home
 from scout.sessions.desktop import PRRef
 from scout.sessions.index import INDEX_FILENAME, BuildOptions, build_index, index_path, run, write_index
 from scout.sessions.model import Index, dt_to_iso
 from scout.sessions.settings import AgentSessionsSettings
 from scout.sessions.stats import BuildStats
+from scout.sessions.transcript import read_transcript_head
 from tests.unit.sessions_helpers import (
     claude_home,
     support_dir,
@@ -394,9 +396,14 @@ def test_wrongly_typed_transcript_cache_entry_is_ignored(fake_data_dir: Path) ->
         "last_assistant": "end_turn",
         "pending_questions": [],
         "last_ts": None,
+        "head_lines": 2,
+        "cwd_match": None,
+        "cwd_first": None,
+        "custom_title": None,
     }
+    entry = {"info": info, "checkpoint": checkpoint, "head": {"recorded_cwd": None, "custom_title": None}}
     (fake_data_dir / ".scout-cache" / "sessions-transcripts.cache.json").write_text(
-        json.dumps({"version": 2, "entries": {str(a_path): {"info": info, "checkpoint": checkpoint}}}),
+        json.dumps({"version": transcript_mod._CACHE_VERSION, "entries": {str(a_path): entry}}),
         encoding="utf-8",
     )
     idx = build_index(opts)
@@ -405,7 +412,7 @@ def test_wrongly_typed_transcript_cache_entry_is_ignored(fake_data_dir: Path) ->
     assert a.transcript is not None and a.transcript.first_prompt == "fix it"  # re-parsed, not the bad entry
 
 
-def test_a_plan_1_transcript_cache_is_rebuilt_as_version_2(fake_data_dir: Path) -> None:
+def test_a_plan_1_transcript_cache_is_rebuilt_as_the_current_version(fake_data_dir: Path) -> None:
     opts = _world(fake_data_dir)
     a_path = claude_home() / "projects" / (REPO_DIR + "--claude-worktrees-w1") / f"{UA}.jsonl"
     plan_1 = {
@@ -425,7 +432,7 @@ def test_a_plan_1_transcript_cache_is_rebuilt_as_version_2(fake_data_dir: Path) 
     a = next(s for s in idx.sessions if s.id == "local_A")
     assert a.transcript is not None and a.transcript.first_prompt == "fix it"
     assert stats.transcripts_full_parsed == 3  # A, E and F: the upgrade build is a cold one
-    assert json.loads(cache_file.read_text(encoding="utf-8"))["version"] == 2
+    assert json.loads(cache_file.read_text(encoding="utf-8"))["version"] == transcript_mod._CACHE_VERSION == 3
 
 
 def test_wrongly_typed_pr_cache_entry_is_ignored(fake_data_dir: Path) -> None:
@@ -473,18 +480,53 @@ def test_a_transcript_that_fails_to_parse_is_a_source_error(
 def test_a_cli_only_transcript_that_fails_is_a_source_error(
     fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = index_mod._custom_title
+    real_lookup, real_read = index_mod.transcript_head, index_mod.read_transcript_head
 
-    def flaky(path: Path) -> str | None:
+    def lookup(path: Path, **kw: object) -> object:
+        if path.stem == UE:
+            raise OSError("vanished")  # the cache could not serve it, so the head is read alone
+        return real_lookup(path, **kw)  # type: ignore[arg-type]
+
+    def flaky(path: Path) -> object:
         if path.stem == UE:
             raise RuntimeError("head unreadable")
-        return real(path)
+        return real_read(path)
 
-    monkeypatch.setattr(index_mod, "_custom_title", flaky)
+    monkeypatch.setattr(index_mod, "transcript_head", lookup)
+    monkeypatch.setattr(index_mod, "read_transcript_head", flaky)
     idx = build_index(_world(fake_data_dir))
     assert _ids(idx) == ALL_IDS - {f"cli:{UE}"}
     assert [(e.source, e.message) for e in idx.source_errors] == [("transcript", f"{UE}.jsonl: head unreadable")]
     assert idx.source_counts["cli_only"] == 1
+
+
+def test_index_build_survives_collector_failure(
+    fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import scout.kb.usage.collect as usage_collect
+
+    baseline = build_index(_world(fake_data_dir))
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("usage broke")
+
+    monkeypatch.setattr(usage_collect, "update_from_index", boom)
+    stats = BuildStats()
+    idx = build_index(_world(fake_data_dir), stats=stats)
+    assert stats.kb_usage_errors == 1
+    assert idx.source_errors == baseline.source_errors
+    assert _ids(idx) == _ids(baseline)
+    err = capsys.readouterr().err
+    # The type and where the engine was, never the text: it can name a path.
+    assert re.search(r"kb usage: RuntimeError at sessions/index\.py:\d+ in build_index\n", err)
+    assert "usage broke" not in err
+
+
+def test_index_build_fills_the_ledger_only_inside_its_data_dir(fake_data_dir: Path) -> None:
+    stats = BuildStats()
+    build_index(_world(fake_data_dir), stats=stats)
+    assert stats.kb_usage_errors == 0
+    assert (fake_data_dir / ".scout-cache" / "kb-usage.state.json").exists()
 
 
 def test_run_writes_index_and_caches_atomically(fake_data_dir: Path) -> None:
@@ -805,21 +847,21 @@ def test_custom_title_skips_garbled_and_untitled_rows_in_the_head(tmp_path: Path
         + "\n",
         encoding="utf-8",
     )
-    assert index_mod._custom_title(path) == "scout-research-20260908-0300"
+    assert read_transcript_head(path).custom_title == "scout-research-20260908-0300"
 
 
 def test_custom_title_only_reads_the_head(tmp_path: Path) -> None:
     path = tmp_path / f"{UA}.jsonl"
-    rows = [_user(f"turn {i}", "2026-09-08T10:00:00.000Z") for i in range(index_mod._CUSTOM_TITLE_HEAD_LINES)]
+    rows = [_user(f"turn {i}", "2026-09-08T10:00:00.000Z") for i in range(transcript_mod._CUSTOM_TITLE_HEAD_LINES)]
     rows.append({"type": "custom-title", "customTitle": "too late"})
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    assert index_mod._custom_title(path) is None
+    assert read_transcript_head(path).custom_title is None
 
 
 def test_custom_title_of_an_unreadable_transcript_is_none(tmp_path: Path) -> None:
     unreadable = tmp_path / f"{UA}.jsonl"
     unreadable.mkdir()  # opening a directory raises an OSError
-    assert index_mod._custom_title(unreadable) is None
+    assert read_transcript_head(unreadable).custom_title is None
 
 
 def test_a_desktop_session_without_a_cli_id_is_still_indexed(fake_data_dir: Path) -> None:
@@ -1009,3 +1051,97 @@ def test_a_session_whose_records_never_match_its_directory_uses_the_first_one(fa
     opts = _world(fake_data_dir)
     write_transcript(claude_home(), "-Users-alex-code-old-name", UX, [_cwd_user("resume", "/Users/alex/code/new_name")])
     assert _session(build_index(opts), f"cli:{UX}").origin_cwd == "/Users/alex/code/new_name"
+
+
+# ----- ... and is kept in the transcript cache (#368) -----------------------------------
+
+
+def _suite_session() -> Path:
+    """A CLI-only session launched in example-suite that moved into a worktree."""
+    return write_transcript(
+        claude_home(),
+        "-Users-alex-code-example-suite",
+        UX,
+        [
+            {"type": "custom-title", "customTitle": "suite tidy"},
+            {"type": "file-history-snapshot", "cwd": "/Users/alex/code/example-suite/.claude/worktrees/w2"},
+            _cwd_user("start", "/Users/alex/code/example-suite"),
+        ],
+    )
+
+
+def test_an_unchanged_rebuild_opens_no_cli_only_transcript(
+    fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = _world(fake_data_dir)
+    _suite_session()
+    cold = BuildStats()
+    first = build_index(opts, stats=cold)
+    assert cold.cli_only_heads_read == 0  # the head comes from the parse, not a read of its own
+    s = _session(first, f"cli:{UX}")
+    assert (s.origin_cwd, s.title) == ("/Users/alex/code/example-suite", "suite tidy")
+
+    real_open = Path.open
+
+    def no_transcripts(self: Path, *a: object, **k: object) -> object:
+        if self.suffix == ".jsonl":
+            raise AssertionError(f"an unchanged transcript was opened: {self.name}")
+        return real_open(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", no_transcripts)
+    warm = BuildStats()
+    again = build_index(opts, stats=warm)
+    assert again.source_errors == []
+    assert again.to_dict()["sessions"] == first.to_dict()["sessions"]  # PR counts differ: served from cache
+    assert (warm.transcripts_full_parsed, warm.transcripts_tail_parsed, warm.cli_only_heads_read) == (0, 0, 0)
+
+
+def test_a_cli_only_session_whose_head_is_rewritten_resolves_its_directory_again(fake_data_dir: Path) -> None:
+    opts = _world(fake_data_dir)
+    path = _suite_session()
+    run(opts=opts)
+    st = path.stat()
+    with path.open("r+b") as f:  # the same file, grown, its first bytes changed
+        f.write(json.dumps(_cwd_user("start over", "/Users/alex/code/example_suite"), separators=(",", ":")).encode())
+        f.write(b"\n" * (st.st_size + 1))
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    stats = BuildStats()
+    idx, _ = run(opts=opts, stats=stats)
+    s = _session(idx, f"cli:{UX}")
+    assert s.origin_cwd == "/Users/alex/code/example_suite" and s.title is None
+    assert stats.transcripts_full_parsed == 1 and stats.cli_only_heads_read == 0
+
+
+def test_a_cli_only_session_finds_its_launch_directory_in_an_appended_row(fake_data_dir: Path) -> None:
+    opts = _world(fake_data_dir)
+    path = write_transcript(
+        claude_home(),
+        "-Users-alex-code-example-suite",
+        UX,
+        [{"type": "file-history-snapshot", "cwd": "/Users/alex/code/example-suite/.claude/worktrees/w2"}],
+    )
+    first, _ = run(opts=opts)
+    assert _session(first, f"cli:{UX}").origin_cwd == "/Users/alex/code/example-suite/.claude/worktrees/w2"
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(_cwd_user("start", "/Users/alex/code/example-suite"), separators=(",", ":")) + "\n")
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    stats = BuildStats()
+    idx, _ = run(opts=opts, stats=stats)
+    assert _session(idx, f"cli:{UX}").origin_cwd == "/Users/alex/code/example-suite"
+    assert stats.transcripts_tail_parsed == 1 and stats.cli_only_heads_read == 0
+
+
+def test_a_failed_head_lookup_reads_the_head_alone(fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opts = _world(fake_data_dir)
+    _suite_session()
+    baseline = build_index(opts)
+
+    def broken(path: Path, **_k: object) -> object:
+        raise ValueError("unexpected checkpoint")
+
+    monkeypatch.setattr(index_mod, "transcript_head", broken)
+    stats = BuildStats()
+    idx = build_index(opts, stats=stats)
+    assert idx.source_errors == [] and idx.to_dict()["sessions"] == baseline.to_dict()["sessions"]
+    assert stats.cli_only_heads_read == 3  # E, F and the suite session

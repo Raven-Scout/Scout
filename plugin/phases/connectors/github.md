@@ -74,7 +74,7 @@ gh search prs --review-requested @me --state open --json number,title,url,reposi
 
 Run `gh pr view N --repo R --json author,headRefName,reviewRequests,isDraft` for each PR to classify it. Don't classify from the title, the author or the search result alone. For buckets 2–3, note who requested it, which repo, how long it's waited (prioritize older), and PR size if available.
 
-**No silent drops.** Every PR in the list ends the run as an action item in its bucket's section, with `owner/repo#N` in its `- Refs:` line. A PR already tracked by an item only needs that ref. If one should not be an item (it merged or closed since the search, say), write `- Skipped review request owner/repo#N — <reason>` under this run's 🪵 Run notes entry. Before committing, `scoutctl action-items check-review-requests` lists any pre-fetched request still unaccounted for (*Review Requests Never Drop* in the action-items phase).
+**No silent drops.** Every PR in the list ends the run as an action item in its bucket's section, with `owner/repo#N` in its `- Refs:` line. A PR already tracked by an item only needs that ref. If one should not be an item (it merged or closed since the search, say), write `- Skipped review request owner/repo#N — <reason>` under this run's 🪵 Run notes entry. Before committing, `scoutctl action-items precommit` (its `review-requests` check) lists any pre-fetched request still unaccounted for (*Review Requests Never Drop* in the action-items phase).
 
 ### PR Action-Item Context
 
@@ -172,12 +172,10 @@ Only buckets 2 and 3 are review action items; bucket 1 belongs with {{USER_NAME}
 
 ### Recent Comments on Open PRs
 
-For repos in `{{GITHUB_REPOS}}`, check for recent comment activity on open PRs:
+For repos in `{{GITHUB_REPOS}}`, check for recent comment activity on PRs (one call per repo; skip comments on closed PRs):
 
 ```bash
-gh api "/repos/{owner}/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=5" --jq '.[].number' 2>/dev/null | while read pr; do
-  gh api "/repos/{owner}/{repo}/pulls/$pr/comments?since=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 24 * 3600)))')" --jq '.[] | {user: .user.login, body: .body[:80]}' 2>/dev/null
-done | head -30
+gh api "/repos/{owner}/{repo}/pulls/comments?sort=updated&direction=desc&per_page=30&since=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 24 * 3600)))')" --jq '.[] | {pr: (.pull_request_url | split("/") | last), user: .user.login, body: .body[:80]}' 2>/dev/null
 ```
 
 ### Open Issues Assigned

@@ -59,7 +59,9 @@ STANDARD_COMMANDS: tuple[str, ...] = (
     "scoutctl bootstrap doctor",
 )
 # Failure classes that clear by themselves (the app's Problem.softFailureClasses).
-TRANSIENT_CLASSES = frozenset({"rate_limited", "auth_race", "network", "git_lock", "lease_held"})
+TRANSIENT_CLASSES = frozenset(
+    {"rate_limited", "auth_race", "org_settings", "start_timeout", "network", "git_lock", "lease_held"}
+)
 _LOG_SCAN_BYTES = 262144
 _REF_RE = r"(?P<ref>(?:refs/[A-Za-z0-9._/-]{1,200})|HEAD|index)"
 # "protected file" / "protected files" (scout.sandbox.integrity), and "file(s)" in logs written before v0.18.22.
@@ -673,6 +675,11 @@ _SKIP_GUIDES: dict[str, tuple[str, list[str]]] = {
     "skipped_lock": (
         "Another run held the session lock. Find that run in the ledger and how long it ran.",
         [],
+    ),
+    "queued": (
+        "Another run held the session lock, so this run was queued; the schedule tick starts it again once no run "
+        "is going. Find the queued run's own row (`queued_since`) in the ledger, or why it expired.",
+        ["scoutctl run-queue list --json"],
     ),
     "skipped_budget": (
         "The run was over its budget. Read what scheduled runs used today and this week.",

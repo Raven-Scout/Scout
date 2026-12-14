@@ -112,3 +112,32 @@ def test_a_next_q_that_isnt_a_number_refuses_a_question(vault: Path) -> None:
     _edit_front(vault, "next_q: 8", "next_q: soon")
     with pytest.raises(LabError, match="next_q"):
         ops.question_add(vault, SLUG, "Another?", "alex")
+
+
+@pytest.mark.parametrize(
+    ("timeout_hours", "match"),
+    [(1e-13, "too small to write"), (10**400, "must be a finite number greater than 0")],
+)
+def test_a_timeout_the_note_cant_carry_refuses_a_plan(vault: Path, timeout_hours: float, match: str) -> None:
+    """A timeout that rounds to 0 in the note, or an integer too big for a float, writes nothing."""
+    before = paths.front_page(vault, SLUG).read_text("utf-8")
+    with pytest.raises(LabError, match=match):
+        experiments.plan(vault, SLUG, "ml", "ML", ["Q5"], BODY, 0.5, now=LATE, timeout_hours=timeout_hours)
+    assert paths.front_page(vault, SLUG).read_text("utf-8") == before
+    assert paths.experiment_note(vault, SLUG, "E3") is None
+
+
+def test_a_veto_the_owners_store_cant_record_changes_nothing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.sandbox import broker
+
+    def unwritable(*_a: object, **_k: object) -> None:
+        raise PermissionError(13, "Operation not permitted")
+
+    monkeypatch.setattr(broker, "record_veto", unwritable)
+    note = paths.experiment_note(vault, SLUG, "E2")
+    assert note is not None
+    before = (paths.front_page(vault, SLUG).read_text("utf-8"), note.read_text("utf-8"))
+    with pytest.raises(LabError, match="cannot record the veto of E2 in the owner's veto store") as err:
+        experiments.veto(vault, SLUG, "E2", "alex", now=LATE, env={"HOME": str(vault)})
+    assert "veto from the app" in str(err.value)
+    assert (paths.front_page(vault, SLUG).read_text("utf-8"), note.read_text("utf-8")) == before

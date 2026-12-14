@@ -3,35 +3,9 @@ import Testing
 @testable import Scout
 
 /// Card C3: the Control Center shows real values or nothing, never a
-/// hard-coded stand-in, and lists only shortcuts that exist.
+/// hard-coded stand-in.
 @Suite("Control Center placeholders")
 struct ControlCenterPlaceholderTests {
-    private func vault(head: String?) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("c3-vault-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
-        if let head { try head.write(to: root.appendingPathComponent(".git/HEAD"), atomically: true, encoding: .utf8) }
-        return root
-    }
-
-    @Test("the branch row reads the vault's .git/HEAD")
-    func branchFromHead() throws {
-        let onBranch = try vault(head: "ref: refs/heads/work-notes\n")
-        defer { try? FileManager.default.removeItem(at: onBranch) }
-        #expect(RepoStateRailCard.currentBranch(vault: onBranch) == "work-notes")
-
-        let detached = try vault(head: "0123456789abcdef0123456789abcdef01234567\n")
-        defer { try? FileManager.default.removeItem(at: detached) }
-        #expect(RepoStateRailCard.currentBranch(vault: detached) == "detached at 0123456")
-
-        let noHead = try vault(head: nil)
-        defer { try? FileManager.default.removeItem(at: noHead) }
-        #expect(RepoStateRailCard.currentBranch(vault: noHead) == nil)
-
-        let garbage = try vault(head: "not a head file")
-        defer { try? FileManager.default.removeItem(at: garbage) }
-        #expect(RepoStateRailCard.currentBranch(vault: garbage) == nil)
-    }
-
     @Test("the Today column shows the vault's budget, or none")
     func budgetLine() {
         let reported = period(.reported, cost: 1.2)
@@ -114,15 +88,5 @@ struct ControlCenterPlaceholderTests {
         UsagePeriod(start: "2026-11-17T00:00:00+01:00", end: "2026-11-18T00:00:00+01:00", runs: 11, runsWithTokens: 11,
                     sessions: 11, tokens: UsageTokens(input: 1, output: 1, cacheRead: 0, cacheCreation: 0),
                     costUSD: cost, costKind: kind, pricedRuns: 7)
-    }
-
-    @Test("the Keyboard card lists no unbound shortcut")
-    func keyboardCard() {
-        let keys = KeyboardRailCard.shortcuts.map(\.keys)
-        for fake in ["⌘1", "⌘2", "⌘R", "⌘K", "⌘↵"] {
-            #expect(!keys.contains(fake), "\(fake) isn't bound anywhere")
-        }
-        #expect(keys.contains("⌘."))
-        #expect(keys.contains("⇧⌘F"))
     }
 }

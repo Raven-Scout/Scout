@@ -14,10 +14,22 @@ are listed too, while still within a week, so the owner can reject one.
   - a comment through ``add_comment``, author ``delegate-<id>``, with apply's checks (today's file, seen in the
     delegate's mirror, still visible to it, a plain committed file), in one commit; ``inbox revert`` undoes it;
   - an observation as ``knowledge-base/from-agents/<id>/<ULID>.md``: frontmatter from ``yaml.safe_dump``
-    (``title``, ``source: delegate:<id>``, ``visibility: private``, ``accepted_at``, ``agent_source``), a line
+    (a neutral ``title: Observation <ULID>``, ``source: delegate:<id>``, ``visibility: private``,
+    ``accepted_at``, the agent's ``about`` and ``agent_source``; never ``about`` as the title, which would make
+    it a private term), a line
     saying whose text it is, and the text as a block quote, in one commit. It stays private and hidden from
     every delegate, its author included (``Label.delegate_source``). ``inbox revert`` removes it while
     unchanged.
+
+  - a note edit (``kind: note_edit``) as exact replacements in an existing note in one of
+    :data:`~scout.delegate_proposals.NOTE_EDIT_FOLDERS`, in one commit, only when every ``old`` text was in the
+    delegate's mirror copy of that note, still is in what the delegate would see now, occurs exactly once in the
+    note's body, touches no markup and no other edit, the edits together add or remove no markup
+    (:func:`scout.delegate_markup.check_edits`), the note's frontmatter (so its privacy label) stays as it was,
+    and the note reaches no one but the owner and that delegate (:func:`edit_audience`: not shared with people or
+    the org, not a shared-in or an agent's note, read by no other delegate). The edited note keeps its own label,
+    so the list and the accept output say who reads it. ``inbox revert`` puts the note back while it is unchanged
+    since.
 
   After accepting, runs read the text. That is the one way an agent's text reaches a run, and only because the
   owner reviewed it.
@@ -54,10 +66,12 @@ import yaml
 
 from scout import delegate_apply as da
 from scout import delegate_inbox as di
+from scout import delegate_markup as markup
+from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
 from scout.kb.privacy import FROM_AGENTS
 from scout.kb.reader import is_delegate_id
-from scout.repo_sync import RepoSyncError, headless_gate
+from scout.repo_sync import RepoSyncError, git, headless_gate
 
 FROM_AGENTS_PARTS = tuple(FROM_AGENTS.strip("/").split("/"))  # ("knowledge-base", "from-agents")
 REVIEW_WINDOW = da.STALE_AFTER  # a limited op is listed while it could still be applied
@@ -109,7 +123,7 @@ def look_alikes(text: str) -> list[str]:
 class Item:
     delegate: str
     ulid: str
-    kind: str  # observation | comment | op
+    kind: str  # observation | comment | op | note_edit
     status: str  # waiting | held | limited
     proposed: str  # the ULID's own time
     made_at: str  # the agent's claim
@@ -121,7 +135,9 @@ class Item:
     source: str | None = None
     look_alikes: list[str] = field(default_factory=list)
     sha256: str | None = None  # promote's preview: the note's bytes it shows, which promote must still find
-    audience: list[str] | None = None  # a promote or unpromote preview: the delegates that would (or now) see it
+    # A promote or unpromote preview: the delegates that would (or now) see it. A note edit: the delegates that
+    # read the note now (None when it can't be read).
+    audience: list[str] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -159,7 +175,7 @@ def _verified(dir_fd: int, delegate: str, ulid: str, taken: Mapping[str, Mapping
 
 def _status(proposal: dp.Proposal, entry: Mapping[str, Any] | None, when: dt.datetime) -> str | None:
     outcome = entry.get("outcome") if entry else None
-    if proposal.kind == "observation":
+    if proposal.kind in dp.REVIEWED_KINDS:
         return "waiting" if outcome is None else None
     if outcome == "held":
         return "held"
@@ -168,8 +184,25 @@ def _status(proposal: dp.Proposal, entry: Mapping[str, Any] | None, when: dt.dat
     return None
 
 
+def edit_text(edits: Sequence[Mapping[str, str]]) -> str:
+    """A note edit's replacements as the owner reads them: each ``old`` line as ``- ``, each ``new`` as ``+ ``."""
+    out: list[str] = []
+    for n, edit in enumerate(edits, 1):
+        out.append(f"@@ edit {n} of {len(edits)}")
+        out += [f"- {line}" for line in edit["old"].split("\n")]
+        out += [f"+ {line}" for line in edit["new"].split("\n")] if edit["new"] else ["+ (deleted)"]
+    return "\n".join(out)
+
+
 def _item(proposal: dp.Proposal, status: str) -> Item:
     body = proposal.body
+    if proposal.kind == "note_edit":
+        raw = edit_text(body["edits"])
+        item = Item(delegate=proposal.delegate, ulid=proposal.id, kind="note_edit", status=status,
+                    proposed=di._stamp(dp.ulid_time(proposal.id)), made_at=proposal.made_at, text=shown(raw),
+                    about=shown(body["path"]), source=shown(body["reason"]) if "reason" in body else None)  # fmt: skip
+        item.look_alikes = look_alikes(" ".join(v for v in (raw, body.get("reason")) if v))
+        return item
     raw = body.get("text") or body.get("args", {}).get("comment") or ""
     item = Item(
         delegate=proposal.delegate,
@@ -212,7 +245,10 @@ def review(
                     if proposal is not None:
                         status = _status(proposal, applied.get(ulid), when)
                     if proposal is not None and status is not None:
-                        items.append(_item(proposal, status))
+                        item = _item(proposal, status)
+                        if proposal.kind == "note_edit":
+                            item.audience = _note_audience(vault, proposal.body["path"])
+                        items.append(item)
     return sorted(items, key=lambda i: i.ulid)
 
 
@@ -260,6 +296,7 @@ class Decision:
     commit: str | None = None
     note: str | None = None
     notes: list[str] = field(default_factory=list)
+    audience: list[str] | None = None  # an accepted note edit: the delegates that read the note (no one else does)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -274,7 +311,7 @@ def accept(
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> Decision:
-    """Write an observation or a held comment into the vault, after the owner typed its ULID again."""
+    """Write an observation, a note edit or a held comment into the vault, after the owner typed its ULID again."""
     env = os.environ if env is None else env
     headless_gate(env, "Accepting an agent's proposal")
     _confirmed(ulid, confirm, "accept")
@@ -289,7 +326,9 @@ def accept(
             proposal = _verified(dir_fd, delegate, ulid, state.taken[delegate]) if dir_fd is not None else None
             if proposal is None or dir_fd is None:
                 raise RepoSyncError(
-                    "not_taken", f"refused: {ulid}'s copy is missing or isn't what the pull took; nothing was written"
+                    "not_taken",
+                    f"refused: {ulid}'s copy is missing, isn't what the pull took, or fails today's text rules (the "
+                    "next inbox apply records it refused); nothing was written",
                 )
             status = _status(proposal, applied.get(ulid), when)
             if status not in ("waiting", "held"):
@@ -297,6 +336,8 @@ def accept(
                 raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for you to accept it ({why})")
             if proposal.kind == "observation":
                 decision = _accept_observation(vault, proposal, when, commit, state, applied)
+            elif proposal.kind == "note_edit":
+                decision = _accept_note_edit(vault, proposal, when, commit, state, applied)
             else:
                 decision = _accept_comment(vault, proposal, when, commit, state, applied)
             _remove_copy(dir_fd, ulid)
@@ -333,12 +374,18 @@ def _dump(fm: Mapping[str, Any]) -> str:
 
 def _note_text(proposal: dp.Proposal, at: str) -> str:
     body = proposal.body
+    # A neutral title, and the agent's ``about`` under its own key (Phase 0 H10): a private note's title is a
+    # private search term (scout.kb.outbound.note_from_text), so an ``about`` there would redact that entity from
+    # every delegate's mirror and refuse outbound text naming it. note_from_text skips the name, aliases and
+    # title of every delegate-source note too, so notes accepted before this keep their bytes, hash and undo.
     fm: dict[str, Any] = {
-        "title": body.get("about") or f"Observation from {proposal.delegate}",
+        "title": f"Observation {proposal.id}",
         "source": f"delegate:{proposal.delegate}",
         "visibility": "private",
         "accepted_at": at,
     }
+    if body.get("about"):
+        fm["about"] = body["about"]
     if "source" in body:
         fm["agent_source"] = body["source"]
     intro = (
@@ -438,6 +485,193 @@ def _accept_comment(
                     notes=[f"Undo it with: scoutctl inbox revert {ulid}"])  # fmt: skip
 
 
+def _refuse(why: str, rel: str) -> RepoSyncError:
+    return RepoSyncError("note_edit_refused", f"refused: {why} ({rel}); nothing was written")
+
+
+def _body_start(text: str) -> int:
+    """Where a note's body starts: just past its frontmatter's closing line, or 0 when it has none."""
+    lines = text.split("\n")
+    end = dm._frontmatter_end(lines)
+    return 0 if end is None else sum(len(line) + 1 for line in lines[: end + 1])
+
+
+def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
+    """``text`` with each ``old`` replaced by its ``new``. Each ``old`` must occur exactly once, inside the body;
+    no two may overlap or touch, none may touch markup, and the result must hold the same markup as the note
+    (:func:`scout.delegate_markup.check_edits`); the replacements are made on the text as it is, not one after
+    another. The text rules each ``new`` passed are run again on the composed result's markup, never per edit
+    alone: adjacent edits, or an edit and the note's own neighbouring bytes, could make markup together."""
+    start = _body_start(text)
+    spans: list[tuple[int, int, str]] = []
+    for n, edit in enumerate(edits, 1):
+        old = edit["old"]
+        if text.count(old) != 1:  # no count: the full note may hold it on lines the delegate wasn't shown
+            raise _refuse(f"edit {n}'s old text doesn't appear exactly once in the note", rel)
+        at = text.index(old)
+        if at < start:
+            raise _refuse(f"edit {n} would change the note's frontmatter", rel)
+        spans.append((at, at + len(old), edit["new"]))
+    out, here = [], 0
+    for a, b, new in sorted(spans):
+        if a < here:
+            raise _refuse("two edits overlap", rel)
+        out += [text[here:a], new]
+        here = b
+    after = "".join([*out, text[here:]])
+    if _body_start(after) != start:  # #1043 N1: text before the body that becomes a frontmatter, say
+        raise _refuse("the edits would change where the note's frontmatter ends", rel)
+    try:
+        markup.check_edits(text, start, spans, after)
+    except markup.MarkupError as e:
+        raise _refuse(str(e), rel) from e
+    return after
+
+
+def apply_note_edits(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
+    """``text`` with the edits made, as accepting a note edit makes them: each ``old`` exactly once, in the body,
+    none overlapping or touching, no markup touched or made. ``RepoSyncError`` (``note_edit_refused``) when one
+    can't be made."""
+    return _edited(text, edits, rel)
+
+
+def edit_audience(vault: Path, delegate: str, rel: str, text: str) -> list[str]:
+    """The delegates that read the note ``rel`` holding ``text`` (the owner reads every note), when that is no
+    wider than the owner and ``delegate``; else ``note_edit_refused``. Refused, so an agent's text never reaches
+    people or another agent by an edit (Phase 0 H3; promote is the owner's way to share an agent's text):
+
+    - a note that reaches people: local-only, a shared file (``shared_files_add``), an effective federation
+      scope, or a declared ``federation_scope`` at all (the owner's sharing decision about it);
+    - someone else's note: a ``shared:`` source, or an agent's own (``delegate:`` source, ``promoted_from``);
+    - a note another listed delegate reads.
+    """
+    from scout.kb.privacy import classify, load_policy, note_facts, visible_to
+
+    policy = load_policy(vault)
+    label = classify(rel, text, policy)
+    facts = note_facts(text)
+    readers = [d.id for d in policy.delegates if is_delegate_id(d.id) and visible_to(label, f"delegate:{d.id}", policy)]
+    shared = (
+        label.local_only
+        or label.shared_file
+        or label.federation_scope != "none"
+        or label.federation_scope_declared != "none"
+        or facts.declared_present
+        or label.shared_source
+    )
+    if shared:
+        raise _refuse(
+            "the note is shared beyond you (with people, the org, or from someone else); agents can't edit it", rel
+        )
+    if label.delegate_source or facts.promoted or facts.delegate_author is not None:
+        raise _refuse("the note is an agent's own; agents can't edit it", rel)
+    others = [r for r in readers if r != delegate]
+    if others:
+        raise _refuse(
+            f"other agents read the note too ({', '.join(f'delegate-{r}' for r in others)}); an edit would show them "
+            f"delegate-{delegate}'s text",
+            rel,
+        )
+    return readers
+
+
+def _note_audience(vault: Path, rel: str) -> list[str] | None:
+    """The delegates that read ``rel`` as it is now, for the review list; None when it can't be read."""
+    from scout.kb.privacy import classify, load_policy, visible_to
+
+    if not dp.NOTE_PATH_RE.match(rel) or not da._plain(vault, rel):
+        return None
+    try:
+        text = (vault / rel).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    policy = load_policy(vault)
+    label = classify(rel, text, policy)
+    return [d.id for d in policy.delegates if is_delegate_id(d.id) and visible_to(label, f"delegate:{d.id}", policy)]
+
+
+def shown_to(vault: Path, delegate: str, rel: str) -> str | None:
+    """The note ``rel`` as ``delegate`` is shown it now: HEAD's text without the lines that name a note it can't
+    see (what accepting an edit checks ``old`` against). None when it isn't visible to it or can't be made clean."""
+    scanner, visible = da._Seen(vault, delegate)._load()
+    if rel not in visible:
+        return None
+    shown = git(vault, "show", f"HEAD:{rel}", check=False)
+    if shown.returncode != 0:
+        return None
+    redacted = dm.redact_lines(shown.stdout, scanner, markdown=True, rel=rel)
+    return None if redacted is None else redacted[0]
+
+
+def _accept_note_edit(
+    vault: Path,
+    proposal: dp.Proposal,
+    when: dt.datetime,
+    commit: da.Committer,
+    state: di.InboxState,
+    applied: dict[str, dict[str, Any]],
+) -> Decision:
+    from scout.kb.privacy import classifier_block, note_facts
+
+    body = proposal.body
+    delegate, ulid, rel, edits = proposal.delegate, proposal.id, body["path"], body["edits"]
+    if not da._plain(vault, rel):
+        raise _refuse("the note isn't a plain file in the vault", rel)
+    if not da._clean(vault, rel):
+        raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit them, then accept again")
+    data = (vault / rel).read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise _refuse("the note isn't UTF-8 text", rel) from e
+    seen = da._Seen(vault, delegate)
+    mirrored = [p.stdout for c in seen.commits if (p := git(vault, "show", f"{c}:{rel}", check=False)).returncode == 0]
+    if not mirrored:
+        raise _refuse(f"{delegate}'s mirror never showed this note", rel)
+    scanner, visible = seen._load()
+    if rel not in visible:
+        raise _refuse(f"the note isn't visible to {delegate} any more", rel)
+    redacted = dm.redact_lines(text, scanner, markdown=True, rel=rel)
+    for n, edit in enumerate(edits, 1):
+        if not any(edit["old"] in m for m in mirrored):
+            raise _refuse(f"edit {n}'s old text wasn't in what {delegate}'s mirror showed", rel)
+        if redacted is None or edit["old"] not in redacted[0]:
+            raise _refuse(f"edit {n}'s old text isn't in what {delegate} would see now", rel)
+    after = _edited(text, edits, rel)
+    if classifier_block(after) != classifier_block(text) or note_facts(after) != note_facts(text):
+        raise _refuse("the edit would change the note's frontmatter or privacy label", rel)
+    try:
+        dp._note_path(rel)  # the folder allowlist again: a proposal taken by an older engine never passed it
+    except dp.ProposalError as e:
+        raise _refuse("the note isn't in a folder agents may edit", rel) from e
+    from scout.kb.lint_config import load_lint_config
+
+    if dp.record_path(rel, load_lint_config(vault).log_globs):  # the vault's own log_globs too
+        raise _refuse("the note is one of Scout's record files, which agents can't edit", rel)
+    readers = edit_audience(vault, delegate, rel, text)
+    if edit_audience(vault, delegate, rel, after) != readers:  # pragma: no cover - the label is unchanged
+        raise _refuse("the edit would change who reads the note", rel)
+    new = after.encode("utf-8")
+    saved = da._snapshot(vault, [rel])
+    da._write_bytes(vault / rel, new)
+    message = f"inbox: note edit to {rel} from delegate-{delegate} ({ulid}), accepted by the owner"
+    sha = da._commit_change(vault, message, saved, commit)
+    applied[ulid] = {"kind": "note_edit", "path": rel, "before_sha256": _sha(data), "sha256": _sha(new),
+                     "commit": sha, "outcome": "accepted", "at": di._stamp(when)}  # fmt: skip
+    di.save_state(vault, state)
+    undo = f"Undo it with: scoutctl inbox revert {ulid} (while the note is unchanged since)"
+    return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha, note=rel,
+                    notes=[f"Who reads the note: {readers_text(readers)}; no one else (it isn't shared)", undo],
+                    audience=readers)  # fmt: skip
+
+
+def readers_text(readers: Sequence[str] | None) -> str:
+    """Who reads a note, as the owner reads it: you, and each delegate."""
+    if readers is None:
+        return "unknown (the note can't be read)"
+    return ", ".join(["you", "Scout's runs", *(f"delegate-{r}" for r in readers)])
+
+
 def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mapping[str, str] | None = None) -> Decision:
     """Record ``rejected`` for an item that waits, and remove its local copy. Nothing reaches the vault."""
     headless_gate(os.environ if env is None else env, "Rejecting an agent's proposal")
@@ -453,8 +687,12 @@ def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mappi
             proposal = _verified(dir_fd, delegate, ulid, state.taken[delegate]) if dir_fd is not None else None
             if proposal is None or dir_fd is None or _status(proposal, applied.get(ulid), when) is None:
                 raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for review")
-            entry = {"kind": proposal.kind} if proposal.kind == "observation" else {
-                "op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}  # fmt: skip
+            if proposal.kind == "observation":
+                entry: dict[str, Any] = {"kind": proposal.kind}
+            elif proposal.kind == "note_edit":
+                entry = {"kind": proposal.kind, "path": proposal.body["path"]}
+            else:
+                entry = {"op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}
             applied[ulid] = {**entry, "outcome": "rejected", "at": di._stamp(when)}
             di.save_state(vault, state)
             _remove_copy(dir_fd, ulid)
@@ -562,11 +800,21 @@ def audience(vault: Path, rel: str, data: bytes) -> list[str]:
     return [d.id for d in policy.delegates if is_delegate_id(d.id) and visible_to(label, f"delegate:{d.id}", policy)]
 
 
+def _about(fm: Mapping[str, Any], ulid: str) -> str | None:
+    """The agent's ``about`` as accepted note ``ulid`` carries it: its ``about`` key, or, in a note accepted
+    before Phase 0 (H10), its ``title``; never the neutral title Phase 0 writes."""
+    about, title = fm.get("about"), fm.get("title")
+    if isinstance(about, str) or "about" in fm:
+        return about if isinstance(about, str) else None
+    return title if isinstance(title, str) and title != f"Observation {ulid}" else None
+
+
 def _previewed(delegate: str, ulid: str, status: str, data: bytes, body: str) -> Item:
     """A preview of the note's bytes: its body, and the agent's ``about`` and ``source`` as the note carries them
-    (``title`` and ``agent_source``), each shown and checked for look-alikes, as promote publishes all three."""
+    (``about``, or an older note's ``title``, and ``agent_source``), each shown and checked for look-alikes, as
+    promote publishes all three."""
     fm, _body = _split(data.decode("utf-8"))
-    about = fm.get("title") if isinstance(fm.get("title"), str) else None
+    about = _about(fm, ulid)
     source = fm.get("agent_source") if isinstance(fm.get("agent_source"), str) else None
     item = Item(delegate=delegate, ulid=ulid, kind="observation", status=status,
                 proposed=di._stamp(dp.ulid_time(ulid)), made_at="", text=shown(body), sha256=_sha(data),
@@ -812,3 +1060,145 @@ def revert_observation(
     state.applied[delegate][ulid] = {**entry, "outcome": "reverted", "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
                                      "revert_commit": sha}  # fmt: skip
     di.save_state(vault, state)
+
+
+def revert_note_edit(
+    vault: Path, delegate: str, ulid: str, entry: dict[str, Any], state: di.InboxState, commit: da.Committer
+) -> None:
+    """``inbox revert`` of an accepted note edit: put the note back as it was before, in a commit, only while it
+    is unchanged since. The caller holds the session and inbox locks."""
+    rel, done = str(entry.get("path")), entry.get("commit")
+    if not isinstance(done, str) or not dp.NOTE_PATH_RE.match(rel) or not da._plain(vault, rel):
+        raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
+    if not da._clean(vault, rel):
+        raise RepoSyncError("revert_dirty", f"refused: {rel} has edits not committed yet; commit or discard them")
+    if not hmac.compare_digest(_sha((vault / rel).read_bytes()), str(entry.get("sha256"))):
+        raise RepoSyncError(
+            "revert_conflict", f"refused: {rel} changed since the edit was accepted, so revert leaves it alone"
+        )
+    shown_before = git(vault, "show", f"{done}^:{rel}", check=False)
+    before = shown_before.stdout.encode("utf-8")
+    if shown_before.returncode != 0 or not hmac.compare_digest(_sha(before), str(entry.get("before_sha256"))):
+        raise RepoSyncError("revert_conflict", f"refused: the note as it was before {ulid} can't be found")
+    saved = da._snapshot(vault, [rel])
+    da._write_bytes(vault / rel, before)
+    sha = da._commit_change(vault, f"inbox: revert delegate-{delegate}'s note edit to {rel} ({ulid})", saved, commit)
+    state.applied[delegate][ulid] = {**entry, "outcome": "reverted", "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
+                                     "revert_commit": sha}  # fmt: skip
+    di.save_state(vault, state)
+
+
+# ----- auditing accepted text --------------------------------------------------------------------
+
+
+def markup_in(text: str) -> list[str]:
+    """Every kind of markup the text rules refuse that ``text`` holds, sorted, once each (never the text)."""
+    folded = markup.fold(text)
+    kinds = set(markup.tokens(text))
+    if markup.banned(text) == "fence":
+        kinds.add("fence")
+    if dp._CHECKBOX_RE.search(folded):
+        kinds.add("checkbox")
+    if any(d in re.sub(r"\s+", "", folded) for d in dp._DIRECTIVES):
+        kinds.add("directive_open")
+    return sorted(kinds)
+
+
+def _added_markup(before: str, after: str) -> list[str]:
+    """The kinds of markup ``after`` holds more of than ``before``: what a change added, read from its two sides."""
+    more = Counter(markup.tokens(after))
+    more.subtract(Counter(markup.tokens(before)))
+    return sorted(k for k, n in more.items() if n > 0)
+
+
+@dataclass
+class TextAudit:
+    """What :func:`audit_accepted` found: counts and ids, never text."""
+
+    scanned: int = 0  # accepted items whose text was read
+    unreadable: int = 0  # accepted items whose text is gone, changed past reading, or not UTF-8
+    by_kind: dict[str, int] = field(default_factory=dict)  # markup kind -> accepted items holding it
+    items: list[dict[str, Any]] = field(default_factory=list)  # {delegate, ulid, kind, markup}: flagged ones only
+    # Accepted observations whose title is the agent's ``about`` (accepted before Phase 0, H10): no longer private
+    # terms (scout.kb.outbound.note_from_text skips an agent note's title), and left as they are, hashes and undo
+    # intact. Counted so the owner knows how many the fix reaches.
+    about_titles: int = 0
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _about_title(vault: Path, entry: Mapping[str, Any], delegate: str, ulid: str) -> int:
+    """1 when accepted observation ``ulid``'s note is titled with its agent's ``about`` (before Phase 0, H10)."""
+    rel = str(entry.get("note"))
+    if not rel.startswith(FROM_AGENTS) or not da._plain(vault, rel):
+        return 0
+    try:
+        fm, _body = _split((vault / rel).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, RepoSyncError):
+        return 0
+    title = fm.get("title")
+    return int(isinstance(title, str) and title not in (f"Observation {ulid}", f"Observation from {delegate}"))
+
+
+def _observation_text(vault: Path, entry: Mapping[str, Any]) -> str | None:
+    """An accepted observation's agent text as its note holds it now: the quoted body, ``about`` and ``source``."""
+    rel = str(entry.get("note"))
+    if not rel.startswith(FROM_AGENTS) or not da._plain(vault, rel):
+        return None
+    try:
+        fm, body = _split((vault / rel).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, RepoSyncError):
+        return None
+    quoted = [line[2:] if line.startswith("> ") else "" for line in body.split("\n") if line.startswith(">")]
+    extra = [v for v in (fm.get("title"), fm.get("about"), fm.get("agent_source")) if isinstance(v, str)]
+    return "\n".join([*quoted, *extra])
+
+
+def _commit_sides(vault: Path, commit: Any, rel: str) -> tuple[str, str] | None:
+    """A commit's note before and after it, or None when either side can't be read."""
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        return None
+    before = git(vault, "show", f"{commit}^:{rel}", check=False)
+    after = git(vault, "show", f"{commit}:{rel}", check=False)
+    if before.returncode != 0 or after.returncode != 0:
+        return None
+    return before.stdout, after.stdout
+
+
+def audit_accepted(vault: Path) -> TextAudit:
+    """Scan the agent text the owner already accepted for markup the text rules refuse now. Report-only: it
+    changes nothing, takes no lock and writes nothing. Accepted observations are read from their notes; an accepted
+    comment from the task lines it added; an accepted note edit from its commit's two sides (markup it added, not
+    markup the note held already)."""
+    vault = vault.resolve()
+    state = di.load_state(vault)
+    out = TextAudit()
+    for who in sorted(state.applied):
+        for ulid, entry in sorted(state.applied[who].items()):
+            if entry.get("outcome") != "accepted":
+                continue
+            kind = entry.get("kind") or ("comment" if entry.get("op") == "add-comment" else None)
+            found: list[str] | None = None
+            if kind == "observation":
+                text = _observation_text(vault, entry)
+                found = None if text is None else markup_in(text)
+                out.about_titles += _about_title(vault, entry, who, ulid)
+            elif kind == "comment":
+                before, after = entry.get("before"), entry.get("after")
+                if isinstance(before, list) and isinstance(after, list):
+                    found = _added_markup("\n".join(map(str, before)), "\n".join(map(str, after)))
+            elif kind == "note_edit":
+                sides = _commit_sides(vault, entry.get("commit"), str(entry.get("path")))
+                found = None if sides is None else _added_markup(*sides)
+            else:
+                continue
+            if found is None:
+                out.unreadable += 1
+                continue
+            out.scanned += 1
+            for k in found:
+                out.by_kind[k] = out.by_kind.get(k, 0) + 1
+            if found:
+                out.items.append({"delegate": who, "ulid": ulid, "kind": kind, "markup": found})
+    return out

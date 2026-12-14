@@ -35,18 +35,23 @@ struct WriteProblem: Equatable, Identifiable {
     let details: String?
     /// Whether trying the same write again could work.
     let retryable: Bool
+    /// The Settings section that fixes it (a `SettingsAnchor` id), which the banner links to.
+    let settingsAnchor: String?
 
     static func == (lhs: WriteProblem, rhs: WriteProblem) -> Bool {
         lhs.kind == rhs.kind && lhs.title == rhs.title && lhs.message == rhs.message
             && lhs.details == rhs.details && lhs.retryable == rhs.retryable
+            && lhs.settingsAnchor == rhs.settingsAnchor
     }
 
-    init(kind: Kind, title: String, message: String, details: String? = nil, retryable: Bool) {
+    init(kind: Kind, title: String, message: String, details: String? = nil, retryable: Bool,
+         settingsAnchor: String? = nil) {
         self.kind = kind
         self.title = title
         self.message = message
         self.details = details.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         self.retryable = retryable
+        self.settingsAnchor = settingsAnchor
     }
 
     /// Map any writer error to a problem. `action` completes "Couldn't …",
@@ -59,6 +64,8 @@ struct WriteProblem: Equatable, Identifiable {
         case let e as ActionItemsWriterError:
             return from(e, title: title)
         case let e as KBWriterError:
+            return from(e, title: title)
+        case let e as LabWriterError:
             return from(e, title: title)
         case let e as StaleScheduleError:
             return WriteProblem(
@@ -102,30 +109,6 @@ struct WriteProblem: Equatable, Identifiable {
                 return WriteProblem(kind: .stale, title: title,
                                     message: "The file kept changing while Scout tried to save. A scheduled run is probably writing it; try again in a minute.",
                                     retryable: true)
-            }
-        case let e as ProposalsWriterError:
-            switch e {
-            case .frontmatterNotFound(let f), .statusFieldNotFound(let f):
-                return WriteProblem(kind: .failed, title: title,
-                                    message: "\(f) has no status field Scout can set. Open the file and check its frontmatter.",
-                                    retryable: false)
-            case .readFailed(let m):
-                return WriteProblem(kind: .failed, title: title, message: "Scout couldn't read the proposal file.", details: m, retryable: true)
-            case .writeFailed(let m):
-                return writeFailure(title: title, details: m)
-            }
-        case let e as PerFileItemWriterError:
-            switch e {
-            case .emptyTitle:
-                return WriteProblem(kind: .failed, title: title, message: "Give the item a title first.", retryable: false)
-            case .frontmatterNotFound(let f):
-                return WriteProblem(kind: .failed, title: title, message: "\(f) has no frontmatter Scout can update. Open the file and check it.", retryable: false)
-            case .fieldNotFound(let field, let f):
-                return WriteProblem(kind: .failed, title: title, message: "\(f) has no \(field) field Scout can set. Open the file and check it.", retryable: false)
-            case .readFailed(let m):
-                return WriteProblem(kind: .failed, title: title, message: "Scout couldn't read the file.", details: m, retryable: true)
-            case .writeFailed(let m):
-                return writeFailure(title: title, details: m)
             }
         default:
             return WriteProblem(kind: .failed, title: title,
@@ -194,8 +177,30 @@ struct WriteProblem: Equatable, Identifiable {
             return writeFailure(title: title, details: m)
         case .notFound:
             return WriteProblem(kind: .notFound, title: title, message: e.userMessage, retryable: false)
-        case .alreadyExists, .emptyName, .outsideKnowledgeBase:
+        case .alreadyExists, .emptyName, .outsideKnowledgeBase, .labPage:
             return WriteProblem(kind: .failed, title: title, message: e.userMessage, retryable: false)
+        }
+    }
+
+    private static func from(_ e: LabWriterError, title: String) -> WriteProblem {
+        switch e {
+        case .reservedAuthor:
+            return WriteProblem(kind: .failed, title: title,
+                                message: "Your comment name is 'scout', which is Scout's own. Set another name in Settings ▸ Authorship.",
+                                retryable: false, settingsAnchor: SettingsAnchor.authorship)
+        case .cliNonZeroExit(let code, let message):
+            // The engine's own words say what it refused (a status that changed, a lock
+            // timeout), so they are the message, not just the details. A refusal doesn't
+            // change on a retry: the page reloads and the owner acts on what it shows.
+            return WriteProblem(kind: .failed, title: title, message: message,
+                                details: "exit \(code)\n\(message)", retryable: false)
+        case .processFailed(let m):
+            return WriteProblem(kind: .environment, title: title,
+                                message: "Scout couldn't start its engine. Check Settings ▸ Engine.",
+                                details: m, retryable: true)
+        case .engineNotStarted:
+            return WriteProblem(kind: .environment, title: title,
+                                message: EngineLaunchFailure.message, retryable: true)
         }
     }
 

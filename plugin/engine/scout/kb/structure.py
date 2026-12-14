@@ -83,6 +83,7 @@ import yaml
 from scout import plural
 from scout.config import load_config, today
 from scout.errors import KBError
+from scout.kb.file_walk import Scope, notes_under, walk
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.git_io import head_text_lossy, index_text_lossy
 from scout.kb.lint_config import CONFIG_FILE, any_match, glob_match, load_lint_config
@@ -413,6 +414,8 @@ def _scan(
     folder = _Folder(name, rel, [], [], set())
     for entry in sorted((vault / rel).iterdir(), key=lambda p: p.name):
         entry_rel = f"{rel}/{entry.name}"
+        if entry.is_symlink():
+            continue  # not the folder's: the file index never follows one (scout.kb.file_walk)
         if entry.is_dir():
             if excluded(entry_rel + "/"):
                 continue
@@ -666,12 +669,15 @@ def _rebuild_writes_into_a_share(
     # The one note the step names itself, so an exact share on it counts.
     if _wider(classify(f"{folder.rel}/knowledge/{folder.name}-decisions.md", None, probes), scope):
         return True
-    front = vault / folder.rel / f"{folder.name}.md"
-    for path in (vault / folder.rel).rglob("*.md"):
-        if path == front:
+    front = f"{folder.rel}/{folder.name}.md"
+    links: list[str] = []
+    notes = [rel for rel, _ in walk(vault, Scope(policy), folder.rel, links=links) if rel.endswith(".md")]
+    if any(rel.endswith(".md") or (vault / rel).is_dir() for rel in links):
+        return True  # a note written through a link lands in its target, wherever that is: fail closed
+    for rel in sorted(notes):
+        if rel == front:
             continue
-        rel = path.relative_to(vault).as_posix()
-        text, unreadable = read_head(path)
+        text, unreadable = read_head(vault / rel)
         by_path = any(glob_match(g, rel) for g in policy.shared_files) or (
             policy.federation_enabled and first_default(policy, rel) is not None
         )
@@ -710,11 +716,14 @@ def _shared_rebuild_unsafe(vault: Path, folder: _Folder, policy: Policy, front: 
     if front.federation_scope_declared != "none":
         return True
     own = _rebuild_own_files(vault, folder, day) if _rebuild_under_way(vault, folder, day) else set()
-    page = vault / folder.rel / f"{folder.name}.md"
-    for path in (vault / folder.rel).rglob("*"):
-        if path == page or not path.is_file() or path.name.startswith("."):
+    page = f"{folder.rel}/{folder.name}.md"
+    links: list[str] = []
+    files = [rel for rel, _ in walk(vault, Scope(policy), folder.rel, links=links)]
+    if links:
+        return True  # a rebuild reading a link reads its target, which no label here covers: fail closed
+    for rel in sorted(files):
+        if rel == page or rel.rsplit("/", 1)[-1].startswith("."):
             continue
-        rel = path.relative_to(vault).as_posix()
         label = label_file(vault, rel, policy)
         if label.visibility == "private" or label.local_only:
             return True
@@ -1059,6 +1068,8 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         rel = f"{cfg.projects_dir}/{entry.name}"
         front = f"{rel}/{entry.name}.md"
+        if entry.is_symlink() or (vault / front).is_symlink():
+            continue  # a linked project folder or front page isn't the vault's (scout.kb.file_walk)
         if entry.name in cfg.skip_projects or not (vault / front).is_file() or excluded(front):
             continue
         folders.append(_scan(vault, rel, entry.name, cfg, excluded, listing))
@@ -1136,8 +1147,7 @@ def trim_destinations(vault: Path, front: str) -> list[Label]:
     policy = load_policy(vault)
     folder = PurePosixPath(front).parent
     out: list[Label] = []
-    for path in sorted((vault / folder).rglob("*.md")):
-        rel = path.relative_to(vault).as_posix()
+    for rel in notes_under(vault, policy, folder.as_posix()):  # never a link: a move into one leaves the folder
         inside = PurePosixPath(rel).relative_to(folder).parts
         if rel == front or inside[0] == "archive" or excluded(rel):
             continue

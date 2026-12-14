@@ -198,6 +198,26 @@ struct DelegateStatusTests {
         #expect(runner.calls(to: "scoutctl") == [["delegate", "status", "--json"]])
     }
 
+    @Test func backgroundReadsThatArriveTogetherStartOneReadAndOneReread() async throws {
+        // A read that takes a moment, so the three below really overlap, as two folder watches do.
+        let fixture = try Self.sharedFixture()
+        let runner = RuleBasedRunner()
+        runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.starts(with: ["delegate", "status"]) }) { _, _, _ in
+            try await Task.sleep(for: .milliseconds(200))
+            return ProcessResult(exitCode: 0, stdout: fixture, stderr: Data())
+        }
+        let svc = service(runner)
+        // Three background reads at once: the first runs; the other two are one re-read after it, not two more.
+        let first = Task { await svc.refreshInBackground() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(svc.work == .checking)
+        await svc.refreshInBackground()
+        await svc.refreshInBackground()
+        await first.value
+        #expect(runner.calls(to: "scoutctl").count == 2, "\(runner.calls(to: "scoutctl"))")
+        #expect(svc.work == nil && svc.status?.delegates.count == 3)
+    }
+
     @Test func previewReadsOnlyTheCounts() async throws {
         let runner = try runnerWithStatus()
         // The real output also has notes and left-out file names; the app never decodes them.

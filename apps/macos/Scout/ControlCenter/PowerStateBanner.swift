@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// On-battery warning banner (a `DSBanner`). Hidden when on AC or unknown — only the
-/// `.onBattery` case warrants screen real estate. Dropped at the top of
-/// `ControlCenterView` above `UpcomingStripView`.
+/// `.onBattery` case warrants screen real estate.
+///
+/// The Control Center no longer draws it: being on battery is said in the
+/// status line, and only once a run was missed (`ControlCenterStatus`).
 struct PowerStateBanner: View {
     @ObservedObject var service: PowerStateService
 

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from scout.errors import DataDirError
@@ -40,14 +42,86 @@ def _cwd() -> Path | None:
         return None
 
 
+def default_vault(home: str | Path | None = None) -> Path:
+    """``~/Scout``: the folder every vault resolver falls back to when nothing else names a vault (#946).
+
+    The ONE place the engine spells the default vault. ``home`` defaults to ``Path.home()`` (which reads
+    ``$HOME``); callers that take a home of their own (a fake one in tests, ``env["HOME"]``) pass it. Not
+    resolved and not checked: a caller that needs a real vault checks for :data:`VAULT_MARKER` itself.
+    ``tests/unit/test_vault_resolver.py`` fails if a second hard-coded ``~/Scout`` appears in the engine.
+    """
+    return Path(home if home is not None else Path.home()) / DEFAULT_DATA_DIR_NAME
+
+
+@dataclass(frozen=True)
+class VaultChoice:
+    """Which vault :func:`resolve_vault` picked, and why.
+
+    ``value`` is the path as its source gave it, not resolved: an env or pointer value may be relative or
+    missing, and some callers refuse those instead of resolving them. ``source`` is one of ``explicit``,
+    ``env`` (``SCOUT_DATA_DIR``), ``cwd`` (the vault around the working directory), ``pointer`` (the engine
+    pointer's vault) or ``default`` (:func:`default_vault`).
+    """
+
+    value: Path
+    source: str
+    raw: str = ""  # the text as the source spelled it (``value`` normalises it), for messages that quote it
+
+
+def resolve_vault(
+    explicit: str | Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
+    walk_up: bool = True,
+    pointer: bool = False,
+    home: str | Path | None = None,
+) -> VaultChoice:
+    """The engine's one vault resolver (#946). Never checks that the vault exists.
+
+    Raises only ``Path.home()``'s ``RuntimeError``, when it needs ``~`` (no ``home`` given) and there is no home
+    directory.
+
+    Precedence, first match wins:
+      1. ``explicit`` (a ``--vault`` / ``--data-dir`` / ``--repo`` option)
+      2. ``SCOUT_DATA_DIR`` in ``env`` (default: ``os.environ``); every scheduled runner exports it
+      3. with ``walk_up`` (the default): the vault containing ``cwd`` (default: the process's working
+         directory), so a session started inside a vault that isn't ``~/Scout`` finds it
+      4. with ``pointer``: the ``vault`` in the engine pointer (``~/.local/state/scout/engine.json``) under
+         ``home``; a missing, unreadable or vault-less pointer counts as none
+      5. :func:`default_vault` under ``home``
+
+    Callers that must never take a vault from the working directory (a cloned repository could plant a
+    ``scout-config.yaml``) pass ``walk_up=False``; those that follow the installed engine pass ``pointer=True``.
+    """
+    if explicit is not None:
+        return VaultChoice(Path(explicit), "explicit", str(explicit))
+    named = (os.environ if env is None else env).get("SCOUT_DATA_DIR")
+    if named:
+        return VaultChoice(Path(named), "env", named)
+    if walk_up:
+        start = cwd if cwd is not None else _cwd()
+        found = vault_containing(start) if start is not None and str(start) else None
+        if found is not None:
+            return VaultChoice(found, "cwd", str(found))
+    if pointer:
+        from scout.scripts.engine_pointer import read_pointer
+
+        ptr = read_pointer(home=Path(home if home is not None else Path.home()))
+        if ptr is not None and ptr.vault:
+            return VaultChoice(Path(ptr.vault), "pointer", ptr.vault)
+    default = default_vault(home)
+    return VaultChoice(default, "default", str(default))
+
+
 def data_dir(explicit: str | Path | None = None, *, cwd: str | Path | None = None) -> Path:
-    """Resolve the Scout data directory.
+    """Resolve the Scout data directory: :func:`resolve_vault` with its defaults, resolved.
 
     Precedence:
       1. Explicit argument
       2. $SCOUT_DATA_DIR env var
       3. The vault containing ``cwd`` (default: the process's working directory)
-      4. ~/Scout
+      4. ~/Scout (:func:`default_vault`)
 
     Step 3 lets a session started inside a vault that isn't ~/Scout (a sandbox,
     a second vault) find it without SCOUT_DATA_DIR. The scheduled runners all
@@ -55,19 +129,7 @@ def data_dir(explicit: str | Path | None = None, *, cwd: str | Path | None = Non
 
     Does NOT validate that the dir exists — callers use require_data_dir().
     """
-    if explicit is not None:
-        return resolve_path(explicit)
-
-    env = os.environ.get("SCOUT_DATA_DIR")
-    if env:
-        return resolve_path(env)
-
-    start = cwd if cwd is not None else _cwd()
-    found = vault_containing(start) if start is not None and str(start) else None
-    if found is not None:
-        return found
-
-    return resolve_path(Path.home() / DEFAULT_DATA_DIR_NAME)
+    return resolve_path(resolve_vault(explicit, cwd=cwd).value)
 
 
 def logs_dir(data: Path | None = None) -> Path:

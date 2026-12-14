@@ -549,8 +549,7 @@ def test_dreaming_brain_carries_the_test_loop(): ...
 - [ ] **Step 4: Run the full suite under the shared build lock:**
 
 ```bash
-until mkdir ~/.scout-worktrees/.build-lock 2>/dev/null; do sleep 30; done; trap 'rmdir ~/.scout-worktrees/.build-lock' EXIT
-nice -n 10 .venv/bin/python -m pytest tests -n 8 --cov=scout --cov-fail-under=98 -q
+../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest tests -n 8 --cov=scout --cov-fail-under=98 -q
 ```
 
 Expected: all pass, coverage ≥ 98 %, and the same skip and warning counts as `main`.

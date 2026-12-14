@@ -89,13 +89,13 @@ def test_a_corrupt_record_is_no_consent(home: Path, vault: Path) -> None:
 
 def test_check_refuses_unconsented_provider(home: Path, vault: Path) -> None:
     dummy = DummyRuntime("dummy", provider="openai", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))
-    r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)
+    r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "provider_not_consented"
     assert "scoutctl privacy consent-provider openai" in r.reason
     assert r.exit_code == rt_check.EXIT_REFUSE
     # Consent doesn't lift the local-only exclusion, which the read gate learns in Phase 2.
     consent.consent(vault, "openai")
-    r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)
+    r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "local_only_unenforced"
 
 

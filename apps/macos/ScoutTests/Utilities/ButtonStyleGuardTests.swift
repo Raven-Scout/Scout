@@ -135,7 +135,6 @@ struct ButtonStyleGuardTests {
         "Shell/CheckForUpdatesView.swift": "a menu item",
         "Utilities/LaunchFailureAlert.swift": "an alert",
         "Utilities/PlainLanguage/Glossary.swift": "the Help menu item",
-        "PerFileItems/Views/ItemPriorityPill.swift": "the priority menu's items",
         "Help/HelpCommands.swift": "Help menu commands",
     ]
 
@@ -143,11 +142,12 @@ struct ButtonStyleGuardTests {
     /// `Button("…")` or `Button(title)`: a button with a text title.
     static let titledStart = try! NSRegularExpression(pattern: #"\bButton\s*\(\s*(?!action:|role:)[^)\{]"#)
     /// Blocks whose buttons stay system buttons: an actual `Menu {`/`Menu(`
-    /// or `.contextMenu` call, alert and dialog actions, toolbars, and hidden
-    /// shortcut carriers in a `.background`. A helper that builds menu items
-    /// says so with `// ds-guard: menu items`. Comments don't count.
+    /// or `.contextMenu` call, alert and dialog actions, toolbars, hidden
+    /// shortcut carriers in a `.background`, and VoiceOver's named actions in
+    /// `.accessibilityActions`, which are never drawn. A helper that builds
+    /// menu items says so with `// ds-guard: menu items`. Comments don't count.
     static let systemContext = try! NSRegularExpression(
-        pattern: #"\bMenu\s*[\(\{]|\.contextMenu\b|[mM]enuItems\b|\.alert\(|confirmationDialog\(|CommandMenu|CommandGroup|ds-guard: menu|\.toolbar\b|ToolbarItem|\.background\s*\{"#)
+        pattern: #"\bMenu\s*[\(\{]|\.contextMenu\b|[mM]enuItems\b|\.alert\(|confirmationDialog\(|CommandMenu|CommandGroup|ds-guard: menu|\.toolbar\b|ToolbarItem|\.background\s*\{|\.accessibilityActions\s*\{"#)
 
     static func indent(_ s: String) -> Int { s.prefix(while: { $0 == " " }).count }
 

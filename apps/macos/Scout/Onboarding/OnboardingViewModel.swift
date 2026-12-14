@@ -134,6 +134,12 @@ final class OnboardingViewModel: ObservableObject {
 
     var claudePath: URL? { if case .installed(let p, _)? = prerequisites?.claude { return p }; return nil }
 
+    /// The fallback sign-in for scheduled runs on the Ready step (#894), through the engine this flow set up.
+    private(set) lazy var claudeSignIn = ClaudeSignInService(
+        runner: runner, environment: [:],
+        scoutctl: { [weak self] in self?.engineScoutctl },
+        claudePath: { [weak self] in self?.claudePath?.path })
+
     /// The engine this onboarding drives: an external engine's own scoutctl,
     /// else the managed venv for the bundled version, else whatever the
     /// located install names.
@@ -277,13 +283,14 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     static func readySummary(_ d: DoctorReport) -> ReadySummary {
-        let lines = d.errors + d.warnings
+        // Lines run health already reports (spec §4.6.1) are said once, as the finding.
+        let lines = d.openErrors + d.openWarnings
         switch d.severity {
         case .green:
             return ReadySummary(title: "Everything checks out", detail: "Scout's health check found nothing to fix.",
                                 tone: .ok, details: lines)
         case .yellow:
-            let n = d.warnings.count
+            let n = d.openWarnings.count
             // A warning-level check with no warning lines (an older engine,
             // or lines it didn't name): don't print "0 things".
             guard n > 0 else {

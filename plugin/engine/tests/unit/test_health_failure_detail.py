@@ -243,6 +243,22 @@ def test_to_dict_emits_the_new_keys(tmp_path):
         ),
         ("auth_race", "AUTH_RACE_RE", "Claude Code couldn\u2019t verify your sign-in with Anthropic yet."),
         ("auth_race", "AUTH_RACE_RE", "Claude Code couldn't confirm it: its sign-in token was still being refreshed"),
+        ("org_settings", "ORG_SETTINGS_RE", "Claude Code is still loading your organization's settings"),
+        (
+            "org_settings",
+            "ORG_SETTINGS_RE",
+            "Claude Code couldn\u2019t load your organization\u2019s settings (timed out)",
+        ),
+        (
+            "org_settings",
+            "ORG_SETTINGS_RE",
+            "Claude Code couldn't load your organization's settings: Anthropic asked it to retry shortly",
+        ),
+        (
+            "org_settings",
+            "ORG_SETTINGS_RE",
+            "Claude Code couldn't reach Anthropic to load your organization's settings",
+        ),
     ],
 )
 def test_a_detail_line_also_matches_the_runner_class_pattern(tmp_path, klass, var, line):
@@ -266,6 +282,8 @@ def test_a_detail_line_also_matches_the_runner_class_pattern(tmp_path, klass, va
         ("oauth_expired", "  CANARY_PRIVATE_NOTE: OAuth token has expired for the vendor"),
         ("auth_race", "CANARY_PRIVATE_NOTE: Claude Code couldn't verify your sign-in with Anthropic yet"),
         ("auth_race", "CANARY_PRIVATE_NOTE: its sign-in token was still being refreshed"),
+        ("org_settings", "CANARY_PRIVATE_NOTE: Claude Code is still loading your organization's settings"),
+        ("org_settings", "Claude Code couldn't apply your organization's managed settings: CANARY_PRIVATE_NOTE"),
     ],
 )
 def test_failure_line_never_quotes_the_sessions_own_prose(tmp_path, klass, prose):
@@ -337,3 +355,52 @@ def test_a_streak_of_sign_in_races_says_what_it_is(tmp_path, classes, severity, 
     assert finding.id == "runs.failing" and finding.severity == severity
     assert ("sign-in was busy" in finding.fix) is race_fix
     assert ("bootstrap doctor" in finding.fix) is not race_fix
+
+
+ORG_SETTINGS_LINE = (
+    "Claude Code is still loading your organization's settings. Acme Co requires them before a session can "
+    "start; this usually takes a few seconds."
+)
+
+
+def test_an_org_settings_finding_names_the_cause_and_never_the_organization(tmp_path):
+    """The CLI's line names the account's organization; the finding quotes only the error before it."""
+    v = _vault(tmp_path)
+    _log(v, f"{ORG_SETTINGS_LINE}\n=== Retry exhausted: 2 attempts, last exit 1 ===\n")
+    _ledger(v, [_row(NOW - timedelta(hours=1), klass="org_settings")])
+
+    finding = _only(health.evaluate(v, now=NOW))
+
+    assert finding.id == "runs.failing" and "(org_settings)" in finding.summary
+    assert finding.severity == "yellow"
+    assert finding.detail == "Claude Code is still loading your organization's settings"
+    assert "Acme" not in finding.to_dict().__repr__()
+    assert "organization's managed settings" in finding.fix and "nothing was spent" in finding.fix
+    assert "bootstrap doctor" not in finding.fix
+
+
+def test_a_start_timeout_finding_says_no_session_started(tmp_path):
+    v = _vault(tmp_path)
+    _log(v, "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ===\n")
+    _ledger(v, [_row(NOW - timedelta(hours=1), klass="start_timeout")])
+
+    finding = _only(health.evaluate(v, now=NOW))
+
+    assert finding.id == "runs.failing" and "(start_timeout)" in finding.summary
+    assert "wrote no session transcript" in finding.fix and "SCOUT_SESSION_START_ACTION=stop" in finding.fix
+    assert "session_start_seconds: off" in finding.fix and "othing was spent" not in finding.fix
+
+
+def test_a_streak_of_runs_that_never_got_a_session_turns_red_like_any_recurring_failure(tmp_path):
+    v = _vault(tmp_path)
+    _log(v, f"{ORG_SETTINGS_LINE}\n")
+    rows = [_row(NOW - timedelta(hours=20), klass="ok")]
+    classes = ["org_settings", "start_timeout", "org_settings"][: health.RECURRING_FAILURE_THRESHOLD]
+    classes += ["org_settings"] * (health.RECURRING_FAILURE_THRESHOLD - len(classes))
+    rows += [_row(NOW - timedelta(hours=len(classes) - i), klass=k) for i, k in enumerate(classes)]
+    _ledger(v, rows)
+
+    finding = _only(health.evaluate(v, now=NOW))
+
+    assert finding.id == "runs.failing" and finding.severity == "red"
+    assert "organization's managed settings" in finding.fix

@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>240 claims from an agent's memory, checked — Scout</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A random sample of 240 claims from an unattended agent's knowledge base, each checked against the original message, meeting, ticket or page. 83% fully right, 1 in 182 false outright, and accuracy falls with age.">
+<meta name="robots" content="index, follow">
+<meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-12-09">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "headline": "240 claims from an agent's memory, checked against the source",
+  "description": "A random sample of 240 claims from an unattended Claude Code agent's knowledge base, each checked against its original source.",
+  "datePublished": "2026-12-09",
+  "dateModified": "2026-12-09",
+  "image": "https://raven-scout.github.io/Scout/assets/og.png",
+  "mainEntityOfPage": "https://raven-scout.github.io/Scout/writing/knowledge-base-accuracy.html",
+  "author": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"},
+  "publisher": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"}
+}
+</script>
+<meta property="og:title" content="240 claims from an agent's memory, checked against the source">
+<meta property="og:description" content="Most of what an unattended agent writes down is right. What's wrong is almost never made up: it's a detail, and it gets worse with age.">
+<meta property="og:url" content="https://raven-scout.github.io/Scout/writing/knowledge-base-accuracy.html">
+<meta property="og:image" content="https://raven-scout.github.io/Scout/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Scout: your work, as files you own.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://raven-scout.github.io/Scout/writing/knowledge-base-accuracy.html">
+<link rel="icon" type="image/svg+xml" href="../assets/scout-icon.svg">
+<link rel="preload" href="../assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../site.css">
+<script>
+  try { var t = localStorage.getItem('scout-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+<script src="../site.js" defer></script>
+<script src="../analytics.js" defer></script>
+<style>
+  /* Page-local styles, kept out of site.css. Same reading layout as the other two Field
+     notes articles. One colour per verdict: green fully right, amber partly right, red
+     wrong, an outline for can't verify, a faint square for not checkable. */
+  :root { --v-right: #2c7a4b; --v-partly: #b07a10; --v-wrong: #b03a2e; --g-good: #2c7a4b; --g-mid: #9a6a12; --g-bad: #b03a2e; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --v-right: #58b47e; --v-partly: #d9a53a; --v-wrong: #e5766a; --g-good: #58b47e; --g-mid: #d6a544; --g-bad: #e5766a; }
+  }
+  :root[data-theme="dark"] { --v-right: #58b47e; --v-partly: #d9a53a; --v-wrong: #e5766a; --g-good: #58b47e; --g-mid: #d6a544; --g-bad: #e5766a; }
+
+  .article .doc { max-width: 700px; margin-inline: auto; }
+  .article .kicker { font-size: 14px; color: var(--ink-3); margin: 0 0 14px; }
+  .article h1 { font-size: clamp(32px, 5vw, 44px); line-height: 1.1; }
+  .article .dek { font-size: 20px; line-height: 1.5; color: var(--ink-2); margin: 18px 0 10px; }
+  .article .byline { font-size: 14px; color: var(--ink-3); margin: 0 0 30px; }
+  .article p, .article li { font-size: 17.5px; line-height: 1.68; }
+  .article h2 { font-size: 27px; line-height: 1.2; margin: 56px 0 16px; letter-spacing: -.015em; }
+  .article .part { margin: 72px 0 -40px; padding-top: 22px; border-top: 1px solid var(--line); font-size: 13.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--acc-ink); }
+  .article ul, .article ol { padding-left: 22px; margin: 0 0 18px; }
+  .article li { margin-bottom: 8px; }
+  .article code { font-family: var(--mono); font-size: .88em; }
+  .article .answer { font-size: 20px; line-height: 1.55; color: var(--ink); border-left: 3px solid var(--acc); padding-left: 18px; margin: 26px 0; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 26px 0 30px; }
+  .stats div { border-top: 2px solid var(--ink); padding-top: 10px; }
+  .stats b { display: block; font-size: 28px; line-height: 1.1; letter-spacing: -.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .stats span { display: block; margin-top: 4px; font-size: 14px; line-height: 1.4; color: var(--ink-3); }
+
+  .fig { margin: 30px 0 34px; padding: 22px 22px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .fig h3 { margin: 0 0 6px !important; font-size: 18px !important; line-height: 1.3 !important; letter-spacing: -.01em; }
+  .fig .sub { margin: 0 0 16px; font-size: 14.5px !important; line-height: 1.5 !important; color: var(--ink-3); }
+  .fig .sub2h { margin: 22px 0 10px; font-size: 15px !important; font-weight: 600; color: var(--ink); }
+  .fig figcaption { margin-top: 14px; font-size: 13.5px; line-height: 1.5; color: var(--ink-3); }
+  @media (min-width: 1020px) { .fig.wide { margin-inline: -120px; } }
+
+  .aside { margin: 28px 0; padding: 18px 22px 6px; background: var(--sunk); border-radius: var(--radius); }
+  .aside h3 { margin: 0 0 8px !important; font-size: 16px !important; }
+  .aside p, .aside li { font-size: 16px; line-height: 1.6; }
+
+  .chart { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart .ax { fill: var(--ink-3); font: 400 12.5px var(--sans, system-ui, sans-serif); }
+  .chart .ax.strong { fill: var(--ink); font-weight: 600; font-size: 14px; }
+
+  /* verdict colours */
+  .units .u { transition: opacity .2s; }
+  .units .v-right { fill: var(--v-right); } .units .v-partly { fill: var(--v-partly); } .units .v-wrong { fill: var(--v-wrong); }
+  .units .v-cant { fill: none; stroke: var(--ink-3); stroke-width: 1.4; } .units .v-nc { fill: var(--line); }
+  .unitwrap[data-show]:not([data-show="all"]) .u { opacity: .12; }
+  .unitwrap[data-show="right"] .v-right, .unitwrap[data-show="partly"] .v-partly, .unitwrap[data-show="wrong"] .v-wrong,
+  .unitwrap[data-show="cant"] .v-cant, .unitwrap[data-show="nc"] .v-nc { opacity: 1; }
+  .unitwrap .says { margin: 14px 0 0; font-size: 15px !important; line-height: 1.5 !important; color: var(--ink-2); min-height: 3em; }
+  .unitwrap .says span { display: none; }
+  .unitwrap[data-show="all"] .says .s-all, .unitwrap[data-show="right"] .says .s-right, .unitwrap[data-show="partly"] .says .s-partly,
+  .unitwrap[data-show="wrong"] .says .s-wrong, .unitwrap[data-show="cant"] .says .s-cant, .unitwrap[data-show="nc"] .says .s-nc { display: inline; }
+  .picker { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; }
+  .picker button { font: inherit; font-size: 14px; padding: 6px 11px 6px 9px; border: 1px solid var(--line-2); border-radius: 999px; background: none; color: var(--ink-2); cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+  .picker button i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .picker button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  i.v-right { background: var(--v-right); } i.v-partly { background: var(--v-partly); } i.v-wrong { background: var(--v-wrong); }
+  i.v-cant { border: 1.4px solid var(--ink-3); } i.v-nc { background: var(--line); }
+
+  /* bars */
+  .bars { display: grid; gap: 12px; }
+  .bar-row { display: grid; grid-template-columns: minmax(10rem, 15rem) 1fr 6.6rem; gap: 12px; align-items: center; }
+  .bar-row .lab { font-size: 15px; color: var(--ink-2); line-height: 1.3; }
+  .bar-row .lab small.note { display: block; margin-top: 2px; font-size: 13px; color: var(--ink-3); }
+  .bar-row .val { font-size: 14.5px; font-weight: 600; line-height: 1; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bar-row .val small { display: block; margin-top: 4px; font-size: 12.5px; font-weight: 400; color: var(--ink-3); white-space: normal; }
+  .track { height: 16px; display: flex; }
+  .bseg { height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; }
+  .bseg.v-right { background: var(--v-right); } .bseg.v-partly { background: var(--v-partly); }
+  .bseg.v-wrong { background: var(--v-wrong); } .bseg.v-cant { background: var(--ink-3); }
+
+  /* stacked age bars */
+  .stack { display: grid; gap: 14px; }
+  .srow { display: grid; grid-template-columns: 9.5rem 1fr 8.4rem; gap: 12px; align-items: center; }
+  .srow .lab { font-size: 15px; font-weight: 600; color: var(--ink); line-height: 1.3; }
+  .srow .lab small { display: block; font-weight: 400; font-size: 13px; color: var(--ink-3); }
+  .srow .val { font-size: 18px; font-weight: 650; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .srow .val small { display: block; margin-top: 3px; font-size: 12.5px; font-weight: 400; color: var(--ink-3); }
+  .strack { display: flex; gap: 2px; height: 26px; }
+  .sg { height: 100%; border-radius: 3px; } .sg.v-right { background: var(--v-right); }
+  .sg.v-partly { background: var(--v-partly); } .sg.v-wrong { background: var(--v-wrong); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 14px; font-size: 14px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+
+  /* example cards */
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 22px 0 28px; }
+  .card { padding: 16px 18px 8px; background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--v-partly); border-radius: var(--radius-sm); }
+  .card.wrong { border-top-color: var(--v-wrong); }
+  .card h3 { margin: 0 0 8px !important; font-size: 16px !important; }
+  .card p { font-size: 15px !important; line-height: 1.55 !important; color: var(--ink-2); margin: 0 0 8px; }
+  .card .src { font-size: 14px !important; color: var(--ink-3); }
+
+  .article .tbl-wrap { overflow-x: auto; margin: 0 0 18px; }
+  .article table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.45; }
+  .article th, .article td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
+  .article th { font-size: 13.5px; font-weight: 600; color: var(--ink-3); }
+  .article td.num, .article th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; }
+
+  .score { margin: 26px 0 30px; border-top: 1px solid var(--line); }
+  .score .row { display: grid; grid-template-columns: 9.5rem 1fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .score .g { font-size: 14px; font-weight: 650; line-height: 1.4; padding-left: 12px; border-left: 4px solid currentColor; align-self: start; }
+  .score .good .g { color: var(--g-good); } .score .mid .g { color: var(--g-mid); } .score .bad .g { color: var(--g-bad); } .score .na .g { color: var(--ink-3); }
+  .score b { display: block; font-size: 17px; color: var(--ink); margin-bottom: 2px; }
+  .score span { font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+  .findings li { margin-bottom: 10px; }
+  .article details { margin: 0 0 18px; }
+  .article summary { cursor: pointer; font-size: 17px; font-weight: 600; color: var(--ink); margin-bottom: 10px; }
+
+  @media (max-width: 640px) {
+    .article p, .article li { font-size: 17px; }
+    .stats { grid-template-columns: 1fr 1fr; }
+    .cards { grid-template-columns: 1fr; }
+    .bar-row { grid-template-columns: 1fr 6.6rem; gap: 4px 10px; }
+    .bar-row .lab { grid-column: 1 / -1; }
+    .srow { grid-template-columns: 1fr 6.6rem; gap: 4px 10px; }
+    .srow .lab { grid-column: 1 / -1; }
+    .fig { padding: 16px 14px 12px; }
+    .score .row { grid-template-columns: 1fr; gap: 6px; }
+    .article .dek, .article .answer { font-size: 18px; }
+  }
+</style>
+</head>
+<body class="legal article">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="../" aria-label="Scout home"><img src="../assets/scout-icon.svg" alt="" width="28" height="28">Scout</a>
+    <nav class="nav" aria-label="Site">
+      <a href="../">Home</a>
+      <a href="../privacy.html">Privacy</a>
+    </nav>
+    <a class="head-link" href="./" aria-current="true">Field notes</a>
+    <a class="icon-btn" href="https://github.com/Raven-Scout/Scout" aria-label="Scout on GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.27 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+    </a>
+    <button class="icon-btn theme-btn" type="button" id="theme-btn" aria-label="Switch to dark theme">
+      <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+      <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="main"><div class="wrap"><article class="doc">
+  <p class="kicker"><a href="./">Field notes</a> · Checked on 9 December 2026</p>
+  <h1>240 claims from an agent's memory, checked against the source</h1>
+  <p class="dek">Scout has spent eight months writing down what happens at my work, unattended. I took a random sample of what it wrote and checked every claim against the original message, meeting, ticket or page. Most of it is right. What's wrong is almost never made up, and it gets worse with age.</p>
+  <p class="byline">Raven Scout · the developer of Scout · December 2026</p>
+
+  <p>Scout is a plugin for Claude Code that runs on a schedule on my Mac. Every weekday it reads my Slack, email, calendar, tickets, pull requests and meeting notes, and writes what it learns into a knowledge base: about 1,700 Markdown notes on projects, people, decisions and research. The next run reads those notes as its memory. So does every briefing it sends me.</p>
+  <p>Two earlier write-ups looked at this knowledge base from the outside. <a href="knowledge-graph-dynamics.html">One measured its shape</a>: how the notes link and grow. <a href="mistake-log-analysis.html">The other counted the mistakes someone noticed</a>. Neither could say how much of it is true, because the mistakes nobody noticed are exactly the ones that never get logged. This one measures that directly.</p>
+  <p class="answer">About five in six claims are fully right. Almost all the rest describe something that really happened, with one detail wrong. Only one claim of 182 was false outright. Accuracy falls with age, mostly because older claims were already off when they were written, and the evening runs built to clean up the notes write the least accurate lines.</p>
+
+  <figure class="fig wide">
+    <h3>Every claim in the sample, one square each</h3>
+    <p class="sub">60 claims from each age band, by when the line was last edited. Pick a verdict to see where it falls.</p>
+    <div class="unitwrap" data-show="all">
+      <div class="picker" role="group" aria-label="Highlight one verdict">
+        <button type="button" data-show="all" aria-pressed="true">All</button>
+        <button type="button" data-show="right" aria-pressed="false"><i class="v-right"></i>Fully right</button>
+        <button type="button" data-show="partly" aria-pressed="false"><i class="v-partly"></i>Partly right</button>
+        <button type="button" data-show="wrong" aria-pressed="false"><i class="v-wrong"></i>Wrong</button>
+        <button type="button" data-show="cant" aria-pressed="false"><i class="v-cant"></i>Couldn't verify</button>
+        <button type="button" data-show="nc" aria-pressed="false"><i class="v-nc"></i>Not checkable</button>
+      </div>
+      {{fig:units}}
+      <p class="says"><span class="s-all">240 claims, 60 from each age band. Reading left to right, the green shrinks and the amber grows.</span><span class="s-right">Fully right: the source supports every material part, from names and dates to numbers and who did what. 152 of the 182 claims that could be verified.</span><span class="s-partly">Partly right: the event is real but a material detail is off. 29 claims, and only one of them from the last week.</span><span class="s-wrong">Wrong: one claim, that two colleagues had no page in the knowledge base. Both pages existed.</span><span class="s-cant">Couldn't verify: 23 claims that no reachable source settled within the search budget. Claims that something didn't happen are overrepresented here.</span><span class="s-nc">Not checkable: 35 lines that turned out to be plans, analysis or definitions, not facts about the world. They're left out of every percentage.</span></p>
+    </div>
+  </figure>
+
+  <div class="stats">
+    <div><b>83%</b><span>of verified claims fully right</span></div>
+    <div><b>1 in 182</b><span>false outright</span></div>
+    <div><b>98% → 75%</b><span>fully right, last week's lines against the oldest</span></div>
+    <div><b>57%</b><span>for lines written by the evening cleanup runs</span></div>
+  </div>
+
+  <p>The rest of this page goes through what the errors look like, how they change with age, what predicts them, and what I'd change. How the sample was drawn and checked, and how much to trust the checking, is at the end. Every example is paraphrased and stripped of names.</p>
+
+  <div class="aside">
+    <h3>What counts as a claim, and what counts as right</h3>
+    <ul>
+      <li><b>A claim is one bullet point</b> in a project, person, topic or source note that contains something checkable: a date, number, name or link. Archived snapshots, research plans, and my personal notes were left out.</li>
+      <li><b>Fully right</b> means the original source supports every material part: who, what, when, how many. <b>Partly right</b> means the core is real but one of those is wrong or has no source.</li>
+      <li><b>Scout's own output never counts as evidence.</b> Its Slack briefings and daily lists repeat the knowledge base, so checking against them would be circular.</li>
+    </ul>
+  </div>
+
+  <p class="part">Part one · What's wrong</p>
+
+  <h2>It doesn't invent events. It gets details wrong</h2>
+  <p>Of 182 verified claims, 152 were fully right, 29 were partly right and 1 was wrong. In every one of the 29, the thing the claim was about really happened: the meeting took place, the ticket existed, the pull request was real. What went wrong was a detail, and the details go wrong in a few recognisable ways.</p>
+
+  <figure class="fig">
+    <h3>What was wrong in the 30 claims that weren't fully right</h3>
+    <p class="sub">One main error per claim, from the checker's notes.</p>
+    {{fig:errors}}
+  </figure>
+
+  <p>The two biggest groups are the same failure from two directions. More than a third of the errors add a detail that no source contains. Almost a quarter take what the source says and make it stronger. Both look like a summary that reads a little more confidently than the evidence underneath it.</p>
+
+  <div class="cards">
+    <div class="card">
+      <h3>Added a detail</h3>
+      <p>A meeting picked a June client conference as the date to plan a launch around. The note got that right and added that June was "otherwise dead" for marketing. The meeting listed several other June events.</p>
+    </div>
+    <div class="card">
+      <h3>Made it stronger</h3>
+      <p>A meeting summary said a colleague was taking on more of a client relationship. The note said my role there had ended. Another turned "contested at midday" into "superseded the same afternoon".</p>
+    </div>
+    <div class="card">
+      <h3>Wrong person</h3>
+      <p>A note said a pull request, reviewed by one engineer, was how a fix would ship. A different engineer reviewed it, and it had been closed without merging months before the note was written.</p>
+    </div>
+    <div class="card">
+      <h3>Wrong date or number</h3>
+      <p>A ticket closed on 18 November in UTC. The note said the 19th. A note credited a teammate with about 25 merged pull requests in two weeks. GitHub shows about 115.</p>
+    </div>
+    <div class="card">
+      <h3>Public facts too</h3>
+      <p>A research note dated a library's major release to May 2025. It shipped in July. Another called a paper's method "the only exact way" to do something. The paper's method is a close approximation.</p>
+    </div>
+    <div class="card wrong">
+      <h3>The one wrong claim</h3>
+      <p>A note said two colleagues had no page in the knowledge base yet. Git shows both pages already existed: one made two days earlier, the other more than two weeks earlier.</p>
+    </div>
+  </div>
+
+  <p>The one outright error is a claim that something wasn't there, the same kind of mistake the <a href="mistake-log-analysis.html">mistake log</a> found spreading furthest. One more partly right claim had the same flaw: it said a code repository had no licence when it had carried one since February.</p>
+  <p>An example from the pilot run, before the main sample, shows where an added detail can come from. An engineer's message said he had tested one cloud region and had not tested Europe. The note said he had tested both. The European region turns up in one of Scout's own Slack digests, not in anything the engineer wrote. The detail went from a digest into the note, where later runs read it as fact.</p>
+
+  <p class="part">Part two · What changes with age</p>
+
+  <h2>Older lines are less accurate, mostly from the start</h2>
+  <p>Lines edited in the last week were 98% fully right. Lines nobody had touched in more than three months were 75%. I expected the drop to come from facts going out of date. It mostly doesn't.</p>
+
+  <figure class="fig">
+    <h3>Share of verified claims that were fully right, by when the line was last edited</h3>
+    <p class="sub">Green fully right, amber partly right, red wrong.</p>
+    {{fig:age}}
+    <figcaption>"Out of date" means the claim was right when written and isn't now: a status changed, a number moved. Band shares come from a separate random draw of 399 claims.</figcaption>
+  </figure>
+
+  <p>Only 7 of the 182 verified claims are out of date today. The rest of the drop is claims that were already partly wrong on the day they were written. There are two ways to read that, and the data can't separate them.</p>
+  <ul>
+    <li><b>The agent got more careful.</b> Since the spring it has gained rules for checking claims against sources before writing them, and the newest lines were written under all of them.</li>
+    <li><b>Older lines are the ones nobody re-read.</b> Any line that was rewritten recently counts as new, so the old band is made of lines that survived months without anyone checking them.</li>
+  </ul>
+  <p>Either way, the practical answer is the same: the older a line is, the more it needs checking before anyone relies on it. 42% of all claims haven't been touched in over a month.</p>
+
+  <h2>Status claims go out of date fastest</h2>
+  <p>Most claims describe something that happened, and a past event can't go stale. A claim about the current state of something can. Of 14 claims about a current status (open, done, who owns it, which version), 3 are out of date today and 1 is now wrong. One example: in August a note recorded two tickets and a pull request as in progress. Both tickets are now done and the pull request was closed without merging. Public facts drift too: a note said a vendor kept a feature on its paid tier, which was true when written. The vendor has since put it on the free plan.</p>
+
+  <p class="part">Part three · What predicts a wrong detail</p>
+
+  <h2>The cleanup runs write the least accurate lines</h2>
+  <p>Every line has a commit, and every commit says which kind of run wrote it. Grouping the verified claims by writer gives the sharpest contrast in the study.</p>
+
+  <figure class="fig">
+    <h3>Share fully right, by the kind of session that last wrote the line</h3>
+    {{fig:writers}}
+    <figcaption>Briefing commits are counted with the daytime runs, and 4 claims from unlabelled commits are left out. These are small groups: treat a difference of less than about 15 points as noise.</figcaption>
+  </figure>
+
+  <p>Lines written while I was at the keyboard with the agent were 94% fully right. Lines written by the evening review runs, the ones that exist to tidy and consolidate the notes, were 57%. That's 12 of 21, with 8 partly right and the one outright error.</p>
+  <p>The sample is small, so I won't lean on the exact number. But the direction fits what those runs do. They don't read new sources; they rewrite existing notes, merging and condensing. Condensing is where "taking on more of the relationship" becomes "role ended". A run that summarises its own summaries, without going back to the source, can only drift.</p>
+
+  <h2>Who-did-what is the weakest kind of claim</h2>
+
+  <figure class="fig">
+    <h3>Share fully right, by what the claim is about</h3>
+    {{fig:kinds}}
+    <figcaption>Claims that something didn't happen are too few to show: 3 verified, 1 wrong, and 2 more couldn't be verified at all.</figcaption>
+  </figure>
+
+  <p>Numbers are the safest, probably because a number is copied, not paraphrased. Claims about who said, decided or owned something are the weakest at 68%. They're also the claims where a wrong detail does the most harm: a note that says the wrong person owns a decision will send the next question to the wrong person.</p>
+
+  <h2>Citations make a claim checkable, not correct</h2>
+  <p>About a third of the claims carry a pointer to their source: a link, a ticket, a message timestamp. I expected those to be more accurate. They aren't.</p>
+
+  <figure class="fig">
+    <h3>Couldn't be verified at all</h3>
+    {{fig:cite_check}}
+    <p class="sub2h">Fully right, of those verified</p>
+    {{fig:cite_right}}
+  </figure>
+
+  <p>A citation does one thing well: it makes the claim checkable. Only 4% of cited claims couldn't be verified, against 15% of uncited ones. But cited claims were no more likely to be right. In 6 of the 65 cited claims where the source could be judged, the source didn't say what the claim said. One note pinned a detail on a ticket whose description and comments never mention it.</p>
+
+  <h2>The agent's own "last checked" date is a weak signal</h2>
+  <p>Many notes carry a date when the agent says it last checked them against sources.</p>
+
+  <figure class="fig">
+    <h3>Share fully right, by the note's own "last checked" date</h3>
+    {{fig:lastv}}
+  </figure>
+
+  <p>Recently checked notes are more accurate, 89% against 76%, and much more likely to be verifiable. So the date means something. But notes with no date at all did better than notes checked long ago, so its absence doesn't mean much.</p>
+
+  <p class="part">Part four · The verdict</p>
+
+  <h2 id="verdict">Can you trust an agent's memory?</h2>
+  <p>For what happened, mostly yes. For the details, check them. An agent that writes its own memory doesn't seem to make things up wholesale. It writes a slightly more confident version of the truth, and that version drifts further from the source the longer it sits and the more often it is rewritten.</p>
+
+  <div class="score">
+    <div class="row good"><div class="g">Rare</div><div><b>Inventing things</b><span>1 of 182 verified claims was false outright. In all 29 partly right claims, the event was real.</span></div></div>
+    <div class="row mid"><div class="g">1 in 6 off</div><div><b>Getting the details right</b><span>29 claims had a wrong date, name, number or emphasis, or a detail no source supports.</span></div></div>
+    <div class="row mid"><div class="g">Decays</div><div><b>Staying right as notes age</b><span>98% for last week's lines, 75% for lines untouched for more than three months.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>Keeping status current</b><span>4 of 14 status claims are out of date or wrong today.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>The cleanup runs</b><span>The runs meant to tidy the notes write the least accurate lines: 57% fully right.</span></div></div>
+    <div class="row mid"><div class="g">Mixed</div><div><b>Citations</b><span>They make a claim checkable (4% unverifiable against 15%), not more accurate.</span></div></div>
+    <div class="row mid"><div class="g">Weak signal</div><div><b>Its own "last checked" date</b><span>89% fully right when recent, 76% when old.</span></div></div>
+  </div>
+
+  <p>Put this next to the other two write-ups and one pattern runs through all three. The <a href="knowledge-graph-dynamics.html">graph analysis</a> found the agent builds structure well. The <a href="mistake-log-analysis.html">mistake log</a> found it catches what it's told to check for. Here it gets the events right. What it doesn't do on its own is go back to the source: re-read a claim it wrote months ago, notice a status that changed, or check that a condensed sentence still says what the original did.</p>
+
+  <h2>What I'd change</h2>
+  <ul>
+    <li><b>Check the details at write time, not just the event.</b> Before a claim goes in, re-read the source for the date (in the source's own time zone), the names and the numbers. That's where nearly all the errors are.</li>
+    <li><b>Never let a rewrite make a claim stronger.</b> When a run condenses a note, it should keep the source's own verb, or quote it, rather than paraphrase "taking on more" into "ended".</li>
+    <li><b>Give status claims an expiry.</b> Store "open", "done" and "owns" with an as-of date and re-check them on a schedule. They're the claims that rot.</li>
+    <li><b>Cite the primary record, never another note or a digest.</b> A citation to the agent's own output just moves the error.</li>
+    <li><b>Store "not found" with where you looked,</b> so a later run can tell a quiet week from a search that missed.</li>
+    <li><b>Keep measuring.</b> Thirty random claims a week, checked the same way, would turn this one number into a trend, and show whether any of the fixes above work.</li>
+  </ul>
+
+  <h2>Every finding in one list</h2>
+  <ol class="findings">
+    <li>83% of verified claims were fully right (95% interval 77–88%), 16% partly right, and 1 of 182 wrong.</li>
+    <li>Every partly right claim described a real event. The errors were in the details.</li>
+    <li>The commonest errors were an added detail no source contains (11 of 30) and a claim made stronger than its source (7).</li>
+    <li>The only outright error was a claim that something didn't exist.</li>
+    <li>Accuracy fell from 98% for last week's lines to 75% for lines older than three months.</li>
+    <li>Most of that fall is claims that were off when written. Only 7 of 182 are out of date.</li>
+    <li>Status claims go stale fastest: 4 of 14 are out of date or wrong today.</li>
+    <li>The evening cleanup runs wrote the least accurate lines (57%), and interactive sessions the most accurate (94%).</li>
+    <li>Who-did-what claims are the weakest kind (68%). Numbers are the strongest (94%).</li>
+    <li>Citations made claims far easier to verify but no more accurate. 6 of 65 cited sources didn't support their claim.</li>
+    <li>The agent's own "last checked" date is a weak signal of accuracy.</li>
+  </ol>
+
+  <h2>How this was measured</h2>
+  <p>The knowledge base had about 1,700 notes on 9 December 2026. I took every bullet point in the project, people, topic and source notes that contained a date, number, name or link, and left out archived snapshots, research plans and primers, and my personal and finance notes. That left 7,834 claims. From those I drew 60 at random from each of four age bands, using the date git records for the line's last edit, not any date the agent wrote itself. Most claims are between one and four weeks old, so sampling the bands equally gives the old and new ends enough claims to compare. The headline is weighted back to the real mix of ages: 82.5% fully right, against 83.5% unweighted.</p>
+  <p>Eight separate Claude sessions checked 30 claims each, following one written protocol. Each claim got two verdicts: right when written, and still right now. The protocol had three rules that mattered most. Go to the primary record: the actual message, meeting transcript, ticket, pull request, email or web page. Never count Scout's own briefings or other notes as evidence. And stop after eight searches, or four for a claim that something didn't happen.</p>
+  <p>Checking took about 2.5 lookups per claim, roughly a thousand tool calls in all. The sources that settled the verified claims were web pages (40), Slack (34), the knowledge base's own git history for claims about Scout itself (26), GitHub (20), meeting transcripts (19), tickets (16), email (8), meeting summaries (3) and others (16).</p>
+  <details>
+    <summary>How I checked the checking</summary>
+    <p>A ninth session checked 30 of the claims again, chosen at random across the age bands, with the same protocol and no access to the first verdicts.</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Field</th><th class="num">Agreed</th><th>Where they differed</th></tr></thead>
+      <tbody>
+        <tr><td>Right when written</td><td class="num">28 / 30</td><td>Both differences were fully right against partly right.</td></tr>
+        <tr><td>Has a citation</td><td class="num">29 / 30</td><td></td></tr>
+        <tr><td>Kind of claim</td><td class="num">28 / 30</td><td></td></tr>
+        <tr><td>Still right now</td><td class="num">23 / 30</td><td>Mostly "a past event, can't go stale" against "still true". The out-of-date numbers are the least certain in the study.</td></tr>
+      </tbody>
+    </table></div>
+  </details>
+  <details>
+    <summary>Caveats</summary>
+    <ul>
+      <li><b>The checkers are models.</b> They read the primary sources rather than the notes' summaries of them, and a blind second pass agreed on 28 of 30 verdicts. But nobody hand-checked all 240.</li>
+      <li><b>11% of checkable claims couldn't be verified.</b> If those are worse than average, and claims that something didn't happen are overrepresented among them, the headline is a little optimistic.</li>
+      <li><b>"Fully right" is strict.</b> It requires every material detail. By a looser standard, where the event is real, 181 of 182 were right.</li>
+      <li><b>Small groups.</b> The writer and kind-of-claim splits rest on 14 to 56 claims each. The overall rate and the age trend are the solid findings. The rest are directions.</li>
+      <li><b>One person's knowledge base, one moment.</b> A different user, workload or version of Scout will give different numbers.</li>
+    </ul>
+  </details>
+  <p>The sampled claims and verdicts quote colleagues, clients and private messages, so they aren't published. The protocol is described above, and Scout itself is open source (MIT) <a href="https://github.com/Raven-Scout/Scout">on GitHub</a>. If you run an agent that keeps its own memory and have measured how true it is, or want to, I'd like to compare notes: <a href="https://github.com/Raven-Scout/Scout/discussions">start a discussion</a>. More write-ups like this one are under <a href="./">Field notes</a>.</p>
+</article></div></main>
+
+<script>
+  document.querySelectorAll('.unitwrap .picker button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      b.closest('.unitwrap').setAttribute('data-show', b.getAttribute('data-show'));
+      b.parentNode.querySelectorAll('button').forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
+    });
+  });
+</script>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <a class="brand" href="../"><img src="../assets/scout-icon.svg" alt="" width="24" height="24">Scout</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/Raven-Scout/Scout">GitHub</a>
+      <a href="https://github.com/Raven-Scout/Scout/releases">Releases</a>
+      <a href="./">Field notes</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="../terms.html">Terms</a>
+      <a href="https://github.com/Raven-Scout/Scout/blob/main/LICENSE">MIT License</a>
+    </nav>
+    <p class="meta">© 2026 Raven Scout. This site sets no cookies and loads no third-party scripts or fonts. It counts page views anonymously (<a href="../privacy.html#website">see how</a>).</p>
+  </div>
+</footer>
+</body>
+</html>

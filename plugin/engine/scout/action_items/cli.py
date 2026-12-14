@@ -695,6 +695,53 @@ def cli_check_review_requests(
         raise typer.Exit(code=1)
 
 
+@app.command("check-continuity")
+def cli_check_continuity(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """The compose-time count-guard: no open item may vanish between daily files.
+
+    Counts the unique open `[#TAG]` rows in today's file plus the working
+    backlog.md against the latest earlier daily file plus the committed
+    backlog, less the rows closed today (open before, checked today) and
+    those auto-archived today, and
+    lists the ids open before but not now, for the dropoff audit. Run it
+    before committing. Exit codes: 0 = the count holds, 1 = it dropped
+    (expand the collapsed items), 2 = cannot check.
+    """
+    from scout.action_items.continuity import ContinuityError, check_continuity
+
+    name = "check-continuity"
+    day = _check_day(name, date, data_dir)
+    try:
+        result = check_continuity(data_dir, _dt.date.fromisoformat(day))
+    except ContinuityError as e:
+        raise _cannot_check(name, e, json_out) from e
+    if json_out:
+        sys.stdout.write(
+            _json.dumps({**dataclasses.asdict(result), "missing": list(result.missing), "dropped": result.dropped})
+            + "\n"
+        )
+    elif result.previous is None:
+        sys.stdout.write(f"{name}: no earlier daily file to compare with\n")
+    else:
+        verdict = "dropped" if result.dropped else "holds"
+        sys.stdout.write(
+            f"{name}: open rows {result.prev_open} ({result.previous}) → {result.today_open} today, "
+            f"{result.closed_today} closed, {result.archived_today} auto-archived: the count {verdict}\n"
+        )
+        if result.dropped:
+            sys.stdout.write("Items were collapsed: expand them back into individual rows before committing.\n")
+        if result.missing:
+            sys.stdout.write("Open before, not open now (account for each): " + " ".join(result.missing) + "\n")
+    if result.dropped:
+        raise typer.Exit(code=1)
+
+
 def _check_day(name: str, date: str | None, data_dir: Path | None) -> str:
     from scout.config import today
 
@@ -1133,6 +1180,49 @@ def _list_long_titles(name: str, day: str, data_dir: Path | None, json_out: bool
             f"  [#{t.tag}] {t.chars} chars · {t.section or '-'} · {'carried' if t.carried else 'new'}"
             f" · unchanged since {t.last_changed} · archives {t.archive_due} if untouched\n"
         )
+
+
+@app.command("precommit")
+def cli_precommit(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    context: Path | None = typer.Option(
+        None, "--context", help="Pre-fetched context (default: <vault>/.scout-cache/session-context.json)."
+    ),
+    mode: str | None = typer.Option(
+        None,
+        "--mode",
+        envvar="SCOUT_MODE",
+        help="This run's mode (default: $SCOUT_MODE). A weekend-briefing skips the Linear and Slack checks.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """Run every pre-commit check on today's action items, in order, and list what passed and failed.
+
+    In order: tags (every task line has a [#TAG], none on two open tasks),
+    checked-rows (checked rows only in ✅ Recently Completed), layout (the fixed
+    sections in order, 🪵 Run notes last with at most 3 runs), parents (an open
+    parent has two or more open children, no Action:), check-continuity,
+    check-review-requests, check-tier-ceiling, check-demotion, check-titles,
+    check-linear-delta (Linear connected) and check-red-polls (Slack connected),
+    both skipped on a weekend-briefing, and check-size (a warning). A failing
+    check's own findings and fix instructions are printed under it. Run it
+    before committing a briefing or consolidation. Exit codes: 0 = all passed,
+    1 = some failed (fix them, run it again), 2 = none failed but some warned
+    or could not run (add the 🪵 Run notes lines it prints, then commit).
+    """
+    from scout.action_items.precommit import render, run_precommit
+
+    day = _check_day("precommit", date, data_dir)
+    report = run_precommit(data_dir=data_dir, day=day, context=context, mode=mode or None)
+    if json_out:
+        sys.stdout.write(_json.dumps(report.to_json(), ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write(render(report))
+    if report.exit_code:
+        raise typer.Exit(code=report.exit_code)
 
 
 @app.command("retitle")

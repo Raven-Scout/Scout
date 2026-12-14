@@ -8,11 +8,17 @@ last_run: 2026-11-21T01:11
 visibility: normal
 next_q: 8
 next_e: 3
+standing_as_of: 2026-11-21T09:00
+standing_covers: []
 ---
 # Keeping cached summaries honest
 
 ## Question
 What is the cheapest signal that a stored summary no longer matches the page it summarises?
+
+## Where it stands
+Changed length alone is a weak staleness signal.
+Hashing the cited sections is the next thing to try.
 
 ## Current understanding
 Changed length is a weak guide to staleness; see [[summary-drift-notes]]. Hashing only the sections a summary cites looks cheap and has not been tried on real pages. Regenerating on every save is the safe default but costs more than it needs to; see [[regeneration-cost-notes]].

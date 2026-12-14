@@ -65,6 +65,26 @@ final class DelegateStatusService: ObservableObject {
         await perform(.checking) { _ in }
     }
 
+    /// A read nobody clicked for (launch, a folder change): skipped while a Preview or Sync now is running,
+    /// which re-reads the status itself when it ends. Without the skip, the newer read would take over
+    /// `work` and enable the card's buttons before that action finished. Skipped too while a read is
+    /// already running, so two folder watches that fire together start one `delegate status`, not
+    /// two; a skipped read is done once more after the running background read ends.
+    func refreshInBackground() async {
+        if work == .checking {
+            backgroundReadWanted = true
+            return
+        }
+        guard work == nil else { return }
+        repeat {
+            backgroundReadWanted = false
+            await refresh()
+        } while backgroundReadWanted
+    }
+
+    /// A background read was asked for while one ran.
+    private var backgroundReadWanted = false
+
     /// `scoutctl delegate preview <id> --json`: what a sync would put in the copy. Writes nothing; no network.
     func preview(_ id: String) async {
         guard DelegateStatus.isDelegateID(id), canPreview(id) else { return }
@@ -123,7 +143,7 @@ final class DelegateStatusService: ObservableObject {
         defer { if mine == generation { work = nil } }
         var actionError: String?
         do { try await action(exe) } catch let f as Failure { actionError = f.message } catch {
-            actionError = "Couldn't run scoutctl: \(String(describing: error).prefix(160))"
+            actionError = EngineLaunchFailure.explain(error)
         }
         do {
             let result = try await runDelegate(.status, nil, exe)
@@ -144,7 +164,7 @@ final class DelegateStatusService: ObservableObject {
         } catch {
             guard mine == generation else { return }
             stale = status != nil
-            lastError = actionError ?? "Couldn't run scoutctl: \(String(describing: error).prefix(160))"
+            lastError = actionError ?? EngineLaunchFailure.explain(error)
         }
     }
 

@@ -95,7 +95,7 @@ struct ControlCenterR10Tests {
         let soft = SignalsRailCard.failedTodaySignal(todayRuns: races)
         #expect(soft?.action == .openHealth)
         #expect(soft?.severity == .warn)
-        #expect(soft?.body == "2 runs failed today (Claude login was busy).")
+        #expect(soft?.body == "2 runs failed today (Couldn't sign in to Claude).")
         #expect(soft?.body.contains("Sessions") == false)
 
         // Every class that clears by itself is amber, as Problem has it.
@@ -181,7 +181,7 @@ struct ControlCenterR10Tests {
         let run = Run.make(type: .consolidation, status: .failure, slotKey: "evening-consolidation",
                            trigger: "schedule", failureClass: "auth_race")
         let content = NotificationService.content(for: run)
-        #expect(content.body.hasPrefix("Claude login was busy."))
+        #expect(content.body.hasPrefix("Couldn't sign in to Claude."))
         #expect(content.categoryIdentifier == NotificationService.retryableRunCategory)
         #expect(NotificationService.slotKey(from: content.userInfo) == "evening-consolidation")
         #expect(NotificationService.runID(from: content.userInfo) == run.id)

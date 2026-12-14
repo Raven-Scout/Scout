@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from scout.agent_runtimes import exec as rt_exec
 from scout.agent_runtimes.base import TIER_F_REQUIRES, Launch
+from scout.errors import ConfigError
 from tests._agent_runtimes import DummyRuntime, registered
 
 ENGINE = Path(__file__).resolve().parents[2]
@@ -53,6 +54,8 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    # As the runners leave it: exec starts another vendor's CLI only inside the write sandbox (#900 follow-up).
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     return v
 
 
@@ -146,7 +149,7 @@ def test_exec_unknown_runtime_never_falls_back(vault: Path, monkeypatch: pytest.
 
 def test_exec_missing_binary_is_127(vault: Path) -> None:
     args = _exec_args()
-    args[args.index("--bin") + 1] = str(vault / "no-such-claude")
+    args[args.index("--bin") + 1] = str(vault / "no-such-dir" / "claude")
     code, out, _ = _cli(*args)
     assert code == 127 and "can't start Claude Code" in out
 
@@ -252,14 +255,87 @@ def test_run_with_timeout_passes_the_exit_code_and_shares_the_deadline(tmp_path:
     assert rt_exec.run_with_timeout(Launch(argv=(str(script),)), late, timeout_s=60, runtime_name="Q") == 124
 
 
+@pytest.mark.parametrize(
+    "bin_path",
+    ["/Users/alex/.local/bin/agy", "/opt/tools/codex", "/usr/bin/python3", "/x/versions/2.1.318", "/x/claudette"],
+)
+def test_exec_claude_code_starts_only_the_claude_cli(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, bin_path: str
+) -> None:
+    """Claude's launch keeps the runner's whole environment and skips the refusal check: never another CLI."""
+    calls = _capture_execve(monkeypatch)
+    args = _exec_args()
+    args[args.index("--bin") + 1] = bin_path
+    for extra in ([], ["--print-argv"]):
+        code, out, _ = _cli(*args, *extra)
+        assert code == 3 and "isn't the claude CLI" in out and calls == []
+
+
+@pytest.mark.parametrize(
+    "bin_path",
+    ["/opt/claude/bin/claude", "/Users/alex/.local/share/claude/versions/2.1.318", "claude", "/eval/shim/claude-shim"],
+)
+def test_exec_claude_code_takes_claude_or_one_of_its_versions(bin_path: str) -> None:
+    assert rt_exec.is_claude_binary(Path(bin_path))
+
+
+def test_an_adapters_refused_launch_is_a_refusal_not_a_traceback(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """headless_argv's ConfigError (here: agy under another name) exits 3 with the reason, run or --print-argv."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _check_allows(monkeypatch)
+    other = tmp_path / "bin" / "antigravity"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\nexit 0\n")
+    other.chmod(0o755)
+    calls = _capture_execve(monkeypatch)
+    home = _agy_run_home(monkeypatch)  # past the run-home rule, so the name rule is what refuses
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(other), "--model", "gemini-3.1-pro"]
+    for extra in ([], ["--print-argv"]):
+        code, out, exc = _cli(*args, "--name", "n", "-p", PROMPT, *extra, env={"SCOUT_AGENT_HOME": str(home)})
+        assert code == 3 and "must be run as 'agy'" in out and calls == [], out
+        assert not isinstance(exc, ConfigError)
+
+
+def _check_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.agent_runtimes import check as rt_check
+
+    monkeypatch.setattr(rt_check, "check", lambda *_a, **_k: None)
+
+
+def test_exec_refuses_a_non_anthropic_runtime_the_check_refuses(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runners ask `agent-runtime check` first; exec asks again, so no caller skips it (review of #898)."""
+    from scout.agent_runtimes import check as rt_check
+
+    ran: list[object] = []
+    monkeypatch.setattr(rt_exec, "run_with_timeout", lambda *a, **k: ran.append(a) or 0)
+    calls = _capture_execve(monkeypatch)
+    seen: dict[str, object] = {}
+
+    def refuse(*_a: object, **k: object) -> rt_check.Refusal:
+        seen.update(k)
+        return rt_check.Refusal("provider_not_consented", "no consent here")
+
+    monkeypatch.setattr(rt_check, "check", refuse)
+    with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
+        code, out, _ = _cli(*_exec_args(runtime="dummy"))
+    assert code == rt_check.EXIT_REFUSE and calls == [] and ran == []
+    assert "provider_not_consented: no consent here" in out
+    assert seen["interactive"] is False and seen["reader"] == "autonomous"
+
+
 def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str) -> int:
+    def fake_run(
+        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+    ) -> int:
         seen.update(timeout_s=timeout_s, argv=launch.argv, mark=env.get("DUMMY_MARK"))
         return 0
 
     monkeypatch.setattr(rt_exec, "run_with_timeout", fake_run)
+    _check_allows(monkeypatch)
     calls = _capture_execve(monkeypatch)
     with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
         code, _, _ = _cli(*_exec_args(runtime="dummy"))
@@ -284,11 +360,14 @@ def test_resolve(vault: Path) -> None:
 
 def test_check_exit_codes(vault: Path) -> None:
     with registered(DummyRuntime("dummy", provider="openai", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))):
-        code, out, _ = _cli("agent-runtime", "check", "--runtime", "dummy", "--json")
+        code, out, _ = _cli("agent-runtime", "check", "--runtime", "dummy", "--slot", "research-manual", "--json")
         assert code == 3
         payload = json.loads(out.splitlines()[0])
         assert payload["code"] == "provider_not_consented" and payload["allowed"] is False
         assert "[scout:agent-runtime] provider_not_consented" in out
+        # A run whose kind can't be told (no slot) is refused before anything else (plan 2C mode allowlist).
+        code, out, _ = _cli("agent-runtime", "check", "--runtime", "dummy")
+        assert code == 3 and "[scout:agent-runtime] mode_needs_connectors: Dummy CLI can't run slot '(none)'" in out
     with registered(DummyRuntime("dummy", provider="anthropic", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))):
         from scout.agent_runtimes import limits
 
@@ -306,11 +385,13 @@ def test_check_exit_codes(vault: Path) -> None:
     assert code == 3 and "check_failed" in out
 
 
-def test_list_and_show(vault: Path) -> None:
+def test_list_and_show(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}:/usr/bin:/bin")  # never the real agy
     code, out, _ = _cli("agent-runtime", "list", "--json")
-    rows = json.loads(out)
-    assert code == 0 and [r["id"] for r in rows] == ["claude-code"]
-    assert rows[0]["provider"] == "anthropic" and rows[0]["consented"] is True
+    rows = {r["id"]: r for r in json.loads(out)}
+    assert code == 0 and sorted(rows) == ["antigravity", "claude-code"]
+    assert rows["claude-code"]["provider"] == "anthropic" and rows["claude-code"]["consented"] is True
+    assert rows["antigravity"]["consented"] is False
     code, out, _ = _cli("agent-runtime", "show", "--json")
     payload = json.loads(out)
     assert code == 0
@@ -432,11 +513,14 @@ def test_set_limit_is_the_owners_alone(vault: Path) -> None:
 def test_exec_reads_the_slot_kind_from_the_runners_run_type(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str) -> int:
+    def fake_run(
+        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+    ) -> int:
         seen["timeout_s"] = timeout_s
         return 0
 
     monkeypatch.setattr(rt_exec, "run_with_timeout", fake_run)
+    _check_allows(monkeypatch)
     _capture_execve(monkeypatch)
     with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
         _cli(*_exec_args(runtime="dummy"), env={"SCOUT_MODE": "midday-x", "SCOUT_RUN_TYPE": "research"})
@@ -451,3 +535,101 @@ def test_exec_logs_config_values_the_limits_ignored(vault: Path, monkeypatch: py
     _, out, exc = _cli(*_exec_args())
     assert isinstance(exc, Execd)
     assert "=== run limits: scout-config.yaml budget.per_runtime.claude-code ignored: run_timeout_minutes: 5" in out
+
+
+# -- antigravity (runtime-agnostic plan 2B) ---------------------------------------------------------------------
+
+
+def _fake_agy_bin(tmp_path: Path) -> Path:
+    path = tmp_path / "agy-bin" / "agy"
+    path.parent.mkdir(parents=True)
+    path.write_text('#!/bin/sh\necho "agy 1.5.17"\n')
+    path.chmod(0o755)
+    return path
+
+
+def _agy_run_home(monkeypatch: pytest.MonkeyPatch) -> Path:
+    from scout.agent_runtimes import run_home
+    from scout.kb import hook_paths
+
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    (run_home.template_dir("antigravity") / ".gemini").mkdir(parents=True)
+    return run_home.prepare("antigravity", owner_pid=os.getpid())
+
+
+def test_exec_print_argv_for_antigravity(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # never the real agy
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    home = _agy_run_home(monkeypatch)
+    code, out, _ = _cli(
+        *args, "--name", "scout-dreaming-x", "-p", PROMPT, "--print-argv", env={"SCOUT_AGENT_HOME": str(home)}
+    )
+    assert code == 0, out
+    argv = json.loads(out)
+    head = [str(agy), "-p", PROMPT, "--output-format", "stream-json", "--model", "gemini-3.1-pro"]
+    assert argv[:9] == [*head, "--print-timeout", "0s"]
+    assert argv[9] == "--settings" and json.loads(argv[10])["permissions"]["deny"]
+
+
+def test_exec_never_starts_agy_without_its_run_home(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Findings §7.4.5: no SCOUT_AGENT_HOME, or one that isn't a run home, and agy isn't started (exit 3). The
+    refusal check, which exec now runs too (review of #898), is let through here to reach the HOME rule."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _check_allows(monkeypatch)
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    for env in ({}, {"SCOUT_AGENT_HOME": os.environ["HOME"]}):
+        for extra in (["--print-argv"], []):
+            code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, *extra, env=env)
+            assert code == 3 and "its own HOME" in out, (env, extra, out)
+
+
+@pytest.mark.parametrize("status", [None, "off", "unavailable", "failed", "conflict", "Enforced"])
+def test_exec_never_starts_another_vendors_cli_outside_the_sandbox(
+    status: str | None, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#900 follow-up, nit 5: the runners skip such a run (skipped_sandbox); exec refuses too, before any other
+    rule, so no caller starts agy unsandboxed. --print-argv starts nothing, so it still prints."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _check_allows(monkeypatch)
+    agy = _fake_agy_bin(tmp_path)
+    home = _agy_run_home(monkeypatch)
+    env = {"SCOUT_AGENT_HOME": str(home)}
+    if status is None:
+        monkeypatch.delenv("SCOUT_SANDBOX_STATUS", raising=False)
+    else:
+        env["SCOUT_SANDBOX_STATUS"] = status
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, env=env)
+    assert code == 3 and "sandbox_not_enforced" in out, out
+    code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv", env=env)
+    assert code == 0 and json.loads(out)[0] == str(agy), out
+
+
+def test_exec_refuses_another_vendors_model_on_antigravity(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "opus"]
+    home = _agy_run_home(monkeypatch)
+    code, out, exc = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv", env={"SCOUT_AGENT_HOME": str(home)})
+    assert code == 3 and exc is not None and "Antigravity CLI model" in out
+
+
+def test_list_shows_antigravity_and_its_default(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # HOME is the test's, so no agy is found
+    code, out, _ = _cli("agent-runtime", "list", "--json")
+    assert code == 0, out
+    rows = {r["id"]: r for r in json.loads(out)}
+    assert set(rows) == {"antigravity", "claude-code"}
+    agy = rows["antigravity"]
+    assert (agy["provider"], agy["binary"], agy["default_model"], agy["models"]) == (
+        "google",
+        None,
+        "gemini-4-neon-medium",
+        [],
+    )

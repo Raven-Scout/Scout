@@ -1,6 +1,6 @@
 [project]
 name = "scout-engine"
-version = "0.18.23"
+version = "0.18.35"
 description = "Scout engine: CLI, hooks, runners, and Python library for the Scout productivity system."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,6 +15,9 @@ dependencies = [
     "jinja2>=3.1",
     "python-ulid>=2.2",
     "rich>=13.7",
+    # Rich's own dependency, imported directly by scout.delegate_markup, with linkify-it-py for bare links: it
+    # parses a note as the app's reader does (code, HTML and table blocks, links).
+    "markdown-it-py[linkify]>=3.0",
     "watchdog>=4.0",
     "requests>=2.31",
 ]
@@ -22,6 +25,9 @@ dependencies = [
 [project.optional-dependencies]
 full = [
     "textual>=0.63",
+]
+relate = [
+    "relate-db>=1.3,<1.4",
 ]
 dev = [
     "pytest>=8.0",
@@ -77,12 +83,24 @@ ignore_missing_imports = true
 module = ["watchdog", "watchdog.*"]
 ignore_missing_imports = true
 
+# linkify-it-py (markdown-it-py's [linkify] extra) ships no py.typed; scout.delegate_markup only imports it to
+# fail closed when it is missing.
+[[tool.mypy.overrides]]
+module = ["linkify_it", "linkify_it.*"]
+ignore_missing_imports = true
+
 # requests has `types-requests` available, but pinning it to the dev extras
 # adds another wheel to every CI run for one outbound module. The Telegram
 # port (Plan 4 Task 6) is the only requests caller in the engine; treat
 # requests as untyped — same pattern as textual / watchdog.
 [[tool.mypy.overrides]]
 module = ["requests", "requests.*"]
+ignore_missing_imports = true
+
+# relate-db is in the optional [relate] extra, not [dev]. CI lint runs in a
+# [dev]-only environment without optional extras installed.
+[[tool.mypy.overrides]]
+module = ["relate", "relate.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

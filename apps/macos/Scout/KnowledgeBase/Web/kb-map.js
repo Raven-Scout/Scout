@@ -1,7 +1,8 @@
 // Scout knowledge map: every note as a node, every [[wikilink]] as a line,
 // laid out by d3-force and drawn on a canvas.
 //
-// Swift → page:  load {data, mode, focus?, positions?, panels?}, focus {id}, details {id, excerpt}
+// Swift → page:  load {data, mode, focus?, connections?, hidden?, positions?, panels?},
+//                focus {id, connections?}, details {id, excerpt}
 // Page → Swift:  ready, open {id}, details {id}, positions {positions}, panels {legend, card}, jsError
 (function () {
   'use strict';
@@ -26,14 +27,14 @@
   let selected = null;
   let pointer = null;           // active pointer gesture
   const hiddenGroups = new Set();
+  // The groups the map opened with switched off (Scout's records): the
+  // layout with them off is the one kept between visits.
+  let defaultHidden = new Set();
   let showUnlinked = false;
   let colorMode = 'type';
   let scopeRoot = null;         // a node whose direct connections are all that's shown
   let scopeSet = null;
   let rings = [];               // [{key, r, count}] while scoped to one note
-  let searchHits = null;        // Set of nodes matching the search, or null
-  let results = [];
-  let resultIndex = -1;
   const details = new Map();    // id -> excerpt
   let theme = {};
   let byDegree = [];            // visible nodes, most connected first
@@ -241,7 +242,8 @@
   const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
   // ---------- data ----------
-  // `message.data` is `{mode, focus, payload}` (Swift's `KBMapLoad`).
+  // `message.data` is Swift's `KBMapLoad`: `{mode, focus, connections,
+  // hidden, payload, positions, panels}`.
   function load(message) {
     const m = message.data || {};
     mode = m.mode === 'local' ? 'local' : 'full';
@@ -253,8 +255,15 @@
       panelChoice.card = typeof m.panels.card === 'boolean' ? m.panels.card : null;
     }
     applyPanels();
-    message = { focus: m.focus };
+    message = { focus: m.focus, connections: m.connections === true };
     const previous = byId;
+    // The first load of the page switches off the groups Swift names
+    // (Scout's records); a reload after a reparse keeps the user's choice.
+    if (previous.size === 0 && Array.isArray(m.hidden)) {
+      hiddenGroups.clear();
+      for (const key of m.hidden) hiddenGroups.add(key);
+      defaultHidden = new Set(m.hidden);
+    }
     nodes = data.nodes.map((n) => {
       const old = previous.get(n.id);
       const keep = old && old.x != null ? [old.x, old.y] : saved[n.id];
@@ -296,7 +305,7 @@
     renderCard();
     renderA11y();
     if (fresh || mode === 'local' || previous.size === 0) { autoFit = true; fit(false); }
-    if (message.focus) focusId(message.focus, false);
+    if (message.focus) focusId(message.focus, false, message.connections);
     resize();
     drawNow();
   }
@@ -423,10 +432,16 @@
   // Hand the settled layout to Swift, which gives it back on the next load,
   // so the map opens where you left it instead of re-settling.
   function savePositions() {
-    if (mode !== 'full' || scopeSet || hiddenGroups.size) return;
+    if (mode !== 'full' || scopeSet || !sameGroups(hiddenGroups, defaultHidden)) return;
     const out = {};
     for (const n of nodes) if (n.x != null) out[n.id] = [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10];
     scout.post('positions', { positions: out });
+  }
+
+  function sameGroups(a, b) {
+    if (a.size !== b.size) return false;
+    for (const k of a) if (!b.has(k)) return false;
+    return true;
   }
 
   function neighbourhood(root, depth) {
@@ -517,7 +532,7 @@
     // Thin and faint: a vault has ~10,000 links, and at full strength they
     // fuse into one grey mass behind the notes.
     ctx.strokeStyle = theme.decorative;
-    ctx.globalAlpha = lit || searchHits ? 0.08 : (theme.dark ? 0.2 : 0.22);
+    ctx.globalAlpha = lit ? 0.08 : (theme.dark ? 0.2 : 0.22);
     ctx.lineWidth = 0.6 / k;
     ctx.stroke();
 
@@ -537,7 +552,7 @@
     // Nodes.
     for (const n of byDegree.length ? byDegree.slice().reverse() : nodes) {
       if (!n.visible) continue;
-      const dim = (lit && !lit.has(n)) || (searchHits && !searchHits.has(n));
+      const dim = lit && !lit.has(n);
       const r = radius(n);
       ctx.globalAlpha = dim ? 0.16 : 1;
       if (n === selected || n === centerNode) {
@@ -563,21 +578,6 @@
       }
     }
 
-    // Moving dots along the selected note's links.
-    let animating = false;
-    if (selected && selected.visible && !reduced) {
-      animating = true;
-      ctx.fillStyle = theme.accent;
-      ctx.globalAlpha = 0.95;
-      let i = 0;
-      for (const m of neighbours.get(selected)) {
-        if (!m.visible) continue;
-        const t = ((time / 1600) + (i++ * 0.137)) % 1;
-        ctx.beginPath();
-        ctx.arc(selected.x + (m.x - selected.x) * t, selected.y + (m.y - selected.y) * t, 1.9 / k, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
     ctx.restore();
     ctx.globalAlpha = 1;
 
@@ -594,7 +594,7 @@
         ctx.fillStyle = groupColor(g.key); ctx.fillText(text, sx, sy - 3);
       }
     }
-    if (tween || animating || (sim && sim.alpha() > sim.alphaMin() && !reduced)) requestDraw();
+    if (tween || (sim && sim.alpha() > sim.alphaMin() && !reduced)) requestDraw();
   }
 
   function shortLabel(text, full) {
@@ -611,7 +611,6 @@
     // A hub can have hundreds of neighbours: only its best-connected ones are
     // promised a label; the rest compete for room like everything else.
     if (lit) for (const m of [...lit].sort((a, b) => b.degree - a.degree).slice(0, 24)) forced.push(m);
-    if (searchHits) for (const m of [...searchHits].slice(0, 30)) forced.push(m);
     const budget = mode === 'local' ? 200 : Math.round(clamp(8 + 16 * view.k * view.k, 8, 180));
     const seen = new Set();
     let drawn = 0;
@@ -625,7 +624,6 @@
       const isForced = forced.includes(n);
       if (!isForced && drawn >= budget) break;
       if (!isForced && lit && !lit.has(n)) continue;
-      if (!isForced && searchHits && !searchHits.has(n)) continue;
       const [sx, sy] = toScreen(n);
       if (sx < -80 || sx > W + 80 || sy < -20 || sy > H + 20) continue;
       const strong = n === selected || n === hover || n === centerNode;
@@ -781,10 +779,10 @@
   function select(n, recenter) {
     const reveal = n && !n.visible;
     // Selected first: `isVisible` keeps the selected note on the map, so an
-    // unlinked note picked from search stays drawn through the rebuild.
+    // unlinked note asked for stays drawn through the rebuild.
     selected = n;
     if (reveal) {
-      // Reveal a hidden note picked from search: clear whatever hid it.
+      // Reveal a hidden note asked for: clear whatever hid it.
       hiddenGroups.delete(n.group);
       if (scopeSet && !scopeSet.has(n)) clearScope(false);
       renderLegend();
@@ -797,13 +795,19 @@
     requestDraw();
   }
 
-  function focusId(id, animate) {
+  // `connections`: show only the note and the notes linked to or from it
+  // (a note's "Connections" button), whatever group they are in.
+  function focusId(id, animate, connections) {
     const n = byId.get(id);
     if (!n) return;
     autoFit = false;
+    if (connections) {
+      hiddenGroups.clear();
+      renderLegend();
+    }
     select(n, false);
     // Wait for the layout to give the node a place before flying to it.
-    const go = () => centerOn(n, 1.6);
+    const go = connections ? () => setScope(n) : () => centerOn(n, 1.6);
     if (n.x == null) setTimeout(go, 300); else if (animate === false) setTimeout(go, 60); else go();
   }
 
@@ -835,11 +839,12 @@
     document.body.classList.add('card-open');
     $('card-title').textContent = selected ? 'Note' : 'Explore';
     if (!selected) {
-      const hubs = nodes.filter((n) => n.degree > 0).sort((a, b) => b.degree - a.degree).slice(0, 6);
-      const recent = nodes.filter((n) => n.modified).sort((a, b) => b.modified - a.modified).slice(0, 6);
+      // From the notes on the map: with Scout's records off, none of them.
+      const hubs = nodes.filter((n) => n.visible && n.degree > 0).sort((a, b) => b.degree - a.degree).slice(0, 6);
+      const recent = nodes.filter((n) => n.visible && n.modified).sort((a, b) => b.modified - a.modified).slice(0, 6);
       card.innerHTML =
         `<p class="hint">Click a note to see what it connects to, double-click to open it. ` +
-        `Drag to pan, pinch to zoom, <kbd>/</kbd> to search.</p>` +
+        `Drag to pan, pinch to zoom.</p>` +
         (hubs.length ? `<h3><span>Most connected</span><span>links</span></h3><ul>${hubs.map((n) => nodeButton(n)).join('')}</ul>` : '') +
         (recent.length ? `<h3><span>Recently updated</span></h3><ul>${recent.map((n) => nodeButton(n, shortAgo(n.modified))).join('')}</ul>` : '');
       wireCardButtons();
@@ -960,94 +965,13 @@
     canvas.setAttribute('aria-label', `Knowledge map, ${shown} notes shown`);
   }
 
-  // ---------- search ----------
-  function score(label, term) {
-    const l = label.toLowerCase();
-    if (l === term) return 0;
-    if (l.startsWith(term)) return 1;
-    if (l.split(/[\s\-_/·:]+/).some((w) => w.startsWith(term))) return 2;
-    if (l.includes(term)) return 3;
-    return -1;
-  }
-  function runSearch(raw) {
-    const term = raw.trim().toLowerCase();
-    if (term.length < 1) { results = []; searchHits = null; renderResults(); requestDraw(); return; }
-    const scored = [];
-    for (const n of nodes) {
-      let s = score(n.label, term);
-      if (s < 0 && n.id.toLowerCase().includes(term)) s = 4;
-      if (s >= 0) scored.push([s, n]);
-    }
-    scored.sort((a, b) => a[0] - b[0] || b[1].degree - a[1].degree || a[1].label.localeCompare(b[1].label));
-    results = scored.slice(0, 8).map((x) => x[1]);
-    searchHits = term.length >= 2 ? new Set(scored.slice(0, 60).map((x) => x[1])) : null;
-    resultIndex = results.length ? 0 : -1;
-    renderResults();
-    requestDraw();
-  }
-  function highlight(label, term) {
-    const i = label.toLowerCase().indexOf(term);
-    if (i < 0 || !term) return scout.escape(label);
-    return scout.escape(label.slice(0, i)) + '<mark>' + scout.escape(label.slice(i, i + term.length)) + '</mark>' + scout.escape(label.slice(i + term.length));
-  }
-  function renderResults() {
-    const ul = $('results');
-    const term = $('q').value.trim().toLowerCase();
-    if (!term) { ul.hidden = true; $('q').setAttribute('aria-expanded', 'false'); return; }
-    ul.hidden = false;
-    ul.classList.add('surface');
-    $('q').setAttribute('aria-expanded', 'true');
-    if (!results.length) { ul.innerHTML = '<li class="none">No notes match</li>'; return; }
-    ul.innerHTML = results.map((n, i) =>
-      `<li role="option" data-id="${scout.escape(n.id)}" aria-selected="${i === resultIndex}">` +
-      `<span class="dot" style="--c:${groupColor(n.group)}"></span>` +
-      `<span class="name">${highlight(n.label, term)}</span><span class="where">${scout.escape(n.folder || '')}</span></li>`).join('');
-    for (const li of ul.querySelectorAll('li[data-id]')) {
-      li.addEventListener('mousedown', (e) => { e.preventDefault(); choose(byId.get(li.dataset.id)); });
-    }
-  }
-  function choose(n) {
-    if (!n) return;
-    $('q').value = '';
-    runSearch('');
-    $('q').blur();
-    autoFit = false;
-    select(n, true);
-  }
-  $('q').addEventListener('input', (e) => runSearch(e.target.value));
-  $('q').addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (!results.length) return;
-      resultIndex = (resultIndex + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
-      renderResults();
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (results[resultIndex]) {
-        if (e.metaKey) scout.post('open', { id: results[resultIndex].id }); else choose(results[resultIndex]);
-      }
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      $('q').value = '';
-      runSearch('');
-      $('q').blur();
-    }
-  });
-  $('q').addEventListener('blur', () => setTimeout(() => { $('results').hidden = true; }, 120));
-  $('q').addEventListener('focus', () => { if ($('q').value) renderResults(); });
-
   // ---------- zoom buttons & keys ----------
   $('zoom-in').addEventListener('click', () => zoomAt(W / 2, H / 2, 1.4));
   $('zoom-out').addEventListener('click', () => zoomAt(W / 2, H / 2, 1 / 1.4));
   $('zoom-fit').addEventListener('click', () => { autoFit = false; fit(true); });
 
   document.addEventListener('keydown', (e) => {
-    if (e.target === $('q')) return;
-    if ((e.key === '/' || (e.key === 'f' && e.metaKey)) && mode === 'full') {
-      e.preventDefault();
-      $('q').focus();
-      $('q').select();
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       if (scopeRoot) clearScope(true); else if (selected) select(null);
     } else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1.4);
     else if (e.key === '-' || e.key === '_') zoomAt(W / 2, H / 2, 1 / 1.4);
@@ -1083,7 +1007,7 @@
   // ---------- messages ----------
   scout.on('load', load);
   scout.on('shown', reappear);
-  scout.on('focus', (m) => focusId(m.id, true));
+  scout.on('focus', (m) => focusId(m.id, true, m.connections === true));
   scout.on('details', (m) => {
     details.set(m.id, m.excerpt || '');
     if (selected && selected.id === m.id) renderCard();

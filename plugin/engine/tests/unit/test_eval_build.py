@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -88,6 +88,22 @@ def test_two_builds_on_the_same_day_are_identical(tmp_path: Path) -> None:
     first = _tree(build_vault(dest, today=TODAY))
     shutil.rmtree(dest)
     assert _tree(build_vault(dest, today=TODAY)) == first
+
+
+def test_two_builds_a_minute_apart_are_identical(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The install stamps the Lab migration marker; on the wall clock, two builds that straddle
+    # a minute boundary differed in .scout-state/lab-migration.json. The build pins its clock.
+    import scout.config
+
+    dest = tmp_path / "v"
+    trees = []
+    for minute in (47, 48):
+        moment = datetime(2026, 12, 3, 20, minute, tzinfo=UTC)
+        monkeypatch.setattr(scout.config, "now", lambda data_dir=None, m=moment: m)
+        trees.append(_tree(build_vault(dest, today=TODAY)))
+        shutil.rmtree(dest)
+    assert ".scout-state/lab-migration.json" in trees[0]
+    assert trees[0] == trees[1]
 
 
 def test_an_unrendered_macro_fails_loudly(tmp_path: Path) -> None:

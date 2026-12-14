@@ -13,7 +13,7 @@ import functools
 import json
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -32,6 +32,9 @@ from scout.lab.model import (
     TimelineEntry,
 )
 from scout.lab.parser import fenced, h2_name, parse_front_page, unclosed_fence
+
+if TYPE_CHECKING:
+    from scout.lab.vouch import Vouches
 
 MAX_TEXT = 2000
 
@@ -215,26 +218,55 @@ def _scalar(value: str | int) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-@keeps_line_endings
-def set_frontmatter(text: str, **fields: str | int) -> str:
-    """Add or replace top-level frontmatter keys, keeping order and every other key."""
+def _continuation_end(lines: list[str], key_line: int, close: int) -> int:
+    """Index just past a key's value: its own line plus any block-list items (``- x``), indented lines and blank
+    lines between them, stopping at the next top-level key or the closing fence. Trailing blank lines stay put."""
+    end = key_line + 1
+    for j in range(key_line + 1, close):
+        line = lines[j]
+        if line.startswith((" ", "\t", "- ")) or line.rstrip() == "-":
+            end = j + 1
+        elif line.strip():
+            break
+    return end
+
+
+def _put_frontmatter(text: str, rendered: dict[str, str]) -> str:
+    """Add or replace top-level frontmatter keys with already-rendered values, keeping order and every other key.
+
+    A replaced key's whole old value goes, so a block-style list (as Obsidian's Properties panel saves one) or a
+    folded scalar leaves no stray lines behind under the new one-line value."""
     lines = _split(text)
     block = frontmatter_block(lines)
     if block is None:
         raise LabError("front page has no frontmatter block")
     close = len(block) + 1
-    for key, value in fields.items():
+    for key, value in rendered.items():
         if not _KEY_RE.match(key):
             raise LabError(f"bad frontmatter key '{key}'")
-        new = f"{key}: {_scalar(value)}"
+        new = f"{key}: {value}"
         for i in range(1, close):
             if re.match(rf"^{re.escape(key)}\s*:", lines[i]):
-                lines[i] = new
+                end = _continuation_end(lines, i, close)
+                lines[i:end] = [new]
+                close -= end - i - 1
                 break
         else:
             lines.insert(close, new)
             close += 1
     return _join(lines)
+
+
+@keeps_line_endings
+def set_frontmatter(text: str, **fields: str | int) -> str:
+    """Add or replace top-level frontmatter keys, keeping order and every other key."""
+    return _put_frontmatter(text, {key: _scalar(value) for key, value in fields.items()})
+
+
+@keeps_line_endings
+def set_frontmatter_list(text: str, key: str, values: list[str]) -> str:
+    """Add or replace one frontmatter key as a one-line JSON flow list: ``key: ["a", "b"]``."""
+    return _put_frontmatter(text, {key: json.dumps(values, ensure_ascii=False)})
 
 
 # --- comments --------------------------------------------------------------------------
@@ -330,27 +362,45 @@ def answer_question(text: str, qid: str, note: str, day: str) -> str:
 
 
 def _owner_comments(comments: list[Comment]) -> list[Comment]:
+    """Each comment and reply attributed to the owner, but none the owner's record found unvouched."""
     out: list[Comment] = []
     for c in comments:
-        if not c.is_scout:
+        if not c.is_scout and c.verified is not False:
             out.append(c)
         out.extend(_owner_comments(c.replies))
     return out
 
 
 @keeps_line_endings
-def drop_question(text: str, qid: str, reason: str, day: str, owner_comment: int | None = None) -> str:
+def drop_question(
+    text: str,
+    qid: str,
+    reason: str,
+    day: str,
+    owner_comment: int | None = None,
+    *,
+    slug: str = "",
+    vouches: Vouches | None = None,
+) -> str:
     """Move an open question to Answered as ``dropped``.
 
     A question the owner has commented on is dropped only when ``owner_comment`` (1-based among
-    its top-level comments) names one of the owner's comments.
+    its top-level comments) names one of the owner's comments. With ``vouches`` (the owner's record,
+    :mod:`scout.lab.vouch`, for thread ``slug``), a comment it doesn't vouch for is plain text: it
+    neither needs naming nor counts when named.
     """
     t = _thread(text)
+    if vouches is not None:
+        from scout.lab import vouch
+
+        t.slug = slug
+        vouch.annotate(t, vouches)
     _section(_split(text), "Answered questions")
     q = _open_question(t, qid)
     if _owner_comments(q.comments):
         named = owner_comment is not None and 1 <= owner_comment <= len(q.comments)
-        if owner_comment is None or not named or q.comments[owner_comment - 1].is_scout:
+        chosen = q.comments[owner_comment - 1] if owner_comment is not None and named else None
+        if chosen is None or chosen.is_scout or chosen.verified is False:
             raise LabError(
                 f"question {qid} has an owner comment; dropping it needs owner_comment=<n> naming one of "
                 "the owner's top-level comments"
@@ -373,6 +423,40 @@ def set_understanding(text: str, prose: str) -> str:
             break
         trailing += 1
     lines[heading + 1 : end] = [*new, *([""] * trailing)]
+    return _join(lines)
+
+
+STANDING_MAX_LINES = 5
+STANDING_MAX_CHARS = 800
+
+
+@keeps_line_endings
+def set_standing(text: str, prose: str) -> str:
+    """Replace the body of ``## Where it stands``, or insert the section just before ``## Current understanding``.
+
+    At most :data:`STANDING_MAX_LINES` non-empty lines and :data:`STANDING_MAX_CHARS` characters, counted after
+    ``\\r\\n`` and a lone ``\\r`` become ``\\n``."""
+    prose = prose.replace("\r\n", "\n").replace("\r", "\n")
+    new = _prose(prose, "where it stands")
+    body = [ln for ln in new if ln.strip()]
+    if len(body) > STANDING_MAX_LINES:
+        raise LabError(f"where it stands has {len(body)} lines; the limit is {STANDING_MAX_LINES}")
+    chars = len(prose.strip())
+    if chars > STANDING_MAX_CHARS:
+        raise LabError(f"where it stands is {chars} characters; the limit is {STANDING_MAX_CHARS}")
+    lines = _split(text)
+    try:
+        heading, end = _section(lines, "Where it stands")
+    except LabError:
+        at, _ = _section(lines, "Current understanding")
+        lines[at:at] = ["## Where it stands", *new, ""]
+        return _join(lines)
+    trailing = 0
+    for ln in reversed(lines[heading + 1 : end]):
+        if ln.strip():
+            break
+        trailing += 1
+    lines[heading + 1 : end] = [*new, *([""] * (max(trailing, 1) if end < len(lines) else trailing))]
     return _join(lines)
 
 

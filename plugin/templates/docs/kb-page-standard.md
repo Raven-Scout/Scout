@@ -68,7 +68,10 @@ projects/<name>/
 ## Project page — `projects/<name>/<name>.md`
 
 **Target: under 8 KB. Hard budget: 15 KB.** About one screen of reading. Sections come in this
-order, all required (write "None right now." rather than dropping a section).
+order, all required. A section with nothing left in it (the last open question was answered, say)
+keeps its heading and holds one bullet, `- None right now.`, so every section stays where a reader
+expects it and plainly says "nothing here". Don't drop the section, leave its heading bare, or write
+a sentence such as "None open." in its place.
 
 ```markdown
 ---

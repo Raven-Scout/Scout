@@ -40,6 +40,14 @@ struct WeekdaysFormatterTests {
         #expect(WeekdaysFormatter.label(for: []) == "")
     }
 
+    @Test("VoiceOver hears the days in full, in week order")
+    func test_accessibility_label() {
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Sun", "Sat"]) == "Runs Saturday, Sunday")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Tue"]) == "Runs Tuesday")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) == "Runs every day")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: []) == "No run days")
+    }
+
     @Test("Order-independent — Sat before Mon still detects weekend pair")
     func test_order_independent() {
         #expect(WeekdaysFormatter.label(for: ["Sun", "Sat"]) == "weekends")

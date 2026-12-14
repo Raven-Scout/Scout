@@ -6,17 +6,49 @@
 #   1 = no rate limit detected
 #   2 = no log file provided or file doesn't exist
 #
-# Usage: rate-limit-detect.sh <log_file> [--write-tracker]
+# Usage: rate-limit-detect.sh <log_file> [--write-tracker] [--exit-code N]
 #   --write-tracker: append a rate_limit event to usage-tracker.jsonl
+#   --exit-code N:   the run's exit code, for a runtime whose adapter reads it (plan 2F.2)
 
 set -euo pipefail
 
 LOG_FILE="${1:-}"
-WRITE_TRACKER="${2:-}"
+WRITE_TRACKER=""
+RUN_EXIT_CODE=1
+[ "$#" -gt 0 ] && shift
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --write-tracker) WRITE_TRACKER="--write-tracker" ;;
+        --exit-code)
+            if [ "$#" -gt 1 ]; then
+                shift
+                case "$1" in ''|*[!0-9]*) ;; *) RUN_EXIT_CODE="$1" ;; esac
+            fi
+            ;;
+    esac
+    [ "$#" -gt 0 ] && shift
+done
 TRACKER_FILE="{{SCOUT_DIR}}/.scout-logs/usage-tracker.jsonl"
 
 if [ -z "$LOG_FILE" ] || [ ! -f "$LOG_FILE" ]; then
     exit 2
+fi
+
+# A runtime that isn't Claude Code (the runner's SCOUT_AGENT_RUNTIME) is classified by its own adapter
+# (`scoutctl agent-runtime classify`, plan 2F.2): the patterns below would read its model's text in the event
+# stream as a quota message. Its row carries the runtime, so the budget check backs off only that runtime's
+# slots. With no engine there is no detection, rather than Claude's patterns guessing.
+AGENT_RUNTIME="${SCOUT_AGENT_RUNTIME:-}"
+if [ -n "$AGENT_RUNTIME" ] && [ "$AGENT_RUNTIME" != "claude-code" ]; then
+    SCOUTCTL="${SCOUTCTL_BIN:-{{SCOUTCTL_BIN}}}"
+    [ -x "$SCOUTCTL" ] || SCOUTCTL="$(command -v scoutctl 2>/dev/null || true)"
+    [ -n "$SCOUTCTL" ] || exit 1
+    CLASSIFY_ARGS=(agent-runtime classify --runtime "$AGENT_RUNTIME" --exit-code "$RUN_EXIT_CODE")
+    [ "$WRITE_TRACKER" = "--write-tracker" ] && CLASSIFY_ARGS+=(--write-tracker)
+    if "$SCOUTCTL" "${CLASSIFY_ARGS[@]}" "$LOG_FILE" >/dev/null 2>&1; then
+        exit 0
+    fi
+    exit 1
 fi
 
 # Patterns that indicate rate limiting or capacity issues

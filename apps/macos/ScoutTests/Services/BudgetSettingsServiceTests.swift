@@ -33,7 +33,9 @@ private let vaultJSON = """
 
 /// Stub runner returning a queued stdout per call, reusing the last entry when
 /// the queue is exhausted, and recording every invocation for assertion.
-private actor StubBudgetRunner: ProcessRunner {
+/// (Conforms in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.)
+private actor StubBudgetRunner {
     struct Call: Sendable {
         let arguments: [String]
     }
@@ -51,6 +53,14 @@ private actor StubBudgetRunner: ProcessRunner {
 
     func recordedCalls() -> [Call] { calls }
 
+    private func next(arguments: [String]) -> String {
+        calls.append(Call(arguments: arguments))
+        if stdouts.count > 1 { return stdouts.removeFirst() }
+        return stdouts.first ?? ""
+    }
+}
+
+extension StubBudgetRunner: ProcessRunner {
     nonisolated func run(
         executable: URL,
         arguments: [String],
@@ -63,12 +73,6 @@ private actor StubBudgetRunner: ProcessRunner {
             stdout: Data(out.utf8),
             stderr: Data(stderr.utf8)
         )
-    }
-
-    private func next(arguments: [String]) -> String {
-        calls.append(Call(arguments: arguments))
-        if stdouts.count > 1 { return stdouts.removeFirst() }
-        return stdouts.first ?? ""
     }
 }
 

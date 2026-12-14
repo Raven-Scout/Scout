@@ -29,9 +29,12 @@ import yaml
 
 from scout import config as scout_config
 from scout import custom_connectors, safe_write, yaml_blocks
-from scout.errors import ConfigError
+from scout.errors import ConfigError, LabError
+from scout.lab import migration as lab_migration
+from scout.lab import ops as lab_ops
+from scout.lab.model import owner_handle
 from scout.plural import noun
-from scout.scripts import brain_merge, vault_drift
+from scout.scripts import brain_merge, brain_overlay, vault_drift
 from scout.scripts.bootstrap_doctor import DoctorReport, run_doctor
 from scout.scripts.bootstrap_lock import (
     acquire_lock_with_wait,
@@ -75,6 +78,9 @@ class BootstrapConfig:
     # (phase_assembly.WRAP_CHANNELS) get the wrap notification section.
     # None = all of them.
     wrap_channels: frozenset[str] | None = None
+    # The clock for the times the install stamps (the Lab migration marker). None = the vault's
+    # wall clock. The eval fixture build pins it, so two builds of the same day are identical.
+    now: _dt.datetime | None = None
 
     def __post_init__(self) -> None:
         # Vaults configured before a probe-key rename (gmail → email) carry the
@@ -132,8 +138,6 @@ _CAT1_DIR_LAYOUT = (
     "knowledge-base/topics",
     "knowledge-base/sources",
     "knowledge-base/session-log",
-    # Per-file items: one research topic, or one wishlist item, per file.
-    "knowledge-base/research-queue",
     "action-items/archive",
     "action-items/meeting-prep",
     "meetings",
@@ -211,7 +215,6 @@ _INSTALL_ONLY_TEMPLATES = (
     # Vault-owned files (cat 2): seeded by install, upgrade and migrate-legacy
     # only where the vault has none, so a file added here reaches existing
     # vaults too. Never overwritten.
-    ("dreaming-proposals.md", "templates/dreaming-proposals.md.tmpl"),
     ("knowledge-base/scout-mistake-audit.md", "templates/scout-mistake-audit.md.tmpl"),
     ("knowledge-base/review-queue.md", "templates/review-queue.md.tmpl"),
     ("inbox.md", "templates/inbox.md.tmpl"),
@@ -225,8 +228,6 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/people.md", "templates/knowledge-base/people.md.tmpl"),
     ("knowledge-base/channels.md", "templates/knowledge-base/channels.md.tmpl"),
     ("knowledge-base/projects/projects.md", "templates/knowledge-base/projects/projects.md.tmpl"),
-    # The research run log (its items are files in knowledge-base/research-queue/).
-    ("knowledge-base/research-queue.md", "templates/knowledge-base/research-queue.md.tmpl"),
 )
 
 # Vault-owned files seeded, like the cat-2 templates above, only where the
@@ -291,6 +292,8 @@ def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
         "INSTANCE_NAME": cfg.instance_name,
         "INSTANCE_NAME_LOWER": cfg.instance_name_lower,
         "USER_NAME": cfg.user_name,
+        # The handle the app signs the owner's comments with, so a run never folds the name itself.
+        "USER_HANDLE": owner_handle(cfg.user_name),
         "USER_EMAIL": cfg.user_email,
         "USER_SLACK_ID": cfg.connector_inputs.get("user_slack_id", ""),
         "GITHUB_USERNAME": cfg.connector_inputs.get("github_username", ""),
@@ -512,10 +515,15 @@ def load_custom(cfg: BootstrapConfig) -> dict[str, custom_connectors.CustomConne
 
 
 def _assemble(
-    cfg: BootstrapConfig, kind: str, *, custom: dict[str, custom_connectors.CustomConnector] | None = None
+    cfg: BootstrapConfig,
+    kind: str,
+    *,
+    custom: dict[str, custom_connectors.CustomConnector] | None = None,
+    overlay: bool = True,
 ) -> str:
     """Assemble SKILL/DREAMING/RESEARCH/RESPOND from phase files, then add custom-connector sections
-    (appended; in RESEARCH, just before the first ``deep-research`` section).
+    (appended; in RESEARCH, just before the first ``deep-research`` section), then the vault's own
+    ``phases.local/<KIND>/*.md`` (last; see ``brain_overlay`` for the order). ``overlay=False`` leaves them out.
 
     ``custom=None`` loads ``connectors.custom.yaml`` from the vault; the custom-change
     apply path passes explicit before/after sets. ``plugin/phases/custom/`` is never globbed
@@ -587,6 +595,12 @@ def _assemble(
         bodies[deep_research_at:deep_research_at] = custom_bodies
     else:
         bodies.extend(custom_bodies)
+    if overlay:
+        local = brain_overlay.read_overlay(cfg.vault, kind)
+        brain_overlay.warn_problems(local)
+        block = brain_overlay.render_block(local)
+        if block is not None:
+            bodies.append(block)
     return "\n\n".join(bodies)
 
 
@@ -623,6 +637,7 @@ class _Cat4Outcome:
     held: list[str] = field(default_factory=list)  # live files that still hold conflict markers
     backups: list[str] = field(default_factory=list)  # parked copies of live files replaced on the fingerprint alone
     installed: list[str] = field(default_factory=list)  # live files that were missing and got the assembly
+    refused: list[str] = field(default_factory=list)  # propose=False: files that would have got a sidecar
 
 
 def _stage_cat4_upgrade(
@@ -630,6 +645,7 @@ def _stage_cat4_upgrade(
     *,
     custom: dict[str, custom_connectors.CustomConnector] | None = None,
     kinds: tuple[str, ...] = brain_merge.BRAIN_KINDS,
+    propose: bool = True,
 ) -> _Cat4Outcome:
     """Stage 5 (upgrade): reconcile each brain file with its fresh assembly.
 
@@ -648,7 +664,10 @@ def _stage_cat4_upgrade(
 
     ``custom``/``kinds`` exist for ``apply_custom_change``: reconcile only the
     brain files a custom-connector change touched, assembled with the new
-    custom set. ``upgrade()`` uses the defaults.
+    custom set. ``upgrade()`` uses the defaults. ``propose=False``
+    (``apply_local_overlay``, which a run may call) writes no sidecar: a file
+    that would get one is left as it is, snapshot included, and listed in
+    ``refused`` for the next upgrade to settle.
     """
     snapshot_dir = _snapshot_dir(cfg)
     snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -701,6 +720,9 @@ def _stage_cat4_upgrade(
                 new_live = result.content
         # ADVANCE: live already equals ours (or is missing, and gets ours).
 
+        if proposal is not None and not propose:
+            out.refused.append(name)
+            continue
         if proposal is not None:
             # The assembly is kept so `bootstrap resolve` can make it the base.
             _atomic_write(proposed_path, ours)
@@ -888,7 +910,10 @@ def apply_custom_change(
         if old == _assemble(after, kind, custom=custom_after):
             continue
         snap = snapshot_dir / f"{kind}.md"
-        if not snap.exists() or snap.read_text(encoding="utf-8") != old:
+        # The snapshot may carry an older phases.local/ block than ``old`` (rules changed and not applied yet):
+        # that is vault content, not a plugin change, and the reconciliation below folds it in too.
+        base = _assemble(before, kind, custom=custom_before, overlay=False)
+        if not snap.exists() or not _carries_assembly(snap.read_text(encoding="utf-8"), base, kind):
             drifted.append(f"{kind}.md")
             continue
         changed.append(kind)
@@ -905,6 +930,86 @@ def apply_custom_change(
     return CustomApplyResult(
         status=status, updated=updated, sidecars=list(outcome.conflicts), waiting=waiting, backups=list(outcome.backups)
     )
+
+
+@dataclass
+class LocalApplyResult:
+    status: str  # "applied" | "unchanged" | "deferred"
+    updated: list[str] = field(default_factory=list)  # brain files that now carry their phases.local/ rules
+    waiting: list[str] = field(default_factory=list)  # skipped: a pending sidecar or conflict markers
+    drifted: list[str] = field(default_factory=list)  # the plugin's phases changed since the last assembly
+    refused: list[str] = field(default_factory=list)  # the rules don't merge cleanly into the live file
+    problems: list[str] = field(default_factory=list)  # overlay files refused or unreadable (left out)
+
+    def to_dict(self) -> dict:
+        return {
+            "status": self.status,
+            "updated": self.updated,
+            "waiting": self.waiting,
+            "drifted": self.drifted,
+            "refused": self.refused,
+            "problems": self.problems,
+        }
+
+
+def apply_local_overlay(cfg: BootstrapConfig, *, kinds: tuple[str, ...] = brain_merge.BRAIN_KINDS) -> LocalApplyResult:
+    """Fold each brain file's ``phases.local/<KIND>/`` rules into the live file, without a plugin upgrade (#929).
+
+    The caller holds the vault lock (or is the run that holds it). Like ``apply_custom_change``, a brain file is
+    reconciled only when its snapshot is an engine assembly of the plugin as it is now, give or take the overlay
+    block (``drifted`` otherwise: the plugin changed since, and its changes come with /scout-update, overlay
+    included). Reconciliation is the upgrade's own (``brain_merge.decide`` and the three-way merge, so edits
+    made to the live file directly are kept), except that it never writes a sidecar: a file whose overlay
+    doesn't merge cleanly is left as it is and listed in ``refused``. Brain files whose overlay didn't change
+    are not touched.
+    """
+    with brain_overlay.quiet():  # problems go in the result, once; the caller reports them
+        return _apply_local_overlay(cfg, kinds)
+
+
+def _carries_assembly(snapshot: str, base: str, kind: str) -> bool:
+    """Whether ``snapshot`` is ``base`` (an assembly without the overlay), alone or with a phases.local/ block."""
+    return snapshot == base or snapshot.startswith(f"{base}\n\n{brain_overlay.marker(kind)}\n")
+
+
+def _apply_local_overlay(cfg: BootstrapConfig, kinds: tuple[str, ...]) -> LocalApplyResult:
+    snapshot_dir = _snapshot_dir(cfg)
+    records = brain_merge.load_provenance(snapshot_dir)
+    custom = load_custom(cfg)
+    out = LocalApplyResult(status="unchanged")
+    changed: list[str] = []
+    for kind in kinds:
+        name = f"{kind}.md"
+        local = brain_overlay.read_overlay(cfg.vault, kind)
+        out.problems += local.problems
+        full = _assemble(cfg, kind, custom=custom)
+        snap = snapshot_dir / name
+        current = snap.read_text(encoding="utf-8") if snap.exists() else None
+        if current == full:
+            continue
+        base = _assemble(cfg, kind, custom=custom, overlay=False)
+        prov = records.get(name, brain_merge.Provenance())
+        engine_wrote = current is not None and prov.snapshot == brain_merge.ASSEMBLED
+        if not engine_wrote or not brain_merge.is_plugin_assembly(kind, current, prov):
+            out.drifted.append(name)
+            continue
+        assert current is not None
+        if not _carries_assembly(current, base, kind):
+            out.drifted.append(name)
+            continue
+        changed.append(kind)
+    if changed:
+        outcome = _stage_cat4_upgrade(cfg, custom=custom, kinds=tuple(changed), propose=False)
+        suffix = ".proposed-merge"
+        out.waiting = sorted({n.removesuffix(suffix) for n in outcome.skipped} | set(outcome.held))
+        out.refused = list(outcome.refused)
+        not_done = set(out.waiting) | set(out.refused)
+        out.updated = [f"{k}.md" for k in changed if f"{k}.md" not in not_done]
+    if out.drifted or out.waiting or out.refused:
+        out.status = "deferred"
+    elif out.updated:
+        out.status = "applied"
+    return out
 
 
 def _stage_jobs_install(cfg: BootstrapConfig) -> None:
@@ -1337,6 +1442,8 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         _stage_jobs_install(cfg)
         _stage_install_scoutctl_shim(cfg)
         _stage_version_stamp(cfg, is_upgrade=False)
+        # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
+        _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
@@ -1366,10 +1473,29 @@ def _stage_migrations(cfg: BootstrapConfig) -> None:
     """Run idempotent data-format migrations on an existing vault.
 
     Currently: convert a single-file Wishlist + research-queue into the
-    per-file format. ``migrate_perfile`` no-ops on already-migrated vaults,
-    so this is safe to run on every upgrade.
+    per-file format, then move the vault onto the Lab once (its open queue
+    items are read after ``migrate_perfile`` has split them into files).
+    ``migrate_perfile`` no-ops on already-migrated vaults and the Lab step on
+    a vault with a ``.scout-state/lab-migration.json`` marker, so this is safe
+    to run on every upgrade. A Lab step that fails (a corrupt marker, an
+    unreadable git history) warns and lets the upgrade go on: it wrote no
+    marker, so the next upgrade retries it.
     """
     migrate_perfile(cfg.vault)
+    try:
+        lab_migration.migrate(cfg.vault)
+    except LabError as e:
+        print(f"warning: lab migration skipped: {e}; the next scout-update retries", file=sys.stderr)
+
+
+def _stage_lab_migration_done(vault: Path, now: _dt.datetime | None = None) -> None:
+    """Mark a new vault's Lab migration ``done`` (ruling R8): it never had a research queue to move.
+
+    Without the marker, the research topic notes Lab-era runs write would read as past research on the first
+    upgrade and set off a needless grouping run. ``now`` is :attr:`BootstrapConfig.now`.
+    """
+    when = lab_ops.stamp(vault, now).replace(" ", "T")  # as the migration stamps it: the vault's zone
+    lab_migration.write_state(vault, lab_migration.MigrationState("done", when, when, [], []))
 
 
 def _stage_privacy_report(vault: Path) -> None:

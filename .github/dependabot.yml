@@ -1,0 +1,23 @@
+# Pin updates for the actions in .github/workflows/ only. Every `uses:` there is
+# pinned to a full commit SHA with its version in a comment; Dependabot moves
+# both. Python, Swift and the installer's pins are not managed here.
+#
+# Why so few PRs: a PR that touches app-ci.yml runs app-ci, which takes one of
+# the org's five free macOS runners (shared by every workflow and repo). So one
+# grouped PR a month, at most one open at a time, and nothing newer than 14
+# days (a release that is pulled or compromised is usually caught by then).
+# docs/security/github-settings.md §8 has the policy.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 14
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

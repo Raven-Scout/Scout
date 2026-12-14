@@ -33,12 +33,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 import sys
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import IO, Any
+
+from scout import error_log
+from scout.kb.usage.match import KB_CALL_RE, vault_rel
 
 GATE = "front-page-reads"
 MARK = f"[scout:{GATE}]"
@@ -47,7 +49,6 @@ FILE_TOOLS = frozenset({"Read", *WRITE_TOOLS})
 NOTES_NAMED = 5
 TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024
 READ_CHUNK = 1 << 20
-_KB_READ = re.compile(r"\bkb\s+(read|search|entity|query|related)\b")
 
 
 class _TooBig(Exception):
@@ -69,18 +70,6 @@ def _result_text(block: Mapping[str, Any]) -> str:
     if isinstance(content, list):
         return "\n".join(str(b.get("text") or "") for b in content if isinstance(b, Mapping))
     return ""
-
-
-def _rel(vault: Path, raw: object, cwd: Path) -> str | None:
-    from scout.kb.privacy import normalize_rel
-
-    if not isinstance(raw, str) or not raw:
-        return None
-    p = Path(raw).expanduser()
-    try:
-        return normalize_rel(vault, p if p.is_absolute() else cwd / p)
-    except ValueError:
-        return None
 
 
 def _regular_file(path: Path) -> int | None:
@@ -139,7 +128,7 @@ def touched_knowledge(lines: Iterable[str], knowledge_rel: str, vault: Path, cwd
     needle = "/".join(PurePosixPath(knowledge_rel).parts[-2:]).lower()
     kb_calls: set[str] = set()
     for line in lines:
-        if needle not in line.lower() and not _KB_READ.search(line):
+        if needle not in line.lower() and not KB_CALL_RE.search(line):
             continue
         try:
             row = json.loads(line)
@@ -154,12 +143,12 @@ def touched_knowledge(lines: Iterable[str], knowledge_rel: str, vault: Path, cwd
                 name, tool_input = block.get("name"), block.get("input")
                 tool_input = tool_input if isinstance(tool_input, dict) else {}
                 if name in FILE_TOOLS:
-                    rel = _rel(vault, tool_input.get("file_path"), cwd)
+                    rel = vault_rel(tool_input.get("file_path"), cwd, [vault])
                     if rel is not None and rel.startswith(prefix):
                         return True
                 elif name == "Bash":
                     command = str(tool_input.get("command") or "")
-                    if _KB_READ.search(command):
+                    if KB_CALL_RE.search(command):
                         if prefix in command:
                             return True
                         kb_calls.add(str(block.get("id")))
@@ -217,7 +206,7 @@ def check(payload: Mapping[str, Any], *, reader: str) -> str | None:
         return None
     raw_cwd = payload.get("cwd")
     cwd = Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd else vault
-    rel = _rel(vault, tool_input.get("file_path"), cwd)
+    rel = vault_rel(tool_input.get("file_path"), cwd, [vault])
     if rel is None:
         return None
     from scout.kb.structure import load_structure_config
@@ -261,6 +250,7 @@ def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -
         payload = json.load(stdin if stdin is not None else sys.stdin)
         text = check(payload, reader=resolve_reader(None, env)) if isinstance(payload, dict) else None
     except Exception:  # noqa: BLE001 — warn only: a check that can't run adds nothing
+        error_log.record("hook:front-page-reads")
         return None
     if text is None:
         return None

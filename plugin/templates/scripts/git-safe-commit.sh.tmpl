@@ -16,7 +16,10 @@
 # when it is provably stale.
 #
 # Usage:
-#     scripts/git-safe-commit.sh "commit message" <path> [<path> ...]
+#     scripts/git-safe-commit.sh [--lint-override "<why>"] "commit message" <path> [<path> ...]
+#
+# --lint-override sets SCOUT_LINT_OVERRIDE for this commit: a flag, so a run's
+# call stays one plain command a permission rule can match (#545).
 #
 # Paths are relative to the vault; the working directory does not matter.
 # SCOUT_DATA_DIR overrides the vault path. A path that is gitignored, or that
@@ -61,7 +64,13 @@ die() {
   exit "$code"
 }
 
-[ "$#" -ge 2 ] || die 2 'usage: git-safe-commit.sh "commit message" <path> [<path> ...]'
+USAGE='usage: git-safe-commit.sh [--lint-override "<why>"] "commit message" <path> [<path> ...]'
+if [ "${1:-}" = --lint-override ]; then
+  [ "$#" -ge 2 ] && [ -n "$2" ] || die 2 "$USAGE"
+  export SCOUT_LINT_OVERRIDE="$2"
+  shift 2
+fi
+[ "$#" -ge 2 ] || die 2 "$USAGE"
 MSG="$1"
 shift
 [ -n "$MSG" ] || die 2 "empty commit message"
@@ -172,6 +181,18 @@ fi
 
 clear_stale_git_lock "$GIT_DIR_PATH/index.lock"
 clear_stale_git_lock "$GIT_DIR_PATH/HEAD.lock"
+
+# The vault's commit identity, set here rather than by a script in the brain
+# that a run's permission rules can refuse (#545). Written only when it differs;
+# a sandboxed run can't write the git config, and its broker's commit sets it.
+ID_EMAIL="{{USER_EMAIL}}"
+ID_INSTANCE="{{INSTANCE_NAME}}"
+if [ -n "$ID_EMAIL" ] && [ -n "$ID_INSTANCE" ]; then
+  [ "$(git config --local user.email 2>/dev/null || true)" = "$ID_EMAIL" ] \
+    || git config user.email "$ID_EMAIL" 2>/dev/null || true
+  [ "$(git config --local user.name 2>/dev/null || true)" = "$ID_INSTANCE Bot" ] \
+    || git config user.name "$ID_INSTANCE Bot" 2>/dev/null || true
+fi
 
 # Keep the paths git can stage; say why for the rest. (bash 3.2 with set -u
 # treats "${empty[@]}" as unbound, so every expansion below is length-guarded.)

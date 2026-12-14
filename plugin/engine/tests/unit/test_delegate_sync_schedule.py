@@ -269,7 +269,7 @@ def test_ages_read_in_minutes_hours_then_days() -> None:
 def test_every_runner_syncs_the_mirrors_when_it_finishes_and_never_fails_for_it(name: str) -> None:
     text = (TEMPLATES / name).read_text(encoding="utf-8")
     guard = 'if [ -x "$SCOUTCTL_BIN" ] && [ -f "$SCOUT_DIR/.scout-state/delegate-mirrors.json" ]; then'
-    call = '    "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true'
+    call = '    scout_step delegate_sync "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true'
     assert f"{guard}\n{call}\nfi\n" in text
     # last: after the cost record, so the run's own bookkeeping never waits on a push; never in a trap
     assert text.index("connector-health-report") < text.index("record-run") < text.index("delegate sync --all")
@@ -627,11 +627,12 @@ def test_the_shared_reads_ledger_feeds_both_fingerprints(vault: Path) -> None:  
     from scout.kb.shared_reads import LEDGER_DIR
 
     policy = load_policy(vault)
-    before = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, [], [])
+    scan = dm.Scanner(terms_of([]))
+    before = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, scan)
     ledger = vault / LEDGER_DIR
     ledger.mkdir(parents=True, exist_ok=True)
     (ledger / "2026-11.jsonl").write_text("{}\n", encoding="utf-8")
-    after = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, [], [])
+    after = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, scan)
     assert before[0] != after[0] and before[1] != after[1]
     assert dm._stat_key(vault / "no-such-note.md") == "-"
 

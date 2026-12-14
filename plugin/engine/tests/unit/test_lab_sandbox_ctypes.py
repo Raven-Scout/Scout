@@ -130,6 +130,21 @@ def test_a_listing_that_fills_its_buffer_is_an_error() -> None:
         files.unlinked(42)
 
 
+def test_holds_matches_a_held_file_by_device_and_inode() -> None:
+    """``holds`` (a supervisor proven by its run-lock file): any open vnode with that device and inode, linked or
+    not; None for a process that is gone, an error for one the kernel won't list."""
+    files = _files(
+        _listing([(3, sandbox._PROX_FDTYPE_VNODE), (4, sandbox._PROX_FDTYPE_VNODE)]),
+        _vnodes({3: (REG, 1, 1, 10, 0), 4: (REG, 0, 2, 20, 0)}),
+    )
+    assert files.holds(42, 1, 10) is True
+    assert files.holds(42, 2, 20) is True
+    assert files.holds(42, 1, 20) is False  # the right inode on another device is another file
+    assert _files(_listing([], err=errno.ESRCH), _vnodes({})).holds(42, 1, 10) is None
+    with pytest.raises(OSError, match="couldn't list"):
+        _files(_listing([], err=errno.EPERM), _vnodes({})).holds(42, 1, 10)
+
+
 def test_works_finds_this_processes_own_unlinked_temp_file() -> None:
     """works() opens a temp file, removes nothing itself (TemporaryFile has no name) and asks for this process."""
     opened: dict[int, os.stat_result] = {}

@@ -690,7 +690,7 @@ def scoped_policy_json(policy: Policy, rules: LocalOnlyRules, mirrored: Sequence
     def hit(glob: str) -> bool:
         return any(glob_match(glob, rel) for rel in mirrored)
 
-    doc = policy.to_json()
+    doc = policy.outbound_json()
     doc["local_only"]["default"] = rules.in_scope_entries(policy.local_only)
     doc["visibility_defaults"] = [
         {"glob": g, "visibility": v}
@@ -723,7 +723,7 @@ def policy_document(
         "schema_version": SCHEMA_VERSION,
         "generator": "scoutctl repo sync",
         "engine_version": scout.__version__,
-        "policy": policy.to_json(),
+        "policy": policy.outbound_json(),  # no delegates: never globs and profiles stay home
         "host_local_only_paths": list(host_entries),
         "labels": [label.to_json() for label in sorted(labels, key=lambda lb: lb.path)],
     }
@@ -1162,7 +1162,7 @@ def load_token(vault: Path) -> str:
 
 def _test_vault(vault: Path, env: Mapping[str, str]) -> bool:
     named = env.get(TEST_VAULT_ENV, "")
-    live = (Path.home() / paths.DEFAULT_DATA_DIR_NAME).resolve()
+    live = paths.default_vault().resolve()
     return bool(named) and Path(named).expanduser().resolve() == vault.resolve() != live
 
 

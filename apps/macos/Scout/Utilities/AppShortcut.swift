@@ -17,14 +17,17 @@ nonisolated enum AppShortcut {
     static let findPrevious = KeyboardShortcut("g", modifiers: [.command, .shift])
     /// Knowledge Base: search every note, from anywhere on the page.
     /// ⇧⌘F, the same keys as `expandDetail`: the two are bound on different
-    /// pages (KB; Control Center, Wishlist, Research), never on one screen.
+    /// pages (KB; Control Center), never on one screen.
     static let searchNotes = KeyboardShortcut("f", modifiers: [.command, .shift])
-    /// Run details (Control Center, Wishlist, Research).
+    /// Run details (Control Center).
     static let closeDetail = KeyboardShortcut(".", modifiers: .command)
     /// ⇧⌘F, shared with `searchNotes` (see there).
     static let expandDetail = KeyboardShortcut("f", modifiers: [.command, .shift])
     /// Action Items select mode: copy the selected items.
     static let copySelected = KeyboardShortcut("c", modifiers: [.command, .shift])
+    /// The Lab walkthrough: the previous and the next step (Return is Next too).
+    static let labStepBack = KeyboardShortcut("[", modifiers: .command)
+    static let labStepNext = KeyboardShortcut("]", modifiers: .command)
 
     /// Bound by the system, not by a view of ours: Edit ▸ Undo and the app
     /// menu's Settings…. The only keycaps a label may show without binding.
