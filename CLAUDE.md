@@ -204,6 +204,43 @@ first.** The two have different languages, test runners, and release flows.
   (the first subtree merge is the commit titled "absorb scout-plugin into
   plugin/").
 
+## Running tests locally: the shared build lock
+
+Agent sessions in parallel worktrees on one machine take turns running tests,
+so they don't starve each other. Wrap every local test, build or lint run that
+takes real CPU in `scripts/build-lock.py`:
+
+```bash
+cd plugin/engine
+../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest tests/unit/test_x.py -q
+```
+
+- It holds an `flock` on `~/.scout-worktrees/.build-lock.flock` for as long as
+  the command runs. The kernel drops it when the holder exits however it exits,
+  so a killed session never blocks the others.
+- A waiter prints `waiting on <pid · worktree [branch] · command> since <time>`.
+  `scripts/build-lock.py --status` shows the holder without waiting.
+  `--timeout SECONDS` gives up (exit 75) instead of waiting forever.
+- The command runs in its own process group. SIGINT, SIGTERM and SIGHUP go to
+  the whole group, and after one the lock is released only once nothing in the
+  group is left (what is still running 10 s later is killed). Otherwise the
+  lock is released when the command exits. The exit status is the command's,
+  or 128+N after signal N.
+- The command inherits the lock, so killing only the helper with SIGKILL keeps
+  it held until the command ends; waiters then see "its command, pid N, is
+  still running". Never delete `.build-lock.flock`.
+- It also holds the old `~/.scout-worktrees/.build-lock` directory while it
+  runs, so it and sessions still using the old
+  `until mkdir ~/.scout-worktrees/.build-lock …` line never overlap. Don't
+  write that line any more, and never `rmdir` the directory by hand. The
+  helper takes over its own leftovers at once, but waits for an old-style
+  directory: there is no reliable way to tell a live owner from a dead one.
+  It takes one over only once it is older than `--legacy-max-age` (3 h by
+  default), or now with `--force-legacy` once you have checked its owner is
+  gone.
+- Tests of the helper point it elsewhere with `SCOUT_BUILD_LOCK_DIR`; never
+  test against the real lock directory.
+
 ## Cross-cutting changes
 
 A change touching both subtrees (a new `scoutctl` subcommand the app calls, a

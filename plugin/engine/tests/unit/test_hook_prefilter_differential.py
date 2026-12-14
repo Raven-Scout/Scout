@@ -1846,6 +1846,15 @@ def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_piped_compound_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every shell fed through a compound command the gate must refuse (test_kb_read_gate_piped_compound_pairing):
+    a case pattern, a test's operand or zsh's foreach and `() ( … )` on the pipe's path."""
+    from tests.unit.test_kb_read_gate_piped_compound_pairing import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY

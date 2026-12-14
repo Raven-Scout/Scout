@@ -1673,6 +1673,25 @@ def _check_delegate_mirrors(*, vault: Path, now: datetime | None) -> tuple[list[
     return warnings, notes
 
 
+def _check_delegate_markup_parser(*, vault: Path) -> list[str]:
+    """A vault with a delegate inbox needs markdown-it-py with linkify-it-py in the engine's venv: without them
+    every agent note edit is refused at accept ("can't be read here", #1043). An editable venv never picks up a
+    dependency a `git pull` adds, so name the fix."""
+    if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
+        return []
+    from scout.delegate_markup import parser_missing
+
+    missing = parser_missing()
+    if not missing:
+        return []
+    root = Path(__file__).resolve().parents[3]  # <plugin-root>/engine/scout/scripts/bootstrap_doctor.py
+    return [
+        f"delegate inboxes: the engine's venv lacks {' and '.join(missing)} (markdown-it-py[linkify]), which "
+        "checks an agent's note edit, so every note edit is refused at accept. Install the engine's "
+        f"dependencies: bash {root / 'scripts' / 'install-venv.sh'} --if-stale (Scout.app: update the app)"
+    ]
+
+
 def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[str], list[str]]:
     """Each delegate inbox at a glance, as (warnings, notes) (#550 V4b1). Nothing for a vault with no inbox."""
     if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
@@ -2084,6 +2103,7 @@ def run_doctor(
     inbox_warnings, inbox_notes = _check_delegate_inboxes(vault=vault, now=now)
     warnings.extend(inbox_warnings)
     notes.extend(inbox_notes)
+    warnings.extend(_check_delegate_markup_parser(vault=vault))
     timeout_warnings, timeout_notes = _check_run_timeouts(vault=vault, now=now)
     warnings.extend(timeout_warnings)
     notes.extend(timeout_notes)

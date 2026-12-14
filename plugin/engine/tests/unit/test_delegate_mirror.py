@@ -1546,6 +1546,41 @@ def test_a_private_root_note_with_a_generic_name_neither_blocks_nor_over_redacts
     assert _show(bare, "notes/routine.md") == "# Routine\n\nA health check.\nMy personal best.\n"
 
 
+@pytest.mark.parametrize(
+    "front",
+    [
+        "title: Zephyr Quorum\n",  # a note accepted before Phase 0: the agent's about as its title
+        "title: Observation 01J0000000000000000000000A\nabout: Zephyr Quorum\n",  # one accepted since
+    ],
+)
+def test_an_agent_notes_about_is_no_private_term(vault: Path, tmp_path: Path, front: str) -> None:
+    """#1039 H10: an accepted agent note is private, and a private note's name, aliases and title are private
+    terms. Its ``about`` (old notes' title) must not redact the entity it names from every delegate's mirror, nor
+    get the owner's outbound text naming it refused."""
+    from scout.kb import outbound
+
+    line = "Talked about Zephyr Quorum today."
+    _commit(vault, "notes/met.md", f"# Met\n\n{line}\n", "a line naming an entity")
+    agent_note = "knowledge-base/from-agents/grok-personal/01J0000000000000000000000A.md"
+    text = f"---\n{front}source: delegate:grok-personal\nvisibility: private\n---\n\n> agent text\n"
+    _commit(vault, agent_note, text, "inbox: observation from delegate-grok-personal, accepted by the owner")
+    assert note_from_text(agent_note, (vault / agent_note).read_text(encoding="utf-8")).terms == (
+        "01J0000000000000000000000A",
+    )
+    bare = _bare(tmp_path, "grok")
+    _link(vault, "grok-personal", bare)
+    assert line in _show(bare, "notes/met.md")
+    clear_cache()
+    assert outbound.check_outbound(vault, line, "slack") == []
+    # The control: the owner's own private note with that title is a private term, so the test can tell, even
+    # when its source names an agent too (#1043 N2: only a from-agents/ note is an agent's).
+    owner = "---\ntitle: Zephyr Quorum\nvisibility: private\nsource: [meeting-notes, 'delegate:bot']\n---\n\nx\n"
+    _commit(vault, "knowledge-base/personal/zq.md", owner, "owner's private note")
+    assert "Zephyr Quorum" in note_from_text("knowledge-base/personal/zq.md", owner).terms
+    clear_cache()
+    assert outbound.check_outbound(vault, line, "slack") == [1]
+
+
 def test_a_folder_path_is_still_a_term_as_written() -> None:
     scan = dm.Scanner(terms_of([]), ["clients/acme-renewal.md", "health.md"])
     assert scan.lines("see clients/acme-renewal for it\nhealth\nhealth.md\n") == [1, 3]

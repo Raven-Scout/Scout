@@ -464,8 +464,24 @@ def test_too_many_open_compound_commands_fail_closed(monkeypatch: pytest.MonkeyP
     assert live_run._STATE["unparsed"]
 
 
-def test_a_compound_command_fed_past_the_limit_is_denied_unchecked_and_fast(home: Path) -> None:
+def test_a_compound_command_fed_past_the_limit_is_denied_unchecked_and_fast(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feeds = live_run._group_feeds
+    seen: list[tuple[bool, bool, bool]] = []  # per call: failed closed before it, came back unfed, failed closed after
+
+    def recorded(command: str) -> str:
+        before = live_run._STATE["unparsed"]
+        fed = feeds(command)
+        seen.append((before, fed == command, live_run._STATE["unparsed"]))
+        return fed
+
+    monkeypatch.setattr(live_run, "_group_feeds", recorded)
     for shape in ("{ cat; }" + " <<< a" * (live_run.MAX_GROUP_INPUTS + 1), "{ sh; }" + " <<< ':'" * 3000):
+        seen.clear()
         started = time.perf_counter()
         _denied(_run(home, shape))
-        assert time.perf_counter() - started < 5
+        # The check: past the limit the inputs are never piped in to be walked; the walk fails closed instead.
+        assert seen and seen[0] == (False, True, True)
+        # A backstop only: the feed is the check. A shared CI runner took 5.5-6.4 s for what takes 0.8 s here.
+        assert time.perf_counter() - started < 30
