@@ -3,6 +3,9 @@
 The reason comes from one closed list and each reason belongs to one kind, so the kind is never written. A marker
 inside fenced or inline code is documentation, not a question. Anything that starts ``[needs:`` and does not parse
 is reported as malformed, never silently dropped.
+
+The question is one line of 8 to 300 characters ending in ``?``. It may hold ``[[wikilinks]]`` and action item tags
+(``[#RENEW]``, 2 to 12 letters or digits); it holds no other ``[`` or ``]`` and no ``|``.
 """
 
 from __future__ import annotations
@@ -83,7 +86,7 @@ class Malformed:
 _OPEN = "[needs:"
 _MARKER_RE = re.compile(
     r"\[needs:(" + "|".join(re.escape(r) for r in MARKER_REASONS) + r")(?: by (\d{4}-\d\d-\d\d))?:\s*"
-    r"((?:[^\[\]|\n]|\[\[[^\[\]\n]*\]\])+)\]"
+    r"((?:[^\[\]|\n]|\[\[[^\[\]\n]*\]\]|\[#[A-Za-z0-9]{2,12}\])+)\]"
 )
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")

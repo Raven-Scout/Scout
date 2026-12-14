@@ -253,3 +253,9 @@ def test_an_edited_file_searches_again(vault: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(collect, "_git_log_search", lambda v, f, t: calls.append(f) or real(v, f, t))
     collect.collect(vault, today=TODAY)
     assert calls == [PROJECT]
+
+
+def test_a_tag_in_the_question_wins_over_one_in_the_passage(vault: Path) -> None:
+    _write(vault, PROJECT, "Tracked as [#TAXDUE] too. [needs:keep-or-drop: Is [#RENEW] still wanted?]\n")
+    (f,) = collect.collect(vault, today=TODAY)
+    assert f.question == "Is [#RENEW] still wanted?" and f.about == "RENEW"

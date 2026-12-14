@@ -27,7 +27,7 @@ GIT_TIMEOUT_S = 30
 
 _HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-_TAG_RE = re.compile(r"\[#((?=[A-Z0-9]{2,8}\])[A-Z0-9]*[A-Z][A-Z0-9]*)\]")
+_TAG_RE = re.compile(r"\[#([A-Za-z0-9]{2,12})\]")
 _ASKER_RE = re.compile(r"^(\S+) \[\d{1,2}:\d{2}")
 _MARKER_ANY_RE = re.compile(markers._MARKER_RE.pattern)
 

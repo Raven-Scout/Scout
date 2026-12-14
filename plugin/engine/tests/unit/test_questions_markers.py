@@ -63,6 +63,8 @@ def test_a_wikilink_inside_the_question_parses_whole() -> None:
         "[needs:unsure: Who owns the renewal thread now?]",  # unknown reason
         "[needs:in-person: Priya or Sam | who owns it?]",  # a pipe
         "[needs:in-person: Who owns the [x] renewal thread?]",  # a nested [x]
+        "[needs:in-person: Is [#] still the tag we want here?]",  # an empty tag
+        "[needs:in-person: Is [#TOOLONGTAGNAME123] still wanted?]",  # a tag over 12 characters
         "[needs:in-person: Who owns the renewal thread now?",  # never closed
         "[needs:in-person: " + "a" * 300 + "?]",  # 301 characters
     ],
@@ -128,3 +130,9 @@ def test_digest_id_is_stable_and_apart_from_marker_ids() -> None:
     assert d == markers.digest_id("confirm the  #TAXDUE amount")
     assert d.startswith("q-") and len(d) == 14
     assert d != markers.question_id("", "Confirm the [#TAXDUE] amount?")
+
+
+def test_an_action_item_tag_inside_the_question_parses_whole() -> None:
+    found, bad = markers.find("x [needs:keep-or-drop: Is [#RENEW] still wanted?]")
+    assert bad == []
+    assert found[0].question == "Is [#RENEW] still wanted?"
