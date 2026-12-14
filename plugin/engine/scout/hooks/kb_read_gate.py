@@ -452,7 +452,10 @@ UNRESOLVED_CATEGORIES = (
     "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
     "git_pickaxe", VAULT_SCRIPT, TRUSTED_SCRIPT_RUN, RUN_SCRIPT, SCRIPT_KB_OPERAND, TRUSTED_AFTER_VAULT_SCRIPT,
 )  # fmt: skip
-_SCRIPTS_SEEN_RUNS = 64
+# How much of each day's event log _first_in_run reads back to find what a run has had recorded: a run can grow the
+# log, so the read is bounded, and a record further back than this is made again.
+_SCRIPTS_SEEN_TAIL = 4 << 20
+UNRESOLVED_READ = "kb_read_gate.unresolved_read"
 
 
 def _unresolved_category(raw: str) -> str:
@@ -748,34 +751,43 @@ def _record_hook_skip(vault: Path, form: str, mode: str | None) -> None:
 
 
 def _record_unresolved_read(
-    vault: Path, categories: list[str], mode: str | None, git_whole_repo: list[str] | None = None
+    vault: Path,
+    categories: list[str],
+    mode: str | None,
+    git_whole_repo: list[str] | None = None,
+    scripts: dict[str, list[str]] | None = None,
+    run: object = None,
 ) -> None:
     """Queue an allowed read the gate couldn't work out: what kind of word it was and the run's mode, never the
-    command or the path (see :data:`DENY_UNRESOLVED_READS`); and the git subcommands that read the whole
-    repository (:data:`DENY_GIT_WHOLE_REPO_READS`)."""
+    command or the path (see :data:`DENY_UNRESOLVED_READS`); the git subcommands that read the whole repository
+    (:data:`DENY_GIT_WHOLE_REPO_READS`); and for the scripts it records, the run's tag and their keys by category,
+    never a name (:func:`_first_in_run` reads them back to record each script once per run)."""
     payload: dict[str, Any] = {"categories": categories, "mode": mode}
     if git_whole_repo:
         payload["git_whole_repo"] = git_whole_repo
-    _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", payload))
+    if scripts and isinstance(run, str):  # keys come only with a run id (_first_in_run)
+        payload["run"] = _run_tag(run)
+        payload["scripts"] = scripts
+    _PENDING_AUDIT.append((vault, UNRESOLVED_READ, payload))
 
 
-def _first_in_run(
-    env: Mapping[str, str], run: object, scripts: dict[str, set[str]], vault: Path | None = None
-) -> set[str]:
+def _first_in_run(run: object, scripts: dict[str, set[str]], vault: Path) -> tuple[set[str], dict[str, list[str]]]:
     """The categories in ``scripts`` (category -> the scripts' resolved paths) with a script this run hasn't had
-    recorded yet, as it is now: keyed on the script's path and a hash of its content, so a script the run edits
-    after its first record is recorded again. Kept as hashes, never names, in the owner's store
-    (:func:`scout.kb.hook_paths.kb_gate_scripts_path`: ``~/.local/state/scout/``, or ``$SCOUT_STATE_DIR``;
-    protected, so a run can't poison it), for the last :data:`_SCRIPTS_SEEN_RUNS` runs. Fails toward recording:
-    without a run id, a file it can't read, a script it can't hash, a store it can't write, or one in the vault
-    (where a run could write it), every category is recorded. It only ever skips a record, never a decision."""
+    recorded yet, as it is now, and by category the keys of the scripts this records (they go in the row:
+    :func:`_record_unresolved_read`). A key hashes the category, the script's path and its content, so a script the
+    run edits after its first record is recorded again; never a name.
+
+    What the run has had recorded is read back from the gate's own audit rows (:func:`_scripts_recorded`), not kept
+    in a store of its own. The hook runs inside the run's OS sandbox, which denies it the owner's store (a protected
+    root: every write there failed with EPERM and fell back to recording every time), and anywhere the hook can
+    write, the run can too. Read back from the audit, the record is as hard to tamper with as the audit itself: a row
+    a run forges to skip a script's record is that record, and one it removes gets the script recorded again. Fails
+    toward recording: without a run id, a script it can't hash, or a log it can't read, every category is recorded.
+    It only ever skips a record, never a decision."""
     import hashlib
 
-    from scout.kb.hook_paths import kb_gate_scripts_path
-
-    path = kb_gate_scripts_path(env)
-    if not isinstance(run, str) or not run or (vault is not None and _vault_rel(vault, path) is not None):
-        return set(scripts)
+    if not isinstance(run, str) or not run:
+        return set(scripts), {}
     keys: dict[str, set[str]] = {}
     always: set[str] = set()
     for category, found in scripts.items():
@@ -787,29 +799,66 @@ def _first_in_run(
                 continue
             key = hashlib.sha256(f"{category}\0{script}\0{content}".encode("utf-8", "surrogateescape"))
             keys.setdefault(category, set()).add(key.hexdigest()[:24])
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
-    except (OSError, ValueError):
-        loaded = {}
-    runs = loaded.get("runs", {}) if isinstance(loaded, dict) else {}
-    if not isinstance(runs, dict):
-        runs = {}
-    seen = set(runs.get(run) or [])
-    fresh = {category for category, ks in keys.items() if not ks <= seen}
-    every = set().union(*keys.values()) if keys else set()
-    if every - seen:
-        runs.pop(run, None)
-        runs[run] = sorted(seen | every)
-        runs = dict(list(runs.items())[-_SCRIPTS_SEEN_RUNS:])
-        try:
-            from scout import safe_write
+    seen = _scripts_recorded(vault, _run_tag(run))
+    new = {category: sorted(ks - seen) for category, ks in keys.items() if ks - seen}
+    return set(new) | always, new
 
-            path.parent.mkdir(parents=True, exist_ok=True)
-            safe_write.atomic_write_text(path, json.dumps({"runs": runs}, sort_keys=True) + "\n", fsync=False)
-        except Exception:  # noqa: BLE001 - it can't keep what it recorded: record every one this time and next
-            error_log.record("hook:kb-read-gate:scripts-seen")
-            return set(scripts)
-    return fresh | always
+
+def _run_tag(run: str) -> str:
+    """The run as its audit rows name it: a hash of its session id."""
+    import hashlib
+
+    return hashlib.sha256(run.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def _scripts_recorded(vault: Path, tag: str) -> set[str]:
+    """The script keys the run ``tag`` has had recorded: from its ``unresolved_read`` rows still queued in this
+    process and in the last :data:`_SCRIPTS_SEEN_TAIL` bytes of today's and yesterday's event logs (UTC dates, as
+    :func:`scout.events.append_event` names them). A key counts only under a category its row lists, so a row can't
+    skip a script's record without being one."""
+    import datetime as dt
+
+    from scout.events import EVENT_LOG_PREFIX
+
+    payloads = [payload for at, kind, payload in _PENDING_AUDIT if kind == UNRESOLVED_READ and at == vault]
+    today = dt.datetime.now(tz=dt.UTC).date()
+    for day in (today - dt.timedelta(days=1), today):
+        payloads += _logged_payloads(paths.logs_dir(vault) / f"{EVENT_LOG_PREFIX}{day.isoformat()}.jsonl", tag)
+    seen: set[str] = set()
+    for payload in payloads:
+        listed, recorded = payload.get("categories"), payload.get("scripts")
+        if payload.get("run") != tag or not isinstance(listed, list) or not isinstance(recorded, dict):
+            continue
+        for category, ks in recorded.items():
+            if category in listed and isinstance(ks, list):
+                seen.update(k for k in ks if isinstance(k, str))
+    return seen
+
+
+def _logged_payloads(log: Path, tag: str) -> list[dict[str, Any]]:
+    """The payloads of the ``unresolved_read`` rows naming ``tag`` in the end of the event log ``log``. A run can
+    write the log, so it is read as a regular file only (a FIFO or a link there reads as nothing and never hangs the
+    hook) and at most :data:`_SCRIPTS_SEEN_TAIL` bytes of it (a run can grow it)."""
+    from scout import safe_write
+
+    try:
+        with safe_write.open_read(log) as fh:
+            start = max(0, os.fstat(fh.fileno()).st_size - _SCRIPTS_SEEN_TAIL)
+            fh.seek(start)
+            lines = fh.read(_SCRIPTS_SEEN_TAIL).split(b"\n")
+    except OSError:  # no log yet, or not a regular file: nothing recorded there
+        return []
+    payloads: list[dict[str, Any]] = []
+    for line in lines[1:] if start else lines:  # read from the middle, the first line is part of a row
+        if tag.encode() not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("kind") == UNRESOLVED_READ and isinstance(row.get("payload"), dict):
+            payloads.append(row["payload"])
+    return payloads
 
 
 def _record_kb_edit(
@@ -1468,10 +1517,12 @@ def _decide_bash(
         reason = _decide_bash(program, cwd, vault, env, mode, depth + 1, reader, run)
         if reason is not None:
             return reason
+    recorded: dict[str, list[str]] = {}
     if scripts:
-        unresolved |= _first_in_run(env, run, scripts, vault)
+        first, recorded = _first_in_run(run, scripts, vault)
+        unresolved |= first
     if unresolved:
-        _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo))
+        _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo), recorded, run)
     if edits:
         _record_kb_edit(
             vault,
