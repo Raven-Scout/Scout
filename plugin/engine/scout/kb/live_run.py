@@ -4934,6 +4934,20 @@ _PATTERN_OPTIONS = {
     "ugrep": ("-e", "--regexp"),
     "ack": ("--match",),
 }
+# Long options these programs read a value from, none of which runs anything (review of #1036, round 10). After
+# `--name=` a glob, a brace list or a quoted expansion only makes words that start with the same `--name=`, so the
+# word stays that option (`grep -r --include=*.md x docs`); an unquoted `$` may split it.
+_GREP_VALUES = ("--include", "--exclude", "--exclude-dir", "--exclude-from", "--include-dir", "--include-from")
+_GLOB_VALUE_OPTIONS: dict[str, frozenset[str]] = {
+    "grep": frozenset(_GREP_VALUES + ("--label", "--color", "--colour", "--binary-files", "--max-count")),
+    "ugrep": frozenset(_GREP_VALUES + ("--glob", "--iglob", "--label", "--color", "--colour", "--max-count")),
+    "rg": frozenset(
+        ("--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear", "--ignore-file", "--max-depth")
+        + ("--max-count", "--max-filesize", "--sort", "--sortr", "--color", "--colors", "--encoding", "--replace")
+    ),
+    "ag": frozenset(("--ignore", "--ignore-dir", "--file-search-regex", "--depth", "--max-count")),
+    "ack": frozenset(("--type", "--ignore-dir", "--ignore-file", "--type-add", "--type-set", "--max-count")),
+}
 
 
 def _loop_only(name: str) -> bool:
@@ -4967,7 +4981,7 @@ _HOME_NAMED = re.compile(r"(?<![A-Za-z0-9_])HOME(?![A-Za-z0-9_])")
 # A word that starts with a KSH_GLOB or EXTENDED_GLOB group (`!(a)x`, `@(|-)x`, `*(.)`, or `(a|-)x` after another
 # word, never a subshell's `(`), which the walk rewrites before the checks see it (`!(a)` is `!a` there), so it is
 # looked for in the command's own text, its quoted strings blanked.
-_GROUP_WORD = re.compile(r"(?:^|(?<=[\s;&|]))[!@+*?]\(|(?P<before>[^\s;&|(]+)\s+\((?![()])")
+_GROUP_WORD = re.compile(r"(?:^|(?<=[\s;&|]))[!@+*?]\(|(?P<before>[^\s;&|(]+)[ \t]+\((?![()])")
 _GROUP_KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "time", "!", "{", "coproc", "nohup"))
 
 
@@ -5108,8 +5122,7 @@ def _loop_word(arg: str, skeleton: str, segment: str) -> bool:
     name = bare[1] or bare[2]
     values = _STATE["vars"].get(name) or ["$__scout_subst__"]
     if skeleton == arg:
-        named = re.search(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", "".join(_STATE["texts"]))
-        if named or any(re.search(r"[\s*?\[]", value) for value in values):
+        if _ifs_changed(tuple(_STATE["texts"])) or any(re.search(r"[\s*?\[]", value) for value in values):
             return False
     elif skeleton != _ONE_WORD or f'"{arg}"' not in segment:
         return False
@@ -5186,7 +5199,8 @@ def _literal_commands(text: str) -> list[tuple[int, int, str, str, list[str]]] |
             continue
         if skip:
             skip = False
-            continue
+            if word != "(":  # `<(…)`, `>(…)`: a process substitution, its commands nested
+                continue
         if word in (";", "&", "|", "(", ")", "\n"):
             if word in ("&", "|") and i < len(pieces) and pieces[i][1] == word:
                 word += word
@@ -5271,6 +5285,33 @@ def _literal_facts(texts: tuple[str, ...]) -> tuple[bool, frozenset[str], dict[s
     return False, frozenset(named), plain
 
 
+# Builtins after which a prefix assignment may stay set (POSIX's special builtins).
+_LITERAL_SPECIAL = frozenset(
+    (":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set", "shift")
+    + ("source", "times", "trap", "unset")
+)
+
+
+def _ifs_changed(texts: tuple[str, ...]) -> bool:
+    """Whether the command may change IFS for a later word: it names IFS anywhere other than in ``IFS=…`` before an
+    ordinary command's name (``while IFS= read -r l``, which sets it for that command alone)."""
+    from scout.kb import raw_read
+
+    for text in texts:
+        found = len(re.findall(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", text))
+        commands = _literal_commands(text) if found else []
+        if commands is None:
+            return True
+        prefixed = 0
+        for _start, _depth, _before, _after, words in commands:
+            first = next((n for n, word in enumerate(words) if not _ASSIGN_WORD.match(word)), len(words))
+            if first < len(words) and raw_read._unquoted(words[first]) not in _LITERAL_SPECIAL:
+                prefixed += sum(word.startswith("IFS=") and "IFS" not in word[4:] for word in words[:first])
+        if found != prefixed:
+            return True
+    return False
+
+
 def _literal_value(name: str, segment: str) -> bool:
     """Whether every value the variable ``name`` can hold where ``segment`` runs is a plain literal no word can turn
     into an option: each assignment to it is ``NAME=literal`` (quotes removed, no expansion, no whitespace, passing
@@ -5282,9 +5323,9 @@ def _literal_value(name: str, segment: str) -> bool:
     texts = tuple(_STATE["texts"])
     if name in _LITERAL_IMPLICIT or name in _INPUT_NAMES or _PROTECTED_WHOLE.fullmatch(name):
         return False
-    if _SHELL_READ_NAME.fullmatch(name) or re.search(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", "".join(texts)):
-        return False
     blocked, named, plain = _literal_facts(texts)
+    if _SHELL_READ_NAME.fullmatch(name) or _ifs_changed(texts):
+        return False
     assignments = plain.get(name, [])
     if blocked or name in named or not assignments:
         return False
@@ -5301,7 +5342,11 @@ def _literal_value(name: str, segment: str) -> bool:
         return False
     if len(sets.findall(stripped[0])) != len(assignments) or any(sets.search(t) for t in stripped[1:]):
         return False
-    use = texts[0].find(segment) if segment else -1
+    # The walk's copy of the command holds placeholders where it read an expansion already (`$__scout_subst__`,
+    # `/dev/fd/63`); the text before the first is the command's own, and its first place in the command is no later
+    # than the command's.
+    before = re.split(r"\$__scout_|/dev/fd/", segment, maxsplit=1)[0]
+    use = texts[0].find(before) if before.strip() else -1
     return use > min(starts)
 
 
@@ -5367,6 +5412,9 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
             if "$" in glued or "`" in glued or not _starts_plain(glued.replace(_ONE_WORD, "q")):
                 return arg
             continue
+        valued = re.match(r"--[a-z][a-z0-9-]*(?==)", skeleton)
+        if valued and valued[0] in _GLOB_VALUE_OPTIONS.get(name, ()) and not re.search(r"[$`]", skeleton):
+            continue  # `--include=*.md`: every word it makes starts `--include=`
         if re.match(r"~(?:/|$)", skeleton) and not home_named:
             skeleton = "/" + skeleton[1:]  # `~/repo`: the home directory the run started with, an absolute path
         if not _starts_plain(skeleton) and not _loop_word(arg, skeleton, segment):

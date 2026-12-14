@@ -19,7 +19,9 @@
   `"$D/a.md"`) when each assignment to it is a plain literal on its own at the top of the command, nothing else
   in it can set the variable (a setter naming it, `(( X = … ))`, `${X:=…}`, `eval`, `source`, a command word
   built as it runs, a shell's `-c`) and the shell never sets it itself (`OPTARG`, `REPLY`, `MATCH`, `IFS`,
-  `HOME`). A pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the
+  `HOME`); `IFS=… read` sets IFS for that command alone and is fine. A glob or brace list after the `=` of a
+  value option that runs nothing (`grep -r --include=*.md`, `rg --glob=*.md`) stays allowed: every word it makes
+  starts with that option. A pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the
   command, also stay allowed: double-quoted over a folder's glob (`for f in docs/*.md; do grep x "$f"; done`),
   or unquoted over literal words. It refuses words xargs or parallel add,
   unless they land past a `--` (`xargs rg PATTERN --`), and counts ripgrep's `--no-config` only as an option.

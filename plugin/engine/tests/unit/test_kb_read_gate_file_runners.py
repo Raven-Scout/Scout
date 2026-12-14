@@ -382,6 +382,18 @@ MUST_DENY = [
     'X=docs; rg x "$X:s/d/-/"',
     'X=docs; rg x "$X[1]"',
     "X=docs; rg x $X{-a,b}",
+    # review round 10: a glob after a known value option's `=` stays that option; not after another option, not a
+    # name that is itself an expansion, not an unquoted `$` (it may split), not a separate word
+    "rg --glob=$X x docs",
+    "rg --$o=*.md x docs",
+    "rg --pre=*.sh x docs",
+    "rg --glob *.md x docs",
+    # IFS set for more than one command may split a trusted value
+    "IFS=,; f=docs/a.md; grep x $f",
+    "IFS=, export X; f=docs/a.md; grep x $f",
+    "x=$(IFS=,; echo); f=docs/a.md; grep x $f",
+    "case a in a) IFS=,;; esac; f=docs/a.md; grep x $f",
+    'grep x "$f" <(echo); f=docs/a.md',
     "for f in docs/*.md; do rg x $f; done",
     "for f in docs/a.md docs/b.md; do IFS=/; rg x $f; done",
     # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
@@ -577,6 +589,17 @@ MUST_PASS = [
     "for f in docs/a.md docs/b.md; do grep -c x $f; done",
     "for f in docs/a.md -n; do rg x $f; done",
     "for o in -n -i; do rg $o x docs; done",
+    # review round 10
+    "grep -r --include=*.md x docs",
+    "rg --glob=*.md x docs",
+    "rg --glob={a,--pre=bash} x docs",  # makes --glob=a and --glob=--pre=bash
+    'rg --glob="$X" x docs',
+    "IFS=, read -r a b < docs/a.md; f=docs/a.md; grep x $f",
+    'while IFS= read -r l; do echo "$l"; done < docs/a.md; f=docs/a.md; grep x $f',
+    'f=docs/a.md; grep -c x "$f" <(echo)',
+    'f=docs/a.md; diff <(grep x "$f") <(grep y "$f")',
+    "A=Foo B=Bar\n(cd docs && rg x a.md)",  # a subshell on its own line, not a zsh glob group
+    "echo Done\n(cd docs && rg x a.md)",
     "rg -n TODO ~/repo/src",
     'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
     'rg --regexp="$P" docs',
