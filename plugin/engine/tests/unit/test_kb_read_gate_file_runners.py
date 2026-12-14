@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from scout.hooks import kb_read_gate as gate
+from scout.kb import live_run
 from scout.kb.file_runners import RUNS_FILES, runs_files_form
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied
 
@@ -406,7 +407,6 @@ MUST_DENY = [
     "rg x ./docs/a.md(:t:s/a.md/--pre=bash/) docs",
     "rg x docs/*.md(:t:s/a.md/--pre=bash/) docs",
     "rg x docs/a.md(N:t:s/a.md/--pre=bash/) -- docs",
-    "f() { reply=(--pre=bash) }; rg x docs/a.md(+f) docs",
     "rg x ~/docs(P:--pre=bash:) docs",
     'for f in docs/*.md(P:--pre=bash:); do rg x "$f" docs; done',
     "rg -e x(P:--pre=bash:) docs",
@@ -470,6 +470,15 @@ MUST_DENY = [
     "rg x docs/{a,b}.md(P:--pre=bash:) docs",
     "for f in docs/a.md(P:--pre=bash:); do rg x $f docs; done",
     'for f (docs/a.md(P:--pre=bash:)) rg x "$f" docs',
+    # review round 16: a mid-word `=(` and a closing backquote's `(` are qualifiers, never substitutions
+    "setopt extendedglob; rg x docs/a.md~x=(P:--pre=bash:)",
+    "setopt extended_glob; rg x docs/a.md~x=(P:--pre=bash:)",
+    "set -o extendedglob; rg x docs/a.md~x=(P:--pre=bash:)",
+    "setopt extendedglob; rg x docs/a.md~=(P:--pre=bash:)",
+    "setopt extendedglob; rg x docs/a.md~x=(P:--pre=bash:) docs",
+    "zsh -fc 'setopt extendedglob; rg x docs/a.md~x=(P:--pre=bash:)'",
+    "rg x `echo docs/a.md`(P:--pre=bash:) docs",
+    "rg x a=(P:--pre=bash:) docs",
     # review round 15: a group the rewrite reads as a subshell (after a reserved word or an escaped separator in
     # argument position) hides no qualifier glued after it
     "rg x then (docs/a.md)(P:--pre=bash:)",
@@ -522,7 +531,6 @@ MUST_DENY = [
     "cat <(rg x then (docs)(P:--pre=bash:))",
     "true && rg x then (docs)(P:--pre=bash:)",
     "less then (docs)(P:-Pbash:)",
-    "rg x then (docs)(+f)",
     "rg x \\| docs(P:--pre=bash:)",
     "rg x \\; docs/a.md(P:--pre=bash:)",
     'for f in docs(P:--pre=bash:); do rg x "$f"; done',
@@ -600,6 +608,23 @@ def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command:
         "rg x } (docs/a.md)(P:--pre=bash:)",
         "rg x } (docs)(P:--pre=bash:)",
         "for f (docs)(P:--pre=bash:) rg x docs",
+        # review round 16: a qualifier that runs code (quoted or not), or one the walk can't place
+        "f() { reply=(--pre=bash) }; rg x docs/a.md(+f) docs",
+        "rg x then (docs)(+f)",
+        "setopt extendedglob; rg x docs/a.md~x=(#qP:--pre=bash:)",
+        "setopt extendedglob; echo docs/a.md~x=(e:'touch RAN':)",
+        "setopt extendedglob; echo docs/a.md~x=(e:touch:)",
+        "echo `echo docs/a.md`(e:'touch RAN':)",
+        "echo `echo docs/a.md`(e:'rg --pre=bash x docs':)",
+        "zsh -fc \"echo \\`echo docs/a.md\\`(e:'touch RAN':)\"",
+        "echo `echo docs/a.md`(+f)",
+        "echo `echo docs/a.md`(e:touch:)",
+        "echo docs/a.md(e:touch:)",
+        "echo docs/*(+f)",
+        "echo docs/a.md(e.touch.)",
+        "ls docs/*(e:touch:)",
+        "echo docs/(a|b)(e:touch:)",
+        "echo docs/a.md(e:{cat,knowledge-base/people.md}:)",
     ],
 )
 def test_a_group_read_as_a_subshell_glued_to_more_fails_closed(vault: Path, command: str) -> None:
@@ -779,6 +804,17 @@ MUST_PASS = [
     # review round 14: a group or qualifier after `--`, or in another command, is no argument of the search
     "rg x -- docs/a.md(N)",
     "ls docs/*(.); rg x docs/a.md",
+    # review round 16: `=(…)` starting a word, a backquote's own subshell, harmless qualifiers
+    "diff =(ls docs) =(ls docs)",
+    "rg x =(cat docs/a.md)",
+    "x=`echo docs`; rg x docs",
+    "echo `(cd docs; ls)`",
+    "a=(x y); rg x docs",
+    "cat <=(ls docs)",
+    "echo $(ls)x",
+    "echo docs/a.md(N)",
+    "ls docs/*(om[1])",
+    "echo docs/(a|b)(N)",
     # review round 15: a subshell after a reserved word in command position, a case pattern's `(`
     "case a in (a) rg x docs;; esac",
     "if true; then (cd docs && rg x a.md); fi",
@@ -1024,3 +1060,49 @@ def test_the_judge_names_what_it_refused() -> None:
 def test_outside_a_scheduled_run_nothing_changes(vault: Path) -> None:
     assert _run(vault, "rg --pre bash x docs", env={}) is None
     assert _run(vault, "MANPAGER=bash man ./docs/a.md", env={}) is None
+
+
+@pytest.mark.parametrize(
+    ("inner", "runs"),
+    [
+        ("e:touch:", True),
+        ("+f", True),
+        ("Ne.x.", True),
+        ("#qe:x:", True),
+        ("P:x:e:y:", True),
+        ("a+b", True),
+        ("P:--pre=bash:", False),
+        ("P{e:x:}", False),
+        ("P:x", False),
+        ("N", False),
+        (".", False),
+        ("e", False),
+        ("om[1]", False),
+        ("Oe", False),
+        ("[1,e]", False),
+        ("[e", False),
+        (":s/a/e:x/", False),
+        ("u:alex:", False),
+        ("f:u+x:", False),
+        ("readme", False),
+        ("one|two", False),
+    ],
+)
+def test_a_qualifier_that_runs_code_is_found_past_other_qualifiers_arguments(inner: str, runs: bool) -> None:
+    # Review round 16: `e…` and `+…` run code; the arguments of `P`, `u`, `g`, `f`, `o`, `O` and `[…]` and the
+    # modifiers after `:` don't, though they may spell an `e` or a `+`.
+    assert live_run._qualifier_runs_code(inner) is runs
+
+
+@pytest.mark.parametrize(
+    ("text", "at", "starts"),
+    [
+        ("=(ls)", 0, True),
+        ("diff =(ls)", 5, True),
+        ("cat <=(ls)", 5, True),
+        ("a.md~x=(P:x:)", 6, False),
+        ("x=(a)", 1, False),
+    ],
+)
+def test_an_equals_paren_is_a_substitution_only_starting_a_word(text: str, at: int, starts: bool) -> None:
+    assert live_run._equals_starts_word(text, at) is starts

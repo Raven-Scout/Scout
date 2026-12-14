@@ -1703,7 +1703,7 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             end = _close(s, i + 2, ")")
             spans.append((i, min(end + 1, n), i + 2, end))
             i = end + 1
-        elif quotes and not in_dq and c == "=" and s.startswith("(", i + 1) and (i == 0 or s[i - 1] in " \t\n;&|(<"):
+        elif quotes and not in_dq and c == "=" and s.startswith("(", i + 1) and _equals_starts_word(s, i):
             # zsh's `=(…)` starting a word: a file holding the command's output (`sh =(printf …)`); `a=(…)` is
             # an array.
             end = _close(s, i + 2, ")")
@@ -1712,6 +1712,46 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
         else:
             i += 1
     return spans
+
+
+def _qualifier_runs_code(inner: str) -> bool:
+    """Whether ``inner``, a group glued to a word, read as zsh glob qualifiers holds one that runs code:
+    ``e:cmd:`` (any delimiter) or ``+fn``, which the shell runs for each name and the walk never sees (review of
+    #1036, round 16; a quoted one was already refused). The arguments of ``P``, ``u``, ``g`` and ``f`` (delimited),
+    ``o``/``O`` (one letter) and ``[…]`` are skipped, and ``:`` starts modifiers, which run nothing. A group with a
+    `|` is a glob group, never qualifiers."""
+    if "|" in inner:
+        return False
+    pairs = {"{": "}", "[": "]", "<": ">", "(": ")"}
+    i = 2 if inner.startswith("#q") else 0
+    while i < len(inner):
+        c = inner[i]
+        if c == "+" or (c == "e" and i + 1 < len(inner) and not inner[i + 1].isalnum()):
+            return True
+        if c == ":":
+            return False
+        if c in "Pugf" and i + 1 < len(inner) and not inner[i + 1].isalnum():
+            delimiter = pairs.get(inner[i + 1], inner[i + 1])
+            end = inner.find(delimiter, i + 2)
+            i = len(inner) if end < 0 else end + 1
+            continue
+        if c in "oO":
+            i += 2
+            continue
+        if c == "[":
+            end = inner.find("]", i + 1)
+            i = len(inner) if end < 0 else end + 1
+            continue
+        i += 1
+    return False
+
+
+def _equals_starts_word(text: str, i: int) -> bool:
+    """Whether the ``=`` at ``text[i]``, before a ``(``, starts a word, so ``=(…)`` is zsh's process substitution
+    (`diff =(ls) =(ls)`, `cat <=(…)`). Anywhere else the `(` is a glob group or qualifier glued to a pattern that ends
+    in `=` (`docs/a.md~x=(P:--pre=bash:)` with EXTENDED_GLOB), and :func:`_zsh_groups` rewrites and marks it (review
+    of #1036, round 16). A backquote before it never counts: whether it opens or closes is the caller's to tell."""
+    return i == 0 or text[i - 1] in " \t\n;&|(<>"
 
 
 def _segments_with_ops(command: str) -> list[tuple[str, str]]:
@@ -2009,8 +2049,18 @@ def _zsh_groups(command: str) -> str:
         if i < at:
             continue
         before = masked[:i]
-        # Glued to a word (`kn(o|)w`, `${x}(…)`, `{,}(…)`, `(a|b)(c|d)`); only `$(`, `<(`, `>(`, `=(` and `((` aren't.
-        glued = (bool(out) and i == at) or (bool(before) and before[-1] not in " \t\n;&|(<>=$`")
+        # Glued to a word (`kn(o|)w`, `${x}(…)`, `{,}(…)`, `(a|b)(c|d)`); only `$(`, `<(`, `>(`, `((`, `=(` starting
+        # a word and an opening backquote's `(` aren't. A closing backquote's is a qualifier on the word it ends
+        # (`echo \`echo a\`(e:…:)`), and so is a mid-word `=(` (review of #1036, round 16).
+        prev = before[-1:]
+        glued = (bool(out) and i == at) or (
+            bool(before)
+            and (
+                prev not in " \t\n;&|(<>=$`"
+                or (prev == "=" and not _equals_starts_word(masked, i - 1))
+                or (prev == "`" and before.count("`") % 2 == 0)
+            )
+        )
         if not glued:
             word = before.rstrip(" \t")
             if not word or len(word) == len(before) or word[-1] in "\n;&|({`)" or _reserved_before(word):
@@ -2036,7 +2086,13 @@ def _zsh_groups(command: str) -> str:
             at = close + 1
             continue
         inner = command[i + 1 : close] if close > 0 else ""
-        if close < 0 or "(" in masked[i + 1 : close] or "\0" in masked[i + 1 : close] or re.search(r"[$`\\]", inner):
+        if (
+            close < 0
+            or "(" in masked[i + 1 : close]
+            or "\0" in masked[i + 1 : close]
+            or re.search(r"[$`\\]", inner)
+            or (glued and _qualifier_runs_code(inner))
+        ):
             _STATE["unparsed"] = True
             return command
         if not inner:
