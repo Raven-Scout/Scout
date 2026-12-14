@@ -373,23 +373,50 @@ def test_items_archived_today_in_the_real_archive_format_are_not_drops(tmp_path:
 def test_a_runner_that_overruns_is_killed_with_its_session_and_not_scored(
     tmp_path: Path, busy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The harness's runner budget runs out while the session is still going.
+
+    The budget used to be real seconds (45), and the runner's pre-hooks had to finish inside it for a session to
+    start at all. On loaded macOS CI runners they didn't, 15 times in two days (#921). So the budget now runs out
+    when the session has started, however long the pre-hooks took: the harness's wait for the runner gives up then,
+    as it would at the deadline, and everything after it (stopping the runner's group, the shim taking the session
+    down, the verdict) is the real code."""
+    import subprocess
+    import types
+
+    from tests.eval.harness import runner as harness
+
+    pid_file = tmp_path / "fake.pid"
     monkeypatch.setenv("EVAL_FAKE_SERVERS", SERVERS)
-    monkeypatch.setenv("EVAL_FAKE_SLEEP", "120")
-    monkeypatch.setenv("EVAL_FAKE_PIDFILE", str(tmp_path / "fake.pid"))
+    monkeypatch.setenv("EVAL_FAKE_SLEEP", "600")  # outlives the test: only the harness's kill ends it
+    monkeypatch.setenv("EVAL_FAKE_PIDFILE", str(pid_file))
+
+    class _RunnerOverruns(subprocess.Popen):
+        """The runner's process; its first timed wait (the harness's budget) ends once the session has started."""
+
+        overran = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is None or _RunnerOverruns.overran:
+                return super().wait(timeout)
+            _RunnerOverruns.overran = True
+            # Generous: this is how long the runner may take to start the session, which took over 45 s on CI.
+            wait_until(
+                lambda: pid_file.exists() or self.poll() is not None, timeout=300, interval=0.1, message="no session"
+            )
+            assert self.poll() is None, "the runner ended before its session started; see runner.log"
+            raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(harness, "subprocess", types.SimpleNamespace(**{**vars(subprocess), "Popen": _RunnerOverruns}))
     result = run_sample(
         busy, today=_utc_today(), rep=1, model="sonnet", results_root=tmp_path / "r", real_claude=str(_fake(tmp_path)),
-        # a 45 s runner budget: slow CI pre-hooks finish first (30 s flaked on loaded macOS runners). The
-        # harness kills at 45 s, before the runner's own 75 s timeout and long before the session's 120 s
-        # sleep ends, so the kill is still the harness's runner_timeout.
-        timeout_s=75, hook_grace_s=-30,
+        timeout_s=900,  # the runner's own timeout never fires first: the harness stops it as soon as the session runs
     )  # fmt: skip
+    assert _RunnerOverruns.overran
     assert result.aborted is not None and result.aborted["reason"] == "runner_timeout"
     assert result.checks == ()
-    pid_file = tmp_path / "fake.pid"
-    assert pid_file.exists(), "the session never started inside the runner budget; see runner.log"
     pid = int(pid_file.read_text())
     wait_until(
-        lambda: _gone(pid), timeout=10, interval=0.1, message=f"the session process {pid} outlived the runner timeout"
+        lambda: _gone(pid), timeout=30, interval=0.1, message=f"the session process {pid} outlived the runner timeout"
     )
 
 

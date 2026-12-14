@@ -143,6 +143,10 @@ def test_writes_ignore_fenced_headings_and_leave_the_fence_intact() -> None:
 
 
 # --- long lines ------------------------------------------------------------------------
+#
+# Timed in this thread's CPU, not on the wall clock: a parse takes ~0.003 s here, and a backtracking regex would
+# burn seconds to hours of CPU on these lines. A loaded macOS CI runner once took 7.6 s of wall time for the
+# first one (#921), time this test spent waiting for a core.
 
 
 @pytest.mark.parametrize(
@@ -157,16 +161,16 @@ def test_writes_ignore_fenced_headings_and_leave_the_fence_intact() -> None:
 def test_long_single_line_parses_quickly(item: str) -> None:
     assert len(item) > 99_000
     page = _front().replace("## Open questions\n", f"## Open questions\n{item}\n", 1)
-    start = time.perf_counter()
+    start = time.thread_time()
     parse_front_page(SLUG, page)
-    assert time.perf_counter() - start < 5  # ~0.01 s on a quiet Mac; loose enough for a loaded CI runner
+    assert time.thread_time() - start < 5  # ~0.003 s of CPU
 
 
 def test_long_heading_and_spaces_parse_quickly() -> None:
     page = _front().replace("## Open questions\n", "## Open questions" + " " * 100_000 + "x\n", 1)
-    start = time.perf_counter()
+    start = time.thread_time()
     parse_front_page(SLUG, page)
-    assert time.perf_counter() - start < 5  # ~0.01 s on a quiet Mac; loose enough for a loaded CI runner
+    assert time.thread_time() - start < 5  # ~0.003 s of CPU
 
 
 def test_tail_split_keeps_last_separator_and_first_note_dash() -> None:

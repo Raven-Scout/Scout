@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -149,14 +150,19 @@ def test_a_missing_claude_fails_without_raising(tmp_path: Path) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
+    """Whether ``pid`` still runs. A killed child whose parent died too stays a zombie until something reaps it,
+    and kill(pid, 0) still succeeds on one, so a zombie has stopped too."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
-def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
+# A deadline, not a wait: the call returns as soon as the process is gone. 5 s wasn't enough for a loaded macOS CI
+# runner to deliver the group's signal and reap the orphan (#921).
+def _wait_gone(pid: int, seconds: float = 30.0) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not _pid_alive(pid):
