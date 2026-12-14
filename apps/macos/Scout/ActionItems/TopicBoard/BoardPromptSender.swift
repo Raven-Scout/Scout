@@ -26,9 +26,10 @@ enum BoardPromptSender {
         }
     }
 
-    /// The note first, then what Claude needs to know about the item.
+    /// The note first, then what Claude needs to know about the item. The note is the request, so the
+    /// item's own "Help me make progress" opening becomes a plain statement of what the note is about.
     static func prompt(note: String, context: String) -> String {
-        "\(note.trimmingCharacters(in: .whitespacesAndNewlines))\n\n\(context)"
+        "\(note.trimmingCharacters(in: .whitespacesAndNewlines))\n\n\(ClaudeLauncher.asContext(context))"
     }
 
     /// What the board shows once a note went out.

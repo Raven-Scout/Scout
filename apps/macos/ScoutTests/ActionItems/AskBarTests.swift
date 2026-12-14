@@ -26,9 +26,10 @@ struct AskContextTests {
         #expect(context.canSend(" \n"))
         let reference = ClaudeLauncher.referencePrompt(for: task, dayFile: day, hasContextNote: true)
         #expect(context.prompt("", hasContextNote: true) == reference)
-        #expect(context.prompt("  Draft a reply  ", hasContextNote: true) == "Draft a reply\n\n" + reference)
+        #expect(context.prompt("  Draft a reply  ", hasContextNote: true) == "Draft a reply\n\n" + ClaudeLauncher.asContext(reference))
+        #expect(ClaudeLauncher.asContext(reference).hasPrefix("This is about the action item: [#XI7391] "))
         #expect(context.prompt("Review", usesReferences: false, contextNote: "Waiting on Alex.")
-                == "Review\n\n" + ClaudeLauncher.prompt(for: task, contextNote: "Waiting on Alex."))
+                == "Review\n\n" + ClaudeLauncher.asContext(ClaudeLauncher.prompt(for: task, contextNote: "Waiting on Alex.")))
     }
 
     @Test func meetingRequiresTextAndPointsToItsFile() {

@@ -1,2 +1,3 @@
 - Starting Claude from an action item (Claude Code, a Cowork task, or the item's own session) now sends its tag, title and where the item and its context note are in the vault, not their full text. Copy and a new Chat still carry the full content.
 - On an action item page, use the Ask bar below the actions to start a session. It already has the action item's tag and replaces the separate prompt and launch menu.
+- A note you type for Claude about an action item is now the request itself: the text under it says what the note is about and no longer adds "Help me make progress on this action item".

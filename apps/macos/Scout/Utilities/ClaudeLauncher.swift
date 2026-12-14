@@ -175,11 +175,21 @@ enum ClaudeLauncher {
     }
 
     /// Vault-scoped sessions read the source files themselves. Copy keeps using `prompt`.
+    /// What an action item's prompt opens with when the reader typed nothing: the request itself.
+    static let defaultAsk = "Help me make progress on this action item"
+    /// What it opens with under a typed note: the note is the request, so this only names the subject.
+    static let subjectLead = "This is about the action item"
+
+    /// An action item's prompt as context under a typed note: the same text, opening with `subjectLead`.
+    static func asContext(_ prompt: String) -> String {
+        prompt.hasPrefix(defaultAsk + ":") ? subjectLead + prompt.dropFirst(defaultAsk.count) : prompt
+    }
+
     static func referencePrompt(for task: ActionTask, dayFile: String?, hasContextNote: Bool) -> String {
         guard let tag = task.shortPrefix else { return prompt(for: task) }
         let source = dayFile ?? "today's file in \(VaultLayout.actionItemsDir)/"
         var lines = [
-            "Help me make progress on this action item: [#\(tag)] \(subjectLine(for: task))",
+            "\(defaultAsk): [#\(tag)] \(subjectLine(for: task))",
             "",
             "Read these in this vault before you start:",
             "- The action item: \(source), the line tagged [#\(tag)]",
@@ -209,7 +219,7 @@ enum ClaudeLauncher {
     static func prompt(for task: ActionTask, format: CopyFormat, contextNote: String? = nil) -> String {
         switch format {
         case .fullContext:
-            return "Help me make progress on this action item:\n\n"
+            return "\(defaultAsk):\n\n"
                 + fullContextBody(for: task, contextNote: contextNote)
         case .concise:
             return conciseBody(for: task)

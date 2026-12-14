@@ -54,7 +54,9 @@ struct BoardPromptTests {
         #expect(portable.hasPrefix(ClaudeLauncher.prompt(for: blocked.task, contextNote: "Full note")))
         let row = BoardPrompt.step(blocked.task, state: .blocked, contextNote: "Full note", dayFile: day)
         let typed = BoardPromptSender.prompt(note: "  Review it. ", context: row)
-        #expect(typed.hasPrefix("Review it.\n\n" + reference + "\n\nWhere it stands:\n- State: Blocked"))
+        #expect(typed.hasPrefix("Review it.\n\n" + ClaudeLauncher.asContext(reference)
+                                + "\n\nWhere it stands:\n- State: Blocked"))
+        #expect(!typed.contains(ClaudeLauncher.defaultAsk))
         #expect(prompt.hasSuffix("""
         On the board:
         - Topic: Stream reattach
