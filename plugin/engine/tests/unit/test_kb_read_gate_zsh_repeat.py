@@ -81,6 +81,34 @@ MUST_DENY = [
     f"{_P} > >(repeat 1 do sh; done)",
     f"f() {{ repeat 1 do sh; done; }}; {_P} | f",
     f"{_P} | eval 'repeat 1 do sh; done'",
+    # after a command that ends with no separator: `))`, `]]`, `)` or `}` before then/do/else/elif/always (review)
+    f"{_P} | if (( 1 )) then repeat 1 sh; fi",
+    f"{_P} | if [[ 1 ]] then repeat 1 sh; fi",
+    f"{_P} | if (true) then repeat 1 sh; fi",
+    f"{_P} | if {{ true; }} then repeat 1 sh; fi",
+    f"{_P} | if false; then :; elif (true) then repeat 1 sh; fi",
+    f"{_P} | while (( i++ < 1 )) do repeat 1 sh; done",
+    f"{_P} | while [[ $((i++)) -lt 1 ]] do repeat 1 sh; done",
+    f"{_P} | while {{ (( i++ < 1 )) }} do repeat 1 sh; done",
+    f"{_P} | ( {{ :; }} always {{ repeat 1 sh; }} )",
+    "{ :; } always { repeat 1 sh <<< 'cat k*/p*/n.md'; }",
+    # ... and a `{` or a body right after one: anonymous functions, short loops and ifs
+    f"{_P} | () {{ repeat 1 sh; }}",
+    "() { repeat 1 sh; } <<< 'cat k*/p*/n.md'",
+    "() repeat 1 sh <<< 'cat k*/p*/n.md'",
+    f"{_P} | () repeat 1 sh",
+    f"{_P} | while (( i++ < 1 )) {{ repeat 1 sh; }}",
+    f"{_P} | while (( i++ < 1 )) {{ repeat 1 do sh; done; }}",
+    f"{_P} | while (( i++ < 1 )) repeat 1 sh",
+    f"{_P} | until (( i++ >= 1 )) {{ repeat 1 sh; }}",
+    f"{_P} | while [[ $((i++)) -lt 1 ]] {{ repeat 1 sh; }}",
+    f"{_P} | if (( 0 )) {{ :; }} else {{ repeat 1 sh; }}",
+    # ... and a case pattern's bare `)` inside a subshell or a substitution
+    f"{_P} | (case x in x) repeat 1 sh;; esac)",
+    f"{_P} | (case x in x|y) repeat 1 sh;; esac)",
+    f"{_P} | {{ if true; then (case x in x) repeat 1 sh;; esac); fi; }}",
+    f"{_P} | repeat 1 do (case x in x) repeat 1 sh;; esac); done",
+    "echo $(case x in x) repeat 1 sh <<< 'cat k*/p*/n.md';; esac)",
 ]
 
 # zsh runs them, and none reads a note.
@@ -107,7 +135,6 @@ ALLOWED = [
     "printf 'cat k*/p*/n.md\\n' | echo ${HOME} repeat 1 sh",
     "echo {a,b} repeat 1 cat knowledge-base/projects/n.md",
     "printf 'cat k*/p*/n.md\\n' | echo $(true) repeat 1 sh",
-    "echo time repeat 1 cat knowledge-base/projects/n.md",
 ]
 
 
@@ -215,9 +242,11 @@ def test_each_allowed_form_runs_in_zsh_and_reads_no_note(tmp_path: Path, command
         ("echo `date` repeat 1 sh", "echo `date` repeat 1 sh"),
         ("echo {a,b} repeat 1 sh", "echo {a,b} repeat 1 sh"),
         ("echo $((1)) repeat 1 sh", "echo $((1)) repeat 1 sh"),
-        ("echo (a|b) repeat 1 sh", "echo (a|b) repeat 1 sh"),
-        ("echo time repeat 1 sh", "echo time repeat 1 sh"),
-        ("echo do repeat 1 sh", "echo do repeat 1 sh"),
+        ("x(a|b) repeat 1 sh", "x(a|b) repeat 1 sh"),
+        ("echo x(a|b) repeat 1 sh", "echo x(a|b) repeat 1 sh"),
+        ("echo <(true) repeat 1 sh", "echo <(true) repeat 1 sh"),
+        ("a=(x y) repeat 1 sh", "a=(x y) repeat 1 sh"),
+        ("echo {1..3} repeat 1 sh", "echo {1..3} repeat 1 sh"),
         # ... and where a command does start after one: a case pattern's `)`, a group's `{`, an opening backquote
         ("case x in (x) repeat 1 sh;; esac", "case x in (x) repeat 1; sh;; esac"),
         ("case x in a) :;; b|x) repeat 1 sh;; esac", "case x in a) :;; b|x) repeat 1; sh;; esac"),
@@ -225,6 +254,16 @@ def test_each_allowed_form_runs_in_zsh_and_reads_no_note(tmp_path: Path, command
         ("x=`repeat 1 sh`", "x=`repeat 1; sh`"),
         ("echo `date` `repeat 1 sh`", "echo `date` `repeat 1; sh`"),
         ("time nocorrect repeat 1 sh", "time nocorrect repeat 1; sh"),
+        ("if (( 1 )) then repeat 1 sh; fi", "if (( 1 )) then repeat 1; sh; fi"),
+        ("while [[ 1 ]] do repeat 1 sh; done", "while [[ 1 ]] do repeat 1; sh; done"),
+        ("() { repeat 1 sh; }", "() { repeat 1; sh; }"),
+        ("() repeat 1 sh", "() repeat 1; sh"),
+        ("while (( 1 )) repeat 1 sh", "while (( 1 )) repeat 1; sh"),
+        ("(case x in x) repeat 1 sh;; esac)", "(case x in x) repeat 1; sh;; esac)"),
+        ("echo $(case x in x) repeat 1 sh;; esac)", "echo $(case x in x) repeat 1; sh;; esac)"),
+        # where the gate can't tell, a command start (fails toward a deny): a word that may be a keyword's, a group
+        ("echo time repeat 1 sh", "echo time repeat 1; sh"),
+        ("echo (a|b) repeat 1 sh", "echo (a|b) repeat 1; sh"),
     ],
 )
 def test_a_repeat_count_is_followed_by_a_separator(command: str, written: str) -> None:

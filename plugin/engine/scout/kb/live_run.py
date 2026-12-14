@@ -1878,52 +1878,57 @@ def _zsh_numbers(command: str) -> str:
 
 
 # zsh's `repeat N` (:func:`_zsh_repeats`), and the words after which a command may start (`then repeat …`, `! repeat
-# …`, `time repeat …`) when they are where a command may start themselves. Not `in` (`for w in repeat 1 x` is a list
-# of words) nor `function` (`function repeat` names a function).
+# …`, `time repeat …`). Not `in` (`for w in repeat 1 x` is a list of words) nor `function` (`function repeat` names a
+# function).
 _REPEAT_WORD = re.compile(r"(?<![^\s;&|(){}`])repeat(?=[ \t])")
 _BEFORE_COMMAND = (_RESERVED - {"in", "function"}) | {"nocorrect", "always"}
 
 
 def _at_command(masked: str, end: int, inserted: set[int]) -> bool:
-    """Whether a command may start at ``end`` in ``masked`` (quoted text blanked): at the start, after an operator, a
-    line break, an opening `(` or backquote, a `{` that is itself where a command may start, a case pattern's `)`,
-    a separator :func:`_zsh_repeats` put after a count (``inserted``), or a word of :data:`_BEFORE_COMMAND` that is
-    itself where a command may start. A `)`, `}` or backquote that ends a word (`$(true)`, `${HOME}`, `{a,b}`,
-    `` `date` ``) is no separator: what follows is an argument."""
+    """Whether a command may start at ``end`` in ``masked`` (quoted text blanked). It fails toward yes: anywhere a
+    command may start, after an operator, a line break, a `(`, a `{`, a `)` or `}` (a subshell's, a group's, an
+    arithmetic command's, a case pattern's: `if (( 1 )) then`, `() { …; }`), a separator :func:`_zsh_repeats` put
+    after a count (``inserted``) or a word of :data:`_BEFORE_COMMAND`. Only the shapes that surely end an argument
+    say no: the `)` of a `$(…)`, `$((…))` or process substitution or of a glob glued to a word, the `}` of a
+    `${…}` or a brace list, a closing backquote, and any other word (`echo repeat 1 x`, `echo $(true) repeat 1 x`)."""
     before = masked[:end].rstrip(" \t")
     if not before or len(before) in inserted:
         return True
     last = before[-1]
-    if last in ";&|\n(":
-        return True
-    if last == "{":
-        return _at_command(masked, len(before) - 1, inserted)  # `{ repeat …`, not `${…`
     if last == "`":
         return len(re.findall(r"(?<!\\)`", before)) % 2 == 1  # the backquote that opens a command
     if last == ")":
-        return _closes_case_pattern(masked, len(before) - 1)
+        return not _ends_argument(masked, len(before) - 1, "(", ")", "$<>=")
     if last == "}":
-        return False  # a brace list's or an expansion's, or a group's (no command follows one but after `always`)
-    previous = re.split(r"[\s;&|(){}`]", before)[-1]
-    return previous in _BEFORE_COMMAND and _at_command(masked, len(before) - len(previous), inserted)
+        return not _ends_argument(masked, len(before) - 1, "{", "}", "$")
+    if last in ";&|\n({":
+        return not before.endswith("${")
+    return re.split(r"[\s;&|(){}`]", before)[-1] in _BEFORE_COMMAND
 
 
-def _closes_case_pattern(masked: str, k: int) -> bool:
-    """Whether the `)` at ``k`` in ``masked`` ends a case pattern (`x)`, `(x)`): it opens no `(` of its own, or its
-    `(` stands after `in` or a branch's `;;`, `;&` or `;|`. A substitution's, a subshell's or a glob's doesn't."""
+def _ends_argument(masked: str, k: int, opener: str, closer: str, marks: str) -> bool:
+    """Whether the ``closer`` at ``k`` in ``masked`` surely ends an argument, not a command: its ``opener`` is glued
+    to a word or to one of ``marks`` (`$(…)`, `<(…)`, `a=(…)`, `x(a|b)`, `${…}`), or, for a `}`, it closes a brace
+    list (`{a,b}`, `{1..3}`). A `)` inside a substitution that ends a case pattern (`$(case x in x) …`) doesn't, and
+    when the gate can't tell (`(case x in x) …`: a subshell's `(` or the pattern's), it doesn't either."""
     depth, j = 0, k - 1
     while j >= 0:
-        if masked[j] == ")":
+        if masked[j] == closer:
             depth += 1
-        elif masked[j] == "(":
+        elif masked[j] == opener:
             if depth == 0:
                 break
             depth -= 1
         j -= 1
     if j < 0:
+        return False  # a case pattern's `x)`, or a closer the gate can't pair
+    inner = masked[j + 1 : k]
+    if len(re.findall(r"(?<![\w-])case(?![\w-])", inner)) > len(re.findall(r"(?<![\w-])esac(?![\w-])", inner)):
+        return False  # `$(case x in x) …`: the pattern's `)`, inside the substitution
+    glued = j > 0 and (masked[j - 1] in marks or masked[j - 1].isalnum() or masked[j - 1] in "_./~*?-")
+    if glued:
         return True
-    before = masked[:j].rstrip(" \t\n")
-    return re.search(r"(?:(?<![\w-])in|;;|;&|;\|)$", before) is not None
+    return opener == "{" and re.fullmatch(r"[^\s;&|(){}`]*(?:,|\.\.)[^\s;&|(){}`]*", inner) is not None
 
 
 def _zsh_repeats(command: str) -> str:
