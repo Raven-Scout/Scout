@@ -191,9 +191,9 @@ def test_the_index_is_kb_through_a_glob_too(home: Path) -> None:
         "cat action-items/action-items-`date +%F`.md",
         # Forms scheduled runs use: a variable set earlier, read inside a substitution; a zoned date.
         'f=docs/a.md && echo "bytes: $(wc -c < $f)  lines: $(wc -l < $f)"',
-        'for f in docs/a.md scripts/a.md; do echo "$f $(grep -c x -- $f)"; done',
+        'for f in docs/a.md scripts/a.md; do echo "$f $(grep -c x $f)"; done',
         'for f in docs/*.md; do s=$(grep -m1 "^status:" "$f"); echo "$s $f"; done',
-        'F=docs/a.md; n=$(grep -n "^## " -- $F | cut -d: -f1); sed -n "$n,\\$p" $F',
+        'F=docs/a.md; n=$(grep -n "^## " $F | cut -d: -f1); sed -n "$n,\\$p" $F',
         'TODAY=$(TZ="$(scripts/run.sh)" date \'+%Y-%m-%d\'); ls -la "action-items/action-items-$TODAY.md"',
         "ls -la action-items/action-items-$(TZ=\"$(scripts/run.sh)\" date '+%Y-%m-%d').md",
         "sed -i '' 's/^import re$/import re/' scripts/a.md",

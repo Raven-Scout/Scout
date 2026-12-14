@@ -5098,13 +5098,230 @@ def _braces_safe(word: str) -> bool:
 
 
 def _loop_word(arg: str, skeleton: str, segment: str) -> bool:
-    """Whether ``arg`` is exactly a ``for`` loop's own variable, double-quoted (``"$f"``, ``"${f}"``), set by nothing
-    else in the command (:func:`_loop_only`), over words none of which can become an option."""
+    """Whether ``arg`` is exactly a ``for`` loop's own variable, set by nothing else in the command
+    (:func:`_loop_only`), over words none of which can become an option: double-quoted (``"$f"``, ``"${f}"``), or
+    unquoted when every value is a literal word with no space or glob character and the command never names IFS
+    (``for f in docs/a.md docs/b.md; do grep -c x $f; done``: nothing there splits or matches files)."""
     bare = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", arg)
-    if bare is None or skeleton != _ONE_WORD or f'"{arg}"' not in segment:
+    if bare is None:
         return False
     name = bare[1] or bare[2]
-    return _loop_only(name) and _loop_values_safe(_STATE["vars"].get(name) or ["$__scout_subst__"])
+    values = _STATE["vars"].get(name) or ["$__scout_subst__"]
+    if skeleton == arg:
+        named = re.search(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", "".join(_STATE["texts"]))
+        if named or any(re.search(r"[\s*?\[]", value) for value in values):
+            return False
+    elif skeleton != _ONE_WORD or f'"{arg}"' not in segment:
+        return False
+    return _loop_only(name) and _loop_values_safe(values)
+
+
+# A variable the command sets to a plain literal (review of #1036, round 9): `F=docs/a.md; grep -n x "$F"`. Judged
+# on the walk's words, never a regex over the text alone. The walk's own values (`_STATE["vars"]`) don't follow
+# control flow (an assignment in a subshell, an `if`, a loop, a function or a `bash -c` body counts as set), so they
+# aren't used.
+# Names the shell or a command sets on its own, without an assignment the gate reads.
+_LITERAL_IMPLICIT = frozenset(
+    ("OPTARG", "OPTIND", "REPLY", "reply", "MATCH", "MBEGIN", "MEND", "match", "mbegin", "mend", "BASH_REMATCH")
+    + ("_", "PWD", "OLDPWD", "IFS", "HOME", "argv", "MAPFILE", "COPROC", "CDPATH")
+)
+# Commands that set a variable they name, other than by `NAME=value`.
+_LITERAL_SETTERS = _STRICT_SETTERS | {
+    "read",
+    "getopts",
+    "vared",
+    "mapfile",
+    "readarray",
+    "declare",
+    "typeset",
+    "local",
+    "export",
+    "readonly",
+    "integer",
+    "float",
+    "private",
+    "for",
+    "foreach",
+    "select",
+    "let",
+    "zformat",
+    "strftime",
+    "getln",
+    "stat",
+    "compadd",
+    "zle",
+    "unset",
+}
+# Setters only with an option: `printf -v X`, `print -v X`, `set -A X`.
+_LITERAL_OPTION_SETTERS = {"printf": "v", "print": "v", "set": "A"}
+_LITERAL_DECLARERS = frozenset(("declare", "typeset", "local", "export", "readonly", "integer", "float", "private"))
+# Commands that run text the gate reads as a string, or change what later words mean: any one refuses all trust.
+_LITERAL_DYNAMIC = frozenset(
+    ("eval", "source", ".", "alias", "trap", "emulate", "fc", "r", "autoload", "zmodload", "enable", "disable")
+    + ("zstyle", "functions", "coproc", "nameref", "parallel")
+)
+# A shell anywhere in the command: its `-c` text sees the environment, not this shell's variables.
+_LITERAL_SHELLS = frozenset(
+    ("sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "ash", "rbash", "busybox", "toybox")
+)
+_LITERAL_PREFIXES = frozenset(("builtin", "command", "exec", "noglob", "nocorrect", "nohup", "time", "-"))
+_LITERAL_LEAD = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_LITERAL_NAMED = re.compile(r"(?<![$\w{])[A-Za-z_]\w*")
+
+
+def _literal_commands(text: str) -> list[tuple[int, int, str, str, list[str]]] | None:
+    """``text``'s simple commands as ``(start, depth, before, after, words)``: where the first word starts, how many
+    compound commands enclose it, the operators before and after it (``&&`` and ``||`` whole), and its words with
+    keywords, ``<``/``>`` and their targets left out. None when the nesting doesn't balance (`case`'s ``a)``)."""
+    out: list[tuple[int, int, str, str, list[str]]] = []
+    pieces = _shell_words(text)
+    depth, before, start, skip = 0, ";", 0, False
+    words: list[str] = []
+    i = 0
+    while i < len(pieces):
+        at, word = pieces[i]
+        i += 1
+        if word in ("<", ">"):
+            skip = True
+            continue
+        if skip:
+            skip = False
+            continue
+        if word in (";", "&", "|", "(", ")", "\n"):
+            if word in ("&", "|") and i < len(pieces) and pieces[i][1] == word:
+                word += word
+                i += 1
+            if words:
+                out.append((start, depth, before, word, words))
+                words = []
+            depth += (word == "(") - (word == ")")
+            before = word
+        elif not words and (word in _OPENERS or word in _CLOSERS or word in _COMPOUND_WORDS):
+            depth += (word in _OPENERS or word == "{") - (word in _CLOSERS or word == "}")
+            if word in ("for", "foreach", "select"):  # kept as a command: it sets the name after it
+                start, words = at, [word]
+        else:
+            if not words:
+                start = at
+            words.append(word)
+        if depth < 0:
+            return None
+    if words:
+        out.append((start, depth, before, "", words))
+    return out if depth == 0 else None
+
+
+def _literal_facts(texts: tuple[str, ...]) -> tuple[bool, frozenset[str], dict[str, list[tuple[int, str]]]]:
+    """What :func:`_literal_value` needs from the command's texts: whether anything refuses all trust, the names a
+    setter names, and each plain top-level assignment in the outermost text (its start and unquoted value)."""
+    from scout.kb import raw_read
+
+    named: set[str] = set()
+    plain: dict[str, list[tuple[int, str]]] = {}
+    if not texts or "${(P)" in "".join(texts):
+        return True, frozenset(), plain
+    for index, text in enumerate(texts):
+        commands = _literal_commands(text)
+        if commands is None:
+            return True, frozenset(), plain
+        for start, depth, before, after, words in commands:
+            unquoted = [raw_read._unquoted(word) for word in words]
+            if any(word.rsplit("/", 1)[-1] in _LITERAL_SHELLS for word in unquoted):
+                return True, frozenset(), plain
+            first = next((n for n, word in enumerate(words) if not _ASSIGN_WORD.match(word)), len(words))
+            while first < len(words) and unquoted[first] in _LITERAL_PREFIXES:
+                first += 1
+            if first == len(words):  # assignments alone: `F=docs/a.md`
+                for word in words:
+                    name, _, value = word.partition("=")
+                    if (
+                        index == 0
+                        and depth == 0
+                        and before in (";", "\n")
+                        and after in ("", ";", "\n", "&&", "||")
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                        and not re.search(r"[$`(\s]", value)
+                    ):
+                        plain.setdefault(name, []).append((start, raw_read._unquoted(value)))
+                continue
+            if re.search(r"[$`]", words[first]) or unquoted[first] in _LITERAL_DYNAMIC:
+                return True, frozenset(), plain  # `$z read X`, `"$(echo read)" X`, `eval …`
+            program, args, raw_args = unquoted[first], unquoted[first + 1 :], words[first + 1 :]
+            option = _LITERAL_OPTION_SETTERS.get(program)
+            if option is not None:
+                if not any(re.fullmatch(rf"[-+]\w*{option}\w*", arg) for arg in args):
+                    continue
+            elif program not in _LITERAL_SETTERS:
+                continue
+            if program in _LITERAL_DECLARERS:
+                if any(re.fullmatch(r"[-+]\w*n\w*", arg) for arg in args):
+                    return True, frozenset(), plain  # `declare -n R=X`: R names X
+                dynamic = any(re.search(r"[$`]", raw.partition("=")[0]) for raw in raw_args)
+            else:
+                dynamic = any(re.search(r"[$`]", raw) for raw in raw_args)
+            if dynamic:
+                return True, frozenset(), plain  # `read "$v"`, `printf -v "$n"`, `declare "$n=…"`
+            # an option is read from its third character on: `printf -vX` names X, `set -A` nothing
+            named.update(
+                m[0]
+                for arg in args
+                for m in _LITERAL_NAMED.finditer(arg[2:] if arg[:1] in "-+" else arg.partition("=")[0] or arg)
+            )
+            named.update(m[0] for arg in args if program in ("let", "zparseopts") for m in _LITERAL_NAMED.finditer(arg))
+    return False, frozenset(named), plain
+
+
+def _literal_value(name: str, segment: str) -> bool:
+    """Whether every value the variable ``name`` can hold where ``segment`` runs is a plain literal no word can turn
+    into an option: each assignment to it is ``NAME=literal`` (quotes removed, no expansion, no whitespace, passing
+    :func:`_starts_plain`), on its own at the top of the command after ``;`` or a newline (never in a subshell, a
+    loop, a function, an ``if`` or after ``&&``), the first before ``segment``; no command sets it another way (a
+    setter that names it, ``(( X = … ))``, ``${X:=…}``, ``X+=``, ``X[…]=``, ``${(P)…}``); no command is dynamic
+    (``$z``, ``eval``, ``source``, ``alias``, a shell's ``-c``); and the shell never sets it itself (``OPTARG``,
+    ``REPLY``, ``MATCH``, ``PWD``, ``IFS``, ``HOME``, a protected name)."""
+    texts = tuple(_STATE["texts"])
+    if name in _LITERAL_IMPLICIT or name in _INPUT_NAMES or _PROTECTED_WHOLE.fullmatch(name):
+        return False
+    if _SHELL_READ_NAME.fullmatch(name) or re.search(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", "".join(texts)):
+        return False
+    blocked, named, plain = _literal_facts(texts)
+    assignments = plain.get(name, [])
+    if blocked or name in named or not assignments:
+        return False
+    if any(value.startswith("-") or not _starts_plain(value) for _, value in assignments):  # no space: see above
+        return False
+    # Every other spelling of an assignment to it, quotes left in or taken out: `(( X = -1 ))`, `${X:=…}`, `X+=1`.
+    sets = re.compile(
+        rf"(?<![A-Za-z0-9_$]){name}(?:\[[^\]]*\])?\s*(?:\*\*|<<|>>|::|[-+*/%&|^:?])?=(?!=)"
+        rf"|(?<![A-Za-z0-9_${{]){name}\s*(?:\+\+|--)|(?:\+\+|--)\s*{name}(?![A-Za-z0-9_])"
+    )
+    starts = {at for at, _ in assignments}
+    stripped = [re.sub(r"[\"'\\]", "", text) for text in texts]
+    if any(m.start() not in starts for m in sets.finditer(texts[0])) or any(sets.search(t) for t in texts[1:]):
+        return False
+    if len(sets.findall(stripped[0])) != len(assignments) or any(sets.search(t) for t in stripped[1:]):
+        return False
+    use = texts[0].find(segment) if segment else -1
+    return use > min(starts)
+
+
+def _literal_word(arg: str, skeleton: str, segment: str) -> bool:
+    """Whether ``arg`` starts with a variable :func:`_literal_value` trusts and nothing after it can make the word an
+    option: ``"$F"``, ``$F``, ``"$D/a.md"``, ``"$D"/a.md``, ``${D}/a.md``. After the name comes nothing, ``/`` or
+    ``.`` (never zsh's ``:s/…/`` modifiers or a ``[…]`` subscript), and when unquoted no further expansion."""
+    lead = _LITERAL_LEAD.match(arg)
+    if lead is None:
+        return False
+    rest = arg[lead.end() :]
+    if rest[:1] not in ("", "/", "."):
+        return False
+    if skeleton.startswith(_ONE_WORD):
+        after = skeleton[1:]
+    elif skeleton.startswith(lead[0]) and not re.search(r"[$`{]", rest):
+        after = skeleton[lead.end() :]
+    else:
+        return False
+    return _starts_plain("t" + after) and _literal_value(lead[1] or lead[2], segment)
 
 
 def _unfollowed_word(words: list[str], segment: str) -> str | None:
@@ -5153,7 +5370,8 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
         if re.match(r"~(?:/|$)", skeleton) and not home_named:
             skeleton = "/" + skeleton[1:]  # `~/repo`: the home directory the run started with, an absolute path
         if not _starts_plain(skeleton) and not _loop_word(arg, skeleton, segment):
-            return arg
+            if not _literal_word(arg, skeleton, segment):
+                return arg
     return None
 
 

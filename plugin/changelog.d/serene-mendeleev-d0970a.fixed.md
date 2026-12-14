@@ -14,10 +14,14 @@
   variables. Every argument before `--` must be a plain word: quoted text, a literal option (judged as it is),
   or a word whose expansion can't start with `-` (`docs/*.md`, `"docs/$X"`, `docs/{a,b}.md`). A variable,
   a command's output, `~`, a bare glob (`*.md`), a brace list or class that may start with `-` (`{--pre=bash,x}`,
-  zsh's `{-}`) or an extended or ksh glob that may (`^x`, `a#`, `!(a)`) is refused, whatever the command set it
-  to, and the message says to pass `--` before such files (`rg x -- "$X"`). A pattern option's value
-  (`rg -e "$p"`) and a loop's own variable over a folder's glob, double-quoted and set by nothing else in the
-  command (`for f in docs/*.md; do grep x "$f"; done`), stay allowed. It refuses words xargs or parallel add,
+  zsh's `{-}`) or an extended or ksh glob that may (`^x`, `a#`, `!(a)`) is refused, and the message says to
+  pass `--` before such files (`rg x -- "$X"`). A variable stays allowed (`F=docs/a.md; grep -n x "$F"`,
+  `"$D/a.md"`) when each assignment to it is a plain literal on its own at the top of the command, nothing else
+  in it can set the variable (a setter naming it, `(( X = … ))`, `${X:=…}`, `eval`, `source`, a command word
+  built as it runs, a shell's `-c`) and the shell never sets it itself (`OPTARG`, `REPLY`, `MATCH`, `IFS`,
+  `HOME`). A pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the
+  command, also stay allowed: double-quoted over a folder's glob (`for f in docs/*.md; do grep x "$f"; done`),
+  or unquoted over literal words. It refuses words xargs or parallel add,
   unless they land past a `--` (`xargs rg PATTERN --`), and counts ripgrep's `--no-config` only as an option.
   Both run gates now read Homebrew's `genv`, `gnice`, `gnohup`, `gtimeout`, `gstdbuf`, `gxargs` and `gtime` as
   the prefixes they are, and `busybox` or `toybox` before an applet as that applet. A plain decompressor (`--pre zcat`), a plain pager (`cat`,

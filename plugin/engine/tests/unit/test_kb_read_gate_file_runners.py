@@ -339,13 +339,51 @@ MUST_DENY = [
     "X='-n -i'; rg $X x docs",
     "X='-n -i'; for f in a b; do rg $X x docs; done",
     'OLDIFS=$IFS; IFS=,; X=docs; IFS=$OLDIFS; rg x "$X"',
-    "X=docs; rg x $X",
     'rg x "$HOME/docs"',
-    "for o in -n -i; do rg $o x docs; done",
+    "for f in docs/a.md --pre=bash; do rg x $f; done",
     "rg x {-}",
     'X=docs/a.md; declare -r X; rg x "$X"',
-    'X=docs; zparseopts -D -E -v=verbose; rg x "$X"',
-    'X=docs; rg x "${X}"',
+    # review round 9: a variable is trusted only when each assignment is `NAME=literal` on its own at the top of the
+    # command, nothing else can set it and nothing in the command is dynamic
+    'cd docs && X=a.md; rg x "$X"',
+    "X=docs; bash -c 'rg x \"$X\"'",
+    'if true; then X=docs; fi; rg x "$X"',
+    'for i in 1; do X=docs; done; rg x "$X"',
+    '(X=docs); rg x "$X"',
+    'X=docs | true; rg x "$X"',
+    'true || X=docs; rg x "$X"',
+    'rg x "$X"; X=docs',
+    'X=docs; f() { X=-x; }; f; rg x "$X"',
+    'X=docs; echo $(X=-x); rg x "$X"',
+    'X=docs; case a in a) X=-x;; esac; rg x "$X"',
+    'X=docs; (( X = -1 )); rg x "$X"',
+    'X=docs; (( "X"=-1 )); rg x "$X"',
+    'X=docs; (( X-- )); rg x "$X"',
+    'X=docs; (( --X )); rg x "$X"',
+    'X=docs; let X++; rg x "$X"',
+    'X=docs; let "X"=1; rg x "$X"',
+    'X=docs; : ${X:=-x}; rg x "$X"',
+    'X=docs; X+=1; rg x "$X"',
+    'X=docs; X[0]=-x; rg x "$X"',
+    'X=docs; read X; rg x "$X"',
+    "X=docs; zpar''seopts -D -E -pre:=X; rg x \"$X\"",
+    'X=docs; z=read; $z X; rg x "$X"',
+    'X=docs; declare -n R=X; R=--pre=bash; rg x "$X"',
+    'X=docs; printf -v X %s -x; rg x "$X"',
+    'X=docs; for X in -x; do :; done; rg x "$X"',
+    'X=docs; eval "X=-x"; rg x "$X"',
+    'X=docs; source ./e; rg x "$X"',
+    "X=docs; alias rg='rg --pre=bash'; rg x \"$X\"",
+    'X=docs X=-x; rg x "$X"',
+    'X=-x; X=docs; rg x "$X"',
+    "X='a -x'; rg x $X",
+    "X=docs; IFS=o; rg x $X",
+    'OPTARG=docs; rg x "$OPTARG"',
+    'X=docs; rg x "$X:s/d/-/"',
+    'X=docs; rg x "$X[1]"',
+    "X=docs; rg x $X{-a,b}",
+    "for f in docs/*.md; do rg x $f; done",
+    "for f in docs/a.md docs/b.md; do IFS=/; rg x $f; done",
     # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
     "setopt brace$(echo ccl); rg {-}-pre=bash x docs",
     "x=ccl; setopt brace$x; rg {-}-pre=bash x docs",
@@ -521,6 +559,24 @@ MUST_PASS = [
     "X=docs; rg x -- $X",
     'rg -n -i x -- "$HOME/docs"',
     'rg -e "$P" -e -x docs',
+    # review round 9: a variable set to a plain literal, nothing else setting it
+    'X=docs; rg x "$X"',
+    'X=docs; rg x "${X}"',
+    "X=docs; rg x $X",
+    "X='docs'; rg x \"$X\"",
+    'X=docs; zparseopts -D -E -v=verbose; rg x "$X"',
+    'D=docs; rg x "$D/a.md"',
+    'D=docs; rg x "$D"/a.md',
+    "D=docs; rg x $D/a.md",
+    'X=docs; for i in a b; do rg x "$X"; done',
+    'X=docs; rg x "$X" -- a.md',
+    'F=docs/a.md && grep x "$F"',
+    'F=docs/a.md; n="$(grep -c x "$F")"; echo $n',
+    'F=docs/a.md; L=$(grep -n x $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
+    'F=docs/a.md\ngrep -n x "$F" | head -3',
+    "for f in docs/a.md docs/b.md; do grep -c x $f; done",
+    "for f in docs/a.md -n; do rg x $f; done",
+    "for o in -n -i; do rg $o x docs; done",
     "rg -n TODO ~/repo/src",
     'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
     'rg --regexp="$P" docs',
@@ -677,6 +733,45 @@ def test_a_segment_whose_readings_split_apart_maps_no_word(monkeypatch: pytest.M
     calls = iter([["rg", "a"], ["rg", "a", "b"]])
     monkeypatch.setattr(live_run, "_tokens", lambda _text: next(calls))
     assert live_run._skeletons("rg 'x' docs") == {}
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ('X=docs; read "$v"',),  # a setter whose name is built
+        ('X=docs; printf -v "$n" %s x',),
+        ('X=docs; declare "$n=x"',),
+        ("X=docs; declare -n R=X",),  # a nameref: R names X
+        ('X=docs; "$(echo read)" X',),  # a command word built as it runs
+        ("X=docs; eval :",),
+        ("X=docs; env bash -c :",),  # a shell's text sees the environment
+        ("X=docs; x=X; : ${(P)x}",),
+        ("X=docs; case a in a) :;; esac",),  # nesting that doesn't balance
+        ("X=docs; done",),
+        (),
+    ],
+)
+def test_a_command_that_may_set_any_variable_trusts_none(texts: tuple[str, ...]) -> None:
+    # Review round 9: these refuse every variable's literal value, whatever it names.
+    from scout.kb import live_run
+
+    assert live_run._literal_facts(texts)[0]
+
+
+def test_literal_facts_name_what_setters_name_and_keep_only_plain_top_level_assignments() -> None:
+    from scout.kb import live_run
+
+    blocked, named, plain = live_run._literal_facts(
+        ("A=docs; B=$x; cd d && C=e; D='a b'; set -A E x; set -e; printf %s F; read -r G < \"$H\"; command local J=1",)
+    )
+    assert not blocked
+    assert {"E", "G", "J"} <= named and not named & {"A", "F", "H"}
+    assert plain == {"A": [(0, "docs")]}  # B expands, C runs only if cd does, D holds a space
+    assert not live_run._literal_word("$A[1]", "$A[1]", "rg x $A[1]")
+    assert not live_run._literal_word("$A:h", "\ue010:h", 'rg x "$A:h"')
+    assert not live_run._literal_word("$(a)", "\ue010", 'rg x "$(a)"')
+    assert not live_run._literal_word("$A/{a,b}", "$A/{a,b}", "rg x $A/{a,b}")  # bash's braces come first
+    assert not live_run._loop_word("$f", "q", "rg x $f")  # neither the bare word nor one quoted expansion
 
 
 def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:

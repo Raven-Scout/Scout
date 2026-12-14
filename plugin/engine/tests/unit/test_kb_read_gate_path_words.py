@@ -349,11 +349,11 @@ ALLOWED = [
     "for i in $(seq 1 3); do echo $((i * 2)); done; ls",
     'read x; n=$((n+1)); grep -c -e "$x" notes.txt',  # a read word is a pattern only after -e
     # `grep -n … | cut -d: -f1` prints line numbers (the #879 replay's midday runs), single and doubled
-    "F=action-items/today.md; L=$(grep -n 'Waiting' -- $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; ls",
-    "F=action-items/today.md; L=$(grep -n 'Waiting' -- $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; "
-    "M=$(grep -n 'Done' -- $F | cut -d: -f1); sed -n \"${M},$((M+10))p\" $F; ls",
-    "F=action-items/today.md; L=$(grep -n 'Waiting' -- $F | cut -d: -f1 | head -1); sed -n \"${L},$((L+20))p\" $F; ls",
-    "F=action-items/today.md; L=$(grep -n 'Waiting' -- $F | cut -d ':' -f 1 | tail -n 1); echo $((L+3)); ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; "
+    "M=$(grep -n 'Done' $F | cut -d: -f1); sed -n \"${M},$((M+10))p\" $F; ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1 | head -1); sed -n \"${L},$((L+20))p\" $F; ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d ':' -f 1 | tail -n 1); echo $((L+3)); ls",
     "L=$(grep -in Waiting notes.txt | awk -F: '{print $1}' | sort -n | uniq | head -1); echo $((L+3)); ls",
     "L=$(grep -n -i -e Waiting notes.txt | head -3 | cut -d: -f1 | tail -n 1); echo $((L+3)); ls",
     "L=$(grep -n -m 1 --color=never Waiting < notes.txt | cut -d: -f1); echo $((L+3)); ls",
@@ -363,7 +363,7 @@ ALLOWED = [
     "(( $(date +%s) - 5 )); ls",
     "(( $# > 0 )) && ls",
     # round 6: a quoted `"$F"` set once to a literal word, and a function that redefines no producer
-    'F=action-items/today.md; L=$(grep -n \'Waiting\' -- "$F" | cut -d: -f1); sed -n "${L},$((L+20))p" "$F"; ls',
+    'F=action-items/today.md; L=$(grep -n \'Waiting\' "$F" | cut -d: -f1); sed -n "${L},$((L+20))p" "$F"; ls',
     "show() { echo hi; }; n=$(wc -l < notes.txt); (( n > 1 )) && show; ls",
 ]
 
