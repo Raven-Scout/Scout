@@ -672,18 +672,25 @@ def installed_old_plugins(env: Mapping[str, str] | None = None) -> tuple[str, ..
     """Installed Scout Claude Code plugins older than layout v2 (precondition 6).
 
     A plugin is layout-v2-aware when its engine ships ``scout/layout.py``. The release number isn't known at
-    code time, and a file check needs none. Missing or unreadable registry: none.
+    code time, and a file check needs none. No registry file: no plugin is installed, so none. A registry that
+    exists but can't be read or isn't JSON fails closed (review of 2026-12-11): an old plugin can't be ruled out.
+    One without a ``plugins`` mapping is a format this engine doesn't know, with no Scout entry it can find: none.
     """
     from scout.agent_runtimes.gate_probe import claude_config_dir
 
     cfg = claude_config_dir(env)
+    path = cfg / "plugins" / "installed_plugins.json"
     try:
-        registry = json.loads((cfg / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
-        plugins = registry["plugins"]
-    except (OSError, ValueError, KeyError, TypeError):
+        registry = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ()
+    except (OSError, ValueError):
+        return ("an unreadable installed_plugins.json",)
+    plugins = registry.get("plugins") if isinstance(registry, dict) else None
+    if not isinstance(plugins, dict):
         return ()
     old: list[str] = []
-    for name, entries in plugins.items() if isinstance(plugins, dict) else ():
+    for name, entries in plugins.items():
         if not str(name).startswith("scout@"):
             continue
         for entry in entries if isinstance(entries, list) else [entries]:
@@ -706,11 +713,15 @@ def live_facts(vault: Path, plan_: Plan, *, holder: int | None, env: Mapping[str
     except Exception:  # noqa: BLE001 - without a process table a waiting run can't be ruled out: fail closed
         queued = -1
     conflicts = []
-    for m in plan_.moves:
-        if m.tracked and m.src.endswith((".md", ".sh", ".py", ".yaml")):
-            with contextlib.suppress(OSError, UnicodeDecodeError):
-                if _CONFLICT_RE.search((vault / m.src).read_text(encoding="utf-8")):
-                    conflicts.append(m.src)
+    # Every tracked text file the move may rewrite and commit, moved or not (review of 2026-12-11): a conflicted
+    # note that stays put would otherwise go into the checkpoint, then get rewritten.
+    candidates = sorted(_tracked(vault)) if _is_repo(vault) else [m.src for m in plan_.moves if m.tracked]
+    for rel in candidates:
+        if not rel.endswith((".md", ".sh", ".py", ".yaml", ".yml")) or rel.startswith("action-items/archive/"):
+            continue
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            if _CONFLICT_RE.search((vault / rel).read_text(encoding="utf-8")):
+                conflicts.append(rel)
     return LiveFacts(
         queued_runners=queued,
         git_problem=_git_problem(vault),
@@ -738,7 +749,8 @@ def check_preconditions(vault: Path, plan_: Plan, live: LiveFacts) -> str | None
         )
     if live.conflict_files:
         return (
-            f"{count(len(live.conflict_files), 'file')} to move hold conflict markers (first: {live.conflict_files[0]})"
+            f"{count(len(live.conflict_files), 'file')} the move would commit "
+            f"{'holds' if len(live.conflict_files) == 1 else 'hold'} conflict markers (first: {live.conflict_files[0]})"
         )
     if live.old_plugins:
         return f"the installed Claude Code plugin is older than layout v2 ({live.old_plugins[0]}); update it first"
@@ -969,6 +981,7 @@ def merge_registries(
     newest_side: Mapping[str, str],
     header: str,
     matches: Mapping[str, str] | None = None,
+    losers: dict[str, list[str]] | None = None,
 ) -> tuple[str, list[str], dict[str, list[str]]]:
     """(registry text, clashing slugs, slug -> labelled extra cells for the home file) from (side, text) pairs.
 
@@ -1049,6 +1062,8 @@ def merge_registries(
             keep(key, cells, table, skip, None)
             for n, (side, other, t) in enumerate(entries):
                 if n != w:
+                    if losers is not None and _SIDE_PATHS.get(side, side) not in losers.setdefault(key, []):
+                        losers[key].append(_SIDE_PATHS.get(side, side))
                     keep(
                         key,
                         other,
@@ -1244,10 +1259,11 @@ def _checkpoint(vault: Path) -> str | None:
     return _commit(vault, CHECKPOINT, hooks=True)
 
 
-def _gitignore_rewrite(text: str, refs: Sequence[Ref], links: Sequence[str]) -> str:
-    """Patterns that start with a moved folder rewritten in place (``drop/*`` to ``inbox/drop/*``), and the
-    compatibility links ignored (``/scripts``: no trailing slash, a symlink is not a directory)."""
-    dirs = sorted((r for r in refs if r.is_dir and "{space}" not in r.new), key=lambda r: -len(r.old))
+def _gitignore_rewrite(text: str, refs: Sequence[Ref], links: Sequence[str], spaces: Sequence[str] = ()) -> str:
+    """Patterns that start with a moved folder rewritten in place (``drop/*`` to ``inbox/drop/*``; a per-space
+    folder's pattern to one line per space, review of 2026-12-11), and the compatibility links ignored
+    (``/scripts``: no trailing slash, a symlink is not a directory)."""
+    dirs = sorted((r for r in refs if r.is_dir and ("{space}" not in r.new or spaces)), key=lambda r: -len(r.old))
     out = []
     for line in text.split("\n"):
         s = line.rstrip()
@@ -1258,11 +1274,13 @@ def _gitignore_rewrite(text: str, refs: Sequence[Ref], links: Sequence[str]) -> 
         body = s[1:] if neg else s
         lead = "/" if body.startswith("/") else ""
         body = body[len(lead) :]
+        bodies = [body]
         for r in dirs:
             if body == r.old or body.startswith(r.old + "/") or body == r.old + "/":
-                body = r.new + body[len(r.old) :]
+                news = [r.new.replace("{space}", sp) for sp in spaces] if "{space}" in r.new else [r.new]
+                bodies = [n + body[len(r.old) :] for n in news]
                 break
-        out.append(("!" if neg else "") + lead + body)
+        out.extend(("!" if neg else "") + lead + b for b in bodies)
     text = "\n".join(out)
     present = {ln.strip() for ln in text.split("\n")}
     add = [f"/{x}" for x in links if f"/{x}" not in present]
@@ -1361,6 +1379,65 @@ def _brain_snapshot_matches(vault: Path) -> dict[str, bool]:
     return out
 
 
+_SCRIPT_DIRS = ("scout/scripts/", "scout/runners/", "scout/hooks/")
+
+
+def _new_path(plan_: Plan, rel: str, mapping: Mapping[str, str]) -> str:
+    """Where the v1 path ``rel`` is after the move: its own move, else the moved folder it sits in."""
+    if rel in mapping:
+        return mapping[rel]
+    for r in sorted((r for r in plan_.refs if r.is_dir), key=lambda r: -len(r.old)):
+        if rel == r.old or rel.startswith(r.old + "/"):
+            return r.new.replace("{space}", plan_.default_space) + rel[len(r.old) :]
+    return rel
+
+
+def _repoint_links(vault: Path, plan_: Plan) -> list[str]:
+    """Re-point each moved relative symlink so it reaches the same file (at that file's new path when it moved
+    too). Absolute links and links that already resolve the same are left. Returns the links changed."""
+    mapping = {m.src: m.dst for m in plan_.moves}
+    changed = []
+    for m in plan_.moves:
+        link = vault / m.dst
+        if not link.is_symlink():
+            continue
+        target = os.readlink(link)
+        if os.path.isabs(target):
+            continue
+        old_abs = os.path.normpath(os.path.join(vault, os.path.dirname(m.src), target))
+        rel = os.path.relpath(old_abs, vault)
+        new_abs = old_abs if rel.startswith("..") else str(vault / _new_path(plan_, rel, mapping))
+        new_target = os.path.relpath(new_abs, link.parent)
+        if new_target == target:
+            continue
+        tmp = link.with_name(link.name + ".layout-v2-tmp")
+        tmp.unlink(missing_ok=True)
+        os.symlink(new_target, tmp)
+        os.replace(tmp, link)
+        changed.append(m.dst)
+    return changed
+
+
+def _rewrite_kind(live: str) -> str:
+    """The kind :func:`rewrite_targets` gives a live file, so a merge base gets the same rewrite as its file."""
+    if live.startswith("scout/brain/"):
+        return "brain"
+    if live.startswith(_SCRIPT_DIRS):
+        return "script"
+    return "note"
+
+
+def _state_live_path(vault: Path, state_rel: str) -> str:
+    """The live vault path a merge base or parked drift copy stands for."""
+    from scout.scripts import vault_drift
+
+    for base in (vault_drift.SNAPSHOT_DIR, vault_drift.LEGACY_SNAPSHOT_DIR, vault_drift.DRIFT_DIR):
+        prefix = str(base).rstrip("/") + "/"
+        if state_rel.startswith(prefix):
+            return state_rel[len(prefix) :]
+    return state_rel
+
+
 def _rekey_state(vault: Path, plan_: Plan, *, apply_rewrite: Any) -> list[str]:
     """Move merge bases and parked drift copies with their file, rewritten like it (§4.8, row 23). Returns paths."""
     from scout.scripts import vault_drift
@@ -1399,7 +1476,7 @@ def _rekey_state(vault: Path, plan_: Plan, *, apply_rewrite: Any) -> list[str]:
         p = vault / rel
         text = _is_text_file(p)
         if text is not None:
-            kind = "brain" if "/scout/brain/" in f"/{rel}" else "script" if "/scout/" in f"/{rel}" else "note"
+            kind = _rewrite_kind(_state_live_path(vault, rel))
             new = apply_rewrite(text, kind)
             if new != text:
                 safe_write.atomic_write_text(p, new)
@@ -1487,12 +1564,67 @@ def _force_private(path: Path) -> None:
     safe_write.atomic_write_text(path, new)
 
 
-def parity_problem(vault: Path, plan_: Plan) -> str | None:
-    """Why the move would make a note less private, or None (§4.5 step 10, checked before anything is written).
+def _known_paths(plan_: Plan) -> set[str]:
+    """Every v1 file the move takes, and each folder above one: what a bare path in note prose must name to be
+    rewritten (review of 2026-12-11, finding 2)."""
+    out: set[str] = set()
+    for mv in plan_.moves:
+        parts = mv.src.split("/")
+        out.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    return out
 
-    Each moved note is labelled at its new path under the policy the move leaves behind (the rewritten config,
-    plus the space registry it writes); a split's role note keeps a private origin's label (split_note). The
-    reason names folders and counts, never a note.
+
+def _private_keys(plan_: Plan) -> list[str]:
+    return [s.key for s in plan_.spaces if s.visibility == "private"]
+
+
+def config_after(vault: Path, plan_: Plan, text: str) -> str:
+    """The vault's config text as the move leaves it: rewritten, plus the space registry it writes."""
+    keys = [s.key for s in plan_.spaces]
+    after = rewrite(
+        text,
+        plan_.refs,
+        kind="config",
+        space=plan_.default_space,
+        spaces=keys,
+        private_spaces=_private_keys(plan_),
+        roles=True,
+    )
+    if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
+        after = (after if after.endswith("\n") or not after else after + "\n") + scout_config.render_spaces_yaml(
+            plan_.spaces
+        )
+    return after
+
+
+def loosened(before: Any, after: Any, *, keep_visibility: bool = False) -> list[str]:
+    """What ``after`` lets through that ``before`` didn't: ``visibility``, ``local_only``, ``ceiling``,
+    ``federation`` (review of 2026-12-11, finding 1). ``keep_visibility``: the move writes the visibility itself."""
+    from scout.kb import privacy
+
+    out = []
+    if not keep_visibility and before.visibility == "private" and after.visibility != "private":
+        out.append("visibility")
+    if before.local_only and not after.local_only:
+        out.append("local_only")
+    if privacy._level(after.ceiling) > privacy._level(before.ceiling):
+        out.append("ceiling")
+    b_scope, a_scope = before.federation_scope, after.federation_scope
+    if privacy._narrower_scope(b_scope, a_scope) != a_scope and not (
+        isinstance(a_scope, tuple) and isinstance(b_scope, tuple) and set(a_scope) <= set(b_scope)
+    ):
+        out.append("federation")
+    return out
+
+
+def parity_problem(vault: Path, plan_: Plan) -> str | None:
+    """Why the move would loosen a label, or None (§4.5 step 10, checked before anything is written).
+
+    Every knowledge-base note and every moved file is labelled before the move at its old path and after it at
+    its new one, under the policy the move leaves behind (the rewritten config plus the space registry it
+    writes). Any loosening defers: a private note that would read normal, a local-only file that would sync, a
+    folder ceiling or federation scope that would widen. A split's role and identity note keep a private
+    origin's visibility (split_note writes it). The reason names folders and counts, never a note.
     """
     from scout.kb import privacy
 
@@ -1503,34 +1635,42 @@ def parity_problem(vault: Path, plan_: Plan) -> str | None:
         text = config.read_text(encoding="utf-8") if config.exists() else ""
     except (OSError, UnicodeDecodeError):
         return None  # the policy can't be read now either: the move's own parity check stays the guard
-    keys = [s.key for s in plan_.spaces]
-    after = rewrite(text, plan_.refs, kind="config", space=plan_.default_space, spaces=keys)
-    if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
-        after = (after if after.endswith("\n") or not after else after + "\n") + scout_config.render_spaces_yaml(
-            plan_.spaces
-        )
     before_policy = privacy.load_policy(vault)
-    after_policy = privacy.policy_from_config_text(after)
-    split_roles = {s.origin for s in plan_.splits if s.private_origin}
-    worse: dict[str, int] = {}
-    for m in plan_.moves:
-        if not m.src.endswith(".md") or m.src in split_roles:
-            continue
+    after_policy = privacy.policy_from_config_text(config_after(vault, plan_, text))
+    moved = {m.src: m.dst for m in plan_.moves}
+    splits = {s.origin: s for s in plan_.splits}
+    pairs: list[tuple[str, str, bool]] = []  # (before path, after path, the move writes its visibility)
+    for src, dst in moved.items():
+        sp = splits.get(src)
+        pairs.append((src, dst, bool(sp and sp.private_origin)))
+        if sp is not None and sp.identity != sp.origin:
+            pairs.append((src, sp.identity, sp.private_origin))
+    for rel in sorted(_walk(vault, [KB])):
+        if rel.endswith(".md") and rel not in moved and rel not in plan_.removes:
+            pairs.append((rel, rel, False))
+    worse: dict[tuple[str, str], int] = {}
+    for src, dst, keep_vis in pairs:
         try:
-            head, unreadable = privacy.read_head(vault / m.src)
+            head, unreadable = privacy.read_head(vault / src)
         except OSError:
             continue
-        if privacy.classify(m.src, head, before_policy, unreadable=unreadable).visibility != "private":
-            continue
-        if privacy.classify(m.dst, head, after_policy, unreadable=unreadable).visibility == "normal":
-            folder = "/".join(m.dst.split("/")[:2])
-            worse[folder] = worse.get(folder, 0) + 1
+        before = privacy.classify(src, head, before_policy, unreadable=unreadable)
+        after = privacy.classify(dst, head, after_policy, unreadable=unreadable)
+        for what in loosened(before, after, keep_visibility=keep_vis):
+            folder = "/".join(dst.split("/")[:2]) if "/" in dst else dst
+            worse[(folder, what)] = worse.get((folder, what), 0) + 1
     if not worse:
         return None
-    where = ", ".join(f"{count(n, 'note')} in {f}/" for f, n in sorted(worse.items()))
+    words = {
+        "visibility": "less private",
+        "local_only": "no longer local-only",
+        "ceiling": "a wider ceiling",
+        "federation": "a wider federation scope",
+    }
+    where = ", ".join(f"{count(n, 'file')} in {f}/ ({words[w]})" for (f, w), n in sorted(worse.items()))
     return (
-        f"the move would make notes less private ({where}); register that space with `visibility: private` in "
-        "spaces:, or mark the notes `visibility: private`, then run this again"
+        f"the move would loosen privacy labels: {where}; register the space with `visibility: private` in "
+        "spaces:, or label the notes in their frontmatter, or adjust the privacy: overlay, then run this again"
     )
 
 
@@ -1551,14 +1691,14 @@ class ApplyResult:
     commit2: str = ""
     report_rel: str = ""
     more_private: list[str] = field(default_factory=list)
-    unresolved: list[str] = field(default_factory=list)
+    registry_clashes: list[str] = field(default_factory=list)
     config_left: list[str] = field(default_factory=list)
     scripts_to_check: list[str] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
     checkpoint: str | None = None
-    lint_leftovers: int = 0
     created_homes: list[str] = field(default_factory=list)
     made_private: list[str] = field(default_factory=list)  # parity kept by a `visibility: private` line
+    root_v1_refs: list[str] = field(default_factory=list)  # unknown root files naming an old entry point
     edited_homes: list[str] = field(default_factory=list)  # meeting home files given the old registry's cells
 
 
@@ -1606,7 +1746,10 @@ def apply(vault: Path, plan_: Plan, *, plugin_root: Path | None = None, today: s
                     safe_write.atomic_write_bytes(d, f.read_bytes())
         pre_dir.mkdir(parents=True, exist_ok=True)
         safe_write.atomic_write_text(
-            pre_dir / "labels.json", json.dumps(_labels(vault, [m.src for m in plan_.moves if m.src.endswith(".md")]))
+            pre_dir / "labels.json",
+            json.dumps(
+                _labels(vault, [p for p in [*(m.src for m in plan_.moves), *plan_.removes] if p.endswith(".md")])
+            ),
         )
         # The registry text the merge needs, before its file goes in commit 1.
         for i, src in enumerate(plan_.registry_sources):
@@ -1618,7 +1761,9 @@ def apply(vault: Path, plan_: Plan, *, plugin_root: Path | None = None, today: s
         old_gi = gi.read_text(encoding="utf-8") if gi.exists() else ""
         # What recovery puts back: the file as it was on disk (tracked or not), or nothing.
         safe_write.atomic_write_text(pre_dir / "gitignore.json", json.dumps({"text": old_gi if gi.exists() else None}))
-        new_gi = _gitignore_rewrite(old_gi, plan_.refs, [a for a, _ in plan_.compat_links])
+        new_gi = _gitignore_rewrite(
+            old_gi, plan_.refs, [a for a, _ in plan_.compat_links], [sp.key for sp in plan_.spaces]
+        )
         if new_gi != old_gi:
             safe_write.atomic_write_text(gi, new_gi)
         _log_progress(vault, {"phase": "gitignore"})
@@ -1686,6 +1831,15 @@ def apply(vault: Path, plan_: Plan, *, plugin_root: Path | None = None, today: s
     return res
 
 
+def _pre_label(pre_dir: Path, rel: str) -> str | None:
+    """A file's visibility before the move, from ``pre/labels.json``."""
+    try:
+        labels = json.loads((pre_dir / "labels.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return labels.get(rel) if isinstance(labels, dict) else None
+
+
 def _engine_version() -> str:
     import scout
 
@@ -1707,9 +1861,20 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
     space = plan_.default_space
     keys = [s.key for s in plan_.spaces]
     vault_abs = _vault_abs(vault)
+    known = _known_paths(plan_)
 
     def rw(text: str, kind: str) -> str:
-        return rewrite(text, plan_.refs, kind=kind, space=space, spaces=keys, vault_abs=vault_abs)
+        return rewrite(
+            text,
+            plan_.refs,
+            kind=kind,
+            space=space,
+            spaces=keys,
+            vault_abs=vault_abs,
+            private_spaces=_private_keys(plan_),
+            roles=True,
+            known_paths=known,
+        )
 
     if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
         _write_spaces(vault, plan_.spaces)
@@ -1721,22 +1886,36 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
             p = pre_dir / f"registry-{i}.md"
             if p.is_file():
                 texts.append((sides.get(src, src), p.read_text(encoding="utf-8")))
+        lost: dict[str, list[str]] = {}
         text, clashes, extras = merge_registries(
             texts,
             space=space,
             newest_side=plan_.newest_side,
             header=REGISTRY_HEADER,
             matches=_calendar_matches(vault / layout.space_dir(space, "meetings")),
+            losers=lost,
         )
         safe_write.atomic_write_text(vault / plan_.registry_dst, text)
-        if clashes and len(plan_.registry_sources) > 1:
+        # The merged registry carries both registries' text: it is as private as the most private of them
+        # (review of 2026-12-11, finding 1), as the role fold takes the strictest label (§3.2).
+        if any(_pre_label(pre_dir, src) == "private" for src in plan_.registry_sources):
+            _force_private(vault / plan_.registry_dst)
+            res.made_private.append(plan_.registry_dst)
+            _log_wrote(vault, "made_private", plan_.registry_dst)
+        if clashes:
+            # Per slug, the registry whose row lost (review of 2026-12-11: it was always the second source).
             pre_ref = journal.get("pre", "")
-            lost = plan_.registry_sources[1]
-            sha = _git(vault, "rev-parse", f"{pre_ref}:{lost}", check=False).strip() if pre_ref else ""
-            res.unresolved.append(
-                f"{count(len(clashes), 'registry row')} clashed ({', '.join(f'`{c}`' for c in clashes)}): the row "
-                f"from the side with the newer dated file was kept; the other registry was `{lost}`, blob `{sha}`"
-            )
+            for slug in clashes:
+                for loser in lost.get(slug, []) or ["the same registry (two rows)"]:
+                    sha = (
+                        _git(vault, "rev-parse", f"{pre_ref}:{loser}", check=False).strip()
+                        if pre_ref and loser in plan_.registry_sources
+                        else ""
+                    )
+                    res.registry_clashes.append(
+                        f"`{slug}`: the row from the side with the newer dated file was kept; the other row was in "
+                        f"`{loser}`" + (f", blob `{sha}`" if sha else "")
+                    )
         for slug, cells in extras.items():
             home = vault / layout.space_dir(space, "meetings") / slug / f"{slug}.md"
             if not home.is_file():
@@ -1779,6 +1958,11 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
     # Merge bases first, so an unedited managed file still fast-forwards after the rewrite
     _seed_unrecorded_bases(vault, plan_, plugin_root, rw)
     _rekey_state(vault, plan_, apply_rewrite=rw)
+    # Relative symlinks: a moved link, or a link to a moved file, still points where it did (review of 2026-12-11)
+    for rel in _repoint_links(vault, plan_):
+        if rel not in res.rewritten:
+            res.rewritten.append(rel)
+            _log_wrote(vault, "rewritten", rel)
     # Rewrite old paths (§4.10)
     created = {*res.created_homes, *(sp.identity for sp in plan_.splits)}
     created |= {str(e["wrote"]) for e in _read_progress(vault) if e.get("as") == "created_homes" and e.get("wrote")}
@@ -1851,6 +2035,7 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
             script = _is_text_file(vault / m.dst)
             if script and _SELF_LOCATING_RE.search(script):
                 res.scripts_to_check.append(m.dst)
+    res.root_v1_refs = root_files_naming_v1(vault, plan_.unknown_root)
     # README, record, report (steps 11-12)
     readme = vault / "README.md"
     wrote_readme = False
@@ -1865,7 +2050,12 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
             if e["wrote"] not in lst:
                 lst.append(e["wrote"])
     res.report_rel = f"{layout.V2['reports_dir']}/{today}-layout-v2.md"
-    report = render_report(plan_, res, pre=journal.get("pre", ""), commit1=_commit1_sha(vault))
+    moves_rel = moves_log_rel(today)
+    safe_write.atomic_write_text(
+        vault / moves_rel,
+        json.dumps([[mv.src, mv.dst] for mv in plan_.moves] + [[r, None] for r in plan_.removes], indent=0) + "\n",
+    )
+    report = render_report(plan_, res, pre=journal.get("pre", ""), commit1=_commit1_sha(vault), moves_rel=moves_rel)
     safe_write.atomic_write_text(vault / res.report_rel, report)
     _log_progress(vault, {"phase": "content"})
     # Commit 2: what the move wrote, and nothing else. Tracked files it changed, plus the files it created; never
@@ -1903,7 +2093,17 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
             ".scout-state",
         )
     )
-    res.commit2 = _commit(vault, COMMIT2 + "\n\nScout-Migration: layout-v2 content", hooks=False, only=[*staged, *gone])
+    ours = {*staged, *gone}
+    pending = ours & set(_z(_git(vault, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")))
+    head_subject = _git(vault, "log", "-1", "--format=%s", check=False).strip()
+    if not pending and head_subject == COMMIT2:
+        # A pass after a crash between commit 2 and the cleanup: nothing new to commit (review of 2026-12-11).
+        res.commit2 = _git(vault, "rev-parse", "HEAD").strip()
+    else:
+        res.commit2 = _commit(
+            vault, COMMIT2 + "\n\nScout-Migration: layout-v2 content", hooks=False, only=[*staged, *gone]
+        )
+    _log_progress(vault, {"phase": "commit2", "sha": res.commit2})
     _git(vault, "update-ref", layout.POST_REF, res.commit2)
     res.commit1 = res.commit1 or _commit1_sha(vault)
     _finish(vault)
@@ -1943,6 +2143,9 @@ def recover(vault: Path, *, plugin_root: Path | None = None) -> str:
         return "none"
     journal = json.loads(jp.read_text(encoding="utf-8"))
     plan_ = Plan.from_json(journal["plan"])
+    if _phase_done(vault, "commit2"):
+        _finish(vault)  # only the cleanup was left
+        return "finished"
     if _phase_done(vault, "commit1"):
         _content(
             vault,
@@ -1983,8 +2186,14 @@ def recover(vault: Path, *, plugin_root: Path | None = None) -> str:
             done.add(i)
     for i in sorted(done, reverse=True):
         m = plan_.moves[i]
-        if (vault / m.dst).exists() or (vault / m.dst).is_symlink():
-            _rename(vault, m.dst, m.src)
+        if not ((vault / m.dst).exists() or (vault / m.dst).is_symlink()):
+            continue
+        if (vault / m.src).exists() or (vault / m.src).is_symlink():
+            # A run on the old engine wrote a new file at the v1 path while the move was half done (review of
+            # 2026-12-11, finding 4). Its file stays; the moved copy is parked, never renamed over it.
+            _rename(vault, m.dst, f"{layout.RECOVERED_DIR}/{m.src}")
+            continue
+        _rename(vault, m.dst, m.src)
     pre_dir = vault / layout.MIGRATION_STATE_DIR / "pre"
     restore = [r for r in plan_.removes if not (vault / r).exists()]
     try:
@@ -2008,8 +2217,9 @@ def recover(vault: Path, *, plugin_root: Path | None = None) -> str:
     touched = sorted(
         {p for m in plan_.moves if m.tracked for p in (m.src, m.dst)} | set(plan_.removes) | {".gitignore"}
     )
-    with contextlib.suppress(RuntimeError):
-        _git_paths(vault, "reset", "-q", pre, paths=touched)
+    # Not suppressed: a reset that fails (index.lock held) leaves the index on the v2 renames, so the journal stays
+    # and the move reads as interrupted until a later attempt finishes this (review of 2026-12-11, finding 4).
+    _git_paths(vault, "reset", "-q", pre, paths=touched)
     if (pre_dir / "last-assembled").is_dir():
         la = vault / ".scout-state" / "last-assembled"
         for p in (pre_dir / "last-assembled").rglob("*"):
@@ -2027,7 +2237,13 @@ def recover(vault: Path, *, plugin_root: Path | None = None) -> str:
 # ---------------------------------------------------------------------------------------------------- report
 
 
-def render_report(plan_: Plan, res: ApplyResult, *, pre: str, commit1: str) -> str:
+def moves_log_rel(today: str) -> str:
+    return f".scout-logs/{today}-layout-v2-moves.json"
+
+
+def render_report(
+    plan_: Plan, res: ApplyResult, *, pre: str, commit1: str, moves_rel: str = ".scout-logs/layout-v2-moves.json"
+) -> str:
     """``reports/YYYY-MM-DD-layout-v2.md`` (§4.11): names, counts and SHAs only, never note content."""
     per_space: dict[str, int] = {}
     for m in plan_.moves:
@@ -2070,9 +2286,9 @@ def render_report(plan_: Plan, res: ApplyResult, *, pre: str, commit1: str) -> s
         "",
         *([f"- `{s.identity}` (role note `{s.role}`)" for s in plan_.splits] or ["- None."]),
         "",
-        "## References that may not resolve",
+        "## Meetings registry clashes",
         "",
-        *([f"- {u}" for u in res.unresolved] or ["- None found."]),
+        *([f"- {u}" for u in res.registry_clashes] or ["- None."]),
         "",
         "## Config globs left as written",
         "",
@@ -2084,6 +2300,15 @@ def render_report(plan_: Plan, res: ApplyResult, *, pre: str, commit1: str) -> s
         "move they sit two levels deeper.",
         "",
         *([f"- `{s}`" for s in res.scripts_to_check] or ["- None."]),
+        "",
+        "## Files that may still call old paths",
+        "",
+        "The old entry points (`scripts/`, `hooks/`, root `run-*.sh`, the brain skills) are links into `scout/` "
+        "until an upgrade finds no LaunchAgent, crontab line, engine pointer or git hook naming them. Scout can't "
+        "see these files' callers, and never edits them: point them at `scout/` before the links go.",
+        "",
+        *([f"- `{f}`" for f in res.root_v1_refs] or ["- None found in the vault root."]),
+        "- Anything outside the vault (another folder's `CLAUDE.md`, a shell alias) that calls the vault by path.",
         "",
         "## Notes that became more private",
         "",
@@ -2113,9 +2338,8 @@ def render_report(plan_: Plan, res: ApplyResult, *, pre: str, commit1: str) -> s
         "",
         "## Move list",
         "",
-        "```json",
-        json.dumps([[m.src, m.dst] for m in plan_.moves] + [[r, None] for r in plan_.removes], indent=0),
-        "```",
+        f"Every old and new path is in `{moves_rel}` (not committed: on a large vault it runs to megabytes). "
+        "Commit 1 holds the same renames: `git show --stat --find-renames <renames commit>`.",
         "",
     ]
     return "\n".join(lines)
@@ -2158,6 +2382,14 @@ def rehome_records(vault: Path, clashes: list[str] | None = None) -> list[str]:
 # -------------------------------------------------------------------------------------- compatibility links
 
 
+def recovered_copies(vault: Path) -> list[str]:
+    """The moved copies recovery parked because a run wrote at their v1 path meanwhile (vault-relative v1 paths)."""
+    root = vault / layout.RECOVERED_DIR
+    if not root.is_dir():
+        return []
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() or p.is_symlink())
+
+
 def compat_links_present(vault: Path) -> list[str]:
     out = []
     for name in (*layout.COMPAT_LINK_DIRS, *BRAIN_FILES):
@@ -2167,28 +2399,59 @@ def compat_links_present(vault: Path) -> list[str]:
     return out
 
 
-def _jobs_on_v2(vault: Path) -> bool:
-    """The heartbeat and tick jobs, the pointer and the git hook don't name a v1 path of this vault."""
+def _v1_needles(vault: Path) -> list[str]:
+    """Absolute v1 entry points of this vault, in each spelling of its path (the compatibility links' paths)."""
+    out = []
+    for v in _vault_abs(vault):
+        out += [f"{v}/scripts/", f"{v}/hooks/", f"{v}/run-", *(f"{v}/{n}" for n in BRAIN_FILES)]
+    return out
+
+
+def jobs_naming_v1(vault: Path) -> list[str]:
+    """Where a job, the pointer or the git hook still names a v1 entry point of this vault: every plist in
+    ~/Library/LaunchAgents (a custom job too, review of 2026-12-11 finding 5), the engine pointer, the pre-commit
+    hook and the crontab. Names the files, never their content."""
     home = Path.home()
-    v1 = [f"{vault}/scripts/", f"{vault}/hooks/", *(f"{vault}/{n}" for n in (*BRAIN_FILES,))]
-    candidates = [
-        home / "Library" / "LaunchAgents" / "com.scout.heartbeat.plist",
-        home / "Library" / "LaunchAgents" / "com.scout.schedule-tick.plist",
-        home / ".local" / "state" / "scout" / "engine.json",
-        vault / ".git" / "hooks" / "pre-commit",
-    ]
+    v1 = _v1_needles(vault)
+    agents = home / "Library" / "LaunchAgents"
+    candidates = sorted(agents.glob("*.plist")) if agents.is_dir() else []
+    candidates += [home / ".local" / "state" / "scout" / "engine.json", vault / ".git" / "hooks" / "pre-commit"]
+    found = []
     for p in candidates:
         try:
-            text = p.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             continue
         if any(x in text for x in v1):
-            return False
+            found.append(str(p).replace(str(home), "~", 1))
     try:
         cron = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         cron = ""
-    return not any(x in cron for x in v1)
+    if any(x in cron for x in v1):
+        found.append("crontab")
+    return found
+
+
+def _jobs_on_v2(vault: Path) -> bool:
+    """No job, pointer or git hook names a v1 entry point of this vault (:func:`jobs_naming_v1`)."""
+    return not jobs_naming_v1(vault)
+
+
+_OLD_ENTRY_RE = re.compile(
+    r"(?<![\w./-])(?:scripts/|hooks/|run-[\w.-]+\.sh\b|(?:SKILL|DREAMING|RESEARCH|RESPOND)\.md\b)"
+)
+
+
+def root_files_naming_v1(vault: Path, names: Iterable[str]) -> list[str]:
+    """Root files Scout never rewrites (unknown root entries such as the vault's own CLAUDE.md) that mention an
+    old entry point: they work through the compatibility links until those go, so the report lists them."""
+    out = []
+    for name in names:
+        text = _is_text_file(vault / name)
+        if text is not None and _OLD_ENTRY_RE.search(text):
+            out.append(name)
+    return out
 
 
 def remove_compat_links_if_unused(vault: Path) -> list[str]:

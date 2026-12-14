@@ -64,23 +64,60 @@ nonisolated enum VaultLayout {
         return kind(vault.appendingPathComponent("SKILL.md")) == .typeRegular ? 1 : 2
     }
 
-    /// The spaces a vault has, as the app can tell from disk: on layout v2, each folder at the top of the
-    /// knowledge base that isn't a reserved name and holds at least one of the per-space folders. Lowercased.
-    /// Empty on layout v1. A registered space with no notes yet has none of those folders and isn't listed.
+    /// The spaces a vault has: on layout v2, the folders at the top of the knowledge base that are registered
+    /// spaces (`spaces:` in `scout-config.yaml`). When that list can't be read here (no `spaces:` key, or a
+    /// form other than the block list the engine writes), each unreserved folder holding a per-space folder.
+    /// Lowercased. Empty on layout v1. A folder that only looks like a space (an unregistered
+    /// `knowledge-base/archive/projects/`) isn't one when the registry is readable (review of 2026-12-10).
     static func spaces(of vault: URL, fileManager: FileManager = .default) -> Set<String> {
         guard version(of: vault, fileManager: fileManager) == 2 else { return [] }
         let kb = vault.appendingPathComponent(knowledgeBase)
         let names = (try? fileManager.contentsOfDirectory(atPath: kb.path)) ?? []
+        let registered = registeredSpaces(of: vault)
         var found = Set<String>()
         for name in names where !name.hasPrefix(".") && !reservedSpaceKeys.contains(name.lowercased()) {
             let folder = kb.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            if let registered {
+                if registered.contains(name.lowercased()) { found.insert(name.lowercased()) }
+                continue
+            }
             let holdsAKind = spaceKinds.contains { kind in
-                var isDir: ObjCBool = false
-                return fileManager.fileExists(atPath: folder.appendingPathComponent(kind).path, isDirectory: &isDir)
-                    && isDir.boolValue
+                var sub: ObjCBool = false
+                return fileManager.fileExists(atPath: folder.appendingPathComponent(kind).path, isDirectory: &sub)
+                    && sub.boolValue
             }
             if holdsAKind { found.insert(name.lowercased()) }
         }
         return found
+    }
+
+    /// The keys of the `spaces:` block list in `scout-config.yaml` (`- key: work`, the form the engine
+    /// writes), lowercased; nil when the file, the key or that form isn't there.
+    static func registeredSpaces(of vault: URL) -> Set<String>? {
+        guard let text = try? String(contentsOf: vault.appendingPathComponent("scout-config.yaml"), encoding: .utf8)
+        else { return nil }
+        var inBlock = false
+        var keys = Set<String>()
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.components(separatedBy: " #").first ?? raw
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inBlock {
+                if line.hasPrefix("spaces:") {
+                    guard trimmed == "spaces:" else { return nil }  // a flow list: not read here
+                    inBlock = true
+                }
+                continue
+            }
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if !line.hasPrefix(" ") && !line.hasPrefix("-") { break }  // the next top-level key
+            var item = trimmed
+            if item.hasPrefix("- ") { item = String(item.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+            guard item.hasPrefix("key:") else { continue }
+            let value = item.dropFirst("key:".count).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            if !value.isEmpty { keys.insert(value.lowercased()) }
+        }
+        return inBlock && !keys.isEmpty ? keys : nil
     }
 }

@@ -3,8 +3,10 @@
 One function, :func:`rewrite`, driven by the exact move list of a vault (:class:`Ref` pairs). Pure: text in,
 text out. What it rewrites depends on ``kind``:
 
-- every kind: literal paths, vault-relative at a token boundary or after a vault prefix
-  (``$SCOUT_DIR/``, ``${SCOUT_DIR}/``, ``$SCOUT_DATA_DIR/``, ``{{SCOUT_DIR}}/``, the vault's absolute path);
+- every kind: literal paths after a vault prefix (``$SCOUT_DIR/``, ``${SCOUT_DIR}/``, ``$SCOUT_DATA_DIR/``,
+  ``{{SCOUT_DIR}}/``, the vault's absolute path), and vault-relative at a token boundary; in ``note`` text a
+  bare path only when it starts with ``knowledge-base/`` or names a path the move takes (a bare ``scripts/x``
+  in prose often names another repository's file);
 - ``brain`` and ``script``: bare brain-skill names too (``SKILL.md``), which elsewhere often mean another
   repository's skill file;
 - ``note``: wikilinks and Markdown links in vault-relative or KB-relative form (``.md``, ``|alias`` and
@@ -86,9 +88,20 @@ def _literal_pattern(refs: Sequence[Ref], vault_abs: Sequence[str], *, bare_name
 
 
 class _Literal:
-    def __init__(self, refs: Sequence[Ref], vault_abs: Sequence[str], *, bare_names: bool, space: str) -> None:
+    def __init__(
+        self,
+        refs: Sequence[Ref],
+        vault_abs: Sequence[str],
+        *,
+        bare_names: bool,
+        space: str,
+        kb_only: bool = False,
+        known: frozenset[str] = frozenset(),
+    ) -> None:
         self.refs = _sorted(refs)
         self.bare_names = bare_names
+        self.kb_only = kb_only
+        self.known = known
         self.space = space
         self.pat = _literal_pattern(self.refs, vault_abs, bare_names=bare_names)
 
@@ -108,6 +121,11 @@ class _Literal:
                     return m.group(0)
                 if not ref.bare_ok and not self.bare_names:
                     return m.group(0)
+                if self.kb_only and not ref.old.startswith(KB + "/") and not self._names_known(text, m):
+                    # Note prose: a bare `scripts/x` or `meetings/y` there often names another repository's file
+                    # (review of 2026-12-11, finding 2). It is this vault's only with a vault prefix, under
+                    # knowledge-base/, or when it names a path this vault moves.
+                    return m.group(0)
                 if ref.is_dir and "/" not in ref.old and not text.startswith("/", m.end()):
                     return m.group(0)  # a bare one-word folder name alone is a word, not a path
             elif start > 0 and re.match(r"[\w.-]", text[start - 1]) and not pre.startswith(("$", "{", "/")):
@@ -115,6 +133,15 @@ class _Literal:
             return pre + ref.new.replace("{space}", self.space)
 
         return self.pat.sub(repl, text)
+
+    def _names_known(self, text: str, m: re.Match[str]) -> bool:
+        """The whole path token at ``m`` is a file or folder the move takes (``known``)."""
+        if not self.known:
+            return False
+        tail = re.match(r"[\w./-]*", text[m.end() :])
+        token = (text[m.start() : m.end()] + (tail.group(0) if tail else "")).removeprefix("./")
+        token = token.rstrip(".").rstrip("/")
+        return token in self.known
 
 
 # A table cell escapes the alias pipe (``[[a/b\\|Label]]``): the backslash is kept outside the target.
@@ -140,7 +167,9 @@ def _map_target(target: str, refs: Sequence[Ref], space: str) -> str | None:
         for r in refs:
             old = r.old[:-3] if r.old.endswith(".md") and not r.is_dir else r.old
             if r.is_dir:
-                if full != old and not full.startswith(old + "/"):
+                # A link names a note, never a folder: `[[meetings]]` is the registry note, not the v1 folder (and
+                # after the move it is the new KB-root registry, so mapping it would break idempotency).
+                if not full.startswith(old + "/"):
                     continue
                 new_full = r.new.replace("{space}", space) + full[len(old) :]
             else:
@@ -194,20 +223,53 @@ _LIST_ITEM_RE = re.compile(r"^(\s*-\s+(?:glob:\s*)?)(['\"]?)([^'\"\n#]+?)\2(\s*(
 # Keys whose lists allow or widen (what syncs, what is shared by default): an entry there is never multiplied
 # across spaces, which would share or sync a private space's folders.
 _NARROW_KEYS = frozenset({"sync_only", "federation_defaults", "shared_files_add"})
+# Keys whose entries loosen a label when they match more (review of 2026-12-11, finding 1): a federation ceiling,
+# and a visibility default that isn't private. Such an entry is copied only to the spaces that aren't private, so
+# a note in a private space never matches an owner entry it didn't match before the move.
+_WIDENING_KEYS = frozenset({"federation_ceilings"})
+_PRIVATE_LINE = re.compile(r"^\s*(?:-\s+)?visibility:\s*['\"]?private['\"]?\s*(?:#.*)?$")
+# Where the identity/role split puts the facts of a v1 person or organization note (spec §4.6). A config glob over
+# the v1 folder also covers these, so a rule on people/** keeps holding for the role notes.
+_ROLE_FOLDERS = {
+    f"{KB}/people": (f"{KB}/{{space}}/people",),
+    f"{KB}/ontology/entities": (f"{KB}/organizations", f"{KB}/{{space}}/organizations"),
+}
+# A root runner glob (``run-*.sh``): every root runner moves to scout/runners/ (row 2), so the glob moves too.
+_RUNNER_GLOB = re.compile(r"^run-[^/]*\*[^/]*\.sh$|^run-\*$")
 
 
-def _expand_config(text: str, refs: Sequence[Ref], spaces: Sequence[str]) -> tuple[str, list[str]]:
+def _widening(stack: Sequence[tuple[int, str]], block: Sequence[str]) -> bool:
+    keys = {k for _, k in stack}
+    if keys & _WIDENING_KEYS:
+        return True
+    if "visibility_defaults" in keys:
+        return not any(_PRIVATE_LINE.match(x) for x in block)
+    return False
+
+
+def _expand_config(
+    text: str,
+    refs: Sequence[Ref],
+    spaces: Sequence[str],
+    *,
+    private_spaces: Sequence[str] = (),
+    roles: bool = False,
+) -> tuple[str, list[str]]:
     """Each YAML list item naming a per-space v1 folder becomes one item per space. Returns (text, left as written).
 
-    A ``- glob: X`` item with continuation lines (``visibility:`` under it) is duplicated whole.
+    A ``- glob: X`` item with continuation lines (``visibility:`` under it) is duplicated whole. An entry that
+    loosens a label (:func:`_widening`) goes only to the spaces not in ``private_spaces``. A list item that is
+    exactly a moved path (``run-mine.sh``, ``scripts/x/**``) becomes its new path, whatever the ref's bare rule,
+    and a root runner glob moves with the runners. With ``roles``, a glob over the v1 people or organization
+    folder also gets one item per role-note folder (the layout move's identity/role split).
     """
     per_space = _sorted(r for r in refs if r.per_space)
-    if not per_space:
-        return text, []
+    plain = _sorted(r for r in refs if not r.per_space)
     lines = text.split("\n")
     out: list[str] = []
     left: list[str] = []
     stack: list[tuple[int, str]] = []  # the mapping keys above the current line, by indent
+    private = set(private_spaces)
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -216,21 +278,15 @@ def _expand_config(text: str, refs: Sequence[Ref], spaces: Sequence[str]) -> tup
             depth = len(key.group(1))
             stack = [(d, k) for d, k in stack if d < depth] + [(depth, key.group(2))]
         m = _LIST_ITEM_RE.match(line)
-        hit = None
-        if m and any(k in _NARROW_KEYS for _, k in stack):
-            m = None  # an allowlist: a v1 entry keeps naming the default space only (the literal pass does that)
-        if m:
-            value = m.group(3).strip()
-            for r in per_space:
-                if value == r.old or value.startswith(r.old + "/"):
-                    hit = (r, value)
-                    break
-        if hit is None:
+        if m is None:
             out.append(line)
             i += 1
             continue
-        r, value = hit
-        assert m is not None
+        if key is None:
+            # A list item closes the mapping keys at or below its own indent (a sibling list item's ``glob:``).
+            depth = len(line) - len(line.lstrip())
+            stack = [(d, k) for d, k in stack if d < depth]
+        value = m.group(3).strip()
         indent = len(line) - len(line.lstrip())
         block = [line]
         j = i + 1
@@ -242,11 +298,50 @@ def _expand_config(text: str, refs: Sequence[Ref], spaces: Sequence[str]) -> tup
         ):
             block.append(lines[j])
             j += 1
-        for sp in spaces:
-            new_value = r.new.replace("{space}", sp) + value[len(r.old) :]
-            first = f"{m.group(1)}{m.group(2)}{new_value}{m.group(2)}{m.group(4)}"
-            out.append(first)
-            out.extend(block[1:])
+
+        def emit(new_values: Sequence[str], m: re.Match[str] = m, block: list[str] = block) -> None:
+            for new_value in new_values:
+                out.append(f"{m.group(1)}{m.group(2)}{new_value}{m.group(2)}{m.group(4)}")
+                out.extend(block[1:])
+
+        narrow_key = any(k in _NARROW_KEYS for _, k in stack)
+        widening = _widening(stack, block)
+        targets = [sp for sp in spaces if not (widening and sp in private)]
+        hit = None
+        if not narrow_key:
+            hit = next((r for r in per_space if value == r.old or value.startswith(r.old + "/")), None)
+        if hit is not None:
+            new_values = [hit.new.replace("{space}", sp) + value[len(hit.old) :] for sp in targets]
+            if not new_values:
+                left.append(value)  # every space is private: the owner's widening entry matches nothing now
+                new_values = [value]
+            emit(new_values)
+            i = j
+            continue
+        moved = next(
+            (r for r in plain if value == r.old or (r.is_dir and value.startswith(r.old + "/"))),
+            None,
+        )
+        if moved is not None:
+            new_values = [moved.new + value[len(moved.old) :]]
+        elif _RUNNER_GLOB.match(value) and any(r.old.startswith("run-") and "/" not in r.old for r in plain):
+            new_values = [f"scout/runners/{value}"]
+        else:
+            new_values = [value]
+        if roles and "*" in value:
+            for v1, role_dirs in _ROLE_FOLDERS.items():
+                if value.startswith(v1 + "/"):
+                    rest = value[len(v1) :]
+                    for rd in role_dirs:
+                        if "{space}" in rd:
+                            new_values += [rd.replace("{space}", sp) + rest for sp in targets]
+                        else:
+                            new_values.append(rd + rest)
+        if new_values == [value]:
+            out.append(line)
+            i += 1
+            continue
+        emit(list(dict.fromkeys(new_values)))
         i = j
     return "\n".join(out), left
 
@@ -272,18 +367,25 @@ def rewrite(
     space: str = "work",
     spaces: Sequence[str] = ("work",),
     vault_abs: Sequence[str] = (),
+    private_spaces: Sequence[str] = (),
+    roles: bool = False,
+    known_paths: Iterable[str] = (),
 ) -> str:
     """``text`` with every old path in ``refs`` rewritten, by ``kind`` (see the module doc).
 
     ``space`` is what ``{space}`` becomes in a literal path or link (the default space); ``spaces`` are all
-    registered keys, for config globs. ``vault_abs``: the vault's absolute path spellings.
+    registered keys, for config globs, and ``private_spaces`` those that are private (a widening config entry
+    is never copied into one). ``roles``: config globs over the v1 people and organization folders also cover
+    the role-note folders. ``vault_abs``: the vault's absolute path spellings. ``known_paths``: the v1 files
+    and folders the move takes; in ``note`` text a bare path outside knowledge-base/ is rewritten only when it
+    is one of them.
     """
     if kind not in KINDS:
         raise ValueError(f"unknown rewrite kind {kind!r}")
     if kind == "plain" or not refs:
         return text
     if kind == "config":
-        text, _ = _expand_config(text, refs, spaces)
+        text, _ = _expand_config(text, refs, spaces, private_spaces=private_spaces, roles=roles)
     if kind == "schema":
         # KB-relative globs (graph.exclude): rewrite each ref's KB-relative form at a boundary.
         kb_refs = [
@@ -297,7 +399,14 @@ def rewrite(
             if r.old.startswith(KB + "/") and r.new.startswith(KB + "/") and r.per_space
         ]
         text = _Literal(kb_refs, (), bare_names=True, space=space).sub(text)
-    literal = _Literal(refs, vault_abs, bare_names=kind in ("brain", "script"), space=space)
+    literal = _Literal(
+        refs,
+        vault_abs,
+        bare_names=kind in ("brain", "script"),
+        space=space,
+        kb_only=kind == "note",
+        known=frozenset(known_paths),
+    )
     if kind == "note":
         text, spans = _rewrite_links(text, _sorted(refs), space)
         return _outside(text, spans, literal.sub)

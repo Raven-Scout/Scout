@@ -37,6 +37,8 @@ README_MARKER = "<!-- scout:generated layout-readme v2 -->"
 MIGRATION_STATE_DIR = ".scout-state/migrations/layout-v2"
 JOURNAL_REL = f"{MIGRATION_STATE_DIR}/journal.json"
 DEFERRAL_REL = f"{MIGRATION_STATE_DIR}/deferred.json"
+# Where recovery parks a moved copy when a run wrote a new file at its v1 path meanwhile (the run's file stays).
+RECOVERED_DIR = ".scout-state/migrations/layout-v2-recovered"
 # Written when a move finishes; removed by `vault space-candidates --done` or the first `vault move`.
 REVIEW_PENDING_REL = f"{MIGRATION_STATE_DIR}/space-review-pending"
 PRE_REF = "refs/scout/migrations/layout-v2/pre"
