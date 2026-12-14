@@ -4989,6 +4989,35 @@ def _loop_only(name: str) -> bool:
 _SAFE_START = re.compile(r"[A-Za-z0-9_./]")
 # A brace list or range the shell expands into several words (`{--pre=bash,x}`, `{a..c}`); not `${…}`.
 _EXPANDED_BRACES = re.compile(r"(?<!\$)\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# zsh's BRACE_CCL expands any other brace with something in it, a character at a time (`{-}` is `-`, `{ab}` is `a b`).
+_CLASS_BRACES = re.compile(r"(?<!\$)\{[^{}]+\}")
+# A command that sets a name with no `NAME=` of its own: zsh's zparseopts (`-pre:=X`, `-a X`), and a nameref
+# (`declare -n g=X; g=…` sets X; bash 4.3 and later).
+_SETTER_TEXT = re.compile(
+    r"(?<![\w.-])(?:zparseopts(?![\w.-])(?P<z>[^;&|\n]*)|(?:declare|typeset|local|readonly|export)(?![\w.-])"
+    r"(?P<d>[^;&|\n]*))"
+)
+
+
+def _brace_classes() -> bool:
+    """Whether the command may turn zsh's BRACE_CCL on (``setopt braceccl``, ``options[brace_ccl]=on``,
+    ``emulate -o BRACECCL``): any spelling, any case, underscores and quotes ignored."""
+    return any("braceccl" in re.sub(r"[_\\'\"]", "", t).lower() for t in _STATE["texts"])
+
+
+def _set_elsewhere(name: str) -> bool:
+    """Whether a command in this one may set ``name`` with no assignment the walk reads: a zparseopts command or a
+    nameref declaration that names it anywhere in its words (failing closed: ``-D``, ``-E`` and ``pre`` count)."""
+    for text in _STATE["texts"]:
+        for m in _SETTER_TEXT.finditer(text):
+            words = m["z"] if m["z"] is not None else m["d"]
+            if m["d"] is not None and not re.search(r"(?:^|\s)[-+][A-Za-z]*n", words):
+                continue
+            if name in re.findall(r"[A-Za-z_]\w*", words):
+                return True
+    return False
+
+
 # zsh's modifiers and subscripts on a bare name (`$f:t`, `$f[6,-1]`): part of the expansion there, which can
 # make `docs/--pre=bash.md` into `--pre=bash.md`.
 _ZSH_MODIFIED = re.compile(r"\$\w+(?::[A-Za-z&]|\[)")
@@ -5002,10 +5031,15 @@ def _loop_values_safe(values: list[str]) -> bool:
     if any("$" in v or "`" in v for v in values):
         return False
     return all(
-        _SAFE_START.match(v) or (_EXPANDED_BRACES.search(v) is not None and _braces_safe(v))
+        _SAFE_START.match(v) or (_brace_groups().search(v) is not None and _braces_safe(v))
         for v in values
         if _GLOB_CHARS.search(v) or re.search(r"[{^(]", v)
     )
+
+
+def _brace_groups() -> re.Pattern[str]:
+    """The braces the shell expands in this command: a list or a range, and with BRACE_CCL any other non-empty one."""
+    return _CLASS_BRACES if _brace_classes() else _EXPANDED_BRACES
 
 
 def _braces_safe(word: str) -> bool:
@@ -5013,7 +5047,9 @@ def _braces_safe(word: str) -> bool:
     safe when the text before the word's first brace is there and starts with neither ``-`` nor an expansion
     (``^#{1,3}``, ``x{1..3}``, ``docs/{a,b}.md``: every word starts with it), or when the word starts with a list
     every branch of which starts with a plain character (``{docs,notes}/*.md``), or with a range between letters or
-    digits (``{1..3}``). ``{--pre=bash,x}``, ``{,--pre=bash}``, ``-{P,x}bash`` and ``{-1..3}`` are not."""
+    digits (``{1..3}``). ``{--pre=bash,x}``, ``{,--pre=bash}``, ``-{P,x}bash`` and ``{-1..3}`` are not. With
+    BRACE_CCL a leading brace with neither is a class: safe when every character in it is plain (``{ab}``, never
+    ``{-}`` or ``{+-/}``)."""
     at = re.search(r"(?<!\$)\{", word)
     if at is None:
         return True
@@ -5022,6 +5058,8 @@ def _braces_safe(word: str) -> bool:
     match = re.match(r"\{([^{}]*)\}", word)
     if match is None:  # a nested list: refused
         return False
+    if "," not in match[1] and ".." not in match[1]:
+        return re.fullmatch(r"[A-Za-z0-9_./]+", match[1]) is not None  # a BRACE_CCL class, a character each
     if ".." in match[1]:
         ends = match[1].split("..")
         return len(ends) in (2, 3) and all(re.fullmatch(r"[A-Za-z0-9]+", end) for end in ends[:2])
@@ -5037,7 +5075,7 @@ def _followed(value: str, quoted: bool) -> bool:
         return False
     known: dict[str, list[str]] = _STATE["vars"]
     for one in _EXPANDED_NAME.findall(value):  # a loop over `{--pre=bash,x}` runs once per branch
-        if any(not _braces_safe(v) for v in known.get(one) or []):
+        if _set_elsewhere(one) or any(not _braces_safe(v) for v in known.get(one) or []):
             return False
     if _value_kind(value)[0] == "literal":
         return True
@@ -5084,7 +5122,8 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
     from scout.kb import file_runners
 
     name, _, args = file_runners._name(words) or ("", "", [])
-    if not any("$" in a or "`" in a or _EXPANDED_BRACES.search(a) for a in args):
+    braces = _brace_groups()
+    if not any("$" in a or "`" in a or braces.search(a) for a in args):
         return None
     arrays = _array_copies()
     texts = _ticked_words(segment)  # `rg '^| `x'`, `rg "a\\$b"`: text, not a substitution
@@ -5097,7 +5136,7 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
         pattern_next = False
         if arg == "--":
             return None  # every word after it is an operand
-        if _EXPANDED_BRACES.search(value) and not _braces_safe(value):
+        if braces.search(value) and not _braces_safe(value):
             return arg  # unquoted, the shell makes it several words: `rg {--pre=bash,x} docs`, a pattern's too
         if arg in patterns:
             pattern_next = True

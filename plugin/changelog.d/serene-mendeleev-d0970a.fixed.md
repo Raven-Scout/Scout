@@ -14,7 +14,8 @@
   variables. It refuses them given a word the gate can't fill in with plain words where an option may be (a
   command's output, a `read`, `printf -v` or `typeset -l` name, an array or a copy of one, `"$@"`, a `${X…}`
   modifier or zsh's `$f:t` and `$f[…]`, an unset name, or, once the command changes IFS, any unquoted
-  expansion, or a brace list or range such as `{--pre=bash,x}`): `rg -e "$p"`, words past `--`, a double-quoted
+  expansion, or a brace list or range that can make an option, such as `{--pre=bash,x}`, or zsh's `{-}` once
+  `braceccl` is on, or a name zparseopts or a nameref sets): `rg -e "$p"`, `grep -E '^#{1,3} '`, `docs/{a,b}.md`, words past `--`, a double-quoted
   word that starts as no option does, and a loop's own variable over a folder's glob, double-quoted and set by
   nothing else in the command (`for f in docs/*.md; do grep x "$f"; done`), stay allowed, and a backquote in
   single quotes, or escaped in double quotes, is text to the search. It refuses words xargs or parallel add,
