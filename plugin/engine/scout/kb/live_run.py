@@ -1877,10 +1877,53 @@ def _zsh_numbers(command: str) -> str:
     return "".join([*out, command[at:]])
 
 
-# zsh's `repeat N`, where a command may start: at the start, after an operator, a `(`, `{`, `)` (a case pattern's) or
-# a backquote, or after a word that starts a command (`then repeat …`, `! repeat …`, `time repeat …`).
+# zsh's `repeat N` (:func:`_zsh_repeats`), and the words after which a command may start (`then repeat …`, `! repeat
+# …`, `time repeat …`) when they are where a command may start themselves. Not `in` (`for w in repeat 1 x` is a list
+# of words) nor `function` (`function repeat` names a function).
 _REPEAT_WORD = re.compile(r"(?<![^\s;&|(){}`])repeat(?=[ \t])")
-_BEFORE_COMMAND = _RESERVED | {"nocorrect", "always", "repeat"}
+_BEFORE_COMMAND = (_RESERVED - {"in", "function"}) | {"nocorrect", "always"}
+
+
+def _at_command(masked: str, end: int, inserted: set[int]) -> bool:
+    """Whether a command may start at ``end`` in ``masked`` (quoted text blanked): at the start, after an operator, a
+    line break, an opening `(` or backquote, a `{` that is itself where a command may start, a case pattern's `)`,
+    a separator :func:`_zsh_repeats` put after a count (``inserted``), or a word of :data:`_BEFORE_COMMAND` that is
+    itself where a command may start. A `)`, `}` or backquote that ends a word (`$(true)`, `${HOME}`, `{a,b}`,
+    `` `date` ``) is no separator: what follows is an argument."""
+    before = masked[:end].rstrip(" \t")
+    if not before or len(before) in inserted:
+        return True
+    last = before[-1]
+    if last in ";&|\n(":
+        return True
+    if last == "{":
+        return _at_command(masked, len(before) - 1, inserted)  # `{ repeat …`, not `${…`
+    if last == "`":
+        return len(re.findall(r"(?<!\\)`", before)) % 2 == 1  # the backquote that opens a command
+    if last == ")":
+        return _closes_case_pattern(masked, len(before) - 1)
+    if last == "}":
+        return False  # a brace list's or an expansion's, or a group's (no command follows one but after `always`)
+    previous = re.split(r"[\s;&|(){}`]", before)[-1]
+    return previous in _BEFORE_COMMAND and _at_command(masked, len(before) - len(previous), inserted)
+
+
+def _closes_case_pattern(masked: str, k: int) -> bool:
+    """Whether the `)` at ``k`` in ``masked`` ends a case pattern (`x)`, `(x)`): it opens no `(` of its own, or its
+    `(` stands after `in` or a branch's `;;`, `;&` or `;|`. A substitution's, a subshell's or a glob's doesn't."""
+    depth, j = 0, k - 1
+    while j >= 0:
+        if masked[j] == ")":
+            depth += 1
+        elif masked[j] == "(":
+            if depth == 0:
+                break
+            depth -= 1
+        j -= 1
+    if j < 0:
+        return True
+    before = masked[:j].rstrip(" \t\n")
+    return re.search(r"(?:(?<![\w-])in|;;|;&|;\|)$", before) is not None
 
 
 def _zsh_repeats(command: str) -> str:
@@ -1894,13 +1937,12 @@ def _zsh_repeats(command: str) -> str:
     masked = _mask_quoted(command)
     out: list[str] = []
     at = 0
+    inserted: set[int] = set()  # where a `;` went after a count (`repeat 1 repeat 2 x`: the second is a body's)
     for m in _REPEAT_WORD.finditer(masked):
         if m.start() < at:
             continue  # inside a count already passed
-        before = masked[: m.start()].rstrip(" \t")
-        previous = re.split(r"[\s;&|(){}`]", before)[-1] if before else ""
-        if before and before[-1] not in ";&|(){}`\n" and previous not in _BEFORE_COMMAND and len(before) != at:
-            continue  # an argument (`echo repeat 1 x`), not a body (`repeat 1 repeat 2 x`: a `;` went after the 1)
+        if not _at_command(masked, m.start(), inserted):
+            continue  # an argument (`echo repeat 1 x`, `for w in repeat 1 x`, `echo $(true) repeat 1 x`)
         i = m.end()
         while i < len(masked) and masked[i] in " \t":
             i += 1
@@ -1921,6 +1963,7 @@ def _zsh_repeats(command: str) -> str:
             continue  # no count, or a separator (or the end) after it already
         out += [command[at:i], ";"]
         at = i
+        inserted.add(i)
     return "".join([*out, command[at:]])
 
 

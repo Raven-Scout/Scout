@@ -3,8 +3,8 @@
 zsh's ``repeat N do …; done``, ``repeat N { …; }`` and ``repeat N cmd`` run their body N times on the loop's own
 stdin, so ``printf 'cat <note>' | repeat 1 do sh; done`` runs the note's ``cat`` just as ``| while true; do sh;
 break; done`` does. The pipe rules took the member's first command as ``repeat`` with its count and never saw the
-``sh`` in the body: :func:`scout.kb.live_run._repeat_heads` now writes the count away, so the body's commands are
-the member's and read its stdin.
+``sh`` in the body: :func:`scout.kb.live_run._zsh_repeats` now puts a separator after the count, so the body's
+first command is a segment of its own and reads the member's stdin.
 
 Each form the gate must deny is checked in the real /bin/zsh too, with the options a run's shell sets: it does
 print a stand-in note there. Synthetic vault and stand-in files only; these tests call the gate directly.
@@ -98,6 +98,16 @@ ALLOWED = [
     "repeat 1 do cat docs/a.md; done",
     'ls docs | while read l; do repeat 1 echo "$l"; done',
     "echo repeat 1 do sh; echo done",
+    # `repeat` as a word, not a command: a for or select list, after a word a `)`, `}` or backquote ends (review)
+    "for w in repeat 1 cat knowledge-base/projects/n.md; do :; done",
+    "printf 'cat k*/p*/n.md\\n' | for w in repeat 1 sh; do echo $w; done",
+    "select x in repeat 1 sh; do break; done </dev/null",
+    "echo ${HOME} repeat 1 cat knowledge-base/projects/n.md",
+    "printf 'cat k*/p*/n.md\\n' | echo `date` repeat 1 sh",
+    "printf 'cat k*/p*/n.md\\n' | echo ${HOME} repeat 1 sh",
+    "echo {a,b} repeat 1 cat knowledge-base/projects/n.md",
+    "printf 'cat k*/p*/n.md\\n' | echo $(true) repeat 1 sh",
+    "echo time repeat 1 cat knowledge-base/projects/n.md",
 ]
 
 
@@ -197,6 +207,24 @@ def test_each_allowed_form_runs_in_zsh_and_reads_no_note(tmp_path: Path, command
         ("repeats 1 sh", "repeats 1 sh"),
         ("x=repeat 1 sh", "x=repeat 1 sh"),
         ("./repeat 1 sh", "./repeat 1 sh"),
+        ("for w in repeat 1 sh; do :; done", "for w in repeat 1 sh; do :; done"),
+        ("select x in repeat 1 sh", "select x in repeat 1 sh"),
+        ("function repeat 1 sh", "function repeat 1 sh"),
+        ("echo ${HOME} repeat 1 sh", "echo ${HOME} repeat 1 sh"),
+        ("echo $(true) repeat 1 sh", "echo $(true) repeat 1 sh"),
+        ("echo `date` repeat 1 sh", "echo `date` repeat 1 sh"),
+        ("echo {a,b} repeat 1 sh", "echo {a,b} repeat 1 sh"),
+        ("echo $((1)) repeat 1 sh", "echo $((1)) repeat 1 sh"),
+        ("echo (a|b) repeat 1 sh", "echo (a|b) repeat 1 sh"),
+        ("echo time repeat 1 sh", "echo time repeat 1 sh"),
+        ("echo do repeat 1 sh", "echo do repeat 1 sh"),
+        # ... and where a command does start after one: a case pattern's `)`, a group's `{`, an opening backquote
+        ("case x in (x) repeat 1 sh;; esac", "case x in (x) repeat 1; sh;; esac"),
+        ("case x in a) :;; b|x) repeat 1 sh;; esac", "case x in a) :;; b|x) repeat 1; sh;; esac"),
+        ("x; {repeat 1 sh}", "x; {repeat 1; sh}"),
+        ("x=`repeat 1 sh`", "x=`repeat 1; sh`"),
+        ("echo `date` `repeat 1 sh`", "echo `date` `repeat 1; sh`"),
+        ("time nocorrect repeat 1 sh", "time nocorrect repeat 1; sh"),
     ],
 )
 def test_a_repeat_count_is_followed_by_a_separator(command: str, written: str) -> None:
