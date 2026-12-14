@@ -1830,14 +1830,17 @@ def _shield_spelled(text: str, live: str) -> str:
 
 def _shield_double(inner: str, ticks: bool = False) -> str:
     """Inside double quotes `$NAME`, `${…}` (a pattern in it too: `${X%*/}`), `$(…)` and backticks stay live; glob
-    characters, a brace that doesn't follow `$`, and `~` are literal, and with ``ticks`` a backslashed `$` or
-    backtick."""
+    characters, a brace that doesn't follow `$`, and `~` are literal, and with ``ticks`` a backslashed `$`,
+    backtick, glob character or brace too."""
     out: list[str] = []
     i, n = 0, len(inner)
     while i < n:
         c = inner[i]
         if ticks and c == "\\" and i + 1 < n and inner[i + 1] in "$`":
             out.append(_SHIELD_DOLLAR if inner[i + 1] == "$" else _SHIELD_TICK)  # the shell drops the backslash
+            i += 2
+        elif ticks and c == "\\" and i + 1 < n and inner[i + 1] in _SHIELD:
+            out.append(c + _SHIELD[inner[i + 1]])  # `"^#\{1,3\}"`: the backslash stays, and the brace is text
             i += 2
         elif c == "\\" and i + 1 < n:
             out.append(inner[i : i + 2])
@@ -4999,18 +5002,29 @@ def _loop_values_safe(values: list[str]) -> bool:
     if any("$" in v or "`" in v for v in values):
         return False
     return all(
-        _SAFE_START.match(v) or (v.startswith("{") and _brace_branches_safe(v))
+        _SAFE_START.match(v) or (_EXPANDED_BRACES.search(v) is not None and _braces_safe(v))
         for v in values
         if _GLOB_CHARS.search(v) or re.search(r"[{^(]", v)
     )
 
 
-def _brace_branches_safe(word: str) -> bool:
-    """Whether every word a leading brace list expands to starts with a plain character: ``{docs,notes}/*.md`` yes,
-    ``{--pre=bash,docs/a}`` and a range (``{a..c}``) no."""
+def _braces_safe(word: str) -> bool:
+    """Whether no word an unquoted brace list or range in ``word`` expands to can start as an option does. It is
+    safe when the text before the word's first brace is there and starts with neither ``-`` nor an expansion
+    (``^#{1,3}``, ``x{1..3}``, ``docs/{a,b}.md``: every word starts with it), or when the word starts with a list
+    every branch of which starts with a plain character (``{docs,notes}/*.md``), or with a range between letters or
+    digits (``{1..3}``). ``{--pre=bash,x}``, ``{,--pre=bash}``, ``-{P,x}bash`` and ``{-1..3}`` are not."""
+    at = re.search(r"(?<!\$)\{", word)
+    if at is None:
+        return True
+    if at.start():
+        return word[0] not in "-$`"
     match = re.match(r"\{([^{}]*)\}", word)
-    if match is None or ".." in match[1]:
+    if match is None:  # a nested list: refused
         return False
+    if ".." in match[1]:
+        ends = match[1].split("..")
+        return len(ends) in (2, 3) and all(re.fullmatch(r"[A-Za-z0-9]+", end) for end in ends[:2])
     return all(_SAFE_START.match(branch) for branch in match[1].split(","))
 
 
@@ -5023,10 +5037,7 @@ def _followed(value: str, quoted: bool) -> bool:
         return False
     known: dict[str, list[str]] = _STATE["vars"]
     for one in _EXPANDED_NAME.findall(value):  # a loop over `{--pre=bash,x}` runs once per branch
-        if any(
-            _EXPANDED_BRACES.search(v) and not _brace_branches_safe(v) and not _SAFE_START.match(v)
-            for v in known.get(one) or []
-        ):
+        if any(not _braces_safe(v) for v in known.get(one) or []):
             return False
     if _value_kind(value)[0] == "literal":
         return True
@@ -5086,7 +5097,7 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
         pattern_next = False
         if arg == "--":
             return None  # every word after it is an operand
-        if _EXPANDED_BRACES.search(arg):
+        if _EXPANDED_BRACES.search(value) and not _braces_safe(value):
             return arg  # unquoted, the shell makes it several words: `rg {--pre=bash,x} docs`, a pattern's too
         if arg in patterns:
             pattern_next = True

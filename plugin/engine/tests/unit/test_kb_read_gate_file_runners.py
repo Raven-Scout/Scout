@@ -272,7 +272,13 @@ MUST_DENY = [
     "ugrep {--filter=sh:bash,x} docs",
     "man {-Pbash,ls}",
     "less {-k./k,docs/a.md}",
-    "rg x{1..3} docs",
+    "rg {,--pre=bash} docs",
+    "rg -{P,x}bash docs",
+    "rg {-1..3} docs",
+    "rg {a,{--pre=bash,b}} docs",
+    "grep -E {-e,x}{1,3} docs/a.md",
+    "rg $X{a,b} docs",
+    'for f in {-1..3}; do rg x "$f"; done',
     # review round 6: Homebrew's g-named prefixes and a multi-call binary run what follows
     "cat docs/l | genv xargs rg x",
     "gnice xargs rg x < docs/l",
@@ -419,6 +425,15 @@ MUST_PASS = [
     "rg '{a,b}' docs",
     'rg "x{2,3}" docs',
     "rg -e 'a{2,3}' docs",
+    # replay of round 6: heading searches whose pattern holds a quantifier (`#{1,3}`), quoted or not
+    "grep -E '^#{1,3} ' docs/a.md",
+    "grep -E ^#{1,3}\\  docs/a.md",
+    'grep "^#\\{1,3\\} " docs/a.md',
+    "grep -nE '^#{1,4} ' docs/a.md | head -20",
+    "grep -E ^#{1,3}\\  docs/a.md | head",
+    "rg x{1..3} docs",
+    "grep x docs/{a,b}.md",
+    'rg "\\{--pre=bash,x\\}" docs',
     'X=docs; rg x "${X}"',
     "gnice rg x docs",
     "busybox rg x docs",
@@ -482,12 +497,26 @@ def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest
 
 @pytest.mark.parametrize(
     ("word", "safe"),
-    [("{docs,notes}/*.md", True), ("{--pre=bash,docs/a}", False), ("{a..c}", False), ("{x", False)],
+    [
+        ("{docs,notes}/*.md", True),
+        ("^#{1,3}", True),
+        ("x{1..3}", True),
+        ("docs/{a,b}.md", True),
+        ("{1..3}", True),
+        ("{a..c..2}", True),
+        ("plain", True),
+        ("{--pre=bash,docs/a}", False),
+        ("{,--pre=bash}", False),
+        ("-{P,x}bash", False),
+        ("$X{a,b}", False),
+        ("{-1..3}", False),
+        ("{a,{-x,b}}", False),
+    ],
 )
-def test_a_leading_brace_list_is_safe_only_when_every_branch_is(word: str, safe: bool) -> None:
+def test_a_brace_list_is_safe_only_when_no_word_it_makes_can_be_an_option(word: str, safe: bool) -> None:
     from scout.kb import live_run
 
-    assert live_run._brace_branches_safe(word) is safe
+    assert live_run._braces_safe(word) is safe
 
 
 def test_quoted_backquotes_are_text_only_in_words_that_line_up(monkeypatch: pytest.MonkeyPatch) -> None:
