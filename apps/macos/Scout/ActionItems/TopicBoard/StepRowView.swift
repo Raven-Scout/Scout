@@ -56,7 +56,8 @@ struct StepRowView: View {
                     context: { await prompt() },
                     session: task.fields.session,
                     scoutDirectory: scoutDirectory,
-                    isOpen: $asking
+                    isOpen: $asking,
+                    fullContext: { await prompt(usesReferences: false) }
                 )
             }
             if expanded.wrappedValue {

@@ -18,10 +18,13 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 
+import yaml
+
 from scout.action_items import stale
 from scout.action_items.budget import Budget, measure, sub_bullet_groups
 from scout.action_items.parser import ActionItem
 from scout.action_items.titles import TITLE_MAX, title_of
+from scout.yaml_safe import load_yaml
 
 from . import CheckResult, by_tag
 from .placement import _find_by_ref
@@ -48,9 +51,13 @@ def _task_row(item: ActionItem) -> bool:
     return bool(item.short_prefix) and item.section.startswith(TASK_SECTIONS)
 
 
-def _frontmatter_keys(text: str) -> set[str]:
+def _frontmatter(text: str) -> Mapping[str, object]:
     m = re.match(r"---\n(.*?)\n---", text, re.S)
-    return {ln.split(":", 1)[0].strip() for ln in m.group(1).splitlines() if ":" in ln} if m else set()
+    try:
+        fields = load_yaml(m.group(1)) if m else None
+    except yaml.YAMLError:
+        return {}
+    return fields if isinstance(fields, dict) else {}
 
 
 def _context_shape(text: str, user_name: str) -> list[str]:
@@ -106,10 +113,13 @@ def context_note(
             problems.append(f"{tag}: no context note")
             continue
         required = (*NOTE_KEYS, "space") if spaces and tag in spaces else NOTE_KEYS
-        missing = [k for k in required if k not in _frontmatter_keys(text)]
+        fields = _frontmatter(text)
+        missing = [k for k in required if k not in fields]
         if missing:
             problems.append(f"{tag}: note missing frontmatter {', '.join(missing)}")
         else:
+            if spaces and tag in spaces and fields["space"] != spaces[tag]:
+                problems.append(f"{tag}: expected space {spaces[tag]}")
             problems.extend(f"{tag}: {problem}" for problem in _context_shape(text, user_name))
     return CheckResult("context_note", not problems, tuple(problems))
 

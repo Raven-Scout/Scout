@@ -546,6 +546,39 @@
       "_note": "The top task's index never reaches the child task's comment, and it ends at the blank line: the comment after the gap has no index, whichever task a client shows it on."
     },
     {
+      "name": "due-after-hyphen-outside-bold",
+      "line": "- [ ] [#IOTA] **Review - due Jun 1** - due Jun 12",
+      "expected": {
+        "short_prefix": "IOTA",
+        "subject": "**Review - due Jun 1**",
+        "plain_subject": "Review - due Jun 1",
+        "body": "due Jun 12",
+        "due": "2026-06-12"
+      }
+    },
+    {
+      "name": "due-after-en-dash",
+      "line": "- [ ] [#IOTA] **Review the draft** \u2013 due Jun 12",
+      "expected": {
+        "short_prefix": "IOTA",
+        "subject": "**Review the draft**",
+        "plain_subject": "Review the draft",
+        "body": "due Jun 12",
+        "due": "2026-06-12"
+      }
+    },
+    {
+      "name": "due-after-colon",
+      "line": "- [ ] [#IOTA] **Review the draft**: due Jun 12",
+      "expected": {
+        "short_prefix": "IOTA",
+        "subject": "**Review the draft**",
+        "plain_subject": "Review the draft",
+        "body": "due Jun 12",
+        "due": "2026-06-12"
+      }
+    },
+    {
       "name": "due-month-day-no-year",
       "line": "- [ ] [#IOTA] **Review the draft** \u2014 due Jun 12 · → [[personal/parking-permit]]",
       "expected": {

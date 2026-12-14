@@ -1,5 +1,6 @@
-import CoreGraphics
+import AppKit
 import Testing
+import WebKit
 @testable import Scout
 
 /// The rule for when a trackpad scroll starts the Back swipe on a page.
@@ -12,6 +13,28 @@ struct SwipeBackTests {
 
     @Test func aHorizontalTrackpadSwipeTowardBackStartsIt() {
         #expect(starts())
+    }
+
+    @Test func onlyTheFinalBackPageNavigates() {
+        #expect(!SwipeBackView.completesBack(amount: 0.15, isComplete: false))
+        #expect(!SwipeBackView.completesBack(amount: 1, isComplete: false))
+        #expect(!SwipeBackView.completesBack(amount: 0, isComplete: true))
+        #expect(!SwipeBackView.completesBack(amount: -1, isComplete: true))
+        #expect(SwipeBackView.completesBack(amount: 1, isComplete: true))
+    }
+
+    @MainActor
+    @Test func editorsAndWebContentKeepTheirSwipes() {
+        let text = NSTextView()
+        #expect(SwipeBackView.reservesSwipe(text))
+        text.isEditable = false
+        #expect(!SwipeBackView.reservesSwipe(text))
+        text.isFieldEditor = true
+        #expect(SwipeBackView.reservesSwipe(text))
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let child = NSView()
+        web.addSubview(child)
+        #expect(SwipeBackView.reservesSwipe(child))
     }
 
     @Test func itFollowsTheSystemSettingAndTheGestureShape() {

@@ -7,6 +7,20 @@ nonisolated enum AskContext: Equatable, Sendable {
     case meeting(title: String, path: String)
     case note(title: String, path: String)
 
+    enum DraftKey: Hashable, Sendable {
+        case vault
+        case actionItem(String, String?)
+        case file(String)
+    }
+
+    var draftKey: DraftKey {
+        switch self {
+        case .vault: .vault
+        case .actionItem(let task, let dayFile): .actionItem(task.shortPrefix ?? task.id.uuidString, dayFile)
+        case .meeting(_, let path), .note(_, let path): .file(path)
+        }
+    }
+
     var chip: String? {
         switch self {
         case .vault: nil
@@ -36,8 +50,31 @@ nonisolated enum AskContext: Equatable, Sendable {
     }
 
     @MainActor
+    func launchPrompt(_ text: String, scoutDirectory: URL, usesReferences: Bool) async -> String? {
+        guard canSend(text) else { return nil }
+        switch self {
+        case .actionItem(let task, _):
+            let note = await TaskContextNote.launchContext(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
+                                                          usesReferences: usesReferences)
+            return prompt(text, usesReferences: usesReferences, contextNote: note.body, hasContextNote: note.exists)
+        case .meeting(_, let path), .note(_, let path):
+            if usesReferences { return prompt(text) }
+            let contents = await Task.detached(priority: .userInitiated) { () -> String? in
+                guard case .found(let file) = BriefingNoteFile.read(target: path, scoutDirectory: scoutDirectory)
+                else { return nil }
+                let limit = 16_000
+                let excerpt = file.text.prefix(limit)
+                if excerpt.endIndex == file.text.endIndex { return file.text }
+                return String(excerpt) + "\n[File truncated after \(limit) characters.]"
+            }.value
+            return prompt(text, usesReferences: false, fileContents: contents)
+        case .vault: return prompt(text)
+        }
+    }
+
+    @MainActor
     func prompt(_ text: String, usesReferences: Bool = true, contextNote: String? = nil,
-                hasContextNote: Bool = false) -> String? {
+                hasContextNote: Bool = false, fileContents: String? = nil) -> String? {
         guard canSend(text) else { return nil }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let reference: String
@@ -47,7 +84,9 @@ nonisolated enum AskContext: Equatable, Sendable {
             reference = ClaudeLauncher.launchPrompt(for: task, dayFile: dayFile, contextNote: contextNote,
                                                     usesReferences: usesReferences, hasContextNote: hasContextNote)
         case .meeting(_, let path), .note(_, let path):
-            reference = "About: \(path)\nRead this file in this vault before you start."
+            let details = usesReferences ? "Read this file in this vault before you start."
+                                         : (fileContents ?? "[File contents unavailable.]")
+            reference = "About: \(path)\n\(details)"
         }
         return text.isEmpty ? reference : BoardPromptSender.prompt(note: text, context: reference)
     }

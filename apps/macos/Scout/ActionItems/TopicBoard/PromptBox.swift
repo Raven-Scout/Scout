@@ -16,7 +16,7 @@ struct PromptBox: View {
     var onFailure: ((String) -> Void)? = nil
     /// Only the list overlay opts in; tagged standalone editors retain their original behaviour.
     var isFloatingRowBar = false
-    /// Chat and Cowork need content rather than references to files they cannot read.
+    /// Sessions without the vault as their folder need the content.
     var fullContext: (@MainActor () async -> String)? = nil
 
     /// The original app's primary launch: a new Claude Code session in Claude Desktop.
@@ -155,13 +155,14 @@ struct PromptBox: View {
             customCommand: customLaunchCommand
         )
         // Workstreams editors have no picker and always use the session route.
-        let destination = AgentLauncher(tag == nil ? "session" : launcher, directory: scoutDirectory, cli: cli)
-        let makeContext = destination.usesReferences ? context : (fullContext ?? context)
+        let choice = tag == nil ? "session" : launcher
         let sender = promptSender ?? BoardPromptSender.send
         sending = true
         if isFloatingRowBar { isOpen = false }
         Task {
             defer { sending = false }
+            let destination = await AgentLauncher(choice, directory: scoutDirectory, cli: cli, session: session)
+            let makeContext = destination.usesReferences ? context : (fullContext ?? context)
             do {
                 let content = await makeContext()
                 let prompt = text.isEmpty ? content : BoardPromptSender.prompt(note: text, context: content)
@@ -169,7 +170,7 @@ struct PromptBox: View {
                     try await ClaudeLauncher.launch(target: target, prompt: prompt)
                     note = "Sent to Claude"
                 } else {
-                    note = try await sender(prompt, session, scoutDirectory, cli)
+                    note = try await sender(prompt, destination.route, scoutDirectory, cli)
                 }
                 failure = nil
                 draft = ""
@@ -187,5 +188,5 @@ struct PromptBox: View {
 
 extension EnvironmentValues {
     /// Sends a prompt and says where it went, as `BoardPromptSender.send` does. Nil: that one.
-    @Entry var promptSender: (@MainActor (String, String?, URL, CLIConfig) async throws -> String)? = nil
+    @Entry var promptSender: (@MainActor (String, BoardPromptSender.Route, URL, CLIConfig) async throws -> String)? = nil
 }

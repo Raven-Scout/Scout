@@ -169,15 +169,15 @@ struct LaunchClaudeMenu: View {
     @ViewBuilder
     private func sessionItem(_ session: String) -> some View { // ds-guard: menu items
         switch SessionReference(session) {
-        case .cloud:
+        case .cloud(let url):
             Button {
-                resume(session)
+                NSWorkspace.shared.open(url)
             } label: {
                 Label("Open this item's Claude session", systemImage: "arrow.up.forward.app")
             }
-        case .local:
+        case .local(let id):
             Button {
-                resume(session)
+                resume(id)
             } label: {
                 Label("Resume this item's Claude session", systemImage: "arrow.uturn.forward")
             }
@@ -186,12 +186,19 @@ struct LaunchClaudeMenu: View {
         }
     }
 
-    /// Existing sessions receive the prompt on the clipboard, just as in the board's prompt box.
-    private func resume(_ session: String) {
+    /// Resume leaves the clipboard alone. Only a missing transcript starts a new session.
+    private func resume(_ id: String) {
         let config = cliConfig
         run {
-            let text = try await prompt(true)
-            _ = try await BoardPromptSender.send(text, session: session, scoutDirectory: scoutDirectory, cli: config)
+            let folder = await Task.detached(priority: .userInitiated) {
+                ClaudeSessionFolder.folder(forSessionID: id)
+            }.value
+            if let folder {
+                try await ClaudeLauncher.resume(cliSessionID: id, cwd: folder, config: config)
+            } else {
+                let text = try await prompt(true)
+                try await ClaudeLauncher.launch(target: .claudeDesktop(.code(folder: scoutDirectory)), prompt: text)
+            }
         }
     }
 

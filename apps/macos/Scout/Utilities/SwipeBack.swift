@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 /// The system's two-finger "swipe between pages" gesture, as Back for a page over a list.
 ///
@@ -59,25 +60,33 @@ final class SwipeBackView: NSView {
     }
 
     private func consider(_ event: NSEvent) {
-        guard let window, event.window === window, !isHiddenOrHasHiddenAncestor,
+        guard event.phase == .began, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
               event.timestamp != Self.claimed else { return }
         let point = convert(event.locationInWindow, from: nil)
         let started = Self.startsSwipe(
             enabled: NSEvent.isSwipeTrackingFromScrollEventsEnabled, began: event.phase == .began,
             precise: event.hasPreciseScrollingDeltas, deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
-            inside: bounds.contains(point), canScrollBack: Self.canScrollBack(at: event.locationInWindow, in: window))
+            inside: bounds.contains(point),
+            canScrollBack: Self.reservesSwipe(window.contentView?.hitTest(event.locationInWindow)))
         guard started else { return }
         Self.claimed = event.timestamp
-        event.trackSwipeEvent(options: [.lockDirection], dampenAmountThresholdMin: 0, max: 1) { [weak self] amount, phase, _, _ in
-            if phase == .ended, amount > 0 { self?.onBack?() }
+        event.trackSwipeEvent(options: [.lockDirection], dampenAmountThresholdMin: 0, max: 1) { [weak self] amount, _, complete, stop in
+            guard let self, self.window != nil else { stop.pointee = true; return }
+            if Self.completesBack(amount: amount, isComplete: complete) { self.onBack?() }
         }
     }
 
-    /// True when the view under the pointer sits in a scroll view that is scrolled away from its leading edge:
-    /// the swipe then belongs to that scroll view.
-    private static func canScrollBack(at location: NSPoint, in window: NSWindow) -> Bool {
-        var view = window.contentView?.hitTest(location)
+    /// The physical phase can end at a fractional amount. AppKit then settles at -1, 0 or 1.
+    nonisolated static func completesBack(amount: CGFloat, isComplete: Bool) -> Bool {
+        isComplete && amount == 1
+    }
+
+    /// Editors, web content and a wide table away from its leading edge handle their own scrolling.
+    static func reservesSwipe(_ hit: NSView?) -> Bool {
+        var view = hit
         while let current = view {
+            if current is WKWebView { return true }
+            if let text = current as? NSTextView, text.isEditable || text.isFieldEditor { return true }
             if let scroll = current as? NSScrollView, scroll.contentView.bounds.minX > 0.5 { return true }
             view = current.superview
         }

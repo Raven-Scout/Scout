@@ -65,6 +65,39 @@ struct AskContextTests {
         #expect(context.session == nil)
     }
 
+    @Test func chatIncludesBoundedMeetingAndNoteTextFromTheVault() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        let path = "knowledge-base/work/meetings/platform-standup/2026-12-12.md"
+        let url = vault.root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let meeting = AskContext.meeting(title: "Platform standup", path: path)
+        let note = AskContext.note(title: "Notes", path: path)
+        try "Priya covers.".write(to: url, atomically: true, encoding: .utf8)
+        for context in [meeting, note] {
+            let prompt = await context.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false)
+            #expect(prompt == "Review\n\nAbout: \(path)\nPriya covers.")
+        }
+        let long = String(repeating: "a", count: 16_000)
+        try (long + "omitted").write(to: url, atomically: true, encoding: .utf8)
+        let cut = await note.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false)
+        #expect(cut == "Review\n\nAbout: \(path)\n\(long)\n[File truncated after 16000 characters.]")
+        let refused = AskContext.note(title: "Notes", path: "../outside.md")
+        let missing = await refused.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false)
+        #expect(missing == "Review\n\nAbout: ../outside.md\n[File contents unavailable.]")
+    }
+
+    @Test func draftKeysFollowTheFileOrTheTagAndDay() {
+        let task = RowAgentTestProbe.tasks[0]
+        let first = AskContext.actionItem(task: task, dayFile: "action-items/action-items-2026-12-11.md")
+        let next = AskContext.actionItem(task: task, dayFile: "action-items/action-items-2026-12-12.md")
+        #expect(first.draftKey != next.draftKey)
+        #expect(first.draftKey != AskContext.vault.draftKey)
+        let note = AskContext.note(title: "Notes", path: "IOTA.md")
+        #expect(note.draftKey == AskContext.note(title: "Updated", path: "IOTA.md").draftKey)
+        #expect(note.draftKey != AskContext.note(title: "Notes", path: "XI7391.md").draftKey)
+    }
+
     @Test func sessionChoiceNeedsAnActionableSession() {
         let task = RowAgentTestProbe.tasks[0]
         var fields = TaskFields.empty
@@ -129,7 +162,8 @@ struct AskBarTests {
         })
     }
 
-    @Test func emptyAskUsesTheOpenActionItemsSessionAndLoadedFile() async throws {
+    @Test(arguments: ["session", "code"])
+    func emptyAskUsesTheOpenActionItemsSessionAndLoadedFile(_ choice: String) async throws {
         let vault = try SmokeVault()
         defer { vault.tearDown() }
         let state = vault.state
@@ -143,7 +177,7 @@ struct AskBarTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = "briefingAgentLauncher"
-        defaults.set("session", forKey: key)
+        defaults.set(choice, forKey: key)
         var prompts: [String] = []
         let route = BriefingRoute.item(ActionItemKey(tag: "XI7391", subject: "Reply to Priya"))
         let page = ActionItemsView(scoutDirectory: vault.root, actionItemsDirectory: state.actionItemsDirectory,
@@ -157,9 +191,13 @@ struct AskBarTests {
             .environmentObject(state.knowledgeBaseWriterBox)
             .modifier(AskBar(scoutDirectory: vault.root))
             .defaultAppStorage(defaults)
-            .environment(\.askLauncher, { _, _ in Issue.record("Expected to resume the action item's session") })
+            .environment(\.askLauncher, { _, prompt in
+                #expect(choice == "code")
+                prompts.append(prompt)
+            })
             .environment(\.promptSender, { prompt, selected, root, _ in
-                #expect(selected == session)
+                #expect(choice == "session")
+                #expect(selected == .open(URL(string: session)!))
                 #expect(root == vault.root)
                 prompts.append(prompt)
                 return "Sent to Claude"
@@ -174,14 +212,16 @@ struct AskBarTests {
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.contentView = nil }
-        let nodes = try await BriefingNoteWindow.nodes(window, containing: "This action item's session")
+        let nodes = try await BriefingNoteWindow.nodes(window, containing: AgentLauncher.label(for: choice))
         let ask = try #require(nodes.element("ask-send"))
         #expect(ask.isEnabled)
         try #require(await AccessibilityTree.press("ask-send", in: host))
         for _ in 0..<20 where prompts.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        let task = RowAgentTestProbe.tasks[0]
         let path = "\(VaultLayout.actionItemsDir)/\(file.lastPathComponent)"
-        #expect(prompts == [ClaudeLauncher.referencePrompt(for: RowAgentTestProbe.tasks[0], dayFile: path,
-                                                          hasContextNote: false)])
+        let expected = choice == "session" ? ClaudeLauncher.prompt(for: task)
+            : ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: false)
+        #expect(prompts == [expected])
     }
 
     @Test func askOnANoteRetriesTheDraftAndEscapeReturnsTheKeys() async throws {

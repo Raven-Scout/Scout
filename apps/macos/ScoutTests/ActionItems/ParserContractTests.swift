@@ -13,7 +13,7 @@ struct ParserContractTests {
     /// On an intentional corpus change: re-copy the canonical corpus into both
     /// repos, then update this digest to the output of
     /// `shasum -a 256 ScoutTests/Fixtures/parser-corpus.json`.
-    static let canonicalSHA256 = "cc465a7d666a44f8e3ce0167f4ae0dd0871938168e14f1db6f8e156c95e2a2a7"
+    static let canonicalSHA256 = "9f5e1b763865ffbcfc492a2ad72667ca98ff2c23ef74bec36d1fb5f687fa2c9d"
 
     struct Corpus: Decodable {
         let entries: [Entry]

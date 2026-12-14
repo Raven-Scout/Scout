@@ -183,6 +183,11 @@ extension ActionItemRowTests {
         #expect(!buttons.contains("· a link"))
     }
 
+    @Test func groupedReferencesNameTheMenu() async throws {
+        let nodes = try await rowNodes([:], body: "\n  - Refs: https://github.com/example-org/repo/pull/12 · https://github.com/example-org/repo/pull/13")
+        #expect(nodes.contains { $0.label == "Choose a link from 2 PRs" })
+    }
+
     @Test func quickActionsKeepTheirAccessibleLabels() async throws {
         let nodes = try await rowNodes([:])
         for label in ["Mark done: Review the draft", "Snooze: Review the draft", "Copy this action item", "Start an agent session"] {
@@ -351,6 +356,7 @@ final class RowAgentTestLog {
     var frames: [UUID: CGRect] = [:]
     var open: (UUID?) -> Void = { _ in }
     var scrollToBottom: () -> Void = { }
+    var scrollPastRows: () -> Void = { }
     var scrollToTop: () -> Void = { }
     var openedPage: UUID?
 }
@@ -391,6 +397,7 @@ struct RowAgentTestProbe: View {
                     .editorialCard(padding: 0, cornerRadius: 12)
                     Text("Watching").font(DS.font(.headline)).frame(height: 32)
                     Color.clear.frame(height: bottomInset)
+                        .id("after-rows")
                 }
                 .padding(16)
             }
@@ -401,6 +408,7 @@ struct RowAgentTestProbe: View {
             .onAppear {
                 log.open = { activeID = $0 }
                 log.scrollToBottom = { proxy.scrollTo(Self.tasks[1].id, anchor: .bottom) }
+                log.scrollPastRows = { proxy.scrollTo("after-rows", anchor: .bottom) }
                 log.scrollToTop = { proxy.scrollTo(Self.tasks[0].id, anchor: .top) }
             }
         }

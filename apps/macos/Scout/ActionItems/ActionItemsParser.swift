@@ -597,7 +597,7 @@ nonisolated extension ActionItemsParser {
 
             // Pipe-table row
             if stripped.hasPrefix("|") && stripped.hasSuffix("|") {
-                let inner = String(stripped.dropFirst().dropLast())
+                let inner = String(stripped.dropFirst().dropLast(stripped.hasSuffix("\\|") ? 0 : 1))
                 let cells = splitTableCells(inner).map { $0.trimmingCharacters(in: .whitespaces) }
                 // separator row?
                 let sepRe = try! NSRegularExpression(pattern: #"^:?-+:?$"#)

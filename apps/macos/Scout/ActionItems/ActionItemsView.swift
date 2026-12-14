@@ -239,7 +239,7 @@ struct ActionItemsView: View {
     }
 
     private func loadRowFacts() async {
-        rowFacts = .none
+        rowFacts.beginLoading(for: displayedDate)
         guard case .loaded(let document) = docService.state,
               document.date == displayedDate else { return }
         let day: Date = displayedDate
@@ -253,7 +253,7 @@ struct ActionItemsView: View {
                 timeZone: .current, now: currentDay, cache: &updatedCache) : [:]
             let spaces = ActionItemSpaces.load(document.sections, scoutDirectory: directory)
             let facts: BriefingRowFacts = BriefingRowFacts(
-                changes: changes, spaces: spaces, spaceOptions: ActionItemSpaces.ordered(Set(spaces.values)))
+                changes: changes, day: day, spaces: spaces, spaceOptions: ActionItemSpaces.ordered(Set(spaces.values)))
             return (facts, updatedCache)
         }
         let result: (BriefingRowFacts, DayChanges.PreviousCache) = await read.value

@@ -133,8 +133,9 @@ final class MeetingFileEditor {
     /// a save whose write landed while its commit is still under way (a held git; Quit's bound can pass between
     /// the two). Quit lists such a file as kept, not discarded.
     var hasTextOnDiskUncommitted: Bool {
-        if uncommitted { return true }
-        guard saveTask != nil, currentDraft.isDirty, let disk = try? Data(contentsOf: fileURL) else { return false }
+        guard isDirty else { return uncommitted }
+        guard !holdsUnshownDraft, uncommitted || saveTask != nil,
+              let disk = try? Data(contentsOf: fileURL) else { return false }
         return KnowledgeBaseFileWriter.bytes(disk, match: text)
     }
 

@@ -301,6 +301,8 @@ struct ActionItemRow: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .help(chip.links.map { $0.url.absoluteString }.joined(separator: "\n"))
+            .accessibilityLabel("Choose a link from \(Self.referenceLabel(for: chip))")
         } else if let url = chip.links.first?.url ?? Self.referenceURL(for: chip) {
             Button { openURL(url) } label: { label }
                 .buttonStyle(.plainHit).help(url.absoluteString)

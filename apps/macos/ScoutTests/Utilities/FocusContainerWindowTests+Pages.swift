@@ -1015,6 +1015,35 @@ extension FocusContainerWindowTests {
         }
     }
 
+    @Test func escapeClosesTheRowBarEvenAfterScrollingPastIt() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log, bottomInset: 800), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            let id = RowAgentTestProbe.tasks[0].id
+            log.open(id)
+            try await settle(300)
+            let shown = await AccessibilityTree.nodes(in: host)
+            try #require(shown.element("briefing-row-agent-bar") != nil)
+            log.scrollPastRows()
+            try await settle(300)
+            let frame = try #require(log.frames[id])
+            try #require(frame.maxY < 0)
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: Self.escape.0, charactersIgnoringModifiers: Self.escape.0, isARepeat: false, keyCode: Self.escape.1))
+            _ = window.performKeyEquivalent(with: event)
+            try await settle()
+            log.scrollToTop()
+            try await settle(300)
+            let returned = await AccessibilityTree.nodes(in: host)
+            #expect(returned.element("briefing-row-agent-bar") == nil)
+            let returnedFrame = try #require(log.frames[id])
+            #expect(returnedFrame.maxY > 0)
+        }
+    }
+
     @Test("scrolling moves the open row bar by the same distance as its quick actions")
     func rowAgentFollowsItsRowWhileScrolling() async throws {
         try await KeyWindowGate.run {
@@ -1910,6 +1939,39 @@ extension FocusContainerWindowTests {
                            in: popover)
         try await settle(200)
         return true
+    }
+
+    @Test func askDraftsFollowTheActionItemWhilePaging() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let suite = "scout.tests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("code", forKey: "briefingAgentLauncher")
+            let sent = SentPrompts()
+            let view = pageBriefing(vault, box, route: .item(Self.replyToPriya))
+                .modifier(AskBar(scoutDirectory: vault.root))
+                .defaultAppStorage(defaults)
+                .environment(\.askLauncher, { _, prompt in sent.prompts.append(prompt) })
+            let window = try await BriefingNoteWindow.open(view)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            try await focusAskBar(in: window)
+            WindowEvents.type("draft for priya", in: window)
+            try await settle()
+            try #require(try await clickButton("Next action item", in: window))
+            let second = await AccessibilityTree.nodes(in: host)
+            #expect(second.first { $0.label == "Ask Claude" }?.value == "")
+            try #require(await AccessibilityTree.press("ask-send", in: host))
+            for _ in 0..<20 where sent.prompts.isEmpty { try await settle(100) }
+            let prompt = try #require(sent.prompts.first)
+            #expect(prompt.contains("[#IOTA] Book the room"))
+            #expect(!prompt.contains("draft for priya"))
+            try #require(try await clickButton("Previous action item", in: window))
+            let first = await AccessibilityTree.nodes(in: host)
+            #expect(first.first { $0.label == "Ask Claude" }?.value == "draft for priya")
+        }
     }
 
     @Test("Ask sends the action item with the question and stays empty after Back from a note")

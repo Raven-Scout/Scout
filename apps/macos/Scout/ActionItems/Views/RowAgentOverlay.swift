@@ -43,9 +43,23 @@ struct RowAgentOverlay: View {
                 let actions: CGRect = geometry[row.bounds]
                 let viewport: CGSize = geometry.size
                 let rowFrame: CGRect? = row.row.map { geometry[$0] }
-                if actions.intersects(CGRect(origin: .zero, size: viewport)) {
-                    RowAgentBarLayout(actions: actions, row: rowFrame) {
-                        bar(id: id, row: row, actions: actions, rowFrame: rowFrame, viewport: viewport)
+                let visible = actions.intersects(CGRect(origin: .zero, size: viewport))
+                // Keep the draft mounted while scrolling. Escape still works without a focused field.
+                RowAgentBarLayout(actions: actions, row: rowFrame) {
+                    bar(id: id, row: row, actions: actions, rowFrame: rowFrame, viewport: viewport)
+                }
+                .opacity(visible ? 1 : 0)
+                .disabled(!visible)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+                .background {
+                    if !visible {
+                        Button("") { if activeID == id { activeID = nil } }
+                            .keyboardShortcut(.cancelAction)
+                            .frame(width: 0, height: 0)
+                            .opacity(0)
+                            .dsContainerItem()
+                            .accessibilityHidden(true)
                     }
                 }
             }
