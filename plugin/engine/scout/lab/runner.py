@@ -206,7 +206,7 @@ VOLTA_SHIM = "volta-shim"
 
 @dataclass
 class RunOutcome:
-    exit: int
+    exit: int  # the script's exit status; -SIGKILL when the runner killed it (a cap, the timeout, should_stop)
     stdout_tail: str
     stderr_tail: str
     spent_usd: float  # the experiment's total spend (the ledger's), which the cap is held against
@@ -1131,7 +1131,8 @@ def run_experiment(
     that would leave less raises :class:`DiskFloorError`, and a run that sees less at a poll is killed
     (``over_disk_floor``). ``max_memory_bytes`` is the processes' physical footprint together (0 = half of the
     Mac's memory); past it the run is
-    killed (``over_memory``).
+    killed (``over_memory``). A run the runner kills, for one of these caps, the timeout or ``should_stop``,
+    reports ``exit == -SIGKILL`` whatever the script itself returned, so a killed run never reads as a success.
 
     Two hooks serve a detached run's supervisor (spec §6.4; :mod:`scout.lab.supervise`), and mark the run log
     ``detached: true``. ``on_started(marker, outside)`` is called once the gate's kernel checks have passed, before
@@ -1480,6 +1481,7 @@ def _run(
         out_path, err_path = os.path.join(private_dir, "stdout"), os.path.join(private_dir, "stderr")
         started = config.now(vault)
         timed_out = over_bytes = over_processes = over_disk_floor = over_memory = False
+        killed = False  # the runner ended the run (a cap, the timeout or ``should_stop``), not the script
         stopped: str | None = None
         clean = False
         nproc = _nproc_limit(max_processes)  # counted last thing before the launch
@@ -1536,26 +1538,26 @@ def _run(
                 while True:  # wait out the script, checking its totals at every poll; any break goes to the kill
                     left = deadline - time.monotonic()
                     if left <= 0:
-                        timed_out = True
+                        timed_out = killed = True
                         break
                     try:
                         proc.wait(timeout=min(_POLL_S, left))
                     except subprocess.TimeoutExpired:
                         holders = _holders(probe, marker, outside)
                         if over(holders):
-                            over_bytes = True
+                            over_bytes = killed = True
                             break
                         if len(holders) > max_processes:
-                            over_processes = True
+                            over_processes = killed = True
                             break
                         if floor > 0 and ((free := free_bytes(vault)) is None or free < floor):
-                            over_disk_floor = True
+                            over_disk_floor = killed = True
                             break
                         if _holders_footprint(holders) > mem_limit:
-                            over_memory = True
+                            over_memory = killed = True
                             break
                         if should_stop is not None and (reason := should_stop()):
-                            stopped = reason
+                            stopped, killed = reason, True
                             break
                         continue
                     # The script exited: its last writes, and the unlinked files of anything it left running.
@@ -1567,8 +1569,11 @@ def _run(
             total = _tree_bytes(exp_fd)
             over_bytes = total is None or total > max_total_bytes
         stderr_tail = _tail(err_path)
+        # A run the runner killed is never a success: the shell can exit 0 in the kill's race (its children die
+        # first and a bare `wait` returns 0 before its own SIGKILL lands), so the signal the runner sent is the exit.
+        exit_code = -signal.SIGKILL if killed or proc.returncode is None else proc.returncode
         outcome = RunOutcome(
-            exit=proc.returncode if proc.returncode is not None else -signal.SIGKILL,
+            exit=exit_code,
             stdout_tail=_tail(out_path),
             stderr_tail=stderr_tail,
             spent_usd=server._spent()[0],
