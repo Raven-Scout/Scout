@@ -53,11 +53,13 @@ A consequential claim Scout is unsure of still goes to the review queue, not int
 
 ```
 [needs:<reason>: <the question>]
+[needs:<reason> by <YYYY-MM-DD>: <the question>]
 ```
 
+- `by <date>` is optional and only for a question that stops mattering on a date the run knows (a payment due, a meeting). It is not a priority. The next run after that date drops the marker or rewrites the question.
 - Written inline, at the end of the sentence, bullet or table cell it is about. One marker per question.
 - The question is one line, 8 to 300 characters, ends with `?`, and can be read on its own (the app shows it away from the note). It may hold `[[wikilinks]]`; it holds no other `[` or `]` and no `|`.
-- Regex: `\[needs:(<reasons>):\s*((?:[^\[\]|\n]|\[\[[^\[\]\n]*\]\])+)\]`. Anything else starting `[needs:` is reported as malformed, never silently dropped.
+- Regex: `\[needs:(<reasons>)(?: by (\d{4}-\d\d-\d\d))?:\s*((?:[^\[\]|\n]|\[\[[^\[\]\n]*\]\])+)\]`; an impossible date is malformed. Anything else starting `[needs:` is reported as malformed, never silently dropped.
 - Markers inside fenced code or inline code are not questions.
 - Where markers count: `knowledge-base/**/*.md`, `action-items/context/*.md` and `scout/records/**/*.md`. Not the daily action-items files (they are rewritten every day), not `scout/brain/`, not archives.
 - Resolution is deletion: the edit that writes the answer removes the marker.
@@ -115,7 +117,8 @@ Engine-owned, tracked, never read by a run directly. `{"schema_version": 1, "sno
     "question": "Who owns the renewal thread now: Priya or Sam?",
     "file": "knowledge-base/work/projects/client-renewals.md", "line": 14, "heading": "People",
     "passage": "Slack says Priya took the thread over on 3 Dec; the issue is still assigned to Sam.",
-    "space": "work", "about": null,
+    "space": "work", "about": "RENEW", "due": null,
+    "asked_at": "2026-12-11T11:08:33+01:00", "asked_by": "morning-consolidation",
     "state": "open", "snoozed_until": null, "answer": null
   }],
   "malformed": [{"file": "...", "line": 3, "text": "[needs:unsure: ...]"}],
@@ -123,12 +126,12 @@ Engine-owned, tracked, never read by a run directly. `{"schema_version": 1, "sno
 }
 ```
 
-  `state` is `open`, `snoozed`, or one of `answered`, `deciding`, `dismissed` (an inbox entry waits for the next run; `answer` then holds `{"text", "at"}`). `passage` is the paragraph, bullet or table row holding the marker, with the marker cut out, capped at 600 characters. `about` is the action item tag when the file is a context note. `source` is `marker` or `digest` (a row of today's `### Your Input Needed` table whose text matches no marker; kind `unsorted`, reason `digest`, label "From the digest"). An inbox entry whose marker is already gone is still listed until the run removes the entry. Without `--json`: counts by reason and one line per open question, no passages (this is what a run reads).
+  `state` is `open`, `snoozed`, or one of `answered`, `deciding`, `dismissed` (an inbox entry waits for the next run; `answer` then holds `{"text", "at"}`). `passage` is the paragraph, bullet or table row holding the marker, with the marker cut out, capped at 600 characters. `about` is the action item tag: the context note's name, else the first `[#TAG]` in the question, else in the passage, else null. `due` is the marker's `by` date or null. `asked_at` and `asked_by` come from the commit that added the marker (`git log -S<marker> --format=%aI%x09%s`, the oldest hit; `asked_by` is the subject's first word when it is followed by ` [HH:MM`, else null, as for a commit by the owner); both null in a vault without git or for an uncommitted marker. They are cached in `.scout-cache/questions-asked.json` by question id and file blob, so each marker costs one git search ever. Open questions sort by `due` (earliest first, none last), then `asked_at` (oldest first). A question open 7 days or more carries `"stale": true`. `source` is `marker` or `digest` (a row of today's `### Your Input Needed` table whose text matches no marker; kind `unsorted`, reason `digest`, label "From the digest"). An inbox entry whose marker is already gone is still listed until the run removes the entry. Without `--json`: counts by reason and one line per open question, no passages (this is what a run reads).
 - `questions answer <id> --text <t>`, `questions decide <id>`, `questions dismiss <id>`, `questions snooze <id> [--until <date>]` (default tomorrow), `questions reopen <id>` (drops the snooze, the inbox entry and the stoplist row, whichever exist). Each prints `{"schema_version": 1, "changed": ["<vault path>", ...]}` with `--json`, takes a file lock, writes atomically, and never commits (the app commits, as with `scoutctl lab`). An unknown id exits 2 with "that question is no longer there".
 
 ### D7. What runs are told (phases)
 
-- `phases/core/write-protocol.md`, every run type: the duty to mark, the syntax, the reason table, "check `scoutctl questions list` before asking: never ask what is open or on the stoplist, in any wording", and "a marker asks, the review queue proposes".
+- `phases/core/write-protocol.md`, every run type: the duty to mark, the syntax, the reason table, "check `scoutctl questions list` before asking: never ask what is open or on the stoplist, in any wording", and "a marker asks, the review queue proposes", and "add `by <date>` only when the question stops mattering on a known date; after that date, drop the marker or rewrite the question".
 - `phases/core/inbox-processing.md`, a new block "Process Answers" (briefing, consolidation, dreaming): read `inbox/answers.md`; for `answer` write the fact where the marker sits, in the note's own voice, and delete the marker; for `decide` pick the most likely answer, write it with the new `[assumed]` verification marker and list it in the digest under "Decided for you"; for `dismiss` delete the marker and write nothing; then remove the entry. An answer that arrives another way (Telegram, `inbox/inbox.md`) resolves the marker the same way.
 - `phases/core/kb-management.md`: `[assumed]` joins the verification levels.
 - `phases/core/action-items.md` and `phases/modes/kb-deep-work.md`: "Your Input Needed" becomes one row per open marker with the question copied word for word, so the app can match row and marker and show each once. Run notes get the live count by reason from `scoutctl questions list`.
@@ -139,6 +142,7 @@ Engine-owned, tracked, never read by a run directly. `{"schema_version": 1, "sno
 - Questions page (prototype `renderQ`): header with the subtitle "What Scout could not decide without you. Answer here; the next run reads it."; a kind filter (All, Knowledge gaps, Decisions) and the existing space filter; sections **Open** (cards: question, passage, reason label, "about #TAG", "Write an answer…" opening the inline box), **Snoozed** (with Ask now) and **Answered, waiting for the next run** (the answer quoted, an ANSWERED / SCOUT DECIDES / DISMISSED stamp, Undo while the entry is still there). No suggested-answer buttons (later ticket).
 - Question page on the page stack (prototype `openQ`): crumbs and Back; title, space chip, "Question" chip, reason label; the note box (file path, passage, "Open the note ›"); the "About this action item" row for a context note; the answer field; the bar: Send answer (⌘↩), Ask me tomorrow, Let Scout decide, Don't ask again. The Ask bar's context is "this question".
 - Daily Briefing, today only: the **Scout is asking** block between Today's focus and the sections (prototype `.asks`): up to five open questions in the current space filter, each with the inline Answer box, and "All questions ›".
+- Every card and the question page show "asked by the 11:00 consolidation, 3 days ago" (or "asked 3 days ago" with no run name), a due label "by Fri" in the action items' due style, and an "open for a week" note when `stale`.
 - Old engine (no `questions` command): the page says a newer engine is needed, as the Lab does; the sidebar row stays, the block is hidden.
 
 ### Not in this plan
@@ -167,12 +171,13 @@ Also checked in Task 3: when a scheduled run calls `questions list --json`, pass
 - `markers.KINDS: tuple[Kind, ...]` (`Kind(key, label, reasons: tuple[Reason(key, label), ...])`), exactly the D1 table plus `unsorted/digest`; `markers.kind_of(reason: str) -> str`.
 - `markers.find(text: str) -> tuple[list[Marker], list[Malformed]]` with `Marker(reason, question, line, start, end)`, `Malformed(line, text)`; skips fenced and inline code.
 - `markers.question_id(file: str, question: str) -> str` and `markers.digest_id(text: str) -> str` (D3).
-- `collect.collect(vault: Path) -> list[Found]` with `Found(id, source, kind, reason, question, file, line, heading, passage, space, about)`, sorted by file then line; `collect.malformed(vault) -> list[...]`.
+- `Marker` also carries `due: date | None`.
+- `collect.collect(vault: Path) -> list[Found]` with `Found(id, source, kind, reason, question, file, line, heading, passage, space, about, due, asked_at, asked_by)`, sorted by file then line; `collect.malformed(vault) -> list[...]`.
 
-- [ ] **Step 1:** Write `test_questions_markers.py`: each of the nine reasons parses and maps to its kind; `[[Priya]]` inside a question parses whole; a question of 7 characters, one without `?`, an unknown reason, a `|`, a nested `[x]` are each malformed; a marker in a fenced block and one in backticks yield nothing; two markers on one line give two; `question_id` is stable across case, punctuation and spacing, differs by file, and ignores the reason.
+- [ ] **Step 1:** Write `test_questions_markers.py`: each of the nine reasons parses and maps to its kind; `[[Priya]]` inside a question parses whole; a question of 7 characters, one without `?`, an unknown reason, a `|`, a nested `[x]` are each malformed; a marker in a fenced block and one in backticks yield nothing; two markers on one line give two; `by 2026-12-19` parses to a date and `by 2026-02-30` is malformed; `question_id` is stable across case, punctuation and spacing, differs by file, and ignores the reason.
 - [ ] **Step 2:** Run it; expect import failure.
 - [ ] **Step 3:** Implement `markers.py`.
-- [ ] **Step 4:** Write `test_questions_collect.py` on a temp v2 vault with spaces `work`, `personal`: a marker in a project page gives `space: work`, the nearest heading and the paragraph without the marker; a marker in a table cell gives that row's cells joined; one in `action-items/context/TAXDUE.md` gives `about: "TAXDUE"` and the note's frontmatter `space:` if set; a marker in a daily file, in `scout/brain/SKILL.md` and in `action-items/archive/` is not collected; two equal markers in one file are one; a `### Your Input Needed` table in today's daily file yields `source: digest` rows, minus a row whose text equals an open marker's question; a passage over 600 characters is cut at a word with `…`.
+- [ ] **Step 4:** Write `test_questions_collect.py` on a temp v2 vault with spaces `work`, `personal`: a marker in a project page gives `space: work`, the nearest heading and the paragraph without the marker; a marker in a table cell gives that row's cells joined; one in `action-items/context/TAXDUE.md` gives `about: "TAXDUE"` and the note's frontmatter `space:` if set; a marker in a daily file, in `scout/brain/SKILL.md` and in `action-items/archive/` is not collected; two equal markers in one file are one; a `### Your Input Needed` table in today's daily file yields `source: digest` rows, minus a row whose text equals an open marker's question; a passage over 600 characters is cut at a word with `…`; a project-note marker whose passage holds `[#RENEW]` gets `about: "RENEW"`; in a git vault, a marker committed as `morning-consolidation [11:0x]: …` gets that commit's time and `asked_by: "morning-consolidation"`, one committed as `fix typo` gets `asked_by: null`, an uncommitted one gets both null, and a second collect runs no git search (count the calls).
 - [ ] **Step 5:** Implement `collect.py` (prefilter files on the bytes `[needs:`; space from the path via `layout`).
 - [ ] **Step 6:** Run both files; `ruff check`, `mypy scout/questions`. Commit `feat(engine): question markers and their collector`.
 
@@ -205,7 +210,7 @@ Also checked in Task 3: when a scheduled run calls `questions list --json`, pass
 
 **Interfaces:**
 - Consumes Task 1 and 2.
-- Produces `report.document(vault, *, today, for_run: bool) -> dict` (D6) and the six commands. Swift: `QuestionsDocument: Decodable` with `kinds`, `counts`, `questions: [Question]`, `malformed`; `Question(id, source, kind, reason, question, file, line, heading, passage, space, about, state: QuestionState, snoozedUntil, answer)`; `QuestionsDocument.parse(_ data: Data) throws`, refusing a `schema_version` other than 1.
+- Produces `report.document(vault, *, today, for_run: bool) -> dict` (D6) and the six commands. Swift: `QuestionsDocument: Decodable` with `kinds`, `counts`, `questions: [Question]`, `malformed`; `Question(id, source, kind, reason, question, file, line, heading, passage, space, about, due, askedAt, askedBy, stale, state: QuestionState, snoozedUntil, answer)`; `QuestionsDocument.parse(_ data: Data) throws`, refusing a `schema_version` other than 1.
 
 - [ ] **Step 1:** `test_questions_contract.py`, in the style of `test_vault_layout_contract.py`: a vault builder with one question of every state, both kinds, a digest row, a context-note question, a private-space question, one malformed marker, clock frozen at `2026-12-14 10:00`; the command output equals the canonical fixture; no absolute path and no real name in it.
 - [ ] **Step 2:** `test_questions_cli.py`: `answer` then `list --json` shows `answered` with the text; `decide`, `dismiss`, `snooze`, `reopen` each move the state and print `changed`; a second verb replaces the first; an unknown id exits 2 with "no longer there"; `dismiss` then a re-written marker is not open and is listed under `reasked`; plain `list` prints counts by reason and no passage; with `for_run` a passage from a note the read gate refuses is `null`.
@@ -251,7 +256,7 @@ Also checked in Task 3: when a scheduled run calls `questions list --json`, pass
 
 **Interfaces (produces):** `QuestionsListModel` (pure): `sections(document:, kind: String?, space: String?) -> [Section]` with Open grouped by kind in the document's order, then Snoozed, then Waiting; `stamp(for: Question) -> String`; `AnswerBox(text: Binding<String>, onSend:, onCancel:)` (Return sends, Escape cancels, Send disabled while empty), reused by Tasks 7 and 8.
 
-- [ ] **Step 1:** `QuestionsListModelTests`: grouping and order; the kind and space filters; empty state copy "Nothing open. Scout will ask here when it needs you."; stamps ANSWERED, SCOUT DECIDES, DISMISSED; a digest question sits under "From the digest".
+- [ ] **Step 1:** `QuestionsListModelTests`: grouping and order; the kind and space filters; empty state copy "Nothing open. Scout will ask here when it needs you."; stamps ANSWERED, SCOUT DECIDES, DISMISSED; the asked line reads "asked by the 11:00 consolidation, 3 days ago" and "asked 3 days ago" without a run; a due question shows "by Fri" and sorts first; a digest question sits under "From the digest".
 - [ ] **Step 2:** Implement the model, then the views against the prototype (`.qitem`, `.ansbox`, section heads with counts). Opening a card pushes the question page (Task 7's route; until then a no-op).
 - [ ] **Step 3:** `QuestionsViewTests` (hosted, as `MeetingsView`'s tests are): the page shows the three sections from the fixture; "Write an answer…" opens the box and Send calls `.answer`; the old-engine state shows its message.
 - [ ] **Step 4:** Run the suites; build Scout Dev on a temp vault and compare with the prototype on screen (screenshot both). Commit `feat(app): the Questions page`.
