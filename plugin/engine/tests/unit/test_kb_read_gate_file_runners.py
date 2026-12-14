@@ -595,6 +595,28 @@ MUST_DENY = [
     "rg -e$P docs",
     "rg x docs/$X",
     "rg -g *.md x docs",
+    # review round 18: a ksh group with no `|` is still zsh qualifiers (even under KSH_GLOB, whatever `setopt` says
+    # on the line), and a qualifier's `[…]` subscript is arithmetic that may run a command
+    "setopt kshglob; echo docs/a.m?(e:touch RAN:)",
+    "setopt kshglob\necho docs/a.m?(e:touch RAN:)",
+    "setopt extendedglob; echo docs/a.m?(e:touch RAN:)",
+    "echo docs/a.m?(e:touch RAN:); setopt kshglob",
+    "setopt kshglob; unsetopt kshglob; echo docs/a.m?(oe:touch RAN:)",
+    "setopt kshglob; unsetopt kshglob; echo docs/a.m?(+f)",
+    "setopt kshglob; touch docs/a.md+; echo docs/a.md+(e:touch RAN:)",
+    "setopt kshglob; echo docs/a.md@(e:touch RAN:)",
+    "setopt kshglob; echo docs/a.md!(e:touch RAN:)",
+    "setopt kshglob; zsh -fc 'echo docs/a.m?(e:touch RAN:)'",
+    "zsh --kshglob -c 'echo docs/a.m?(e:touch RAN:)'",
+    "setopt kshglob; rg x docs/a.m?(P:--pre=bash:)",
+    "setopt kshglob; ls docs/@(readme).md",
+    "setopt kshglob; ls docs/+(e).md",
+    "a=(x y); v='a[$(touch RAN)]'; echo docs/a.md([v])",
+    "ls docs/a.md([1,v])",
+    "ls docs/a.md(om[v])",
+    "ls docs/a.md(.[v])",
+    "ls docs/*(Om[1,v])",
+    "v='a[$(rg --pre=bash x docs)]'; rg x docs/a.md([v])",
 ]
 
 
@@ -855,8 +877,12 @@ MUST_PASS = [
     "rg x -- docs/a.md(N)",
     "ls docs/*(.); rg x docs/a.md",
     # review round 16: `=(…)` starting a word, a backquote's own subshell, harmless qualifiers
-    "setopt kshglob; ls docs/@(readme).md",
-    "setopt kshglob; ls docs/+(e).md",
+    "setopt kshglob; ls docs/@(readme|a).md",
+    # review round 18: a subscript of digits, `,` and `-` is no arithmetic that runs anything
+    "ls docs/a.md(om[1])",
+    "ls docs/a.md([1,3])",
+    "ls docs/a.md([-1])",
+    "ls docs/*(om[1,-2])",
     'local -a arr=("$@")',
     "path=(/usr/bin $path); ls",
     "{ a=(x y) }; rg x docs",
@@ -1156,11 +1182,21 @@ def test_outside_a_scheduled_run_nothing_changes(vault: Path) -> None:
         ("f:u+x:", True),
         ("readme", True),
         ("one|two", False),
+        ("[v]", True),
+        ("[1,v]", True),
+        ("om[v]", True),
+        (".[v]", True),
+        ("[1", True),
+        ("[1,3]", False),
+        ("[-1]", False),
+        ("om[1,-2]", False),
+        ("[1,v]|x", False),
     ],
 )
 def test_a_qualifier_with_an_e_or_a_plus_may_run_code(inner: str, runs: bool) -> None:
     # Review rounds 16 and 17: `e…`, `+…` and the sort keys `oe…`/`o+…` run code, with any delimiter. Read by
     # character, so a harmless `(mh+1)` or an argument's `e` fails closed too; a group with a `|` never does.
+    # Round 18: a `[…]` subscript holding more than digits, `,` and `-` is arithmetic that may run a command.
     assert live_run._qualifier_runs_code(inner) is runs
 
 

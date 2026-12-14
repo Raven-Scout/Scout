@@ -1717,10 +1717,11 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
 def _qualifier_runs_code(inner: str) -> bool:
     """Whether ``inner``, a group glued to a word, may be zsh glob qualifiers that run code: any ``e`` or ``+``
     (``e:cmd:`` with any delimiter, ``+fn``, the sort keys ``oe:…:`` and ``o+fn``), which the shell runs for each
-    name and the walk never sees. Read by character, never by the qualifier grammar (review of #1036, rounds 16
-    and 17): it also refuses a harmless ``(mh+1)`` or an odd group like ``docs/(readme)``, which runs don't write.
-    A group with a `|` is a glob group, never qualifiers."""
-    return "|" not in inner and ("e" in inner or "+" in inner)
+    name and the walk never sees, and any ``[…]`` holding more than digits, ``,`` and ``-`` (a subscript is
+    arithmetic: ``([v])`` or ``(om[v])`` with ``v='a[$(cmd)]'`` runs ``cmd``; review of #1036, round 18). Read by
+    character, never by the qualifier grammar (rounds 16 and 17): it also refuses a harmless ``(mh+1)`` or an odd
+    group like ``docs/(readme)``, which runs don't write. A group with a `|` is a glob group, never qualifiers."""
+    return "|" not in inner and ("e" in inner or "+" in inner or re.search(r"\[(?![\d,-]*\])", inner) is not None)
 
 
 # A word shaped like an array's assignment (`a=(x y)`, `a+=(z)`, `a[k]=(…)`), up to its `=`; what comes before it
@@ -2089,9 +2090,10 @@ def _zsh_groups(command: str) -> str:
             continue
         # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `*(x)`.
         ksh = glued and before[-1:] in _KSH_OPERATORS and _glob_options()
-        # Never qualifiers: a parameter's flags (`${(e)v}`, which the eval-sink rules judge) and a ksh group other
-        # than `*(…)` (zsh still runs `docs/*(e:cmd:)`'s qualifier under KSH_GLOB; review of #1036, round 17).
-        flags = before.endswith("${") or (ksh and before[-1:] != "*")
+        # Never qualifiers: a parameter's flags (`${(e)v}`, which the eval-sink rules judge). A ksh group with no
+        # `|` may still be one: zsh reads a trailing `?(e:cmd:)`, `@(…)`, `+(…)` as qualifiers even under KSH_GLOB,
+        # and a `setopt` never changes how its own line parses (review of #1036, round 18).
+        flags = before.endswith("${")
         inner = command[i + 1 : close] if close > 0 else ""
         if (
             close < 0

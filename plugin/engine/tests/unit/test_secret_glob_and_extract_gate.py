@@ -297,7 +297,13 @@ def test_a_command_that_leaves_the_glob_options(command: str) -> None:
     ],
 )
 def test_a_review_form_that_could_name_a_secret_is_denied(vault: Path, home: Path, command: str) -> None:
-    assert "Scout's secrets" in _denied(_bash(vault, command)), command
+    reason = _denied(_bash(vault, command))
+    assert command in _FAILS_CLOSED or "Scout's secrets" in reason, command
+
+
+# Review of #1036, round 18: a ksh group with no `|` may be zsh glob qualifiers even under KSH_GLOB, so one with an
+# `e` or a `[…]` subscript the walk can't read fails closed before the secret check.
+_FAILS_CLOSED = {"setopt kshglob; cat ~/@(.scout-secrets)/new-key", "setopt kshglob; cat ~/.+([a-z-])/new-key"}
 
 
 @pytest.mark.parametrize(
