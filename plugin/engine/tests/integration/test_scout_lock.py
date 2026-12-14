@@ -130,7 +130,7 @@ def _holder(vault: Path, *, hold_s: float, row: str | None = None, release: bool
         capture_output=True,
         text=True,
         check=True,
-        timeout=10,
+        timeout=60,
     )
     pid = int(out.stdout.strip())
     _lock(vault).write_text(f"{pid}\n", encoding="utf-8")

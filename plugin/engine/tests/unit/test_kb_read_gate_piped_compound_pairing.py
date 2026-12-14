@@ -316,16 +316,31 @@ def test_finding_the_pattern_lists_is_linear() -> None:
         assert large < 5  # a backstop only
 
 
-def test_long_compound_commands_are_judged_within_the_watchdog(home: Path) -> None:
+def test_long_compound_commands_are_judged_within_the_watchdog(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The walk judges each segment against the whole text (main's `_arith_through_value` among others), so its
-    time grows with the square of a command's length, as it did before. These sizes stay inside the gate's 8 s
-    watchdog even on a shared CI runner, and a command too long for it is denied by the watchdog."""
+    work grows with the square of a command's length, as it did before, and a command too long for the gate's 8 s
+    watchdog is denied by it. The check is that work, not seconds (a shared CI runner took 6.7 s for 150 nested
+    foreach loops): the text the walk splits into words, at most the command's length squared (measured 0.1-0.4 of
+    it), and the walks, one per shell the text runs, not one per nested compound command."""
+    words, walks = live_run._shell_words, live_run._run_escape_walk
+    work = {"chars": 0, "walks": 0}
+
+    def counted_words(text: str) -> list[tuple[int, str]]:
+        work["chars"] += len(text)
+        return words(text)
+
+    def counted_walk(*args, **kwargs):
+        work["walks"] += 1
+        return walks(*args, **kwargs)
+
+    monkeypatch.setattr(live_run, "_shell_words", counted_words)
+    monkeypatch.setattr(live_run, "_run_escape_walk", counted_walk)
     for shape in (
         _FEED + "case x in " + "(esac) :;; " * 60 + "x) sh;; esac",
         _FEED + "if " + "[[ x || fi ]] && " * 60 + "true; then sh; fi",
         _FEED + "foreach x (1) " * 60 + "sh" + "; end" * 60,
     ):
-        started = time.perf_counter()
+        work.update(chars=0, walks=0)
         _denied(_run(home, shape))
-        # A backstop only: the denial is the check. A shared CI runner took 6.7 s for 150 nested foreach loops.
-        assert time.perf_counter() - started < 5, shape[:60]
+        assert work["chars"] <= len(shape) ** 2, (shape[:60], work)
+        assert work["walks"] <= 5, (shape[:60], work)  # measured 3 for each, at any nesting

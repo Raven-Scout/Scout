@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -1071,11 +1070,11 @@ def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) ->
         env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
     )  # fmt: skip
     try:
-        start = time.monotonic()
         rows = note_index.backlinks(vault, "owner", "notes/seed.md")
-        took = time.monotonic() - start
     finally:
         out, _ = reader.communicate(timeout=120)
+    # Shown by what happened, not by seconds: the reader never read the index (so it never held a lock on it), and
+    # the refresh wrote rather than falling back, which it does (returning None) once the lock stays busy for
+    # BUSY_TIMEOUT_MS. A 1.5 s bound on the call measured the runner's load as much as the lock.
     assert out == ""
     assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
-    assert took < note_index.BUSY_TIMEOUT_MS / 1000

@@ -573,6 +573,7 @@ def test_a_group_member_that_cannot_be_killed_does_not_hold_the_lock_forever(
 
     monkeypatch.setattr(os, "killpg", killpg)
     monkeypatch.setenv("SCOUT_BUILD_LOCK_KILL_AFTER", "0.2")
+    monkeypatch.setenv("SCOUT_BUILD_LOCK_POLL", "0.05")
     signals = mod.Signals()
 
     def got_term(_pid: int) -> None:
@@ -581,6 +582,7 @@ def test_a_group_member_that_cannot_be_killed_does_not_hold_the_lock_forever(
     started = time.monotonic()
     code = mod.run_child([sys.executable, "-c", "pass"], signals, None, got_term)
     assert code == 128 + signal.SIGTERM
-    assert time.monotonic() - started < 10
+    # Twice the 0.2 s kill wait, not twice the 10 s default (about 1.3 s on a dev Mac).
+    assert time.monotonic() - started < 15
     err = capsys.readouterr().err
     assert "killing what is left" in err and "releasing the lock anyway" in err

@@ -416,8 +416,8 @@ def test_start_gives_up_after_its_wait(vault: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(supervise, "START_WAIT_S", 1.0)
     begun = time.monotonic()
     with pytest.raises(supervise.SupervisorNotStarted, match="wrote no record within"):
-        _start(vault, [sys.executable, "-c", "import time; time.sleep(30)"])
-    assert time.monotonic() - begun < 10
+        _start(vault, [sys.executable, "-c", "import time; time.sleep(300)"])
+    assert time.monotonic() - begun < 20  # its 1 s wait, not the 30 s default (about 1 s on a dev Mac)
 
 
 def test_start_refuses_over_an_uncollected_run(vault: Path) -> None:

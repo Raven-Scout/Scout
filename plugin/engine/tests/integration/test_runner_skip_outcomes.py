@@ -25,7 +25,7 @@ from scout import health
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 TEMPLATES = REPO_ROOT / "templates"
 RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl")
-RUN_TIMEOUT_S = 30
+RUN_TIMEOUT_S = 120  # a ceiling for a hang, not a speed check
 SLOT = "morning-briefing"
 
 SCHEDULE = f"""\

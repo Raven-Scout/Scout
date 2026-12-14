@@ -98,7 +98,10 @@ class Rig:
             "SCOUT_NO_CAFFEINATE": "1",
             **env,
         }
-        return subprocess.run([str(self.wrapper), str(self.log), str(claude)], env=full, capture_output=True, text=True)
+        # A ceiling for a hang (a refresh nobody stops), not a speed check.
+        return subprocess.run(
+            [str(self.wrapper), str(self.log), str(claude)], env=full, capture_output=True, text=True, timeout=300
+        )
 
     def calls(self) -> list[str]:
         return self.order.read_text().splitlines() if self.order.exists() else []
@@ -157,8 +160,13 @@ def test_a_refresh_that_ignores_term_is_killed(tmp_path: Path, home: Path) -> No
     )
     claude = rig.claude()
     started = time.monotonic()
-    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1")
-    assert time.monotonic() - started < 20
+    # The watchdog's 1 s, then TERM, then KILL 3 s on: about 5 s on a dev Mac, though each of its 0.2 s steps forks a
+    # `sleep`, so a loaded runner takes longer. Without the watchdog's 1 s it would wait the refresh timeout's
+    # 600 s plus 15, and the run's timeout above ends that.
+    res = rig.run(
+        claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1", SCOUT_PRERUN_REFRESH_TIMEOUT_S="600"
+    )
+    assert time.monotonic() - started < 120
     assert res.returncode == 0, res.stderr
     assert rig.calls() == ["claude"]
     assert rig.record()["login_refresh"] == "timed_out"
@@ -254,8 +262,11 @@ def test_a_hung_refresh_is_stopped_by_the_watchdog(tmp_path: Path, home: Path) -
     rig = Rig(tmp_path)
     scoutctl, claude = rig.scoutctl(hang=True), rig.claude()
     started = time.monotonic()
-    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1")
-    assert time.monotonic() - started < 20
+    # See test_a_refresh_that_ignores_term_is_killed for the bound.
+    res = rig.run(
+        claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1", SCOUT_PRERUN_REFRESH_TIMEOUT_S="600"
+    )
+    assert time.monotonic() - started < 120
     assert res.returncode == 0, res.stderr
     assert rig.calls()[-1] == "claude"
     assert rig.record()["login_refresh"] == "timed_out"

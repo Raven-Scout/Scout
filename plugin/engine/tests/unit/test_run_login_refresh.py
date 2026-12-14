@@ -174,7 +174,7 @@ def _wait_gone(pid: int, seconds: float = 30.0) -> bool:
 def _hanging_claude(tmp_path: Path) -> tuple[Path, Path]:
     child = tmp_path / "child.pid"
     # A child of its own that would outlive the call if only the CLI were stopped.
-    body = f'sleep 60 &\necho $! > "{child}"\nwait\n'
+    body = f'sleep 600 &\necho $! > "{child}"\nwait\n'
     return _fake_claude(tmp_path, body), child
 
 
@@ -191,7 +191,7 @@ def test_timeout_stops_the_whole_process_group(tmp_path: Path) -> None:
     claude, child = _hanging_claude(tmp_path)
     started = time.monotonic()
     result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=3)
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 60  # the 3 s timeout, not the CLI's 600 s (about 3 s on a dev Mac)
     assert (result.outcome, result.reason, result.exit_code) == ("timed_out", "timeout", 3)
     assert _wait_gone(_read_pid(child))
     assert "timed out" in rlr.describe(result)

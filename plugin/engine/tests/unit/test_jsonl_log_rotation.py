@@ -150,7 +150,7 @@ def test_a_held_rotation_lock_never_hangs_an_append(tmp_path: Path) -> None:
     try:
         started = time.monotonic()
         jsonl_log.append(path, {"a": 1}, max_bytes=CAP)
-        assert time.monotonic() - started < 5  # bounded (~0.5 s), never a blocking LOCK_EX
+        assert time.monotonic() - started < 30  # bounded (~0.5 s), never a blocking LOCK_EX
     finally:
         os.close(holder)
     assert not jsonl_log.rotated(path).exists()  # skipped this time
@@ -363,7 +363,7 @@ def test_the_runners_writer_never_hangs_on_a_held_lock(tmp_path: Path) -> None:
     try:
         started = time.monotonic()
         _shell_event(path, "held")  # its own timeout is 60 s; a blocking LOCK_EX would hit it
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < 30  # about 0.7 s on a dev Mac
     finally:
         os.close(holder)
     assert not jsonl_log.rotated(path).exists()

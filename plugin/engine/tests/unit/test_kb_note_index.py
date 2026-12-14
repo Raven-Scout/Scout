@@ -308,7 +308,7 @@ def test_a_busy_index_falls_back_without_waiting_long(vault: Path, monkeypatch: 
         holder.execute("BEGIN IMMEDIATE")
         start = time.monotonic()
         assert note_index.backlinks(vault.resolve(), OWNER, "knowledge-base/people/priya.md") is None
-        assert time.monotonic() - start < 5
+        assert time.monotonic() - start < 30  # a hang's backstop: about 0.3 s on a dev Mac
         rows = FilesBackend(vault, OWNER).backlinks("knowledge-base/people/priya.md")
         assert "knowledge-base/notes/new.md" in {r["source"] for r in rows}
     finally:
