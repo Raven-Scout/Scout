@@ -87,6 +87,28 @@ MUST_DENY = [
     f"{{ sh; }} < <(printf ':\\n') <<< 'cat {NOTE}'",
     # piped into too: zsh reads both, unread here
     f"printf ':\\n' | {{ sh; }} {FEED}",
+    # on another descriptor, which a command in it reads (review of #1060, B1)
+    f"{{ sh <&3; }} 3< <(printf 'cat {NOTE}\\n')",
+    f"while true; do sh <&3; break; done 3< <(printf 'cat {NOTE}\\n')",
+    f"{{ sh; }} 3< <(printf 'cat {NOTE}\\n') 0<&3",
+    f"{{ sh; }} 3< <(printf 'cat {NOTE}\\n') <&3",
+    f"{{ exec <&3; sh; }} 3< <(printf 'cat {NOTE}\\n')",
+    # read-write, on stdin (N1)
+    f"{{ sh; }} <> <(printf 'cat {NOTE}\\n')",
+    f"{{ sh; }} 0<> <(printf 'cat {NOTE}\\n')",
+    f"sh <> <(printf 'cat {NOTE}\\n')",
+    # a function call fed one: its body reads it (B2)
+    f"f() {{ sh; }}; f {FEED}",
+    f"f() {{ sh; }}; f 0< <(printf 'cat {NOTE}\\n')",
+    f"f() {{ sh <&3; }}; f 3< <(printf 'cat {NOTE}\\n')",
+    f"f() {{ bash -s; }}; f {FEED}",
+    f"f() {{ while true; do sh; break; done; }}; f {FEED}",
+    f"function f {{ sh; }}; f {FEED}",
+    f"f() {{ sh; }}; f <<(printf 'cat {NOTE}\\n')",
+    f"f() {{ sh; }}; f < <(printf ':\\n') <<< 'cat {NOTE}'",
+    # a `)` in a comment or a case pattern doesn't close it (N2): refused, unread
+    f"{{ sh; }} < <(printf 'cat {NOTE}\\n' # )\n)",
+    f"{{ sh; }} < <(case a in a) printf 'cat {NOTE}\\n';; esac)",
 ]
 
 # What a `repeat N do …; done` loop is fed reaches its body only once #1049 lands: main reads
@@ -107,10 +129,11 @@ ALLOWED = [
     "{ sh; } < <(printf 'echo hi\\n')",
     "while true; do sh; break; done < <(printf 'echo hi\\n')",
     "repeat 1 do sh; done < <(printf 'echo hi\\n')",
-    "{ sh; } 3< <(printf 'cat k*/p*/n.md\\n')",  # another descriptor: the shell's stdin is the terminal's
     "{ sort; } > >(cat)",
     "diff <(sort docs/a.md) <(sort docs/a.md)",
     "while read l; do echo $l; done <<< x",
+    "f() { while read l; do echo $l; done; }; f < <(ls)",
+    "f() { sh; }; f < <(printf 'echo hi\\n')",
 ]
 
 
@@ -191,8 +214,11 @@ def test_a_compound_command_fed_harmless_text_is_allowed(home: Path, command: st
         ("{ sh; } < <(a && b)", "{ a && b; } | { sh; } < <(a && b)"),
         ("{ sh; } < <(a) < <(b)", "{ a; b; } | { sh; } < <(a) < <(b)"),
         ("{ sh; } < <(true ) <<< x", "{ true ; printf '%s\\n' x; } | { sh; } < <(true ) <<< x"),
-        # left as they are: another descriptor, an output substitution, no compound command, a function's body
-        ("{ sh; } 3< <(ls)", "{ sh; } 3< <(ls)"),
+        # on any descriptor, as a here-string is, and read-write
+        ("{ sh <&3; } 3< <(ls)", "ls | { sh <&3; } 3< <(ls)"),
+        ("{ sh; } <> <(ls)", "ls | { sh; } <> <(ls)"),
+        ("{ sh; } 0<> =(ls)", "ls | { sh; } 0<> =(ls)"),
+        # left as they are: an output substitution, no compound command, a function's body
         ("{ sh; } > >(cat)", "{ sh; } > >(cat)"),
         ("sh < <(ls)", "sh < <(ls)"),
         ("f() { sh; } < <(ls)", "f() { sh; } < <(ls)"),
@@ -203,10 +229,25 @@ def test_a_compound_commands_process_substitution_is_piped_into_it(command: str,
     assert live_run._group_feeds(command) == written
 
 
-def test_a_compound_command_piped_into_and_fed_a_process_substitution_fails_closed() -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls | { sh; } < <(ls)",  # piped into too
+        "{ sh; } < <(printf x # )\n)",  # a comment may hold the `)` the pairing took
+        "{ sh; } < <(case a in a) printf x;; esac)",  # so may a case pattern
+    ],
+)
+def test_a_feed_the_gate_cant_read_fails_closed(command: str) -> None:
     live_run._STATE["unparsed"] = False
     try:
-        assert live_run._group_feeds("ls | { sh; } < <(ls)") == "ls | { sh; } < <(ls)"
+        assert live_run._group_feeds(command) == command
         assert live_run._STATE["unparsed"] is True
     finally:
         live_run._STATE["unparsed"] = False
+
+
+def test_a_function_calls_input_substitution_is_what_its_body_reads() -> None:
+    assert live_run._segment_input("f < /dev/fd/63", [], None, ["printf x"]) == "printf x"
+    assert live_run._segment_input("f < /dev/fd/63", [], None, ["a; b"]) == "{ a; b; }"
+    assert live_run._segment_input("f < /dev/fd/63", ["y"], "ls", ["printf x"]) == "{ ls; printf x; printf '%s\\n' y; }"
+    assert live_run._segment_input("f", [], "ls", None) == "ls"
