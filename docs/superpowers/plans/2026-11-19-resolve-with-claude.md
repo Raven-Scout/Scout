@@ -48,7 +48,8 @@ Swift Testing (app).
   `.warning` only (Jordan, option B).
 - **Testing discipline.** Run only the affected tests, under the build lock,
   in a command that starts with
-  `until mkdir ~/.scout-worktrees/.build-lock 2>/dev/null; do sleep 30; done; trap 'rmdir ~/.scout-worktrees/.build-lock' EXIT; nice -n 10 …`.
+  `../../scripts/build-lock.py -- nice -n 10 …` (from `plugin/engine`; the
+  `mkdir ~/.scout-worktrees/.build-lock` line this plan first used is retired, #934).
   Run lint (ruff from `plugin/engine` as cwd, `mypy scout`,
   `python -m scout.scripts.versioning check`) in its own command. Never run a
   full local suite.
@@ -150,7 +151,7 @@ def test_validate_rejects(...):  # parametrized: ("finding","Run.X"), ("finding"
 
 - [ ] **Step 2: Run the tests; expect them to fail** with `ModuleNotFoundError: scout.resolve_prompt`.
 
-Run: `cd plugin/engine && until mkdir ~/.scout-worktrees/.build-lock 2>/dev/null; do sleep 30; done; trap 'rmdir ~/.scout-worktrees/.build-lock' EXIT; nice -n 10 .venv/bin/python -m pytest tests/unit/test_resolve_prompt.py -q`
+Run: `cd plugin/engine && ../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest tests/unit/test_resolve_prompt.py -q`
 
 - [ ] **Step 3: Implement `scout/resolve_prompt.py`.**
 
