@@ -13,8 +13,9 @@ The audit is free-form markdown that runs write, so the reading is forgiving:
   ``knowledge-base/scout-mistake-audit/pattern-N-*.md`` (the sharded layout) replaces the main file's
   section for that number;
 - its status is the first ``Status:`` line in its section (a list item, bold or not, a frontmatter
-  ``status:`` or a two-column table row), else its row in the summary table (the column headed
-  ``Status``), else an ``[OPEN]``-style tag in its heading;
+  ``status:`` or a two-column table row), else its row in the summary table (a table whose first
+  column is headed ``Pattern`` or ``#`` and one column ``Status``), else an ``[OPEN]``-style tag in
+  its heading;
 - Open means a status that starts with "open" or "reopened" once leading emoji and markup are gone;
 - ``since`` is the latest ``[regression YYYY-MM-DD]`` date when the pattern regressed, else the earliest
   date its section or row names; dates after today are ignored.
@@ -60,6 +61,11 @@ _DATE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
 _REGRESSION_DATE = re.compile(r"regress\w*[^\]\n]{0,40}?\b(20\d{2}-\d{2}-\d{2})\b", re.I)
 _OPEN = re.compile(r"^(?:re-?)?open(?:ed)?\b")
 _INT = re.compile(r"\d+")
+_SUMMARY_FIRST = re.compile(r"^(?:#|pattern\b|no\b|number\b|id\b)", re.I)
+# "#3 Stale data", "Pattern 3", "[[link]] 3": a number that isn't the start of a date (2026-12-01).
+_SUMMARY_NUMBER = re.compile(
+    r"^(?:\*\*|__)?[ \t]*(?:\[\[[^\]]*\]\][ \t]*)?(?:Pattern[ \t]+)?#?(\d+)\b(?![-/.]\d)", re.I
+)
 
 
 @dataclass
@@ -132,12 +138,13 @@ def _summary_rows(text: str) -> dict[int, dict[str, str]]:
         cells = [c.strip() for c in stripped.strip("|").split("|")]
         if header is None:
             lowered = [_clean(c, 60).lower() for c in cells]
-            if "status" in lowered:
+            # The audit's own summary table: its first column names the pattern, and one is Status.
+            if "status" in lowered and _SUMMARY_FIRST.match(lowered[0]):
                 header = lowered
             continue
         if all(set(c) <= set(":- ") for c in cells):
             continue  # the separator row
-        named = re.match(r"^(?:\*\*|__)?[ \t]*(?:\[\[[^\]]*\]\][ \t]*)?(?:Pattern[ \t]+)?#?(\d+)\b", cells[0], re.I)
+        named = _SUMMARY_NUMBER.match(cells[0])
         if named:
             rows.setdefault(int(named.group(1)), dict(zip(header, cells, strict=False)))
     return rows

@@ -298,6 +298,17 @@ def test_tables_without_a_status_column_and_rows_without_a_number_are_skipped(tm
     assert [p["number"] for p in open_patterns(_vault(tmp_path, audit=audit), TODAY)["patterns"]] == [6]
 
 
+def test_only_the_audits_own_summary_table_shape_is_read(tmp_path: Path) -> None:
+    """A dated log table with a Status column is not the summary: its dates are not pattern numbers
+    (review of #1066: a probe got pattern #2026, titled "12-01", as Open)."""
+    audit = (
+        "| Date | Status | Note |\n|---|---|---|\n| 2026-12-01 | Open | a dated log row |\n\n"
+        "| # | Title | Status |\n|---|---|---|\n| 9 | Hash-headed summary | Open |\n| 2026-12-02 | x | Open |\n\n"
+        "| Pattern | Status |\n|---|---|\n| #4 Named | Open |\n"
+    )
+    assert sorted(p["number"] for p in open_patterns(_vault(tmp_path, audit=audit), TODAY)["patterns"]) == [4, 9]
+
+
 def test_a_shard_file_named_without_a_number_is_skipped(tmp_path: Path) -> None:
     vault = _vault(tmp_path, audit=None)
     shards = vault / AUDIT_DIR

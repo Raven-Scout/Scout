@@ -457,7 +457,10 @@ def cli_materialize(
         except ValueError as e:
             raise ActionItemError(f"--date: invalid date {date!r}") from e
 
-    archived = archive_old_daily_files(data_dir, target_day(data_dir, target_date)[0])
+    # The archive counts back from the real today (or the eval's pinned day), never from a later
+    # --date: a future --date must not sweep this week's files into archive/.
+    today = target_day(data_dir)[0]
+    archived = archive_old_daily_files(data_dir, min(target_date, today) if target_date else today)
     for name in archived.moved:
         sys.stdout.write(f"materialize: archived action-items/{name} -> action-items/archive/{name}\n")
     for name in archived.kept:

@@ -74,6 +74,17 @@ def test_the_judgment_rules_stay(skill: str) -> None:
         assert rule in skill, rule
 
 
+def test_judge_rows_cover_daily_tasks_and_date_distances(skill: str) -> None:
+    """A ``surface_daily`` task's event trigger still forces 🔴, and a date distance the engine left in
+    ``judge`` is the run's to compute: neither may be skipped as scan-only (review of #1066)."""
+    for rule in (
+        "a date distance included (compute it against today)",
+        "with `surface_daily` it renders anyway and one firing forces 🔴",
+        "or the date distance you compute says so",
+    ):
+        assert rule in skill, rule
+
+
 def test_the_mechanical_instructions_are_gone(skill: str) -> None:
     for gone in (
         "read the mistake audit with",

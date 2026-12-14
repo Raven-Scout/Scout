@@ -74,6 +74,53 @@ def test_it_never_overwrites_an_archived_file(tmp_path: Path) -> None:
     assert archive_old_daily_files(vault, TODAY).kept == ["action-items-2026-11-01.md"]  # still, every time
 
 
+@pytest.mark.parametrize("trace", ["hard link", "same bytes"])
+def test_a_move_cut_short_earlier_is_finished_not_warned_about(tmp_path: Path, trace: str) -> None:
+    """A run that linked into archive/ and died before the unlink leaves the same file in both places:
+    the next run removes the copy left behind instead of listing it as kept forever (review of #1066)."""
+    vault = _vault(tmp_path, "2026-11-01")
+    source = vault / "action-items" / "action-items-2026-11-01.md"
+    archive = vault / "action-items" / "archive"
+    archive.mkdir()
+    if trace == "hard link":
+        os.link(source, archive / source.name)
+    else:
+        (archive / source.name).write_bytes(source.read_bytes())
+    result = archive_old_daily_files(vault, TODAY)
+    assert result.moved == ["action-items-2026-11-01.md"] and result.kept == [] and result.error == ""
+    assert not source.exists()
+    assert (archive / source.name).read_text().startswith("# Action Items — 2026-11-01")
+    assert archive_old_daily_files(vault, TODAY) == mat.DailyArchive()
+
+
+def test_same_size_other_bytes_and_symlinks_are_still_kept(tmp_path: Path) -> None:
+    vault = _vault(tmp_path, "2026-11-01", "2026-11-02")
+    folder = vault / "action-items"
+    archive = folder / "archive"
+    archive.mkdir()
+    first = folder / "action-items-2026-11-01.md"
+    (archive / first.name).write_bytes(bytes(b ^ 1 for b in first.read_bytes()))  # same size, other bytes
+    (archive / "action-items-2026-11-02.md").symlink_to(folder / "action-items-2026-11-02.md")
+    result = archive_old_daily_files(vault, TODAY)
+    assert result.moved == [] and result.kept == ["action-items-2026-11-01.md", "action-items-2026-11-02.md"]
+    assert first.exists() and (folder / "action-items-2026-11-02.md").exists()
+
+
+def test_a_same_file_check_that_fails_keeps_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = _vault(tmp_path, "2026-11-01")
+    source = vault / "action-items" / "action-items-2026-11-01.md"
+    (vault / "action-items" / "archive").mkdir()
+    (vault / "action-items" / "archive" / source.name).write_bytes(source.read_bytes())
+
+    def refuse(*args: object, **kwargs: object) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(mat.filecmp, "cmp", refuse)
+    result = archive_old_daily_files(vault, TODAY)
+    assert result.moved == [] and result.kept == ["action-items-2026-11-01.md"] and result.error == ""
+    assert source.exists()
+
+
 def test_only_daily_files_move(tmp_path: Path) -> None:
     vault = _vault(tmp_path, "2026-11-01")
     folder = vault / "action-items"
@@ -223,6 +270,18 @@ def test_materialize_reports_an_archive_error(tmp_path: Path) -> None:
     out = CliRunner().invoke(app, ["materialize", "--date", "2026-12-13", "--data-dir", str(vault)])
     assert out.exit_code == 0
     assert "archiving old daily files failed:" in out.stderr
+
+
+def test_a_future_date_never_archives_this_weeks_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--date`` in the future still counts the archive back from today (review of #1066)."""
+    vault = _vault(tmp_path, "2026-11-01", "2026-12-10", "2026-12-13")
+    monkeypatch.setenv("SCOUT_EVAL_TODAY", "2026-12-13")  # stands in for the real today
+    out = CliRunner().invoke(app, ["materialize", "--date", "2027-01-15", "--data-dir", str(vault)])
+    assert out.exit_code == 0, out.output
+    assert "archived action-items/action-items-2026-11-01.md" in out.stdout
+    folder = vault / "action-items"
+    assert (folder / "action-items-2026-12-10.md").exists() and (folder / "action-items-2026-12-13.md").exists()
+    assert _names(folder / "archive") == ["action-items-2026-11-01.md"]
 
 
 def test_materialize_uses_the_eval_pinned_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

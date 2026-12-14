@@ -37,6 +37,7 @@ moves a file the carry-forward could pick.
 from __future__ import annotations
 
 import datetime as _dt
+import filecmp
 import os
 import re
 from dataclasses import dataclass, field
@@ -340,7 +341,9 @@ def archive_old_daily_files(data_dir: Path | None, today: _dt.date) -> DailyArch
 
     Only regular files whose name is exactly a daily file's are moved; a symlink, a future-dated file and
     anything else stay. It never overwrites: a name ``archive/`` already holds is kept in place and
-    listed in ``kept``. Running it again moves nothing more (idempotent). Never raises: a failure is
+    listed in ``kept``, unless that file is this one (a hard link) or holds the same bytes, the trace of
+    an earlier move cut short: then the copy here is removed. Running it again moves nothing more
+    (idempotent). Never raises: a failure is
     said in ``error``, and a file it could not move stays where it was.
     """
     result = DailyArchive()
@@ -384,6 +387,14 @@ def _move_no_clobber(src: Path, dst: Path) -> bool:
     try:
         os.link(src, dst)
     except FileExistsError:
+        # An earlier move that linked but never unlinked leaves the same file (or the same bytes) in
+        # both places: finish that move instead of warning about it on every run.
+        try:
+            if _same_file(src, dst):
+                os.unlink(src)
+                return True
+        except OSError:
+            pass
         return False
     except OSError:
         # No hard links here (some network or FAT volumes): check, then rename. Never replace.
@@ -400,6 +411,17 @@ def _move_no_clobber(src: Path, dst: Path) -> bool:
         os.unlink(dst)  # keep one copy, where it was
         return False
     return True
+
+
+def _same_file(src: Path, dst: Path) -> bool:
+    """Is ``dst`` a regular file that is ``src`` itself (a hard link) or holds exactly its bytes?"""
+    if dst.is_symlink() or not dst.is_file():
+        return False
+    if os.path.samefile(src, dst):
+        return True
+    if src.stat().st_size != dst.stat().st_size:
+        return False
+    return filecmp.cmp(src, dst, shallow=False)
 
 
 def target_day(data_dir: Path | None, date: _dt.date | None = None) -> tuple[_dt.date, _dt.datetime]:

@@ -34,6 +34,12 @@ def _task(rule: Any = None, **fields: Any) -> dict[str, Any]:
         ("in the final 5 days", 5),
         ("T-3", 3),
         ("T - 1", 1),
+        ("2 weeks before the deadline", 14),
+        ("within two weeks of return_date", 14),
+        ("within a week of the deadline", 7),
+        ("ten days out", 10),
+        ("a week prior to the trip", 7),
+        ("in the last three days", 3),
         ("schedule change on the booking", None),
         ("budget over 80%", None),
     ],
@@ -205,3 +211,33 @@ def test_another_date_field_the_condition_doesnt_name_is_ignored() -> None:
     row = evaluate(_task(rule, created_date="2026-12-01", deadline="2026-12-18"), TODAY)
     assert row is not None and row["verdict"] == "live"
     assert row["why"] == ["always_visible_if: final week before the deadline (deadline 2026-12-18, 5 days left)"]
+
+
+def test_a_daily_task_with_an_event_trigger_is_judged_not_dropped() -> None:
+    """A ``surface_daily`` task whose ``always_visible_if`` hangs on an event must still reach the run:
+    it surfaces anyway, and that event firing is what forces it to 🔴 (review of #1066)."""
+    for rule in (
+        {"default": "surface_daily", "always_visible_if": ["schedule change on the flight"]},
+        {"always_visible_if": ["schedule change on the flight"]},  # default absent: surface_daily
+    ):
+        row = evaluate(_task(rule), TODAY)
+        assert row is not None and row["verdict"] == "judge" and row["default"] == "surface_daily"
+        assert row["unevaluated"] == ["schedule change on the flight"]
+    digest = surface_triggers([_task({"always_visible_if": ["schedule change on the flight"]})], TODAY)
+    assert [r["path"] for r in digest["judge"]] == ["knowledge-base/personal/t.md"]
+    assert digest["counts"] == {"live": 0, "judge": 1, "muted": 0}
+
+
+def test_a_daily_task_whose_date_trigger_is_decided_is_not_listed() -> None:
+    rule = {"default": "surface_daily", "always_visible_if": ["2 weeks before the deadline"]}
+    assert evaluate(_task(rule, deadline="2027-02-01"), TODAY) is None
+    row = evaluate(_task(rule, deadline="2026-12-20"), TODAY)
+    assert row is not None and row["verdict"] == "live" and row["surface"] == "🔴"
+    row = evaluate(_task(rule), TODAY)  # no date to measure from: the run decides
+    assert row is not None and row["verdict"] == "judge" and row["default"] == "surface_daily"
+
+
+def test_a_muted_task_says_its_default() -> None:
+    rule = {"default": "do_not_surface", "always_visible_if": ["schedule change on the booking"]}
+    row = evaluate(_task(rule), TODAY)
+    assert row is not None and row["default"] == "do_not_surface"
