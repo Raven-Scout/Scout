@@ -21,14 +21,13 @@ from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
 from pathlib import Path
 
-from scout import health_groups
+from scout import health_groups, run_state
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.health_groups import check_of, classify
 from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
 from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
-from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
 from scout.update_outcomes import read as read_updates
@@ -43,6 +42,9 @@ SKIP_OUTCOMES = frozenset(
         "skipped_gates",
         "skipped_sandbox",
         "skipped_runtime",
+        # Not a skip, but no run yet either: the run lost its wait for the session lock and was queued
+        # (scout.run_queue). The queued run writes its own row when it runs; a row that never gets one expired.
+        "queued",
     }
 )
 # A run skipped because the gate probe found claude not loading Scout's hooks (spec 2026-11-13 §3.5).
@@ -231,6 +233,9 @@ class OutcomeRow:
     # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
     # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
     skip_reason: str | None = None
+    # When a run the queue started (#936) first asked for the session lock: its `queued` row's start. None for a run
+    # that was never queued, and for rows from older runners.
+    queued_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -380,6 +385,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=_member(obj.get("runner"), _RUNNERS),
         trigger=_member(obj.get("trigger"), _TRIGGERS),
+        queued_since=_opt_epoch(obj.get("queued_since")),
         sign_in=_member(obj.get("sign_in"), _SIGN_INS),
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
@@ -974,14 +980,22 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(broker_findings(rows, vault=vault))
     findings.extend(unbrokered_attribution_findings(vault=vault, now=now))
     findings.extend(shallow_vault_findings(vault=vault))
-    lock_skips = [r for r in rows if r.outcome == "skipped_lock" and r.finished_at >= cutoff]
+    # A lost wait is queued now (#936): a wedged holder shows as `queued` rows, then `skipped_lock` when they expire.
+    # One run, one count. A queued run that expired leaves a `queued` and a `skipped_lock` row, and one the queue
+    # started that lost the lock again a second `queued` row under a new run id; all of them name when the run first
+    # asked for the lock (`queued_since`, else the row's start), which is how they are told apart from other runs.
+    waited = [r for r in rows if r.outcome in ("skipped_lock", "queued") and r.finished_at >= cutoff]
+    lock_skips = list({(r.slot, r.queued_since or r.started_at): r for r in waited}.values())
     if len(lock_skips) >= LOCK_SKIP_THRESHOLD:
         findings.append(
             Finding(
                 id="lock.skips",
                 severity="yellow",
                 since=None,
-                summary=f"{len(lock_skips)} runs skipped in the last 24 h because another session held the vault lock.",
+                summary=(
+                    f"{len(lock_skips)} runs waited out the vault lock in the last 24 h (queued or skipped) because "
+                    "another session held it."
+                ),
                 fix="A long-running session is holding the vault lock; check .scout-logs/ for a run that took hours.",
                 source="ledger",
             )
@@ -2330,8 +2344,8 @@ def _live_session_slot(vault: Path, fires: dict[str, datetime]) -> str | None:
     held records a skip row. So the holder is the slot with the newest fire at
     or before the lock's mtime.
     """
-    lock = vault / ".scout-logs" / ".scout-session.lock"
-    if not is_lock_held_by_live_pid(lock):
+    lock = run_state.session_lock(vault)
+    if not run_state.lock_held(vault):
         return None
     try:
         taken = datetime.fromtimestamp(lock.stat().st_mtime, tz=UTC)
@@ -3122,7 +3136,7 @@ def progress_findings(vault: Path, *, now: datetime, env: Mapping[str, str] | No
 
     lock = vault / ".scout-logs" / run_progress.LOCK_NAME
     beat = run_progress.read_fresh(run_progress.heartbeat_path(vault), now=now.timestamp())
-    if beat is None or not is_lock_held_by_live_pid(lock) or run_progress.lock_pid(lock) != beat.runner_pid:
+    if beat is None or not run_state.lock_held(vault) or run_progress.lock_pid(lock) != beat.runner_pid:
         return []
     ceiling = run_progress.env_secs(
         run_progress.MAX_AGE_SECS_ENV,

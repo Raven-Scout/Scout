@@ -215,7 +215,7 @@ def test_a_stale_run_marker_does_not_name_the_lock_s_holder(vault: Path) -> None
 
 
 def _ps_says(command: str | None):
-    return patch("scout.scripts.schedule_tick._process_command", return_value=command)
+    return patch("scout.run_state._process_command", return_value=command)
 
 
 def test_two_run_once_calls_back_to_back_start_one_run(vault: Path) -> None:

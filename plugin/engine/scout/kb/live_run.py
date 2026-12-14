@@ -1745,8 +1745,8 @@ def _redirects(segment: str) -> tuple[str, list[str], list[str], list[str]]:
             writes.extend(words)
         elif m[1] == "<<<":
             strings.extend(words)
-        elif m[1] in ("<", "<>", "<&"):
-            reads.extend(words)
+        if m[1] in ("<", "<>", "<&"):
+            reads.extend(words)  # `<>` opens its file for reading too (`sh <> <(…)` runs what it prints)
         at = m.end()
     kept.append(segment[at:])
     return "".join(kept), writes, reads, strings
@@ -2067,9 +2067,13 @@ _STARTS_COMMANDS = frozenset(
 _LIST_WORD = re.compile(r"\{[^{}\s;&|<>()`\\]*(?:,|\.\.)[^{}\s;&|<>()`\\]*\}")
 
 
-# The most here-strings and here-documents one compound command is fed (:func:`_group_feeds`): past it the walk of
-# the text a shell in it would run grows too slow for the gate's watchdog, and a run's read is denied unchecked.
+# The most here-strings, here-documents and process substitutions one compound command is fed (:func:`_group_feeds`):
+# past it the walk of the text a shell in it would run grows too slow for the gate's watchdog, and a run's read is
+# denied unchecked.
 MAX_GROUP_INPUTS = 32
+# An input redirect from a process substitution (`< <(…)`, `<> <(…)`, `< =(…)`, zsh's `<<(…)`): what
+# :func:`_group_feeds` looks for besides `<<`, and what a segment's code reads (:func:`_segment_input`).
+_STDIN_PROCSUB = re.compile(r"<>?\s*[<=]\(")
 # The words a compound command opens with, and the word that closes each kind (zsh's short forms, `for i (1) { … }`,
 # close with their group's `}`: their group is fed as a group).
 _LOOP_OPENERS = frozenset({"while", "until", "for", "select", "repeat"})
@@ -2159,7 +2163,8 @@ def _compound_openers(masked: str) -> dict[int, int]:
 
 
 def _group_feeds(command: str) -> str:
-    """``command`` with the here-strings and here-documents each compound command takes also piped into it: a
+    """``command`` with the here-strings, here-documents and process substitutions each compound command takes on
+    its stdin also piped into it: a
     ``{ …; }`` or ``( … )`` group, an ``if``/``case``/loop (``if …; fi <<< x``), and what zsh runs as one
     (``repeat N { …; }``, ``{ …; } always { …; }``, a group a case pattern runs, an anonymous function and its
     arguments). ``{ bash; } <<< 'cat x'`` is read as ``printf '%s\\n' 'cat x' | { bash; } <<< 'cat x'``,
@@ -2171,9 +2176,15 @@ def _group_feeds(command: str) -> str:
     ``cat x.md``). Anything else piped in, and a closing word the reading can't pair, fail closed (the walk's
     TOO_MANY), as do more than :data:`MAX_GROUP_INPUTS` inputs. The walk calls this once :func:`_split_heredocs`
     has made each here-document a mark (``<<__scout_hd_N__``) whose body is in the walk's state. A named
-    function's body (``f() { …; } <<< x``) is left alone: each call is fed (:func:`_segment_input`). Linear in the
+    function's body (``f() { …; } <<< x``) is left alone: each call is fed (:func:`_segment_input`).
+
+    A process substitution on stdin (``< <(…)``, ``< =(…)``, zsh's ``<<(…)``, ``0< <(…)``) feeds the command what
+    it prints: ``while true; do sh; break; done < <(printf 'cat x')`` is read as ``printf 'cat x' | while …; done
+    < <(printf 'cat x')``, as ``sh < <(…)`` is (the piped-shell rules judge the writer). Several commands in it, or
+    several inputs (zsh's MULTIOS reads them all, in their order), are one ``{ …; }`` group writing them, which the
+    pipe rules can't read: a shell given it is refused. One that is piped into as well fails closed. Linear in the
     text."""
-    if "<<" not in command:
+    if "<<" not in command and _STDIN_PROCSUB.search(command) is None:
         return command
     masked = _mask_quoted(command)
     pairs: dict[int, int] = {}  # each closing brace or parenthesis -> its opening one
@@ -2183,6 +2194,7 @@ def _group_feeds(command: str) -> str:
             stack.append(i)
         elif c in "})" and not _escaped(masked, i) and stack and masked[stack[-1]] == "{("[c == ")"]:
             pairs[i] = stack.pop()
+    closes = {o: c for c, o in pairs.items()}  # each opening parenthesis -> its closing one
     compounds = _compound_openers(masked)
     redirects = list(_REDIRECT.finditer(masked))
     starts: dict[int, int] = {}  # each redirect's end (its trailing blanks off) -> its start
@@ -2248,7 +2260,9 @@ def _group_feeds(command: str) -> str:
                 return [pairs[k - 1], o], False  # `{ …; } always { …; }`: both run on the input
         return [o], False
 
-    feeds: dict[int, tuple[list[int], list[str]]] = {}  # the compound command's start -> where to feed, the inputs
+    # Each compound command's start -> where to feed it, and its inputs in order: ("text", a here-string's word or
+    # `<<` and a here-document's mark), ("sub", a process substitution's command).
+    feeds: dict[int, tuple[list[int], list[tuple[str, str]]]] = {}
     for m in redirects:
         k = back(m.start())
         while True:  # back over the command's other redirects (`{ sh; } 2>/dev/null <<< x`), each passed already,
@@ -2262,7 +2276,12 @@ def _group_feeds(command: str) -> str:
         passed[m.start()] = k
         cut = re.match(r"[^;&()`]*", masked[m.start(2) : m.end(2)])  # the word ends at a separator (`<<< x; …`)
         word = command[m.start(2) : m.start(2) + (len(cut[0]) if cut else 0)]
-        if not (m[1] == "<<<" and word) and not (m[1] in ("<<", "<<-") and _HD_MARK.fullmatch(word)):
+        sub = _stdin_procsub(m, masked, closes)
+        if sub is not None:
+            given = ("sub", command[sub[0] + 1 : sub[1]])
+        elif (m[1] == "<<<" and word) or (m[1] in ("<<", "<<-") and _HD_MARK.fullmatch(word)):
+            given = ("text", word if m[1] == "<<<" else "<<" + word)
+        else:
             continue
         points: list[int] = []
         if masked[k - 1 : k] in ("}", ")") and k - 1 in pairs:
@@ -2279,26 +2298,44 @@ def _group_feeds(command: str) -> str:
             if masked[a - 1 : a] == "}" and a - 1 in pairs:
                 found, anonymous = opened(pairs[a - 1])
                 points = found if anonymous else []
+        if points and sub is not None and _UNREAD_WRITER.search(masked[sub[0] + 1 : sub[1]]):
+            _STATE["unparsed"] = True  # a comment or a case pattern may hold its `)`: what zsh runs is unread
+            continue
         if points:
-            feeds.setdefault(points[0], (points, []))[1].append(word if m[1] == "<<<" else "<<" + word)
+            feeds.setdefault(points[0], (points, []))[1].append(given)
     edits: list[tuple[int, int, str]] = []
     bodies: list[tuple[str, bool]] = _STATE["bodies"]
-    for first, (points, inputs) in feeds.items():
-        if len(inputs) > MAX_GROUP_INPUTS:
+    for first, (points, fed_in) in feeds.items():
+        if len(fed_in) > MAX_GROUP_INPUTS:
             _STATE["unparsed"] = True  # fail closed (_run_escape's TOO_MANY), and fast
             continue
+        inputs = [text for kind, text in fed_in if kind == "text"]
         texts: list[str] = []  # each input as shell words that give its text, without the here-string's newline
-        for text in inputs:
-            mark = _HD_MARK.fullmatch(text[2:]) if text.startswith("<<") else None
+        writers: list[str] = []  # each input as a command that prints it, in their order
+        for kind, text in fed_in:
+            mark = _HD_MARK.fullmatch(text[2:]) if kind == "text" and text.startswith("<<") else None
+            if kind == "sub":
+                writers.append(text)
+                continue
             if mark is None:
                 texts.append(text)
             elif int(mark[1]) < len(bodies):
                 body, expands = bodies[int(mark[1])]
                 texts.append(_arg_text(body.removesuffix("\n")) if expands else shlex.quote(body.removesuffix("\n")))
+            else:
+                continue
+            writers.append("printf '%s\\n' " + texts[-1])
         k = back(first)
         if masked[k - 1 : k] == "&" and masked[k - 2 : k - 1] == "|":
             k -= 1  # `|&`
-        if masked[k - 1 : k] == "|" and masked[k - 2 : k - 1] != "|":
+        piped = masked[k - 1 : k] == "|" and masked[k - 2 : k - 1] != "|"
+        if len(writers) > len(texts):  # a process substitution among the inputs
+            if piped:
+                _STATE["unparsed"] = True  # the pipe and the substitution, read as one stream: fail closed
+                continue
+            edits += [(o, o, _one_writer(writers) + " | ") for o in points]
+            continue
+        if piped:
             # Piped into: an echo or printf's text, then the inputs, as one stream in its place.
             pipe = p = k - 1
             while p and (masked[p - 1] not in ";&|\n(){}`" or (masked[p - 1] == "&" and _redirect_amp(masked, p - 1))):
@@ -2328,6 +2365,38 @@ def _group_feeds(command: str) -> str:
     for a, b, text in sorted(edits, reverse=True):
         command = command[:a] + text + command[b:]
     return command
+
+
+def _stdin_procsub(m: re.Match[str], masked: str, closes: dict[int, int]) -> tuple[int, int] | None:
+    """Where the process substitution the input redirect ``m`` (of :data:`_REDIRECT`, in ``masked``) reads from
+    opens and closes: ``< <(…)``, ``<> <(…)``, ``<<(…)`` (zsh's), ``< =(…)`` (a file holding its output); None
+    for any other redirect. On any descriptor, as a here-string is: a command in it may read that one
+    (``{ sh <&3; } 3< <(…)``, ``{ exec <&3; sh; } 3< <(…)``)."""
+    o = -1
+    if m[1] in ("<", "<>") and masked[m.start(2) : m.start(2) + 2] in ("<(", "=("):
+        o = m.start(2) + 1
+    elif m[1] == "<<" and masked[m.end(1) : m.end(1) + 1] == "(":
+        o = m.end(1)
+    c = closes.get(o)
+    return None if c is None else (o, c)
+
+
+# A process substitution's text cut at a `)` that may not close it (:func:`_group_feeds` pairs parentheses, not
+# words): a word-initial `#`, a comment (`<(printf x # )…`), or `case` where a command starts, a case pattern's
+# (`<(case a in a) …;; esac)`, `<(if a; then case …`). Not `${#x}`, `$#`, nor `case` as an argument (`grep case f`).
+_UNREAD_WRITER = re.compile(
+    r"(?:^|[\s;&|()`])#"
+    r"|(?:(?:^|[;&|()`\n{}])[ \t\n]*|(?<![\w$-])(?:then|do|else|elif|if|while|until|time|!)[ \t\n]+)"
+    r"case(?=[\s;&|()]|$)"
+)
+
+
+def _one_writer(commands: list[str]) -> str:
+    """One command that prints what ``commands`` print, in their order: the command itself, or a ``{ …; }`` group
+    for several, or for one that holds several (``a; b``, ``a && b``), which the pipe rules can't read."""
+    if len(commands) == 1 and re.search(r"[;&\n]|\|\|", _mask_quoted(commands[0])) is None:
+        return commands[0]
+    return "{ " + "; ".join(commands) + "; }"
 
 
 def zsh_glued_groups(command: str) -> str:
@@ -11759,8 +11828,8 @@ def _simple_commands(shell: str) -> list[_Simple]:
                 inner, after = procsub_end(k)  # type: ignore[misc]
                 close = _closing(shell, words[k + 1][0])
                 touch(current, op_at, close)
-                if op == "<":
-                    current.stdin_subs.append(inner)  # `< <(…)`
+                if op in ("<", "<>"):
+                    current.stdin_subs.append(inner)  # `< <(…)`, `<> <(…)`
                 elif ">" in op:
                     current.out_subs.append(inner)  # `> >(sh)`, `3> >(sh)`
                     current.out_spans.append((op_at, close))
@@ -13117,6 +13186,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             if command[start] in "<=":
                 _STATE["procsubs"].append(body)  # what a sender reading /dev/fd/63 gets (_sender_stdin_read)
                 readable.append((start - shift, body))
+                if _UNREAD_WRITER.search(_mask_quoted(body)):
+                    # A case pattern's `)` may have ended it early (`sh < <(case a in a) …;; esac)`): what the
+                    # command reads is unread, so a run's read fails closed (review of #1060).
+                    _STATE["unparsed"] = True
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
@@ -13192,6 +13265,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         position += len(op)
         here, position = position, position + len(segment)
         scripts = [body for at_, body in readable if here <= at_ < position]  # this segment's `<(…)`, `=(…)`
+        # Those it takes as input (`f < <(…)`, `f 3< <(…)`, `<> =(…)`), each now `< /dev/fd/63` in the command.
+        inputs = [
+            body for at_, body in readable if here <= at_ < position and re.search(r"<>?[ \t]*$", command[here:at_])
+        ]
         # A case pattern list's `(`, `|` and `)` (_case_roles) are no subshell and no pipe: as syntax, no operator.
         syntax = "" if roles.neutral[k] else op
         fed = previous if syntax in ("|", "|&") else None  # the segment piped into this one
@@ -13314,7 +13391,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _STATE["no_program"] = skip  # its first word names no program: no UNMODELLED operands (_kb_read)
             found = _segment_escape(
                 words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op,
-                procsubs=scripts,
+                procsubs=scripts, inputs=inputs,
             )  # fmt: skip
             _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
@@ -13333,7 +13410,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                 literal_ = literal_words[j:] if literal_ == word_literals[j:] else literal_
                 found = _segment_escape(
                     words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op,
-                    procsubs=scripts,
+                    procsubs=scripts, inputs=inputs,
                 )  # fmt: skip
                 if found is None and _KB_READ is not None:
                     found = _path_word_form(words_)
@@ -13348,7 +13425,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                 for words_, literal_ in variants:
                     found = _segment_escape(
                         words_, literal_, segment, targets, literal_reads, strings, fed, other_cwd, other_old, depth,
-                        next_op, procsubs=scripts,
+                        next_op, procsubs=scripts, inputs=inputs,
                     )  # fmt: skip
                     if found is not None:
                         break
@@ -13641,16 +13718,18 @@ def _segment_escape(
     depth: int,
     next_op: str,
     procsubs: list[str] | None = None,
+    inputs: list[str] | None = None,
 ) -> str | None:
     """One segment's verdict, its command words filled in (see :func:`_command_word_variants`): its writes and
     escapes as written, then its reads once for each way the shell may build an interpreter's program in it
     (:func:`_program_fillings`). ``procsubs``: the commands of its ``<(…)`` and ``=(…)``, in order, for one given
-    as a script (:func:`_procsub_script_escape`), judged first."""
+    as a script (:func:`_procsub_script_escape`), judged first; ``inputs``: those of them it takes as input
+    (``f < <(…)``), which the code it runs reads (:func:`_segment_input`)."""
     found = _procsub_script_escape(words, literal_reads, procsubs or [], cwd, depth)
     if found is not None:
         return found
     found = _segment_checks(words, literal_words, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth,
-                            next_op)  # fmt: skip
+                            next_op, inputs)  # fmt: skip
     if found is not None or (_SECRET is None and _KB_READ is None) or _UNKNOWN_READER in words:
         return found
     bodies: list[tuple[str, bool]] = _STATE["bodies"]
@@ -13666,7 +13745,18 @@ def _segment_escape(
                 # The program as it runs, through the escape and write checks too (`f=urlopen; …u.$f(…)`); the
                 # command as written went first, so its verdict keeps its own form.
                 found = _segment_checks(
-                    words_, literal_, segment, targets, literal_reads, strings_, fed_, cwd, oldpwd, depth, next_op
+                    words_,
+                    literal_,
+                    segment,
+                    targets,
+                    literal_reads,
+                    strings_,
+                    fed_,
+                    cwd,
+                    oldpwd,
+                    depth,
+                    next_op,
+                    inputs,
                 )
                 if found is not None:
                     return found
@@ -13682,11 +13772,14 @@ def _segment_escape(
     return None
 
 
-def _segment_input(segment: str, strings: list[str], fed: str | None) -> str | None:
+def _segment_input(segment: str, strings: list[str], fed: str | None, inputs: list[str] | None = None) -> str | None:
     """What the code a segment runs reads on its stdin, as a command that prints it: the segment's here-strings
     and here-documents (``f <<< 'cat x'``, ``sh -c sh <<EOF``), with what ``echo`` or ``printf`` piped in prints
     (zsh's MULTIOS hands a command every input it is given), all as one ``printf``; else ``fed``, the segment
-    piped in. A here-document whose body the shell expands keeps its ``$`` (it stays unknown to the walk)."""
+    piped in. A here-document whose body the shell expands keeps its ``$`` (it stays unknown to the walk).
+    ``inputs``, the commands of the process substitutions it takes as input (``f < <(printf 'cat x')``, on any
+    descriptor as a here-string is), print theirs: alone, the command itself; with anything else, one ``{ …; }``
+    group of them all (:func:`_one_writer`), which the pipe rules can't read."""
     bodies: list[tuple[str, bool]] = _STATE["bodies"]
     texts = [_arg_text(s) for s in strings]
     for m in _HD_MARK.finditer(segment):
@@ -13694,6 +13787,9 @@ def _segment_input(segment: str, strings: list[str], fed: str | None) -> str | N
         if k < len(bodies):
             body, expands = bodies[k]
             texts.append(_arg_text(body) if expands else shlex.quote(body))
+    if inputs:
+        printed = ["printf '%s\\n' " + " ".join(texts)] if texts else []
+        return _one_writer([*([fed] if fed else []), *inputs, *printed])
     if not texts:
         return fed
     texts = [*(shlex.quote(t) for t in _fed_texts(fed)), *texts]
@@ -13712,10 +13808,12 @@ def _segment_checks(
     oldpwd: str | None,
     depth: int,
     next_op: str,
+    inputs: list[str] | None = None,
 ) -> str | None:
     """:func:`_segment_escape`'s write and escape checks."""
     # The code it runs reads its stdin and starts in its folder: a function's body, `sh -c`'s script, `env sh`.
-    _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"] = _segment_input(segment, strings, fed), cwd, oldpwd
+    seg_stdin = _segment_input(segment, strings, fed, inputs)
+    _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"] = seg_stdin, cwd, oldpwd
     if _UNKNOWN_READER in words:
         return _hook_write_form(words, targets, cwd, fed) or _unknown_reader_escape(
             words, literal_words, literal_reads, targets, cwd, oldpwd

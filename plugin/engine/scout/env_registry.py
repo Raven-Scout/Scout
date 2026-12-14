@@ -216,6 +216,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/config.py",),
     ),
     _v(
+        "SCOUT_FINISHED_AT",
+        (
+            "Epoch seconds a ledger row ends at instead of now: the run queue sets it for a queued run that expired, "
+            "which ended at its expiry. run-outcome keeps it only between the run's start and now."
+        ),
+        default="unset (the row ends now)",
+        set_by=("engine",),
+        where=("engine/scout/run_queue.py", "templates/scripts/run-outcome.sh.tmpl"),
+    ),
+    _v(
         "SCOUT_FORCE_MODE",
         (
             "The run's mode or slot key, set by the schedule tick or a trigger's run_skill action. run-outcome "
@@ -413,7 +423,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         ),
         default="`1800`",
         set_by=("user",),
-        where=("templates/scripts/scout-lock.sh.tmpl", "engine/scout/scripts/schedule_tick.py"),
+        where=("templates/scripts/scout-lock.sh.tmpl", "engine/scout/run_state.py"),
     ),
     _v(
         "SCOUT_MCP_INBOX",
@@ -581,6 +591,20 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("scripts/install-venv.sh",),
     ),
     _v(
+        "SCOUT_QUEUED_SINCE",
+        (
+            "Epoch seconds a queued run first asked for the session lock; the run queue sets it on the run it starts "
+            "again. The lock wait counts from it, and the run's ledger row records it as `queued_since`."
+        ),
+        default="unset (the run was not queued)",
+        set_by=("engine",),
+        where=(
+            "engine/scout/run_queue.py",
+            "templates/scripts/scout-lock.sh.tmpl",
+            "templates/scripts/run-outcome.sh.tmpl",
+        ),
+    ),
+    _v(
         "SCOUT_READER",
         (
             "Whose eyes a command's output is for (owner, autonomous, delegate:<id>, agent:...); runs export "
@@ -599,7 +623,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         ),
         default="`enforce` for dreaming and research, `warn` otherwise",
         set_by=("user",),
-        where=("templates/scripts/scout-lock.sh.tmpl",),
+        where=("templates/scripts/scout-lock.sh.tmpl", "engine/scout/run_queue.py"),
     ),
     _v(
         "SCOUT_REDUNDANT_WINDOW_MIN",
