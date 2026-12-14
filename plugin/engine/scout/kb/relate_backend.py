@@ -234,6 +234,27 @@ def _decode_json_field(raw: Any, *, lossless: bool = False) -> Any:
     return None
 
 
+_FULLTEXT_TERM_RE = re.compile(r"\w+")
+_FULLTEXT_MAX_TERMS = 64
+
+
+def fulltext_terms(text: str) -> str:
+    """Reduce free text to plain lower-case search terms the full-text parser accepts.
+
+    Callers pass prose (an action-items file, a meeting title) where the parser reads
+    ``field:``, ``+``, ``(...)`` and ``[...]`` as query syntax and refuses the whole query.
+    Space-separated terms are ORed, so this keeps the query's meaning as a bag of words.
+    """
+    seen: dict[str, None] = {}
+    for term in _FULLTEXT_TERM_RE.findall(text.lower()):
+        term = term.strip("_")
+        if term and term not in seen:
+            seen[term] = None
+            if len(seen) >= _FULLTEXT_MAX_TERMS:
+                break
+    return " ".join(seen)
+
+
 class RelateBackend:
     """Derived read-only :class:`~scout.kb.backend.KBBackend` backed by RelateDB."""
 
@@ -745,6 +766,9 @@ class RelateBackend:
     ) -> list[dict[str, Any]]:
         """Full-text ranked search over KB notes, optionally scoped to a project's neighbourhood."""
         if limit <= 0 or not query_text.strip() or not reads_any(self._reader):
+            return []
+        query_text = fulltext_terms(query_text)
+        if not query_text:
             return []
         if project:
             rows = self._query_ro(
