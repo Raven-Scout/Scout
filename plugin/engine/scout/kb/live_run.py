@@ -2163,9 +2163,6 @@ def _group_feeds(command: str) -> str:
         cut = re.match(r"[^;&()`]*", masked[m.start(2) : m.end(2)])  # the word ends at a separator (`<<< x; …`)
         word = command[m.start(2) : m.start(2) + (len(cut[0]) if cut else 0)]
         sub = _stdin_procsub(m, masked, closes)
-        if sub is not None and _UNREAD_WRITER.search(masked[sub[0] + 1 : sub[1]]):
-            _STATE["unparsed"] = True  # a comment or a case pattern may hold its `)`: what zsh runs is unread
-            continue
         if sub is not None:
             given = ("sub", command[sub[0] + 1 : sub[1]])
         elif (m[1] == "<<<" and word) or (m[1] in ("<<", "<<-") and _HD_MARK.fullmatch(word)):
@@ -2187,6 +2184,9 @@ def _group_feeds(command: str) -> str:
             if masked[a - 1 : a] == "}" and a - 1 in pairs:
                 found, anonymous = opened(pairs[a - 1])
                 points = found if anonymous else []
+        if points and sub is not None and _UNREAD_WRITER.search(masked[sub[0] + 1 : sub[1]]):
+            _STATE["unparsed"] = True  # a comment or a case pattern may hold its `)`: what zsh runs is unread
+            continue
         if points:
             feeds.setdefault(points[0], (points, []))[1].append(given)
     edits: list[tuple[int, int, str]] = []
@@ -2268,8 +2268,13 @@ def _stdin_procsub(m: re.Match[str], masked: str, closes: dict[int, int]) -> tup
 
 
 # A process substitution's text cut at a `)` that may not close it (:func:`_group_feeds` pairs parentheses, not
-# words): a comment (`<(printf x # )…`) or a case pattern (`<(case a in a) …;; esac)`).
-_UNREAD_WRITER = re.compile(r"(?:^|[\s;&|(){}`])(?:#|case(?=[\s;&|()]|$))")
+# words): a word-initial `#`, a comment (`<(printf x # )…`), or `case` where a command starts, a case pattern's
+# (`<(case a in a) …;; esac)`, `<(if a; then case …`). Not `${#x}`, `$#`, nor `case` as an argument (`grep case f`).
+_UNREAD_WRITER = re.compile(
+    r"(?:^|[\s;&|()`])#"
+    r"|(?:(?:^|[;&|()`\n{}])[ \t\n]*|(?<![\w$-])(?:then|do|else|elif|if|while|until|time|!)[ \t\n]+)"
+    r"case(?=[\s;&|()]|$)"
+)
 
 
 def _one_writer(commands: list[str]) -> str:

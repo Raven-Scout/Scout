@@ -134,6 +134,11 @@ ALLOWED = [
     "while read l; do echo $l; done <<< x",
     "f() { while read l; do echo $l; done; }; f < <(ls)",
     "f() { sh; }; f < <(printf 'echo hi\\n')",
+    # `case` as an argument and `${#…}` are no comment or case pattern: read as before (review of #1060)
+    "sort < <(grep case docs/a.md)",
+    "while read l; do echo $l; done < <(grep -i case docs/a.md)",
+    "sort < <(echo ${#HOME})",
+    "while read l; do echo $l; done < <(echo ${#HOME})",
 ]
 
 
@@ -218,6 +223,9 @@ def test_a_compound_command_fed_harmless_text_is_allowed(home: Path, command: st
         ("{ sh <&3; } 3< <(ls)", "ls | { sh <&3; } 3< <(ls)"),
         ("{ sh; } <> <(ls)", "ls | { sh; } <> <(ls)"),
         ("{ sh; } 0<> =(ls)", "ls | { sh; } 0<> =(ls)"),
+        # `case` as an argument and `${#…}` are read as any writer is
+        ("while a; do b; done < <(grep case f)", "grep case f | while a; do b; done < <(grep case f)"),
+        ("{ b; } < <(echo ${#HOME})", "echo ${#HOME} | { b; } < <(echo ${#HOME})"),
         # left as they are: an output substitution, no compound command, a function's body
         ("{ sh; } > >(cat)", "{ sh; } > >(cat)"),
         ("sh < <(ls)", "sh < <(ls)"),
@@ -235,6 +243,7 @@ def test_a_compound_commands_process_substitution_is_piped_into_it(command: str,
         "ls | { sh; } < <(ls)",  # piped into too
         "{ sh; } < <(printf x # )\n)",  # a comment may hold the `)` the pairing took
         "{ sh; } < <(case a in a) printf x;; esac)",  # so may a case pattern
+        "{ sh; } < <(if a; then case a in a) printf x;; esac; fi)",  # where a command starts, after a keyword too
     ],
 )
 def test_a_feed_the_gate_cant_read_fails_closed(command: str) -> None:
