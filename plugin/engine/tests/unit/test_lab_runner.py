@@ -20,7 +20,7 @@ import pytest
 from scout.errors import LabError
 from scout.kb.privacy import FULL_READERS
 from scout.lab import paths, runner
-from scout.sandbox import broker, profile
+from scout.sandbox import backend, broker, profile
 from tests.unit import lab_runner_helpers as h
 
 kernel = pytest.mark.skipif(not profile.available(), reason="needs sandbox-exec")
@@ -145,7 +145,7 @@ def test_sweep_leaves_other_sandboxes_alone(tmp_path: Path) -> None:
         f'(version 1)(allow default)(allow file-write* (subpath "{kb}"))',
         '(version 1)(allow default)(deny file-write* (subpath "/"))(allow file-write* (subpath "/private/tmp"))',
     ]
-    others = [subprocess.Popen([str(profile.SANDBOX_EXEC), "-p", text, "/bin/sleep", "60"]) for text in profiles]
+    others = [subprocess.Popen([str(backend.SANDBOX_EXEC), "-p", text, "/bin/sleep", "60"]) for text in profiles]
     try:
         time.sleep(0.3)
         out = h.run(vault, tmp_path, "true")

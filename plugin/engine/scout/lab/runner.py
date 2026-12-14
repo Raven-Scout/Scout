@@ -142,7 +142,7 @@ from scout.lab.model import EID_RE, SLUG_RE
 from scout.lab.parser import parse_experiment
 from scout.lab.weights import FLOOR_REASON as _WEIGHTS_FLOOR_REASON
 from scout.lab.weights import Fetched
-from scout.sandbox import broker, profile
+from scout.sandbox import backend, broker, profile
 
 ENV_EXPERIMENT_DIR = "SCOUT_LAB_EXPERIMENT_DIR"
 TMP_NAME = ".tmp"
@@ -181,6 +181,20 @@ _GATE = (
     f'read -r _ || exit {GATE_EXIT}; exec </dev/null; ulimit -f "$1" || exit {GATE_EXIT}; '
     f'ulimit -u "$2" || exit {GATE_EXIT}; ulimit -n "$3" || exit {GATE_EXIT}; shift 3; exec "$@"'
 )
+
+
+def launch_argv(
+    profile_file: str, file_blocks: int, nproc: int, max_open_files: int, run_argv: Sequence[str]
+) -> list[str]:
+    """The experiment's argv: the gate (:data:`_GATE`) and then ``run_argv``, inside this platform's sandbox backend
+    with the profile in ``profile_file``. Raises :class:`LabError` where there is no backend: never run unsandboxed."""
+    gated = [GATE_SHELL, "-c", _GATE, "gate", str(file_blocks), str(nproc), str(max_open_files), *run_argv]
+    try:
+        return backend.current().wrap_file(profile_file, gated)
+    except backend.SandboxUnavailable as exc:
+        raise LabError(f"experiments need an OS sandbox, and {exc}; not run") from None
+
+
 # How often the runner checks a running script's totals (processes and bytes).
 _POLL_S = 1.0
 # What "half of the Mac's memory" is when the Mac won't say how much it has (a conservative fixed limit).
@@ -1483,23 +1497,12 @@ def _run(
         stopped: str | None = None
         clean = False
         nproc = _nproc_limit(max_processes)  # counted last thing before the launch
+        sandboxed_argv = launch_argv(profile_file, _file_size_blocks(max_total_bytes), nproc, max_open_files, run_argv)
         with _new_file(out_path) as out_f, _new_file(err_path) as err_f:
             gate_r, gate_w = os.pipe()
             try:
                 proc = subprocess.Popen(
-                    [
-                        str(profile.SANDBOX_EXEC),
-                        "-f",
-                        profile_file,
-                        GATE_SHELL,
-                        "-c",
-                        _GATE,
-                        "gate",
-                        str(_file_size_blocks(max_total_bytes)),
-                        str(nproc),
-                        str(max_open_files),
-                        *run_argv,
-                    ],
+                    sandboxed_argv,
                     cwd=exp_real,
                     env=child_env,
                     stdin=gate_r,
