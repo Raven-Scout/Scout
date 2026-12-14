@@ -282,6 +282,68 @@ def test_a_distinctive_one_word_slug_still_matches(tmp_path: Path) -> None:
     assert outbound.find_mentions(text, terms, allow_markers=False) == [2, 3]
 
 
+# ----- a private space's index notes (layout v2) -------------------------------------
+#
+# Every space gets projects/projects.md, topics/topics.md and sources/sources.md. In a private space they are
+# private, but their names are the layout's, the same in every space: a run that wrote "its Sources block" or
+# `<space>/projects/projects.md` of a shared space was refused (the dreaming run of 2026-12-06). Only a path
+# that names the private space itself still counts.
+
+
+def _index_terms(spaces: tuple[str, ...] = ("svj",)) -> outbound.PrivateTerms:
+    return outbound.terms_of(
+        outbound.note_from_text(f"knowledge-base/{space}/{kind}/{kind}.md", "# Index\n")
+        for space in spaces
+        for kind in ("projects", "topics", "sources")
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "If a subcommand appears there, its Sources block must show the attempt.",
+        "Cite the sources.",
+        "Update knowledge-base/work/projects/projects.md and work/topics/topics.md.",
+        "See `projects/projects.md`, `topics/topics` and `sources/sources.md`.",
+        "See [[projects]], [[sources|the list]] and [[projects/projects]].",
+        "See [[work/sources/sources]].",
+    ],
+)
+def test_a_private_spaces_index_notes_dont_make_layout_names_terms(line: str) -> None:
+    assert outbound.find_mentions(f"{CLEAN}\n{line}", _index_terms(), allow_markers=False) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Filed under knowledge-base/svj/projects/projects.md",
+        "see `svj/sources/sources`",
+        "See [[svj/topics/topics|the topics]].",
+    ],
+)
+def test_a_path_naming_the_private_space_still_matches(line: str) -> None:
+    assert outbound.find_mentions(f"{CLEAN}\n{line}", _index_terms(), allow_markers=False) == [2]
+
+
+def test_a_v1_index_note_matches_only_by_its_full_path() -> None:
+    terms = outbound.terms_of([outbound.note_from_text("knowledge-base/sources/sources.md", "# Sources\n")])
+    text = "Cite the sources.\nSee [[sources]] and sources/sources.md.\nknowledge-base/sources/sources.md"
+    assert outbound.find_mentions(text, terms, allow_markers=False) == [3]
+
+
+def test_a_private_project_in_a_private_space_still_matches() -> None:
+    """Only the layout's index notes are exempt: a real note beside them keeps its name."""
+    terms = outbound.terms_of(
+        [
+            *_index_terms().notes,
+            outbound.note_from_text("knowledge-base/svj/projects/zephyrine/zephyrine.md", "# Z\n"),
+            outbound.note_from_text("knowledge-base/svj/projects/sources/sources.md", "# S\n"),
+        ]
+    )
+    text = "The Zephyrine launch moved.\nCite the sources.\nsee projects/sources/sources"
+    assert outbound.find_mentions(text, terms, allow_markers=False) == [1, 3]
+
+
 @pytest.mark.parametrize("ext", ["csv", "json", "pdf", "xlsx"])
 def test_a_private_file_that_isnt_a_note_follows_the_same_rule(ext: str) -> None:
     """A non-markdown private file has only its stem: ``documents.csv`` must not make "documents" a term."""
