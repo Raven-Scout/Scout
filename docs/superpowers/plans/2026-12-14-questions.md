@@ -58,7 +58,7 @@ A consequential claim Scout is unsure of still goes to the review queue, not int
 
 - `by <date>` is optional and only for a question that stops mattering on a date the run knows (a payment due, a meeting). It is not a priority. The next run after that date drops the marker or rewrites the question.
 - Written inline, at the end of the sentence, bullet or table cell it is about. One marker per question.
-- The question is one line, 8 to 300 characters, ends with `?`, and can be read on its own (the app shows it away from the note). It may hold `[[wikilinks]]`; it holds no other `[` or `]` and no `|`.
+- The question is one line, 8 to 300 characters, ends with `?`, and can be read on its own (the app shows it away from the note). It may hold `[[wikilinks]]` and action item tags `[#TAG]`; it holds no other `[` or `]` and no `|`.
 - Regex: `\[needs:(<reasons>)(?: by (\d{4}-\d\d-\d\d))?:\s*((?:[^\[\]|\n]|\[\[[^\[\]\n]*\]\])+)\]`; an impossible date is malformed. Anything else starting `[needs:` is reported as malformed, never silently dropped.
 - Markers inside fenced code or inline code are not questions.
 - Where markers count: `knowledge-base/**/*.md`, `action-items/context/*.md` and `scout/records/**/*.md`. Not the daily action-items files (they are rewritten every day), not `scout/brain/`, not archives.
