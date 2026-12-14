@@ -5675,6 +5675,9 @@ INTERACTIVE_FORM = "an interactive shell that reads commands from its input"
 # The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
 # bare word may then be any file.
 _ANY_WORD = "\0"
+# The key in ``_STATE["hashed"]`` for `hash -d` and `enable -a`/`-f` (_record_hashed): no word, so the PATH check
+# passes it by, but a name rebound all the same.
+_REBOUND = "\0rebound"
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
@@ -7134,7 +7137,9 @@ def _env_alt_path(words: list[str]) -> bool:
 
 def _record_hashed(words: list[str]) -> None:
     """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``,
-    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out."""
+    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out. zsh's ``hash -d`` (its
+    named folders) and ``enable -a``/bash's ``enable -f`` (aliases turned back on, builtins loaded from a file) are
+    noted under :data:`_REBOUND`: they bind no command word the PATH check reads, but run_escape refuses them too."""
 
     def place(value: str) -> str | None:
         value = _unshield(value)
@@ -7153,9 +7158,15 @@ def _record_hashed(words: list[str]) -> None:
         words = words[1:]
     if words and _PATH_SETTER.match(_program(words[0])) and "commands" in (_unshield(a) for a in words[1:]):
         _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A commands`: the whole table
-    if not words or _program(words[0]) != "hash":
+    head = _program(words[0]) if words else ""
+    if head not in ("hash", "enable"):
         return
     args = words[1:]
+    letters = "".join(_unshield(a)[1:] for a in args if re.match(r"-[^-]", _unshield(a)))
+    if re.search("[af]" if head == "enable" else "d", letters):
+        _STATE["hashed"][_REBOUND] = None  # `enable -a x`, `enable -f ./x.so x`, `hash -d k=/x`
+    if head == "enable":
+        return
     for k, a in enumerate(args):
         m = _ASSIGN_ANY.match(a)
         if m is not None:
@@ -9447,6 +9458,8 @@ WRAPPER_WORD = "wrapper_function"
 # defined. Judged as it reads, and recorded (or, with the switch on, denied).
 SOURCED_WORD = "sourced_function"
 COMMAND_WORD_KINDS = (LOOP_WORD, ASSIGNED_WORD, WRAPPER_WORD, SOURCED_WORD)
+# Denied always: a name `hash`, bash's `hash -p` or zsh's `commands` table binds to a file (run_escape).
+TABLE_WORD = "a name bound by hash or the commands table"
 # Each segment of the last run_escape whose command word the gate filled in, as it then reads (`x=grep; $x -r a .`
 # is `grep -r a .`), for the gate's text check (scout.kb.raw_read), which reads programs by name too.
 RESOLVED: list[str] = []
@@ -12627,6 +12640,12 @@ def run_escape(
             from scout.kb.hook_paths import TOO_MANY
 
             return TOO_MANY
+        # A name the command binds to a file (`hash rgx=/opt/homebrew/bin/rg`, bash's `hash -p`, `commands[x]=…`,
+        # `commands+=(…)`, `hash -d`, `enable -a`, `builtin hash …`) runs that file under a word the gate judges
+        # by its text: `rgx --pre=bash …` is ripgrep. A dynamic command word: the whole command is refused, whatever
+        # folder the file is in (the PATH check refuses one the run can write).
+        if outer and found is None and kb_read is not None and _STATE["hashed"]:
+            return denied_word(TABLE_WORD)
         # A value that may hold code, expanded into what eval or a nested shell parses: over every text the walk
         # read, nested shells' too.
         if outer and found is None and _eval_text_sink(_STATE["texts"] or [command]):

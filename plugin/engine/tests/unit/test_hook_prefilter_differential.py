@@ -205,7 +205,7 @@ _ARITH = (
 PATH_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)",
     r"commands\[",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
     f"=.*({_ARITH})|({_ARITH}).*=",
@@ -2213,3 +2213,12 @@ def test_a_payload_that_cannot_be_read_blocks_a_run(tmp_path: Path) -> None:
             timeout=30,  # cat blocking on a closed stdin hung here once; fail instead
         )
         assert out.returncode == 2 and "could not read" in out.stderr, (entry, out)
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_hash_binding_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every command that binds a command name to a file the gate must refuse (test_kb_read_gate_hash_bindings):
+    `hash NAME=PATH`, `hash -p`, `commands[NAME]=`, `hash -d`, `enable -a`/`-f`, most naming no KB path."""
+    from tests.unit.test_kb_read_gate_hash_bindings import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []

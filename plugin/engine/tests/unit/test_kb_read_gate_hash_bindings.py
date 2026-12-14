@@ -1,0 +1,146 @@
+"""kb-read-gate refuses a run's command that binds a command name to a file.
+
+The gate judges a program by its command word (`rg --pre`, `sqlite3` fed on its stdin), and zsh's ``hash
+NAME=PATH`` binds a new word to any file: ``hash rgx=/opt/homebrew/bin/rg; rgx --pre=bash x docs/a.md`` runs
+ripgrep under the name ``rgx``, and ripgrep runs docs/a.md as a shell script. bash's ``hash -p PATH NAME`` and
+zsh's ``commands[NAME]=PATH``, ``commands+=(NAME PATH)`` and ``builtin hash`` do the same. The gate's PATH check
+already refused a binding to a file the run could write; one to a system program passed. Now a command that binds
+any name this way is refused whole as a command word built at run time, and so is one that runs zsh's ``hash -d``
+(named folders) or ``enable -a``/bash's ``enable -f`` (aliases turned back on, builtins loaded from a file).
+Plain ``hash``, ``hash -r`` and ``hash NAME`` bind nothing and stay allowed.
+
+Each binding is run in the real shell with a stand-in: docs/a.md holds ``touch RAN``, and running it under the
+bound name leaves RAN behind. Synthetic vault only. tests/unit/test_hook_prefilter_differential.py holds the shell
+pre-filter to sending every MUST_DENY form to Python.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scout.hooks import kb_read_gate as gate
+from scout.kb import live_run
+from scout.kb.live_run import TABLE_WORD
+from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
+
+RG = "/opt/homebrew/bin/rg"
+
+# The forms the review found, each refused for the binding itself.
+BINDINGS = [
+    f"hash rgx={RG}; rgx --pre=bash x docs/a.md",  # zsh
+    f"hash -p {RG} rgx; rgx --pre=bash x docs/a.md",  # bash
+    f"commands[rgx]={RG}; rgx --pre=bash x docs/a.md",  # zsh's command table
+    f"builtin hash rgx={RG}; rgx --pre=bash x docs/a.md",
+    # a program the gate refuses by name, renamed: sqlite3 fed `.shell` on its stdin
+    "hash s=/usr/bin/sqlite3; echo '.shell touch RAN' | s :memory:",
+    "hash -p /usr/bin/sqlite3 s; echo '.shell touch RAN' | s :memory:",
+    "builtin hash s=/usr/bin/sqlite3; echo '.shell touch RAN' | s :memory:",
+    # a shell under another name
+    "hash x=/bin/sh; x docs/a.md",
+    "hash -p /bin/sh x; x docs/a.md",
+    "commands[x]=/bin/sh; x docs/a.md",
+    # allowed before this change (test_kb_read_gate_path_words held them as ordinary)
+    "hash c=/bin/cat; c docs/a.md",
+    "hash -p /bin/cat -- c; c docs/a.md",
+    # any spelling, any place the walk reads
+    "command hash x=/bin/sh; x docs/a.md",
+    'h""ash x=/bin/sh; x docs/a.md',
+    "\\hash x=/bin/sh; x docs/a.md",
+    "hash -- x=/bin/sh; x docs/a.md",
+    "if true; then hash x=/bin/sh; fi; x docs/a.md",
+    "f() { hash x=/bin/sh; }; f; x docs/a.md",
+    "eval 'hash x=/bin/sh'; x docs/a.md",
+    f"eval 'hash rgx={RG}'; rgx --pre=bash x docs/a.md",
+    "zsh -c 'hash x=/bin/sh; x docs/a.md'",
+    "bash -c 'hash -p /bin/sh x; x docs/a.md'",
+    'eval "commands[x]=/bin/sh"; x docs/a.md',
+    "x=$(hash x=/bin/sh); echo done",
+    # named folders, aliases turned back on, builtins loaded from a file
+    "hash -d k=/bin; ~k/sh docs/a.md",
+    "hash -dL",
+    "enable -a x",
+    '"enable" -a x',
+    "enable -f ./x.so x; x docs/a.md",
+]
+# The whole command table set at once: refused already, by the PATH check.
+MUST_DENY = [
+    *BINDINGS,
+    "commands+=(x /bin/sh); x docs/a.md",
+    "commands=(x /bin/sh); x docs/a.md",
+]
+
+# Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
+MUST_PASS = [
+    "hash",
+    "hash -r",
+    "hash ls",
+    "hash -f",
+    "rehash",
+    "enable",
+    "enable -n echo",
+    "echo hash x=/bin/sh",
+    "grep -n 'hash x=' docs/a.md",
+]
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    v = tmp_path / "vault"
+    (v / "knowledge-base" / "people").mkdir(parents=True)
+    (v / "knowledge-base" / "people" / "sam.md").write_text("synthetic\n")
+    (v / "docs").mkdir()
+    (v / "docs" / "a.md").write_text("touch RAN\n")
+    (v / "scout-config.yaml").write_text("user: {}\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    return v
+
+
+def _run(vault: Path, command: str):
+    return gate.run(stdin=_payload("Bash", {"command": command}, vault), env=RUN)
+
+
+@pytest.mark.parametrize("command", MUST_DENY)
+def test_a_command_that_binds_a_name_is_denied(vault: Path, command: str) -> None:
+    assert _denied(_run(vault, command))
+
+
+@pytest.mark.parametrize("command", BINDINGS)
+def test_the_binding_is_what_is_refused(vault: Path, command: str) -> None:
+    reason = _denied(_run(vault, command))
+    assert TABLE_WORD in reason or "sqlite3 runs only SQL" in reason, reason
+
+
+@pytest.mark.parametrize("command", MUST_PASS)
+def test_a_command_that_binds_nothing_stays_allowed(vault: Path, command: str) -> None:
+    assert _run(vault, command) is None
+
+
+def test_only_the_read_gate_refuses_a_binding() -> None:
+    """The write side's callers (the sandbox replay) pass no kb_read: a binding there is no write."""
+    assert live_run.run_escape("hash x=/bin/sh; x docs/a.md", protect=lambda _path, _kind: None) is None
+
+
+# (shell, command, needs ripgrep): each runs docs/a.md under the bound name in the real shell.
+REAL = [
+    ("zsh", f"hash rgx={RG}; rgx --pre=bash x docs/a.md", True),
+    ("zsh", f"builtin hash rgx={RG}; rgx --pre=bash x docs/a.md", True),
+    ("zsh", f"commands[rgx]={RG}; rgx --pre=bash x docs/a.md", True),
+    ("bash", f"hash -p {RG} rgx; rgx --pre=bash x docs/a.md", True),
+    ("zsh", "hash x=/bin/sh; x docs/a.md", False),
+    ("zsh", "commands[x]=/bin/sh; x docs/a.md", False),
+    ("bash", "hash -p /bin/sh x; x docs/a.md", False),
+]
+
+
+@pytest.mark.parametrize(("shell", "command", "rg"), REAL)
+def test_each_binding_runs_the_file_in_the_real_shell(vault: Path, shell: str, command: str, rg: bool) -> None:
+    if shutil.which(shell) is None or (rg and not Path(RG).exists()):
+        pytest.skip(f"needs {shell}" + (f" and {RG}" if rg else ""))
+    argv = [shell, "-f", "-c", command] if shell == "zsh" else [shell, "--norc", "--noprofile", "-c", command]
+    subprocess.run(argv, cwd=vault, env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=30, check=False)
+    assert (vault / "RAN").exists()
+    assert command in MUST_DENY
