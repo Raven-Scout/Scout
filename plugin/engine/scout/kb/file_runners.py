@@ -12,10 +12,12 @@ judge of them in a scheduled run.
 - man's pager (``-P``, ``--pager``, ``MANPAGER``, ``PAGER``, ``MANOPT``), which a shell runs on the rendered page,
   its ``-H`` browser and ``-C`` config file, and the formatters macOS's man (a shell script) evals on the page
   (``NROFF``, ``TROFF``, ``TBL``, ``EQN``, ``PIC``, ``REFER``, ``VGRIND``, their per-language forms, ``MANROFFSEQ``).
-- less's (and so man's and more's) ``LESSOPEN``/``LESSCLOSE`` input preprocessor, ``LESS``/``LESSKEY*``, and a
-  lesskey file or text (``-k``, ``--lesskey-src``, ``--lesskey-file``, ``--lesskey-content``, the default one under
-  ``XDG_CONFIG_HOME``), whose ``#env`` section may set LESSOPEN.
-- Any of these after a ``source FILE`` or ``. FILE`` in the same command: the file may set any variable they read.
+- less's (and so man's and more's) ``LESSOPEN``/``LESSCLOSE`` input preprocessor, ``LESS``/``LESSKEY*``, ``MORE``
+  (which less reads when run as more), and a lesskey file or text (``-k``, ``--lesskey-src``, ``--lesskey-file``,
+  ``--lesskey-content``, the default one under ``XDG_CONFIG_HOME``), whose ``#env`` section may set LESSOPEN.
+- Any of these after a ``source FILE`` or ``. FILE`` earlier in the same command (the file may set any variable
+  they read), or given a word from an expansion the walk can't follow (an array, the positionals, zsh's ``${=X}``,
+  a changed IFS): the walk refuses those (scout.kb.live_run), as :func:`reads_env` and :func:`program` say.
 
 A shell or interpreter there runs a file as a program, a file the run may have written, by a path the gate never
 sees (the class of #840: script files run by a shell). Each is refused as :data:`RUNS_FILES`, failing closed: only a
@@ -89,6 +91,8 @@ _LESS_VARS: dict[str, Callable[[str], bool]] = {
     "LESSKEYIN_SYSTEM": _empty,
     "LESSKEY_SYSTEM": _empty,
     "XDG_CONFIG_HOME": _empty,  # where less looks for its default lesskey file
+    "MORE": lambda v: _LESS_OPTIONS.fullmatch(v) is not None,  # less run as more reads its options from MORE
+    "LESS_IS_MORE": _empty,
 }
 _ENV: dict[str, dict[str, Callable[[str], bool]]] = {
     "rg": {"RIPGREP_CONFIG_PATH": _empty},
@@ -113,10 +117,43 @@ _MAN_RUNS = ("pager", "html", "config-file")
 # option.
 _LESS_VALUES = set("bhjkoOpPtTxyzD#")
 _LESSKEY_LONG = ("lesskey-file", "lesskey-src", "lesskey-content")
-# A `source FILE` or `. FILE` in command position: the file may set any variable the program reads.
-_SOURCED = re.compile(
-    r"(?:^|[;&|(){}\n`]|\$\(|\b(?:then|do|else)\b)\s*(?:(?:builtin|command)\s+)?(?:source|\.)\s+[^\s;&|]"
-)
+# The programs judged here: each parses options, so a word that becomes `--pre bash` or `-P bash` matters.
+_PROGRAMS = frozenset({"rg", "ugrep", "ag", "ack", "man", "less", "more", "ug", "ug+"})
+
+
+def _name(words: list[str]) -> tuple[str, str, list[str]] | None:
+    """The program ``words`` run (prefixes stripped; the shell snapshot's grep as ugrep), as it was called, and its
+    arguments unquoted; None when nothing runs."""
+    stripped = raw_read._strip(words)
+    if not stripped.words:
+        return None
+    word = stripped.words[0]
+    called = raw_read.program_name(raw_read._unquoted(word).rsplit("/", 1)[-1])
+    name = raw_read._command_name(word)
+    if name in raw_read.SHADOWED and raw_read.SHADOWED[name] == "ugrep":
+        name = "ugrep"  # the shell snapshot's grep is ugrep: it takes ugrep's options
+    return name, called, [raw_read._unquoted(a) for a in stripped.words[1:]]
+
+
+def program(words: list[str]) -> str | None:
+    """The program judged here that ``words`` run, else None."""
+    found = _name(words)
+    if found is None:
+        return None
+    name, called, _ = found
+    return name if name in _PROGRAMS else called if called in _PROGRAMS else None
+
+
+def reads_env(words: list[str]) -> str | None:
+    """The program ``words`` run when it reads a variable that may make it run a file (so a sourced file may set
+    one), else None. ``rg --no-config`` reads none."""
+    found = _name(words)
+    if found is None:
+        return None
+    name, _, args = found
+    if name not in _ENV or (name == "rg" and "--no-config" in args):
+        return None
+    return name
 
 
 def runs_files_form(words: list[str], texts: Sequence[str]) -> tuple[str | None, list[list[str]]]:
@@ -124,22 +161,15 @@ def runs_files_form(words: list[str], texts: Sequence[str]) -> tuple[str | None,
     scheduled run is refused under (:data:`RUNS_FILES`, then what it was), else None; and the commands the walk
     should judge in its place (``[script, *files]`` for a ``--pre ./script``). ``texts``: every text the walk has
     read for this call, nested ones too, for the variables a program reads."""
-    stripped = raw_read._strip(words)
-    if not stripped.words:
+    found = _name(words)
+    if found is None:
         return None, []
-    word = stripped.words[0]
-    called = raw_read.program_name(raw_read._unquoted(word).rsplit("/", 1)[-1])
-    name = raw_read._command_name(word)
-    args = [raw_read._unquoted(a) for a in stripped.words[1:]]
+    name, called, args = found
     if called in ("ug", "ug+"):
         return _form("ug reads .ugrep"), []  # ug is `ugrep --config`: flags from a file the run may write
-    if name in raw_read.SHADOWED and raw_read.SHADOWED[name] == "ugrep":
-        name = "ugrep"  # the shell snapshot's grep is ugrep: it takes ugrep's options
     env = _ENV.get(name)
     if env is not None:
         skip = name == "rg" and "--no-config" in args
-        if not skip and any(_SOURCED.search(t) for t in texts):
-            return _form(f"{name} after a sourced file"), []  # the file may set any variable it reads
         bad = _env_named(texts, env, skip=skip)
         if bad is not None:
             return _form(bad), []

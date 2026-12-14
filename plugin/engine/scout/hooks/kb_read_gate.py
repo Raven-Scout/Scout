@@ -304,7 +304,9 @@ def _deny_runs_files(form: str) -> str:
         "ripgrep's --pre or --hostname-bin, ugrep's --filter, --view or --config, a pager or LESSOPEN that is a shell "
         "or interpreter, or a config file that may set one. A shell there runs each file as a script, which the gate "
         "never reads. Search the files as they are (`rg PATTERN docs`, `--pre zcat` for compressed ones), and give a "
-        "pager only as cat or less, or none."
+        "pager only as cat or less, or none. A file sourced earlier in the same command (`. ./env`, a virtualenv's "
+        "activate) may set those variables, and an array, `$@` or a changed IFS may turn a word into one of those "
+        "options: run the search or pager in its own command, with its options spelled out."
     )
 
 

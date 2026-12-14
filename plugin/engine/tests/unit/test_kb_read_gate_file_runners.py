@@ -150,6 +150,39 @@ MUST_DENY = [
     "source ./docs/envfile && rg x docs",
     "{ . ./docs/envfile; }; more docs/a.md",
     "builtin source ./docs/envfile; man ls",
+    # round 2: any word from an expansion the walk can't follow, verified in /bin/zsh -f and /bin/bash (B1)
+    "X=(--pre bash); rg $X x docs",  # zsh: both words; bash: the first
+    "X=(--pre=bash); rg $X x docs",
+    "X='--pre bash'; rg ${=X} x docs",  # zsh's split
+    'set -- --pre bash; rg "$@" x docs',
+    "set -- --pre bash; rg $* x docs",
+    "set -- --pre=bash; rg $1 x docs",
+    "rg $argv x docs",
+    "IFS=:; X='--pre:bash'; rg $X x docs",  # bash splits on the new IFS
+    "typeset -a X; X=(--pre bash); rg $X x docs",
+    "declare -a X=(--pre bash); rg ${X[@]} x docs",
+    "read -A X; rg $X x docs",
+    "read -a X; rg $X x docs",
+    "X=(-P bash); man $X ls",
+    "X=(--lesskey-src=./k); less $X docs/a.md",
+    # round 2: a `.` or `source` in command position before the call, however it is spelled (B4)
+    "if . ./docs/envfile; then man ls; fi",
+    "! . ./docs/envfile; man ls",
+    "while . ./docs/envfile; do man ls; break; done",
+    "until . ./docs/envfile; do man ls; done",
+    "if true; then :; elif . ./docs/envfile; then man ls; fi",
+    "X=1 . ./docs/envfile; man ls",
+    "\\. ./docs/envfile; man ls",
+    "'source' ./docs/envfile; man ls",
+    '"." ./docs/envfile; man ls',
+    "s\\ource ./docs/envfile; man ls",
+    "S=.; $S ./docs/envfile; man ls",
+    "S=source; $S ./docs/envfile; less docs/a.md",
+    "source .venv/bin/activate && rg x docs",  # a virtualenv's activate may set RIPGREP_CONFIG_PATH too
+    # less run as more reads MORE (B3)
+    "MORE='--lesskey-src=./lk' more docs/a.md",
+    "MORE='--lesskey-src=./lk' PAGER=more man ls",
+    "LESS_IS_MORE=1 less docs/a.md",
 ]
 
 
@@ -203,6 +236,15 @@ MUST_PASS = [
     "LESS=-R git log",
     "rg -e '. x' docs",
     "cd docs && less a.md",
+    # round 2: quoted text and a source after the call are no reason (B4), nor a plain variable (B1)
+    "rg '; . x' docs",
+    "rg -e '; source x' docs",
+    "git commit -q -m 'fix: x; . y'; rg x docs",
+    "rg x docs | head && . ./docs/envfile",
+    "rg x docs; . ./docs/envfile",
+    "S=echo; $S hi; man ls",
+    "X='-n -i'; for f in a b; do rg $X x docs; done",
+    "MORE=-R more docs/a.md",
 ]
 
 

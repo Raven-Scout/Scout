@@ -4735,6 +4735,29 @@ def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list
     return None
 
 
+# An expansion whose words the walk doesn't put in: the positionals (`"$@"`, `$*`, `$1`, zsh's `$argv`), an array's
+# elements (`${X[@]}`), and zsh's splitting, globbing and flags (`${=X}`, `${~X}`, `${(s.:.)X}`).
+_UNFOLLOWED_EXPANSION = re.compile(r"\$(?:[@*]|[0-9]|\{(?:[@*0-9#]|[=~^]|\()|\{?argv\b)|\[[@*]\]\}")
+# A change to how the shell splits an unquoted expansion: IFS set, read, exported or unset anywhere.
+_IFS_NAMED = re.compile(r"(?<![\w$])IFS(?!\w)")
+
+
+def _unfollowed_word(words: list[str]) -> str | None:
+    """The first of a search's or pager's words that holds an expansion the walk can't follow, else None: one of
+    :data:`_UNFOLLOWED_EXPANSION`, a name the command made an array (``X=(--pre bash); rg $X``, ``typeset -a``,
+    ``read -A``), or any expansion once the command changes IFS (``IFS=:; X=--pre:bash; rg $X``). Such a word may
+    become ``--pre bash``; refused, failing closed."""
+    expanding = [w for w in words if "$" in w or "`" in w]
+    if not expanding:
+        return None
+    arrays = _assigned_arrays()
+    ifs = any(_IFS_NAMED.search(text) for text in _STATE["texts"])
+    for w in expanding:
+        if _UNFOLLOWED_EXPANSION.search(w) or ifs or any(n in arrays for n in _EXPANDED_NAME.findall(w)):
+            return w
+    return None
+
+
 def _file_runner_form(words: list[str], cwd: str | None, depth: int) -> str | None:
     """:data:`scout.kb.file_runners.RUNS_FILES` for a search or a pager that hands the files it reads to a program
     the gate can't read (``rg --pre bash``, ``MANPAGER=bash man``), judged with the values this command gave its
@@ -4742,6 +4765,15 @@ def _file_runner_form(words: list[str], cwd: str | None, depth: int) -> str | No
     script is judged as that script's run on what rg searches."""
     from scout.kb import file_runners
 
+    if file_runners.program(words) is not None:
+        reader = file_runners.reads_env(words)
+        if reader is not None and _STATE.get("sourced"):
+            # `. ./env; man ls`, `source .venv/bin/activate && rg …`: the file may set MANPAGER, LESSOPEN or
+            # RIPGREP_CONFIG_PATH, which the gate never reads (_after_segment marks a `.`/`source` run before).
+            return f"{file_runners.RUNS_FILES} ({reader} after a sourced file)"
+        unfollowed = _unfollowed_word(words)
+        if unfollowed is not None:
+            return f"{file_runners.RUNS_FILES} (a word the gate can't follow: {unfollowed})"
     # Each word's possible values, each value the words it splits into, in order (`X='--pre bash'; rg $X` is
     # `rg --pre bash`, never `rg --pre` or `rg bash`).
     choices = [[(w,)] if (s := _substitute(w)) == [w] else [tuple(one.split()) or ("",) for one in s] for w in words]
@@ -10423,6 +10455,13 @@ def _record_array(assigning: str, items: list[str]) -> None:
         _note_word(m[1], "computed", [])
 
 
+def _sources_file(words: list[str]) -> bool:
+    """Whether a segment's words run ``.`` or ``source`` (past keywords and assignments)."""
+    while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0])):
+        words = words[1:]
+    return bool(words) and _program(words[0]) in (".", "source")
+
+
 def _after_segment(words: list[str]) -> None:
     """What a segment changes about the names that follow it: after ``.``, ``source`` or ``autoload`` the shell
     may hold any variable or function, so every variable is "computed" and every program may be a function
@@ -12881,6 +12920,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         if not _makes_no_link(words):
             _STATE["link_maker_ran"] = True
         _after_segment(words)
+        if not isinstance(variants, str) and any(_sources_file(w) for w, _ in variants):
+            _after_segment([".", *words[1:]])  # `S=.; $S ./f`: the command word, filled in, sources a file
         if _KB_READ is not None:
             _planted_done(depth)
         grown = len(_STATE["made_links"]) + len(_STATE["opaque_trees"])
