@@ -4995,21 +4995,20 @@ def _paren_word(text: str) -> bool:
     ``word (aside``)."""
     from scout.kb import file_runners
 
-    loops = ("for", "foreach", "select")
-    lead = (_COMPOUND_WORDS | {"time", "coproc", "nohup"}) - set(loops)  # words before a command's own, `(` too
     shell, bodies = _split_heredocs(text.replace("\\\n", " "))
     pieces = [(shell, False)] + [(body, True) for body, expands in bodies if expands]
     for piece, body in pieces:
         regions = _GROUP_REGION.split(re.sub(r"\\.", "\0\0", _mask_quoted(piece), flags=re.S))
         for region in regions[body:]:  # a body's text before its first substitution is the body's own
             words = region.split()
-            while words and (words[0] in lead or words[0].startswith("(")):
-                words[0] = words[0][1:] if words[0].startswith("(") else ""
-                if not words[0]:
-                    words.pop(0)
-            if words and (words[0] in loops or file_runners.program(words) is not None):
-                if "(" in " ".join(words[1:]):
-                    return True
+            # The program may be any word, not only the first: nothing before it is stripped one form at a time
+            # (`>/dev/null rg …`, `<<<x rg …`, `case a in a) rg …`, `f() rg …`; review of #1036, round 13).
+            for k, word in enumerate(words):
+                bare = word.lstrip("(")
+                if bare in ("for", "foreach", "select") or file_runners.program([bare, *words[k + 1 :]]) is not None:
+                    if "(" in " ".join(words[k + 1 :]):
+                        return True
+                    break
     return False
 
 
@@ -5222,7 +5221,14 @@ _LITERAL_MANAGED = re.compile(
     r"|commands|functions|dis_\w+|builtins|reswords|aliases|galiases|saliases|modules|dirstack|history|historywords"
     r"|jobdirs|jobstates|jobtexts|nameddirs|userdirs|usergroups|widgets|keymaps|termcap|terminfo|errnos|sysparams"
     r"|mapfile|langinfo|patchars|(?:PATH|CDPATH|FPATH|MANPATH|MODULE_PATH|MAILPATH|PSVAR|FIGNORE)"
-    r"|(?:path|cdpath|fpath|manpath|module_path|mailpath|psvar|fignore)"
+    r"|(?:path|cdpath|fpath|manpath|module_path|mailpath|psvar|fignore|WATCH|watch)"
+)
+# A variable the command reads or sets (`$x`, `${x}`, `x=…`, `x[1]=…`, `(( x += 1 ))`, `x++`), for the names tied
+# by case (:func:`_literal_value`).
+_LITERAL_USED = re.compile(
+    r"\$\{?[#!]?(?P<read>[A-Za-z_]\w*)"
+    r"|(?<![\w$])(?P<set>[A-Za-z_]\w*)(?:\[[^\]]*\])?\s*(?:\*\*|<<|>>|::|[-+*/%&|^:?])?=(?!=)"
+    r"|(?<![\w$])(?P<post>[A-Za-z_]\w*)(?:\+\+|--)|(?:\+\+|--)(?P<pre>[A-Za-z_]\w*)"
 )
 
 
@@ -5242,9 +5248,21 @@ def _literal_commands(text: str) -> list[tuple[int, int, str, str, list[str]]] |
         if word in _LITERAL_UNMODELLED or (words and word in _LITERAL_BODY):
             return None  # zsh syntax the scanner doesn't split (see _LITERAL_UNMODELLED)
         if word in ("<", ">"):
+            # An fd number or `{name}` written against it is the redirection's (`2>/dev/null read X`, `0<<<x read
+            # X`, `{fd}>x`), never the command's name (review of #1036, round 13).
+            glued = pieces[i - 2] if i >= 2 else (-1, "")
+            if (
+                words
+                and words[-1] == glued[1]
+                and glued[0] + len(glued[1]) == at
+                and re.fullmatch(r"\d+|\{\w+\}", glued[1])
+            ):
+                words.pop()
             skip = True
             continue
         if skip:
+            if word in ("&", "|"):  # `>&2`, `<&0`, `>|x`: the target comes next
+                continue
             skip = False
             if word != "(":  # `<(…)`, `>(…)`: a process substitution, its commands nested
                 continue
@@ -5379,6 +5397,11 @@ def _literal_value(name: str, segment: str) -> bool:
     assignments = plain.get(name, [])
     if blocked or name in named or not assignments:
         return False
+    # A name that differs only by case may be tied to it (`typeset -T X x`, zsh's `WATCH`/`watch`): one the command
+    # reads, sets or names refuses trust in both (review of #1036, round 13).
+    used = named | {next(n for n in m.groups() if n) for t in texts for m in _LITERAL_USED.finditer(t)}
+    if any(other != name and other.lower() == name.lower() for other in used):
+        return False
     if any(value.startswith("-") or not _starts_plain(value) for _, value in assignments):  # no space: see above
         return False
     # Every other spelling of an assignment to it, quotes left in or taken out: `(( X = -1 ))`, `${X:=…}`, `X+=1`.
@@ -5468,8 +5491,8 @@ def _unfollowed_word(words: list[str], segment: str) -> str | None:
             continue  # `--include=*.md`: every word it makes starts `--include=`
         if re.match(r"~(?:/|$)", skeleton) and not home_named:
             skeleton = "/" + skeleton[1:]  # `~/repo`: the home directory the run started with, an absolute path
-        elif _HOME_READ.match(arg) and skeleton.startswith(_ONE_WORD) and not home_named:
-            skeleton = "/" + skeleton[1:]  # `"$HOME"/repo`, `"${HOME}/repo"`: the same, quoted so it doesn't split
+        elif skeleton[:1] == _ONE_WORD and arg in ("$HOME" + skeleton[1:], "${HOME}" + skeleton[1:]) and not home_named:
+            skeleton = "/" + skeleton[1:]  # `"$HOME"/repo`, `"${HOME}/repo"`, `"$HOME"x`: quoted, so it doesn't split
         if not _starts_plain(skeleton) and not _loop_word(arg, skeleton, segment):
             if not _literal_word(arg, skeleton, segment):
                 return arg

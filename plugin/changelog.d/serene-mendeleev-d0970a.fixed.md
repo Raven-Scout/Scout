@@ -19,7 +19,7 @@
   `"$D/a.md"`) when each assignment to it is a plain literal on its own at the top of the command, nothing else
   in it can set the variable (a setter naming it, `(( X = … ))`, `${X:=…}`, `eval`, `source`, a command word
   built as it runs, a shell's `-c`) and the shell never sets it itself (`OPTARG`, `REPLY`, `MATCH`, `IFS`,
-  `HOME`, `BASH_COMMAND`, `RANDOM`, zsh's `path`), and the command holds no zsh syntax the scan doesn't split
+  `HOME`, `BASH_COMMAND`, `RANDOM`, zsh's `path`), no name differing from it only by case is used (a tied pair), and the command holds no zsh syntax the scan doesn't split
   (`repeat`, `foreach`, `{ … } always { … }`, `if [[ … ]] { … }`); `IFS=… read` sets IFS for that command alone and is fine. A glob or brace list after the `=` of a
   value option that runs nothing (`grep -r --include=*.md`, `rg --glob=*.md`) stays allowed: every word it makes
   starts with that option. An unquoted `(` in a search's or pager's own command or a loop's list is refused: a

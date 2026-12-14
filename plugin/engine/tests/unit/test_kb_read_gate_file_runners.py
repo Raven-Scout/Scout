@@ -422,6 +422,30 @@ MUST_DENY = [
     "BASH_COMMAND=docs; rg -e 'a --pre=bash b' $BASH_COMMAND docs",
     'RANDOM=docs; rg x "$RANDOM"',
     'PATH=docs; path=--pre=bash; rg x "$PATH"',
+    # review round 13: the program at any word of its command, a redirection's fd never a command's name, and a
+    # name tied by case
+    ">/dev/null rg x docs/a.md(P:--pre=bash:) docs",
+    "2>/dev/null rg x docs/a.md(P:--pre=bash:) docs",
+    "&>/dev/null rg x docs/a.md(P:--pre=bash:) docs",
+    "<docs/a.md rg x docs/a.md(P:--pre=bash:) docs",
+    "<<<x rg x docs/a.md(P:--pre=bash:) docs",
+    "<<E rg x docs/a.md(P:--pre=bash:) docs\nE",
+    "case a in a) rg x docs/a.md(P:--pre=bash:) docs;; esac",
+    "case a in (a) rg x docs/a.md(P:--pre=bash:) docs;; esac",
+    "case a { a) rg x docs/a.md(P:--pre=bash:) docs;; }",
+    "f() rg x docs/a.md(P:--pre=bash:) docs; f",
+    'X=docs/a.md; 2>/dev/null read X <<< --pre=bash; rg x "$X" docs',
+    'X=docs/a.md; 0<<<--pre=bash read X; rg x "$X" docs',
+    'X=docs/a.md; 2>&1 read X <<< --pre=bash; rg x "$X" docs',
+    'X=docs/a.md; >|/dev/null read X <<< --pre=bash; rg x "$X" docs',
+    'X=docs/a.md; {fd}>/dev/null read X <<< --pre=bash; rg x "$X" docs',
+    'X=docs/a.md; 3<>/dev/null read X <<< --pre=bash; rg x "$X" docs',
+    'WATCH=docs/a.md; watch=(--pre=bash); rg x "$WATCH" docs',
+    'X=docs/a.md; typeset -T X x; x=(--pre=bash); rg x "$X" docs',
+    'X=docs/a.md; x=--pre=bash; rg x "$X" docs',
+    'X=docs/a.md; (( x = 1 )); rg x "$X" docs',
+    'X=docs/a.md; : ${x:=1}; rg x "$X" docs',
+    'X=docs/a.md; x++; rg x "$X" docs',
     "for f in docs/*.md; do rg x $f; done",
     "for f in docs/a.md docs/b.md; do IFS=/; rg x $f; done",
     # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
@@ -642,6 +666,13 @@ MUST_PASS = [
     'grep -n x "${HOME}/Vault/docs/a.md"',
     'echo "$HOME"; rg x ~/docs',
     'F=docs/a.md; grep -c done "$F"',
+    # review round 13: a word that names no variable, a redirection, a subshell or escaped parentheses
+    'X=docs; rg x --glob=a "$X"',
+    'F=docs/a.md; 2>/dev/null grep -c x "$F"',
+    'F=docs/a.md; grep -c x "$F" 2>/dev/null',
+    "time (rg x docs)",
+    "f() { rg x docs; }; f",
+    "find docs \\( -name a.md \\) -exec grep -l x {} \\;",
     "rg -n TODO ~/repo/src",
     'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
     'rg --regexp="$P" docs',
@@ -840,6 +871,10 @@ def test_literal_facts_name_what_setters_name_and_keep_only_plain_top_level_assi
     assert not live_run._literal_word("$(a)", "\ue010", 'rg x "$(a)"')
     assert not live_run._literal_word("$A/{a,b}", "$A/{a,b}", "rg x $A/{a,b}")  # bash's braces come first
     assert not live_run._loop_word("$f", "q", "rg x $f")  # neither the bare word nor one quoted expansion
+    # Review round 13: a redirection's fd, written against it, is never the command's name.
+    for text in ("2>/dev/null read X", "0<<<x read X", "{fd}>x read X", "2>&1 read X", ">|x read X"):
+        assert "X" in live_run._literal_facts((text,))[1], text
+    assert live_run._literal_commands("echo 2 >x") == [(0, 0, ";", "", ["echo", "2"])]  # a word before a space
 
 
 def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:
