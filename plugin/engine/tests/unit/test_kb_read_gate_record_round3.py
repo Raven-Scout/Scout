@@ -8,7 +8,8 @@
   the vault's own script in the same command is still trusted, and recorded.
 - A program that writes to its several operands edits them when all are KB notes, and copies out when one isn't; a
   path it builds alongside an edit is recorded as unplaced, unless its folder is spelled outside the KB.
-- The once-per-run dedupe store follows SCOUT_STATE_DIR, is protected there, and is never kept in the vault.
+- The once-per-run record is read back from the gate's audit rows, so no dedupe store is written wherever
+  SCOUT_STATE_DIR points; the old store stays protected there.
 """
 
 from __future__ import annotations
@@ -199,16 +200,17 @@ def _run_env(home: Path, command: str, extra: dict[str, str], *, run: str = "s1"
     return gate.run(stdin=io.StringIO(json.dumps(body)), env={**RUN, "HOME": str(home), **extra})
 
 
-def test_the_dedupe_store_follows_scout_state_dir(home: Path, tmp_path: Path) -> None:
-    state = tmp_path / "state"
+@pytest.mark.parametrize("state", ["{tmp}/state", "{home}/Vault/docs", "state"])
+def test_no_dedupe_store_is_written_wherever_scout_state_dir_points(home: Path, tmp_path: Path, state: str) -> None:
+    """The once-per-run record is read back from the audit rows, so SCOUT_STATE_DIR changes nothing."""
+    folder = state.format(tmp=tmp_path, home=home)
     for _ in range(2):
-        assert _run_env(home, "python3 scripts/mine.py", {"SCOUT_STATE_DIR": str(state)}) is None
-    assert (state / "scout-kb-read-gate-scripts.json").is_file()
-    assert not (home / ".local/state/scout/scout-kb-read-gate-scripts.json").exists()
-    assert _categories(home) == [["program_path:vault_script"]]  # once per run, as at home
+        assert _run_env(home, "python3 scripts/mine.py", {"SCOUT_STATE_DIR": folder}) is None
+    assert not list(tmp_path.rglob("scout-kb-read-gate-scripts.json"))
+    assert _categories(home) == [["program_path:vault_script"]]  # once per run
 
 
-def test_a_run_cant_write_the_store_in_scout_state_dir(home: Path, tmp_path: Path) -> None:
+def test_a_run_cant_write_the_old_store_in_scout_state_dir(home: Path, tmp_path: Path) -> None:
     store = tmp_path / "state" / "scout-kb-read-gate-scripts.json"
     body = {
         "tool_name": "Write",
@@ -218,16 +220,3 @@ def test_a_run_cant_write_the_store_in_scout_state_dir(home: Path, tmp_path: Pat
     }
     env = {**RUN, "HOME": str(home), "SCOUT_STATE_DIR": str(store.parent)}
     assert gate.run(stdin=io.StringIO(json.dumps(body)), env=env) is not None
-
-
-def test_a_store_in_the_vault_is_never_kept(home: Path) -> None:
-    state = home / "Vault" / "docs"
-    for _ in range(2):
-        assert _run_env(home, "python3 scripts/mine.py", {"SCOUT_STATE_DIR": str(state)}) is None
-    assert not (state / "scout-kb-read-gate-scripts.json").exists()
-    assert _categories(home) == [["program_path:vault_script"]] * 2  # recorded every time instead
-
-
-def test_a_relative_scout_state_dir_is_ignored(home: Path) -> None:
-    assert _run_env(home, "python3 scripts/mine.py", {"SCOUT_STATE_DIR": "state"}) is None
-    assert (home / ".local/state/scout/scout-kb-read-gate-scripts.json").is_file()
