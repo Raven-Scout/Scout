@@ -122,6 +122,42 @@ ROUND_2 = [
     "BASH_CMDS[s]=/usr/bin/sqlite3; echo '.shell touch RAN' | s :memory:",
     "declare -A BASH_ALIASES; ls",
 ]
+# Round 3: a bash nameref, which may name a table (bash 4.3 on), refused whatever it names; a subscript holding a
+# `]`; and a flag delimiter that is `_` or a digit, why `${num_commands:=0}` stays refused.
+NAMEREFS = [
+    "declare -n r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "declare -n r='BASH_CMDS[x]'; r=/bin/sh; x docs/a.md",
+    "declare -n r; r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "declare -n r=BAS''H_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "declare -n r=BASH_CMDS; r+=([x]=/bin/sh); x docs/a.md",
+    "declare -n r=BASH_CMDS; : ${r[x]:=/bin/sh}; x docs/a.md",
+    "shopt -s expand_aliases; declare -n r=BASH_ALIASES; r[x]='sh docs/a.md'\nx",
+    "declare -gn r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "typeset -n r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "local -n r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+]
+ROUND_3 = [
+    *NAMEREFS,
+    "declare -An r; r=BASH_CMDS; x docs/a.md",
+    "builtin declare -n r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "D=declare; $D -n r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "o=-n; declare $o r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "declare -- -n r=BASH_CMDS; x docs/a.md",
+    "declare +n r; ls",
+    ": ${commands[a\\]b]::=/bin/sh}; 'a]b' docs/a.md",
+    ": ${commands[(e)\\]]::=/bin/sh}; \\] docs/a.md",
+    ": ${functions[\\]]::='sh docs/a.md'}; \\]",
+    ": ${BASH_CMDS[\\]]:=/bin/sh}; \\] docs/a.md",
+    ': ${BASH_CMDS["]"]:=/bin/sh}; \\] docs/a.md',
+    ": ${BASH_CMDS[']']:=/bin/sh}; \\] docs/a.md",
+    "commands[a\\]b]=/bin/sh; 'a]b' docs/a.md",
+    'BASH_CMDS["]"]=/bin/sh; \\] docs/a.md',
+    "aliases[\\]]='sh docs/a.md'; eval \\]",
+    ": ${(AAs_ _)commands::=x /bin/sh}; x docs/a.md",
+    ": ${(AAs0 0)commands::=x /bin/sh}; x docs/a.md",
+    ": ${num_commands:=0}; ls",
+    ": ${MY_functions:=x}; ls",
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -138,6 +174,7 @@ MUST_DENY = [
     # zsh's functions table: a body the gate never reads
     "functions[x]='sh docs/a.md'; x",
     *ROUND_2,
+    *ROUND_3,
 ]
 
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
@@ -167,6 +204,10 @@ MUST_PASS = [
     "echo ${#BASH_CMDS[@]}; ls",
     "echo ${BASH_ALIASES[ll]}",
     "echo ${(k)commands}",
+    # round 3: other declare flags
+    "declare -i n=1; ls",
+    "local -r x=1; ls",
+    "typeset -g y=2; ls",
 ]
 
 
@@ -239,6 +280,13 @@ REAL = [
     ("zsh", "setopt shwordsplit; : ${(AA)commands::=x /bin/sh}; x docs/a.md", False),
     ("zsh", "y=${(AA)commands::=${=:-x /bin/sh}}; x docs/a.md", False),
     ("zsh", ": ${(AA)aliases::=${=:-x sh}}; eval 'x docs/a.md'", False),
+    # round 3
+    ("zsh", ": ${commands[a\\]b]::=/bin/sh}; 'a]b' docs/a.md", False),
+    ("zsh", ": ${commands[(e)\\]]::=/bin/sh}; \\] docs/a.md", False),
+    ("zsh", ": ${functions[\\]]::='sh docs/a.md'}; \\]", False),
+    ("zsh", "commands[a\\]b]=/bin/sh; 'a]b' docs/a.md", False),
+    ("zsh", ": ${(AAs_ _)commands::=x /bin/sh}; x docs/a.md", False),
+    ("zsh", ": ${(AAs0 0)commands::=x /bin/sh}; x docs/a.md", False),
     *[
         (bash, command, False)
         for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
@@ -251,6 +299,11 @@ REAL = [
             "shopt -s expand_aliases; BASH_ALIASES[x]=sh; eval 'x docs/a.md'",
             "shopt -s expand_aliases; declare -A BASH_ALIASES; BASH_ALIASES[x]=sh; eval 'x docs/a.md'",
             "shopt -s expand_aliases; BASH_ALIASES=([x]=sh); eval 'x docs/a.md'",
+            *NAMEREFS,
+            ": ${BASH_CMDS[\\]]:=/bin/sh}; \\] docs/a.md",
+            ': ${BASH_CMDS["]"]:=/bin/sh}; \\] docs/a.md',
+            ": ${BASH_CMDS[']']:=/bin/sh}; \\] docs/a.md",
+            'BASH_CMDS["]"]=/bin/sh; \\] docs/a.md',
         )
     ],
 ]

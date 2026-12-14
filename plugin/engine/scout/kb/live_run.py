@@ -5685,10 +5685,17 @@ _NAME_TABLE_NAMES = "aliases|galiases|saliases|functions|BASH_ALIASES"
 # An assignment to one of those tables through a parameter expansion: inside `${`, a table's name (and any subscript)
 # before `=`, `:=` or `::=`, whatever comes before the name. The walk drops a flag's parentheses and splits at its
 # spaces (`${(AAs: :)commands::=…}` reaches it as `${AAs: :commands::=…`), so the name may follow letters: an odd
-# read such as `${x:-mycommands=1}` is refused too. `${commands[ls]}`, a read, is not.
+# read such as `${x:-mycommands=1}` is refused too: a flag's delimiter may be any character (`${(s_x_)commands…}`
+# reaches it as `${s_x_commands…`), so not even `${num_commands:=0}` can be told apart. `${commands[ls]}`, a read,
+# is not. A subscript may hold a `]` (`${commands[a\]b]::=…}`, bash's `${BASH_CMDS["]"]:=…}`): then any text up to
+# the expansion's `}`.
 _TABLE_EXPANSION = re.compile(
-    rf"\$\{{[^}}]*?(?P<name>{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?:{{0,2}}=(?!=)"
+    rf"\$\{{[^}}]*?(?P<name>{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})(?:\[[^\]]*\]|\[[^}}]*)?:{{0,2}}=(?!=)"
 )
+# bash's `declare -n`/`typeset -n`/`local -n`, alone or among other flags (`-gn`, `-An`): a nameref, a second name
+# for any variable, such as a table (`declare -n r=BASH_CMDS; r[x]=/bin/sh`, `declare -n r; r=BASH_CMDS`). A run
+# never needs one.
+_NAMEREF_OPTION = re.compile(r"[-+][A-Za-z]*n")
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
@@ -7159,7 +7166,7 @@ def _record_hashed(words: list[str]) -> None:
         return os.path.normpath(value) if value.startswith("/") and not _dynamic(value) else None
 
     for w in words:
-        table = re.match(rf"(?:{_COMMAND_TABLE_NAMES})\[([^\]]+)\]\+?=", w)
+        table = re.match(rf"(?:{_COMMAND_TABLE_NAMES})\[(.+?)\]\+?=", w)
         if table is not None:
             key = table[1].strip("\"'")
             # `commands[$k]=…`, `commands[(e)ls]=…`: a key the gate can't read, so any word (round 3 of #879)
@@ -7167,7 +7174,7 @@ def _record_hashed(words: list[str]) -> None:
         elif re.match(rf"(?:{_COMMAND_TABLE_NAMES})\+?=", w):
             # `commands=(ls tmp/ls)`, `BASH_CMDS=([x]=/bin/sh)`: entries the gate doesn't work out (review of #879)
             _STATE["hashed"][_ANY_WORD] = None
-        elif re.match(rf"(?:{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?\+?=", w):
+        elif re.match(rf"(?:{_NAME_TABLE_NAMES})(?:\[.*?\])?\+?=", w):
             _STATE["hashed"][_REBOUND] = None  # `aliases[s]=sqlite3`, `functions[s]=…`, `BASH_ALIASES=(…)`
     # `${commands[ls]::=…}`, `${(AA)commands::=s /x}`, `${aliases[s]::=…}`: any entry. Over the whole segment, as the
     # walk splits an expansion at the spaces in its flags.
@@ -7180,9 +7187,11 @@ def _record_hashed(words: list[str]) -> None:
     if words and _PATH_SETTER.match(_program(words[0])) and named & tables:
         _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A aliases`, `declare -A BASH_ALIASES`
     head = _program(words[0]) if words else ""
+    args = words[1:]
+    if head in ("declare", "typeset", "local") and any(_NAMEREF_OPTION.match(_unshield(a)) for a in args):
+        _STATE["hashed"][_ANY_WORD] = None  # `declare -n r=BASH_CMDS`, `local -gn r`, `declare -- -n r`
     if head not in ("hash", "enable", "alias"):
         return
-    args = words[1:]
     options = [_unshield(a) for a in args if re.match(r"[-+][^-]", _unshield(a))]
     operands = [_unshield(a) for a in args if not re.match(r"[-+]", _unshield(a))]
     if head == "alias":
@@ -9485,7 +9494,7 @@ WRAPPER_WORD = "wrapper_function"
 SOURCED_WORD = "sourced_function"
 COMMAND_WORD_KINDS = (LOOP_WORD, ASSIGNED_WORD, WRAPPER_WORD, SOURCED_WORD)
 # Denied always: a name `hash`, bash's `hash -p` or zsh's `commands` table binds to a file (run_escape).
-TABLE_WORD = "a name bound by hash or the commands table"
+TABLE_WORD = "a name bound by hash, a command table or a nameref"
 # Each segment of the last run_escape whose command word the gate filled in, as it then reads (`x=grep; $x -r a .`
 # is `grep -r a .`), for the gate's text check (scout.kb.raw_read), which reads programs by name too.
 RESOLVED: list[str] = []

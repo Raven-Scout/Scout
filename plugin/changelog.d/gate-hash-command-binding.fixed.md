@@ -6,7 +6,8 @@
   time. That covers `hash NAME=PATH`, bash's `hash -p PATH NAME` and its `BASH_CMDS` table, zsh's
   `commands[NAME]=…`, `commands+=(…)` and `${(AA)commands::=…}` with any flags, an alias (`alias NAME=…`,
   `alias -g`/`-s`, zsh's `aliases` tables and bash's `BASH_ALIASES`, which `eval`'s text expands), zsh's
-  `functions` table and `enable -a`/bash's `enable -f` naming a builtin. It holds when `hash` or
+  `functions` table, `enable -a`/bash's `enable -f` naming a builtin, and bash's namerefs (`declare -n`,
+  `local -n`), which may name a table. It holds when `hash` or
   `enable` is filled in from a variable or a loop (`H=hash; $H …`) or given a binding in a variable (`hash $v`).
   Plain `hash`, `hash -r`, `hash NAME`, bash's `hash -d NAME`, `alias`, `alias NAME` and a bare `enable -a`
   bind nothing and stay allowed.
