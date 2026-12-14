@@ -114,6 +114,7 @@ MUST_DENY += [
     "foreach x (done) sh; end <<< 'cat k*/p*/n.md'",
     "foreach x (1) sh; end <<EOF\ncat k*/p*/n.md\nEOF",
     "if true; then foreach x (1) sh; end <<< 'cat k*/p*/n.md'; fi",
+    "repeat 1 foreach x (1) sh; end <<< 'cat k*/p*/n.md'",
 ]
 # A here-string on another descriptor, read as a script: #1046 refuses a script named by a descriptor other than
 # stdin, whose text the gate doesn't see.
@@ -148,6 +149,12 @@ ALLOWED = [
     "foreach f (a b) cat; end <<< hi",
     "foreach f (docs/a.md) cat $f; end <<< hi",
     "echo end <<< hi",
+    # a short-form list's words are no keywords: its `end` or `fi` closes nothing
+    "foreach f (end b) echo $f; end <<< hi",
+    "foreach a b (end fi) echo $a; end <<< hi",
+    "if true; then for x (fi) echo $x; fi <<< hi",
+    "foreach f (a b) echo end; end <<< hi",
+    "foreach f (a) cat; end <<EOF\nhi\nEOF",
     # the pipeline ends at its separator: what follows reads no pipe
     "echo hi | (cat); cat docs/a.md",
     "echo hi | (cat) && echo done",

@@ -1986,10 +1986,21 @@ def _compound_openers(masked: str) -> dict[int, int]:
     count = 0  # 1: this word is `repeat`'s count; 2: the word after it (`repeat 3 do …`)
     subject = 0  # 1: this word is `case`'s subject; 2: the word after it, the header's `in` if it is one
     header = alternative = False  # the previous word ended a `case WORD in` header; it was a pattern
+    naming = 0  # 1: this word is a for/foreach/select loop's name, which a short-form `(…)` list may follow
+    listed_to = -1  # where a short-form loop's word list ends (`foreach x (fi end) …`): its words are no keywords
     for m in re.finditer(r"[^\s;&|()<>`\0]+", masked):
         word = m[0]
         between = masked[previous_end : m.start()]
         commands = previous_end == 0 or any(c in ";&|\n()`" for c in between)
+        listed = m.start() < listed_to
+        if naming and word not in ("in", "do"):
+            rest = masked[m.end() : m.end() + 200].lstrip(" \t")
+            if rest[:1] == "(":  # the list: `foreach x (a b)`
+                close = masked.find(")", m.end())
+                listed_to = len(masked) if close < 0 else close
+            naming = 1 if rest[:1] not in ("(", ";", "&", "|", "\n", "") else 0  # `for a b (…)`: more names
+        else:
+            naming = 0
         stage, count = count, 2 if count == 1 else 0
         heading, subject = subject, 2 if subject == 1 else 0
         pattern = masked[m.end() : m.end() + 1] in (")", "|") and (
@@ -2001,8 +2012,8 @@ def _compound_openers(masked: str) -> dict[int, int]:
             )
         )
         header, alternative = heading == 2 and word == "in", pattern
-        if pattern:
-            pass  # a case pattern: `(fi) …;;`
+        if pattern or listed:
+            pass  # a case pattern (`(fi) …;;`), a short-form loop's list (`foreach x (end) …`)
         elif commands or previous in _COMMAND_AFTER or (word == "do" and stage == 2):
             if word in ("if", "case", "foreach") or word in _LOOP_OPENERS:
                 if len(stack) >= MAX_GROUP_INPUTS * 8:
@@ -2011,6 +2022,7 @@ def _compound_openers(masked: str) -> dict[int, int]:
                 stack.append([word, m.start(), False])
                 count = 1 if word == "repeat" else count
                 subject = 1 if word == "case" else subject
+                naming = 1 if word in ("for", "foreach", "select") else naming
             elif word == "do":
                 loop = next((e for e in reversed(stack) if e[0] in _LOOP_OPENERS and not e[2]), None)
                 if loop is not None:
