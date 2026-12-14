@@ -219,7 +219,19 @@ MUST_DENY = [
     "rg TODO $(git ls-files scripts)",
     "for f in $(git ls-files '*.py'); do grep -n x $f; done",
     "git ls-files scripts | xargs rg TODO",
-    "typeset -l f; for f in --PRE=BASH; do rg $f x docs; done",  # a loop's variable set by more than the loop
+    "typeset -l f; for f in --PRE=BASH; do rg $f x docs; done",
+    # round 4 (replay): the twins of what stays allowed. A live backquote; a loop over a glob, a listing or a file
+    # that may name `--pre=bash.md` (verified in /bin/zsh -f and /bin/bash with such a file)
+    "rg `echo --pre=bash` docs",
+    'rg "`echo --pre=bash`" docs',
+    "for f in *.md; do rg x $f; done",
+    "cd docs && for f in *.md; do grep -l x $f; done",
+    "for f in [-a]*; do rg x $f; done",
+    # the same name looped twice, once over a listing that may start with `-`
+    "for f in $(git ls-files docs); do grep x $f; done; for f in $(ls); do grep x $f; done",
+    "for f in $(ls docs); do grep x $f; done",
+    "for f in $(cat docs/list); do grep x $f; done",
+    "for f in $(find docs -printf '%f\\n'); do grep x $f; done",  # a loop's variable set by more than the loop
     # 17 x 17 values, more than are checked, one of them --pre=bash
     "for a in --pre=bash 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do "
     "for b in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do rg $a $b docs; done; done",
@@ -316,6 +328,21 @@ MUST_PASS = [
     "less --quit-at-eof docs/a.md",
     "less -j 5 docs/a.md",
     "man --path ls",
+    # round 4 (replay): a backquote that is only text (single quotes, or escaped in double quotes), and a
+    # double-quoted word that starts as no option does, substitution or not
+    "rg '^| `x' docs",
+    "grep -n 'a|b|`c' docs/a.md",
+    "rg 'a|b|`c|//==<<`' docs",
+    'rg "^| \\`x" docs',
+    'rg "a\\$b" docs',
+    'rg "^| `echo --pre=bash`" docs',
+    # round 4 (replay): a loop variable whose every value starts with its folder: a glob under a folder, or one
+    # lister's output (git ls-files DIR, find ROOT, piped to sort)
+    "for f in docs/*.md; do grep -l x $f; done",
+    "for f in $(git ls-files docs); do grep x $f; done",
+    "for f in $(find docs -name '*.md'); do grep -n x $f; done",
+    "for f in $(find docs -name '*.md' | sort); do grep -n x $f; done",
+    "for o in -n -i; do rg $o x docs; done",  # plain words: judged as they are
 ]
 
 
@@ -371,6 +398,35 @@ def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest
     assert live_run._file_runner_form(["rg", "$a", "$b", "docs"], "/v", 0) == (
         f"{RUNS_FILES} (more values than are checked)"
     )
+
+
+@pytest.mark.parametrize(
+    ("code", "lists"),
+    [
+        ("git ls-files docs", True),
+        ("git ls-files -co --exclude-standard docs scripts", True),
+        ("find docs -name '*.md'", True),
+        ("find -L docs -type f | sort -u", True),
+        ("find docs | head -n 5", True),
+        ("find docs | tail 3", True),
+        ("", False),
+        ("git ls-files 'docs", False),  # doesn't parse
+        ("git ls-files", False),  # no folder: any path in the repo
+        ("git ls-files '*.md'", False),
+        ("git ls-files --format=x docs", False),
+        ("find docs -printf '%f\\n'", False),
+        ("find docs -exec echo {} +", False),
+        ("find *", False),
+        ("find docs | xargs cat", False),
+        ("find docs | sort docs/list", False),
+        ("ls docs", False),
+    ],
+)
+def test_only_a_lister_of_named_folders_counts(code: str, lists: bool) -> None:
+    # Each line it prints starts with a folder it was given, so a loop over it never yields `--pre=bash.md`.
+    from scout.kb import live_run
+
+    assert live_run._lister(code) is lists
 
 
 def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:

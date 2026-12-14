@@ -1803,9 +1803,11 @@ def _shield_quoted(text: str) -> str:
 
 
 def _shield_single(inner: str) -> str:
-    """Inside single quotes everything is literal, `$` too, and a backslash at the end (_SHIELD_BACKSLASH)."""
+    """Inside single quotes everything is literal, `$` and backticks too, and a backslash at the end
+    (_SHIELD_BACKSLASH)."""
     tail = len(inner) - len(inner.rstrip("\\"))
-    body = "".join(_SHIELD.get(c, _SHIELD_DOLLAR if c == "$" else c) for c in inner[: len(inner) - tail])
+    quoted = {"$": _SHIELD_DOLLAR, "`": _SHIELD_TICK}
+    body = "".join(_SHIELD.get(c, quoted.get(c, c)) for c in inner[: len(inner) - tail])
     return body + _SHIELD_BACKSLASH * tail
 
 
@@ -1818,12 +1820,15 @@ def _shield_spelled(text: str, live: str) -> str:
 
 def _shield_double(inner: str) -> str:
     """Inside double quotes `$NAME`, `${…}` (a pattern in it too: `${X%*/}`), `$(…)` and backticks stay live; glob
-    characters, a brace that doesn't follow `$`, and `~` are literal."""
+    characters, a brace that doesn't follow `$`, a backslashed `$` or backtick, and `~` are literal."""
     out: list[str] = []
     i, n = 0, len(inner)
     while i < n:
         c = inner[i]
-        if c == "\\" and i + 1 < n:
+        if c == "\\" and i + 1 < n and inner[i + 1] in "$`":
+            out.append(_SHIELD_DOLLAR if inner[i + 1] == "$" else _SHIELD_TICK)  # the shell drops the backslash
+            i += 2
+        elif c == "\\" and i + 1 < n:
             out.append(inner[i : i + 2])
             i += 2
         elif c == "$" and inner.startswith("${", i):
@@ -4798,15 +4803,96 @@ def _loop_only(name: str) -> bool:
     return True
 
 
+# A glob that can't expand to a word starting with `-`: its first character a plain one (`docs/*.md`, not `*.md`,
+# `[-a]*`, `{-x,y}`, zsh's `^x` or `(a|-b)`).
+_SAFE_START = re.compile(r"[A-Za-z0-9_./]")
+# What lists only paths under the folders it is given, so no line starts with `-`: `git ls-files DIR…` with
+# options that change only which files (not how they print), and `find ROOT… [tests]` with no action but -print.
+_LISTER_GIT_OPTIONS = frozenset({"-c", "--cached", "-o", "--others", "-m", "--modified", "-d", "--deleted", "-z",
+                                 "--exclude-standard", "-i", "--ignored"})  # fmt: skip
+_LISTER_FIND_ACTIONS = re.compile(r"-(?:exec|ok|printf|fprint|ls|fls|delete)\w*")
+
+
+def _plain_root(word: str) -> bool:
+    """A folder or file a lister is given that the gate can name: no glob, quote or expansion, and not an option."""
+    return bool(word) and _SAFE_START.match(word) is not None and not re.search(r"[*?\[\]{}()~^!$`'\"\\:]", word)
+
+
+def _lister(code: str) -> bool:
+    """Whether ``code`` (a command substitution's text) only lists paths under folders it names: ``git ls-files
+    docs``, ``find docs -name '*.md'``, optionally piped to sort, uniq, head or tail."""
+    try:
+        parts = [shlex.split(part) for part in code.split("|")]
+    except ValueError:
+        return False
+    if not parts or not parts[0]:
+        return False
+    for tail in parts[1:]:
+        counts = tail[:1] in (["head"], ["tail"])
+        if tail[:1] not in (["sort"], ["uniq"], ["head"], ["tail"]) or not all(
+            w.startswith("-") or (counts and w.isdigit()) for w in tail[1:]
+        ):
+            return False
+    words = parts[0]
+    if words[:2] == ["git", "ls-files"]:
+        args = words[2:]
+        roots = [a for a in args if not a.startswith("-")]
+        return (
+            bool(roots)
+            and all(_plain_root(r) for r in roots)
+            and all(a in _LISTER_GIT_OPTIONS or re.fullmatch(r"-[comdiz]+", a) for a in args if a.startswith("-"))
+        )
+    if words[:1] == ["find"]:
+        rest = words[1:]
+        while rest and rest[0] in ("-H", "-L", "-P", "-s", "-x", "-E"):
+            rest = rest[1:]
+        roots = []
+        while rest and not rest[0].startswith(("-", "(", "!")):
+            roots.append(rest.pop(0))
+        return (
+            bool(roots)
+            and all(_plain_root(r) for r in roots)
+            and not any(_LISTER_FIND_ACTIONS.fullmatch(w) for w in rest)
+        )
+    return False
+
+
+def _loop_list(name: str) -> str | None:
+    """The words a ``for name in …; do`` loop in this command walks, as written; None when it has none or several."""
+    loop = re.compile(rf"(?:^|[\s;&|({{])(?:for|select)\s+{re.escape(name)}\s+in\s+(.*?)\s*(?:;|\n)\s*do\b", re.S)
+    found = {m[1] for t in _STATE["texts"] for m in loop.finditer(t)}
+    return found.pop() if len(found) == 1 else None
+
+
+def _loop_values_safe(name: str, values: list[str]) -> bool:
+    """Whether a loop variable's ``values`` (as :func:`_substitute` gives them) can't start with ``-``: each plain
+    word that isn't a glob, or a glob that starts with a plain character; or, where the walk has only a
+    placeholder, a loop over one lister's output (:func:`_lister`), every line of which starts with its folder."""
+    if all("$" not in v and "`" not in v for v in values):
+        return all(not _GLOB_CHARS.search(v) and not re.search(r"[{^(]", v) or _SAFE_START.match(v) for v in values)
+    listed = _loop_list(name)
+    if listed is None:
+        return False
+    sub = re.fullmatch(r"\$\((.*)\)|`(.*)`", listed.strip(), re.S)
+    return sub is not None and _lister(sub[1] if sub[1] is not None else sub[2])
+
+
 def _followed(value: str) -> bool:
     """Whether the walk knows every value ``value`` can take as plain words: each name in it a plain
-    assignment's (:func:`_value_kind`), or a ``for`` loop's own variable whose words it knows (globs and all)."""
+    assignment's (:func:`_value_kind`), or a ``for`` loop's own variable whose words can't start with ``-``
+    (:func:`_loop_values_safe`)."""
     if _value_kind(value)[0] == "literal":
         return True
     names = _EXPANDED_NAME.findall(value)
     if not names or not all(_loop_only(n) for n in names):
         return False
-    return all("$" not in one and "`" not in one for one in _substitute(value))
+    known: dict[str, list[str]] = _STATE["vars"]
+    if not all(_loop_values_safe(n, known.get(n) or ["$__scout_subst__"]) for n in names):
+        return False
+    if all("$" not in one and "`" not in one for one in _substitute(value)):
+        return True
+    # A lister's lines: the word is a path under its folder when the variable leads it (`$f`, `$f/x`).
+    return all(value.startswith((f"${n}", f"${{{n}}}")) for n in names[:1]) and len(set(names)) == 1
 
 
 def _double_quoted(value: str, segment: str) -> bool:
