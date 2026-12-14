@@ -78,7 +78,7 @@ fi
 . "$LOCK_LIB"
 scout_run_begin
 if ! scout_step lock scout_lock_acquire; then
-    scout_record_skip skipped_lock
+    scout_lock_lost
     exit 0
 fi
 if ! scout_step redundant_wait scout_redundant_wait_guard; then

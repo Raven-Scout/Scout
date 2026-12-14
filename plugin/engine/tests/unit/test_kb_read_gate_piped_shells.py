@@ -190,9 +190,8 @@ def test_nested_substitutions_after_refused_cds_are_walked_once_each(
 ) -> None:
     """Each body is walked once, from every folder the shell may be in at once, not once per folder per level:
     4 levels of `$(…)` after 3 refused `cd`s each took 14 s (and 5 levels minutes) when every level walked its
-    body again from each folder."""
-    import time
-
+    body again from each folder. The walk count is the check, not seconds: a shared CI runner took 1.1 s for what
+    takes 0.1 s here, and the re-walk it guards against multiplies the walks on any machine."""
     from scout.kb import live_run
 
     cds = "".join(f"cd /nonexistent{i} 2>/dev/null; " for i in range(3))
@@ -208,8 +207,6 @@ def test_nested_substitutions_after_refused_cds_are_walked_once_each(
         return walk(*args, **kwargs)
 
     monkeypatch.setattr(live_run, "_run_escape_walk", counted)
-    start = time.monotonic()
-    assert _run(home, nest(4)) is None
-    assert len(walks) <= 10  # one per level and the command's own, not 4 ** 4
-    # A backstop only: the walk count is the check. A shared CI runner took 1.1 s for what takes 0.1 s here.
-    assert time.monotonic() - start < 5.0
+    out = _run(home, nest(4))
+    assert len(walks) <= 10, len(walks)  # one per level and the command's own, not 4 ** 4
+    assert out is None

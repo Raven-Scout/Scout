@@ -48,7 +48,7 @@ def _zsh(home: Path, command: str) -> str:
         capture_output=True,
         text=True,
         errors="replace",  # an archive's bytes: only whether a note's word shows matters
-        timeout=20,
+        timeout=120,
         check=False,
     )
     return out.stdout

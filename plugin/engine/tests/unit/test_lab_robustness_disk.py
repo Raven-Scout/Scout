@@ -93,12 +93,35 @@ def _lint_timeline(text: str) -> list[lint.Finding]:
     return lint._timeline(_NoSource(), f"{lint._PREFIX}{SLUG}/{SLUG}-timeline.md", SLUG, text)
 
 
+def _seconds(text: str) -> float:
+    """CPU seconds this process spent linting ``text``: time it waited for the CPU on a busy runner is left out."""
+    start = time.process_time()
+    _lint_timeline(text)
+    return time.process_time() - start
+
+
+HEADING_OVER_CONTROL = 20  # measured 1-2x on a dev Mac; a heading read from every start is thousands of times
+
+
 @pytest.mark.parametrize("tail", [" " * 100_000 + "x", "owner" + " " * 100_000])
 def test_lint_long_timeline_heading_is_fast(tail: str) -> None:
-    text = f"# T — timeline\n\n### 2026-11-20 10:00 · {tail}\n- bullet\n"
-    start = time.perf_counter()
-    _lint_timeline(text)
-    assert time.perf_counter() - start < 0.5
+    """The heading pattern runs inside the C regex engine, where no step can be counted, so the long heading is
+    timed against a control on the same runner: the same text, the long tail moved from the heading to a bullet,
+    which the heading pattern never reads. A heading pattern that is linear costs about what the bullet does; one
+    that rereads the tail from every start costs thousands of times more. It is CPU time, and a loaded runner
+    slows both alike, so the ratio holds where a ceiling in seconds did not."""
+    heading = f"# T — timeline\n\n### 2026-11-20 10:00 · {tail}\n- bullet\n"
+    control = f"# T — timeline\n\n### 2026-11-20 10:00 · owner\n- {tail}\n"
+    control_s = max(min(_seconds(control) for _ in range(5)), 0.001)  # a floor, should a clock tick be coarse
+    tries = []
+    for _ in range(5):  # best of five, stopping at the first under the ceiling: a spike only slows one
+        tries.append(_seconds(heading))
+        if not HEADING_OVER_CONTROL * control_s <= tries[-1] < 10 * HEADING_OVER_CONTROL * control_s:
+            break  # under the ceiling, or so far over it that no spike explains it
+    print(f"\nheading {min(tries) * 1e3:.2f} ms, control {control_s * 1e3:.2f} ms ({min(tries) / control_s:.1f}x)")
+    assert min(tries) < HEADING_OVER_CONTROL * control_s, (
+        f"the long heading took {min(tries):.3f}s, over {HEADING_OVER_CONTROL}x the {control_s:.4f}s control"
+    )
 
 
 def test_lint_accepts_a_known_tag_with_trailing_spaces() -> None:

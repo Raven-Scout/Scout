@@ -32,7 +32,7 @@ def _write(script: Path, model: str | None) -> subprocess.CompletedProcess[str]:
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
     )
 
 

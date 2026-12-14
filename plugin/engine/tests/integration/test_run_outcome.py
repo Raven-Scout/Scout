@@ -27,6 +27,10 @@ from scout.scripts.phase_assembly import render_template
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "run-outcome.sh.tmpl"
 
+# A ceiling for a hang, not a speed check: the script takes about 0.2 s, but a loaded macOS runner in the
+# parallel suite has run tests 20x slower than a dev Mac.
+RUN_TIMEOUT_S = 120
+
 # The sign-in race, as a synthetic line: the CLI's real one names the account's email.
 AUTH_RACE_LINE = (
     "Claude Code couldn't verify your sign-in with Anthropic yet (its sign-in token was still being "
@@ -96,7 +100,7 @@ def _record(
         env={**os.environ, **env},
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=RUN_TIMEOUT_S,
     )
 
 
@@ -138,6 +142,17 @@ def notifier(tmp_path: Path) -> tuple[Path, Path]:
 
 def _env(fake_bin: Path, **env: str) -> dict[str, str]:
     return {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", **env}
+
+
+def _path_without_scoutctl(fake_bin: Path) -> str:
+    """The suite's own PATH behind the fake notifiers, minus every folder that holds a ``scoutctl``.
+
+    So the script finds no scoutctl to fall back on, and still runs the ``python3`` and ``git`` every other test
+    here runs. Not ``/usr/bin:/bin``: on macOS those two are the Command Line Tools' shims, which go through
+    xcrun, and with them a record ran past its 30 s timeout on a loaded CI runner (2026-12-14).
+    """
+    dirs = [d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "scoutctl").exists()]
+    return os.pathsep.join([str(fake_bin), *dirs])
 
 
 # ---------- the ledger ----------
@@ -288,7 +303,7 @@ def test_a_row_without_a_model_leaves_it_out(vault: Path, outcome: Path) -> None
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=RUN_TIMEOUT_S,
     )
 
     (row,) = _ledger(vault)
@@ -566,6 +581,27 @@ def test_a_skip_is_recorded_with_its_outcome(
     assert _notices(calls) == [["health", "notify", "--quiet"]]
 
 
+@pytest.mark.parametrize(
+    ("offset", "kept"),
+    [(-30, True), (-200, False), (120, False), (None, False)],  # inside the run; before it; in the future; junk
+)
+def test_a_finish_time_the_run_queue_names_is_kept_only_inside_the_run(
+    vault: Path, outcome: Path, offset: int | None, kept: bool
+) -> None:
+    """#936: a queued run that expired is recorded at its expiry (SCOUT_FINISHED_AT), never outside its own span."""
+    at = "soon" if offset is None else str(int(time.time()) + offset)
+    before = int(time.time())
+
+    _record(outcome, "dreaming-nightly", 0, _log(vault, ""), "skipped_lock", SCOUT_FINISHED_AT=at)
+
+    (row,) = _ledger(vault)
+    if kept:
+        assert row["finished_at"] == int(at)
+        assert row["duration_s"] == int(at) - row["started_at"]
+    else:
+        assert row["finished_at"] >= before
+
+
 @pytest.mark.parametrize("bogus", ["", "skipped", "ok; rm -rf /", "failed"])
 def test_an_unknown_outcome_falls_back_to_the_exit_code(vault: Path, outcome: Path, bogus: str) -> None:
     _record(outcome, "dreaming-nightly", 0, _log(vault, ""), bogus)
@@ -747,7 +783,7 @@ def test_a_missing_scoutctl_raises_the_floor(vault: Path, notifier: tuple[Path, 
     script = _install(vault, scoutctl=vault / "bin" / "no-such-scoutctl")
     log = _log(vault, "")
 
-    result = _record(script, "morning-briefing", 0, log, PATH=f"{fake_bin}{os.pathsep}/usr/bin:/bin")
+    result = _record(script, "morning-briefing", 0, log, PATH=_path_without_scoutctl(fake_bin))
 
     assert result.returncode == 0, result.stderr
     assert len(_notifications(record)) == 1
@@ -777,7 +813,7 @@ def test_a_broken_scoutctl_never_fails_the_record(
     script = _install(vault, scoutctl=stub)
     log = _log(vault, "Failed to authenticate\n")
 
-    result = _record(script, "morning-briefing", 1, log, PATH=f"{notifier[0]}{os.pathsep}/usr/bin:/bin")
+    result = _record(script, "morning-briefing", 1, log, PATH=_path_without_scoutctl(notifier[0]))
 
     assert result.returncode == 0, result.stderr
     assert _ledger(vault)[-1]["failure_class"] == "oauth_expired"
@@ -795,7 +831,9 @@ def test_clear_stale_locks_removes_only_old_git_locks(vault: Path, outcome: Path
     three_hours_ago = time.time() - 3 * 3600
     os.utime(stale, (three_hours_ago, three_hours_ago))
 
-    result = subprocess.run(["bash", str(outcome), "clear-stale-locks"], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(
+        ["bash", str(outcome), "clear-stale-locks"], capture_output=True, text=True, timeout=RUN_TIMEOUT_S
+    )
 
     assert result.returncode == 0, result.stderr
     assert not stale.exists()
@@ -803,7 +841,7 @@ def test_clear_stale_locks_removes_only_old_git_locks(vault: Path, outcome: Path
 
 
 def test_an_unknown_command_prints_usage(outcome: Path) -> None:
-    result = subprocess.run(["bash", str(outcome), "bogus"], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["bash", str(outcome), "bogus"], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
 
     assert result.returncode == 64
     assert "usage:" in result.stderr
@@ -822,7 +860,7 @@ def _git(vault: Path, *args: str, at: int | None = None) -> str:
         capture_output=True,
         text=True,
         check=True,
-        timeout=30,
+        timeout=RUN_TIMEOUT_S,
     ).stdout.strip()
 
 
@@ -844,7 +882,7 @@ def _record_from(script: Path, started: str, log: Path) -> None:
         ["bash", str(script), "record", "dreaming-evening", "1", started, str(log)],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=RUN_TIMEOUT_S,
     )
     assert result.returncode == 0, result.stderr
 

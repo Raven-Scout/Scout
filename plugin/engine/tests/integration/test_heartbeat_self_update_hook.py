@@ -42,7 +42,7 @@ def heartbeat(tmp_path):
 
     def run(*args: str, **env_extra: str) -> list[str]:
         env = {**os.environ, "STUB_LOG": str(log), "SCOUT_DATA_DIR": str(vault), **env_extra}
-        subprocess.run(["/bin/bash", str(script), *args], env=env, check=True, timeout=30)
+        subprocess.run(["/bin/bash", str(script), *args], env=env, check=True, timeout=120)
         lines = log.read_text().splitlines() if log.exists() else []
         log.unlink(missing_ok=True)
         return lines

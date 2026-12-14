@@ -64,7 +64,8 @@ def _render(tmpl: Path, out: Path, scout_dir: Path) -> Path:
 def vault(tmp_path: Path) -> Path:
     v = tmp_path / "Scout"
     (v / ".scout-logs").mkdir(parents=True)
-    _script(v / "bin" / "scoutctl", "#!/bin/bash\nexit 0\n")
+    # `run-queue add` answers "not queued" (3) unless a test says otherwise: a lost wait then records skipped_lock.
+    _script(v / "bin" / "scoutctl", '#!/bin/bash\n[ "${1:-}" = run-queue ] && exit "${FAKE_RUN_QUEUE_RC:-3}"\nexit 0\n')
     _render(TEMPLATES / "scripts" / "run-outcome.sh.tmpl", v / "scripts" / "run-outcome.sh", v)
     _render(TEMPLATES / "scripts" / "scout-lock.sh.tmpl", v / "scripts" / "scout-lock.sh", v)
     _script(v / "scripts" / "claude-with-retry.sh", f'#!/bin/bash\ntouch "{v}/session-ran"\n')
@@ -129,7 +130,7 @@ def _holder(vault: Path, *, hold_s: float, row: str | None = None, release: bool
         capture_output=True,
         text=True,
         check=True,
-        timeout=10,
+        timeout=60,
     )
     pid = int(out.stdout.strip())
     _lock(vault).write_text(f"{pid}\n", encoding="utf-8")
@@ -408,3 +409,94 @@ def test_all_runners_source_one_lock_and_carry_no_copy_of_it() -> None:
         claim = '( set -C; : >"$LOG_FILE" )'
         assert text.count(claim) == 1, f"{runner} must claim its log exactly once"
         assert "set -C" not in text.replace(claim, ""), f"{runner} carries its own copy of the lock protocol"
+
+
+# --- the run queue (#936): a wait that runs out queues the run --------------------------------------------------
+
+
+ENGINE_ROOT = REPO_ROOT / "engine"
+
+
+def _real_scoutctl(vault: Path) -> None:
+    """The engine's own CLI for `scoutctl run-queue`, so `run-queue add` really writes the queue. Every other
+    subcommand (the gate probe among them) stays the fixture's no-op, as in the rest of this file."""
+    import sys
+
+    _script(
+        vault / "bin" / "scoutctl",
+        '#!/bin/bash\n[ "${1:-}" = run-queue ] || exit 0\n'
+        f'PYTHONPATH={shlex.quote(str(ENGINE_ROOT))} exec {shlex.quote(sys.executable)} -m scout "$@"\n',
+    )
+
+
+def _queue(vault: Path) -> dict:
+    path = vault / ".scout-state" / "run-queue.json"
+    return json.loads(path.read_text(encoding="utf-8"))["entries"] if path.exists() else {}
+
+
+@pytest.mark.parametrize(("rc", "outcome"), [("0", "queued"), ("4", "skipped_redundant"), ("3", "skipped_lock")])
+def test_a_lost_wait_records_what_the_run_queue_said(vault: Path, rc: str, outcome: str) -> None:
+    holder = _holder(vault, hold_s=60)
+    try:
+        result = _run(vault, "run-dreaming.sh.tmpl", SCOUT_LOCK_WAIT_SECS="0", FAKE_RUN_QUEUE_RC=rc)
+
+        assert result.returncode == 0, result.stderr
+        assert not (vault / "session-ran").exists()
+        (row,) = _ledger(vault)
+        assert (row["outcome"], row["slot"], row["exit_code"]) == (outcome, SLOT, 0)
+    finally:
+        os.kill(holder, signal.SIGKILL)
+
+
+def test_a_lost_wait_is_queued_in_the_engine(vault: Path) -> None:
+    """Lose the wait, get queued: the real `scoutctl run-queue add` keeps one entry naming the same run."""
+    _real_scoutctl(vault)
+    holder = _holder(vault, hold_s=60)
+    try:
+        before = int(time.time())
+        result = _run(vault, "run-dreaming.sh.tmpl", SCOUT_LOCK_WAIT_SECS="0", SCOUT_TRIGGER="schedule")
+
+        assert result.returncode == 0, result.stderr
+        (row,) = _ledger(vault)
+        assert row["outcome"] == "queued"
+        entry = _queue(vault)["dreaming"]
+        assert (entry["runner"], entry["mode"], entry["slot"], entry["trigger"]) == ("dreaming", SLOT, SLOT, "schedule")
+        assert before <= entry["requested_at"] <= entry["queued_at"] < entry["expires_at"]
+        assert entry["expires_at"] - entry["requested_at"] <= 2 * 3600
+        assert "=== Run queue: queued:" in _run_log(vault)
+
+        # A second run of the same kind that loses its wait is redundant: still one entry.
+        again = _run(vault, "run-dreaming.sh.tmpl", SCOUT_LOCK_WAIT_SECS="0")
+        assert again.returncode == 0, again.stderr
+        assert [r["outcome"] for r in _ledger(vault)] == ["queued", "skipped_redundant"]
+        assert list(_queue(vault)) == ["dreaming"]
+    finally:
+        os.kill(holder, signal.SIGKILL)
+
+
+def test_a_lock_freed_mid_wait_runs_and_queues_nothing(vault: Path) -> None:
+    _real_scoutctl(vault)
+    holder = _holder(vault, hold_s=2)
+
+    result = _run(vault, "run-dreaming.sh.tmpl", SCOUT_LOCK_WAIT_SECS="20")
+
+    assert result.returncode == 0, result.stderr
+    _gone(holder)
+    assert (vault / "session-ran").exists(), _run_log(vault)
+    assert _queue(vault) == {}
+    assert all(r["outcome"] != "queued" for r in _own_rows(vault))
+
+
+def test_a_run_the_queue_started_counts_its_queue_time_as_its_wait(vault: Path) -> None:
+    """SCOUT_QUEUED_SINCE: a dreaming run queued before a same-kind run finished ok is redundant (#218), even
+    though the lock was free when the queue started it."""
+    queued_since = int(time.time()) - 600
+    _write_row(vault, _witness_row(runner="dreaming", finished_at=int(time.time()) - 60))
+
+    result = _run(vault, "run-dreaming.sh.tmpl", SCOUT_QUEUED_SINCE=str(queued_since))
+
+    assert result.returncode == 0, result.stderr
+    assert not (vault / "session-ran").exists()
+    (row,) = _own_rows(vault)
+    assert row["outcome"] == "skipped_redundant"
+    assert row["queued_since"] == queued_since

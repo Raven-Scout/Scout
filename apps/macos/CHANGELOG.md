@@ -5,6 +5,24 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.36] - 2026-12-14
+
+### Fixed
+- **VoiceOver names the app's icon-only menus on macOS 27.** The action items page's ⋯ menu ("More"), the copy-format
+  menus beside Copy in selection mode and on an action item ("Copy format"), an action item's "More ways to launch
+  in Claude" menu and a Lab thread's ⋯ menu had an `accessibilityLabel` on a symbol, which macOS 27 announces by
+  the symbol's own name ("go down"). Each is now named by an icon-only label and looks the same.
+- **A failed step in first-launch setup reads its log to VoiceOver on macOS 27.** A selectable log added
+  nothing to the step's combined label there, so the step read only its status and name. The label now spells out
+  the status, the name and the log.
+- **A run that was queued behind another run shows as a lock wait, not a failure** (`Scout/Health/RunLedger.swift`).
+  The engine now queues a run that loses its wait for the session lock and records it as `queued` until it runs
+  (#936). The Control Center reads that row like a lock skip: it isn't flagged for attention. Older app builds
+  show a `queued` row as a failed run; update the app with the engine.
+- **Run costs stay on the history list when the engine trims its usage log.** The engine now moves
+  `usage-tracker.jsonl` to `usage-tracker.1.jsonl` when it reaches its size cap (#939), and the app reads
+  that older copy before the live file, so the costs of earlier runs don't vanish right after a move.
+
 ## [0.18.35] - 2026-12-13
 
 ### Added

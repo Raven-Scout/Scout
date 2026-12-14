@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -149,14 +150,19 @@ def test_a_missing_claude_fails_without_raising(tmp_path: Path) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
+    """Whether ``pid`` still runs. A killed child whose parent died too stays a zombie until something reaps it,
+    and kill(pid, 0) still succeeds on one, so a zombie has stopped too."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
-def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
+# A deadline, not a wait: the call returns as soon as the process is gone. 5 s wasn't enough for a loaded macOS CI
+# runner to deliver the group's signal and reap the orphan (#921).
+def _wait_gone(pid: int, seconds: float = 30.0) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not _pid_alive(pid):
@@ -168,7 +174,7 @@ def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
 def _hanging_claude(tmp_path: Path) -> tuple[Path, Path]:
     child = tmp_path / "child.pid"
     # A child of its own that would outlive the call if only the CLI were stopped.
-    body = f'sleep 60 &\necho $! > "{child}"\nwait\n'
+    body = f'sleep 600 &\necho $! > "{child}"\nwait\n'
     return _fake_claude(tmp_path, body), child
 
 
@@ -185,7 +191,7 @@ def test_timeout_stops_the_whole_process_group(tmp_path: Path) -> None:
     claude, child = _hanging_claude(tmp_path)
     started = time.monotonic()
     result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=3)
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 60  # the 3 s timeout, not the CLI's 600 s (about 3 s on a dev Mac)
     assert (result.outcome, result.reason, result.exit_code) == ("timed_out", "timeout", 3)
     assert _wait_gone(_read_pid(child))
     assert "timed out" in rlr.describe(result)
