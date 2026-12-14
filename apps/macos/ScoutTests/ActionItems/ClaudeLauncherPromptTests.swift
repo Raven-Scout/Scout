@@ -221,6 +221,8 @@ struct ClaudeLauncherPromptTests {
                 .githubPR(repo: "example-org/app", number: 42,
                           rawURL: URL(string: "https://github.com/example-org/app/pull/42")!),
                 .crossRef(tag: "IOTA"), .plainRef(text: "the demo"),
+                .entity(path: "action-items/context/XI7391", label: "context"),
+                .entity(path: "knowledge-base/work/people/priya", label: nil),
                 .slackThread(URL(string: "https://acme-co.slack.com/archives/C0123456789/p1700000000000000")!)
             ],
             details: [TaskDetail(depth: 0, text: "Or the details.")], tag: "XI7391", done: true)
@@ -232,8 +234,10 @@ struct ClaudeLauncherPromptTests {
         - The action item: action-items/archive/action-items-2026-12-11.md, the line tagged [#XI7391]
         - Its context note: action-items/context/XI7391.md
         - PR example-org/app#42: https://github.com/example-org/app/pull/42
+        - \(TaskDeepLink.entity(path: "knowledge-base/work/people/priya", label: nil).displayLabel): knowledge-base/work/people/priya.md
         - Slack thread: https://acme-co.slack.com/archives/C0123456789/p1700000000000000
         """)
+        #expect(!ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true).contains("obsidian:"))
     }
 
     @Test func referenceWithoutNoteOrKnownDay() {

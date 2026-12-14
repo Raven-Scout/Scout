@@ -184,11 +184,17 @@ enum ClaudeLauncher {
             "Read these in this vault before you start:",
             "- The action item: \(source), the line tagged [#\(tag)]",
         ]
+        let contextNote = "\(VaultLayout.contextNotesDir)/\(tag).md"
         if hasContextNote {
-            lines.append("- Its context note: \(VaultLayout.contextNotesDir)/\(tag).md")
+            lines.append("- Its context note: \(contextNote)")
         }
         lines += task.deepLinks.compactMap { link in
-            link.openURL.map { "- \(link.displayLabel): \($0.absoluteString)" }
+            // A note in the vault goes by its path, which the session can read; an Obsidian link is for a person.
+            if case .entity(let path, _) = link {
+                let file = (path as NSString).pathExtension.isEmpty ? path + ".md" : path
+                return file == contextNote ? nil : "- \(link.displayLabel): \(file)"
+            }
+            return link.openURL.map { "- \(link.displayLabel): \($0.absoluteString)" }
         }
         return lines.joined(separator: "\n")
     }
