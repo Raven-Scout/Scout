@@ -1863,6 +1863,14 @@ def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) ->
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_zsh_repeat_loop_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every zsh `repeat N` loop that feeds a shell the gate must refuse (test_kb_read_gate_zsh_repeat)."""
+    from tests.unit.test_kb_read_gate_zsh_repeat import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_glued_brace_group_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every zsh brace group written without blanks the gate must refuse (test_kb_read_gate_zsh_glued_groups)."""
     from tests.unit.test_kb_read_gate_zsh_glued_groups import MUST_DENY
