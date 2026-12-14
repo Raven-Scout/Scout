@@ -55,10 +55,12 @@ enum ClaudeLauncher {
         case cli(cwd: URL, config: CLIConfig)
         case claudeDesktop(DesktopMode)
 
+        /// Whether the session can read the vault, so the prompt may point at files instead of pasting them.
+        /// Cowork is given the vault as its folder; a Chat has no folder.
         var usesReferences: Bool {
             switch self {
-            case .cli, .claudeDesktop(.code): true
-            case .claudeDesktop(.chat), .claudeDesktop(.cowork): false
+            case .cli, .claudeDesktop(.code), .claudeDesktop(.cowork): true
+            case .claudeDesktop(.chat): false
             }
         }
     }
@@ -191,7 +193,7 @@ enum ClaudeLauncher {
         return lines.joined(separator: "\n")
     }
 
-    /// Chat and Cowork cannot read vault references. Untagged action items keep their full content too.
+    /// A Chat cannot read vault references. Untagged action items keep their full content too.
     static func launchPrompt(for task: ActionTask, dayFile: String?, contextNote: String?,
                              usesReferences: Bool = true, hasContextNote: Bool? = nil) -> String {
         guard usesReferences, task.shortPrefix != nil else { return prompt(for: task, contextNote: contextNote) }

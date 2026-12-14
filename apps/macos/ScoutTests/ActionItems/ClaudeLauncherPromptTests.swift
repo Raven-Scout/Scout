@@ -276,7 +276,7 @@ struct ClaudeLauncherPromptTests {
         for choice in ["chat", "cowork", "cli", "code", "session"] {
             let launcher = AgentLauncher(choice, directory: vault.root, cli: .auto)
             let prompt = try await menu.prompt(launcher.usesReferences)
-            if choice == "chat" || choice == "cowork" {
+            if choice == "chat" {
                 #expect(prompt == full)
             } else {
                 #expect(prompt == ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true))

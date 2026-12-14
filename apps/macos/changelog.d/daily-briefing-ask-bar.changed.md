@@ -1,1 +1,1 @@
-- Claude Code launches and resumed sessions now point to the tagged action item and its context note. Copy, Chat and Cowork still include the full content.
+- Starting Claude from an action item (Claude Code, a Cowork task, or the item's own session) now sends its tag, title and where the item and its context note are in the vault, not their full text. Copy and a new Chat still carry the full content.
