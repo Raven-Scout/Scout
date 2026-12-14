@@ -9,9 +9,6 @@ struct PromptBox: View {
     @Binding var isOpen: Bool
     /// Where the box starts from the left edge: a board row's text column by default, a list row passes its own.
     var leadingInset: CGFloat = 20
-    /// Where the typed text lives while the page around the box is away (`PageDrafts`): the box starts from
-    /// it, writes each change back, and clears it once sent or cancelled. Nil: the box keeps its own.
-    var savedDraft: Binding<String>? = nil
 
     /// A Daily Briefing row uses the compact agent bar; other callers keep their note editor.
     var tag: String? = nil
@@ -68,7 +65,7 @@ struct PromptBox: View {
                 promptField
                     .onSubmit(send)
                     .onKeyPress(.escape) {
-                        cancel()
+                        isOpen = false
                         return .handled
                     }
                     .task {
@@ -76,8 +73,6 @@ struct PromptBox: View {
                         if isFloatingRowBar, Task.isCancelled { return }
                         focused = true
                     }
-                    .onAppear { if let savedDraft, draft.isEmpty { draft = savedDraft.wrappedValue } }
-                    .onChange(of: draft) { _, text in savedDraft?.wrappedValue = text }
                 if tag != nil {
                     launcherPicker
                     Button(action: send) {
@@ -101,7 +96,7 @@ struct PromptBox: View {
                     Button("Send", action: send)
                         .buttonStyle(.dsPrimary)
                         .disabled(sending || draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Button("Cancel") { cancel() }
+                    Button("Cancel") { isOpen = false }
                         .buttonStyle(.dsSecondary)
                 }
                 if let failure {
@@ -151,12 +146,6 @@ struct PromptBox: View {
             .layoutPriority(1)
     }
 
-    /// Closes the box; what was typed goes with it.
-    private func cancel() {
-        savedDraft?.wrappedValue = ""
-        isOpen = false
-    }
-
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (tag != nil || !text.isEmpty), !sending else { return }
@@ -165,7 +154,7 @@ struct PromptBox: View {
             terminal: CLITerminal(rawValue: cliTerminal) ?? .auto,
             customCommand: customLaunchCommand
         )
-        // The board and page editors have no picker and always use the session route.
+        // Workstreams editors have no picker and always use the session route.
         let destination = AgentLauncher(tag == nil ? "session" : launcher, directory: scoutDirectory, cli: cli)
         let makeContext = destination.usesReferences ? context : (fullContext ?? context)
         let sender = promptSender ?? BoardPromptSender.send
@@ -183,9 +172,6 @@ struct PromptBox: View {
                     note = try await sender(prompt, session, scoutDirectory, cli)
                 }
                 failure = nil
-                // Directly, as `cancel()` does: with the note shown the field is gone, and its `onChange`
-                // would never write the empty text back, so the sent prompt would open again as a draft.
-                savedDraft?.wrappedValue = ""
                 draft = ""
                 if isFloatingRowBar { return }
                 try? await Task.sleep(for: .seconds(2.5))

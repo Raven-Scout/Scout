@@ -44,8 +44,7 @@ extension ActionItemsView {
                     openCrossRef: openCrossRef,
                     openOnToday: { displayedDate = now() },
                     fields: display.fields, reloadKey: docService.revision,
-                    commentDraft: drafts.binding(.comment, on: route),
-                    promptDraft: drafts.binding(.agentPrompt, on: route))
+                    commentDraft: drafts.binding(.comment, on: route))
             } else {
                 MissingActionItemPage(
                     crumbs: crumbs,

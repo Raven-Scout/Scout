@@ -14,7 +14,6 @@ import SwiftUI
 final class PageDrafts {
     enum Field: Hashable {
         case comment
-        case agentPrompt
     }
 
     struct Key: Hashable {

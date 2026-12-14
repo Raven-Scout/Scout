@@ -108,6 +108,26 @@ struct AskBarTests {
         #expect(field.frame.midX < picker.frame.midX && picker.frame.midX < ask.frame.midX)
     }
 
+    @Test func actionItemPageHasOnlyTheAskBarForItsTag() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        let page = SmokeFixtures.page(RowAgentTestProbe.tasks[0], scoutDirectory: vault.root)
+            .modifier(AskBar(scoutDirectory: vault.root))
+            .environment(\.calendar, BriefingNoteWindow.calendar)
+            .environment(\.locale, Locale(identifier: "en_US"))
+        let nodes = await AccessibilityTree.nodes(of: page, size: CGSize(width: 1100, height: 800))
+        #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Start an agent session") })
+        #expect(!nodes.contains { $0.label == "Launch in Claude" })
+        #expect(nodes.filter { $0.identifier == "ask-bar" }.count == 1)
+        let copy = try #require(nodes.first { $0.label == "Copy action-item context" })
+        let bar = try #require(nodes.element("ask-bar"))
+        #expect(copy.frame.minY >= bar.frame.maxY - 0.5)
+        // The header can show the same tag. Require the chip inside the Ask bar itself.
+        #expect(nodes.contains {
+            ($0.label == "#XI7391" || $0.value == "#XI7391") && $0.frame != .zero && bar.frame.contains($0.frame)
+        })
+    }
+
     @Test func emptyAskUsesTheOpenActionItemsSessionAndLoadedFile() async throws {
         let vault = try SmokeVault()
         defer { vault.tearDown() }
@@ -156,9 +176,6 @@ struct AskBarTests {
         let nodes = try await BriefingNoteWindow.nodes(window, containing: "This action item's session")
         let ask = try #require(nodes.element("ask-send"))
         #expect(ask.isEnabled)
-        let start = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Start an agent session" })
-        let bar = try #require(nodes.element("ask-bar"))
-        #expect(start.frame.minY >= bar.frame.maxY - 0.5)
         try #require(await AccessibilityTree.press("ask-send", in: host))
         for _ in 0..<20 where prompts.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         let path = "\(VaultLayout.actionItemsDir)/\(file.lastPathComponent)"

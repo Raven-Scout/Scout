@@ -95,9 +95,9 @@ struct BriefingPageRenderTests {
         #expect(button("Done", in: nodes)?.isEnabled == true, "\(dump)")
         // The twin of the earlier day's: today's page has its comment box, in the same harness.
         #expect(nodes.contains { $0.role == "AXTextArea" }, "today's page has no comment box:\n\(dump)")
-        for title in ["Snooze", "Start an agent session"] {
-            #expect(button(title, in: nodes) != nil, "\(title) missing:\n\(dump)")
-        }
+        #expect(button("Snooze", in: nodes)?.isEnabled == true, "\(dump)")
+        #expect(button("Start an agent session", in: nodes) == nil, "\(dump)")
+        #expect(!nodes.contains { $0.label == "Launch in Claude" }, "\(dump)")
         #expect(nodes.contains { $0.role == "AXButton" && $0.label.contains("Copy") }, "\(dump)")
         for text in ["Context note", "action-items/context/XI7391.md", "updated December 8, 2026", "Waiting on",
                      "Linked notes", "sam", "linked in the context note", "Details", "Priority"] {
@@ -115,12 +115,10 @@ struct BriefingPageRenderTests {
         #expect(button("Open on today", in: nodes) != nil, "\(dump)")
         #expect(button("Done", in: nodes) == nil, "an earlier day offers Done:\n\(dump)")
         #expect(button("Snooze", in: nodes) == nil, "an earlier day offers Snooze:\n\(dump)")
-        // Only the write controls go: Copy stays after the read-only line, and so does the launch menu, as on
-        // an earlier day's card.
+        // Copy stays after the read-only line.
         #expect(nodes.contains { $0.role == "AXButton" && $0.label.contains("Copy") }, "no Copy:\n\(dump)")
-        #expect(nodes.contains { $0.label == "Launch in Claude" }, "no launch menu:\n\(dump)")
-        // The agent writes no file: it is offered on an earlier day's page, as on its row.
-        #expect(button("Start an agent session", in: nodes) != nil, "no agent on an earlier day:\n\(dump)")
+        #expect(!nodes.contains { $0.label == "Launch in Claude" }, "\(dump)")
+        #expect(button("Start an agent session", in: nodes) == nil, "\(dump)")
         // The prototype has no comment box on an earlier day.
         #expect(!nodes.contains { $0.role == "AXTextArea" }, "an earlier day offers a comment box:\n\(dump)")
     }

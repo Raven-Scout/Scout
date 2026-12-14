@@ -1581,23 +1581,38 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a letter typed into the agent prompt is text, not a page key")
-    func aLetterInTheAgentPromptIsText() async throws {
+    private func focusAskBar(in window: NSWindow) async throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil,
+                                                  characters: "k", charactersIgnoringModifiers: "k",
+                                                  isARepeat: false, keyCode: 40))
+        _ = window.performKeyEquivalent(with: event)
+        try await settle()
+        try #require(window.firstResponder is NSText, "Ask did not take the keys")
+    }
+
+    @Test("D types in Ask until Esc gives the action item page its keys back")
+    func escapeFromAskReturnsThePageKeys() async throws {
         try await KeyWindowGate.run {
             let (vault, recorder, box) = try await pageVault()
             defer { vault.tearDown() }
-            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
-                                        width: 1100, height: 700)
+            let view = pageBriefing(vault, box, route: .item(Self.replyToPriya))
+                .modifier(AskBar(scoutDirectory: vault.root))
+            let window = try await BriefingNoteWindow.open(view)
             defer { window.close() }
-            try #require(try await clickButton("Start an agent session", in: window), "no agent button")
-            if !(window.firstResponder is NSText) {
-                try #require(try await clickNode(in: window) { $0.role == "AXTextField" }, "no prompt field")
-            }
+            let page = try #require(window.firstResponder as? DSFocusSinkView)
+            try await focusAskBar(in: window)
             WindowEvents.type("d", in: window)
             try await settle(400)
-            let field = window.firstResponder as? NSTextView
-            #expect(field?.string == "d", "the keys aren't in the prompt: \(responder(window))")
-            #expect(await markDoneCalls(recorder) == 0, "d in the prompt marked the action item done")
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            #expect(shown.first { $0.label == "Ask Claude" }?.value == "d")
+            #expect(await markDoneCalls(recorder) == 0)
+            WindowEvents.press(Self.escape, in: window)
+            try await settle()
+            #expect(window.firstResponder === page)
+            WindowEvents.press(Self.d, in: window)
+            #expect(try await waitForMarkDone(recorder) == 1)
         }
     }
 
@@ -1814,24 +1829,21 @@ extension FocusContainerWindowTests {
         _ = window.performKeyEquivalent(with: event)
     }
 
-    /// The page under a note is drawn again on Back: what was typed in its comment box and its agent prompt
-    /// is kept outside it (`PageDrafts`).
-    @Test("a comment draft and an agent prompt outlive a note opened over the page: Back finds them")
+    /// The comment lives in PageDrafts while the page is away. Ask owns its draft across pages.
+    @Test("Back from a note keeps the action item's comment draft and the Ask draft")
     func draftsOutliveANoteOpenedOver() async throws {
         try await KeyWindowGate.run {
             let (vault, _, box) = try await pageVault(
                 "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
             defer { vault.tearDown() }
-            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
-                                        width: 1100, height: 700)
+            let view = pageBriefing(vault, box, route: .item(Self.replyToPriya))
+                .modifier(AskBar(scoutDirectory: vault.root))
+            let window = try await BriefingNoteWindow.open(view)
             defer { window.close() }
             try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
             WindowEvents.type("half", in: window)
             try await settle()
-            try #require(try await clickButton("Start an agent session", in: window), "no agent button")
-            if !(window.firstResponder is NSText) {
-                try #require(try await clickNode(in: window) { $0.role == "AXTextField" }, "no prompt field")
-            }
+            try await focusAskBar(in: window)
             WindowEvents.type("go", in: window)
             try await settle()
             try #require(try await clickButton("priya", in: window), "no priya reference on the page")
@@ -1843,7 +1855,7 @@ extension FocusContainerWindowTests {
             shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
             let dump = shown.map(\.description).joined(separator: "\n")
             #expect(shown.first { $0.role == "AXTextArea" }?.value == "half", "the comment draft is gone:\n\(dump)")
-            #expect(shown.first { $0.role == "AXTextField" }?.value == "go", "the agent prompt is gone:\n\(dump)")
+            #expect(shown.first { $0.label == "Ask Claude" }?.value == "go", "the Ask draft is gone:\n\(dump)")
         }
     }
 
@@ -1900,31 +1912,43 @@ extension FocusContainerWindowTests {
         return true
     }
 
-    @Test("a sent agent prompt is no draft: Back from a note over the page finds the prompt closed")
+    @Test("Ask sends the action item with the question and stays empty after Back from a note")
     func aSentPromptLeavesNoDraft() async throws {
         try await KeyWindowGate.run {
             let (vault, _, box) = try await pageVault(
                 "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
             defer { vault.tearDown() }
+            let suite = "scout.tests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("code", forKey: "briefingAgentLauncher")
             let sent = SentPrompts()
             let view = pageBriefing(vault, box, route: .item(Self.replyToPriya))
-                .environment(\.promptSender, { prompt, _, _, _ in sent.prompts.append(prompt); return "Sent to Claude" })
-            let window = try await open(view, width: 1100, height: 700)
+                .modifier(AskBar(scoutDirectory: vault.root))
+                .defaultAppStorage(defaults)
+                .environment(\.askLauncher, { _, prompt in sent.prompts.append(prompt) })
+                .environment(\.promptSender, { _, _, _, _ in
+                    Issue.record("This action item has no session")
+                    return ""
+                })
+            let window = try await BriefingNoteWindow.open(view)
             defer { window.close() }
-            try #require(try await clickButton("Start an agent session", in: window), "no agent button")
-            if !(window.firstResponder is NSText) {
-                try #require(try await clickNode(in: window) { $0.role == "AXTextField" }, "no prompt field")
-            }
+            try await focusAskBar(in: window)
             WindowEvents.type("go", in: window)
             WindowEvents.press(Self.returnKey, in: window)
-            try await settle(400)
+            for _ in 0..<20 where sent.prompts.isEmpty { try await settle(100) }
             try #require(sent.prompts.count == 1, "the prompt was not sent")
+            #expect(sent.prompts[0].hasPrefix("go\n\n"))
+            #expect(sent.prompts[0].contains("[#XI7391] Reply to Priya"))
             try #require(try await clickButton("priya", in: window), "no priya reference on the page")
+            let note = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(!note.contains { $0.role == "AXTextArea" }, "the note did not open")
             try #require(try await clickButton("Back", in: window), "no Back on the note page")
             try await settle(400)
             let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
             let dump = shown.map(\.description).joined(separator: "\n")
-            #expect(!shown.contains { $0.role == "AXTextField" }, "the sent prompt opened again:\n\(dump)")
+            #expect(shown.contains { $0.role == "AXHeading" && $0.label == "Reply to Priya" }, "\(dump)")
+            #expect(shown.first { $0.label == "Ask Claude" }?.value == "", "the sent draft came back:\n\(dump)")
         }
     }
 

@@ -305,15 +305,15 @@ struct ComponentSmokeTests {
 
     @Test("task actions render")
     func taskActionsRender() {
-        // The page's bar: open and done, with and without "Start an agent session", and on an earlier day.
+        // Open and done action items, both today and on an earlier day.
         for done in [false, true] {
-            for (startAgent, writeControls) in [(true, true), (false, true), (false, false)] {
+            for writeControls in [true, false] {
                 ViewHost.render(
                     TaskActionsView(
                         task: SmokeFixtures.task(done: done), kind: done ? .done : .urgent,
                         displayedDate: SmokeFixtures.day,
                         scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
-                        onOp: { _ in }, startAgent: startAgent ? {} : nil, snoozeShown: .constant(false),
+                        onOp: { _ in }, snoozeShown: .constant(false),
                         writeControls: writeControls),
                     size: CGSize(width: 900, height: 120))
             }

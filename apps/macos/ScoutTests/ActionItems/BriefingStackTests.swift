@@ -34,15 +34,13 @@ struct BriefingStackTests {
 
     /// Drafts on a page outlive it, follow its key, and go once emptied.
     @MainActor
-    @Test func pageDraftsAreKeptByRouteAndField() {
+    @Test func commentDraftsFollowThePageRoute() {
         let drafts = PageDrafts()
         drafts.set("half", .comment, on: .item(k))
-        drafts.set("go", .agentPrompt, on: .item(k))
         #expect(drafts.text(.comment, on: .item(k2)) == "")
         drafts.move(from: .item(k), to: .item(k2))
         #expect(drafts.text(.comment, on: .item(k)) == "")
-        #expect(drafts.text(.comment, on: .item(k2)) == "half")
-        #expect(drafts.binding(.agentPrompt, on: .item(k2)).wrappedValue == "go")
+        #expect(drafts.binding(.comment, on: .item(k2)).wrappedValue == "half")
         drafts.binding(.comment, on: .item(k2)).wrappedValue = ""
         #expect(drafts.text(.comment, on: .item(k2)) == "")
     }
@@ -51,12 +49,12 @@ struct BriefingStackTests {
     @MainActor @Test func draftsOfRoutesNoLongerOnTheStackAreDropped() {
         let drafts = PageDrafts()
         drafts.set("half", .comment, on: .item(k))
-        drafts.set("go", .agentPrompt, on: .item(k2))
+        drafts.set("go", .comment, on: .item(k2))
         drafts.prune(keeping: [.item(k2), .note("people/priya")])
         #expect(drafts.text(.comment, on: .item(k)) == "")
-        #expect(drafts.text(.agentPrompt, on: .item(k2)) == "go")
+        #expect(drafts.text(.comment, on: .item(k2)) == "go")
         drafts.prune(keeping: [])
-        #expect(drafts.text(.agentPrompt, on: .item(k2)) == "")
+        #expect(drafts.text(.comment, on: .item(k2)) == "")
     }
 
     @Test func pushOpensAPageOverTheList() {

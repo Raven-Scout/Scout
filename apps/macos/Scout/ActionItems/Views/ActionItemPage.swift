@@ -4,7 +4,7 @@ import SwiftUI
 /// The page an action item opens into over the Daily Briefing (the prototype's `openItem`): a header with
 /// its priority dot, title and meta chips; a main column with the action item's own text, its context note
 /// and its comments; a side column with Details, References and Linked notes; and a bar pinned at the
-/// bottom with Done, Snooze, Copy and an agent session, or, on an earlier day, the read-only line.
+/// bottom with Done or Reopen, Snooze when open, and Copy. An earlier day shows the read-only line and Copy.
 ///
 /// The page has its own keys while nothing inside it does (`ActionItemPageKeys`): D, S, R and Esc.
 struct ActionItemPage: View {
@@ -38,9 +38,8 @@ struct ActionItemPage: View {
     /// Changes on each reparse of the day file (`ActionItemsDocumentService.revision`): the workstream names
     /// are read again then, as the Workstreams view reads `topics.md` again on each new set of sections.
     var reloadKey: Int = 0
-    /// The comment box's and the agent prompt's text while the page is away under another (`PageDrafts`).
+    /// The comment box's text while the page is away under another (`PageDrafts`).
     var commentDraft: Binding<String>? = nil
-    var promptDraft: Binding<String>? = nil
 
     /// The context note as read in `.task`, never in `body`, with what is worked out from it there.
     @State private var note: TaskContextNote.Note?
@@ -61,8 +60,6 @@ struct ActionItemPage: View {
     /// read only, that box stays (disabled) while it holds the draft, decided in the same pass that turns the
     /// day, so the box is never dropped and made again with its text lost.
     @State private var draftPending = false
-    /// The "Start an agent session" prompt is open.
-    @State private var asking = false
     @State private var editorFocused = false
     /// A Done, Snooze or Reopen that did not land, shown at the bar it was pressed in.
     @State private var barError: String?
@@ -143,8 +140,8 @@ struct ActionItemPage: View {
     private var writable: Bool { dayWritable && writesEnabled }
     private var kind: ActionSection.Kind { task.snoozedFromKind ?? section.kind }
 
-    /// The page holds the keys itself: not the comment box, the agent prompt or the Snooze popover.
-    private var pageOwnsKeys: Bool { pageFocused && !editorFocused && !snoozeShown && !asking }
+    /// The page holds the keys while its comment editor and Snooze popover are inactive.
+    private var pageOwnsKeys: Bool { pageFocused && !editorFocused && !snoozeShown }
 
     // MARK: - Body
 
@@ -169,16 +166,13 @@ struct ActionItemPage: View {
             return .handled
         }
         .onPreferenceChange(CommentEditorFocusedKey.self) { focused in
-            // A comment sent or cancelled, the box let go with Esc, or the prompt closed, takes its field away:
-            // the page has the keys again.
+            // Return the keys after a comment is sent, cancelled or left with Esc, unless Ask took them.
             if editorFocused, !focused, !askFieldFocused { pageFocused = true }
             editorFocused = focused
         }
-        .onChange(of: asking) { _, open in if !open, !askFieldFocused { pageFocused = true } }
         .onChange(of: snoozeShown) { _, open in if !open, !askFieldFocused { pageFocused = true } }
         // The day turned read only (midnight, or the page shows an earlier day now): the Snooze popover goes,
-        // and the keys come back to the page. A comment draft stays, in its disabled box; the agent prompt,
-        // which writes no file, stays open.
+        // and the keys come back to the page. A comment draft stays in its disabled box.
         .onPreferenceChange(CommentDraftPendingKey.self) { draftPending = $0 }
         .onChange(of: dayWritable) { _, writable in
             guard !writable else { return }
@@ -186,11 +180,7 @@ struct ActionItemPage: View {
         }
         .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
         // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
-        .onAppear {
-            // A prompt left half typed when a note opened over the page is open again on Back.
-            if promptDraft?.wrappedValue.isEmpty == false { asking = true }
-            DispatchQueue.main.async { pageFocused = true }
-        }
+        .onAppear { DispatchQueue.main.async { pageFocused = true } }
         // Read again on each reparse too: a run that rewrites the day file rewrites the context note with it.
         .task(id: NoteKey(tag: task.shortPrefix, reload: reloadKey, near: displayedDate, calendar: calendar)) {
             // Off the main actor, as the topics file: the file read and its parse.
@@ -680,10 +670,6 @@ struct ActionItemPage: View {
 
     private var bar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if asking {
-                PromptBox(context: agentContext, session: task.fields.session, scoutDirectory: scoutDirectory,
-                          isOpen: $asking, leadingInset: 0, savedDraft: promptDraft)
-            }
             if let barError {
                 Text(barError)
                     .font(DS.font(.caption))
@@ -693,7 +679,7 @@ struct ActionItemPage: View {
             }
             HStack(spacing: 8) {
                 if !dayWritable {
-                    // The prototype's `.pastnote`, then only what does not write: the agent and Copy.
+                    // The prototype's `.pastnote`, followed by Copy.
                     Text(Self.readOnlyLine(day: displayedDate, calendar: calendar, locale: locale))
                         .font(DS.font(.body))
                         .foregroundStyle(DS.Ink.p2)
@@ -709,8 +695,6 @@ struct ActionItemPage: View {
                                 onOp: { op in _ = await runOp(op) },
                                 // Off while a write is in flight: a click then would be dropped (`runOp`).
                                 busy: writing,
-                                // It writes no file: offered on an earlier day too, as on the row.
-                                startAgent: { asking = true },
                                 snoozeShown: $snoozeShown,
                                 writeControls: dayWritable)
             }
@@ -720,11 +704,6 @@ struct ActionItemPage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DS.Paper.sunk)
         .overlay(alignment: .top) { EditorialRule() }
-    }
-
-    /// What the agent is told about this action item, as a row's prompt builds it.
-    private func agentContext() async -> String {
-        await TaskActionsView.agentContext(task, kind: kind, scoutDirectory: scoutDirectory, dayFile: dayFile)
     }
 }
 

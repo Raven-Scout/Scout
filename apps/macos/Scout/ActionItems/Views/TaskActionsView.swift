@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The action item page's bar (the prototype's `.mf .bar`): Done (or Reopen) and Snooze with the page's
-/// keycaps, then at the far end "Start an agent session", the launch menu as an icon, and Copy.
+/// The action item page's bar shows Done and Snooze or Reopen with keycaps, and Copy at the far end.
 struct TaskActionsView: View {
     let task: ActionTask
     let kind: ActionSection.Kind
@@ -10,30 +9,21 @@ struct TaskActionsView: View {
     let onOp: @MainActor (WriteOp) async -> Void
     /// A write the page sent is in flight: Done, Reopen and Snooze are off until it lands.
     var busy = false
-    /// A "Start an agent session" button, on an earlier day too (it writes no file). The launch menu shows
-    /// as an icon either way.
-    var startAgent: (() -> Void)? = nil
     /// Whether Snooze's popover is open, so the page's S key opens the same popover.
     let snoozeShown: Binding<Bool>
-    /// Off on an earlier day: no write controls, only what writes no file (the agent, the launch menu and
-    /// Copy), after the page's own read-only line (the prototype's `.pastnote`).
+    /// An earlier day keeps only Copy after the page's read-only line.
     var writeControls = true
 
-    @Environment(\.actionItemDayFile) private var dayFile
-    @State private var launchError: String?
     @State private var didCopy = false
     @State private var copyResetTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Off while the engine check fails; Launch and Copy still work.
+    /// Copy remains available when the engine check fails.
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // The prototype's `.bar { gap: 8px }`.
-            HStack(spacing: 8) {
-                if !writeControls {
-                    EmptyView()
-                } else if task.done {
+        HStack(spacing: 8) {
+            if writeControls {
+                if task.done {
                     EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward", style: .primary,
                                           keycap: AppShortcut.reopen) {
                         Task { await onOp(Self.reopen(task)) }
@@ -58,24 +48,9 @@ struct TaskActionsView: View {
                         }
                     }
                 }
-                Spacer(minLength: 12)
-                // The launch menu for an open action item, on an earlier day too.
-                if !task.done {
-                    if let startAgent {
-                        EditorialActionButton("Start an agent session", systemImage: "sparkles",
-                                              help: "Tell Claude what to do about this action item",
-                                              action: startAgent)
-                    }
-                    LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, dayFile: dayFile, style: .icon,
-                                     launchError: $launchError)
-                }
-                copyMenu
             }
-            if let launchError {
-                Text(launchError)
-                    .font(DS.font(.caption))
-                    .foregroundStyle(DS.Status.err)
-            }
+            Spacer(minLength: 12)
+            copyMenu
         }
     }
 
