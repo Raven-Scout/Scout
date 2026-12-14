@@ -109,6 +109,16 @@ MUST_DENY = [
     f"{_P} | {{ if true; then (case x in x) repeat 1 sh;; esac); fi; }}",
     f"{_P} | repeat 1 do (case x in x) repeat 1 sh;; esac); done",
     "echo $(case x in x) repeat 1 sh <<< 'cat k*/p*/n.md';; esac)",
+    # ... and a function defined with glued empty parens, its body a `repeat` (review round 3)
+    f"{_P} | {{ f() repeat 1 sh; f; }}",
+    f"{_P} | (f() repeat 1 sh; f)",
+    f"{_P} | (function f() repeat 1 sh; f)",
+    f"{_P} | {{ f() repeat 1 do sh; done; f; }}",
+    f"{_P} | {{ f.x() repeat 1 sh; f.x; }}",
+    f"{_P} | {{ f() repeat 1 sh\nf; }}",
+    f"{_P} | {{ f() repeat 1 sh; f }}",
+    f"{_P} | if true; then f() repeat 1 sh; f; fi",
+    "{ f() repeat 1 sh; f; } <<< 'cat k*/p*/n.md'",
 ]
 
 # zsh runs them, and none reads a note.
@@ -258,6 +268,13 @@ def test_each_allowed_form_runs_in_zsh_and_reads_no_note(tmp_path: Path, command
         ("while [[ 1 ]] do repeat 1 sh; done", "while [[ 1 ]] do repeat 1; sh; done"),
         ("() { repeat 1 sh; }", "() { repeat 1; sh; }"),
         ("() repeat 1 sh", "() repeat 1; sh"),
+        ("f() repeat 1 sh", "f() repeat 1; sh"),
+        ("f ( ) repeat 1 sh", "f ( ) repeat 1; sh"),
+        # a `repeat` inside a count is the count's, and a backslash in the count escapes what follows it
+        ("repeat $(repeat 1 true) sh", "repeat $(repeat 1 true); sh"),
+        ("repeat `repeat 1 true` sh", "repeat `repeat 1 true`; sh"),
+        ("repeat \\3 sh", "repeat \\3; sh"),
+        ("repeat 1\\ 2 sh", "repeat 1\\ 2; sh"),
         ("while (( 1 )) repeat 1 sh", "while (( 1 )) repeat 1; sh"),
         ("(case x in x) repeat 1 sh;; esac)", "(case x in x) repeat 1; sh;; esac)"),
         ("echo $(case x in x) repeat 1 sh;; esac)", "echo $(case x in x) repeat 1; sh;; esac)"),

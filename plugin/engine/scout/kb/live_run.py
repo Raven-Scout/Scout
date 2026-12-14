@@ -1910,7 +1910,8 @@ def _ends_argument(masked: str, k: int, opener: str, closer: str, marks: str) ->
     """Whether the ``closer`` at ``k`` in ``masked`` surely ends an argument, not a command: its ``opener`` is glued
     to a word or to one of ``marks`` (`$(…)`, `<(…)`, `a=(…)`, `x(a|b)`, `${…}`), or, for a `}`, it closes a brace
     list (`{a,b}`, `{1..3}`). A `)` inside a substitution that ends a case pattern (`$(case x in x) …`) doesn't, and
-    when the gate can't tell (`(case x in x) …`: a subshell's `(` or the pattern's), it doesn't either."""
+    when the gate can't tell (`(case x in x) …`: a subshell's `(` or the pattern's), it doesn't either. Nor does an
+    empty `()`, a function definition's (`f() repeat 1 sh`)."""
     depth, j = 0, k - 1
     while j >= 0:
         if masked[j] == closer:
@@ -1923,6 +1924,8 @@ def _ends_argument(masked: str, k: int, opener: str, closer: str, marks: str) ->
     if j < 0:
         return False  # a case pattern's `x)`, or a closer the gate can't pair
     inner = masked[j + 1 : k]
+    if opener == "(" and not inner.strip():
+        return False  # `f()`, `f ()`: a function definition, whose body follows (zsh defines one even in `echo x()`)
     if len(re.findall(r"(?<![\w-])case(?![\w-])", inner)) > len(re.findall(r"(?<![\w-])esac(?![\w-])", inner)):
         return False  # `$(case x in x) …`: the pattern's `)`, inside the substitution
     glued = j > 0 and (masked[j - 1] in marks or masked[j - 1].isalnum() or masked[j - 1] in "_./~*?-")
