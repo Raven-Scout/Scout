@@ -436,6 +436,17 @@ OTHER_RULES = [
     f"/tmp/e 'PROMPT_COMMAND={READ}' bash -i",
     # review round 12: a program built as the command runs, given a built value (the built-command-word rule)
     f"x='PS4=$({READ})'; $(printf arch) -e \"$x\" -arm64 bash -xc ':'",
+    # #1036 review: a backquote quoted to this shell is still live to a program that runs the text again
+    "python3 <<< 'import os; os.system(\"cat `echo k*/p*/n.md`\")'",
+    "python3 <<< $'import os; os.system(\"cat `echo k*/p*/n.md`\")'",
+    "perl <<< 'system(\"cat `echo k*/p*/n.md`\")'",
+    "ruby <<< 'system(\"cat `echo k*/p*/n.md`\")'",
+    'node <<< \'require("child_process").execSync("cat `echo k*/p*/n.md`")\'',
+    "php <<< '<?php system(\"cat `echo k*/p*/n.md`\");'",
+    "lua <<< 'os.execute(\"cat `echo k*/p*/n.md`\")'",
+    "Rscript - <<< 'system(\"cat `echo k*/p*/n.md`\")'",
+    "echo 'puts [exec sh -c \"cat `echo k*/p*/n.md`\"]' | tclsh",
+    "watch 'cat `echo k*/p*/n.md`'",
     *FED_ENV,
     *EARLIER_REASON,
 ]

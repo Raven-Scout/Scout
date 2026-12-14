@@ -221,7 +221,8 @@ MUST_DENY = [
     "git ls-files scripts | xargs rg TODO",
     "typeset -l f; for f in --PRE=BASH; do rg $f x docs; done",
     # round 4 (replay): the twins of what stays allowed. A live backquote; a loop over a glob, a listing or a file
-    # that may name `--pre=bash.md` (verified in /bin/zsh -f and /bin/bash with such a file)
+    # that may name `--pre=bash.md` or `x --pre=bash.md` (verified in /bin/zsh -f and /bin/bash with such files):
+    # a command's output is split on blanks in both shells, and bash splits an unquoted `$f` from a glob too
     "rg `echo --pre=bash` docs",
     'rg "`echo --pre=bash`" docs',
     "for f in *.md; do rg x $f; done",
@@ -231,7 +232,41 @@ MUST_DENY = [
     "for f in $(git ls-files docs); do grep x $f; done; for f in $(ls); do grep x $f; done",
     "for f in $(ls docs); do grep x $f; done",
     "for f in $(cat docs/list); do grep x $f; done",
-    "for f in $(find docs -printf '%f\\n'); do grep x $f; done",  # a loop's variable set by more than the loop
+    "for f in $(find docs -printf '%f\\n'); do grep x $f; done",
+    "for f in docs/*.md; do grep -l x $f; done",
+    "cd docs && for f in ./*.md; do grep -l x $f; done",
+    "for f in $(git ls-files docs); do grep x $f; done",
+    'for f in $(find docs -name "*.md" | sort); do grep -n x "$f"; done',
+    # #1036 review: a loop word with a modifier, or one bash splits: `for f in docs/*.md; do grep x $f` hands
+    # grep `docs/x` and `--pre=bash.md` for a file named `docs/x --pre=bash.md` (verified in /bin/bash)
+    "for f in docs/*.md; do grep -l x ${f}; done",
+    'for f in docs/*.md; do read f; grep x "$f"; done',  # set by more than the loop
+    "for f in docs/*.md; do grep x $f:t; done",
+    'for f in docs/*.md; do grep x "$f:t"; done',
+    "for f in docs/*.md; do grep x $f[6,-1]; done",
+    "for f in docs/*.md; do grep x ${f#docs/} docs/a.md; done",
+    "for f in docs/*; do less ${f##*/}; done",
+    "X=a/--pre=bash; rg x $X:t docs",
+    'for f in $(find docs;ls docs); do grep x "$f"; done',
+    'for f in $(find docs | tail -c 9); do grep x "$f"; done',
+    'for f in $(git ls-files docs && ls docs); do grep x "$f"; done',
+    "rg '`x`' `echo --pre=bash` docs",  # the same word quoted once and live once
+    # gxargs and busybox xargs feed it as xargs does
+    "ls docs | gxargs grep x",
+    "ls docs | busybox xargs grep x",
+    "ls docs | /opt/homebrew/bin/gxargs rg x",
+    # xargs splits its input on blanks: even NUL-ended names aren't known to start with a folder
+    "find notes -name '*.md' -print0 | xargs -0 grep -l TODO",
+    "git ls-files -z docs | xargs -0 rg x",
+    "find docs -print0 | xargs -0 -I{} rg x {}",
+    "find docs -name '*.md' | xargs rg x",
+    "find docs -name '*.md' -print0 | xargs rg x",
+    "find docs -print0 | xargs -n10 rg x",
+    "find docs -printf '%p\\0' | xargs -0 rg x",
+    "git ls-files docs | xargs -0 rg x",
+    "cat docs/list | xargs -0 rg x",
+    "find docs -print0 | xargs -0 -a docs/list rg x",
+    "find docs -name '*.md' -print0 | sort -z | xargs -0 rg -l x",
     # 17 x 17 values, more than are checked, one of them --pre=bash
     "for a in --pre=bash 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do "
     "for b in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do rg $a $b docs; done; done",
@@ -336,17 +371,20 @@ MUST_PASS = [
     'rg "^| \\`x" docs',
     'rg "a\\$b" docs',
     'rg "^| `echo --pre=bash`" docs',
-    # round 4 (replay): a loop variable whose every value starts with its folder: a glob under a folder, or one
-    # lister's output (git ls-files DIR, find ROOT, piped to sort)
-    "for f in docs/*.md; do grep -l x $f; done",
-    "for f in $(git ls-files docs); do grep x $f; done",
-    "for f in $(find docs -name '*.md'); do grep -n x $f; done",
-    "for f in $(find docs -name '*.md' | sort); do grep -n x $f; done",
-    "for o in -n -i; do rg $o x docs; done",  # plain words: judged as they are
+    # round 4 (replay): a loop's double-quoted variable over a glob under a folder, whose every name starts with it;
+    # plain words, judged as they are; and words past `--`
+    'for f in docs/*.md; do grep -l x "$f"; done',
+    'for f in docs/*.md; do s=$(grep -m1 "^status:" "$f"); echo "$s $f"; done',
+    "for o in -n -i; do rg $o x docs; done",
     # the two forms the deny message gives for a loop over a bare glob
-    "cd docs && for f in ./*.md; do grep -l x $f; done",
+    'cd docs && for f in ./*.md; do grep -l x "$f"; done',
     "for f in *.md; do grep x -- $f; done",
     'cd docs && for f in *.md; do grep -l x -- "$f"; done',
+    'for f in docs/*.md; do grep -l x "${f}"; done',
+    # what the deny message says for xargs: end the command it runs with `--`, gxargs and busybox xargs too
+    "find notes -name '*.md' -print0 | xargs -0 grep -l TODO --",
+    "ls docs | gxargs grep x --",
+    "ls docs | busybox xargs rg -e x --",
 ]
 
 
@@ -404,33 +442,16 @@ def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest
     )
 
 
-@pytest.mark.parametrize(
-    ("code", "lists"),
-    [
-        ("git ls-files docs", True),
-        ("git ls-files -co --exclude-standard docs scripts", True),
-        ("find docs -name '*.md'", True),
-        ("find -L docs -type f | sort -u", True),
-        ("find docs | head -n 5", True),
-        ("find docs | tail 3", True),
-        ("", False),
-        ("git ls-files 'docs", False),  # doesn't parse
-        ("git ls-files", False),  # no folder: any path in the repo
-        ("git ls-files '*.md'", False),
-        ("git ls-files --format=x docs", False),
-        ("find docs -printf '%f\\n'", False),
-        ("find docs -exec echo {} +", False),
-        ("find *", False),
-        ("find docs | xargs cat", False),
-        ("find docs | sort docs/list", False),
-        ("ls docs", False),
-    ],
-)
-def test_only_a_lister_of_named_folders_counts(code: str, lists: bool) -> None:
-    # Each line it prints starts with a folder it was given, so a loop over it never yields `--pre=bash.md`.
+def test_quoted_backquotes_are_text_only_in_words_that_line_up(monkeypatch: pytest.MonkeyPatch) -> None:
     from scout.kb import live_run
 
-    assert live_run._lister(code) is lists
+    assert live_run._ticked_words("rg '^| `x' docs") == {"^| `x": "^| \ue006x"}
+    assert live_run._ticked_words("rg '`x`' `x` docs") == {}  # the same word live once: not text
+    assert live_run._ticked_words("rg x docs") == {}
+    # a segment whose two readings split into different words maps nothing, rather than the wrong word
+    calls = iter([["rg", "a"], ["rg", "a", "b"]])
+    monkeypatch.setattr(live_run, "_tokens", lambda _text: next(calls))
+    assert live_run._ticked_words("rg '`x' docs") == {}
 
 
 def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:

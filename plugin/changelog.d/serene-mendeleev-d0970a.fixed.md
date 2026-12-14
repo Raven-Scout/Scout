@@ -13,10 +13,12 @@
   with a loop, a trap or a function, which may run the source first; since the file may set any of those
   variables. It refuses them given a word the gate can't fill in with plain words where an option may be (a
   command's output, a `read`, `printf -v` or `typeset -l` name, an array or a copy of one, `"$@"`, a `${X…}`
-  modifier, an unset name, or, once the command changes IFS, any unquoted expansion): `rg -e "$p"`, words past
-  `--`, a double-quoted word that starts as no option does, and a loop over a folder's glob or over
-  `$(git ls-files DIR)` / `$(find ROOT …)` stay allowed, and a single-quoted or escaped backquote is text. It refuses words xargs or parallel add, unless they land past a `--` (`xargs rg PATTERN --`),
-  and counts ripgrep's `--no-config` only as an option. A variable's words are judged in order
+  modifier or zsh's `$f:t` and `$f[…]`, an unset name, or, once the command changes IFS, any unquoted
+  expansion): `rg -e "$p"`, words past `--`, a double-quoted word that starts as no option does, and a loop's own
+  variable over a folder's glob, double-quoted (`for f in docs/*.md; do grep x "$f"; done`) stay allowed, and a
+  backquote in single quotes, or escaped in double quotes, is text to the search. It refuses words xargs,
+  `gxargs`, `busybox xargs` or parallel add, unless they land past a `--` (`xargs rg PATTERN --`), and counts
+  ripgrep's `--no-config` only as an option. A variable's words are judged in order
   (`X='--pre bash'; rg $X …` is `rg --pre bash …`). A plain decompressor (`--pre zcat`), a plain pager (`cat`,
   `less -R`) and an empty value stay allowed; `rg --pre ./script` is judged as that script's run. The hook's shell
   prefilter now hands every `man`, `less` and `more` call, a grep's `--filter`/`--pager`/`--view`/`--config`, and any

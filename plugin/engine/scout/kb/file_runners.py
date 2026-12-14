@@ -121,10 +121,27 @@ _LESSKEY_LONG = ("lesskey-file", "lesskey-src", "lesskey-content")
 _PROGRAMS = frozenset({"rg", "ugrep", "ag", "ack", "man", "less", "more", "ug", "ug+"})
 
 
+def _unwrapped(words: list[str]) -> list[str]:
+    """``words`` with what runs the next word as a prefix the gate strips: Homebrew's ``gxargs`` as ``xargs``, and
+    ``busybox`` dropped before its applet (``busybox xargs rg x``)."""
+    words = list(words)
+    for _ in range(len(words)):
+        rest = raw_read._strip(words).words
+        at = len(words) - len(rest)
+        head = raw_read.program_name(raw_read._unquoted(rest[0]).rsplit("/", 1)[-1]) if rest else ""
+        if head == "busybox" and len(rest) > 1:
+            del words[at]
+        elif head == "gxargs":
+            words[at] = "xargs"
+        else:
+            break
+    return words
+
+
 def _name(words: list[str]) -> tuple[str, str, list[str]] | None:
-    """The program ``words`` run (prefixes stripped; the shell snapshot's grep as ugrep), as it was called, and its
-    arguments unquoted; None when nothing runs."""
-    stripped = raw_read._strip(words)
+    """The program ``words`` run (prefixes stripped, :func:`_unwrapped`; the shell snapshot's grep as ugrep), as it
+    was called, and its arguments unquoted; None when nothing runs."""
+    stripped = raw_read._strip(_unwrapped(words))
     if not stripped.words:
         return None
     word = stripped.words[0]
@@ -142,7 +159,9 @@ _REPLACE_FLAGS = re.compile(r"-[IJi].*|--replace(?:=.*)?")
 
 def _fed(words: list[str]) -> str | None:
     """``xargs``/``parallel`` when one runs ``words``' program with words of its input added, unless every one
-    of them lands past a ``--`` the program is given last (``xargs rg PATTERN --``), as operands; else None."""
+    of them lands past a ``--`` the program is given last (``xargs rg PATTERN --``), as operands; else None.
+    (Not even ``xargs -0`` from ``find -print0``: nothing says the names it reads start with a folder.)"""
+    words = _unwrapped(words)
     stripped = raw_read._strip(words)
     prefix = words[: len(words) - len(stripped.words)]
     feeder = next(
