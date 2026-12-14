@@ -2,6 +2,11 @@
 
 Working notes for AI agents in this repo (the Python Scout engine/plugin).
 
+**Run local tests under the shared build lock:** from `engine/`,
+`../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest <paths> -q`.
+See "Running tests locally" in the root `CLAUDE.md`; the old
+`until mkdir ~/.scout-worktrees/.build-lock …` line is retired.
+
 ## Fixtures must be anonymized — this repo and its two siblings are public
 
 Scout runs against a real person's vault, so anything lifted from it into a
@@ -75,3 +80,12 @@ harness's tier-0 tests and never starts a model. `scripts/eval.sh kb-gate` (one
 session of `scenarios/kb-front-page/`) is the KB-writing release gate: the
 maintainer runs it before merging a release PR. A change to how runs write
 project pages should keep `tests/unit/test_eval_kb_gate.py`'s golden cases honest.
+
+## A new environment variable goes in the registry
+
+Every environment variable the engine, hooks, run scripts (`templates/`), run prompts and the macOS app's
+Swift read is listed
+in `engine/scout/env_registry.py` (a standard or another program's variable in `EXTERNAL`).
+`tests/unit/test_env_registry.py` fails when code reads one that isn't listed, or the registry lists one
+nothing reads. After changing it, from `engine/` run `python -m scout.scripts.env_reference` to
+regenerate `docs/reference/environment.md` (in the repo root's `docs/`), and commit both.

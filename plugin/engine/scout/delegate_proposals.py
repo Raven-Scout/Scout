@@ -25,12 +25,13 @@ shape below; anything else is refused with a reason code, never repaired.
 
   The engine's own command checks what the shape can't (an estimate on the
   owner's grid, a block window); its refusal becomes the proposal's outcome.
-- ``kind: note_edit``: ``path`` (a ``knowledge-base/…/<name>.md`` note, never
-  under ``knowledge-base/from-agents/``, no folder or file starting with a dot),
+- ``kind: note_edit``: ``path`` (a ``knowledge-base/<folder>/…/<name>.md`` note in one of
+  :data:`NOTE_EDIT_FOLDERS`, the KB's entity and note folders; never Scout's own
+  records, no folder or file starting with a dot),
   ``edits`` (1–10 ``{old, new}`` pairs, applied in order) and an optional
   ``reason`` (one line, at most 300). ``old`` (1–2000 characters) is text the
-  note holds exactly once; it is matched, never written, so it may hold markup,
-  but no hidden character but a newline or a tab. ``new`` (at most 4000; empty
+  note holds exactly once; it is matched, never written, but it may hold no
+  markup and no hidden character but a newline or a tab. ``new`` (at most 4000; empty
   deletes ``old``) is written, so it passes every text rule below. Nothing is
   applied from a note edit automatically: it waits for the owner's
   ``inbox review``, which checks it against the note and the delegate's mirror.
@@ -38,11 +39,15 @@ shape below; anything else is refused with a reason code, never repaired.
 Text that can reach the vault can't forge a line there, hide one, or speak
 for the owner. No text field holds a control, format, surrogate, private-use,
 unassigned or invisible character (``text`` alone may keep a newline and a
-tab). None holds markup: ``[[`` or ``[#`` (a proposal can neither link a note
-nor name a task), ``<!--``, ``-->``, ``![``, ``](``, ``%%`` (an Obsidian
-comment, or a ``%%privacy:allow%%`` marker), ``[from-agent`` (Scout's own
-mark, any case), or a task checkbox at a line's start. And none holds the owner-directive marker ``//==<<`` or
-``>>==//``, even with whitespace inside it. No key may repeat, and no float
+tab). None holds markup (:func:`scout.delegate_markup.banned`, after NFKC
+folding): ``[[`` or ``[#`` (a proposal can neither link a note nor name a
+task), ``<!--``, ``-->``, ``![``, ``](``, ``%%`` (an Obsidian comment, or a
+``%%privacy:allow%%`` marker), ``[from-agent`` (Scout's own mark), ``[!`` (a
+callout), a raw HTML tag or autolink (``<`` before a letter, ``/``, ``!`` or
+``?``), ``` or ~~~, ``scout: user:`` (the owner's inline comment), a task
+checkbox or a ``[label]:`` link definition at a line's start, or the owner-directive marker ``//==<<`` or
+``>>==//``, any case, with whitespace inside or not. A note edit's ``old``
+holds none of it either: an edit changes plain text only. No key may repeat, and no float
 may be NaN or infinite. Every pattern is anchored with ``\\Z``, so a trailing
 newline never passes. ``made_at`` is the agent's claim, shown and never used
 for order. The ULID's own time may not be ahead of the laptop's clock
@@ -53,12 +58,15 @@ anything but :class:`ProposalError`.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from scout import delegate_markup as markup
 from scout.ids import new_ulid
 
 SCHEMA_VERSION = 1
@@ -88,9 +96,44 @@ _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d\Z")
 _MADE_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 _KIND_WORD_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}\Z")
 # A note edit's path: under knowledge-base/, at most 8 folders deep, each part starting with a letter or digit (so
-# never `.`, `..` or a dot folder), a .md file. from-agents/ is the review queue's own folder, never edited this way.
+# never `.`, `..` or a dot folder), a .md file, inside one of NOTE_EDIT_FOLDERS.
 _NOTE_PART = r"[A-Za-z0-9][A-Za-z0-9 ._,()&'+-]{0,119}"
 NOTE_PATH_RE = re.compile(rf"^knowledge-base/(?:{_NOTE_PART}/){{0,8}}{_NOTE_PART}\.md\Z")
+# The folders a note edit may target (an allowlist, compared exactly): the KB's entity and note folders, as the
+# bootstrap lays them out and agent queries rank them (scout.kb.agent_query's canonical folders). Never Scout's own
+# records (session-log/, review and research queues, the mistake audit, connector health, lab/, change maps,
+# from-agents/), which runs act on, nor personal/ or recurring-tasks/.
+NOTE_EDIT_FOLDERS: tuple[tuple[str, ...], ...] = (
+    ("projects",),
+    ("people",),
+    ("topics",),
+    ("sources",),
+    ("ontology", "entities"),
+)
+# Scout's record files, which runs read as their state: refused by name at any depth, even inside an allowed
+# folder (each part's stem, NFC and case-folded: "Session-Log.md", "projects/x/review-queue/"). The kb-lint
+# ``log_globs`` the engine ships (scout/defaults/scout-config.yaml: session log, mistake audit, the queues, a
+# project's decision log, nav history and ``knowledge/*-decisions*``) are matched too, case-folded, and their
+# names join this list (:func:`record_path`); a vault's own config may add more, checked at accept.
+RECORD_STEMS = frozenset(
+    {
+        "scout-mistake-audit",
+        "mistake-audit",
+        "review-queue",
+        "research-queue",
+        "session-log",
+        "connector-health",
+        "channels",
+        "change-map",
+        "lab",
+        "from-agents",
+        "decisions-log",
+        "decision-log",
+        "nav-history",
+        "kg-audits",
+        "archive",
+    }
+)
 # Characters that can hide or forge text: every control (Cc; ``text`` alone keeps \n and \t), format (Cf: bidi,
 # zero-width, soft hyphen, the tag characters U+E0000-E007F), surrogate (Cs), private-use (Co) and unassigned (Cn)
 # character, the line and paragraph separators (Zl, Zp), and invisible marks that aren't in those categories.
@@ -100,11 +143,9 @@ _INVISIBLE = frozenset(
     + [chr(c) for c in range(0xE0100, 0xE01F0)]  # variation selectors supplement
     + ["\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\u180e", "\u00ad"]
 )
-# Markup that means something to Scout or to a renderer: a wikilink, a task tag, an HTML comment, an image or a
-# link. A task checkbox at a line's start, and the owner-directive marker (//==<< … >>==//, matched with all
-# whitespace removed, as the phases sweep for it), are refused too.
-# %% opens an Obsidian comment (hidden text) and a %%privacy:allow%% marker; [from-agent is Scout's own mark.
-_MARKUP_RE = re.compile(r"\[\[|\[#|<!--|-->|!\[|\]\(|%%|\[from-agent", re.IGNORECASE)
+# Markup that means something to Scout or to a renderer is refused in every text field: scout.delegate_markup.
+# The task checkbox below is also refused with whitespace (a newline too) between the marker and the box, and the
+# owner-directive marker (//==<< … >>==//) with all whitespace removed, as the phases sweep for it.
 _CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s*\[[ xX]\]", re.MULTILINE)
 _DIRECTIVES = ("//==<<", ">>==//")
 FUTURE_SLACK = dt.timedelta(minutes=10)  # a ULID's time may run this far ahead of the laptop's clock
@@ -166,20 +207,27 @@ def _exact_keys(obj: dict[str, Any], required: set[str], optional: set[str], whe
         raise ProposalError("unknown_field", f"{where}: {', '.join(sorted(keys - required - optional))}")
 
 
-def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 1) -> str:
+def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 1, addresses: bool = False) -> str:
+    """``value`` checked as agent text. ``addresses``: a web address is allowed, for an observation's ``source``,
+    which is kept in the note's frontmatter (``agent_source``) and shown as text, never in its body."""
     if not isinstance(value, str):
         raise ProposalError("bad_field", f"{field} isn't a string")
     if not minimum <= len(value) <= limit or not value.strip():
         raise ProposalError("bad_field", f"{field} must be {minimum}-{limit} characters, not blank")
     if _hidden(value, keep="" if one_line else "\n\t"):
         raise ProposalError("bad_field", f"{field} holds a control, format, invisible or unassigned character")
-    if _MARKUP_RE.search(value) or _CHECKBOX_RE.search(value):
+    allow = frozenset({"url"}) if addresses else frozenset()
+    found = markup.banned(value, allow) or ("checkbox" if _CHECKBOX_RE.search(markup.fold(value)) else None)
+    squeezed = re.sub(r"\s+", "", markup.fold(value))
+    if found is None and any(d in squeezed for d in _DIRECTIVES):
+        found = "directive_open"
+    if found is not None:
         raise ProposalError(
-            "bad_field", f"{field} holds markup: [[, [#, <!--, -->, ![, ](, %%, [from-agent or a task checkbox"
+            "bad_field",
+            f"{field} holds markup ({markup.name(found)}): no [[, [#, [!, <!--, -->, ![, ](, %%, [from-agent, HTML "
+            "tags, ``` or ~~~, scout: user:, task checkboxes, [label]: link definitions, web addresses (http:, www., "
+            "//), lines of only --- or ... or owner-directive markers",
         )
-    squeezed = re.sub(r"\s+", "", value)
-    if any(d in squeezed for d in _DIRECTIVES):
-        raise ProposalError("bad_field", f"{field} holds the owner-directive marker")
     return value
 
 
@@ -244,11 +292,44 @@ def _note_path(value: Any) -> str:
         raise ProposalError("bad_field", "path isn't a knowledge-base/…/<name>.md note")
     parts = value.split("/")
     stem = parts[-1][: -len(".md")]
-    if any(part.endswith(".") or part != part.strip() for part in [*parts[:-1], stem]) or (
-        parts[1].casefold() == "from-agents"
-    ):
-        raise ProposalError("bad_field", "path isn't a note a delegate may edit")
+    folders = tuple(parts[1:-1])
+    inside = any(folders[: len(allowed)] == allowed for allowed in NOTE_EDIT_FOLDERS)
+    if any(part.endswith(".") or part != part.strip() for part in [*parts[:-1], stem]) or not inside:
+        raise ProposalError(
+            "bad_field",
+            "path isn't a note a delegate may edit: only notes under knowledge-base/ "
+            + ", ".join("/".join(f) + "/" for f in NOTE_EDIT_FOLDERS),
+        )
+    if record_path(value):
+        raise ProposalError("bad_field", "path names one of Scout's record files, which agents can't edit")
     return value
+
+
+@functools.cache
+def _shipped_log_globs() -> tuple[str, ...]:
+    """The kb-lint ``log_globs`` the engine ships, case-folded: Scout's dated records. Never a vault's config,
+    which a run can write; an unreadable default refuses nothing more than :data:`RECORD_STEMS` does."""
+    from scout.config import _read_packaged_defaults
+
+    try:
+        globs = (_read_packaged_defaults().get("kb_lint") or {}).get("log_globs") or ()
+    except Exception:  # noqa: BLE001 - the stems below still hold
+        return ()
+    return tuple(g.casefold() for g in globs if isinstance(g, str))
+
+
+def record_path(rel: str, extra_globs: Sequence[str] = ()) -> bool:
+    """Whether ``rel`` is (or sits in) one of Scout's record files: a part whose stem, NFC and case-folded, is a
+    :data:`RECORD_STEMS` name or holds ``-decisions``, or a path a shipped (or ``extra_globs``) ``log_globs``
+    glob matches, case-folded."""
+    from scout.kb.lint_config import glob_match
+
+    folded = unicodedata.normalize("NFC", rel).casefold()
+    parts = folded.split("/")
+    names = [p[: -len(".md")] if p.endswith(".md") else p for p in parts[1:]]
+    if any(n in RECORD_STEMS or "-decisions" in n for n in names):
+        return True
+    return any(glob_match(g.casefold(), folded) for g in (*_shipped_log_globs(), *extra_globs))
 
 
 def _edits(value: Any) -> list[dict[str, str]]:
@@ -264,12 +345,20 @@ def _edits(value: Any) -> list[dict[str, str]]:
             raise ProposalError("bad_field", f"old must be 1-{OLD_LIMIT} characters, not blank")
         if _hidden(old, keep="\n\t"):
             raise ProposalError("bad_field", "old holds a control, format, invisible or unassigned character")
+        if (found := markup.banned(old)) is not None:
+            raise ProposalError(
+                "bad_field", f"old holds markup ({markup.name(found)}): an edit changes plain text only"
+            )
         if not isinstance(new, str) or len(new) > NEW_LIMIT:
             raise ProposalError("bad_field", f"new must be a string of at most {NEW_LIMIT} characters")
         if new:
             _text(new, "new", NEW_LIMIT, one_line=False)
         if new == old:
             raise ProposalError("bad_field", "an edit's new is its old: it changes nothing")
+        if any(ch in text for text in (old, new) for ch in "`\\"):
+            # A backslash escapes the note's markup next to it and a backtick can make it code (#1043 N4): an
+            # edit's text holds neither, so it never changes how the owner's links, comments or directives render.
+            raise ProposalError("bad_field", "an edit's old and new may hold no backtick or backslash")
         out.append({"old": old, "new": new})
     return out
 
@@ -335,7 +424,7 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
         if "about" in doc:
             body["about"] = _text(doc["about"], "about", 200, one_line=True)
         if "source" in doc:
-            body["source"] = _text(doc["source"], "source", 500, one_line=True)
+            body["source"] = _text(doc["source"], "source", 500, one_line=True, addresses=True)
     elif kind == "note_edit":
         body = {"path": _note_path(doc["path"]), "edits": _edits(doc["edits"])}
         if "reason" in doc:

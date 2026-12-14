@@ -395,6 +395,10 @@ def find_repo(start: Path, git_dir: Path | None, work_tree: Path | None) -> tupl
     return top, common, unsure
 
 
+# How long one of the gate's own git queries may take. A query that runs out is a query that failed, and the gate
+# then refuses what it couldn't check: the hook has a few seconds in all (kb_read_gate.WATCHDOG_S).
+GIT_TIMEOUT_S = 5.0
+
 _SAFE_GIT_ENV = {
     "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -414,7 +418,7 @@ def git_out(git_dir: Path, args: list[str]) -> str | None:
         done = subprocess.run(
             ["git", f"--git-dir={git_dir}", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
             env={**_SAFE_GIT_ENV, "HOME": os.environ.get("HOME", "/nonexistent")},
-            capture_output=True, timeout=5, check=False,
+            capture_output=True, timeout=GIT_TIMEOUT_S, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
@@ -597,7 +601,7 @@ def read_config(path: Path) -> list[tuple[str, str]] | None:
     try:
         done = subprocess.run(
             ["git", "config", "--file", str(path), "--includes", "--null", "--list"],
-            env=env, capture_output=True, timeout=5, check=False,
+            env=env, capture_output=True, timeout=GIT_TIMEOUT_S, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         found = None

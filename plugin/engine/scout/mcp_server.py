@@ -356,8 +356,10 @@ PROPOSE_TOOLS: tuple[dict[str, Any], ...] = (
         "name": "propose_note_edit",
         "title": "Propose an edit to a Scout note",
         "description": "Propose exact replacements in one note, for the owner to review. Each `old` must be "
-        "text in the note's body exactly as `get` shows it, once; `new` replaces it ('' deletes it). The "
-        "frontmatter can't be edited. Nothing changes until the owner accepts it.",
+        "plain text in the note's body exactly as `get` shows it, once, touching no markup and no other edit; `new` "
+        "(plain text, no markup) replaces it ('' deletes it). The frontmatter can't be edited. Only notes under "
+        "knowledge-base/ projects/, people/, topics/, sources/ or ontology/entities/ that no one but you and the "
+        "owner reads. Nothing changes until the owner accepts it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -497,49 +499,53 @@ def _proposal(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     return "action_item_op", body
 
 
+# The one answer for an edit that doesn't apply, whatever the reason, so no answer tells an agent anything about
+# the note beyond what it is shown.
+# A server whose Python lacks markdown-it-py[linkify] can't check any note edit (#1043): say so, never
+# EDIT_DOESNT_APPLY, which would send the agent looking for a mistake in its edit.
+PARSER_MISSING = (
+    "this Scout server's Python lacks the markdown parser (markdown-it-py[linkify]) that checks a note edit, so "
+    "no note edit can be proposed: ask the owner to reinstall the Scout MCP server"
+)
+EDIT_DOESNT_APPLY = (
+    "the edits can't be proposed as they stand: each edit's old text must appear exactly once in the note as you're "
+    "shown it (lines that name notes you can't see are left out), hold no markup and touch none (directives, "
+    "comments, code blocks, links, HTML, tags, task boxes), and not touch another edit, and together the edits may "
+    "add or remove no markup. Read the note with `get` and copy plain text from it"
+)
+
+
 def _check_note_edit(vault: Path, agent: str, reader: str, body: Mapping[str, Any]) -> None:
-    """Refuse a note edit the owner couldn't accept as it stands: a note this reader can't see, an ``old`` that
-    isn't in the note as the agent is shown it (lines naming notes it can't see are left out, as the owner's
-    review leaves them out), or one that isn't in its body exactly once. The review checks again, against what
-    the mirror showed."""
-    from scout.delegate_review import apply_note_edits, shown_to
+    """Refuse a note edit the owner couldn't accept as it stands, judged on the note as the agent is shown it
+    (lines naming notes it can't see are left out, as the owner's review leaves them out), never on lines it isn't
+    shown: whether an ``old`` is there once, touches markup or another edit, and whether the edits together would
+    make or break markup all get :data:`EDIT_DOESNT_APPLY`, one answer, so none says what a hidden line holds. A
+    note that reaches anyone but the owner and this agent is refused too. The review checks again, against the
+    whole note and what the mirror showed."""
+    from scout.delegate_markup import parser_missing
+    from scout.delegate_review import apply_note_edits, edit_audience, shown_to
     from scout.repo_sync import RepoSyncError
 
     rel = body["path"]
     edits = body["edits"]
     if not all(isinstance(e, dict) and isinstance(e.get("old"), str) and isinstance(e.get("new"), str) for e in edits):
         raise aq.QueryError("bad_arguments", "each edit is an object with `old` and `new` strings", 2)
-    _label, text = aq._read_text(vault, reader, rel)
+    text = aq.committed_text(vault, reader, rel)
     shown = shown_to(vault, agent, rel)
     if shown is None:
         raise aq.QueryError("edit_doesnt_apply", "this note can't be shown to you as it is committed; read it again", 2)
-    for n, edit in enumerate(edits, 1):
-        seen = shown.count(edit["old"])
-        if seen == 0:
-            raise aq.QueryError(
-                "edit_doesnt_apply",
-                f"edit {n}'s old text isn't in the part of the note you may edit (lines that name notes you can't "
-                "see are left out); copy text from other lines",
-                2,
-            )
-        if seen > 1:
-            raise aq.QueryError(
-                "edit_doesnt_apply",
-                f"edit {n}'s old text is in the note {seen} times as you're shown it, and must be there exactly "
-                "once; copy more of the line around it",
-                2,
-            )
-        if text.count(edit["old"]) != 1:  # also on a line it wasn't shown: say so without a count
-            raise aq.QueryError(
-                "edit_doesnt_apply",
-                f"edit {n}'s old text doesn't appear exactly once in the note; copy more of the line around it",
-                2,
-            )
     try:
-        apply_note_edits(text, edits, rel)
+        edit_audience(vault, agent, rel, text)
     except RepoSyncError as e:
-        message = str(e.message).removeprefix("refused: ").replace("; nothing was written", "")
-        raise aq.QueryError("edit_doesnt_apply", f"{message}; read the note with `get` and copy its text", 2) from e
+        raise aq.QueryError(
+            "edit_doesnt_apply", "this note doesn't take edits from agents: it reaches others than you and the owner", 2
+        ) from e
+    if parser_missing():  # every edit would be refused, for no reason the agent or the owner could see
+        raise aq.QueryError("server_incomplete", PARSER_MISSING, 3)
+    try:
+        apply_note_edits(shown, edits, rel)
+    except RepoSyncError as e:
+        raise aq.QueryError("edit_doesnt_apply", EDIT_DOESNT_APPLY, 2) from e
 
 
 # ----- the server ------------------------------------------------------------------------
@@ -771,7 +777,7 @@ class ScoutMCP:
         """
         who: str | None
         try:
-            who = aq.reader_for(agent, self.vault, self.env)
+            who = aq.reader_for(agent, self.vault, self.env, known_delegate=agent in self.inboxes)
         except aq.QueryError:
             who = None  # refused: _read resolves it again and answers with the refusal, as it always has
         policy = _policy_fingerprint(self.vault)
@@ -897,7 +903,11 @@ class ScoutMCP:
         who: str | None = None
         try:
             body = _verb(name, args, deadline=started + self.search_budget)
-            who = reader if reader is not None else aq.reader_for(agent, self.vault, self.env)
+            who = (
+                reader
+                if reader is not None
+                else aq.reader_for(agent, self.vault, self.env, known_delegate=agent in self.inboxes)
+            )
             result = body(self.vault, who, agent)
         except (aq.QueryError, KBError) as e:
             err = e if isinstance(e, aq.QueryError) else aq.QueryError("kb_error", str(e), 2)

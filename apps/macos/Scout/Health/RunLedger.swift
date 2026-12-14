@@ -168,7 +168,9 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
     var runStatus: RunStatus {
         switch outcome {
         case "ok": return .success
-        case "skipped_lock": return .skippedConcurrency
+        // `queued` (#936): the run lost its wait for the lock and the engine's run
+        // queue starts it again; its own row follows. Shown as a lock wait.
+        case "skipped_lock", "queued": return .skippedConcurrency
         case "skipped_budget": return .skippedBudget
         case "skipped_gates": return .skippedGates
         case "skipped_sandbox": return .skippedSandbox
@@ -184,12 +186,12 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
         }
     }
 
-    var isSkip: Bool { outcome.hasPrefix("skipped_") }
+    var isSkip: Bool { outcome.hasPrefix("skipped_") || outcome == "queued" }
 
     /// Worth the owner's attention: failed, skipped for safety, ran without
     /// write protection, or had a protected file put back.
     var needsAttention: Bool {
-        if outcome != "ok" && !["skipped_lock", "skipped_redundant", "skipped_budget", "skipped_lease"].contains(outcome) {
+        if outcome != "ok" && !["skipped_lock", "queued", "skipped_redundant", "skipped_budget", "skipped_lease"].contains(outcome) {
             return true
         }
         return RunOutcomeDisplay.sandboxIsConcern(sandbox) || RunOutcomeDisplay.integrityIsConcern(integrity)
