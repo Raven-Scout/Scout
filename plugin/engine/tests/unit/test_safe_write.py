@@ -613,6 +613,7 @@ REVIEWED: dict[str, str] = {
     "scout/safe_write.py::open_read::os.open": "O_RDONLY | O_NONBLOCK (O_NOFOLLOW unless asked): a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
+    "scout/scripts/env_reference.py::main::write_text": _RELEASE,  # docs/reference/environment.md (#943)
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/release_ci.py::check::write_text": _RELEASE,  # ci-summary.md beside release.sh's release notes
     "scout/scripts/release_notes.py::main::write_text": _RELEASE,

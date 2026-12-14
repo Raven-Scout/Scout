@@ -80,3 +80,12 @@ harness's tier-0 tests and never starts a model. `scripts/eval.sh kb-gate` (one
 session of `scenarios/kb-front-page/`) is the KB-writing release gate: the
 maintainer runs it before merging a release PR. A change to how runs write
 project pages should keep `tests/unit/test_eval_kb_gate.py`'s golden cases honest.
+
+## A new environment variable goes in the registry
+
+Every environment variable the engine, hooks, run scripts (`templates/`), run prompts and the macOS app's
+Swift read is listed
+in `engine/scout/env_registry.py` (a standard or another program's variable in `EXTERNAL`).
+`tests/unit/test_env_registry.py` fails when code reads one that isn't listed, or the registry lists one
+nothing reads. After changing it, from `engine/` run `python -m scout.scripts.env_reference` to
+regenerate `docs/reference/environment.md` (in the repo root's `docs/`), and commit both.
