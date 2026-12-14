@@ -29,7 +29,9 @@ How it works
 * The command runs in its own process group. SIGINT, SIGTERM and SIGHUP are
   forwarded to the whole group; after one, the lock is released only once the
   group is empty, and whatever is still running 10 s later
-  (``SCOUT_BUILD_LOCK_KILL_AFTER``) is killed. Without a signal, the lock is
+  (``SCOUT_BUILD_LOCK_KILL_AFTER``) is killed. If something in the group
+  survives even that (a process the helper may not signal), the lock is
+  released after the same delay again. Without a signal, the lock is
   released when the command exits. The exit status is the command's, or 128+N
   if the helper got signal N.
 * The command inherits the flock's file descriptor, so if the helper alone is
@@ -309,6 +311,12 @@ class Legacy:
 
     def _own(self, record: dict[str, Any]) -> None:
         self.owned = True
+        self.update(record)
+
+    def update(self, record: dict[str, Any]) -> None:
+        """Rewrite our holder.json (only while we own the directory)."""
+        if not self.owned:
+            return
         try:
             (self.path / HOLDER_FILE).write_text(json.dumps(record), encoding="utf-8")
         except OSError:
@@ -481,8 +489,14 @@ def run_child(
     if signals.pending:  # it arrived while the command was being started
         signal_group(pgid, signals.received[0])
     if on_start is not None:
-        on_start(child.pid)
+        # The command is running now: whatever goes wrong here, wait for it, or
+        # the lock would be released under it.
+        try:
+            on_start(child.pid)
+        except Exception as exc:  # noqa: BLE001
+            log(f"could not record the command's pid ({exc}); running it anyway")
     kill_at: float | None = None
+    give_up_at: float | None = None
     code: int | None = None
     while True:
         # Short waits, so a signal is noticed even if the command ignores it.
@@ -501,9 +515,16 @@ def run_child(
             log(f"the command ignored the signal for {kill_after():g}s; killing what is left of it")
             signal_group(pgid, signal.SIGKILL)
             kill_at = float("inf")
+            give_up_at = time.monotonic() + max(kill_after(), 1.0)
+        if give_up_at is not None and time.monotonic() >= give_up_at:
+            # Something in the group survived SIGKILL: most likely a process we
+            # may not signal (it changed user). Don't hold the lock for it forever.
+            log(f"process group {pgid} still has members after SIGKILL; releasing the lock anyway")
+            break
     signals.pgid = None
     if signals.received:
         return 128 + signals.received[0]
+    assert code is not None  # without a signal the loop ends only once the command has exited
     if code < 0:
         return 128 - code
     return code
@@ -555,8 +576,10 @@ def main(argv: list[str] | None = None) -> int:
             return 128 + exc.signum
 
         def started(child_pid: int) -> None:
+            # In both records, so `--status` and waiters agree on who is running.
             record["child_pid"] = child_pid
             lock._write_holder(record)
+            lock.legacy.update(record)
 
         return run_child(command, signals, lock.fd, started)
     finally:

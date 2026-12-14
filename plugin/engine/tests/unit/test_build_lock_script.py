@@ -520,3 +520,67 @@ def _alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def test_both_records_name_the_running_command(
+    lock_dir: Path, env: dict[str, str], tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    """The legacy holder.json gets the command's pid too, so `--status` agrees on both lines."""
+    a = _start(procs, env, "--", *_hold_until(tmp_path, "a"))
+    _wait_for(lambda: (tmp_path / "a.started").exists(), what="holder to start")
+    legacy_holder = lock_dir / ".build-lock" / "holder.json"
+    flock_file = lock_dir / ".build-lock.flock"
+    try:
+        _wait_for(lambda: "child_pid" in legacy_holder.read_text(), what="holder.json to name the command")
+        rec = json.loads(legacy_holder.read_text())
+        assert rec == json.loads(flock_file.read_text())
+        os.kill(a.pid, signal.SIGKILL)  # the helper only; its command keeps running
+        a.wait(timeout=10)
+        out = _run(env, "--status").stdout  # the command spans lines, so count, don't split
+        assert out.startswith("flock: held by") and "\nlegacy " in out, out
+        assert out.count(f"its command, pid {rec['child_pid']}, is still running") == 2, out
+    finally:
+        (tmp_path / "a.release").write_text("")
+    _wait_for(lambda: (tmp_path / "a.ended").exists(), what="command to finish")
+
+
+def test_a_failure_recording_the_command_does_not_release_the_lock_under_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_script()
+
+    def disk_full(_pid: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    started = time.monotonic()
+    code = mod.run_child([sys.executable, "-c", "import time; time.sleep(0.5)"], mod.Signals(), None, disk_full)
+    assert code == 0
+    assert time.monotonic() - started >= 0.5  # it waited for the command
+    assert "could not record the command's pid" in capsys.readouterr().err
+
+
+def test_a_group_member_that_cannot_be_killed_does_not_hold_the_lock_forever(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A member we may not signal reads as alive forever; the wait for it is bounded."""
+    mod = _load_script()
+    real_killpg = os.killpg
+
+    def killpg(pgid: int, sig: int) -> None:
+        if sig in (0, signal.SIGKILL):
+            raise PermissionError(1, "Operation not permitted")
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setenv("SCOUT_BUILD_LOCK_KILL_AFTER", "0.2")
+    signals = mod.Signals()
+
+    def got_term(_pid: int) -> None:
+        signals.received.append(signal.SIGTERM)  # as if it arrived just after the start
+
+    started = time.monotonic()
+    code = mod.run_child([sys.executable, "-c", "pass"], signals, None, got_term)
+    assert code == 128 + signal.SIGTERM
+    assert time.monotonic() - started < 10
+    err = capsys.readouterr().err
+    assert "killing what is left" in err and "releasing the lock anyway" in err
