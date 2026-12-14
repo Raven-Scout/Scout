@@ -76,6 +76,13 @@ def test_the_fixture_has_every_key_and_no_absolute_path(tmp_path: Path, monkeypa
     assert [s["default"] for s in doc["spaces"]] == [True, False, False]
     assert doc["spaces"][2] == {"key": "svj", "default": False, "visibility": "private", "root": "knowledge-base/svj"}
     assert doc["brain"]["SKILL"] == "scout/brain/SKILL.md"
+    # The app tells a space folder from a Scout-wide one by these names (it doesn't read the registry).
+    from scout.config import RESERVED_SPACE_KEYS
+
+    assert doc["reserved_space_keys"] == sorted(RESERVED_SPACE_KEYS)
+    assert doc["paths"]["lab_dir"] == "knowledge-base/lab"
+    assert "lab" in doc["reserved_space_keys"]
+    assert not set(doc["reserved_space_keys"]) & {s["key"] for s in doc["spaces"]}
 
 
 def test_a_v1_vault_reports_v1_paths_and_no_spaces(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]

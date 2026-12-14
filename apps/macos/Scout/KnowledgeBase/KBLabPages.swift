@@ -16,7 +16,7 @@ import Foundation
 /// instead of its edit controls. All three ask `contains(_:scoutDirectory:)`.
 nonisolated enum KBLabPages {
     /// The Lab's folder, relative to the Scout folder.
-    static let folder = "knowledge-base/lab"
+    static let folder = VaultLayout.labDir
 
     /// What the editor says on a Lab page.
     static let notice = "Lab pages are changed from the Lab tab."

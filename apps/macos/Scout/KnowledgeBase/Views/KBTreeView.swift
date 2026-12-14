@@ -49,7 +49,7 @@ struct KBTreeView: View {
                 expanded = out.expanded
                 if out.cursor != cursor, let row = out.cursor {
                     ListCursorAnnouncement.post(row == KBTreeGrouping.recordsPath
-                        ? KBTreeGrouping.recordsTitle
+                        ? (nodes.first(where: KBTreeGrouping.isRecordsGroup)?.name ?? KBTreeGrouping.recordsTitle)
                         : URL(fileURLWithPath: row).deletingPathExtension().lastPathComponent)
                 }
                 cursor = out.cursor

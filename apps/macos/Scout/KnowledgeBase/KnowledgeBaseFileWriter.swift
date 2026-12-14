@@ -214,7 +214,7 @@ actor KnowledgeBaseFileWriter {
     /// Reject any path that resolves outside `scoutDirectory/knowledge-base` —
     /// defense against a crafted selection escaping the KB root.
     private func ensureInsideKB(_ url: URL) throws {
-        let kbRoot = scoutDirectory.appendingPathComponent("knowledge-base")
+        let kbRoot = scoutDirectory.appendingPathComponent(VaultLayout.knowledgeBase)
             .resolvingSymlinksInPath().path + "/"
         let resolved = url.resolvingSymlinksInPath().path + "/"
         guard resolved.hasPrefix(kbRoot) else {
@@ -338,7 +338,7 @@ actor KnowledgeBaseFileWriter {
         var destAfter = moved?.data
         if let links {
             let newStem = noteStem(fileName)
-            let kbPrefix = "knowledge-base/"
+            let kbPrefix = VaultLayout.knowledgeBase + "/"
             let newKBPath = noteStem(newRel.hasPrefix(kbPrefix) ? String(newRel.dropFirst(kbPrefix.count)) : newRel)
 
             // The note's links to itself (`[[alex#Contact]]` in alex.md),

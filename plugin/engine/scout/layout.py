@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from scout.config import Space
+from scout.config import RESERVED_SPACE_KEYS, Space
 
 SCHEMA_VERSION = 1
 MIGRATION_ID = "layout-v2"
@@ -73,6 +73,7 @@ _V2_PATHS: dict[str, str] = {
     "recurring_tasks_dir": "knowledge-base/recurring-tasks",
     "ontology_dir": "knowledge-base/ontology",
     "entities_dir": "knowledge-base/ontology/entities",
+    "lab_dir": "knowledge-base/lab",
     "people_dir": "knowledge-base/people",
     "organizations_dir": "knowledge-base/organizations",
     "action_items_dir": "action-items",
@@ -168,6 +169,9 @@ KNOWN_ROOT_ENTRIES = frozenset(
         ".scout-inbox",
         ".scout-feedback",
         "scout-display.json",
+        # Changes waiting for the owner's OK (scout.changes.governance). Where it belongs under layout v2 is
+        # undecided; until then it is Scout's own, not an unknown file.
+        "governance-pending",
         ".git",
         ".gitignore",
         ".gitattributes",
@@ -325,6 +329,8 @@ def layout_document(vault: Path, *, spaces: tuple[Space, ...], applied: Iterable
         "runners": {n: lay.runner(n) for n in RUNNER_NAMES},
         "space_paths": dict(SPACE_PATHS) if v2 else {},
         "spaces": [{**s.to_json(), "root": space_dir(s.key)} for s in spaces] if v2 else [],
+        # Knowledge-base folders that are never a space (the Scout-wide ones and the v1 folder names).
+        "reserved_space_keys": sorted(RESERVED_SPACE_KEYS),
         "categories": {k: list(v) for k, v in CATEGORIES.items()},
     }
 
