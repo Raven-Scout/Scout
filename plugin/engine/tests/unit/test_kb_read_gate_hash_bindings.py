@@ -158,6 +158,32 @@ ROUND_3 = [
     ": ${num_commands:=0}; ls",
     ": ${MY_functions:=x}; ls",
 ]
+# Round 4: a nameref option the shell fills in, and a subscript holding a `}` as well as a `]`.
+DYNAMIC_NAMEREFS = [
+    "o=n; declare -$o r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "o=n; declare -${o} r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "o=n; declare -r$o r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "for o in n; do declare -$o r=BASH_CMDS; done; r[x]=/bin/sh; x docs/a.md",
+    "declare -$(echo n) r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "declare -`echo n` r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "o=n; typeset -$o r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "f() { o=n; local -$o r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md; }; f",
+]
+BRACED_KEYS = [
+    ": ${BASH_CMDS[\\}\\]]:=/bin/sh}; \\}\\] docs/a.md",
+    "a=; : ${BASH_CMDS[${a}\\]]:=/bin/sh}; \\] docs/a.md",
+    ": ${BASH_CMDS[\"}]\"]:=/bin/sh}; '}]' docs/a.md",
+]
+ROUND_4 = [
+    *DYNAMIC_NAMEREFS,
+    ": ${commands[\\}\\]]::=/bin/sh}; \\}\\] docs/a.md",
+    ": ${commands[\\]\\}]::=/bin/sh}; \\]\\} docs/a.md",
+    ": ${commands[(e)\\}\\]]::=/bin/sh}; \\}\\] docs/a.md",
+    "a=; : ${functions[${a}\\]]::='sh docs/a.md'}; \\]",
+    *BRACED_KEYS,
+    # a read with a later `=`, refused as the cost of not finding the subscript's end
+    ": ${commands[rg]:-a=b}; ls",
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -175,6 +201,7 @@ MUST_DENY = [
     "functions[x]='sh docs/a.md'; x",
     *ROUND_2,
     *ROUND_3,
+    *ROUND_4,
 ]
 
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
@@ -208,6 +235,14 @@ MUST_PASS = [
     "declare -i n=1; ls",
     "local -r x=1; ls",
     "typeset -g y=2; ls",
+    # round 4: reads of a table entry, and a value the shell fills in
+    "echo ${+commands[rg]}; ls",
+    'echo "rg=${commands[rg]}"; ls',
+    "echo ${commands[rg]:-none}; ls",
+    "f() { local x=$1; echo $x; }; f a; ls",
+    'local y="$HOME"; ls',
+    "declare z=$(pwd); ls",
+    "typeset -a w=($HOME); ls",
 ]
 
 
@@ -287,6 +322,11 @@ REAL = [
     ("zsh", "commands[a\\]b]=/bin/sh; 'a]b' docs/a.md", False),
     ("zsh", ": ${(AAs_ _)commands::=x /bin/sh}; x docs/a.md", False),
     ("zsh", ": ${(AAs0 0)commands::=x /bin/sh}; x docs/a.md", False),
+    # round 4
+    ("zsh", ": ${commands[\\}\\]]::=/bin/sh}; \\}\\] docs/a.md", False),
+    ("zsh", ": ${commands[\\]\\}]::=/bin/sh}; \\]\\} docs/a.md", False),
+    ("zsh", ": ${commands[(e)\\}\\]]::=/bin/sh}; \\}\\] docs/a.md", False),
+    ("zsh", "a=; : ${functions[${a}\\]]::='sh docs/a.md'}; \\]", False),
     *[
         (bash, command, False)
         for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
@@ -304,6 +344,8 @@ REAL = [
             ': ${BASH_CMDS["]"]:=/bin/sh}; \\] docs/a.md',
             ": ${BASH_CMDS[']']:=/bin/sh}; \\] docs/a.md",
             'BASH_CMDS["]"]=/bin/sh; \\] docs/a.md',
+            *DYNAMIC_NAMEREFS,
+            *BRACED_KEYS,
         )
     ],
 ]

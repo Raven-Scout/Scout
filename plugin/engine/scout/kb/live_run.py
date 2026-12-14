@@ -41,6 +41,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import itertools
 import os
@@ -5682,20 +5683,22 @@ _REBOUND = "\0rebound"
 _COMMAND_TABLE_NAMES = "commands|BASH_CMDS"
 # Their tables of names besides those: each entry makes a name run text the gate never reads.
 _NAME_TABLE_NAMES = "aliases|galiases|saliases|functions|BASH_ALIASES"
-# An assignment to one of those tables through a parameter expansion: inside `${`, a table's name (and any subscript)
-# before `=`, `:=` or `::=`, whatever comes before the name. The walk drops a flag's parentheses and splits at its
-# spaces (`${(AAs: :)commands::=…}` reaches it as `${AAs: :commands::=…`), so the name may follow letters: an odd
-# read such as `${x:-mycommands=1}` is refused too: a flag's delimiter may be any character (`${(s_x_)commands…}`
-# reaches it as `${s_x_commands…`), so not even `${num_commands:=0}` can be told apart. `${commands[ls]}`, a read,
-# is not. A subscript may hold a `]` (`${commands[a\]b]::=…}`, bash's `${BASH_CMDS["]"]:=…}`): then any text up to
-# the expansion's `}`.
+# An assignment to one of those tables through a parameter expansion: inside `${`, a table's name before `=`, `:=` or
+# `::=`, whatever comes before the name. The walk drops a flag's parentheses and splits at its spaces
+# (`${(AAs: :)commands::=…}` reaches it as `${AAs: :commands::=…`), so the name may follow letters: an odd read such
+# as `${x:-mycommands=1}` is refused too: a flag's delimiter may be any character (`${(s_x_)commands…}` reaches it as
+# `${s_x_commands…`), so not even `${num_commands:=0}` can be told apart. With a subscript (group ``key``), whose end
+# can't be found (`${commands[\}\]]::=…}`, bash's `${BASH_CMDS["}]"]:=…}`), any `=` after its `[` in the same word
+# (_record_hashed): `${commands[ls]}` and `${commands[rg]:-none}`, reads, are not.
 _TABLE_EXPANSION = re.compile(
-    rf"\$\{{[^}}]*?(?P<name>{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})(?:\[[^\]]*\]|\[[^}}]*)?:{{0,2}}=(?!=)"
+    rf"\$\{{[^}}]*?(?P<name>{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})(?:(?P<key>\[)|:{{0,2}}=(?!=))"
 )
 # bash's `declare -n`/`typeset -n`/`local -n`, alone or among other flags (`-gn`, `-An`): a nameref, a second name
 # for any variable, such as a table (`declare -n r=BASH_CMDS; r[x]=/bin/sh`, `declare -n r; r=BASH_CMDS`). A run
 # never needs one.
 _NAMEREF_OPTION = re.compile(r"[-+][A-Za-z]*n")
+# An argument to those whose name is plain: `local x=$1` may fill in its value, which never makes an option.
+_PLAIN_NAME_ASSIGNMENT = re.compile(r"[\"']?[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
@@ -7178,7 +7181,13 @@ def _record_hashed(words: list[str]) -> None:
             _STATE["hashed"][_REBOUND] = None  # `aliases[s]=sqlite3`, `functions[s]=…`, `BASH_ALIASES=(…)`
     # `${commands[ls]::=…}`, `${(AA)commands::=s /x}`, `${aliases[s]::=…}`: any entry. Over the whole segment, as the
     # walk splits an expansion at the spaces in its flags.
-    for expansion in _TABLE_EXPANSION.finditer(" ".join(_unshield(w) for w in words)):
+    units = [_unshield(w) for w in words]
+    ends = list(itertools.accumulate(len(u) + 1 for u in units))
+    for expansion in _TABLE_EXPANSION.finditer(" ".join(units)):
+        if expansion["key"]:
+            at = bisect.bisect_right(ends, expansion.end())
+            if "=" not in units[at][expansion.end() - (ends[at] - len(units[at]) - 1) :]:
+                continue  # `${commands[ls]}`, `"rg=${commands[rg]}"`: a read
         _STATE["hashed"][_REBOUND if expansion["name"] in _NAME_TABLE_NAMES.split("|") else _ANY_WORD] = None
     while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
         words = words[1:]
@@ -7188,8 +7197,11 @@ def _record_hashed(words: list[str]) -> None:
         _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A aliases`, `declare -A BASH_ALIASES`
     head = _program(words[0]) if words else ""
     args = words[1:]
-    if head in ("declare", "typeset", "local") and any(_NAMEREF_OPTION.match(_unshield(a)) for a in args):
-        _STATE["hashed"][_ANY_WORD] = None  # `declare -n r=BASH_CMDS`, `local -gn r`, `declare -- -n r`
+    if head in ("declare", "typeset", "local") and any(
+        _NAMEREF_OPTION.match(a) or (_dynamic(a) and not _PLAIN_NAME_ASSIGNMENT.match(a)) for a in map(_unshield, args)
+    ):
+        # `declare -n r=BASH_CMDS`, `local -gn r`, `declare -- -n r`, and `declare -$o r`, `-$(echo n)`: may be one
+        _STATE["hashed"][_ANY_WORD] = None
     if head not in ("hash", "enable", "alias"):
         return
     options = [_unshield(a) for a in args if re.match(r"[-+][^-]", _unshield(a))]

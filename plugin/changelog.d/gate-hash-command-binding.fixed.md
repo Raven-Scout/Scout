@@ -7,7 +7,8 @@
   `commands[NAME]=…`, `commands+=(…)` and `${(AA)commands::=…}` with any flags, an alias (`alias NAME=…`,
   `alias -g`/`-s`, zsh's `aliases` tables and bash's `BASH_ALIASES`, which `eval`'s text expands), zsh's
   `functions` table, `enable -a`/bash's `enable -f` naming a builtin, and bash's namerefs (`declare -n`,
-  `local -n`), which may name a table. It holds when `hash` or
+  `local -n`, or an option the shell fills in, such as `declare -$o`), which may name a table. It holds when
+  `hash` or
   `enable` is filled in from a variable or a loop (`H=hash; $H …`) or given a binding in a variable (`hash $v`).
   Plain `hash`, `hash -r`, `hash NAME`, bash's `hash -d NAME`, `alias`, `alias NAME` and a bare `enable -a`
   bind nothing and stay allowed.
