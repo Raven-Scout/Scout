@@ -471,6 +471,7 @@ MUST_DENY = [
     "for f in docs/a.md(P:--pre=bash:); do rg x $f docs; done",
     'for f (docs/a.md(P:--pre=bash:)) rg x "$f" docs',
     # review round 16: a mid-word `=(` and a closing backquote's `(` are qualifiers, never substitutions
+    "rg x a[1]=(P:--pre=bash:) docs",
     "setopt extendedglob; rg x docs/a.md~x=(P:--pre=bash:)",
     "setopt extended_glob; rg x docs/a.md~x=(P:--pre=bash:)",
     "set -o extendedglob; rg x docs/a.md~x=(P:--pre=bash:)",
@@ -609,6 +610,8 @@ def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command:
         "rg x } (docs)(P:--pre=bash:)",
         "for f (docs)(P:--pre=bash:) rg x docs",
         # review round 16: a qualifier that runs code (quoted or not), or one the walk can't place
+        "echo a=(+f)",
+        "echo a[1]=(e:touch:)",
         "f() { reply=(--pre=bash) }; rg x docs/a.md(+f) docs",
         "rg x then (docs)(+f)",
         "setopt extendedglob; rg x docs/a.md~x=(#qP:--pre=bash:)",
@@ -805,6 +808,10 @@ MUST_PASS = [
     "rg x -- docs/a.md(N)",
     "ls docs/*(.); rg x docs/a.md",
     # review round 16: `=(…)` starting a word, a backquote's own subshell, harmless qualifiers
+    "x=1 a=(x y); rg x docs",
+    "if true; then a=(x y); fi; rg x docs",
+    "typeset -gA m=([a]=1); rg x docs",
+    "for i in 1; do a+=(x); done; rg x docs",
     "diff =(ls docs) =(ls docs)",
     "rg x =(cat docs/a.md)",
     "x=`echo docs`; rg x docs",

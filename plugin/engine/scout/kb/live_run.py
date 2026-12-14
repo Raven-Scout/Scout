@@ -1746,6 +1746,29 @@ def _qualifier_runs_code(inner: str) -> bool:
     return False
 
 
+# A word shaped like an array's assignment (`a=(x y)`, `a+=(z)`, `a[k]=(…)`), up to its `=`; what comes before it
+# in its command (reserved words, other assignments, a declaration builtin and its options).
+_ARRAY_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(`{}])([A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=)$")
+_ASSIGNMENT_HEAD = re.compile(
+    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|coproc|nocorrect)\s+)*"
+    r"(?:(?:builtin\s+|command\s+)?(?:typeset|declare|local|export|readonly|integer|float|private)\s.*"
+    r"|(?:[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=\S*\s+)*)",
+    re.S,
+)
+
+
+def _array_assignment(before: str) -> bool:
+    """Whether the `(` after ``before`` (masked text ending in `NAME=`) opens an array's list: the word is in
+    command position (after nothing, reserved words or other assignments) or a declaration builtin's argument
+    (`a=(x y)`, `declare -a a=(…)`, `options+=([k]=on)`). Anywhere else `NAME=(…)` is a glob pattern and the `(`
+    its qualifier (`echo a=(+f)` runs `f` once a file `a=` exists; review of #1036, round 16)."""
+    m = _ARRAY_ASSIGNMENT.search(before)
+    if m is None:
+        return False
+    head = re.split(r"[;&|\n`({}]", before[: m.start(1)])[-1]
+    return _ASSIGNMENT_HEAD.fullmatch(head) is not None
+
+
 def _equals_starts_word(text: str, i: int) -> bool:
     """Whether the ``=`` at ``text[i]``, before a ``(``, starts a word, so ``=(…)`` is zsh's process substitution
     (`diff =(ls) =(ls)`, `cat <=(…)`). Anywhere else the `(` is a glob group or qualifier glued to a pattern that ends
@@ -2057,7 +2080,7 @@ def _zsh_groups(command: str) -> str:
             bool(before)
             and (
                 prev not in " \t\n;&|(<>=$`"
-                or (prev == "=" and not _equals_starts_word(masked, i - 1))
+                or (prev == "=" and not _equals_starts_word(masked, i - 1) and not _array_assignment(before))
                 or (prev == "`" and before.count("`") % 2 == 0)
             )
         )
