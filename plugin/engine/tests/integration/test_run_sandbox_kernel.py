@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -1037,7 +1036,7 @@ def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_pa
     assert sorted(p.name for p in folder.iterdir()) == [path.name]
 
 
-def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) -> None:
+def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Review of #1031: a run that could read the index saw every note's links and frontmatter, private ones included,
     past the KB read gate, and a read transaction it held stalled the owner's writes ("database is locked"). Runs
     never use the index, so the profile denies every read in its folder, listing included."""
@@ -1070,12 +1069,13 @@ def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) ->
          f'for i in $(seq 200); do /usr/bin/sqlite3 "{path}" "BEGIN; SELECT count(*) FROM notes;" 2>/dev/null; done'],
         env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
     )  # fmt: skip
+    # No wait for a busy lock: with a busy timeout of 0, SQLite reports any lock the reader held at once and the
+    # refresh falls back (None). So rows below means it never met one, shown by what happened, not by seconds (a 1.5 s
+    # bound on the call measured the runner's load as much as the lock).
+    monkeypatch.setattr(note_index, "BUSY_TIMEOUT_MS", 0)
     try:
-        start = time.monotonic()
         rows = note_index.backlinks(vault, "owner", "notes/seed.md")
-        took = time.monotonic() - start
     finally:
         out, _ = reader.communicate(timeout=120)
     assert out == ""
     assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
-    assert took < note_index.BUSY_TIMEOUT_MS / 1000

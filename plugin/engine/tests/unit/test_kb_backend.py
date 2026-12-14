@@ -142,8 +142,8 @@ def test_build_accepts_only_the_working_tree_head(backend_vault: Path) -> None:
 
 def test_paths_k_enumerates_shortest_paths_without_exploding() -> None:
     import random
-    import time
     from collections import deque
+    from typing import Any
 
     def brute(adj: dict[str, list[tuple[str, str]]], s: str, t: str, max_hops: int) -> list[list[tuple[str, str]]]:
         """Every shortest simple path, in breadth-first order (the previous implementation)."""
@@ -191,8 +191,19 @@ def test_paths_k_enumerates_shortest_paths_without_exploding() -> None:
         for k in (2, 5, 50):
             assert b.paths(s, t, max_hops=6, k=k) == brute(adj, s, t, 6)[:k]
 
-    # An unreachable target costs one BFS, not every simple path (was ~5 s at 6 hops).
-    big: dict[str, list[tuple[str, str]]] = {}
+    # An unreachable target costs one BFS, not every simple path (was ~5 s at 6 hops). Counted in node expansions,
+    # not seconds: one BFS expands each node at most once, where walking every simple path up to 6 hops expands
+    # millions. The count stops the walk as soon as it passes the bound, so the old search fails at once.
+    class CountedAdjacency(dict[str, list[tuple[str, str]]]):
+        expansions = 0
+        bound = 0
+
+        def get(self, key: str, default: Any = None) -> Any:
+            type(self).expansions += 1
+            assert type(self).expansions <= type(self).bound, f"expanded over {type(self).bound} nodes"
+            return super().get(key, default)
+
+    big = CountedAdjacency()
     for i in range(300):
         for j in rng.sample(range(300), 6):
             if j != i:
@@ -200,10 +211,10 @@ def test_paths_k_enumerates_shortest_paths_without_exploding() -> None:
                 big.setdefault(f"e{j}", []).append(("rel", f"e{i}"))
     g = Graph(big)
     g.entities["island"] = {}
+    CountedAdjacency.bound = len(g.entities)
     b = FilesBackend(Path("."), "owner", graph=g)  # type: ignore[arg-type]
-    started = time.perf_counter()
     assert b.paths("e0", "island", max_hops=6, k=2) == []
-    assert time.perf_counter() - started < 0.5
+    assert 0 < CountedAdjacency.expansions <= len(g.entities)
 
 
 def test_files_backend_matches_knowledge_graph_on_entity_and_traversal_queries(backend_vault: Path) -> None:

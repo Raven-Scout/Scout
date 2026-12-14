@@ -56,7 +56,7 @@ def test_timeout_kills_process_group(tmp_path: Path) -> None:
     vault = h.make_vault(tmp_path)
     started = time.monotonic()
     out = h.run(vault, tmp_path, "echo $$ > pgid.txt; sleep 300 & sleep 300", timeout_s=2)
-    assert time.monotonic() - started < 30
+    assert time.monotonic() - started < 60  # the 2 s timeout, not the script's 300 s (about 2.2 s on a dev Mac)
     assert out.timed_out is True and out.exit != 0
     pgid = int((h.exp_dir(vault) / "pgid.txt").read_text())
     with pytest.raises(ProcessLookupError):
@@ -364,10 +364,10 @@ def test_more_processes_than_the_limit_are_killed_by_the_runner(tmp_path: Path) 
     """The allowance is the runner's: the kernel cap leaves the headroom over it, and the runner kills a script
     that holds more than ``max_processes`` at a poll."""
     vault = h.make_vault(tmp_path)
-    script = "i=0; while [ $i -lt 30 ]; do sleep 60 & i=$((i+1)); done; wait"
+    script = "i=0; while [ $i -lt 30 ]; do sleep 600 & i=$((i+1)); done; wait"
     started = time.monotonic()
-    out = h.run(vault, tmp_path, script, timeout_s=30, max_processes=8)
-    assert time.monotonic() - started < 20
+    out = h.run(vault, tmp_path, script, timeout_s=400, max_processes=8)
+    assert time.monotonic() - started < 60  # killed at a poll, not at the script's end (about 1.2 s on a dev Mac)
     assert out.over_processes is True and out.timed_out is False and out.exit != 0
     log = next(h.exp_dir(vault).glob("run-*.log")).read_text()
     assert "over_processes: true" in log
@@ -431,8 +431,8 @@ def test_writing_past_the_total_bytes_cap_is_killed(tmp_path: Path, where: str) 
     two = f"open('{where}', 'wb').write(b'x' * 716800); open('{where}.2', 'wb').write(b'x' * 716800)"
     write = f'{h.PY} -I -c "{two}"'  # each file under the per-file limit (the cap), together over it
     started = time.monotonic()
-    out = h.run(vault, tmp_path, f"{write}; echo wrote; sleep 30", timeout_s=40, max_total_bytes=1 << 20)
-    assert time.monotonic() - started < 20
+    out = h.run(vault, tmp_path, f"{write}; echo wrote; sleep 300", timeout_s=400, max_total_bytes=1 << 20)
+    assert time.monotonic() - started < 60  # killed at a poll, not at the script's end (about 1.2 s on a dev Mac)
     assert out.over_bytes is True and out.timed_out is False and out.exit != 0, out.stderr_tail
     assert out.stdout_tail.strip() == "wrote"
     log = next(h.exp_dir(vault).glob("run-*.log")).read_text()
@@ -480,9 +480,10 @@ def test_run_stops_when_free_space_falls_below_the_floor(tmp_path: Path, monkeyp
         return HUGE if calls["n"] <= 3 else FLOOR - 1  # the launch check and two polls see room; the third doesn't
 
     monkeypatch.setattr(runner, "free_bytes", free)
-    started = time.monotonic()
     out = h.run(vault, tmp_path, "sleep 60", timeout_s=50, max_total_bytes=BUDGET, disk_free_floor_bytes=FLOOR)
-    assert time.monotonic() - started < 20
+    # Counted, not timed: the run is killed at the poll that first sees too little room, so free space is read at
+    # the launch check and three polls and never again, however slow the machine is.
+    assert calls["n"] == 4, calls
     assert out.over_disk_floor is True and out.timed_out is False and out.exit != 0
     assert out.over_bytes is False and out.over_memory is False
     log = next(h.exp_dir(vault).glob("run-*.log")).read_text()
@@ -754,8 +755,8 @@ def test_open_unlinked_temp_files_count_toward_the_bytes_cap(tmp_path: Path) -> 
     folder.mkdir()
     (folder / "unlinked.py").write_text(_UNLINKED)
     started = time.monotonic()
-    out = h.run(vault, tmp_path, f"{h.PY} unlinked.py 3 716800 30", timeout_s=40, max_total_bytes=1 << 20)
-    assert time.monotonic() - started < 20
+    out = h.run(vault, tmp_path, f"{h.PY} unlinked.py 3 716800 300", timeout_s=400, max_total_bytes=1 << 20)
+    assert time.monotonic() - started < 60  # killed at a poll, not at the script's end (about 1.2 s on a dev Mac)
     assert out.over_bytes is True and out.timed_out is False and out.exit != 0, out.stderr_tail
     assert out.stdout_tail.strip() == "held 3"
     assert [p.name for p in folder.iterdir() if p.name not in ("unlinked.py",) and not p.name.startswith("run-")] == []
