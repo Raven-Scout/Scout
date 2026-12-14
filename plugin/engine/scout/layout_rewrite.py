@@ -299,7 +299,7 @@ def _expand_config(
             block.append(lines[j])
             j += 1
 
-        def emit(new_values: Sequence[str]) -> None:
+        def emit(new_values: Sequence[str], m: re.Match[str] = m, block: list[str] = block) -> None:
             for new_value in new_values:
                 out.append(f"{m.group(1)}{m.group(2)}{new_value}{m.group(2)}{m.group(4)}")
                 out.extend(block[1:])
