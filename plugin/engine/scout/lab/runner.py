@@ -1564,6 +1564,10 @@ def _run(
                     over_bytes = over(_holders(probe, marker, outside))
                     break
             finally:
+                # The script's children die only once the group is killed, so a script already gone here exited by
+                # itself, in the same poll that found a limit passed: nothing the runner sent ended it.
+                if killed and proc.poll() is not None:
+                    killed = False
                 clean = _kill_all(proc, probe, marker, outside)
         if not over_bytes:  # what a survivor wrote before the kill reached it
             total = _tree_bytes(exp_fd)
@@ -1571,9 +1575,8 @@ def _run(
         stderr_tail = _tail(err_path)
         # A run the runner killed is never a success: the shell can exit 0 in the kill's race (its children die
         # first and a bare `wait` returns 0 before its own SIGKILL lands), so the signal the runner sent is the exit.
-        exit_code = -signal.SIGKILL if killed or proc.returncode is None else proc.returncode
         outcome = RunOutcome(
-            exit=exit_code,
+            exit=-signal.SIGKILL if killed else proc.returncode,
             stdout_tail=_tail(out_path),
             stderr_tail=stderr_tail,
             spent_usd=server._spent()[0],

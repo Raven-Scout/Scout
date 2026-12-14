@@ -523,12 +523,14 @@ def test_a_vanished_holder_counts_zero_toward_memory(tmp_path: Path, monkeypatch
 
 def _exits_zero_after_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
     """The kill's race, made certain: the script's children die before it does, its bare ``wait`` returns 0 and it
-    exits 0 before its own SIGKILL lands, so the runner reaps a 0."""
+    exits 0 before its own SIGKILL lands, so the runner reaps a 0 where the kill's -SIGKILL would have been. A
+    status the script chose itself is left as it was."""
     real = runner._kill_all
 
     def kill_all(proc: subprocess.Popen[bytes], *rest: Any) -> bool:
         clean = real(proc, *rest)
-        proc.returncode = 0
+        if proc.returncode == -signal.SIGKILL:
+            proc.returncode = 0
         return clean
 
     monkeypatch.setattr(runner, "_kill_all", kill_all)
@@ -597,13 +599,42 @@ def test_a_run_the_runner_killed_never_reports_exit_0(
 
 @kernel
 def test_a_script_that_exits_on_its_own_keeps_its_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the runner's own kill overrides the status: a script that finished before any limit keeps its 0."""
+    """Only the runner's own kill overrides the status: a script that finished before any limit keeps its own."""
     vault = h.make_vault(tmp_path)
     _exits_zero_after_the_kill(monkeypatch)
-    out = h.run(vault, tmp_path, "echo done")
-    assert out.exit == 0 and out.stdout_tail.strip() == "done", out.stderr_tail
+    out = h.run(vault, tmp_path, "echo done; exit 7")
+    assert out.exit == 7 and out.stdout_tail.strip() == "done", out.stderr_tail
     assert not (out.timed_out or out.over_bytes or out.over_processes or out.over_disk_floor or out.over_memory)
     assert out.stopped is None
+
+
+@kernel
+def test_a_script_that_exits_while_a_limit_trips_keeps_its_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race the other way: the script exits by itself during the poll that finds a limit passed, before the
+    kill. Nothing the runner sent ended it, so it keeps its own status. The stop lets the script go, and the
+    runner's check before the kill sees the exit it then waits for, however long the script takes."""
+    vault = h.make_vault(tmp_path)
+    go = h.exp_dir(vault) / "go"
+    tripped: list[bool] = []
+
+    def stop() -> str:
+        go.touch()  # the script exits 7 once it sees this
+        tripped.append(True)
+        return "the deadline passed"
+
+    real_poll = subprocess.Popen.poll
+
+    def poll(self: subprocess.Popen[bytes]) -> int | None:
+        if tripped and isinstance(self.args, list) and self.args[:1] == [str(profile.SANDBOX_EXEC)]:
+            return self.wait()  # the script's own exit
+        return real_poll(self)
+
+    monkeypatch.setattr(subprocess.Popen, "poll", poll)
+    out = h.run(vault, tmp_path, "while [ ! -e go ]; do sleep 0.05; done; exit 7", should_stop=stop)
+    assert tripped and out.stopped == "the deadline passed"
+    assert out.exit == 7, out
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: reads hw.memsize with sysctl, a Mac's key")
