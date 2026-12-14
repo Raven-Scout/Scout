@@ -65,6 +65,15 @@ MUST_DENY = [
     _FEED + "case x in x) :; &>/dev/stdout sh;; esac",  # `; &>`: a redirect, not `;&`
     "printf 'cat k*/p*/n.md\\n' | case x in (esac) :;; x) sh;; esac",
     "printf 'cat k*/p*/n.md\\n' |& case x in (esac) :;; x) bash;; esac",
+    # the case's word and its `in` on lines of their own, a branch closed by `esac` or `}` with no `;;`, an empty case
+    _FEED + "case x\nin (esac) :;; x) sh;; esac",
+    _FEED + "case x\n\nin x) sh;; esac",
+    _FEED + "case x\nin\nx) sh;; esac",
+    _FEED + "case x in x) sh; esac",
+    _FEED + "case x in (esac) :;; x) sh\nesac",
+    _FEED + "case x { x) sh; }",
+    _FEED + "{ case x in esac; sh; }",
+    _FEED + "{ case x { }; sh; }",
     # ... and inside a piped loop
     _FEED + "for i in 1; do case x in (done) :;; esac; sh; done",
     _FEED + "while true; do case x in (done) :;; esac; sh; break; done",
@@ -230,6 +239,11 @@ def test_each_denied_form_really_reads_the_note_in_zsh(tmp_path: Path, command: 
         # the pipeline ends at its separator: the shell after it reads no pipe
         "echo 'cat k*/p*/n.md' | (cat >/dev/null); sh",
         "echo 'cat k*/p*/n.md' | case x in x) cat >/dev/null;; esac; sh",
+        # a pattern list broken by a line break, and a case word followed by neither `in` nor `{`: no parse
+        _FEED + "case x in x\n) sh;; esac",
+        _FEED + "case x in (x\n) sh;; esac",
+        _FEED + "case x\necho hi; sh",
+        _FEED + "case x y; sh",
     ],
 )
 def test_forms_zsh_reads_no_note_with(tmp_path: Path, command: str) -> None:
@@ -257,6 +271,18 @@ def _roles(command: str) -> tuple[list[str], list[str], list[str]]:
         ("case x in\n(esac) :;;\nx) sh;;\nesac", ["", "esac", "", "x", ""], ["esac", ":", "sh"], []),
         ("case x { (esac) :;; x) sh;; }", ["esac", "x"], ["esac", ":", "sh"], ["}"]),
         ("case x in (x) case y in (esac) :;; esac; sh;; esac", ["x", "esac"], ["x", "case y in", "esac", ":"], []),
+        # the case's word and its `in` apart (a blank line between them too), an `esac` or `}` that ends a branch
+        ("case x\nin (esac) :;; x) sh;; esac", ["esac", "x"], ["esac", ":", "sh"], []),
+        ("case x\n\nin x) sh;; esac", ["in x"], ["sh"], []),
+        ("case x in x) sh; esac", [], ["sh"], []),
+        ("case x { x) sh; }", [], ["sh"], ["}"]),
+        # an empty case, and a pattern list a line break cuts (zsh parses neither the latter nor what follows)
+        ("case x in esac", [], [], []),
+        ("case x { }", [], [], []),
+        ("case x in x\n) sh;; esac", [], [], []),
+        ("case x in (x\n) sh;; esac", ["x"], ["x"], []),
+        ("case x\necho hi", [], [], []),
+        ("case x y", [], [], []),
         # not a case: nothing is a pattern
         ("echo case x in (a) b", [], [], []),
         ("x | (sh) | y", [], [], []),
