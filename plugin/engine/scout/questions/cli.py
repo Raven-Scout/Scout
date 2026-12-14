@@ -102,11 +102,13 @@ def _put(ctx: typer.Context, qid: str, verb: str, text: str, as_json: bool, *, s
     _refuse_in_a_run(f"`questions {verb}`")
     vault = _vault(ctx)
     found = _known(vault, qid)
-    inbox.put(vault, inbox.Entry(qid, verb, _now_stamp(vault), found.file, found.reason, found.question, text))
-    changed = [_inbox_rel(vault)]
+    changed = []
     if stop:
+        # Stoplist first: if the inbox write then fails, the question stays hidden rather than answered without a row.
         state.stop(vault, found)
         changed.append(STATE_REL)
+    inbox.put(vault, inbox.Entry(qid, verb, _now_stamp(vault), found.file, found.reason, found.question, text))
+    changed.insert(0, _inbox_rel(vault))
     _changed(changed, as_json)
 
 

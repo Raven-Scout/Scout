@@ -108,7 +108,7 @@ def _scan(vault: Path, today: date | None) -> tuple[list[Found], list[MalformedF
                     heading=_heading_above(lines, m.line - 1),
                     passage=passage,
                     space=space,
-                    about=about_note or _tag_in(m.question) or _tag_in(passage),
+                    about=about_note or tag_in(m.question) or tag_in(passage),
                     due=m.due,
                     asked_at=at,
                     asked_by=by,
@@ -214,7 +214,7 @@ def _cap(text: str) -> str:
     return cut.rstrip() + "…"
 
 
-def _tag_in(text: str) -> str | None:
+def tag_in(text: str) -> str | None:
     m = _TAG_RE.search(text)
     return m.group(1) if m else None
 
@@ -263,7 +263,7 @@ def _digest_rows(vault: Path, lay: layout.Layout, today: date, open_questions: s
                 heading=DIGEST_HEADING[4:],
                 passage=_cap(item),
                 space=None,
-                about=_tag_in(question) or _tag_in(item),
+                about=tag_in(question) or tag_in(item),
                 due=None,
                 asked_at=None,
                 asked_by=None,

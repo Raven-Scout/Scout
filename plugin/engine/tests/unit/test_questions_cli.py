@@ -198,19 +198,48 @@ def test_list_orders_by_due_then_age(vault: Path) -> None:
     assert due == ["2026-12-18", "2026-12-20", None, None]
 
 
-def test_for_run_leaves_out_a_passage_the_read_gate_refuses(
+def test_for_run_leaves_out_a_question_from_a_note_the_read_gate_refuses(
     vault: Path,
     run,
     monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
 ) -> None:
+    from scout.questions import inbox
+
+    qid = _qid(vault, Q2)
+    run("dismiss", qid)
+    inbox.drop(vault, qid)  # a dismissed question written again is a reasked row
     monkeypatch.setenv("SCOUT_MODE", "briefing")
     monkeypatch.setenv("SCOUT_READER", "elsewhere")
     code, out, _ = run("list", "--json")
     assert code == 0
-    by_file = {q["file"]: q for q in json.loads(out)["questions"]}
-    assert by_file[WORK]["passage"] is not None
-    assert by_file[PRIVATE]["passage"] is None
-    assert by_file[PRIVATE]["question"] == Q2
+    doc = json.loads(out)
+    assert [q["file"] for q in doc["questions"]] == [WORK]
+    assert doc["questions"][0]["passage"] is not None
+    assert doc["counts"] == {"open": 1, "snoozed": 0, "waiting": 0}
+    assert doc["reasked"] == []
+    assert Q2 not in out and PRIVATE not in out
+    code, text, _ = run("list")
+    assert Q2 not in text and PRIVATE not in text and text.splitlines()[0] == "open 1, snoozed 0, waiting 0"
+
+
+def test_the_app_lists_the_private_question_and_its_reasked_row(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    from scout.questions import inbox
+
+    qid = _qid(vault, Q2)
+    run("dismiss", qid)
+    inbox.drop(vault, qid)
+    doc = _list(vault)
+    assert [r["file"] for r in doc["reasked"]] == [PRIVATE]
+
+
+def test_open_questions_sort_by_the_instant_not_the_string(vault: Path) -> None:
+    from scout.questions.report import _sort_key
+
+    base = {"due": None, "file": "a.md", "line": 1}
+    a = {**base, "asked_at": "2026-12-13T09:30:00+01:00"}  # 08:30Z
+    b = {**base, "asked_at": "2026-12-13T10:00:00+02:00"}  # 08:00Z: older, though its string is larger
+    assert sorted([a, b], key=_sort_key) == [b, a]
+    assert sorted([{**base, "asked_at": None}, a, {**base, "asked_at": "junk"}], key=_sort_key)[-1]["asked_at"] is None
 
 
 def test_the_app_always_gets_passages(vault: Path) -> None:

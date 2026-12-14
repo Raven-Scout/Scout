@@ -3,13 +3,13 @@
 Open questions come from :mod:`scout.questions.collect`; the snoozes and the stoplist from
 :mod:`scout.questions.state`; the owner's pending answers from :mod:`scout.questions.inbox`. An inbox entry waits
 for the next run, so while it exists it replaces the question's own state. A scheduled run (``for_run``) gets no
-passage from a note its reader may not see: the same privacy gate ``scoutctl kb read`` applies.
+question from a note its reader may not see: the same privacy gate ``scoutctl kb read`` applies.
 """
 
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,12 +37,22 @@ def _stale(asked_at: str | None, today: date) -> bool:
         return False
 
 
+def _asked_key(asked_at: str | None) -> tuple[int, Any]:
+    """Oldest first by the instant (offsets differ), the raw string when it does not parse, no time last."""
+    if not asked_at:
+        return (2, "")
+    try:
+        when = datetime.fromisoformat(asked_at)
+    except ValueError:
+        return (1, asked_at)
+    return (0, when if when.tzinfo else when.replace(tzinfo=UTC))
+
+
 def _sort_key(q: dict[str, Any]) -> tuple[Any, ...]:
     return (
         q["due"] is None,
         q["due"] or "",
-        q["asked_at"] is None,
-        q["asked_at"] or "",
+        _asked_key(q["asked_at"]),
         q["file"],
         q["line"] or 0,
     )
@@ -118,9 +128,9 @@ def _entry_row(e: inbox.Entry, today: date) -> dict[str, Any]:
         "file": e.file,
         "line": None,
         "heading": None,
-        "passage": None,
+        "passage": None,  # the marker is gone
         "space": None,
-        "about": collect._tag_in(e.question),
+        "about": collect.tag_in(e.question),
         "due": None,
         "asked_at": None,
         "asked_by": None,
@@ -132,7 +142,7 @@ def _entry_row(e: inbox.Entry, today: date) -> dict[str, Any]:
 
 
 def document(vault: Path, *, today: date, for_run: bool, reader: str | None = None) -> dict[str, Any]:
-    """The whole document for ``vault`` as of ``today``. ``for_run`` leaves out passages the run may not read."""
+    """The whole document for ``vault`` as of ``today``; ``for_run`` drops questions from notes the run may not read."""
     found = collect.collect(vault, today)
     bad = collect.malformed(vault)
     st = state.load(vault)
@@ -149,6 +159,12 @@ def document(vault: Path, *, today: date, for_run: bool, reader: str | None = No
     for e in entries.values():
         rows.setdefault(e.id, _entry_row(e, today))
 
+    if for_run:
+        # A question from a note the run's reader may not see is left out whole: its wording is as private as its text.
+        gate = _Gate(vault, reader)
+        rows = {k: r for k, r in rows.items() if gate.allows(r["file"])}
+        reasked = [r for r in reasked if gate.allows(r["file"])]
+
     for qid, row in rows.items():
         entry = entries.get(qid)
         until = st.snoozed_until(qid, today)
@@ -158,12 +174,6 @@ def document(vault: Path, *, today: date, for_run: bool, reader: str | None = No
         elif until is not None:
             row["state"] = "snoozed"
             row["snoozed_until"] = until.isoformat()
-
-    if for_run:
-        gate = _Gate(vault, reader)
-        for row in rows.values():
-            if row["passage"] is not None and not gate.allows(row["file"]):
-                row["passage"] = None
 
     open_rows = sorted((r for r in rows.values() if r["state"] == "open"), key=_sort_key)
     snoozed = sorted((r for r in rows.values() if r["state"] == "snoozed"), key=_sort_key)
