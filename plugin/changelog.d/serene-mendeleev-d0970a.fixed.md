@@ -24,7 +24,8 @@
   value option that runs nothing (`grep -r --include=*.md`, `rg --glob=*.md`) stays allowed: every word it makes
   starts with that option. An unquoted `(` in a search's or pager's own command or a loop's list is refused: a
   ksh or zsh glob group (`!(a)`, `(a|-)x`) or a zsh glob qualifier (`docs/a.md(P:--pre=bash:)`, `(:s/…/…/)`),
-  which add or rewrite words. The walk marks each word it rewrote a group in, so a quoted or escaped program
+  which add or rewrite words. The walk marks each word it rewrote a group in (a `(…)` after a reserved word or escaped separator
+  in argument position is a group, and one read as a subshell but glued to more text is refused), so a quoted or escaped program
   name (`'rg'`, `\\rg`) or a redirection (`2>&1`, `>|x`) can't hide one, and a here-document's body, another
   program's text (`python3 - <<'EOF'`) or quotes never count. `"$HOME"/…` is read like `~/…` when the command
   names HOME only to read it. A pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the

@@ -470,6 +470,71 @@ MUST_DENY = [
     "rg x docs/{a,b}.md(P:--pre=bash:) docs",
     "for f in docs/a.md(P:--pre=bash:); do rg x $f docs; done",
     'for f (docs/a.md(P:--pre=bash:)) rg x "$f" docs',
+    # review round 15: a group the rewrite reads as a subshell (after a reserved word or an escaped separator in
+    # argument position) hides no qualifier glued after it
+    "rg x then (docs/a.md)(P:--pre=bash:)",
+    "rg x do (docs/a.md)(P:--pre=bash:)",
+    "rg x in (docs/a.md)(P:--pre=bash:)",
+    "rg x if (docs/a.md)(P:--pre=bash:)",
+    "rg x \\| (docs/a.md)(P:--pre=bash:)",
+    "rg x \\; (docs/a.md)(P:--pre=bash:)",
+    "rg x \\& (docs/a.md)(P:--pre=bash:)",
+    "rg x \\) (docs/a.md)(P:--pre=bash:)",
+    "rg x \\{ (docs/a.md)(P:--pre=bash:)",
+    "rg x '' (docs/a.md)(P:--pre=bash:)",
+    "rg x (docs/a.md)(P:--pre=bash:)",
+    "rg x $(echo x) (docs/a.md)(P:--pre=bash:)",
+    'for f in docs/a.md; do rg x "$f"(P:--pre=bash:); done',
+    "for f in docs/a.md; do rg x $f(P:--pre=bash:); done",
+    "for f in docs/a.md; do rg x ${f}(P:--pre=bash:); done",
+    'for f in docs; do rg x "$f"/a.md(P:--pre=bash:); done',
+    'for f (docs/a.md) rg x "$f"(P:--pre=bash:)',
+    "rg x docs/a.md\\\n(P:--pre=bash:)",
+    "rg x then docs/a.md(P:--pre=bash:)",
+    "rg x then (docs/a.md|)(P:--pre=bash:)",
+    "rg x then (docs/a.md)",
+    "rg x then (docs)(P:--pre=bash:)",
+    "rg x do (docs)(P:--pre=bash:)",
+    "rg x in (docs)(P:--pre=bash:)",
+    "rg x if (docs)(P:--pre=bash:)",
+    "rg x \\| (docs)(P:--pre=bash:)",
+    "rg x \\; (docs)(P:--pre=bash:)",
+    "rg x \\& (docs)(P:--pre=bash:)",
+    "rg x \\) (docs)(P:--pre=bash:)",
+    "rg x \\{ (docs)(P:--pre=bash:)",
+    "rg x '' (docs)(P:--pre=bash:)",
+    "rg x (docs)(P:--pre=bash:)",
+    "rg x $(echo x) (docs)(P:--pre=bash:)",
+    'for f (docs) rg x "$f"(P:--pre=bash:)',
+    "rg x then (docs|)(P:--pre=bash:)",
+    "rg x then (docs)",
+    "rg x ! (docs)(P:--pre=bash:)",
+    "rg x time (docs)(P:--pre=bash:)",
+    "rg x else (docs)(P:--pre=bash:)",
+    "rg x \\` (docs)(P:--pre=bash:)",
+    "rg x \\( (docs)(P:--pre=bash:)",
+    "eval 'rg x docs/a.md(P:--pre=bash:)'",
+    "zsh -c 'rg x docs/a.md(P:--pre=bash:)'",
+    "zsh -fc 'rg x then (docs)(P:--pre=bash:)'",
+    "eval 'rg x then (docs)(P:--pre=bash:)'",
+    "f() { rg x then (docs)(P:--pre=bash:) }; f",
+    "echo $(rg x then (docs)(P:--pre=bash:))",
+    "cat <(rg x then (docs)(P:--pre=bash:))",
+    "true && rg x then (docs)(P:--pre=bash:)",
+    "less then (docs)(P:-Pbash:)",
+    "rg x then (docs)(+f)",
+    "rg x \\| docs(P:--pre=bash:)",
+    "rg x \\; docs/a.md(P:--pre=bash:)",
+    'for f in docs(P:--pre=bash:); do rg x "$f"; done',
+    'for f in then (docs)(P:--pre=bash:); do rg x "$f"; done',
+    'for f in \\| (docs)(P:--pre=bash:); do rg x "$f"; done',
+    'for f in a\\; (docs)(P:--pre=bash:); do rg x "$f"; done',
+    'for f (\\| (docs)(P:--pre=bash:)) rg x "$f"',
+    'for f in do"cs"(P:--pre=bash:); do rg x "$f"; done',
+    'for f in {docs,x}(P:--pre=bash:); do rg x "$f"; done',
+    'for f in ~/../docs(P:--pre=bash:); do rg x "$f"; done',
+    'for f (docs)(P:--pre=bash:) rg x "$f"',
+    "rg x $(echo x)(P:--pre=bash:) docs",
     "for f in docs/*.md; do rg x $f; done",
     "for f in docs/a.md docs/b.md; do IFS=/; rg x $f; done",
     # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
@@ -527,6 +592,20 @@ MUST_DENY = [
 def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command: str) -> None:
     reason = _denied(_run(vault, command))
     assert RUNS_FILES in reason and "runs each file as a script" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg x } (docs/a.md)(P:--pre=bash:)",
+        "rg x } (docs)(P:--pre=bash:)",
+        "for f (docs)(P:--pre=bash:) rg x docs",
+    ],
+)
+def test_a_group_read_as_a_subshell_glued_to_more_fails_closed(vault: Path, command: str) -> None:
+    # Review round 15: a `(…)` the group rewrite reads as a subshell's (after `}`, or a short-form loop's list)
+    # whose `)` is glued to more text is no subshell: the command is refused unread, whatever else it holds.
+    assert _denied(_run(vault, command))
 
 
 MUST_PASS = [
@@ -700,6 +779,16 @@ MUST_PASS = [
     # review round 14: a group or qualifier after `--`, or in another command, is no argument of the search
     "rg x -- docs/a.md(N)",
     "ls docs/*(.); rg x docs/a.md",
+    # review round 15: a subshell after a reserved word in command position, a case pattern's `(`
+    "case a in (a) rg x docs;; esac",
+    "if true; then (cd docs && rg x a.md); fi",
+    "! (rg x docs)",
+    "{ (cd docs; rg x a.md) }",
+    "x=1; (cd docs && rg x a.md) > /dev/null",
+    "for f in (a|b); do echo $f; done",
+    "(cd docs) && rg x docs",
+    "echo $( (cd docs; ls) )",
+    "for k v (a b c d) echo $k $v",
     "rg -n TODO ~/repo/src",
     'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
     'rg --regexp="$P" docs',

@@ -1998,7 +1998,9 @@ def _zsh_groups(command: str) -> str:
     rewrite (nested, quoted or with a substitution inside) marks the command unparsed."""
     if "(" not in command:
         return command
-    masked = _mask_quoted(command)
+    # An escaped character masked too (review of #1036, round 15): `\(` is a literal paren (`find . \( -name a \)`),
+    # and `\|`, `\;` or `\)` before a group is an argument's text, never a separator.
+    masked = re.sub(r"\\.", "\0\0", _mask_quoted(command), flags=re.S)
     out: list[str] = []
     at = 0
     rewritten: list[int] = []  # where each group's rewrite ends in the result
@@ -2007,22 +2009,29 @@ def _zsh_groups(command: str) -> str:
         if i < at:
             continue
         before = masked[:i]
-        if before.endswith("\\"):
-            continue  # `\(`: a literal paren (`find . \( -name a -o -name b \)`)
         # Glued to a word (`kn(o|)w`, `${x}(…)`, `{,}(…)`, `(a|b)(c|d)`); only `$(`, `<(`, `>(`, `=(` and `((` aren't.
         glued = (bool(out) and i == at) or (bool(before) and before[-1] not in " \t\n;&|(<>=$`")
         if not glued:
             word = before.rstrip(" \t")
-            if not word or len(word) == len(before) or word[-1] in "\n;&|({`)":
-                continue  # command position: a subshell (`x; (cd y)`), or `((`
-            last = re.split(r"[\s;&|(){}]", word)[-1]
-            if last in _RESERVED or word.split()[-1] == "}":
-                continue  # `then (cd x; ls)`, `if ((n > 1))`, `{ …; } (…)`: a subshell or arithmetic
+            if not word or len(word) == len(before) or word[-1] in "\n;&|({`)" or _reserved_before(word):
+                # Command position: a subshell (`x; (cd y)`, `then (cd x; ls)`), `((`, or `{ …; } (…)`. Its `)`
+                # must end a word: one glued to more (`then (docs)(P:--pre=bash:)` in argument position, misread)
+                # fails closed.
+                end = _closing(masked, i)
+                substitution = before[-1:] in ("$", "<", ">", "=", "`")  # `$(…)x`, `<(…)`: a word goes on after one
+                if not substitution and masked[end : end + 1] not in ("", *" \t\n;&|)<>}"):
+                    _STATE["unparsed"] = True
+                    return command
+                continue
             # anything else is an argument, a redirect's target too (`cat < (kn*|x)-base/a.md`)
         close = masked.find(")", i + 1)
         if not glued and close > 0 and _opens_word_list(before) and not re.search(r"[(|]", masked[i + 1 : close]):
             # A short-form loop's word list (`foreach x (a b) cmd; end`, `for i (1 2) cmd`): its words as `in`'s,
-            # and a line break where the list ends, so the command after it is a command of its own.
+            # and a line break where the list ends, so the command after it is a command of its own. Its `)` must
+            # end a word (`for f (docs)(P:--pre=bash:) …` fails closed).
+            if masked[close + 1 : close + 2] not in ("", *" \t\n;&|"):
+                _STATE["unparsed"] = True
+                return command
             out += [command[at:i], "in ", command[i + 1 : close], "\n"]
             at = close + 1
             continue
@@ -2061,8 +2070,28 @@ def _mark_paren_words(text: str, ends: list[int]) -> None:
             start -= 1
         while end < len(masked) and masked[end] not in _WORD_ENDS:
             end += 1
+        if masked[start - 1 : start] in ("(", ")") or masked[end : end + 1] == "(":
+            # glued to a paren the rewrite left (a group it read as a subshell's): the word is longer than this
+            _STATE["unparsed"] = True
+            return
         word = raw_read._unquoted(text[start:end])
         _STATE["paren_words"].update([word, *(raw_read.brace_expand(word) or [])])
+
+
+def _reserved_before(word: str) -> bool:
+    """Whether ``word`` (masked text before a `(`, blanks after it stripped) ends with a reserved word in command
+    position, after which a `(` opens a subshell: one at the start, after a separator or after another such word
+    (`then (cd x)`, `! time (cd x)`), never after an argument (`rg x then (docs)`); `in` only after `case WORD`
+    (a pattern's optional `(`). Or with a group's closing `}` (`{ …; } (…)`)."""
+    last = re.split(r"[\s;&|(){}]", word)[-1]
+    prev = word[: len(word) - len(last)].rstrip(" \t")
+    if last == "" and word.endswith("}"):
+        return True
+    if last == "in":
+        return re.search(r"(?:^|[\s;&|(){}])case\s+[^\s;&|(){}]+$", prev) is not None
+    if last not in _RESERVED:
+        return False
+    return not prev or prev[-1] in "\n;&|({)}`" or _reserved_before(prev)
 
 
 # What ends a word for :func:`_mark_paren_words`.
@@ -10176,7 +10205,7 @@ _CASE_LEAD = frozenset({"!", "{", "then", "do", "else", "elif", "if", "while", "
 # A short-form loop's opening, up to its word list's `(` (`for i (…)`, `foreach x (…)`, `select s (…)`), as the
 # command's own first words: matched against the text since the last separator.
 _WORD_LIST_OPENER = re.compile(
-    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+[A-Za-z_]\w*)+\s*"
+    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+(?!in(?![\w]))[A-Za-z_]\w*)+\s*"
 )
 
 
