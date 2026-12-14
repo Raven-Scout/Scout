@@ -136,3 +136,15 @@ def test_an_action_item_tag_inside_the_question_parses_whole() -> None:
     found, bad = markers.find("x [needs:keep-or-drop: Is [#RENEW] still wanted?]")
     assert bad == []
     assert found[0].question == "Is [#RENEW] still wanted?"
+
+
+def test_a_newline_after_the_colon_is_not_a_question() -> None:
+    found, bad = markers.find("[needs:in-person:\nWho owns it?]")
+    assert found == [] and len(bad) == 1
+
+
+def test_a_malformed_span_ends_at_the_next_marker_on_the_line() -> None:
+    line = "[needs:bogus: nope [needs:go-ahead: Should Scout draft the reply?]"
+    found, bad = markers.find(line)
+    assert [m.reason for m in found] == ["go-ahead"]
+    assert [b.text for b in bad] == ["[needs:bogus: nope "]

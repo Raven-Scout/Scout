@@ -85,7 +85,7 @@ class Malformed:
 
 _OPEN = "[needs:"
 _MARKER_RE = re.compile(
-    r"\[needs:(" + "|".join(re.escape(r) for r in MARKER_REASONS) + r")(?: by (\d{4}-\d\d-\d\d))?:\s*"
+    r"\[needs:(" + "|".join(re.escape(r) for r in MARKER_REASONS) + r")(?: by (\d{4}-\d\d-\d\d))?:[ \t]*"
     r"((?:[^\[\]|\n]|\[\[[^\[\]\n]*\]\]|\[#[A-Za-z0-9]{2,12}\])+)\]"
 )
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -140,7 +140,8 @@ def find(text: str) -> tuple[list[Marker], list[Malformed]]:
             continue
         eol = masked.find("\n", at)
         eol = len(masked) if eol == -1 else eol
-        end = m.end() if m else eol
+        nxt = masked.find(_OPEN, at + len(_OPEN), eol)  # a later marker on this line is not part of this one
+        end = m.end() if m else (eol if nxt == -1 else nxt)
         bad.append(Malformed(line, text[at:end][:_MALFORMED_CAP]))
         pos = max(end, at + len(_OPEN))
     return found, bad

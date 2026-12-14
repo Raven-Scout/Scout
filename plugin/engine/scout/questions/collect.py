@@ -1,12 +1,11 @@
 """Collect the open questions of a vault: ``[needs:...]`` markers in notes and today's "Your Input Needed" rows.
 
 Read-only except for the ask cache (``.scout-cache/questions-asked.json``). Which commit added a marker, and so when
-and by which run it was asked, comes from one ``git log -S`` per marker, cached by question id and the file's blob.
+and by which run it was asked, comes from one ``git log -S`` per marker, cached by question id.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -90,14 +89,13 @@ def _scan(vault: Path, today: date | None) -> tuple[list[Found], list[MalformedF
         is_context = rel.startswith(lay["context_notes_dir"] + "/")
         space = _space_of(rel, lay, spaces) if not is_context else _frontmatter_space(text)
         about_note = Path(rel).stem if is_context else None
-        blob = _blob_id(data)
         for m in ms:
             qid = markers.question_id(rel, m.question)
             if qid in seen_ids:
                 continue
             seen_ids.add(qid)
             passage = _passage(lines, m.line - 1)
-            at, by = asked.lookup(qid, blob, rel, text[m.start : m.end])
+            at, by = asked.lookup(qid, rel, text[m.start : m.end])
             found.append(
                 Found(
                     id=qid,
@@ -136,7 +134,7 @@ def _files(vault: Path, lay: layout.Layout) -> Iterator[str]:
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(vault).as_posix()
-            if rel in seen or rel.startswith(lay["brain_dir"] + "/"):
+            if rel in seen or rel.startswith(lay["brain_dir"] + "/") or "archive" in path.relative_to(vault).parts[:-1]:
                 continue
             seen.add(rel)
             yield rel
@@ -160,11 +158,6 @@ def _frontmatter_space(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _blob_id(data: bytes) -> str:
-    """The git blob id of ``data``, computed here so a cache check runs no git."""
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # git's own object id
-
-
 def _heading_above(lines: list[str], idx: int) -> str | None:
     fenced = False
     heading: str | None = None
@@ -182,6 +175,11 @@ def _is_boundary(raw: str) -> bool:
     return not s or bool(_HEADING_RE.match(raw)) or bool(_BULLET_RE.match(raw)) or s.startswith("|")
 
 
+def _is_hard_boundary(raw: str) -> bool:
+    s = raw.strip()
+    return not s or bool(_HEADING_RE.match(raw)) or s.startswith("|")
+
+
 def _passage(lines: list[str], idx: int) -> str:
     """The table row, bullet or paragraph holding line ``idx`` with every marker cut out, capped."""
     raw = lines[idx]
@@ -197,12 +195,13 @@ def _passage(lines: list[str], idx: int) -> str:
         body = " ".join(block)
     else:
         start = idx
-        while start > 0 and not _is_boundary(lines[start - 1]):
+        # An indented continuation of a bullet takes the bullet's own line too.
+        while start > 0 and not _BULLET_RE.match(lines[start]) and not _is_hard_boundary(lines[start - 1]):
             start -= 1
         end = idx + 1
         while end < len(lines) and not _is_boundary(lines[end]):
             end += 1
-        body = " ".join(lines[start:end])
+        body = " ".join([_BULLET_RE.sub("", lines[start], count=1), *lines[start + 1 : end]])
     return _cap(" ".join(_MARKER_ANY_RE.sub("", body).split()))
 
 
@@ -299,8 +298,8 @@ def _git_log_search(vault: Path, file: str, text: str) -> list[tuple[str, str]]:
 
 
 class _AskedCache:
-    """Who asked and when, by question id and the file's blob. A hit is cached; a miss is searched again, because
-    committing a marker does not change the file's blob."""
+    """Who asked and when, by question id. The oldest commit that added a marker never changes, so a hit is trusted
+    whatever the file holds now; a miss (not committed yet) is searched again on the next collect."""
 
     def __init__(self, vault: Path) -> None:
         self.vault = vault
@@ -315,11 +314,11 @@ class _AskedCache:
         except (OSError, ValueError):
             pass
 
-    def lookup(self, qid: str, blob: str, rel: str, marker_text: str) -> tuple[str | None, str | None]:
+    def lookup(self, qid: str, rel: str, marker_text: str) -> tuple[str | None, str | None]:
         if not self.has_git:
             return None, None
         hit = self.entries.get(qid)
-        if hit and hit.get("blob") == blob:
+        if hit:
             return hit.get("asked_at"), hit.get("asked_by")
         hits = _git_log_search(self.vault, rel, marker_text)
         if not hits:
@@ -327,7 +326,7 @@ class _AskedCache:
         when, subject = hits[-1]  # the oldest commit that touched the marker
         m = _ASKER_RE.match(subject)
         by = m.group(1) if m else None
-        self.entries[qid] = {"blob": blob, "asked_at": when, "asked_by": by}
+        self.entries[qid] = {"asked_at": when, "asked_by": by}
         self.dirty = True
         return when, by
 

@@ -241,18 +241,40 @@ def test_asked_at_and_by_come_from_the_commit_and_are_cached(vault: Path, monkey
     assert [file for file, _ in searches] == ["knowledge-base/work/projects/new.md"]
 
 
-def test_an_edited_file_searches_again(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_edited_file_does_not_search_a_cached_marker_again(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _git(vault, "init", "-q")
     _write(vault, PROJECT, f"x [needs:ambiguous-record: {Q1}]\n")
     _git(vault, "add", "-A")
     _git(vault, "commit", "-qm", "dreaming [03:00]: seed", when="2026-12-11T03:00:00+01:00")
     assert collect.collect(vault, today=TODAY)[0].asked_by == "dreaming"
-    _write(vault, PROJECT, f"y [needs:ambiguous-record: {Q1}]\nmore\n")
+    _write(
+        vault,
+        PROJECT,
+        f"y [needs:ambiguous-record: {Q1}]\nmore\n\nz [needs:head-only: What did Alex intend by this?]\n",
+    )
     calls: list[str] = []
     real = collect._git_log_search
-    monkeypatch.setattr(collect, "_git_log_search", lambda v, f, t: calls.append(f) or real(v, f, t))
-    collect.collect(vault, today=TODAY)
-    assert calls == [PROJECT]
+    monkeypatch.setattr(collect, "_git_log_search", lambda v, f, t: calls.append(t) or real(v, f, t))
+    got = {f.reason: f for f in collect.collect(vault, today=TODAY)}
+    assert got["ambiguous-record"].asked_by == "dreaming"
+    assert calls == ["[needs:head-only: What did Alex intend by this?]"]
+
+
+def test_a_marker_on_a_bullet_continuation_line_takes_the_whole_bullet(vault: Path) -> None:
+    _write(
+        vault,
+        PROJECT,
+        "## People\n\n- Priya owns billing.\n- Sam owns renewals since March\n"
+        "  and Alex backs him up. [needs:head-only: Is Sam still on renewals after Q1?]\n- Next.\n",
+    )
+    (f,) = collect.collect(vault, today=TODAY)
+    assert f.passage == "Sam owns renewals since March and Alex backs him up."
+
+
+def test_markers_under_any_archive_folder_are_not_collected(vault: Path) -> None:
+    _write(vault, "knowledge-base/work/projects/x/archive/old.md", f"x [needs:in-person: {Q1}]\n")
+    _write(vault, "knowledge-base/work/projects/x/live.md", f"x [needs:in-person: {Q1}]\n")
+    assert [f.file for f in collect.collect(vault, today=TODAY)] == ["knowledge-base/work/projects/x/live.md"]
 
 
 def test_a_tag_in_the_question_wins_over_one_in_the_passage(vault: Path) -> None:
