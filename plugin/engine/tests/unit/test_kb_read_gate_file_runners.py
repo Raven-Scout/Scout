@@ -339,7 +339,6 @@ MUST_DENY = [
     "X='-n -i'; rg $X x docs",
     "X='-n -i'; for f in a b; do rg $X x docs; done",
     'OLDIFS=$IFS; IFS=,; X=docs; IFS=$OLDIFS; rg x "$X"',
-    'rg x "$HOME/docs"',
     "for f in docs/a.md --pre=bash; do rg x $f; done",
     "rg x {-}",
     'X=docs/a.md; declare -r X; rg x "$X"',
@@ -401,6 +400,28 @@ MUST_DENY = [
     "rg x \\\n !(a) docs",
     "diff <(rg x !(a) docs) a",
     "sudo rg x !(a) docs",
+    # review round 12: a zsh glob qualifier adds or rewrites words; any unquoted `(` is refused
+    "rg x docs/a.md(P:--pre=bash:) docs",
+    "rg x docs/a.md(:t:s/a.md/--pre=bash/) docs",
+    "rg x ./docs/a.md(:t:s/a.md/--pre=bash/) docs",
+    "rg x docs/*.md(:t:s/a.md/--pre=bash/) docs",
+    "rg x docs/a.md(N:t:s/a.md/--pre=bash/) -- docs",
+    "f() { reply=(--pre=bash) }; rg x docs/a.md(+f) docs",
+    "rg x ~/docs(P:--pre=bash:) docs",
+    'for f in docs/*.md(P:--pre=bash:); do rg x "$f" docs; done',
+    "rg -e x(P:--pre=bash:) docs",
+    "rg x docs/*(.)",  # even a harmless qualifier: runs don't write them
+    # zsh syntax the literal scan doesn't split refuses all trust
+    'X=docs; repeat 1 do read X < docs/a.md; done; rg x "$X" docs',
+    'X=docs; repeat 1 do . docs/envfile; done; rg --no-config x "$X" docs',
+    'X=docs; if [[ -n 1 ]] { read X < docs/a.md }; rg x "$X" docs',
+    'X=docs; { read X < docs/a.md } always { true }; rg x "$X" docs',
+    'X=docs; while false { read X }; rg x "$X" docs',
+    'X=docs; foreach y (a) read X; end; rg x "$X" docs',
+    # a name the shell manages is never trusted
+    "BASH_COMMAND=docs; rg -e 'a --pre=bash b' $BASH_COMMAND docs",
+    'RANDOM=docs; rg x "$RANDOM"',
+    'PATH=docs; path=--pre=bash; rg x "$PATH"',
     "for f in docs/*.md; do rg x $f; done",
     "for f in docs/a.md docs/b.md; do IFS=/; rg x $f; done",
     # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
@@ -428,7 +449,8 @@ MUST_DENY = [
     "PWD=--pre=bash; rg ~+ x docs",
     "hash -d p=--pre=bash; rg ~p x docs",
     "rg ~[x] x docs",
-    'echo "$HOME"; rg x ~/docs',  # HOME named: `~/` is then anything (main refuses setting HOME itself)
+    "echo ${HOME:s/a/b/}; rg x ~/docs",  # HOME named but to read it: `~/` is then anything
+    'rg x "$HOME[1]"/docs',  # zsh's subscript: a character of it
     'rg x "$@"',
     'rg x "${a[@]}"',
     'rg x "$a[@]"',
@@ -614,6 +636,12 @@ MUST_PASS = [
     "python3 -c 'f (a)'; rg x docs",
     "ls !(a); rg x docs",
     "cd docs; for f in a.md b.md; do grep -e '^status: *(open|done)' $f; done",
+    # review round 12: `"$HOME"` read like `~` when nothing else names HOME; a closer may be an argument
+    'rg x "$HOME/docs"',
+    'grep -n x "$HOME"/Vault/k*/a.md',
+    'grep -n x "${HOME}/Vault/docs/a.md"',
+    'echo "$HOME"; rg x ~/docs',
+    'F=docs/a.md; grep -c done "$F"',
     "rg -n TODO ~/repo/src",
     'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
     'rg --regexp="$P" docs',
@@ -623,7 +651,6 @@ MUST_PASS = [
     "rg 'x|y' docs",
     'rg "~x" docs',
     "rg -g '*.md' x docs",
-    "rg x docs/*(.)",
     'rg x "!(a)" docs',
     "(cd docs && rg x a.md)",
     "if (true); then rg x docs; fi",
@@ -709,6 +736,7 @@ def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest
         ("`x`", False),
         ("-{P,x}bash", False),
         ("{--pre=bash,x}", False),
+        ("docs/a.md(P:--pre=bash:)", False),  # a zsh glob qualifier
     ],
 )
 def test_a_word_is_plain_only_when_nothing_it_makes_can_start_as_an_option(skeleton: str, plain: bool) -> None:
@@ -785,6 +813,9 @@ def test_a_segment_whose_readings_split_apart_maps_no_word(monkeypatch: pytest.M
         ("X=docs; x=X; : ${(P)x}",),
         ("X=docs; case a in a) :;; esac",),  # nesting that doesn't balance
         ("X=docs; done",),
+        ("X=docs; repeat 1 do read X; done",),  # zsh syntax the scan doesn't split
+        ("X=docs; { read X } always { :; }",),
+        ("X=docs; if [[ -n 1 ]] { read X }",),
         (),
     ],
 )
