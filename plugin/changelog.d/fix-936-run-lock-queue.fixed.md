@@ -23,8 +23,8 @@
     `queued_run_id`. The runner's call to `run-queue add` is a `queue` step in `run-events.jsonl`.
   - The tick starts one queued run per tick: replies first, then the schedule's order. A `queued` row with no
     queue entry behind it counts as `skipped_lock` for the slot's re-offer.
-  - Run health's lock warning (`lock.skips`) counts `queued` rows as well as `skipped_lock`, one count per run: a
-    queued run that expired leaves both rows, with one run id.
+  - Run health's lock warning (`lock.skips`) counts `queued` rows as well as `skipped_lock`, one count per run: the
+    rows of one lost run (queued, queued again, expired) all name when it first asked for the lock.
   - `scoutctl run-queue list` shows the queue, and `scoutctl schedule tick --explain` lists it.
   - The queue file and its lock are protected from runs and kept out of git (`templates/.gitignore.tmpl`).
     `run-queue add` refuses a caller that is part of the run holding the lock.

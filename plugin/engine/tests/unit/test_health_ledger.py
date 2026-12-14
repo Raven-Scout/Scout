@@ -311,18 +311,31 @@ def test_queued_runs_count_toward_the_lock_warning(tmp_path):
     assert report.findings[0].summary.startswith("3 runs waited out the vault lock")
 
 
-def test_a_queued_run_that_expired_counts_once_toward_the_lock_warning(tmp_path):
-    """One lost run leaves a `queued` row and, when it expires, a `skipped_lock` row with the same run id."""
+def _lost(asked: datetime, finished: datetime, outcome: str, *, queued_since: datetime | None = None) -> dict:
+    """A lost wait's ledger row as the runner (or the queue, for an expired run) writes it."""
+    row = _row(finished, outcome=outcome)
+    row["started_at"] = int(asked.timestamp())
+    if queued_since is not None:
+        row["queued_since"] = int(queued_since.timestamp())
+    return row
+
+
+def test_one_lost_run_counts_once_toward_the_lock_warning(tmp_path):
+    """A queued run leaves a `queued` row (started when it asked for the lock). If the queue starts it and it loses
+    the lock again, a second `queued` row under a new run id says `queued_since`; when it expires, a `skipped_lock`
+    row does too. All of them are one run."""
     v = _vault(tmp_path)
+    first, second = NOW - timedelta(hours=6), NOW - timedelta(hours=5)
     rows = [
-        _row(NOW - timedelta(hours=5), outcome="queued", run_id="run-aaaa-0001"),
-        _row(NOW - timedelta(hours=3), outcome="skipped_lock", run_id="run-aaaa-0001"),
-        _row(NOW - timedelta(hours=2), outcome="queued", run_id="run-bbbb-0002"),
-        _row(NOW - timedelta(hours=1), outcome="skipped_lock", run_id="run-bbbb-0002"),
+        _lost(first, first + timedelta(minutes=30), "queued"),
+        _lost(first + timedelta(hours=1), first + timedelta(hours=1, minutes=30), "queued", queued_since=first),
+        _lost(first, first + timedelta(hours=2), "skipped_lock", queued_since=first),
+        _lost(second, second + timedelta(minutes=30), "queued"),
+        _lost(second, second + timedelta(hours=2), "skipped_lock", queued_since=second),
     ]
     _ledger(v, rows)
-    assert health.evaluate(v, now=NOW).severity == "green"  # two runs, not four
-    _ledger(v, [*rows, _row(NOW - timedelta(minutes=30), outcome="skipped_lock")])  # an older runner's row: no id
+    assert health.evaluate(v, now=NOW).severity == "green"  # two runs, not five
+    _ledger(v, [*rows, _lost(NOW - timedelta(hours=1), NOW - timedelta(minutes=30), "skipped_lock")])
     report = health.evaluate(v, now=NOW)
     assert _ids(report) == {"lock.skips": "yellow"}
     assert report.findings[0].summary.startswith("3 runs waited out the vault lock")

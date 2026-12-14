@@ -157,3 +157,19 @@ def test_unreadable_logs_and_rows_are_passed_over(vault, live_pid):
         f.write(json.dumps({"kind": "slot.fired", "ts": "2026-12-09T14:59:00Z", "payload": {}}) + "\n")
     with patch("scout.run_state._process_command", return_value="/bin/bash run-scout.sh"):
         assert run_state.run_state(vault, now=NOW).starting == "morning-briefing"
+
+
+def test_other_events_say_nothing_about_a_start(vault, live_pid):
+    _spawned(vault, live_pid, kind="slot.skipped")
+    assert run_state.run_state(vault, now=NOW).starting is None
+
+
+def test_a_runner_that_exits_while_ps_looks_is_not_starting(vault, live_pid):
+    _spawned(vault, live_pid)
+    with (
+        patch("scout.run_state._process_command", return_value=None),
+        patch("scout.scripts.bootstrap_lock._pid_alive", side_effect=[True, False]),
+    ):
+        assert run_state.starting_run(vault / ".scout-logs", NOW) is None
+    with patch("scout.run_state._process_command", return_value=None):  # ps can't say, the PID is alive: counted
+        assert run_state.starting_run(vault / ".scout-logs", NOW) == "morning-briefing"

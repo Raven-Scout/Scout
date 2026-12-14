@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import os
 import time
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -329,7 +330,8 @@ def test_cli_add_queues_the_run_and_exits_with_the_queue_code(vault, monkeypatch
 
     from scout.cli import app
 
-    monkeypatch.setattr(run_queue, "_ancestors", lambda pid: {pid})
+    # The vault's lock is free, so add never asks who the caller descends from: no process table is read.
+    assert not (vault / ".scout-logs" / ".scout-session.lock").exists()
     monkeypatch.setenv("SCOUT_RUN_ID", "first-run-0001")
     for name in ("SCOUT_FORCE_MODE", "SCOUT_TRIGGER", "SCOUT_TRIGGER_ID", "SCOUT_QUEUED_SINCE", "SCOUT_REDUNDANT_WAIT"):
         monkeypatch.delenv(name, raising=False)
@@ -379,6 +381,44 @@ def test_explain_lists_the_queued_runs(vault, monkeypatch):
     (line,) = [line for line in text.splitlines() if line.startswith("Queued:")]
     assert line.startswith("Queued: a dreaming run (dreaming-manual) that lost its wait for the lock, asked for at ")
     assert "it starts on a tick once no run is going, until " in line
+
+
+def test_ancestry_follows_parents_and_passes_over_lines_it_cannot_read():
+    table = "  4242   300\n garbage line\n   300     1\n pid ppid\n"
+    with patch("scout.run_queue.subprocess.run", return_value=SimpleNamespace(stdout=table)):
+        assert run_queue._ancestors(4242) == {4242, 300}
+
+
+def test_a_run_another_drain_took_meanwhile_is_not_started_twice(vault):
+    _add(vault)
+
+    def busy() -> bool:  # another tick's drain picks it while this one asks whether a run is going
+        (vault / ".scout-state" / "run-queue.json").write_text('{"version": 1, "entries": {}}', encoding="utf-8")
+        return False
+
+    spawned: list[run_queue.Entry] = []
+    got = run_queue.drain(
+        vault,
+        now=NOW,
+        busy=busy,
+        spawn=lambda e: spawned.append(e) or 1,
+        outcomes=list,
+        schedule=WITH_REVIEW,
+    )
+    assert spawned == [] and got.started is None and got.waiting == []
+
+
+def test_a_row_for_a_run_with_no_log_or_id_is_still_written(vault):
+    writer = vault / "scripts" / "run-outcome.sh"
+    writer.parent.mkdir()
+    writer.write_text("#!/bin/bash\n", encoding="utf-8")
+    writer.chmod(0o755)
+    _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond")
+    entry = run_queue.Entry(**{**asdict(_one(vault, "respond")), "log": "", "run_id": ""})
+    with patch("scout.run_queue.subprocess.Popen") as popen:
+        run_queue.record_row(vault, entry, "skipped_lock", "it expired")
+    assert popen.call_args.args[0][-2:] == ["", "skipped_lock"]
+    assert "SCOUT_RUN_ID" not in popen.call_args.kwargs["env"]
 
 
 def test_ancestry_is_just_the_caller_when_ps_cannot_run():
