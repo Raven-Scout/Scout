@@ -364,7 +364,8 @@ def test_glued_groups_are_written_apart(command: str, written: str) -> None:
         ("then printf a |& ( sh ) <<< b", "then printf '%s' ab'\n' |& ( sh ) <<< b"),  # glued, as zsh reads it
         ("echo ':' 2>&1 | { sh; } <<< x", "printf '%s' ':\n'x'\n' | { sh; } <<< x"),
         ("{ sh; } > >(cat -u) <<< x", "printf '%s\\n' x | { sh; } > >(cat -u) <<< x"),
-        ("{ sh; } < <(true ) <<< x", "printf '%s\\n' x | { sh; } < <(true ) <<< x"),
+        # a process substitution on stdin too: one group writes both (test_kb_read_gate_procsub_compound_feeds)
+        ("{ sh; } < <(true ) <<< x", "{ true ; printf '%s\\n' x; } | { sh; } < <(true ) <<< x"),
         ("function () { sh; } <<< x", "printf '%s\\n' x | function () { sh; } <<< x"),
         ("function { sh; } <<< x", "printf '%s\\n' x | function { sh; } <<< x"),
         ("function -T { sh; } <<< x", "printf '%s\\n' x | function -T { sh; } <<< x"),
