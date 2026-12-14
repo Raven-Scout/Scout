@@ -1888,6 +1888,104 @@ def _zsh_numbers(command: str) -> str:
     return "".join([*out, command[at:]])
 
 
+# zsh's `repeat N` (:func:`_zsh_repeats`), and the words after which a command may start (`then repeat …`, `! repeat
+# …`, `time repeat …`). Not `in` (`for w in repeat 1 x` is a list of words) nor `function` (`function repeat` names a
+# function).
+_REPEAT_WORD = re.compile(r"(?<![^\s;&|(){}`])repeat(?=[ \t])")
+_BEFORE_COMMAND = (_RESERVED - {"in", "function"}) | {"nocorrect", "always"}
+
+
+def _at_command(masked: str, end: int, inserted: set[int]) -> bool:
+    """Whether a command may start at ``end`` in ``masked`` (quoted text blanked). It fails toward yes: anywhere a
+    command may start, after an operator, a line break, a `(`, a `{`, a `)` or `}` (a subshell's, a group's, an
+    arithmetic command's, a case pattern's: `if (( 1 )) then`, `() { …; }`), a separator :func:`_zsh_repeats` put
+    after a count (``inserted``) or a word of :data:`_BEFORE_COMMAND`. Only the shapes that surely end an argument
+    say no: the `)` of a `$(…)`, `$((…))` or process substitution or of a glob glued to a word, the `}` of a
+    `${…}` or a brace list, a closing backquote, and any other word (`echo repeat 1 x`, `echo $(true) repeat 1 x`)."""
+    before = masked[:end].rstrip(" \t")
+    if not before or len(before) in inserted:
+        return True
+    last = before[-1]
+    if last == "`":
+        return len(re.findall(r"(?<!\\)`", before)) % 2 == 1  # the backquote that opens a command
+    if last == ")":
+        return not _ends_argument(masked, len(before) - 1, "(", ")", "$<>=")
+    if last == "}":
+        return not _ends_argument(masked, len(before) - 1, "{", "}", "$")
+    if last in ";&|\n({":
+        return not before.endswith("${")
+    return re.split(r"[\s;&|(){}`]", before)[-1] in _BEFORE_COMMAND
+
+
+def _ends_argument(masked: str, k: int, opener: str, closer: str, marks: str) -> bool:
+    """Whether the ``closer`` at ``k`` in ``masked`` surely ends an argument, not a command: its ``opener`` is glued
+    to a word or to one of ``marks`` (`$(…)`, `<(…)`, `a=(…)`, `x(a|b)`, `${…}`), or, for a `}`, it closes a brace
+    list (`{a,b}`, `{1..3}`). A `)` inside a substitution that ends a case pattern (`$(case x in x) …`) doesn't, and
+    when the gate can't tell (`(case x in x) …`: a subshell's `(` or the pattern's), it doesn't either. Nor does an
+    empty `()`, a function definition's (`f() repeat 1 sh`)."""
+    depth, j = 0, k - 1
+    while j >= 0:
+        if masked[j] == closer:
+            depth += 1
+        elif masked[j] == opener:
+            if depth == 0:
+                break
+            depth -= 1
+        j -= 1
+    if j < 0:
+        return False  # a case pattern's `x)`, or a closer the gate can't pair
+    inner = masked[j + 1 : k]
+    if opener == "(" and not inner.strip():
+        return False  # `f()`, `f ()`: a function definition, whose body follows (zsh defines one even in `echo x()`)
+    if len(re.findall(r"(?<![\w-])case(?![\w-])", inner)) > len(re.findall(r"(?<![\w-])esac(?![\w-])", inner)):
+        return False  # `$(case x in x) …`: the pattern's `)`, inside the substitution
+    glued = j > 0 and (masked[j - 1] in marks or masked[j - 1].isalnum() or masked[j - 1] in "_./~*?-")
+    if glued:
+        return True
+    return opener == "{" and re.fullmatch(r"[^\s;&|(){}`]*(?:,|\.\.)[^\s;&|(){}`]*", inner) is not None
+
+
+def _zsh_repeats(command: str) -> str:
+    """``command`` with each zsh ``repeat N`` followed by a separator: ``repeat N do sh; done`` is read as ``repeat
+    N; do sh; done``, ``repeat N { sh; }`` as ``repeat N; { sh; }`` and ``repeat N sh`` as ``repeat N; sh`` (all
+    the same to zsh, whose parser skips separators after the count). The body's first command is then a segment of
+    its own, a loop body's like ``while true; do sh``'s, so it reads what is piped into the loop (``printf 'cat x' |
+    repeat 1 do sh; done`` runs ``cat x``). The count stays where it is, judged as before."""
+    if "repeat" not in command:
+        return command
+    masked = _mask_quoted(command)
+    out: list[str] = []
+    at = 0
+    inserted: set[int] = set()  # where a `;` went after a count (`repeat 1 repeat 2 x`: the second is a body's)
+    for m in _REPEAT_WORD.finditer(masked):
+        if m.start() < at:
+            continue  # inside a count already passed
+        if not _at_command(masked, m.start(), inserted):
+            continue  # an argument (`echo repeat 1 x`, `for w in repeat 1 x`, `echo $(true) repeat 1 x`)
+        i = m.end()
+        while i < len(masked) and masked[i] in " \t":
+            i += 1
+        start = i
+        while i < len(masked) and masked[i] not in " \t\n;&|<>)":  # the count: one word, `$((n))` and `${n}` whole
+            if masked.startswith(("$(", "${"), i):
+                i = _closing(masked, i + 1)
+            elif masked[i] == "`":
+                close = masked.find("`", i + 1)
+                i = len(masked) if close < 0 else close + 1
+            elif masked[i] == "\\":
+                i += 2
+            else:
+                i += 1
+        i = min(i, len(masked))
+        rest = masked[i:].lstrip(" \t")
+        if i == start or not rest or rest[0] in ";&|<>)\n":
+            continue  # no count, or a separator (or the end) after it already
+        out += [command[at:i], ";"]
+        at = i
+        inserted.add(i)
+    return "".join([*out, command[at:]])
+
+
 _KSH_OPERATORS = ("@", "!", "+", "*", "?")
 
 
@@ -12961,6 +13059,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     if grouped != command:
         _STATE["texts"].append(grouped)
         command = grouped
+    # Then each `repeat N` with a separator after its count, so its body reads the loop's input (`repeat 1 {sh}`
+    # and a fed `repeat 1 do sh; done <<< …` are groups and pipes by now).
+    command = _zsh_repeats(command)
     _scan_functions(command)
     if _KB_READ is not None:
         command = _zsh_groups(_zsh_numbers(command))
