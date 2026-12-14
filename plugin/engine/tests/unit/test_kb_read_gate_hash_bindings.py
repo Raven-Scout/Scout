@@ -89,6 +89,39 @@ BINDINGS = [
     'alias "$v"; eval x',
     ": ${(AA)=aliases::=x sh}; eval 'x docs/a.md'",
 ]
+# Review of #1074, round 2: a table assignment whose flags carry no `=` (`${(AA)commands::=…}`, which the walk reads
+# as `${AAcommands::=…`), and bash's tables, BASH_CMDS for commands and BASH_ALIASES for aliases (bash 4 on).
+ROUND_2 = [
+    "a=(s /usr/bin/sqlite3); : ${(AA)commands::=$a}; echo '.shell touch RAN' | s :memory:",
+    ": ${(AA)commands::=${=:-s /usr/bin/sqlite3}}; echo '.shell touch RAN' | s :memory:",
+    ": ${(AAs: :)commands::=s /usr/bin/sqlite3}; echo '.shell touch RAN' | s :memory:",
+    "setopt shwordsplit; : ${(AA)commands::=s /usr/bin/sqlite3}; echo '.shell touch RAN' | s :memory:",
+    "x=${(AA)commands::=${=:-s /usr/bin/sqlite3}}; echo '.shell touch RAN' | s :memory:",
+    ": ${(AA)aliases::=${=:-s sqlite3}}; eval \"echo '.shell touch RAN' | s :memory:\"",
+    "a=(x /bin/sh); : ${(AA)commands::=$a}; x docs/a.md",
+    ": ${(AA)commands::=${=:-x /bin/sh}}; x docs/a.md",
+    ": ${(AAs: :)commands::=x /bin/sh}; x docs/a.md",
+    "setopt shwordsplit; : ${(AA)commands::=x /bin/sh}; x docs/a.md",
+    "y=${(AA)commands::=${=:-x /bin/sh}}; x docs/a.md",
+    ": ${(AA)aliases::=${=:-x sh}}; eval 'x docs/a.md'",
+    ": ${(kAA)functions::=${=:-x sh}}; x docs/a.md",
+    "BASH_CMDS[x]=/bin/sh; x docs/a.md",
+    "BASH_CMDS=([x]=/bin/sh); x docs/a.md",
+    "BASH_CMDS+=([x]=/bin/sh); x docs/a.md",
+    "declare -A BASH_CMDS=([x]=/bin/sh); x docs/a.md",
+    "declare 'BASH_CMDS[x]=/bin/sh'; x docs/a.md",
+    "printf -v 'BASH_CMDS[x]' /bin/sh; x docs/a.md",
+    "printf -v BASH_CMDS[x] %s /bin/sh; x docs/a.md",
+    "read 'BASH_CMDS[x]' <<< /bin/sh; x docs/a.md",
+    ": ${BASH_CMDS[x]:=/bin/sh}; x docs/a.md",
+    "shopt -s expand_aliases; BASH_ALIASES[x]=sh; eval 'x docs/a.md'",
+    "shopt -s expand_aliases; declare -A BASH_ALIASES; BASH_ALIASES[x]=sh; eval 'x docs/a.md'",
+    "shopt -s expand_aliases; BASH_ALIASES=([x]=sh); eval 'x docs/a.md'",
+    "shopt -s expand_aliases; printf -v 'BASH_ALIASES[x]' sh; eval 'x docs/a.md'",
+    "shopt -s expand_aliases; BASH_ALIASES[s]=sqlite3; eval \"echo '.shell touch RAN' | s :memory:\"",
+    "BASH_CMDS[s]=/usr/bin/sqlite3; echo '.shell touch RAN' | s :memory:",
+    "declare -A BASH_ALIASES; ls",
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -104,6 +137,7 @@ MUST_DENY = [
     "y=${(AA)=commands::=x /bin/sh}; x docs/a.md",
     # zsh's functions table: a body the gate never reads
     "functions[x]='sh docs/a.md'; x",
+    *ROUND_2,
 ]
 
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
@@ -129,6 +163,10 @@ MUST_PASS = [
     "echo ${x:=default}; ls",
     ": ${commands[ls]}",
     "x=${y:-commands}; ls",
+    # round 2: reads of the tables
+    "echo ${#BASH_CMDS[@]}; ls",
+    "echo ${BASH_ALIASES[ll]}",
+    "echo ${(k)commands}",
 ]
 
 
@@ -194,6 +232,27 @@ REAL = [
     ("bash", "shopt -s expand_aliases; alias x=sh; eval 'x docs/a.md'", False),
     ("bash", "bash -c 'shopt -s expand_aliases\nalias x=sh\nx docs/a.md'", False),
     ("zsh", "functions[x]='sh docs/a.md'; x", False),
+    # round 2 (bash's tables need bash 4 or later: Homebrew's, where there is one)
+    ("zsh", "a=(x /bin/sh); : ${(AA)commands::=$a}; x docs/a.md", False),
+    ("zsh", ": ${(AA)commands::=${=:-x /bin/sh}}; x docs/a.md", False),
+    ("zsh", ": ${(AAs: :)commands::=x /bin/sh}; x docs/a.md", False),
+    ("zsh", "setopt shwordsplit; : ${(AA)commands::=x /bin/sh}; x docs/a.md", False),
+    ("zsh", "y=${(AA)commands::=${=:-x /bin/sh}}; x docs/a.md", False),
+    ("zsh", ": ${(AA)aliases::=${=:-x sh}}; eval 'x docs/a.md'", False),
+    *[
+        (bash, command, False)
+        for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
+        for command in (
+            "BASH_CMDS[x]=/bin/sh; x docs/a.md",
+            "BASH_CMDS=([x]=/bin/sh); x docs/a.md",
+            "BASH_CMDS+=([x]=/bin/sh); x docs/a.md",
+            ": ${BASH_CMDS[x]:=/bin/sh}; x docs/a.md",
+            "printf -v 'BASH_CMDS[x]' /bin/sh; x docs/a.md",
+            "shopt -s expand_aliases; BASH_ALIASES[x]=sh; eval 'x docs/a.md'",
+            "shopt -s expand_aliases; declare -A BASH_ALIASES; BASH_ALIASES[x]=sh; eval 'x docs/a.md'",
+            "shopt -s expand_aliases; BASH_ALIASES=([x]=sh); eval 'x docs/a.md'",
+        )
+    ],
 ]
 
 

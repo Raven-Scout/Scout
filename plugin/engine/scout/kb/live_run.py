@@ -5678,12 +5678,16 @@ _ANY_WORD = "\0"
 # The key in ``_STATE["hashed"]`` for an alias, a `functions` table entry or `enable -a`/`-f` (_record_hashed): no
 # word, so the PATH check passes it by, but a name rebound all the same.
 _REBOUND = "\0rebound"
-# zsh's tables of names besides `commands`: each entry makes a name run text the gate never reads.
-_NAME_TABLE_NAMES = "aliases|galiases|saliases|functions"
-# An assignment to one of zsh's tables through a parameter expansion, its flags in any form (the walk drops their
-# parentheses: `${(AA)=commands::=…}` reaches it as `${AA=commands::=…`): `${commands[ls]::=…}`, `${aliases=…}`.
+# The shells' command tables: zsh's `commands` and bash's BASH_CMDS, each entry a name bound to a file.
+_COMMAND_TABLE_NAMES = "commands|BASH_CMDS"
+# Their tables of names besides those: each entry makes a name run text the gate never reads.
+_NAME_TABLE_NAMES = "aliases|galiases|saliases|functions|BASH_ALIASES"
+# An assignment to one of those tables through a parameter expansion: inside `${`, a table's name (and any subscript)
+# before `=`, `:=` or `::=`, whatever comes before the name. The walk drops a flag's parentheses and splits at its
+# spaces (`${(AAs: :)commands::=…}` reaches it as `${AAs: :commands::=…`), so the name may follow letters: an odd
+# read such as `${x:-mycommands=1}` is refused too. `${commands[ls]}`, a read, is not.
 _TABLE_EXPANSION = re.compile(
-    rf"\$\{{[^}}\s]*?(?<![\w$])(?P<name>commands|{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?:{{0,2}}=(?!=)"
+    rf"\$\{{[^}}]*?(?P<name>{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?:{{0,2}}=(?!=)"
 )
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
@@ -7143,36 +7147,38 @@ def _env_alt_path(words: list[str]) -> bool:
 
 
 def _record_hashed(words: list[str]) -> None:
-    """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``,
-    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out. Aliases (``alias
-    s=sqlite3``, zsh's ``alias -g``/``-s`` and its ``aliases``, ``galiases`` and ``saliases`` tables), zsh's
-    ``functions`` table and ``enable -a``/bash's ``enable -f`` naming a builtin (aliases turned back on, builtins
-    loaded from a file) are noted under :data:`_REBOUND`: they bind no command word the PATH check reads, but
-    run_escape refuses them too."""
+    """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``
+    and ``BASH_CMDS[c]=/x``, zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it
+    out. Aliases (``alias s=sqlite3``, zsh's ``alias -g``/``-s`` and its ``aliases``, ``galiases`` and ``saliases``
+    tables, bash's BASH_ALIASES), zsh's ``functions`` table and ``enable -a``/bash's ``enable -f`` naming a builtin
+    (aliases turned back on, builtins loaded from a file) are noted under :data:`_REBOUND`: they bind no command word
+    the PATH check reads, but run_escape refuses them too."""
 
     def place(value: str) -> str | None:
         value = _unshield(value)
         return os.path.normpath(value) if value.startswith("/") and not _dynamic(value) else None
 
     for w in words:
-        table = re.match(r"commands\[([^\]]+)\]\+?=", w)
+        table = re.match(rf"(?:{_COMMAND_TABLE_NAMES})\[([^\]]+)\]\+?=", w)
         if table is not None:
             key = table[1].strip("\"'")
             # `commands[$k]=…`, `commands[(e)ls]=…`: a key the gate can't read, so any word (round 3 of #879)
             _STATE["hashed"][_ANY_WORD if _dynamic(key) or key.startswith("(") else key] = place(w[table.end() :])
-        elif re.match(r"commands\+?=", w):
-            # `commands=(ls tmp/ls)`: entries the gate doesn't work out (review of #879)
+        elif re.match(rf"(?:{_COMMAND_TABLE_NAMES})\+?=", w):
+            # `commands=(ls tmp/ls)`, `BASH_CMDS=([x]=/bin/sh)`: entries the gate doesn't work out (review of #879)
             _STATE["hashed"][_ANY_WORD] = None
         elif re.match(rf"(?:{_NAME_TABLE_NAMES})(?:\[[^\]]*\])?\+?=", w):
-            _STATE["hashed"][_REBOUND] = None  # `aliases[s]=sqlite3`, `functions[s]=…`, `galiases=(…)`
-        for expansion in _TABLE_EXPANSION.finditer(_unshield(w)):
-            # `${commands[ls]::=…}`, `${(AA)=commands::=s /x}`, `${aliases[s]::=…}`: any entry
-            _STATE["hashed"][_ANY_WORD if expansion["name"] == "commands" else _REBOUND] = None
+            _STATE["hashed"][_REBOUND] = None  # `aliases[s]=sqlite3`, `functions[s]=…`, `BASH_ALIASES=(…)`
+    # `${commands[ls]::=…}`, `${(AA)commands::=s /x}`, `${aliases[s]::=…}`: any entry. Over the whole segment, as the
+    # walk splits an expansion at the spaces in its flags.
+    for expansion in _TABLE_EXPANSION.finditer(" ".join(_unshield(w) for w in words)):
+        _STATE["hashed"][_REBOUND if expansion["name"] in _NAME_TABLE_NAMES.split("|") else _ANY_WORD] = None
     while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
         words = words[1:]
     named = {_unshield(a) for a in words[1:]}
-    if words and _PATH_SETTER.match(_program(words[0])) and named & {"commands", *_NAME_TABLE_NAMES.split("|")}:
-        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A aliases`: the whole table
+    tables = {*_COMMAND_TABLE_NAMES.split("|"), *_NAME_TABLE_NAMES.split("|")}
+    if words and _PATH_SETTER.match(_program(words[0])) and named & tables:
+        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A aliases`, `declare -A BASH_ALIASES`
     head = _program(words[0]) if words else ""
     if head not in ("hash", "enable", "alias"):
         return

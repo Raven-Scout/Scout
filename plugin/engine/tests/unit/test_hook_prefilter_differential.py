@@ -194,8 +194,8 @@ ADDED_ALTERNATIVES = (
 ADDED_PATTERN = "|".join(ADDED_ALTERNATIVES)
 ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
 # Where the shell looks for a program (PR #840's security review): any mention of PATH, zsh's `path` as a word,
-# `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
-# bare command word may run a file of the run's own, so Python judges each one.
+# `hash`, `rehash`, `commands[…]` and bash's BASH_CMDS (the command tables), and zsh's `emulate`, whose `-c` runs
+# code. After a change a bare command word may run a file of the run's own, so Python judges each one.
 # A builtin that reads a number, or a numeric test: with an `=` anywhere, a value may set PATH as arithmetic
 # (round 3 of #879: `x=PA''TH=1; let x; ls`).
 _ARITH = (
@@ -207,6 +207,7 @@ PATH_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)",
     r"commands\[",
+    r"BASH_(CMDS|ALIASES)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
     f"=.*({_ARITH})|({_ARITH}).*=",
 )
