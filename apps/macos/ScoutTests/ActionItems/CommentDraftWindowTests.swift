@@ -69,10 +69,10 @@ private struct DraftCardProbe: View {
         let scout = URL(fileURLWithPath: "/tmp/scout")
         if let store {
             TaskCardView(task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
-                         scoutDirectory: scout, drafts: store, onOp: { _, _ in })
+                         scoutDirectory: scout, startsExpanded: true, drafts: store, onOp: { _, _ in })
         } else {
             TaskCardView(task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
-                         scoutDirectory: scout, onOp: { _, _ in })
+                         scoutDirectory: scout, startsExpanded: true, onOp: { _, _ in })
         }
     }
 }
@@ -93,7 +93,7 @@ private struct ReparsedCardProbe: View {
     var body: some View {
         VStack {
             TaskCardView(task: holder.task, kind: .urgent, displayedDate: SmokeFixtures.day,
-                         scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), drafts: store, onOp: { _, _ in })
+                         scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), startsExpanded: true, drafts: store, onOp: { _, _ in })
                 .environment(\.openKBNote, StableAction { _ in })
             Spacer()
         }
