@@ -158,6 +158,16 @@ def test_an_interactive_session_inside_a_vault_is_counted_as_manual(tmp_path: Pa
     assert row["scout_mode"] == "manual" and row["cwd"] == str(nested) and row["num_turns"] == 2
 
 
+def test_a_session_in_a_vault_reached_through_a_symlink_is_counted(tmp_path: Path, reliance_calls: list) -> None:
+    vault = _vault(tmp_path / "real" / "vault")
+    (vault / "notes").mkdir()
+    link = tmp_path / "linked-vault"
+    link.symlink_to(vault, target_is_directory=True)
+    assert _stop(_transcript(tmp_path / "t.jsonl"), str(link / "notes")) is not None
+    [row] = _rows(vault)
+    assert row["scout_mode"] == "manual" and row["cwd"] == str(link / "notes")
+
+
 def test_an_interactive_session_in_the_default_vault_itself_is_counted(tmp_path: Path, reliance_calls: list) -> None:
     default = _vault(_home() / "Scout")
     assert _stop(_transcript(tmp_path / "t.jsonl"), str(default)) is not None

@@ -989,6 +989,9 @@ def _counted(payload: dict[str, Any]) -> bool:
     if os.environ.get("SCOUT_MODE"):
         return True
     cwd = payload.get("cwd")
+    # A payload with no cwd falls back to the hook process's own cwd here, as run_context.resolve does for
+    # the vault it writes to, so a counted row lands in the vault this check found. run_context.may_be_a_run
+    # does not fall back: with no cwd it infers no mode, and the row is "manual". Claude Code always sends cwd.
     try:
         choice = paths.resolve_vault(cwd=cwd if isinstance(cwd, str) else None)
     except RuntimeError:  # no home directory: nowhere to count it anyway
