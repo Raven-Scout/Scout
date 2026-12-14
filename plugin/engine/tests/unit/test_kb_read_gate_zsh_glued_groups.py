@@ -15,6 +15,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -464,8 +465,38 @@ def test_too_many_open_compound_commands_fail_closed(monkeypatch: pytest.MonkeyP
     assert live_run._STATE["unparsed"]
 
 
-def test_a_compound_command_fed_past_the_limit_is_denied_unchecked_and_fast(home: Path) -> None:
-    for shape in ("{ cat; }" + " <<< a" * (live_run.MAX_GROUP_INPUTS + 1), "{ sh; }" + " <<< ':'" * 3000):
+def _best_of_3(call: Callable[[], object]) -> float:
+    times = []
+    for _ in range(3):
         started = time.perf_counter()
+        call()
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+def test_a_compound_command_fed_past_the_limit_is_denied_unchecked_and_fast(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the limit the feed reads none of the inputs: it hands the command back as it was and fails closed.
+
+    Fast is judged against a control on the same runner, not in seconds (a loaded CI runner took 5.7 s): a plain
+    ``cat`` given the same 3000 here-strings, which the gate walks in full. Measured 0.8 of the control (0.40 s to
+    0.50 s here), so a walk that went quadratic in the inputs fails.
+    """
+    feeds: list[tuple[bool, bool]] = []  # each feed: (handed back as it was, failed closed)
+    real = live_run._group_feeds
+
+    def counted(command: str) -> str:
+        fed = real(command)
+        feeds.append((fed == command, live_run._STATE["unparsed"]))
+        return fed
+
+    monkeypatch.setattr(live_run, "_group_feeds", counted)
+    wide = "{ sh; }" + " <<< ':'" * 3000
+    for shape in ("{ cat; }" + " <<< a" * (live_run.MAX_GROUP_INPUTS + 1), wide):
+        feeds.clear()
         _denied(_run(home, shape))
-        assert time.perf_counter() - started < 5
+        assert feeds == [(True, True)]
+    control = "cat" + " <<< ':'" * 3000
+    assert _run(home, control) is None
+    assert _best_of_3(lambda: _run(home, wide)) < 2 * _best_of_3(lambda: _run(home, control))
