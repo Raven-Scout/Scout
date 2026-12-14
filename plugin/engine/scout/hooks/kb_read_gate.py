@@ -308,7 +308,8 @@ def _deny_runs_files(form: str) -> str:
         "may set those variables, before the search or, in a loop or a trap, after it; and a word the gate can't fill "
         "in (a command's output, a `read` or an array, `$@`) or one xargs adds may be one of those options. Run the "
         'search or pager in its own command with its options spelled out, give a variable pattern as `rg -e "$p"`, '
-        "and end the command xargs runs with `--` (`xargs rg PATTERN --`)."
+        "and end the command xargs runs with `--` (`xargs rg PATTERN --`). In a loop over files, loop over `./*.md` "
+        '(or `docs/*.md`), not a bare `*.md`, or pass `--` before the files: `grep x -- "$f"`.'
     )
 
 

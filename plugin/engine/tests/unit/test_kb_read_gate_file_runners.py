@@ -343,6 +343,10 @@ MUST_PASS = [
     "for f in $(find docs -name '*.md'); do grep -n x $f; done",
     "for f in $(find docs -name '*.md' | sort); do grep -n x $f; done",
     "for o in -n -i; do rg $o x docs; done",  # plain words: judged as they are
+    # the two forms the deny message gives for a loop over a bare glob
+    "cd docs && for f in ./*.md; do grep -l x $f; done",
+    "for f in *.md; do grep x -- $f; done",
+    'cd docs && for f in *.md; do grep -l x -- "$f"; done',
 ]
 
 
