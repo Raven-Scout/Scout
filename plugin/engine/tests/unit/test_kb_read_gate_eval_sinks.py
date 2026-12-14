@@ -497,7 +497,7 @@ ALLOWED = [
     "msg='use $(pwd) here'; echo \"$msg\"; n=1; (( n > 0 ))",
     "note='run `ls`'; echo $note; echo $((1 + 2))",
     "x=$(git rev-parse HEAD); echo ${x:0:7}",
-    'read x; n=$((n+1)); grep -c "$x" docs/a.md',
+    'read x; n=$((n+1)); grep -c -e "$x" docs/a.md',  # -e: a read pattern is never an option (#1036)
     # no arithmetic at all: a quoted message with the word "let" and backticks in it (a run's note, 2026-12)
     "printf '%s\\n' 'we let it run: set `\"on\": true` in `~/.cfg/x.json`.' > docs/note.md",
     # review round 1: line numbers from a pattern with escapes, an array's indices, quoted builtins on literals

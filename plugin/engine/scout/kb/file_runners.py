@@ -135,6 +135,32 @@ def _name(words: list[str]) -> tuple[str, str, list[str]] | None:
     return name, called, [raw_read._unquoted(a) for a in stripped.words[1:]]
 
 
+# Programs that add words to the command they run, read from their input (or a file the run may write).
+_FEEDERS = frozenset({"xargs", "gxargs", "parallel"})
+_REPLACE_FLAGS = re.compile(r"-[IJi].*|--replace(?:=.*)?")
+
+
+def _fed(words: list[str]) -> str | None:
+    """``xargs``/``parallel`` when one runs ``words``' program with words of its input added, unless every one
+    of them lands past a ``--`` the program is given last (``xargs rg PATTERN --``), as operands; else None."""
+    stripped = raw_read._strip(words)
+    prefix = words[: len(words) - len(stripped.words)]
+    feeder = next(
+        (b for w in prefix if (b := raw_read.program_name(raw_read._unquoted(w).rsplit("/", 1)[-1])) in _FEEDERS), None
+    )
+    if feeder is None:
+        return None
+    replaces = any(_REPLACE_FLAGS.fullmatch(raw_read._unquoted(w)) for w in prefix)
+    if feeder == "parallel" or replaces or raw_read._unquoted(stripped.words[-1]) != "--":
+        return feeder
+    return None
+
+
+def _no_config(args: list[str]) -> bool:
+    """Whether ``rg args`` is given ``--no-config`` as an option (not as a pattern, a value or past ``--``)."""
+    return any(flag == "--no-config" for flag, _ in raw_read._options("rg", args))
+
+
 def program(words: list[str]) -> str | None:
     """The program judged here that ``words`` run, else None."""
     found = _name(words)
@@ -147,11 +173,8 @@ def program(words: list[str]) -> str | None:
 def reads_env(words: list[str]) -> str | None:
     """The program ``words`` run when it reads a variable that may make it run a file (so a sourced file may set
     one), else None. ``rg --no-config`` reads none."""
-    found = _name(words)
-    if found is None:
-        return None
-    name, _, args = found
-    if name not in _ENV or (name == "rg" and "--no-config" in args):
+    name, _, args = _name(words) or ("", "", [])
+    if name not in _ENV or (name == "rg" and _no_config(args)):
         return None
     return name
 
@@ -167,9 +190,13 @@ def runs_files_form(words: list[str], texts: Sequence[str]) -> tuple[str | None,
     name, called, args = found
     if called in ("ug", "ug+"):
         return _form("ug reads .ugrep"), []  # ug is `ugrep --config`: flags from a file the run may write
+    feeder = _fed(words) if (name in _PROGRAMS or called in _PROGRAMS) else None
+    if feeder is not None:
+        # `cat docs/list | xargs rg x`: the words xargs adds may be options (`--pre=bash`) the gate never sees.
+        return _form(f"{feeder} {name} with words from its input before a --"), []
     env = _ENV.get(name)
     if env is not None:
-        skip = name == "rg" and "--no-config" in args
+        skip = name == "rg" and _no_config(args)
         bad = _env_named(texts, env, skip=skip)
         if bad is not None:
             return _form(bad), []

@@ -9,9 +9,13 @@
   their per-language forms, `MANROFFSEQ`), less's `LESSOPEN`/`LESSCLOSE`/`LESSKEY*`, `MORE`/`LESS_IS_MORE` and a
   lesskey file or text (`-k`, `--lesskey-src`, `--lesskey-file`, `--lesskey-content`, `XDG_CONFIG_HOME`). It also
   refuses these programs after a `.` or `source` earlier in the same command, however it is spelled (in an `if` or
-  `while` condition, after `!` or an assignment, quoted or escaped, or from a variable), since the file may set any
-  of those variables; and given a word from an expansion the gate can't follow (an array, `"$@"`, `$*`, `$1`,
-  zsh's `${=X}`, or any expansion once the command changes IFS). A variable's words are judged in order
+  `while` condition, after `!` or an assignment, quoted or escaped, or from a variable), or anywhere in a command
+  with a loop, a trap or a function, which may run the source first; since the file may set any of those
+  variables. It refuses them given a word the gate can't fill in with plain words where an option may be (a
+  command's output, a `read`, `printf -v` or `typeset -l` name, an array or a copy of one, `"$@"`, a `${X…}`
+  modifier, an unset name, or, once the command changes IFS, any unquoted expansion): `rg -e "$p"` and words past
+  `--` stay allowed. It refuses words xargs or parallel add, unless they land past a `--` (`xargs rg PATTERN --`),
+  and counts ripgrep's `--no-config` only as an option. A variable's words are judged in order
   (`X='--pre bash'; rg $X …` is `rg --pre bash …`). A plain decompressor (`--pre zcat`), a plain pager (`cat`,
   `less -R`) and an empty value stay allowed; `rg --pre ./script` is judged as that script's run. The hook's shell
   prefilter now hands every `man`, `less` and `more` call, a grep's `--filter`/`--pager`/`--view`/`--config`, and any

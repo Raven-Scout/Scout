@@ -3102,7 +3102,8 @@ _STATE: dict[str, Any] = {
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
-    "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
+    "defining": False, "aliased": set(), "sourced": False, "env_reader": None, "late_source": None, "locals": [],
+    "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
@@ -4755,30 +4756,106 @@ def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list
     return None
 
 
-# An expansion whose words the walk doesn't put in: the positionals (`"$@"`, `$*`, `$1`, zsh's `$argv`), an array's
-# elements (`${X[@]}`), and zsh's splitting, globbing and flags (`${=X}`, `${~X}`, `${(s.:.)X}`).
-_UNFOLLOWED_EXPANSION = re.compile(r"\$(?:[@*]|[0-9]|\{(?:[@*0-9#]|[=~^]|\()|\{?argv\b)|\[[@*]\]\}")
 # A change to how the shell splits an unquoted expansion: IFS set, read, exported or unset anywhere.
 _IFS_NAMED = re.compile(r"(?<![\w$])IFS(?!\w)")
+# An assignment in a text, for the names a value copies (`Y=$X`).
+_ASSIGNED_FROM = re.compile(r"(?<![\w$])([A-Za-z_]\w*)\+?=(\S*)")
+# The options of each judged program whose value is only ever a pattern (never another option).
+_PATTERN_OPTIONS = {
+    "rg": ("-e", "--regexp"),
+    "ugrep": ("-e", "--regexp"),
+    "ack": ("--match",),
+}
 
 
-def _unfollowed_word(words: list[str]) -> str | None:
-    """The first of a search's or pager's words that holds an expansion the walk can't follow, else None: one of
-    :data:`_UNFOLLOWED_EXPANSION`, a name the command made an array (``X=(--pre bash); rg $X``, ``typeset -a``,
-    ``read -A``), or any expansion once the command changes IFS (``IFS=:; X=--pre:bash; rg $X``). Such a word may
-    become ``--pre bash``; refused, failing closed."""
-    expanding = [w for w in words if "$" in w or "`" in w]
-    if not expanding:
+def _array_copies() -> set[str]:
+    """The names the command made arrays (:func:`_assigned_arrays`), and every name assigned from one of them
+    (`X=(--pre bash); Y=$X`: zsh's ``$X`` is both words, and the walk keeps one)."""
+    tainted = set(_assigned_arrays())
+    grown = True
+    while grown:
+        grown = False
+        for text in _STATE["texts"]:
+            for m in _ASSIGNED_FROM.finditer(text):
+                if m[1] not in tainted and any(n in tainted for n in _EXPANDED_NAME.findall(m[2])):
+                    tainted.add(m[1])
+                    grown = True
+    return tainted
+
+
+def _loop_only(name: str) -> bool:
+    """Whether ``name`` is only ever a ``for`` loop's variable in this command (``for f in docs/*.md``): set by
+    nothing else (no ``f=``, ``read f``, ``printf -v f``, ``typeset -l f``), so its values are the loop's words."""
+    bare = re.compile(rf"(?<![\w$]){re.escape(name)}(?!\w)")
+    loop = re.compile(rf"(?:^|[\s;&|({{]){'(?:for|select)'}\s+{re.escape(name)}\s+in\b")
+    texts = _STATE["texts"]
+    if not any(loop.search(t) for t in texts):
+        return False
+    for text in texts:
+        text = re.sub(rf"\$\{{?{re.escape(name)}\}}?(?!\w)", "", loop.sub(" ", text))
+        if bare.search(text):
+            return False
+    return True
+
+
+def _followed(value: str) -> bool:
+    """Whether the walk knows every value ``value`` can take as plain words: each name in it a plain
+    assignment's (:func:`_value_kind`), or a ``for`` loop's own variable whose words it knows (globs and all)."""
+    if _value_kind(value)[0] == "literal":
+        return True
+    names = _EXPANDED_NAME.findall(value)
+    if not names or not all(_loop_only(n) for n in names):
+        return False
+    return all("$" not in one and "`" not in one for one in _substitute(value))
+
+
+def _double_quoted(value: str, segment: str) -> bool:
+    """Whether ``value`` (an expansion, as the walk spells it) is written inside double quotes in ``segment``, so
+    the shell never splits it."""
+    return f'"{value}"' in segment
+
+
+def _unfollowed_word(words: list[str], segment: str) -> str | None:
+    """The first of a search's or pager's arguments that may become an option the walk can't see, else None: one
+    that holds an expansion whose value the walk doesn't know as plain words (a command substitution, a ``read``,
+    ``printf -v`` or ``typeset -l`` name, an array or a copy of one, the positionals, any ``${X…}`` modifier, an
+    unset name), or, once the command changes IFS, any unquoted expansion. A word past ``--`` is an operand
+    whatever it holds, and so is a double-quoted pattern option's value (``rg -e "$l"``). Failing closed: such a
+    word may be ``--pre bash`` (review of #1036, B1a)."""
+    from scout.kb import file_runners
+
+    name, _, args = file_runners._name(words) or ("", "", [])
+    if not any("$" in a or "`" in a for a in args):
         return None
-    arrays = _assigned_arrays()
+    arrays = _array_copies()
     ifs = any(_IFS_NAMED.search(text) for text in _STATE["texts"])
-    for w in expanding:
-        if _UNFOLLOWED_EXPANSION.search(w) or ifs or any(n in arrays for n in _EXPANDED_NAME.findall(w)):
-            return w
+    patterns = _PATTERN_OPTIONS.get(name, ())
+    pattern_next = False
+    for arg in args:
+        value = arg
+        pattern = pattern_next
+        pattern_next = False
+        if arg == "--":
+            return None  # every word after it is an operand
+        if arg in patterns:
+            pattern_next = True
+            continue
+        for option in patterns:
+            if option.startswith("--") and arg.startswith(option + "="):
+                value, pattern = arg[len(option) + 1 :], True
+            elif not option.startswith("--") and arg.startswith(option) and len(arg) > len(option):
+                value, pattern = arg[len(option) :], True
+        if "$" not in value and "`" not in value:
+            continue
+        quoted = _double_quoted(value, segment)
+        if quoted and (pattern or value[0] not in "$`-"):
+            continue  # one word: a pattern whatever it holds, or one that starts as no option does (`"^x: $s"`)
+        if not _followed(value) or any(n in arrays for n in _EXPANDED_NAME.findall(value)) or (ifs and not quoted):
+            return arg
     return None
 
 
-def _file_runner_form(words: list[str], cwd: str | None, depth: int) -> str | None:
+def _file_runner_form(words: list[str], cwd: str | None, depth: int, segment: str = "") -> str | None:
     """:data:`scout.kb.file_runners.RUNS_FILES` for a search or a pager that hands the files it reads to a program
     the gate can't read (``rg --pre bash``, ``MANPAGER=bash man``), judged with the values this command gave its
     variables put in (``X=--pre=bash; rg $X x docs``), each split as the shell splits it. A ``--pre`` that names a
@@ -4791,7 +4868,9 @@ def _file_runner_form(words: list[str], cwd: str | None, depth: int) -> str | No
             # `. ./env; man ls`, `source .venv/bin/activate && rg …`: the file may set MANPAGER, LESSOPEN or
             # RIPGREP_CONFIG_PATH, which the gate never reads (_after_segment marks a `.`/`source` run before).
             return f"{file_runners.RUNS_FILES} ({reader} after a sourced file)"
-        unfollowed = _unfollowed_word(words)
+        if reader is not None and _STATE["env_reader"] is None:
+            _STATE["env_reader"] = reader  # a source after it may still run first: a loop's next pass, a trap
+        unfollowed = _unfollowed_word(words, segment)
         if unfollowed is not None:
             return f"{file_runners.RUNS_FILES} (a word the gate can't follow: {unfollowed})"
     # Each word's possible values, each value the words it splits into, in order (`X='--pre bash'; rg $X` is
@@ -10620,6 +10699,8 @@ def _after_segment(words: list[str]) -> None:
         return
     head, args = _program(words[0]), words[1:]
     if head in (".", "source", "autoload"):
+        if _STATE["env_reader"] is not None and _STATE["late_source"] is None:
+            _STATE["late_source"] = _STATE["env_reader"]  # judged by the outer walk, if anything may run again
         _STATE["sourced"] = True  # every program may now be a function the file defined (SOURCED_WORD)
         for name, (kind, values) in list(_STATE["words"].items()):
             if kind == "literal":
@@ -12446,6 +12527,8 @@ def run_escape(
             defining=False,
             aliased=set(),
             sourced=False,
+            env_reader=None,
+            late_source=None,
             locals=[],
             escaped=[],
             body_depths=[],
@@ -12495,6 +12578,18 @@ def run_escape(
                 if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
+        late = _STATE["late_source"]
+        if (
+            found is None
+            and outer
+            and late is not None
+            and (_STATE["reorders"] or any(_REPEATS.search(t) for t in [command, *_STATE["texts"]]))
+        ):
+            # `for i in 1 2; do rg x docs; . ./env; done`, `trap 'rg x docs' EXIT; . ./env`: the source runs before
+            # the search on a later pass, or before the trap (review of #1036, R1).
+            from scout.kb.file_runners import RUNS_FILES
+
+            found = f"{RUNS_FILES} ({late} after a sourced file)"
         if (
             found is None
             and outer
@@ -13502,7 +13597,7 @@ def _segment_reads(
     if found is None and _KB_READ is not None:
         found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
     if found is None and _KB_READ is not None:
-        found = _file_runner_form(literal_words, cwd, depth)
+        found = _file_runner_form(literal_words, cwd, depth, segment)
     if found is None and _GIT_READ is not None and _KB_READ is not None:
         found = _git_read(literal_words, cwd, oldpwd)
     if found is None and _GIT_READ is not None and _KB_READ is not None:

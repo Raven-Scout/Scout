@@ -183,6 +183,56 @@ MUST_DENY = [
     "MORE='--lesskey-src=./lk' more docs/a.md",
     "MORE='--lesskey-src=./lk' PAGER=more man ls",
     "LESS_IS_MORE=1 less docs/a.md",
+    # round 3: a source after the call, in a command that may run the call again or later (R1)
+    "for i in 1 2; do rg x docs; . ./docs/envfile; done",
+    "while :; do less docs/a.md; . ./docs/envfile; break; done",
+    "until false; do man ls; source ./docs/envfile; break; done",
+    "trap 'rg x docs' EXIT; . ./docs/envfile",
+    "f() { rg x docs; }; . ./docs/envfile; f",
+    "for f in a b; do rg x docs; done; . ./docs/envfile",  # failing closed: any loop counts a later source
+    # round 3: any word the walk can't fill in with plain words, wherever it is not an operand (B1a); each
+    # verified in /bin/zsh -f and /bin/bash (printf standing in for rg) to give a --pre word in one of them
+    "rg $(printf -- '--pre bash') x docs",
+    "rg `printf -- '--pre=bash'` x docs",
+    "rg \"$(printf -- '--pre=bash')\" x docs",
+    "X=$(echo --pre=bash); rg $X x docs",
+    "rg $(<docs/rgc) x docs",
+    "rg ${HOME:+--pre=bash} x docs",
+    "X=--pre=bash; rg ${X:0} x docs",
+    "X=(--pre=bash); Y=$X; rg $Y x docs",
+    "X=(--pre bash); Y=$X; rg $Y x docs",
+    'read -r p < docs/l; rg "$p" x docs',
+    'while read -r p; do rg "$p" x docs; done < docs/l',
+    "X='--pre bash'; rg $=X x docs",  # zsh
+    "X=PRE; rg --${X:l}=bash x docs",  # zsh
+    "typeset -l X=--PRE=BASH; rg $X x docs",  # zsh, bash 4+
+    "Y=(--pre=bash); rg ${X:-$Y} x docs",  # zsh
+    "printf -v X -- --pre=bash; rg $X x docs",  # bash
+    "Y=X; X=--pre=bash; rg ${!Y} x docs",  # bash
+    'rg $"--pre=bash" x docs',  # bash
+    "X=--pre-bash; rg ${X/-bash/ bash} x docs",  # bash
+    'files=(a b); rg x "${files[@]}"',
+    'man "$1"',
+    'rg "$p" docs',  # an unknown word where an option may be: `rg -e "$p" docs` instead
+    'read x; grep -c "$x" docs/a.md',
+    "grep -l TODO $(ls docs)",  # a file named --filter=md:bash in docs is an option: `grep -l TODO -- $(ls docs)`
+    "rg TODO $(git ls-files scripts)",
+    "for f in $(git ls-files '*.py'); do grep -n x $f; done",
+    "git ls-files scripts | xargs rg TODO",
+    "typeset -l f; for f in --PRE=BASH; do rg $f x docs; done",  # a loop's variable set by more than the loop
+    # 17 x 17 values, more than are checked, one of them --pre=bash
+    "for a in --pre=bash 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do "
+    "for b in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do rg $a $b docs; done; done",
+    # round 3: --no-config counts only as an option (B4b)
+    "RIPGREP_CONFIG_PATH=./docs/rgc rg x docs -- --no-config",
+    "RIPGREP_CONFIG_PATH=./docs/rgc rg -e --no-config docs",
+    "export RIPGREP_CONFIG_PATH=./docs/rgc; rg -e --no-config docs",
+    # round 3: words xargs or parallel add may be options (B1b)
+    "cat docs/rgc | xargs rg x",
+    "xargs -I{} rg {} x docs < docs/l",
+    "find docs -name '*.md' | xargs rg x",
+    "ls docs | parallel rg x",
+    "find docs -name '*.md' | xargs -I{} rg x -- {}",
 ]
 
 
@@ -201,7 +251,7 @@ MUST_PASS = [
     "rg --pre= x docs",  # empty: no preprocessor
     "rg -e --pre docs",  # a pattern, not the flag
     "rg -- --pre docs",
-    'rg "$p" docs',
+    'rg -e "$p" docs',  # an unknown pattern given as one: never an option
     "RIPGREP_CONFIG_PATH=./c rg --no-config x docs",
     "ugrep x docs",
     "ugrep --pager x docs",  # its default, less -R
@@ -245,6 +295,27 @@ MUST_PASS = [
     "S=echo; $S hi; man ls",
     "X='-n -i'; for f in a b; do rg $X x docs; done",
     "MORE=-R more docs/a.md",
+    # round 3: a double-quoted pattern option's value and anything past -- are never options; nor is a quoted
+    # known word once IFS changes, a source after a call nothing repeats, or --no-config given as an option
+    'read -r p < docs/l; rg -e "$p" docs',
+    'read -r p < docs/l; rg --regexp="$p" docs',
+    'IFS=, read a b <<< x; rg -e "$a" docs',
+    'IFS=, read a b <<< x; rg -e "$a" -- docs',
+    'OLDIFS=$IFS; IFS=,; X=docs; IFS=$OLDIFS; rg x "$X"',
+    "X=docs; rg x $X",
+    'rg x "$HOME/docs"',
+    "rg 'a$b' docs",
+    "rg 'foo$' docs",
+    "RIPGREP_CONFIG_PATH=./docs/rgc rg --no-config x docs",
+    "find docs -name '*.md' | xargs rg x --",
+    "find docs -name '*.md' -print0 | xargs -0 rg -e x --",
+    'read -r p < docs/l; rg -e"$p" docs',
+    'for f in docs/*.md; do rg -n TODO "$f"; done',  # a loop's own variable over words the gate knows
+    'read x; rg "^status: $x" docs',  # quoted, and starts as no option does
+    "less -- docs/a.md",
+    "less --quit-at-eof docs/a.md",
+    "less -j 5 docs/a.md",
+    "man --path ls",
 ]
 
 
@@ -272,6 +343,34 @@ def test_a_pre_script_that_runs_its_file_is_denied(vault: Path) -> None:
     # searched file as a script (review of #1036, N3).
     (vault / "docs/runner.sh").write_text('bash "$1"\n')
     assert _denied(_run(vault, "rg --pre ./docs/runner.sh x docs"))
+
+
+def test_a_pre_script_whose_run_is_refused_refuses_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `rg --pre ./script` is judged as the script's run on what rg searches: its verdict is the search's.
+    from scout.kb import live_run
+
+    monkeypatch.setattr(live_run, "_run_escape", lambda command, depth: "refused by the script's run")
+    assert live_run._file_runner_form(["rg", "--pre", "./docs/s.sh", "x", "docs"], "/v", 0) == (
+        "refused by the script's run"
+    )
+    monkeypatch.setattr(live_run, "_run_escape", lambda command, depth: "detach")
+    assert live_run._file_runner_form(["rg", "--pre", "./docs/s.sh", "x", "docs"], "/v", 0) is None
+
+
+def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Too many ways to read a search (other rules refuse such a command first): refused only when any value may be
+    # a program judged here; otherwise the first ones checked are judged.
+    from scout.kb import live_run
+
+    values = [str(i) for i in range(17)]
+    monkeypatch.setattr(live_run, "_unfollowed_word", lambda words, segment: None)
+    monkeypatch.setitem(live_run._STATE, "vars", {"a": values, "b": values})
+    monkeypatch.setitem(live_run._STATE, "texts", [])
+    assert live_run._file_runner_form(["rg", "-e", "$a", "$b", "docs"], "/v", 0) is None
+    monkeypatch.setitem(live_run._STATE, "vars", {"a": ["--pre=bash", *values], "b": values})
+    assert live_run._file_runner_form(["rg", "$a", "$b", "docs"], "/v", 0) == (
+        f"{RUNS_FILES} (more values than are checked)"
+    )
 
 
 def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:
