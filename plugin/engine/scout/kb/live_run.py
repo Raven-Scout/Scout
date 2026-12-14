@@ -1794,11 +1794,7 @@ def _shield_escaped(text: str) -> str:
     return _ESCAPED.sub(lambda m: shields[m[1]], text)
 
 
-def _shield_quoted(text: str, ticks: bool = False) -> str:
-    """``text`` with what its quotes keep literal marked so (see _SHIELD). With ``ticks``, a backquote in single
-    quotes or escaped in double quotes is marked literal too: text to this shell, but text a program it starts may
-    run again (``python3 <<< 'os.system("cat `x`")'``), so only a check of the words this shell hands the program
-    sets it (:func:`_unfollowed_word`)."""
+def _shield_quoted(text: str) -> str:
     spans = _quoted_spans(text)
     if not spans:
         return text
@@ -1806,18 +1802,15 @@ def _shield_quoted(text: str, ticks: bool = False) -> str:
     at = 0
     for a, b in spans:
         inner = text[a + 1 : b - 1]
-        shielded = _shield_single(inner, ticks) if text[a] == "'" else _shield_double(inner, ticks)
-        out += [text[at : a + 1], shielded, text[b - 1]]
+        out += [text[at : a + 1], _shield_single(inner) if text[a] == "'" else _shield_double(inner), text[b - 1]]
         at = b
     return "".join([*out, text[at:]])
 
 
-def _shield_single(inner: str, ticks: bool = False) -> str:
-    """Inside single quotes everything is literal, `$` too (backticks with ``ticks``), and a backslash at the end
-    (_SHIELD_BACKSLASH)."""
+def _shield_single(inner: str) -> str:
+    """Inside single quotes everything is literal, `$` too, and a backslash at the end (_SHIELD_BACKSLASH)."""
     tail = len(inner) - len(inner.rstrip("\\"))
-    quoted = {"$": _SHIELD_DOLLAR, "`": _SHIELD_TICK} if ticks else {"$": _SHIELD_DOLLAR}
-    body = "".join(_SHIELD.get(c, quoted.get(c, c)) for c in inner[: len(inner) - tail])
+    body = "".join(_SHIELD.get(c, _SHIELD_DOLLAR if c == "$" else c) for c in inner[: len(inner) - tail])
     return body + _SHIELD_BACKSLASH * tail
 
 
@@ -1828,21 +1821,14 @@ def _shield_spelled(text: str, live: str) -> str:
     return "".join(c if c in keep else _SHIELD_DOLLAR if c == "$" else _SHIELD.get(c, c) for c in text)
 
 
-def _shield_double(inner: str, ticks: bool = False) -> str:
+def _shield_double(inner: str) -> str:
     """Inside double quotes `$NAME`, `${…}` (a pattern in it too: `${X%*/}`), `$(…)` and backticks stay live; glob
-    characters, a brace that doesn't follow `$`, and `~` are literal, and with ``ticks`` a backslashed `$`,
-    backtick, glob character or brace too."""
+    characters, a brace that doesn't follow `$`, and `~` are literal."""
     out: list[str] = []
     i, n = 0, len(inner)
     while i < n:
         c = inner[i]
-        if ticks and c == "\\" and i + 1 < n and inner[i + 1] in "$`":
-            out.append(_SHIELD_DOLLAR if inner[i + 1] == "$" else _SHIELD_TICK)  # the shell drops the backslash
-            i += 2
-        elif ticks and c == "\\" and i + 1 < n and inner[i + 1] in _SHIELD:
-            out.append(c + _SHIELD[inner[i + 1]])  # `"^#\{1,3\}"`: the backslash stays, and the brace is text
-            i += 2
-        elif c == "\\" and i + 1 < n:
+        if c == "\\" and i + 1 < n:
             out.append(inner[i : i + 2])
             i += 2
         elif c == "$" and inner.startswith("${", i):
@@ -4942,31 +4928,12 @@ def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list
     return None
 
 
-# A change to how the shell splits an unquoted expansion: IFS set, read, exported or unset anywhere.
-_IFS_NAMED = re.compile(r"(?<![\w$])IFS(?!\w)")
-# An assignment in a text, for the names a value copies (`Y=$X`).
-_ASSIGNED_FROM = re.compile(r"(?<![\w$])([A-Za-z_]\w*)\+?=(\S*)")
 # The options of each judged program whose value is only ever a pattern (never another option).
 _PATTERN_OPTIONS = {
     "rg": ("-e", "--regexp"),
     "ugrep": ("-e", "--regexp"),
     "ack": ("--match",),
 }
-
-
-def _array_copies() -> set[str]:
-    """The names the command made arrays (:func:`_assigned_arrays`), and every name assigned from one of them
-    (`X=(--pre bash); Y=$X`: zsh's ``$X`` is both words, and the walk keeps one)."""
-    tainted = set(_assigned_arrays())
-    grown = True
-    while grown:
-        grown = False
-        for text in _STATE["texts"]:
-            for m in _ASSIGNED_FROM.finditer(text):
-                if m[1] not in tainted and any(n in tainted for n in _EXPANDED_NAME.findall(m[2])):
-                    tainted.add(m[1])
-                    grown = True
-    return tainted
 
 
 def _loop_only(name: str) -> bool:
@@ -4984,77 +4951,141 @@ def _loop_only(name: str) -> bool:
     return not any(named.search(read.sub("", header.sub(" ", t))) for t in texts)
 
 
-# A glob that can't expand to a word starting with `-`: its first character a plain one (`docs/*.md`, not `*.md`,
-# `[-a]*`, `{-x,y}`, zsh's `^x` or `(a|-b)`).
+# A word's skeleton (:func:`_skeletons`): what each character of it is to the shell. A quoted or escaped character
+# is itself if it is a letter, a digit or one of `_./=,:+@%-`, else `q`; a quoted expansion that stays one word
+# (`"$x"`, `"${x}"`, `"$(…)"`, a backquote, an escaped `$'…'`) is `_ONE_WORD`; an unquoted one stays as written.
+_ONE_WORD = ""
+_QUOTED_KEEP = re.compile(r"[A-Za-z0-9_./=,:+@%-]")
+# What can make a word into words the walk doesn't read as written: an unquoted `$` or backquote (split, glob), a
+# quoted expansion, a brace with something in it (a list, a range, zsh's BRACE_CCL `{-}`), `~`, glob characters, and
+# zsh's EXTENDED_GLOB and KSH_GLOB ones (`^x`, `x#`, `(a|b)`, `!(x)`), whatever options the command may set.
+_SPECIAL = re.compile(rf"[$`{_ONE_WORD}~*?\[^#(|<]|\{{(?!\}})")
+# A glob that can't expand to a word starting with `-`: its first character a plain one (`docs/*.md`, not `*.md`).
 _SAFE_START = re.compile(r"[A-Za-z0-9_./]")
-# A brace list or range the shell expands into several words (`{--pre=bash,x}`, `{a..c}`); not `${…}`.
-_EXPANDED_BRACES = re.compile(r"(?<!\$)\{[^{}]*(?:,|\.\.)[^{}]*\}")
-# zsh's BRACE_CCL expands any other brace with something in it, a character at a time (`{-}` is `-`, `{ab}` is `a b`).
-_CLASS_BRACES = re.compile(r"(?<!\$)\{[^{}]+\}")
-# A command that sets a name with no `NAME=` of its own: zsh's zparseopts (`-pre:=X`, `-a X`), and a nameref
-# (`declare -n g=X; g=…` sets X; bash 4.3 and later).
-_SETTER_TEXT = re.compile(
-    r"(?<![\w.-])(?:zparseopts(?![\w.-])(?P<z>[^;&|\n]*)|(?:declare|typeset|local|readonly|export)(?![\w.-])"
-    r"(?P<d>[^;&|\n]*))"
-)
+# HOME named anywhere in the command, however it is set (`HOME=…`, `export HOME`, `read HOME`, `${HOME::=…}`).
+_HOME_NAMED = re.compile(r"(?<![A-Za-z0-9_])HOME(?![A-Za-z0-9_])")
+# A word that starts with a KSH_GLOB or EXTENDED_GLOB group (`!(a)x`, `@(|-)x`, `*(.)`, or `(a|-)x` after another
+# word, never a subshell's `(`), which the walk rewrites before the checks see it (`!(a)` is `!a` there), so it is
+# looked for in the command's own text, its quoted strings blanked.
+_GROUP_WORD = re.compile(r"(?:^|(?<=[\s;&|]))[!@+*?]\(|(?P<before>[^\s;&|(]+)\s+\((?![()])")
+_GROUP_KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "time", "!", "{", "coproc", "nohup"))
 
 
-def _brace_classes() -> bool:
-    """Whether the command may turn zsh's BRACE_CCL on (``setopt braceccl``, ``options[brace_ccl]=on``,
-    ``emulate -o BRACECCL``): any spelling, any case, underscores and quotes ignored."""
-    return any("braceccl" in re.sub(r"[_\\'\"]", "", t).lower() for t in _STATE["texts"])
+def _group_word(text: str) -> bool:
+    """Whether ``text`` holds a word that starts with a glob group (:data:`_GROUP_WORD`), outside quotes."""
+    return any(m["before"] not in _GROUP_KEYWORDS for m in _GROUP_WORD.finditer(_mask_quoted(text)))
 
 
-def _set_elsewhere(name: str) -> bool:
-    """Whether a command in this one may set ``name`` with no assignment the walk reads: a zparseopts command or a
-    nameref declaration that names it anywhere in its words (failing closed: ``-D``, ``-E`` and ``pre`` count)."""
-    for text in _STATE["texts"]:
-        for m in _SETTER_TEXT.finditer(text):
-            words = m["z"] if m["z"] is not None else m["d"]
-            if m["d"] is not None and not re.search(r"(?:^|\s)[-+][A-Za-z]*n", words):
-                continue
-            if name in re.findall(r"[A-Za-z_]\w*", words):
-                return True
-    return False
+def _quoted_char(c: str) -> str:
+    return c if _QUOTED_KEEP.fullmatch(c) else "q"
 
 
-# zsh's modifiers and subscripts on a bare name (`$f:t`, `$f[6,-1]`): part of the expansion there, which can
-# make `docs/--pre=bash.md` into `--pre=bash.md`.
-_ZSH_MODIFIED = re.compile(r"\$\w+(?::[A-Za-z&]|\[)")
+def _double_skeleton(inner: str) -> str:
+    """The skeleton of a double-quoted string's text: an expansion in it is one word, but for `"$@"`, a subscript
+    or a flag that may make several (`"${a[@]}"`, `"$a[@]"`, `"${(f)x}"`), written `$`."""
+    out: list[str] = []
+    i, n = 0, len(inner)
+    while i < n:
+        c = inner[i]
+        if c == "\\" and i + 1 < n and inner[i + 1] in '$`"\\\n':
+            out.append(_quoted_char(inner[i + 1]))
+            i += 2
+        elif c == "`":
+            close = inner.find("`", i + 1)
+            out.append(_ONE_WORD)
+            i = n if close < 0 else close + 1
+        elif c == "$" and i + 1 < n and inner[i + 1] in "({":
+            close = _closing(inner, i + 1)
+            body = inner[i + 2 : close - 1]
+            plain = inner[i + 1] == "(" or re.fullmatch(r"[A-Za-z_]\w*|[0-9#?$!*-]", body)
+            out.append(_ONE_WORD if plain else "$")
+            i = close
+        elif c == "$" and (m := re.match(r"[A-Za-z_]\w*|[0-9#?$!*-]", inner[i + 1 :])):
+            after = i + 1 + m.end()
+            out.append("$" if inner[after : after + 1] == "[" else _ONE_WORD)  # zsh's `"$a[@]"` splits
+            i = after
+        elif c == "$" and inner[i + 1 : i + 2] == "@":
+            out.append("$")  # `"$@"`: a word each
+            i += 2
+        else:
+            out.append(_quoted_char(c))
+            i += 1
+    return "".join(out)
+
+
+def _skeleton_text(segment: str) -> str:
+    """``segment`` with each quoted string and escaped character written as its skeleton, single-quoted, so that it
+    splits into the same words as ``segment`` (:func:`_skeletons`)."""
+    out: list[str] = []
+    at = 0
+    for a, b in _quoted_spans(segment):
+        plain = segment[at:a]
+        ansi = segment[a] == "'" and plain.endswith("$") and not plain.endswith("\\$")
+        if ansi:
+            plain = plain[:-1]
+        out.append(re.sub(r"\\(.)", lambda m: "'" + _quoted_char(m[1]) + "'", plain, flags=re.S))
+        inner = segment[a + 1 : b - 1]
+        if ansi and "\\" in inner:
+            skeleton = _ONE_WORD  # `$'\x2d-pre=bash'`: what it says is decoded later
+        elif segment[a] == "'":
+            skeleton = "".join(_quoted_char(c) for c in inner)
+        else:
+            skeleton = _double_skeleton(inner)
+        out.append(f"'{skeleton}'")
+        at = b
+    out.append(re.sub(r"\\(.)", lambda m: "'" + _quoted_char(m[1]) + "'", segment[at:], flags=re.S))
+    return "".join(out)
+
+
+def _skeletons(segment: str) -> dict[str, str]:
+    """Each of ``segment``'s words (as the checks spell them) mapped to its skeleton: what each of its characters is
+    to the shell (see _ONE_WORD). A word spelled the same way with another skeleton elsewhere in the segment is left
+    out, and so is every word when the two don't split alike: such a word is judged as if nothing in it were quoted."""
+    from scout.kb import raw_read
+
+    plain = _tokens(_redirects(_shield_quoted(segment))[0])
+    skeleton = _tokens(_redirects(_skeleton_text(segment))[0])
+    if len(plain) != len(skeleton):
+        return {}
+    seen: dict[str, set[str]] = {}
+    for one, other in zip(plain, skeleton, strict=True):
+        seen.setdefault(raw_read._unquoted(one), set()).add(other)
+    return {one: next(iter(others)) for one, others in seen.items() if len(others) == 1}
+
+
+def _starts_plain(skeleton: str) -> bool:
+    """Whether every word the shell may make of a word with this skeleton is one that can't start as an option does:
+    no unquoted `$` or backquote (bash splits it), and if anything in it may expand (:data:`_SPECIAL`), the text
+    before it is there and doesn't start with `-` (`docs/*.md`, `x{1..3}`, `"docs/$X"`), or it starts with a brace
+    list or range :func:`_braces_safe` passes (`{docs,notes}/*.md`). zsh reads `^#…` as a bad pattern or as text."""
+    if "$" in skeleton or "`" in skeleton:
+        return False
+    m = _SPECIAL.search(skeleton)
+    if m is None:
+        return True
+    at = m.start()
+    if skeleton[at] == "#" or (skeleton[at] == "(" and skeleton[at - 1 : at] in ("@", "*", "+", "?", "!")):
+        at -= 1  # `a#` may be no `a` at all (EXTENDED_GLOB); `!(a)` may be nothing (KSH_GLOB)
+    if at > 0:
+        return skeleton[0] != "-"
+    if skeleton.startswith("^#"):
+        return True
+    return skeleton.startswith("{") and _braces_safe(skeleton)
 
 
 def _loop_values_safe(values: list[str]) -> bool:
     """Whether a loop variable's ``values`` (as :func:`_substitute` gives them) can't hand a program a word starting
-    with ``-`` once double-quoted: plain words (judged as they are), and globs that start with a plain character
-    (``docs/*.md``, ``./*.md``), each name they match starting with it. A command's output (a placeholder) never:
-    a name that holds a blank splits into words in both shells (``docs/x --pre=bash.md``)."""
-    if any("$" in v or "`" in v for v in values):
-        return False
-    return all(
-        _SAFE_START.match(v) or (_brace_groups().search(v) is not None and _braces_safe(v))
-        for v in values
-        if _GLOB_CHARS.search(v) or re.search(r"[{^(]", v)
-    )
-
-
-def _brace_groups() -> re.Pattern[str]:
-    """The braces the shell expands in this command: a list or a range, and with BRACE_CCL any other non-empty one."""
-    return _CLASS_BRACES if _brace_classes() else _EXPANDED_BRACES
+    with ``-`` once double-quoted: each is judged as an unquoted word would be (:func:`_starts_plain`), so a glob
+    must start with a plain character (``docs/*.md``, ``./*.md``). A command's output (a placeholder) never: a name
+    that holds a blank splits into words in both shells (``docs/x --pre=bash.md``)."""
+    return all(_starts_plain(v) for v in values)
 
 
 def _braces_safe(word: str) -> bool:
-    """Whether no word an unquoted brace list or range in ``word`` expands to can start as an option does. It is
-    safe when the text before the word's first brace is there and starts with neither ``-`` nor an expansion
-    (``^#{1,3}``, ``x{1..3}``, ``docs/{a,b}.md``: every word starts with it), or when the word starts with a list
-    every branch of which starts with a plain character (``{docs,notes}/*.md``), or with a range between letters or
-    digits (``{1..3}``). ``{--pre=bash,x}``, ``{,--pre=bash}``, ``-{P,x}bash`` and ``{-1..3}`` are not. With
-    BRACE_CCL a leading brace with neither is a class: safe when every character in it is plain (``{ab}``, never
-    ``{-}`` or ``{+-/}``)."""
-    at = re.search(r"(?<!\$)\{", word)
-    if at is None:
-        return True
-    if at.start():
-        return word[0] not in "-$`"
+    """Whether a word that starts with a brace list, range or zsh BRACE_CCL class expands only to words that start
+    with a plain character: a list every branch of which does (``{docs,notes}/*.md``), a range between letters or
+    digits (``{1..3}``), or a class of plain characters (``{ab}``). ``{--pre=bash,x}``, ``{,--pre=bash}``,
+    ``{-1..3}``, ``{-}`` and a nested list are not."""
     match = re.match(r"\{([^{}]*)\}", word)
     if match is None:  # a nested list: refused
         return False
@@ -5066,96 +5097,62 @@ def _braces_safe(word: str) -> bool:
     return all(_SAFE_START.match(branch) for branch in match[1].split(","))
 
 
-def _followed(value: str, quoted: bool) -> bool:
-    """Whether the walk knows every value ``value`` can take as plain words: each name in it a plain
-    assignment's (:func:`_value_kind`), with no zsh modifier; or the word is exactly a ``for`` loop's own
-    variable, double-quoted (``"$f"``, ``"${f}"``: no modifier, and bash splits an unquoted one), whose
-    words can't become an option (:func:`_loop_values_safe`)."""
-    if _ZSH_MODIFIED.search(value):
-        return False
-    known: dict[str, list[str]] = _STATE["vars"]
-    for one in _EXPANDED_NAME.findall(value):  # a loop over `{--pre=bash,x}` runs once per branch
-        if _set_elsewhere(one) or any(not _braces_safe(v) for v in known.get(one) or []):
-            return False
-    if _value_kind(value)[0] == "literal":
-        return True
-    bare = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", value)
-    if not quoted or bare is None:
+def _loop_word(arg: str, skeleton: str, segment: str) -> bool:
+    """Whether ``arg`` is exactly a ``for`` loop's own variable, double-quoted (``"$f"``, ``"${f}"``), set by nothing
+    else in the command (:func:`_loop_only`), over words none of which can become an option."""
+    bare = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", arg)
+    if bare is None or skeleton != _ONE_WORD or f'"{arg}"' not in segment:
         return False
     name = bare[1] or bare[2]
-    return _loop_only(name) and _loop_values_safe(known.get(name) or ["$__scout_subst__"])
-
-
-def _ticked_words(segment: str) -> dict[str, str]:
-    """Each of ``segment``'s words (as the checks see them) whose backquotes and ``$`` are only text to this shell
-    (a backquote in single quotes, or either escaped in double quotes) mapped to itself with those marked literal; a
-    word spelled the same way with a live one elsewhere in the segment is left out."""
-    from scout.kb import raw_read
-
-    shielded = _shield_quoted(segment)
-    ticked = _shield_quoted(segment, ticks=True)
-    if ticked == shielded:
-        return {}
-    plain, marked = _tokens(_redirects(shielded)[0]), _tokens(_redirects(ticked)[0])
-    if len(plain) != len(marked):
-        return {}
-    seen: dict[str, set[str]] = {}
-    for one, other in zip(plain, marked, strict=True):
-        seen.setdefault(raw_read._unquoted(one), set()).add(raw_read._unquoted(other))  # as the checks read it
-    return {one: next(iter(others)) for one, others in seen.items() if len(others) == 1 and one not in others}
-
-
-def _double_quoted(value: str, segment: str) -> bool:
-    """Whether ``value`` (an expansion, as the walk spells it) is written inside double quotes in ``segment``, so
-    the shell never splits it."""
-    return f'"{value}"' in segment
+    return _loop_only(name) and _loop_values_safe(_STATE["vars"].get(name) or ["$__scout_subst__"])
 
 
 def _unfollowed_word(words: list[str], segment: str) -> str | None:
-    """The first of a search's or pager's arguments that may become an option the walk can't see, else None: one
-    that holds an expansion whose value the walk doesn't know as plain words (a command substitution, a ``read``,
-    ``printf -v`` or ``typeset -l`` name, an array or a copy of one, the positionals, any ``${X…}`` modifier, an
-    unset name), an unquoted brace list or range (``{--pre=bash,x}``), or, once the command changes IFS, any unquoted
-    expansion. A word past ``--`` is an operand
-    whatever it holds, and so is a double-quoted pattern option's value (``rg -e "$l"``). Failing closed: such a
-    word may be ``--pre bash`` (review of #1036, B1a)."""
+    """The first of a search's or pager's arguments before ``--`` that the shell may make into a word starting with
+    ``-`` the walk can't see, else None. Each must be a plain word (:func:`_starts_plain`): quoted text, a literal
+    option (judged as it is), or a word whose expansion can't start with ``-`` (``docs/*.md``, ``"docs/$X"``,
+    ``docs/{a,b}.md``). Two more pass: a pattern option's value, any quoted expansion (``rg -e "$p"``), and a
+    ``for`` loop's own variable double-quoted (:func:`_loop_word`), and ``~`` or ``~/…`` in a command that never
+    names HOME. Anything else, whatever the command set it to
+    (``X=docs; rg x "$X"`` included), is refused: the walk can't follow every way a run can set a name, an option or
+    a home directory (review of #1036, round 8)."""
     from scout.kb import file_runners
 
     name, _, args = file_runners._name(words) or ("", "", [])
-    braces = _brace_groups()
-    if not any("$" in a or "`" in a or braces.search(a) for a in args):
-        return None
-    arrays = _array_copies()
-    texts = _ticked_words(segment)  # `rg '^| `x'`, `rg "a\\$b"`: text, not a substitution
-    ifs = any(_IFS_NAMED.search(text) for text in _STATE["texts"])
+    if args and any(_group_word(text) for text in _STATE["texts"]):
+        return "a word that starts with a glob group"
+    skeletons = _skeletons(segment)
+    home_named = any(_HOME_NAMED.search(text) for text in _STATE["texts"])  # it may set HOME: `~/x` is anything
     patterns = _PATTERN_OPTIONS.get(name, ())
     pattern_next = False
     for arg in args:
-        value = texts.get(arg, arg)
-        pattern = pattern_next
-        pattern_next = False
         if arg == "--":
             return None  # every word after it is an operand
-        if braces.search(value) and not _braces_safe(value):
-            return arg  # unquoted, the shell makes it several words: `rg {--pre=bash,x} docs`, a pattern's too
+        skeleton = skeletons.get(arg, arg)
+        if pattern_next:
+            pattern_next = False
+            if "$" in skeleton or "`" in skeleton or not _starts_plain(skeleton.replace(_ONE_WORD, "q")):
+                return arg
+            continue
         if arg in patterns:
             pattern_next = True
             continue
-        for option in patterns:
-            if option.startswith("--") and arg.startswith(option + "="):
-                value, pattern = arg[len(option) + 1 :], True
-            elif not option.startswith("--") and arg.startswith(option) and len(arg) > len(option):
-                value, pattern = arg[len(option) :], True
-        if "$" not in value and "`" not in value:
+        glued = next(
+            (
+                skeleton[len(option) + (option.startswith("--")) :]
+                for option in patterns
+                if skeleton.startswith(option + "=" if option.startswith("--") else option)
+                and len(skeleton) > len(option)
+            ),
+            None,
+        )
+        if glued is not None:
+            if "$" in glued or "`" in glued or not _starts_plain(glued.replace(_ONE_WORD, "q")):
+                return arg
             continue
-        quoted = _double_quoted(value, segment)
-        if quoted and (pattern or value[0] not in "$`-"):
-            continue  # one word: a pattern whatever it holds, or one that starts as no option does (`"^x: $s"`)
-        if (
-            not _followed(value, quoted)
-            or any(n in arrays for n in _EXPANDED_NAME.findall(value))
-            or (ifs and not quoted)
-        ):
+        if re.match(r"~(?:/|$)", skeleton) and not home_named:
+            skeleton = "/" + skeleton[1:]  # `~/repo`: the home directory the run started with, an absolute path
+        if not _starts_plain(skeleton) and not _loop_word(arg, skeleton, segment):
             return arg
     return None
 
@@ -6029,12 +6026,13 @@ _NUMBER_OUTPUT = re.compile(
 # A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
 # with `head`/`tail -n K` before or after, `sort -n` or `uniq` after. grep's options are only those that keep each
 # line `N:…` (round 5: no `-A`/`-B`/`-C`/`-NUM` context, `-H`, `-r`, `-Z`, `-z`, `-l`, `-c`, `--color`, `-P`); it
-# reads its input or ONE literal file, so no file name leads a line. A `$NAME` or `"$NAME"` file (group `file`)
-# counts only when the command sets NAME once, to a literal word, and never sets IFS (:func:`_arith_through_value`).
+# reads its input or ONE literal file, after a `--` or not, so no file name leads a line. A `$NAME` or `"$NAME"`
+# file (group `file`) counts only when the command sets NAME once, to a literal word, and never sets IFS
+# (:func:`_arith_through_value`).
 _HEAD_TAIL = r"(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?"
 _LINE_NUMBER_OUTPUT = re.compile(
     r"\s*grep((?:\s+(?:-[nivwxEFGhsob]+|-m\s*[0-9]+|--color=never))*)"
-    rf"\s+{_GREP_PATTERN}"
+    rf"\s+{_GREP_PATTERN}(?:\s+--)?"  # `--` before the file: what the file-runner check asks for (#1036)
     rf"(?:\s+(?:{_FILE_WORD}|(?P<quote>\"?)\$\{{?(?P<file>[A-Za-z_][A-Za-z0-9_]*)\}}?(?P=quote))|\s*<\s*{_FILE_WORD})?"
     rf"(?:\s*\|\s*{_HEAD_TAIL})*"
     r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"

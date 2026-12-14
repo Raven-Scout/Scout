@@ -512,7 +512,7 @@ ALLOWED = [
     # no arithmetic at all: a quoted message with the word "let" and backticks in it (a run's note, 2026-12)
     "printf '%s\\n' 'we let it run: set `\"on\": true` in `~/.cfg/x.json`.' > docs/note.md",
     # review round 1: line numbers from a pattern with escapes, an array's indices, quoted builtins on literals
-    'f=docs/a.md; n=$(grep -n "^- \\[ \\] \\[#X\\]" $f | head -1 | cut -d: -f1); sed -n "$((n+1)),$((n+3))p" $f',
+    'f=docs/a.md; n=$(grep -n "^- \\[ \\] \\[#X\\]" -- $f | head -1 | cut -d: -f1); sed -n "$((n+1)),$((n+3))p" $f',
     'arr=(a b c); for i in "${!arr[@]}"; do echo "$i ${arr[$i]}"; done',
     "'let' i=1+2; echo $i",
     "declare -a a=([0]=x [1]=y); echo ${a[1]}",

@@ -305,12 +305,13 @@ def _deny_runs_files(form: str) -> str:
         "or interpreter, or a config file that may set one. A shell there runs each file as a script, which the gate "
         "never reads. Search the files as they are (`rg PATTERN docs`, `--pre zcat` for compressed ones), and give a "
         "pager only as cat or less, or none. A file sourced in the same command (`. ./env`, a virtualenv's activate) "
-        "may set those variables, before the search or, in a loop or a trap, after it; and a word the gate can't fill "
-        "in (a command's output, a `read` or an array, `$@`) or one xargs adds may be one of those options. Run the "
-        'search or pager in its own command with its options spelled out, give a variable pattern as `rg -e "$p"`, '
-        "and end the command xargs runs with `--` (`xargs rg PATTERN --`). In a loop over files, loop over `./*.md` "
-        '(or `docs/*.md`), not a bare `*.md`, and quote the variable (`grep x "$f"`), or pass `--` before the files '
-        "(`grep x -- $f`)."
+        "may set those variables, before the search or, in a loop or a trap, after it; and a word that holds an "
+        "expansion (a variable, a command's output, `~`, a glob such as a bare `*.md`, a brace list) or one xargs adds "
+        "may become one of those options. Run the search or pager in its own command with its options spelled out, "
+        'and put `--` before any file named that way (`rg PATTERN -- "$X"`, `rg PATTERN -- *.md`); give a variable '
+        "pattern as `rg -e \"$p\"`, and quote a pattern (`grep -E '^#{1,3} '`). End the command xargs runs with `--` "
+        "(`xargs rg PATTERN --`). In a loop over files, loop over `./*.md` (or `docs/*.md`) and quote the variable "
+        '(`grep x "$f"`), or pass `--` before the files (`grep x -- $f`).'
     )
 
 

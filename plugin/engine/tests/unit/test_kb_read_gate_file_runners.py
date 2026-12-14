@@ -334,6 +334,65 @@ MUST_DENY = [
     "find docs -name '*.md' | xargs rg x",
     "ls docs | parallel rg x",
     "find docs -name '*.md' | xargs -I{} rg x -- {}",
+    # review round 8: a word from a variable is refused whatever the command set it to; the message says to
+    # pass `--` before the files (`rg x -- "$X"`)
+    "X='-n -i'; rg $X x docs",
+    "X='-n -i'; for f in a b; do rg $X x docs; done",
+    'OLDIFS=$IFS; IFS=,; X=docs; IFS=$OLDIFS; rg x "$X"',
+    "X=docs; rg x $X",
+    'rg x "$HOME/docs"',
+    "for o in -n -i; do rg $o x docs; done",
+    "rg x {-}",
+    'X=docs/a.md; declare -r X; rg x "$X"',
+    'X=docs; zparseopts -D -E -v=verbose; rg x "$X"',
+    'X=docs; rg x "${X}"',
+    # review round 8: braceccl spelled without the word, now moot: every unquoted brace counts
+    "setopt brace$(echo ccl); rg {-}-pre=bash x docs",
+    "x=ccl; setopt brace$x; rg {-}-pre=bash x docs",
+    "setopt -m 'brace*'; rg {-}-pre=bash x docs",
+    "setopt -m '[b]raceccl'; rg {-}-pre=bash x docs",
+    "setopt $'\\x62raceccl'; rg {-}-pre=bash x docs",
+    "setopt brace{c,c}cl; rg {-}-pre=bash x docs",
+    "setopt ${:-brace}ccl; rg {-}-pre=bash x docs",
+    "X=(b r a c e c c l); setopt ${(j::)X}; rg {-}-pre=bash x docs",
+    "x=ccl; options+=(brace$x on); rg {-}-pre=bash x docs",
+    "emulate zsh -o $'\\x62raceccl' -c 'rg {-}-pre=bash x docs'",
+    "emulate zsh -o brace$(echo ccl) -c 'rg {-}-pre=bash x docs'",
+    # review round 8: a setter spelled apart, and names commands set on their own
+    "X=docs/a.md; set -- --pre bash; zpar''seopts -D -E -pre:=X; rg x $X docs",
+    'X=docs/a.md; z=zparseopts; set -- --pre bash; $z -D -E -pre:=X; rg x "$X" docs',
+    'set -- -p --pre=bash; getopts p: o; rg x "$OPTARG" docs',
+    'echo --pre=bash | read; rg x "$REPLY" docs',
+    'select x in a; do rg x "$REPLY" docs; break; done',
+    '[[ --pre=bash =~ .* ]]; rg x "$MATCH" docs',
+    '[[ --pre=bash =~ (.*) ]]; rg x "${BASH_REMATCH[1]}" docs',
+    # review round 8: a tilde word, an expansion that splits even quoted, and globs that may start with `-`
+    "OLDPWD=--pre=bash; rg ~- x docs",
+    "PWD=--pre=bash; rg ~+ x docs",
+    "hash -d p=--pre=bash; rg ~p x docs",
+    "rg ~[x] x docs",
+    'echo "$HOME"; rg x ~/docs',  # HOME named: `~/` is then anything (main refuses setting HOME itself)
+    'rg x "$@"',
+    'rg x "${a[@]}"',
+    'rg x "$a[@]"',
+    'rg x "${(f)X}"',
+    'rg x "${=X}"',
+    "rg x $'\\x2d-pre=bash' docs",
+    'rg x "$(echo --pre=bash)" docs',
+    "rg x `echo --pre=bash` docs",
+    "rg x *.md",
+    "rg x [-a]*",
+    "rg x a#--pre=bash.md",
+    "rg x ^a.md",
+    "rg x !(a)--pre=bash.md",
+    "rg x +(-)-pre=bash.md",
+    "rg x @(|-)-pre=bash.md",
+    "rg x (a|-)-pre=bash.md",
+    "rg -e $P docs",
+    "rg --regexp=$P docs",
+    "rg -e$P docs",
+    "rg x docs/$X",
+    "rg -g *.md x docs",
 ]
 
 
@@ -378,7 +437,6 @@ MUST_PASS = [
     # controls for the review's fixes: none of these hands a file to a program
     "rg --pre-glob '*.gz' x docs",
     "rg --pre /usr/local/bin/zcat x docs",
-    "X='-n -i'; rg $X x docs",  # a variable's words, none of them --pre
     "less -R docs/a.md",
     "less -Ps'page k' docs/a.md",  # a prompt holding a k, not -k
     "less -j5 -R docs/a.md",
@@ -394,7 +452,6 @@ MUST_PASS = [
     "rg x docs | head && . ./docs/envfile",
     "rg x docs; . ./docs/envfile",
     "S=echo; $S hi; man ls",
-    "X='-n -i'; for f in a b; do rg $X x docs; done",
     "MORE=-R more docs/a.md",
     # round 3: a double-quoted pattern option's value and anything past -- are never options; nor is a quoted
     # known word once IFS changes, a source after a call nothing repeats, or --no-config given as an option
@@ -402,9 +459,6 @@ MUST_PASS = [
     'read -r p < docs/l; rg --regexp="$p" docs',
     'IFS=, read a b <<< x; rg -e "$a" docs',
     'IFS=, read a b <<< x; rg -e "$a" -- docs',
-    'OLDIFS=$IFS; IFS=,; X=docs; IFS=$OLDIFS; rg x "$X"',
-    "X=docs; rg x $X",
-    'rg x "$HOME/docs"',
     "rg 'a$b' docs",
     "rg 'foo$' docs",
     "RIPGREP_CONFIG_PATH=./docs/rgc rg --no-config x docs",
@@ -429,7 +483,6 @@ MUST_PASS = [
     # plain words, judged as they are; and words past `--`
     'for f in docs/*.md; do grep -l x "$f"; done',
     'for f in docs/*.md; do s=$(grep -m1 "^status:" "$f"); echo "$s $f"; done',
-    "for o in -n -i; do rg $o x docs; done",
     # the two forms the deny message gives for a loop over a bare glob
     'cd docs && for f in ./*.md; do grep -l x "$f"; done',
     "for f in *.md; do grep x -- $f; done",
@@ -457,16 +510,33 @@ MUST_PASS = [
     'rg "\\{--pre=bash,x\\}" docs',
     "rg x {docs,notes}",
     "less docs/{a,b}.md",
-    "rg x {-}",
     "setopt braceccl; rg x docs/{ab}.md",
     "setopt braceccl; rg x {ab}",
     "setopt braceccl; find docs -name '*.md' -exec rg x {} +",
-    'X=docs/a.md; declare -r X; rg x "$X"',
-    'X=docs; zparseopts -D -E -v=verbose; rg x "$X"',
-    'X=docs; rg x "${X}"',
     "gnice rg x docs",
     "busybox rg x docs",
     "cat docs/l | genv xargs rg x --",
+    # review round 8: what stays allowed under the plain-word rule
+    'X=docs; rg x -- "$X"',
+    "X=docs; rg x -- $X",
+    'rg -n -i x -- "$HOME/docs"',
+    'rg -e "$P" -e -x docs',
+    "rg -n TODO ~/repo/src",
+    'F=a.md; L=$(grep -n x -- $F | cut -d: -f1); sed -n "${L},$((L+20))p" $F',
+    'rg --regexp="$P" docs',
+    'rg -e"$P" docs',
+    'rg "^x: $s" docs',
+    "rg '(a|b)' docs",
+    "rg 'x|y' docs",
+    'rg "~x" docs',
+    "rg -g '*.md' x docs",
+    "rg x docs/*(.)",
+    'rg x "!(a)" docs',
+    "(cd docs && rg x a.md)",
+    "if (true); then rg x docs; fi",
+    "f () { rg x docs; }; f",
+    "rg '$x' docs",
+    "rg 'a`b`' docs",
 ]
 
 
@@ -525,42 +595,88 @@ def test_more_harmless_values_than_are_checked_are_cut_short(monkeypatch: pytest
 
 
 @pytest.mark.parametrize(
+    ("skeleton", "plain"),
+    [
+        ("docs/a.md", True),
+        ("--pre=bash", True),  # a literal option: judged as it is
+        ("docs/*.md", True),
+        ("x{1..3}", True),
+        ("docs/{a,b}.md", True),
+        ("{docs,notes}/*.md", True),
+        ("^#{1,3}", True),  # zsh: a bad pattern, or text
+        ("docs/\ue010", True),  # `"docs/$X"`
+        ("*.md", False),
+        ("[-a]*", False),
+        ("~p", False),
+        ("^a.md", False),
+        ("a#--pre=bash.md", False),
+        ("\ue010", False),  # `"$X"`
+        ("$X", False),
+        ("docs/$X", False),  # bash splits it
+        ("`x`", False),
+        ("-{P,x}bash", False),
+        ("{--pre=bash,x}", False),
+    ],
+)
+def test_a_word_is_plain_only_when_nothing_it_makes_can_start_as_an_option(skeleton: str, plain: bool) -> None:
+    from scout.kb import live_run
+
+    assert live_run._starts_plain(skeleton) is plain
+
+
+@pytest.mark.parametrize(
     ("word", "safe"),
     [
         ("{docs,notes}/*.md", True),
-        ("^#{1,3}", True),
-        ("x{1..3}", True),
-        ("docs/{a,b}.md", True),
         ("{1..3}", True),
         ("{a..c..2}", True),
-        ("plain", True),
+        ("{ab}", True),
         ("{--pre=bash,docs/a}", False),
         ("{,--pre=bash}", False),
-        ("-{P,x}bash", False),
-        ("$X{a,b}", False),
         ("{-1..3}", False),
         ("{a,{-x,b}}", False),
-        ("{ab}", True),
         ("{-}", False),
         ("{a-}", False),
     ],
 )
-def test_a_brace_list_is_safe_only_when_no_word_it_makes_can_be_an_option(word: str, safe: bool) -> None:
+def test_a_leading_brace_is_safe_only_when_no_word_it_makes_can_be_an_option(word: str, safe: bool) -> None:
     from scout.kb import live_run
 
     assert live_run._braces_safe(word) is safe
 
 
-def test_quoted_backquotes_are_text_only_in_words_that_line_up(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("segment", "word", "skeleton"),
+    [
+        ("rg '^| `x' docs", "^| `x", "qqqqx"),
+        ('rg "-$X" docs', "-$X", "-\ue010"),
+        ('rg "a\\$b" docs', "a$b", "aqb"),
+        ('rg "${a[@]}" docs', "${a[@]}", "$"),
+        ('rg "$a[1]" docs', "$a[1]", "$q1q"),
+        ('rg "$@" docs', "$@", "$"),
+        ('rg "$(x)" docs', "$(x)", "\ue010"),
+        ('rg "`x`" docs', "`x`", "\ue010"),
+        ("rg $'\\x2d-pre' docs", "-x2d-pre", "\ue010"),
+        ("rg \\-x docs", "-x", "-x"),
+        ("rg \\* docs", "*", "q"),
+    ],
+)
+def test_a_words_skeleton_says_what_the_shell_makes_of_each_character(segment: str, word: str, skeleton: str) -> None:
     from scout.kb import live_run
 
-    assert live_run._ticked_words("rg '^| `x' docs") == {"^| `x": "^| \ue006x"}
-    assert live_run._ticked_words("rg '`x`' `x` docs") == {}  # the same word live once: not text
-    assert live_run._ticked_words("rg x docs") == {}
-    # a segment whose two readings split into different words maps nothing, rather than the wrong word
+    skeletons = live_run._skeletons(segment)
+    assert skeletons.get(word, skeletons.get(next((k for k in skeletons if k not in ("rg", "docs")), ""))) == skeleton
+
+
+def test_a_segment_whose_readings_split_apart_maps_no_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Two readings that split into different words map nothing, rather than the wrong word; a word spelled the
+    # same way with two skeletons maps nothing either: each is then judged as if nothing in it were quoted.
+    from scout.kb import live_run
+
+    assert "^x" not in live_run._skeletons("rg '^x' ^x docs")
     calls = iter([["rg", "a"], ["rg", "a", "b"]])
     monkeypatch.setattr(live_run, "_tokens", lambda _text: next(calls))
-    assert live_run._ticked_words("rg '`x' docs") == {}
+    assert live_run._skeletons("rg 'x' docs") == {}
 
 
 def test_a_lesskey_folder_set_for_less_is_denied(vault: Path) -> None:
