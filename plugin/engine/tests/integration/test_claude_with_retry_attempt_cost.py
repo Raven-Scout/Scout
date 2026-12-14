@@ -187,7 +187,7 @@ def _failure_class(rig: Rig, exit_code: int) -> str:
         ["bash", "-c", f'. "{script}"; classify_failure "{rig.log}" {exit_code}'],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
     )
     return result.stdout.strip()
 

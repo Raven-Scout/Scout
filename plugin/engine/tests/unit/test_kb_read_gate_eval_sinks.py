@@ -631,10 +631,19 @@ def test_an_unread_value_in_arithmetic_keeps_the_path_reason() -> None:
 
 
 def test_a_long_test_is_read_in_linear_time() -> None:
-    # review round 1: the `-v` test pattern backtracked quadratically (32 KB took seconds)
-    start = time.perf_counter()
-    live_run._eval_reads("[ " * 16000)
-    assert time.perf_counter() - start < 1
+    """review round 1: the `-v` test pattern backtracked quadratically (32 KB took seconds). The backtracking is in
+    the C regex engine, where nothing counts it, so the check is the growth on one runner, not a clock: four times
+    the text takes about four times as long, not sixteen (best of three, the two sizes taken in turn, so a busy
+    moment on a shared CI runner slows both)."""
+    best = {8000: float("inf"), 32000: float("inf")}
+    for _ in range(3):
+        for size in best:
+            started = time.perf_counter()
+            live_run._eval_reads("[ " * size)
+            best[size] = min(best[size], time.perf_counter() - started)
+    small, large = best[8000], best[32000]
+    assert large < 8 * small + 0.05, (small, large)
+    assert large < 30  # a backstop for a hang only
 
 
 def test_the_deny_says_what_to_do_instead(home: Path) -> None:

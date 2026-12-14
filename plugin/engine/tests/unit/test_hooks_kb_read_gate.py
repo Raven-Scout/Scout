@@ -925,12 +925,28 @@ def test_the_copies_are_judged_by_what_a_filter_matches(vault: Path, copies: Pat
         "touch ~/*/*/*/*/zz",
     ],
 )
-def test_a_glob_too_wide_to_judge_is_refused_fast(vault: Path, command: str) -> None:
-    import time
+def test_a_glob_too_wide_to_judge_is_refused_fast(vault: Path, command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hook's own timeout is 15 s, and a glob with more wildcard parts than gate.GLOB_WILD_PARTS walks the whole
+    disk without matching, so it is refused unexpanded. The check is that work, not seconds (a shared CI runner is
+    many times slower than a laptop): no glob is expanded and no more than a few folders are listed, where an
+    expanded one lists hundreds before GLOB_BUDGET_S refuses it."""
+    import glob
 
-    started = time.monotonic()
+    work = {"globs": 0, "listings": 0}
+    iglob, scandir = glob.iglob, os.scandir
+
+    def counted_iglob(*args, **kwargs):
+        work["globs"] += 1
+        return iglob(*args, **kwargs)
+
+    def counted_scandir(*args, **kwargs):
+        work["listings"] += 1
+        return scandir(*args, **kwargs)
+
+    monkeypatch.setattr(glob, "iglob", counted_iglob)
+    monkeypatch.setattr(os, "scandir", counted_scandir)
     reason = _denied(_decision(vault, "Bash", {"command": command}))
-    assert time.monotonic() - started < 5  # the hook's own timeout is 15 s
+    assert work["globs"] == 0 and work["listings"] <= 10, work
     # The first form in the text names the deny: a KB read before the wide glob is denied as one.
     assert "more files than Scout's gate checks" in reason or "knowledge-base/" in reason
 

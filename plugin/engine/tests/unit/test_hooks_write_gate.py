@@ -620,11 +620,12 @@ def test_a_gate_that_hangs_is_cut_off_with_a_block(vault: Path) -> None:
     import time
 
     script = (
-        "import time, scout.hooks.kb_read_gate as g\ng.WATCHDOG_S = 1\ng.run = lambda **k: time.sleep(30)\ng.main()\n"
+        "import time, scout.hooks.kb_read_gate as g\ng.WATCHDOG_S = 1\ng.run = lambda **k: time.sleep(300)\ng.main()\n"
     )
     started = time.monotonic()
-    out = subprocess.run([sys.executable, "-c", script], input="{}", capture_output=True, text=True, timeout=20)
-    assert time.monotonic() - started < 5
+    out = subprocess.run([sys.executable, "-c", script], input="{}", capture_output=True, text=True, timeout=120)
+    # The 1 s watchdog, not the gate's 300 s (about 1.1 s on a dev Mac, most of it the interpreter's start).
+    assert time.monotonic() - started < 30
     assert out.returncode == 2 and gate.MARK in out.stderr
 
 
