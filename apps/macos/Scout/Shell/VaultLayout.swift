@@ -36,6 +36,8 @@ nonisolated enum VaultLayout {
     static let contextNotesDir = "action-items/context"
     static let reportsDir = "reports"
     static let inbox = "inbox/inbox.md"
+    /// The answers inbox: the owner's answers to Scout's questions, written by `scoutctl questions`.
+    static let answersInbox = "inbox/answers.md"
     /// The user-input folder, derived from the inbox path: InboxReviewTests allows the bare folder word as a string
     /// literal only in InboxReviewService.
     static let inboxDir = String(inbox.split(separator: "/")[0])

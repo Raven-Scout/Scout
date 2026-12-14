@@ -48,6 +48,7 @@ struct VaultLayoutContractTests {
         #expect(p["context_notes_dir"] == VaultLayout.contextNotesDir)
         #expect(p["reports_dir"] == VaultLayout.reportsDir)
         #expect(p["inbox"] == VaultLayout.inbox)
+        #expect(p["answers_inbox"] == VaultLayout.answersInbox)
     }
 
     @Test func theDefaultSpaceAndItsProjectsIndexMatchTheEngine() throws {
