@@ -242,6 +242,14 @@ cd plugin/engine
 - Tests of the helper point it elsewhere with `SCOUT_BUILD_LOCK_DIR`; never
   test against the real lock directory.
 
+Which tests to run: `scripts/affected-tests.py [BASE]` prints the engine test
+files a change can reach (relative to `plugin/engine`), or `tests/` when it
+can't be sure, which for most engine changes it can't. `--heuristic` follows
+only the engine's module-level imports and can miss tests: a quick loop, never
+the last check. CI's Ubuntu legs run the suite in two parts
+(`pytest --suite-part=gate|rest`, `plugin/engine/tests/_suite_parts.py`); a
+new gate test file belongs in `GATE_PATTERNS` there.
+
 ## Cross-cutting changes
 
 A change touching both subtrees (a new `scoutctl` subcommand the app calls, a

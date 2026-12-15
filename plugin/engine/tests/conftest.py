@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 from _pytest.runner import runtestprotocol
 
+from tests._suite_parts import PARTS, part_of
+
 # ---- reruns: quarantined flakes, and CI's one retry of any failed test ----------------
 #
 # pytest-rerunfailures isn't a dependency, so failed tests are retried here.
@@ -80,6 +82,24 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="run a test whose call failed once more, and name it as flaky if it passes then",
     )
     group.addoption("--flaky-report", metavar="PATH", help="write the tests that passed on a retry to PATH (Markdown)")
+    parser.getgroup("scout-parts", "Scout's suite parts (tests/_suite_parts.py)").addoption(
+        "--suite-part",
+        choices=PARTS,
+        help="collect only the test files in this part: the gate tests, or the rest (CI runs each as its own job)",
+    )
+
+
+# ---- --suite-part: the gate tests, or the rest (#933) ---------------------------------
+#
+# CI's Ubuntu legs run the suite as two jobs, one per part; tests/_suite_parts.py
+# says which files are which. A file outside the chosen part is never collected,
+# so neither job pays for collecting the other's tests. Folders are always
+# entered, and a file that isn't a test module is left to pytest.
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    part = config.getoption("suite_part", default=None)
+    if not part or collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
+        return None
+    return True if part_of(collection_path) != part else None
 
 
 def pytest_configure(config: pytest.Config) -> None:

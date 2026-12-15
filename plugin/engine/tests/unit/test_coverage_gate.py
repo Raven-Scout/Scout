@@ -47,11 +47,15 @@ def test_main_regression_total_fails() -> None:
     assert should_fail_under(97.82, float(report["fail_under"]), int(report.get("precision", 0)))
 
 
-def _test_job() -> dict[str, Any]:
+def _workflow() -> dict[str, Any]:
     if not WORKFLOW.exists():
         pytest.skip("plugin-test.yml only exists in a Raven-Scout/Scout checkout")
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    job: dict[str, Any] = workflow["jobs"]["test"]
+    workflow: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return workflow
+
+
+def _test_job() -> dict[str, Any]:
+    job: dict[str, Any] = _workflow()["jobs"]["test"]
     return job
 
 
@@ -60,37 +64,62 @@ def _masks(step: dict[str, Any]) -> list[str]:
     return [m for m in ("|| true", "|| :", "|| exit 0", "set +e") if m in run]
 
 
-def test_exactly_one_matrix_leg_measures_coverage_with_the_tui_installed() -> None:
+def test_the_coverage_jobs_are_both_parts_of_one_leg_with_the_tui_installed() -> None:
     legs = _test_job()["strategy"]["matrix"]["include"]
     covered = [leg for leg in legs if leg.get("coverage")]
-    assert len(covered) == 1, "expected exactly one coverage leg"
+    # One leg, split into the suite's two parts (tests/_suite_parts.py, #933):
+    # together they measure what the one job measured before.
+    assert sorted(leg["part"] for leg in covered) == ["gate", "rest"]
+    assert len({(leg["os"], leg["python"], leg["extras"]) for leg in covered}) == 1
     # Without [full], every scout/tui test importorskips textual and the total
     # drops ~3 points under the floor.
     assert "full" in covered[0]["extras"].split(",")
 
 
-def test_the_coverage_floor_step_checks_the_combined_total_and_fails_the_job() -> None:
+def test_each_coverage_job_collects_the_whole_of_its_part_and_keeps_it() -> None:
     job = _test_job()
-    assert not job.get("continue-on-error"), "the test job must fail when the floor does"
+    assert not job.get("continue-on-error"), "the test job must fail when a test does"
     steps = job["steps"]
-    floor = [s for s in steps if "coverage report" in str(s.get("run", ""))]
-    assert len(floor) == 1, "expected exactly one `coverage report` floor step"
-    assert floor[0]["if"] == "matrix.coverage"
-    assert not floor[0].get("continue-on-error")
-    assert not _masks(floor[0]), f"floor step masks its exit code with {_masks(floor[0])}"
-    # Every pytest step collecting coverage runs before the floor, and appends
-    # after the first, so the floor sees the whole suite's data.
+    assert not [s for s in steps if "coverage report" in str(s.get("run", ""))], "the floor is the coverage job's"
+    # Every pytest step collecting coverage appends after the first, so the
+    # kept data is the whole part's.
     cov_steps = [s for s in steps if "--cov" in str(s.get("run", ""))]
     assert len(cov_steps) == 2
-    assert all(steps.index(s) < steps.index(floor[0]) for s in cov_steps)
     assert "--cov-append" not in cov_steps[0]["run"] and "--cov-append" in cov_steps[1]["run"]
     for s in cov_steps:
         assert not s.get("continue-on-error")
         assert not _masks(s), f"coverage step masks pytest's exit code with {_masks(s)}"
+    names = [s.get("name") for s in steps]
+    keep, upload = steps[names.index("Keep coverage data")], steps[names.index("Upload coverage data")]
+    assert all(steps.index(s) < steps.index(keep) < steps.index(upload) for s in cov_steps)
+    assert keep["if"] == upload["if"] == "matrix.coverage"
+    assert 'mv .coverage "$RUNNER_TEMP/coverage/coverage-$SUITE_PART.data"' in keep["run"]
+    assert upload["with"]["name"] == "coverage-data-${{ matrix.part }}"
+    assert upload["with"]["if-no-files-found"] == "error"
 
 
-def test_coverage_gate_needs_the_test_job() -> None:
-    if not WORKFLOW.exists():
-        pytest.skip("plugin-test.yml only exists in a Raven-Scout/Scout checkout")
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    assert "test" in workflow["jobs"]["plugin-test"]["needs"]
+def test_the_coverage_floor_checks_both_parts_combined_and_fails_the_job() -> None:
+    job = _workflow()["jobs"]["coverage"]
+    assert job["needs"] == "test"
+    assert job["if"] == "needs.test.result == 'success'"
+    assert not job.get("continue-on-error")
+    steps = job["steps"]
+    download = next(s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+    assert download["with"]["pattern"] == "coverage-data-*"
+    names = [s.get("name") for s in steps]
+    combine, floor = steps[names.index("Combine both parts")], steps[names.index("Coverage floor")]
+    assert steps.index(download) < steps.index(combine) < steps.index(floor)
+    # Both parts must be there: a combine of one part would check the floor on
+    # half the suite.
+    assert "for part in rest gate; do" in combine["run"] and "exit 1" in combine["run"]
+    data = '"$RUNNER_TEMP/coverage/coverage-rest.data" "$RUNNER_TEMP/coverage/coverage-gate.data"'
+    assert f".venv/bin/coverage combine {data}" in combine["run"]
+    assert floor["run"] == ".venv/bin/coverage report"
+    for s in (combine, floor):
+        assert not s.get("continue-on-error") and "if" not in s
+        assert not _masks(s), f"{s['name']} masks its exit code with {_masks(s)}"
+
+
+def test_coverage_gate_needs_the_test_and_coverage_jobs() -> None:
+    needs = _workflow()["jobs"]["plugin-test"]["needs"]
+    assert "test" in needs and "coverage" in needs
