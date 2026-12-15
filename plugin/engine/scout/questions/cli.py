@@ -82,8 +82,12 @@ def cli_list(
     from scout.questions import report
 
     vault = _vault(ctx)
-    doc = report.document(vault, today=config.today(vault), for_run=is_scheduled(os.environ))
-    typer.echo(json.dumps(doc, ensure_ascii=False, indent=2) if as_json else report.format_text(doc))
+    for_run = is_scheduled(os.environ)
+    doc = report.document(vault, today=config.today(vault), for_run=for_run)
+    if as_json:
+        typer.echo(json.dumps(doc, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(report.format_text(doc, report.stoplist(vault, for_run=for_run)))
 
 
 def _known(vault: Path, qid: str) -> Found:

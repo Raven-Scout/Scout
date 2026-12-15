@@ -47,15 +47,15 @@ When a fact is missing that only {{USER_NAME}} can supply, or a choice is theirs
 | `head-only` | gap | Only you know | It exists only in {{USER_NAME}}'s head: an intention, a preference, a reason. |
 | `private-channel` | gap | Outside Scout's reach | It is in a tool or account Scout is not connected to. |
 | `pre-scout` | gap | Before Scout | It happened before Scout's records begin. |
-| `ambiguous-record` | gap | Records disagree | Two sources contradict each other and neither wins. |
+| `ambiguous-record` | gap | Records disagree | Two sources contradict each other and only {{USER_NAME}} can settle it. |
 | `go-ahead` | decision | Needs your go-ahead | You would do one specific thing and need a yes or no. |
 | `pick-one` | decision | Your choice | There are options you cannot rank. |
 | `keep-or-drop` | decision | Keep or drop | Whether an action item, a recurring task or a watch is still wanted. |
 | `standing-rule` | decision | Your rule | How to treat a kind of case from now on. |
 
 - A marker goes next to its fact in a knowledge-base note, a context note or `scout/records/`, never in the daily action-items file (rewritten daily, never collected).
-- Before asking, run `scout/scripts/scoutctl questions list`. Never ask what is open, snoozed or on the stoplist, in any wording. A `reasked` line is a dismissed question asked again: delete that marker.
-- A marker asks; the review queue proposes. A consequential claim you are unsure of goes to the review queue, and a connector failure is neither.
+- Before asking, run `scout/scripts/scoutctl questions list`: it lists every open, snoozed, waiting and dismissed question. Never ask what is open, snoozed or on the stoplist, in any wording. A `reasked` line is a dismissed question asked again: delete that marker.
+- A marker asks; the review queue proposes. A consequential claim you are unsure of goes to the review queue, and a connector failure is neither. A contradiction another source could settle goes to the review queue; one only {{USER_NAME}} can settle gets an `ambiguous-record` marker instead, never both.
 - The edit that writes the answer deletes the marker.
 
 ### When the hook blocks your commit

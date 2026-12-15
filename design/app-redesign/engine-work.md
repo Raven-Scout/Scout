@@ -172,8 +172,8 @@ behind `SHOW_QUESTIONS` (off).
   `scenarios/busy-weekday`, check `questions`.
 - **Still to settle:** an answer sent over Telegram resolves its marker only because the run instructions say
   so; there is no engine path for it. Suggested answers are a later addition (board ticket "Suggested answers
-  on Scout's questions", Nice to have). A run sees the stoplist only through `reasked` lines once it has
-  asked again; the plain `questions list` does not print the dismissed wording. Whether Questions joins
+  on Scout's questions", Nice to have). The plain `questions list` a run reads also names the snoozed,
+  waiting and dismissed questions (read-gated), so a run can avoid them; the JSON does not. Whether Questions joins
   Sessions, Lab and Changes in one "needs you" count is still open.
 
 ### Sections a run adds outside the contract

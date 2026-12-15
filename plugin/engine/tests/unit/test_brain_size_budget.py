@@ -119,7 +119,10 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # with when to use each, where markers go, checking `scoutctl questions list` first), reach every mode (+545).
 # inbox-processing.md's Process Answers (+~330), kb-management.md's `[assumed]` level and "Your Input Needed" taking
 # one row per open question add the rest: SKILL +912, DREAMING +911, RESEARCH +545, RESPOND +545.
-PINS = {"SKILL": 50_283, "DREAMING": 26_044, "RESEARCH": 12_379, "RESPOND": 7_308}
+# 2026-12-15, Questions review: +58 in every mode for write-protocol.md's review-queue ruling on `ambiguous-record`
+# and the note that `questions list` names every question not to ask again; SKILL and DREAMING +79 more for the
+# 10-row cap on "Your Input Needed", the `Decided for you:` line and Process Answers replacing an `[assumed]` fact.
+PINS = {"SKILL": 50_420, "DREAMING": 26_181, "RESEARCH": 12_437, "RESPOND": 7_366}
 GROWTH = 0.05
 SHRINK = 0.10
 

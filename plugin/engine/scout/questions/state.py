@@ -104,7 +104,7 @@ def unsnooze(vault: Path, id: str) -> None:
 
 def stop(vault: Path, found: Found, today: date | None = None) -> None:
     """Put ``found`` on the stoplist (once), with its file, wording and the day it was dismissed."""
-    day = today or config.now(vault).date()
+    day = today or config.today(vault)
 
     def add(s: State) -> None:
         if not s.stopped(found.id):

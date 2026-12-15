@@ -251,3 +251,72 @@ def test_a_run_may_not_write(vault: Path, run, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("SCOUT_MODE", "briefing")
     code, _, err = run("answer", qid, "--text", "me")
     assert code == 2 and "owner" in err
+
+
+# --- the plain list a run reads names every question it must not ask again ---------------------------------------
+
+
+def test_plain_list_names_snoozed_waiting_and_dismissed_questions(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    from scout.questions import inbox
+
+    q3 = "Should the renewal reminder go out on Monday?"
+    q4 = "Did Sam already send the signed copy back?"
+    _write(
+        vault,
+        "knowledge-base/work/projects/more.md",
+        f"# More\n\n- Remind. [needs:go-ahead: {q3}]\n- Copy. [needs:private-channel: {q4}]\n",
+    )
+    run("snooze", _qid(vault, q3))
+    run("answer", _qid(vault, q4), "--text", "Yes, on Friday.")
+    qid = _qid(vault, Q1)
+    run("dismiss", qid)
+    inbox.drop(vault, qid)  # the run acted on the dismissal: only the stoplist row is left
+    (vault / WORK).write_text("# Client renewals\n\nPriya owns it.\n", encoding="utf-8")
+
+    code, out, _ = run("list")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0] == "open 1, snoozed 1, waiting 1"
+    snoozed = lines.index("snoozed (do not ask again):")
+    assert q3 in lines[snoozed + 1] and "until 2026-12-15" in lines[snoozed + 1]
+    waiting = lines.index("waiting in the answers inbox (do not ask again):")
+    assert q4 in lines[waiting + 1] and "answered" in lines[waiting + 1] and "Yes, on Friday" not in out
+    dismissed = lines.index("dismissed (never ask again, in any wording):")
+    assert lines[dismissed + 1] == f"{WORK}\t{Q1}"
+
+
+def test_a_dismissal_still_waiting_is_listed_once(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    run("dismiss", _qid(vault, Q1))
+    _code, out, _ = run("list")
+    assert out.count(Q1) == 1 and "dismissed (never ask again" not in out
+
+
+def test_a_run_sees_no_dismissed_question_from_a_note_it_may_not_read(
+    vault: Path,
+    run,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    from scout.questions import inbox
+
+    for q in (Q1, Q2):
+        qid = _qid(vault, q)
+        run("dismiss", qid)
+        inbox.drop(vault, qid)
+    _write(vault, WORK, "# Client renewals\n\nPriya owns it.\n")  # the runs deleted both markers
+    _write(vault, PRIVATE, "# Health\n\nChecked the plan.\n")
+    _code, app_view, _ = run("list")
+    assert Q1 in app_view and Q2 in app_view
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    monkeypatch.setenv("SCOUT_READER", "elsewhere")
+    _code, out, _ = run("list")
+    assert Q1 in out and Q2 not in out and PRIVATE not in out
+
+
+def test_the_json_carries_no_stoplist(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    from scout.questions import inbox
+
+    qid = _qid(vault, Q1)
+    run("dismiss", qid)
+    inbox.drop(vault, qid)
+    (vault / WORK).write_text("# Client renewals\n\nPriya owns it.\n", encoding="utf-8")
+    assert Q1 not in json.dumps(_list(vault))

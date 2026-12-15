@@ -191,10 +191,28 @@ def document(vault: Path, *, today: date, for_run: bool, reader: str | None = No
     }
 
 
-def format_text(doc: dict[str, Any]) -> str:
-    """Counts by reason and one line per open question; no passages (what a run reads)."""
+def stoplist(vault: Path, *, for_run: bool, reader: str | None = None) -> list[dict[str, str]]:
+    """The dismissed questions (file and wording), for the plain list a run reads; never part of the JSON.
+
+    ``for_run`` drops rows from notes the run's reader may not see, as :func:`document` does; a row whose note is
+    gone is dropped too, since its label can no longer be read.
+    """
+    rows = state.load(vault).stoplist
+    if for_run:
+        gate = _Gate(vault, reader)
+        rows = [r for r in rows if gate.allows(r["file"])]
+    return rows
+
+
+def format_text(doc: dict[str, Any], dismissed: list[dict[str, str]] | None = None) -> str:
+    """Counts by reason and one line per open question; no passages (what a run reads).
+
+    After the open ones, one short line per question a run must not ask again: snoozed, waiting in the answers
+    inbox, and ``dismissed`` (the stoplist, see :func:`stoplist`), each group under its own heading.
+    """
     c = doc["counts"]
-    open_q = [q for q in doc["questions"] if q["state"] == "open"]
+    questions = doc["questions"]
+    open_q = [q for q in questions if q["state"] == "open"]
     lines = [f"open {c['open']}, snoozed {c['snoozed']}, waiting {c['waiting']}"]
     by_reason: dict[str, int] = {}
     for q in open_q:
@@ -205,6 +223,19 @@ def format_text(doc: dict[str, Any]) -> str:
         due = f" (by {q['due']})" if q["due"] else ""
         where = f"{q['file']}:{q['line']}" if q["line"] else q["file"]
         lines.append(f"{q['id']}\t{q['reason']}\t{where}\t{q['question']}{due}")
+    snoozed = [q for q in questions if q["state"] == "snoozed"]
+    if snoozed:
+        lines.append("snoozed (do not ask again):")
+        lines += [f"{q['id']}\t{q['file']}\t{q['question']} (until {q['snoozed_until']})" for q in snoozed]
+    waiting = [q for q in questions if q["state"] not in ("open", "snoozed")]
+    if waiting:
+        lines.append("waiting in the answers inbox (do not ask again):")
+        lines += [f"{q['id']}\t{q['state']}\t{q['file']}\t{q['question']}" for q in waiting]
+    listed = {q["id"] for q in waiting}
+    stopped = [r for r in dismissed or [] if r["id"] not in listed]
+    if stopped:
+        lines.append("dismissed (never ask again, in any wording):")
+        lines += [f"{r['file']}\t{r['question']}" for r in stopped]
     for r in doc["reasked"]:
         lines.append(f"reasked (on the stoplist, do not ask): {r['id']}\t{r['file']}:{r['line']}\t{r['question']}")
     for m in doc["malformed"]:
