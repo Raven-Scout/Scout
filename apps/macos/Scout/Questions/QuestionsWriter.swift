@@ -41,8 +41,10 @@ nonisolated enum QuestionOp: Equatable, Sendable {
         }
     }
 
-    /// `Answer a question: <first 60 characters of the question>`; the id when the list doesn't hold it.
-    func commitMessage(question: String?) -> String {
+    /// `Answer a question: q-3f9a1c2b7d10`. The subject names the question by id only, never by its words:
+    /// repo sync copies a laptop commit's subject to the mirror, and a question can come from a private or
+    /// Local-Only note. The id finds the entry in the diff.
+    var commitMessage: String {
         let lead: String
         switch self {
         case .answer:  lead = "Answer a question"
@@ -51,20 +53,21 @@ nonisolated enum QuestionOp: Equatable, Sendable {
         case .snooze:  lead = "Snooze a question"
         case .reopen:  lead = "Reopen a question"
         }
-        // One line: a question's newlines and runs of spaces would break the commit subject.
-        let text = question?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let named = (text?.isEmpty == false ? text! : id).prefix(60)
-        return "\(lead): \(named)"
+        return "\(lead): \(id)"
     }
 }
 
 /// A verb the engine took. The files are written even when `commitFailed` is set.
 nonisolated struct QuestionWrite: Equatable, Sendable {
-    /// The files' bytes before and after, for Edit ▸ Undo. nil when no byte changed or a file couldn't be read.
+    /// The files' bytes before and after, for Edit ▸ Undo. nil when no byte changed, a file couldn't be read,
+    /// or the change is not this verb's alone (`undoUnavailable`).
     let change: VaultChange?
     /// Why the git commit failed (often a run holding git's lock), or nil when it worked. The next run's
     /// commit picks the files up.
     let commitFailed: String?
+    /// Why a write that changed bytes has no undo: `.mixedEdit` when another entry of the answers inbox
+    /// changed in the same moment (a run removing one it has acted on).
+    var undoUnavailable: UndoUnavailable? = nil
 }
 
 /// Why a question verb didn't land.
@@ -141,7 +144,7 @@ final class QuestionsWriter {
     /// - Parameter undoManager: the window's, for Edit ▸ Undo; nil registers the toast's Undo only.
     func run(_ op: QuestionOp, undoManager: UndoManager? = nil) async -> Result<QuestionWrite, WriteProblem> {
         let previous = tail
-        let message = op.commitMessage(question: service.question(op.id)?.question)
+        let message = op.commitMessage
         let executable = scoutctl()
         let task = Task { [argumentsPrefix, vault, runner, git] in
             _ = await previous?.value
@@ -163,6 +166,8 @@ final class QuestionsWriter {
                     },
                     with: undoManager
                 ) { await service.refresh() }
+            } else if let why = write.undoUnavailable {
+                undo.noteNotUndoable(op.actionName, why)
             }
             return .success(write)
         }
@@ -262,9 +267,16 @@ final class QuestionsWriter {
             guard let b, let a else { readable = false; continue }
             pairs.append((b, a))
         }
-        let change = readable
+        var change = readable
             ? VaultChange(actionName: op.actionName, before: pairs.map(\.before), after: pairs.map(\.after))
             : nil
+        // The pair must hold this verb's edit only: a run that removed another entry between the two
+        // snapshots would have it restored by Undo (the other writers refuse a mixed edit by `LineDelta`).
+        var undoUnavailable: UndoUnavailable?
+        if change != nil, let b = before[0], let a = after[0], !isOwnInboxEdit(of: op.id, before: b.data, after: a.data) {
+            change = nil
+            undoUnavailable = .mixedEdit
+        }
 
         let moved = (change?.urls ?? []).compactMap { BoardWriter.relativePath(of: $0, in: vault) }
         let reported = changedPaths(result.stdout) ?? []
@@ -283,7 +295,29 @@ final class QuestionsWriter {
                 log.error("Commit of questions \(op.verb, privacy: .public) \(op.id, privacy: .private) failed: \(error.localizedDescription, privacy: .private)")
             }
         }
-        return .success(QuestionWrite(change: change, commitFailed: commitFailed))
+        return .success(QuestionWrite(change: change, commitFailed: commitFailed, undoUnavailable: undoUnavailable))
+    }
+
+    /// Whether the answers inbox changed only in the entry of question `id`: every other entry (a
+    /// `## q-… · verb · time` section) holds the same bytes on both sides. The questions state file is not
+    /// checked: only the engine's own verbs write it, and each may also drop a snooze that has ended.
+    nonisolated static func isOwnInboxEdit(of id: String, before: Data?, after: Data?) -> Bool {
+        func others(_ data: Data?) -> [String: String] {
+            var out: [String: String] = [:]
+            var current: String?
+            for line in String(decoding: data ?? Data(), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false) {
+                if line.hasPrefix("## ") {
+                    current = line.dropFirst(3).split(separator: " ").first.map(String.init)
+                    if current == id { current = nil }
+                } else if current == nil {
+                    continue
+                }
+                if let current { out[current, default: ""] += line + "\n" }
+            }
+            // A blank line more or less between sections is the engine's own joining, not an edit.
+            return out.mapValues { $0.trimmingCharacters(in: .newlines) }
+        }
+        return others(before) == others(after)
     }
 
     /// What a write commits: the candidates the engine reported changed, plus any whose bytes moved

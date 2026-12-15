@@ -238,4 +238,10 @@ struct QuestionsListModelTests {
         #expect(QuestionsListModel.engineTooOld == "Questions need a newer Scout engine. Update Scout to see what Scout is asking.")
         #expect(QuestionsListModel.failed("Error: lock busy") == "Couldn't read the questions: lock busy")
     }
+
+    @Test func theMalformedLineCountsWhatCouldNotBeRead() {
+        #expect(QuestionsListModel.malformedLine(0) == nil)
+        #expect(QuestionsListModel.malformedLine(1) == "1 question Scout wrote could not be read; the next run fixes it.")
+        #expect(QuestionsListModel.malformedLine(2) == "2 questions Scout wrote could not be read; the next run fixes them.")
+    }
 }

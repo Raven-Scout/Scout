@@ -52,33 +52,36 @@ struct QuestionCard: View {
 
     @ViewBuilder
     private var openBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                Circle()
-                    .fill(DS.Attention.you)
-                    .frame(width: 7, height: 7)
-                    .padding(.top, 7)
-                    .accessibilityHidden(true)
-                questionText(size: .title)
-                if let space = question.space { SpaceChip(space: space) }
+        // A real button, as the Daily Briefing's rows (`AskingBlock.row`): a tap gesture with hand-made button
+        // traits could not be pressed by VoiceOver or the keyboard, and the list offers nothing else that
+        // reaches the question's page. No text selection here: the page offers it.
+        Button { onOpen(question.id) } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Circle()
+                        .fill(DS.Attention.you)
+                        .frame(width: 7, height: 7)
+                        .padding(.top, 7)
+                    questionText(size: .title)
+                        .multilineTextAlignment(.leading)
+                    if let space = question.space { SpaceChip(space: space) }
+                }
+                if let passage = QuestionsListModel.passageText(question) {
+                    Text(passage)
+                        .dsFont(.headline, .serif)
+                        .foregroundStyle(DS.Ink.p2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                meta
             }
-            if let passage = QuestionsListModel.passageText(question) {
-                Text(passage)
-                    .dsFont(.headline, .serif)
-                    .foregroundStyle(DS.Ink.p2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            meta
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // No text selection here: a click on the body opens the question, whose page offers selection.
-        .contentShape(Rectangle())
-        .onTapGesture { onOpen(question.id) }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
+        .buttonStyle(.plainHit) // ds-guard: hit area: the card's own text opens the question
         .accessibilityLabel(QuestionsListModel.questionText(question))
         .accessibilityValue(bodySummary)
-        .accessibilityAction { onOpen(question.id) }
         .accessibilityIdentifier(QuestionsListModel.openID(question.id))
+        .help("Open the question")
         if answering {
             AnswerBox(text: $draft, onSend: onSend, onCancel: onCancel)
                 .disabled(busy)

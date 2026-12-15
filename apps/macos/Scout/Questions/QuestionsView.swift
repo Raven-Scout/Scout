@@ -183,6 +183,13 @@ struct QuestionsView: View {
                         DSBanner(tone: .warning, title: QuestionsListModel.failed(m), actions: [retry])
                     }
                     if let document = service.document {
+                        if let line = QuestionsListModel.malformedLine(document.malformed.count) {
+                            Text(line)
+                                .font(DS.font(.caption))
+                                .foregroundStyle(DS.Ink.p3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier(QuestionsListModel.malformedID)
+                        }
                         ForEach(QuestionsListModel.sections(document: document, kind: kind,
                                                             space: shownSpace(document))) { section in
                             sectionView(section, document: document)
@@ -191,7 +198,9 @@ struct QuestionsView: View {
                 }
                 .padding(.horizontal, 32)
                 .padding(.top, 20)
-                .padding(.bottom, 40)
+                // Room under the last card for the window's Undo toast, which sits over this corner and
+                // would otherwise cover the bottom waiting card's own Undo.
+                .padding(.bottom, WriteFeedbackOverlay.clearance)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }

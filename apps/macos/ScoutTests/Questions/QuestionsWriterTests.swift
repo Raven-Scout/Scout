@@ -86,7 +86,7 @@ private struct Harness {
 }
 
 /// The fixture with its first open question's text swapped for `renewal`, so a commit
-/// message's 60-character cut shows.
+/// message that quoted the question would show.
 private func listWithLongQuestion() throws -> (Data, String) {
     let doc = try QuestionsContractTests.fixture()
     let id = try #require(doc.questions.first { $0.state == .open }).id
@@ -138,24 +138,79 @@ struct QuestionsWriterTests {
         #expect(write.commitFailed == nil)
         #expect(write.change?.urls == [vault.url(QuestionsTempVault.inbox)])
         let commits = await git.commits
-        #expect(commits == [.init(paths: [QuestionsTempVault.inbox],
-                                  message: "Answer a question: " + String(renewal.prefix(60)))])
+        // The subject names the question by id only: repo sync copies a laptop subject to the mirror, and
+        // the question may come from a private note.
+        #expect(commits == [.init(paths: [QuestionsTempVault.inbox], message: "Answer a question: \(id)")])
+        #expect(commits.allSatisfy { !$0.message.contains("renewal") && !$0.message.contains("Priya") })
     }
 
-    @Test func commitMessagesNameTheVerb() throws {
-        let q = "Who owns the renewal thread now: Priya or Sam?"
-        #expect(QuestionOp.answer(id: "q", text: "x").commitMessage(question: q) == "Answer a question: \(q)")
-        #expect(QuestionOp.decide(id: "q").commitMessage(question: q) == "Let Scout decide: \(q)")
-        #expect(QuestionOp.dismiss(id: "q").commitMessage(question: q) == "Dismiss a question: \(q)")
-        #expect(QuestionOp.snooze(id: "q").commitMessage(question: q) == "Snooze a question: \(q)")
-        #expect(QuestionOp.reopen(id: "q").commitMessage(question: q) == "Reopen a question: \(q)")
-        // Newlines and runs of spaces collapse to one space before the 60-character cut.
-        let spread = "Who owns\n  the renewal\tthread now:\r\n\nPriya or Sam? The issue PROJ-1234 still names Sam."
-        let subject = QuestionOp.answer(id: "q", text: "x").commitMessage(question: spread)
-        #expect(subject == "Answer a question: " + "Who owns the renewal thread now: Priya or Sam? The issue PRO")
-        #expect(!subject.contains("\n") && !subject.contains("\t"))
-        // A question the list doesn't hold is named by its id.
-        #expect(QuestionOp.decide(id: "q-9").commitMessage(question: nil) == "Let Scout decide: q-9")
+    /// A run that drops another entry while the verb runs is in the before/after pair: undoing the pair
+    /// would bring that entry back, so there is no undo (as the other writers refuse a mixed edit).
+    @Test func anotherEntryChangingInTheSameMomentIsNotUndoable() async throws {
+        let vault = try QuestionsTempVault()
+        let other = "\n## q-0b0b0b0b0b0b · decide · 2026-12-15 09:00\n- file: knowledge-base/work/a.md\n- question: Which one, Alex?\n"
+        try vault.append(QuestionsTempVault.inbox, other)
+        let git = LabCommitLog()
+        let runner = LabRecordingRunner { _ in
+            // The run removed its entry between the two snapshots; the verb added its own.
+            try vault.write(QuestionsTempVault.inbox, "# Answers\n\n## q-1a1a1a1a1a1a · answer · 2026-12-15 10:32\n")
+            return changed([QuestionsTempVault.inbox])
+        }
+        let h = try Harness(vault, runner: runner, git: git)
+        let write = try await h.writer.run(.answer(id: "q-1a1a1a1a1a1a", text: "Priya")).get()
+        #expect(write.change == nil)
+        #expect(h.undo.latest == nil)
+        #expect(h.undo.notice?.contains("Undo isn't available") == true)
+        // The write itself landed and is committed.
+        #expect(await git.commits.map(\.paths) == [[QuestionsTempVault.inbox]])
+    }
+
+    @Test func replacingTheQuestionsOwnEntryIsStillUndoable() async throws {
+        let vault = try QuestionsTempVault()
+        let other = "\n## q-0b0b0b0b0b0b · decide · 2026-12-15 09:00\n- file: knowledge-base/work/a.md\n- question: Which one, Alex?\n"
+        let mine = "\n## q-1a1a1a1a1a1a · decide · 2026-12-15 09:10\n- file: knowledge-base/work/b.md\n- question: Who signs, Sam?\n"
+        try vault.append(QuestionsTempVault.inbox, mine + other)
+        let runner = LabRecordingRunner { _ in
+            try vault.write(QuestionsTempVault.inbox, "# Answers\n"
+                + mine.replacingOccurrences(of: "decide · 2026-12-15 09:10", with: "answer · 2026-12-15 10:32")
+                + "\n> Priya\n" + other)
+            return changed([QuestionsTempVault.inbox])
+        }
+        let h = try Harness(vault, runner: runner)
+        let write = try await h.writer.run(.answer(id: "q-1a1a1a1a1a1a", text: "Priya")).get()
+        #expect(write.change != nil)
+        #expect(h.undo.latest?.actionName == "Answer Question")
+    }
+
+    /// Every verb's subject names the question by id only, never by its words.
+    @Test func commitMessagesNameTheVerbAndTheIdOnly() throws {
+        let id = "q-3f9a1c2b7d10"
+        #expect(QuestionOp.answer(id: id, text: "Priya, since 3 Dec").commitMessage == "Answer a question: \(id)")
+        #expect(QuestionOp.decide(id: id).commitMessage == "Let Scout decide: \(id)")
+        #expect(QuestionOp.dismiss(id: id).commitMessage == "Dismiss a question: \(id)")
+        #expect(QuestionOp.snooze(id: id).commitMessage == "Snooze a question: \(id)")
+        #expect(QuestionOp.snooze(id: id, until: "2026-12-20").commitMessage == "Snooze a question: \(id)")
+        #expect(QuestionOp.reopen(id: id).commitMessage == "Reopen a question: \(id)")
+    }
+
+    @Test func anInboxEditIsItsOwnWhenNoOtherEntryMoves() {
+        let other = "## q-0b0b0b0b0b0b · decide · 2026-12-15 09:00\n- file: a.md\n- question: Which one, Alex?\n"
+        let mine = "## q-1a1a1a1a1a1a · answer · 2026-12-15 10:32\n- file: b.md\n- question: Who signs, Sam?\n\n> Priya\n"
+        func own(_ before: String?, _ after: String?) -> Bool {
+            QuestionsWriter.isOwnInboxEdit(of: "q-1a1a1a1a1a1a", before: before.map { Data($0.utf8) },
+                                           after: after.map { Data($0.utf8) })
+        }
+        // Added (also as the file's first entry), replaced, removed; a blank line between sections is free.
+        #expect(own(nil, "# Answers\n\n" + mine))
+        #expect(own("# Answers\n\n" + other, "# Answers\n\n" + other + "\n" + mine))
+        #expect(own("# Answers\n\n" + mine + "\n" + other, "# Answers\n\n" + other))
+        #expect(own("# Answers\n\n" + mine + "\n" + other,
+                    "# Answers\n\n" + mine.replacingOccurrences(of: "Priya", with: "Sam") + "\n" + other))
+        // Another entry gone, added or changed in the same moment.
+        #expect(!own("# Answers\n\n" + other, "# Answers\n\n" + mine))
+        #expect(!own("# Answers\n", "# Answers\n\n" + other + "\n" + mine))
+        #expect(!own("# Answers\n\n" + other,
+                     "# Answers\n\n" + other.replacingOccurrences(of: "decide", with: "dismiss") + "\n" + mine))
     }
 
     @Test func onlyTheInboxAndTheStateAreEverCommitted() async throws {

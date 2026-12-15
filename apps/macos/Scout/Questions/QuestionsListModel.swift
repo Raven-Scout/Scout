@@ -18,6 +18,16 @@ nonisolated enum QuestionsListModel {
         return "Couldn't read the questions: \(m.hasPrefix(prefix) ? String(m.dropFirst(prefix.count)) : m)"
     }
 
+    /// The quiet line over the list when a run wrote markers the engine could not parse (too long, no `?`,
+    /// a reason outside the list): their questions are in no section, so the owner is told something is
+    /// pending. nil when every marker reads.
+    static func malformedLine(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return "\(PlainText.count(count, "question")) Scout wrote could not be read; the next run fixes \(count == 1 ? "it" : "them")."
+    }
+
+    static let malformedID = "questions-malformed"
+
     static let writeAnswer = "Write an answer…"
     static let askNow = "Ask now"
     static let undo = "Undo"

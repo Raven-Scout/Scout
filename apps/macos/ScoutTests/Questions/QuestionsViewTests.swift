@@ -201,6 +201,44 @@ struct QuestionsViewTests {
         #expect(body?.value.contains("about #RENEW") == true)
     }
 
+    /// The body is a real button: its press (VoiceOver's, no pointer event) opens the question and writes
+    /// nothing. The list offers only "Write an answer…"; every other choice is on the question's page.
+    @Test func pressingTheCardBodyOpensTheQuestion() async throws {
+        let writes = Writes()
+        let (window, host) = host(try await fixtureService(), writes)
+        defer { window.contentView = nil }
+        let before = await nodes(host) { $0.element(QuestionsListModel.openID(Self.open)) != nil }
+        let body = before.element(QuestionsListModel.openID(Self.open))
+        #expect(body?.role == "AXButton")
+        #expect(body?.isEnabled == true)
+        #expect(body?.label == "Who owns the renewal thread now: Priya or Sam?")
+        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host))
+        let read = await nodes(host) { $0.element(QuestionPage.snoozeID) != nil }
+        let dump = read.map(\.description).joined(separator: "\n")
+        for id in [QuestionPage.snoozeID, QuestionPage.decideID, QuestionPage.dismissID] {
+            #expect(read.element(id) != nil, "no \(id):\n\(dump)")
+        }
+        #expect(writes.ops.isEmpty)
+    }
+
+    @Test func aMarkerScoutCouldNotReadIsCounted() async throws {
+        // The fixture holds one malformed marker.
+        let (window, host) = host(try await fixtureService(), Writes())
+        defer { window.contentView = nil }
+        let line = "1 question Scout wrote could not be read; the next run fixes it."
+        let read = await nodes(host) { $0.shows(line) }
+        #expect(read.shows(line), "\(read.map(\.description).joined(separator: "\n"))")
+        // Never the marker's own text or its file: the line only says something is pending.
+        #expect(!read.shows("[needs:unsure: who knows]"))
+    }
+
+    @Test func noLineWhenEveryMarkerReads() async throws {
+        let (window, host) = host(await service(QuestionsTestData.ok(QuestionsTestData.empty)), Writes())
+        defer { window.contentView = nil }
+        let read = await nodes(host) { $0.shows(QuestionsListModel.emptyOpen) }
+        #expect(!read.contains { $0.label.contains("could not be read") || $0.value.contains("could not be read") })
+    }
+
     @Test func undoOnAWaitingCardReopensIt() async throws {
         let writes = Writes()
         let (window, host) = host(try await fixtureService(), writes)

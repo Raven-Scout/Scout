@@ -195,6 +195,17 @@ struct VaultUndoControllerTests {
                 == "Comment added. Undo isn't available for multi-line comments.")
     }
 
+    /// Every question verb has its own line too.
+    @Test func questionWritesSayWhatHappened() {
+        let ops: [QuestionOp] = [.answer(id: "q", text: "x"), .decide(id: "q"), .dismiss(id: "q"),
+                                 .snooze(id: "q"), .reopen(id: "q")]
+        #expect(ops.map { WriteFeedbackOverlay.doneLine(for: $0.actionName) } == [
+            "Answer saved", "Left to Scout", "Question dismissed", "Question snoozed", "Question reopened",
+        ])
+        #expect(VaultUndoController.notice(for: QuestionOp.answer(id: "q", text: "x").actionName, .mixedEdit)
+                .hasPrefix("Answer saved. Undo isn't available"))
+    }
+
     @Test func undoStaysAvailableAfterManyLaterActions() async {
         // The first action's token must stay alive while its menu entry does.
         let c = VaultUndoController(), m = manager()
