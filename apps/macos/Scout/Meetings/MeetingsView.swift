@@ -16,8 +16,10 @@ struct MeetingsView: View {
     let homeRequest: Int
     /// Today's start (`ActionItemsDay.today()`); tests fix it.
     let now: () -> Date
-    /// Reads the catalog (`MeetingsCatalog.load`); tests count the reads.
-    let load: (URL, String) async -> MeetingsCatalog?
+    /// Reads the catalog (`MeetingsCatalog.load`); tests count the reads. `@MainActor`, never a plain async
+    /// closure: while it was a plain one, CI's Xcode 26.3 build crashed in the Meetings tests with
+    /// "+[Swift.MainActor URLByAppendingPathComponent:]", the main actor passed where the URL belongs.
+    let load: @MainActor (URL, String) async -> MeetingsCatalog?
 
     static let subtitle = "Every meeting series Scout tracks. Each meeting has one file with its prep, your notes and Scout's synthesis."
     static let emptyLine = "Scout tracks no meetings yet. A briefing run adds a series when a recurring meeting is on your calendar."
@@ -58,7 +60,7 @@ struct MeetingsView: View {
     init(scoutDirectory: URL, startingRoute: BriefingRoute? = nil, homeRequest: Int,
          now: @escaping () -> Date = { ActionItemsDay.today() }, dayTick: DayTick = .shared,
          space: String? = nil,
-         load: @escaping (URL, String) async -> MeetingsCatalog? = { await MeetingsCatalog.load(scoutDirectory: $0, today: $1) }) {
+         load: @escaping @MainActor (URL, String) async -> MeetingsCatalog? = { await MeetingsCatalog.load(scoutDirectory: $0, today: $1) }) {
         self.scoutDirectory = scoutDirectory
         self.homeRequest = homeRequest
         self.now = now
