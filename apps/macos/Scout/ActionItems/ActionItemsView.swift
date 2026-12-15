@@ -731,7 +731,7 @@ struct ActionItemsView: View {
     }
 
     /// The open questions, today only (`AskingBlock`). It draws nothing on an earlier day, under a search,
-    /// on an engine without questions or with none open in the shown space; a window without the questions
+    /// on an engine without questions, before any were read or with none open in the shown space; a window without the questions
     /// (a test's) has no block at all.
     @ViewBuilder
     private var askingBlock: some View {

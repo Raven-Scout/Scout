@@ -18,16 +18,26 @@ nonisolated enum AskingBlockModel {
     }
 
     /// The block's rows and count, or nil when it is not drawn: on an earlier day, while the list is
-    /// searched (a search asks for action items, as it hides the rail's cards below the list), unless the
-    /// last read of the questions was good (an engine without `questions` never is), and with no open
-    /// question in `space`. `space` nil is every space; a question with no space (a digest row) shows
-    /// only under every space, as on the Questions page.
+    /// searched (a search asks for action items, as it hides the rail's cards below the list), with no
+    /// questions read (`holdsQuestions`), and with no open question in `space`. `space` nil is every space;
+    /// a question with no space (a digest row) shows only under every space, as on the Questions page.
     static func content(document: QuestionsDocument?, availability: QuestionsAvailability, showsToday: Bool,
                         space: String?, searching: Bool) -> Content? {
-        guard showsToday, !searching, availability == .ready, let document else { return nil }
+        guard showsToday, !searching, let document, holdsQuestions(availability) else { return nil }
         let open = document.questions.filter { $0.state == .open && (space == nil || $0.space == space) }
         guard !open.isEmpty else { return nil }
         return Content(rows: Array(open.prefix(rowLimit)), openCount: open.count)
+    }
+
+    /// Whether a document read earlier is still shown: after a good read, and after a failed re-read (a busy
+    /// lock passes), whose last good list stays as it does on the Questions page, so the block and an answer
+    /// being typed in it don't blink out. Never on an engine without `questions` or with no engine, which say
+    /// the list is not to be trusted at all.
+    static func holdsQuestions(_ availability: QuestionsAvailability) -> Bool {
+        switch availability {
+        case .ready, .failed: true
+        case .loading, .engineTooOld, .engineUnavailable: false
+        }
     }
 
     /// The first word of a row's meta line: its reason's label, or where a digest row came from.
@@ -228,7 +238,8 @@ struct AskingBlock: View {
                     answering = question.id
                 }
             }
-            .buttonStyle(.ds(.secondary, size: .small))
+            // A chip, the app's toggle: inverted while its box is open, as a pressed filter chip.
+            .buttonStyle(.dsChip(selected: isAnswering))
             .disabled(busy.contains(question.id))
             .accessibilityValue(isAnswering ? "answer box open" : "")
             .accessibilityIdentifier(AskingBlockModel.answerID(question.id))

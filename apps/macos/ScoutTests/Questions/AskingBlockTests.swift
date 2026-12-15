@@ -50,11 +50,25 @@ struct AskingBlockModelTests {
 
     @Test func hiddenOnAnOldEngine() {
         #expect(Self.content(nil, availability: .engineTooOld) == nil)
-        // Nor while there is no engine, before the first read, or over a list a failed read left behind.
+        // Nor while there is no engine or before the first read, whatever list is at hand.
         let document = Self.document([Self.question("a")])
-        for availability in [QuestionsAvailability.engineTooOld, .engineUnavailable, .loading, .failed("lock busy")] {
+        for availability in [QuestionsAvailability.engineTooOld, .engineUnavailable, .loading] {
             #expect(Self.content(document, availability: availability) == nil, "\(availability)")
         }
+    }
+
+    /// A re-read that fails (a busy lock) keeps the last good list, as the Questions page does.
+    @Test func aFailedReReadKeepsTheQuestionsItHad() throws {
+        let document = Self.document([Self.question("a"), Self.question("b")])
+        let content = try #require(Self.content(document, availability: .failed("questions lock busy")))
+        #expect(content.rows.map(\.id) == ["a", "b"])
+        #expect(content.countLabel == "2 open")
+        #expect(content == Self.content(document))
+    }
+
+    @Test func aFailedFirstReadHasNothingToShow() {
+        #expect(Self.content(nil, availability: .failed("questions lock busy")) == nil)
+        #expect(Self.content(nil, availability: .loading) == nil)
     }
 
     @Test func hiddenWhileTheListIsSearched() {
@@ -266,6 +280,9 @@ struct AskingBlockTests {
         let open = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
         #expect(open.element(AskingBlockModel.boxID(Self.first)) != nil, "\(open.map(\.description).joined(separator: "\n"))")
         #expect(open.element(AnswerBox.sendID)?.isEnabled == false)
+        // The open row's button reads as on, the others as off.
+        #expect(open.element(AskingBlockModel.answerID(Self.first))?.value == "answer box open")
+        #expect(open.element(AskingBlockModel.answerID(Self.second))?.value == "")
         // The same button closes it again.
         try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
         let closed = await nodes(host) { $0.element(AnswerBox.fieldID) == nil }
@@ -348,6 +365,26 @@ struct AskingBlockTests {
         try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
         let reopened = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
         #expect(!reopened.contains { $0.value == "Priya" })
+        #expect(calls.ops.isEmpty)
+    }
+
+    @Test func aFailedReReadKeepsTheBlockAndTheOpenBox() async throws {
+        let service = await service([QuestionsTestData.ok(try QuestionsTestData.fixtureData()),
+                                     QuestionsTestData.failed(1, "Error: questions lock busy\n")])
+        let calls = Calls()
+        let (window, host) = host(service, calls, answering: Self.first, draft: "Priya")
+        defer { window.contentView = nil }
+        let before = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
+        try #require(before.element(AskingBlockModel.boxID(Self.first)) != nil)
+        await service.refresh()
+        #expect(service.availability == .failed("Error: questions lock busy"))
+        try await Task.sleep(for: .milliseconds(300))
+        let after = await nodes(host) { _ in true }
+        let dump = after.map(\.description).joined(separator: "\n")
+        #expect(after.element(AskingBlockModel.blockID) != nil, "\(dump)")
+        #expect(after.shows("5 open"), "\(dump)")
+        #expect(after.element(AskingBlockModel.boxID(Self.first)) != nil, "\(dump)")
+        #expect(after.contains { $0.value == "Priya" }, "\(dump)")
         #expect(calls.ops.isEmpty)
     }
 
