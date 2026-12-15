@@ -236,8 +236,20 @@ SHELLS_OWN = [
         for source in ("builtin .", "command .", "builtin source", "A=1 .")
     ),
 ]
+# A variable set, but emptied by a trap, or set only in a loop that may run no times.
+MAYBE_SET = [
+    f"X=FOO; trap 'X=' DEBUG; env -u $X FOO {SQL}",
+    f"X=FOO; f(){{ X=; }}; trap f DEBUG; env -u $X FOO {SQL}",
+    f"X=FOO; TRAPDEBUG(){{ X=; }}; env -u $X FOO {SQL}",
+    f"foreach i (); X=5; end; env -u $X FOO {SQL}",
+    f"for i (); X=5; env -u $X FOO {SQL}",
+    f"for i in; do X=5; done; env -u $X FOO {SQL}",
+    f"repeat 0 X=5; env -u $X FOO {SQL}",
+    f"while false; do X=5; done; env -u $X FOO {SQL}",
+]
 
 MUST_DENY = [
+    *MAYBE_SET,
     *GONE_WORDS,
     *GONE_IN_EXEC,
     *PROGRAMS,
@@ -306,6 +318,7 @@ MUST_PASS = [
     "f(){ timeout $1 echo \"$2\"; }; f 60 'some message here'",
     'f(){ local t=$1; shift; timeout $t "$@"; }; f 30 ls docs',
     "sh -c 'timeout $1 wc -l \"$2\"' _ 30 'docs/a b.md'",
+    "X=FOO; trap 'echo bye' EXIT; env -u $X FOO ls docs",
     "f(){ timeout 30 echo $1; }; f 'wait; sqlite3 -init docs/a.sql $X'",  # an operator in an argument is text
     "set -euo pipefail; timeout ${T:-30} scripts/scoutctl kb read knowledge-base/people.md",
     "sudo -u $U cat docs/a.md",  # sudo would be given docs/a.md to run: no program
@@ -321,6 +334,33 @@ def test_the_program_a_runner_runs_is_judged_however_its_words_expand(vault: Pat
 @pytest.mark.parametrize("command", MUST_PASS)
 def test_an_ordinary_runner_given_a_variable_still_runs(vault: Path, command: str) -> None:  # noqa: F811
     assert _decision(vault, "Bash", {"command": command}) is None
+
+
+IN = "cd ../../action-items &&"
+CHILD_FOLDER = [
+    f"cd docs/sub; sh -c '{IN} nice -n $1 context/a.md' _ '5 cat'",
+    f"cd docs/sub; timeout 5 sh -c '{IN} nice -n $1 context/a.md' _ '5 cat'",
+    f"cd docs/sub; printf '{IN} nice -n $1 context/a.md' | sh -s '5 cat'",
+    f"cd docs/sub; find . -exec sh -c '{IN} nice -n $1 context/a.md' _ '5 cat' \\;",
+    f"cd docs/sub; sh -c '{IN} shift && cat \"$1\"' _ x context/a.md",
+    f"cd docs/sub; timeout 5 sh -c '{IN} shift && cat \"$1\"' _ x context/a.md",
+    f"cd docs/sub; printf '{IN} shift && cat \"$1\"' | sh -s x context/a.md",
+]
+
+
+@pytest.mark.parametrize("command", CHILD_FOLDER)
+def test_each_reading_of_a_childs_program_starts_in_its_folder(vault: Path, command: str) -> None:  # noqa: F811
+    """A program read several ways (a split argument, a ``shift``): one reading's ``cd`` doesn't move the next. The
+    folder exists, so the gate takes that ``cd`` as done."""
+    (vault / "docs/sub").mkdir(parents=True)
+    _denied(_decision(vault, "Bash", {"command": command}))
+
+
+def test_a_childs_program_outside_the_kb_still_runs(vault: Path) -> None:  # noqa: F811
+    (vault / "docs/sub").mkdir(parents=True)
+    for script, args in (('shift && wc -l "$1"', "x a.md"), ("nice -n $1 a.md", "'5 cat'")):
+        command = f"cd docs/sub; sh -c 'cd ../../docs && {script}' _ {args}"
+        assert _decision(vault, "Bash", {"command": command}) is None
 
 
 def test_the_controls_are_refused_as_they_were(vault: Path) -> None:  # noqa: F811

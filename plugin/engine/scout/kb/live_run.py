@@ -11926,16 +11926,17 @@ def _shell_script(args: list[str], shell: str = "sh") -> str | None:
     return "\n".join(args[at] for at in found) if found else None
 
 
-def _bound_script(args: list[str], shell: str = "sh") -> str | None:
+def _bound_script(args: list[str], shell: str = "sh") -> list[str] | None:
     """A shell's ``-c`` program as it runs: the words after it are its ``$0``, ``$1``… (``sh -c 'cp x "$1"' _
-    FILE`` writes FILE), put in where :func:`_put_args` can. UNSEEN_INPUT when the gate can't read its options
-    (:func:`_shell_programs`): a program it can't find is one it can't see."""
+    FILE`` writes FILE), put in where :func:`_put_args` can. Each text it may be is judged on its own
+    (:func:`_bind_script`). UNSEEN_INPUT when the gate can't read its options (:func:`_shell_programs`): a program it
+    can't find is one it can't see."""
     found = _shell_programs(args, shell)
     if found is None:
-        return UNSEEN_INPUT
+        return [UNSEEN_INPUT]
     if not found:
         return None
-    return "\n".join(_bind_script(_dq_unescape(args[at]), args[at + 1 :]) for at in found)
+    return list(dict.fromkeys(text for at in found for text in _bind_script(_dq_unescape(args[at]), args[at + 1 :])))
 
 
 # A script's `shift` (`shift`, `shift 2`): it moves its arguments, so each may become `$1`.
@@ -11944,14 +11945,15 @@ _SHIFT_WORD = re.compile(r"(?<![\w$-])shift(?![\w-])")
 _ANY_POSITIONAL = re.compile(r"(?:\\\$)*\$(?:\{[0-9@*#][^}]*\}|[0-9@*#](?:\[[^\]]*\])?)")
 
 
-def _bind_script(script: str, rest: list[str]) -> str:
+def _bind_script(script: str, rest: list[str]) -> list[str]:
     """A shell script given ``rest`` as its ``$0``, ``$1``…: put in where :func:`_put_args` can, once for each
-    number of arguments a ``shift`` may drop (each a command of its own); where the script sets its own (``set
+    number of arguments a ``shift`` may drop. The texts are one script read several ways, so the caller judges each
+    from the folder the shell starts in: joined, one's ``cd`` would move the next. Where the script sets its own (``set
     --``, ``argv=``), uses forms _put_args can't fill (``$@[1]``, ``${1:-x}``), or counts them in an ``eval``
     (``eval "cp x \\$$#"``), its positional parameters are input the gate can't see. ``set -e``, ``set -o
     pipefail`` and the like set options, not arguments."""
     if not rest:
-        return script
+        return [script]
     in_eval = re.search(r"(?<![\w$-])eval(?![\w-])", script) is not None and "$#" in script
     masked = _mask_quoted(script)
     # A function's body: its positional parameters are its call's (`f(){ cp x "$1"; }; f "$2"`), which a call puts
@@ -11972,7 +11974,7 @@ def _bind_script(script: str, rest: list[str]) -> str:
         texts = [_unseen_positionals(script)]
         if _splits_args(outside, rest):
             texts.append(_unseen_positionals(script, split=True))
-        return "\n".join(texts)
+        return texts
     name, args = rest[0], rest[1:]
     moves = _SHIFT_WORD.search(outside) or _SHIFT_WORD.search(_unquoted(outside))  # `sh""ift` is shift too
 
@@ -11987,7 +11989,7 @@ def _bind_script(script: str, rest: list[str]) -> str:
     texts = [put(args[k:]) for k in shifts]
     if _splits_args(outside, args):
         texts += [put(args[k:], split=True) for k in shifts]
-    return "\n".join(dict.fromkeys(texts))
+    return list(dict.fromkeys(texts))
 
 
 # A command word that is an expansion, where a command starts (past its assignments).
@@ -13282,17 +13284,19 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return LAB_OWNER_FORM
     if _engine_owner(name, args):
         return ENGINE_OWNER_FORM
-    script = _bound_script(args, name) if name in _SHELLS else None
+    scripts = _bound_script(args, name) if name in _SHELLS else None
     # The code runs in the segment's folder, on its stdin (`cd x && printf 'cat n' | sh -c 'true; sh'`).
     stdin = _STATE["seg_stdin"]
+    if scripts is not None:
+        cwd = _STATE["seg_cwd"]  # read once: judging a script may move it
+        return _merge([_child_escape(script, depth + 1, cwd, stdin=stdin) for script in scripts])
+    script = None
     if name == "eval":
         script = _dq_unescape(" ".join(args))
     elif name == "emulate":
         code = _emulate_code(args)
         script = _dq_unescape(code) if code is not None else None
     if script is not None:
-        if name not in ("eval", "emulate"):
-            return _child_escape(script, depth + 1, _STATE["seg_cwd"], stdin=stdin)
         folders, stack = _seg_folders()
         return _run_escape(script, depth + 1, stdin=stdin, folders=folders, stack=stack)
     if name == "trap":
@@ -14620,11 +14624,12 @@ def _wrapped_escape(words: list[str], cwd: str, fed: str | None, depth: int) -> 
         gh_config = _chain_gh_config(words[: len(words) - len(command)], None) if tail else None
         program = shlex.join(command if gh_config is None else [f"GH_CONFIG_DIR={gh_config}", *command])
         name = _program(command[0])
-        script = _bound_script(command[1:], name) if name in _SHELLS else None
-        if script is None and name == "eval":
-            script = " ".join(command[1:])
-        if script is not None and folder:
-            program = script  # a nested shell's script starts in the folder it was given, not the walk's ""
+        scripts = _bound_script(command[1:], name) if name in _SHELLS else None
+        if scripts is None and name == "eval":
+            scripts = [" ".join(command[1:])]
+        programs = [program]
+        if scripts is not None and folder:
+            programs = scripts  # a nested shell's script starts in the folder it was given, not the walk's ""
         # It reads the segment's stdin (`printf 'cat x' | timeout 5 sh`), but for what xargs and parallel run. A
         # shell or eval reads the segment's own here-string as that stdin (`env bash stdin <<< …`); any other program
         # the pipe, as before (`timeout 120 python3 - <<'EOF'`'s body is judged as the segment's own).
@@ -14633,12 +14638,13 @@ def _wrapped_escape(words: list[str], cwd: str, fed: str | None, depth: int) -> 
         stdin = (
             None if any(_program(w) in ("xargs", "parallel") for w in runners) else _STATE["seg_stdin"] if own else fed
         )
-        if script is not None and name in _SHELLS:  # a child shell: its own $OLDPWD (_child_folders)
-            inner = _child_escape(program, depth + 1, folder, stdin=stdin)
+        if scripts is not None and name in _SHELLS:  # a child shell: its own $OLDPWD (_child_folders)
+            inner = _merge([_child_escape(p, depth + 1, folder, stdin=stdin) for p in programs])
         elif "$" in folder or "`" in folder:  # a folder the gate can't place: given, not a quoted `cd` (_run_escape)
-            inner = _run_escape(program, depth + 1, stdin=stdin, folders=[(folder, _STATE["seg_oldpwd"])])
+            inner = _run_escape(programs[0], depth + 1, stdin=stdin, folders=[(folder, _STATE["seg_oldpwd"])])
         else:
-            inner = _run_escape(f"cd {shlex.quote(folder)} && {program}" if folder else program, depth + 1, stdin=stdin)
+            moved = f"cd {shlex.quote(folder)} && {programs[0]}" if folder else programs[0]
+            inner = _run_escape(moved, depth + 1, stdin=stdin)
         if inner is not None:
             return inner
     return None
@@ -15106,6 +15112,6 @@ def _shell_stdin_escape(
             from scout.kb.hook_paths import UNRESOLVED
 
             return UNRESOLVED
-    scripts = [_bind_script(program, args or []) for program in programs]
+    scripts = [text for program in programs for text in _bind_script(program, args or [])]
     # A child shell: no pushd stack, and its own $OLDPWD or the caller's (_child_folders)
     return _merge([_child_escape(s, depth + 1, cwd) for s in scripts])
