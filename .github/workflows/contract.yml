@@ -38,7 +38,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/engine/scout/|plugin/engine/tests/|apps/.*/Fixtures/|apps/.*/Resources/|\.claude-plugin/|plugin/\.claude-plugin/|plugin/engine/pyproject\.toml$|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.github/workflows/contract\.yml$|\.github/scripts/changed-paths\.sh$|plugin/changelog\.d/|apps/macos/changelog\.d/|plugin/CHANGELOG\.md$|apps/macos/CHANGELOG\.md$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/engine/scout/|plugin/engine/tests/|apps/|\.claude-plugin/|plugin/\.claude-plugin/|plugin/engine/pyproject\.toml$|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.github/workflows/contract\.yml$|\.github/scripts/(changed-paths\.sh|contract_fixtures_guard\.py)$|plugin/changelog\.d/|apps/macos/changelog\.d/|plugin/CHANGELOG\.md$|apps/macos/CHANGELOG\.md$)'
 
   verify:
     needs: changes
@@ -181,10 +181,13 @@ jobs:
             exit 1
           fi
           printf 'regenerating with %s\n' "${tests[@]}"
-          if ! SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest -q -p no:cacheprovider "${tests[@]}"; then
+          junit="${RUNNER_TEMP:-/tmp}/contract-regen.xml"
+          if ! SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest -q -p no:cacheprovider --junitxml="$junit" "${tests[@]}"; then
             echo "::error::regenerating the contract fixtures failed (the run above says which test)"
             exit 1
           fi
+          # A file whose tests were all skipped regenerated nothing: its fixture would pass unchecked.
+          .venv/bin/python ../../.github/scripts/contract_fixtures_guard.py ran "$junit" "${tests[@]}" || exit 1
           drift="$(git status --porcelain --untracked-files=all -- tests/fixtures/contract)"
           if [ -n "$drift" ]; then
             echo "$drift"
@@ -196,35 +199,16 @@ jobs:
           fi
           echo "OK  ${#tests[@]} generators, no drift"
 
-      # 3b. ...and they stay the only copies. A byte copy under apps/ would be
-      #     a second file to keep in step, the bookkeeping #944 removed (and,
-      #     with the same name as a bundled fixture, an Xcode build error).
-      #     The test target must still bundle the canonical folder; the app's
-      #     ContractFixturesTests checks every file arrives.
+      # 3b. ...and they stay the only copies. A byte copy anywhere under apps/
+      #     (matched by git blob, not by name) would be a second file to keep
+      #     in step, the bookkeeping #944 removed; a file under ScoutTests/
+      #     with a fixture's name would clash with the bundled one. The
+      #     synchronized group on the folder must be on the ScoutTests target
+      #     and on no other: on the Scout target the shipped .app would carry
+      #     every fixture. The app's ContractFixturesTests checks each file
+      #     arrives in the test bundle.
       - name: The app's tests read the canonical contract fixtures
-        run: |
-          set -uo pipefail
-          status=0
-          folder=plugin/engine/tests/fixtures/contract
-          names=" "
-          for f in "$folder"/*; do names="$names$(basename "$f") "; done
-          while IFS= read -r path; do
-            [ -n "$path" ] || continue
-            case "$names" in
-              *" $(basename "$path") "*)
-                echo "::error file=$path::a copy of $folder/$(basename "$path"). The app's tests read the canonical file from the test bundle: delete this copy"
-                status=1
-                ;;
-            esac
-          done <<< "$(git ls-files -- apps)"
-          pbx=apps/macos/Scout.xcodeproj/project.pbxproj
-          if grep -q "path = ../../$folder;" "$pbx"; then
-            echo "OK  ScoutTests bundles $folder"
-          else
-            echo "::error file=$pbx::no synchronized group for ../../$folder, so ScoutTests no longer bundles the contract fixtures"
-            status=1
-          fi
-          exit $status
+        run: plugin/engine/.venv/bin/python .github/scripts/contract_fixtures_guard.py copies
 
   contract:
     name: contract
