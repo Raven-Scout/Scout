@@ -3,9 +3,9 @@ import Testing
 import Foundation
 @testable import Scout
 
-/// `Fixtures/usage-summary.json` is a byte copy of the engine's generated
+/// `usage-summary.json` is the engine's generated
 /// `plugin/engine/tests/fixtures/contract/usage-summary.json`
-/// (`tests/unit/test_usage_summary.py`; `contract.yml` compares the copies).
+/// (`tests/unit/test_usage_summary.py`), which the test target bundles.
 /// The engine builds it from a vault where each message's usage repeats over
 /// several streamed rows, an interactive vault session and another project's
 /// session sit next to the runs' transcripts, and one run's $0 isn't a

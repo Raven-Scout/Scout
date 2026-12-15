@@ -1,8 +1,7 @@
 """``scoutctl runs --json`` is a contract with the macOS app's Health panel.
 
-``tests/fixtures/contract/run-ledger.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/run-ledger.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below — never edit
+``tests/fixtures/contract/run-ledger.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below — never edit
 it by hand. The vault holds one row per outcome family the app must name: a clean run, a timeout, a
 usage limit with its reset, an integrity restore, and every skip (privacy checks, write protection,
 agent runtime, writer lease, lock, budget, redundant) plus a run queued after losing its lock wait. One lock skip
@@ -215,9 +214,7 @@ def test_run_ledger_matches_the_shared_fixture(tmp_path, monkeypatch):
     text = _render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/run-ledger.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):

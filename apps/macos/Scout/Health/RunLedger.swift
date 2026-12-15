@@ -4,9 +4,9 @@ import Foundation
 /// vault's run ledger, `.scout-logs/run-outcomes.jsonl`, newest first, plus the
 /// run-health report every surface shares.
 ///
-/// A contract: `ScoutTests/Fixtures/run-ledger.json` is a byte copy of the
-/// engine's generated `plugin/engine/tests/fixtures/contract/run-ledger.json`
-/// (`contract.yml` compares them). Unknown keys are ignored, and every enum-like
+/// A contract: the tests decode the engine's generated
+/// `plugin/engine/tests/fixtures/contract/run-ledger.json`. Unknown keys are
+/// ignored, and every enum-like
 /// value stays a `String`, so a new outcome or failure class never fails the
 /// decode: it only falls back to generic wording. A bumped `schema_version`
 /// is a breaking change, and `parse` refuses it.
