@@ -77,6 +77,7 @@ class Rig:
             "#!/bin/bash\n"
             'if [ "$1" = run-start ]; then\n'
             '  [ "${SCOUT_TEST_OLD_ENGINE:-}" = 1 ] && { echo "No such command \'run-start\'." >&2; exit 2; }\n'
+            '  [ -n "${SCOUT_TEST_RUN_START_EXIT:-}" ] && exit "$SCOUT_TEST_RUN_START_EXIT"\n'
             f'  exec "{sys.executable}" -P -m scout.cli "$@"\n'
             "fi\n"
             'if [ "$1" = model ] && [ "$2" = resolve ]; then echo opus; exit 0; fi\n'
@@ -139,38 +140,53 @@ class Rig:
         return [r["step"] for r in run_steps.read(self.vault) if r["event"] == "start"]
 
 
+def _ran_names(rig: Rig) -> list[str]:
+    return [line.split()[0] for line in rig.hooks_ran()]
+
+
+@pytest.mark.parametrize("old_engine", ["", "1"], ids=["engine", "old_engine"])
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
-def test_a_budget_skipped_run_starts_no_hook(tmp_path: Path, name: str, slot: str) -> None:
+def test_a_budget_skipped_run_starts_no_hook_but_makes_todays_file(
+    tmp_path: Path, name: str, slot: str, old_engine: str
+) -> None:
+    """No sign-in check and no pre-session hook, but today's action-items file, with the lock held: every run that
+    got the lock made it before #922, and no session or app surface should see a missing list."""
     rig = Rig(tmp_path, name)
     rig.budget(ok=False)
 
-    result = rig.run(slot)
+    result = rig.run(slot, SCOUT_TEST_OLD_ENGINE=old_engine)
 
     assert result.returncode == 0, result.stderr
-    assert rig.hooks_ran() == []
+    assert _ran_names(rig) == ["materialize_daily_file"]
+    assert all(line.endswith("lock=held") for line in rig.hooks_ran())
     assert not rig.session_env.exists()
     (row,) = rig.ledger()
     assert row["outcome"] == "skipped_budget"
-    assert "sign_in_check" not in rig.starts()
-    assert not set(run_start.HOOK_NAMES) & set(rig.starts())
+    starts = rig.starts()
+    assert "sign_in_check" not in starts
+    assert set(run_start.HOOK_NAMES) & set(starts) == {"materialize_daily_file"}
+    assert starts.index("budget_check") < starts.index("materialize_daily_file")
 
 
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
-def test_a_rejected_login_starts_no_hook(tmp_path: Path, name: str, slot: str) -> None:
+def test_a_rejected_login_starts_no_hook_but_makes_todays_file(tmp_path: Path, name: str, slot: str) -> None:
     rig = Rig(tmp_path, name, login="rejected")
 
     result = rig.run(slot)
 
     assert result.returncode == 0, result.stderr
-    assert rig.hooks_ran() == []
-    assert not set(run_start.HOOK_NAMES) & set(rig.starts())
+    assert _ran_names(rig) == ["materialize_daily_file"]
+    assert all(line.endswith("lock=held") for line in rig.hooks_ran())
+    starts = rig.starts()
+    assert set(run_start.HOOK_NAMES) & set(starts) == {"materialize_daily_file"}
+    assert starts.index("sign_in_check") < starts.index("materialize_daily_file")
     # The session still starts, so the wrapper's auth alert and failure class work as before, and it is told the
     # check's outcome instead of refreshing the login a second time.
     assert rig.session_env.read_text(encoding="utf-8") == "login=rejected hooks=skipped_sign_in timeouts=\n"
     (row,) = rig.ledger()
     assert row["pre_session_hooks"] == "skipped_sign_in"
     assert "hook_timeouts" not in row
-    assert "pre-session hooks were not started" in rig.log()
+    assert "pre-session hooks were not started, but for today's action-items file" in rig.log()
 
 
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
@@ -257,6 +273,53 @@ def test_an_engine_without_run_start_runs_the_hooks_untimed(tmp_path: Path, name
     assert "running them untimed" in rig.log()
     starts = rig.starts()
     assert starts.index(run_start.RUNNER_HOOKS[_kind(name)][0]) < starts.index("session")
+
+
+@pytest.mark.parametrize(("name", "slot"), RUNNERS)
+def test_a_run_stopped_during_the_start_ends_there(tmp_path: Path, name: str, slot: str) -> None:
+    """Ctrl-C on a run started by hand: the hook in its own group gets no SIGINT, the engine exits 130, and the
+    runner ends there instead of running the hooks again untimed as if the engine had no `run-start`."""
+    rig = Rig(tmp_path, name)
+
+    result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT="130")
+
+    assert result.returncode == 130, result.stderr
+    assert rig.hooks_ran() == []
+    assert not rig.session_env.exists()
+    assert "stopped by signal 2" in rig.log()
+    assert "running them untimed" not in rig.log()
+
+
+@pytest.mark.parametrize(("name", "slot"), RUNNERS)
+def test_a_failed_start_step_is_no_old_engine(tmp_path: Path, name: str, slot: str) -> None:
+    rig = Rig(tmp_path, name)
+
+    result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT="1")
+
+    assert result.returncode == 0, result.stderr
+    assert rig.hooks_ran() == []
+    assert rig.session_env.read_text(encoding="utf-8") == "login=unset hooks=failed timeouts=\n"
+    (row,) = rig.ledger()
+    assert row["pre_session_hooks"] == "failed"
+    assert "`scoutctl run-start` failed (exit 1); the run goes ahead without it" in rig.log()
+
+
+def test_an_inherited_sign_in_result_never_reaches_the_wrapper(tmp_path: Path) -> None:
+    """Only this run's own check may stand in for the wrapper's: not one in whatever started the runner."""
+    rig = Rig(tmp_path, "run-dreaming.sh.tmpl")
+
+    result = rig.run(
+        "dreaming-nightly",
+        SCOUT_TEST_OLD_ENGINE="1",
+        SCOUT_LOGIN_REFRESH="ok",
+        SCOUT_PRE_SESSION_HOOKS="skipped_sign_in",
+        SCOUT_HOOK_TIMEOUTS="kb_pre_filter",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert rig.session_env.read_text(encoding="utf-8") == "login=unset hooks=ran timeouts=\n"
+    (row,) = rig.ledger()
+    assert "pre_session_hooks" not in row and "hook_timeouts" not in row
 
 
 @pytest.mark.parametrize(("name", "_slot"), RUNNERS)

@@ -236,6 +236,7 @@ def test_sign_in_check_refreshes_the_login_without_a_readable_token(store: _Stor
     assert outcome == "rejected" and "rejected" in line
     (call,) = calls
     assert call["claude_bin"] == "/opt/claude" and call["timeout"] == 9.0
+    assert call["handle_sigterm"] is False  # a TERM is Stopped here, not a refresh that "timed out"
 
 
 @pytest.mark.parametrize(("raw", "want"), [("", 60.0), ("0", 60.0), ("x", 60.0), ("123456", 60.0), ("45", 45.0)])
@@ -251,11 +252,57 @@ def test_sign_in_check_reads_the_timeout_as_the_wrapper_does(raw: str, want: flo
     assert calls[0]["timeout"] == want
 
 
-def test_a_refresh_the_engine_skipped_counts_as_ok() -> None:
+def test_a_refresh_the_engine_skipped_counts_as_a_token() -> None:
+    """The engine skips the refresh only on a token, which the wrapper reads (exit 4) as `token`."""
     got = run_start.sign_in_check(
         runtime="claude-code", claude_bin="c", environ={}, store=_Store(False), refresh=_refresh("skipped")
     )
-    assert got[0] == "ok"
+    assert got[0] == "token"
+
+
+def test_a_stop_during_the_check_goes_on_up() -> None:
+    """Stopped is no Exception: the check never turns a stopped run into a failure it carries on past."""
+
+    def stopped(**_kw: object) -> run_login_refresh.RefreshResult:
+        raise run_start.Stopped(signal.SIGHUP)
+
+    with pytest.raises(run_start.Stopped) as e:
+        run_start.sign_in_check(runtime="claude-code", claude_bin="c", environ={}, store=_Store(False), refresh=stopped)
+    assert e.value.signum == signal.SIGHUP
+
+
+def test_a_stop_before_the_refresh_call_starts_goes_on_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(*_a: object, **_kw: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_login_refresh.subprocess, "Popen", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_login_refresh.refresh_login(claude_bin="claude", environ={"HOME": str(tmp_path)}, handle_sigterm=False)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_a_stop_during_the_real_refresh_stops_its_call_too(tmp_path: Path, sig: signal.Signals) -> None:
+    """The refresh's `claude -p` runs in a session of its own: a stopped run must not leave it running."""
+    pid_file = tmp_path / "pid"
+    claude = _script(tmp_path / "claude", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
+
+    def stopper() -> None:
+        while not (pid_file.exists() and pid_file.read_text().strip()):
+            time.sleep(0.02)
+        os.kill(os.getpid(), sig)
+
+    t = threading.Thread(target=stopper)
+    t.start()
+    with pytest.raises(run_start.Stopped) as e, run_start._stop_on_signals():
+        run_start.sign_in_check(
+            runtime="claude-code",
+            claude_bin=str(claude),
+            environ={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            store=_Store(False),
+        )
+    t.join()
+    assert e.value.signum == sig
+    assert _wait_gone(int(pid_file.read_text()))
 
 
 def test_a_check_that_crashes_never_stops_the_run() -> None:
@@ -410,6 +457,19 @@ def test_run_hooks_runs_each_in_order_with_its_arguments(tmp_path: Path) -> None
     assert ends["kb_pre_filter"]["runner"] == "scout" and ends["kb_pre_filter"]["mode"] == "morning-briefing"
 
 
+def test_run_hooks_can_run_only_some(tmp_path: Path) -> None:
+    vault, ran = _vault_with_hooks(tmp_path)
+    results = run_start.run_hooks(vault, runner="scout", mode="m", budgets={}, only=run_start.ALWAYS)
+    assert [r.name for r in results] == ["materialize_daily_file"]
+    assert ran.read_text(encoding="utf-8").splitlines() == ["materialize_daily_file "]
+
+
+def test_every_runner_makes_todays_file() -> None:
+    assert all(name in hooks for name in run_start.ALWAYS for hooks in run_start.RUNNER_HOOKS.values())
+    # Last, as before #922: pre-session data reads today's file as it stood before the run.
+    assert all(hooks[-1] == "materialize_daily_file" for hooks in run_start.RUNNER_HOOKS.values())
+
+
 def test_research_runs_only_materialize(tmp_path: Path) -> None:
     vault, ran = _vault_with_hooks(tmp_path)
     results = run_start.run_hooks(vault, runner="research", mode="research", budgets={})
@@ -475,9 +535,12 @@ def test_prepare_runs_the_hooks_after_a_good_check(tmp_path: Path, capsys: pytes
     assert _end_rows(tmp_path)["sign_in_check"]["status"] == "ok"
 
 
-def test_prepare_starts_no_hook_when_claude_rejects_the_login(tmp_path: Path) -> None:
+def test_prepare_makes_only_todays_file_when_claude_rejects_the_login(tmp_path: Path) -> None:
+    seen: list[dict] = []
+
     def hooks(vault: Path, **kw: object) -> list[run_start.HookResult]:
-        raise AssertionError("no hook may start")
+        seen.append(kw)
+        return [run_start.HookResult("materialize_daily_file", "ok")]
 
     (tmp_path / ".scout-logs").mkdir()
     got = run_start.prepare(
@@ -490,6 +553,28 @@ def test_prepare_starts_no_hook_when_claude_rejects_the_login(tmp_path: Path) ->
         hooks=hooks,
     )
     assert got.lines() == ["login=rejected", "hooks=skipped_sign_in", "hook_timeouts="]
+    assert [kw["only"] for kw in seen] == [run_start.ALWAYS]
+
+
+def test_prepare_starts_no_hook_when_the_run_is_stopped_during_the_check(tmp_path: Path) -> None:
+    def sign_in(**_kw: object) -> tuple[str, str]:
+        raise run_start.Stopped(signal.SIGTERM)
+
+    def hooks(vault: Path, **kw: object) -> list[run_start.HookResult]:
+        raise AssertionError("no hook may start")
+
+    (tmp_path / ".scout-logs").mkdir()
+    with pytest.raises(run_start.Stopped):
+        run_start.prepare(
+            tmp_path, runner="scout", mode="m", runtime="claude-code", claude_bin="c", sign_in=sign_in, hooks=hooks
+        )
+
+
+def test_materialize_today_runs_only_todays_file(tmp_path: Path) -> None:
+    vault, ran = _vault_with_hooks(tmp_path)
+    got = run_start.materialize_today(vault, runner="dreaming", mode="dreaming-nightly")
+    assert got.lines() == ["login=", "hooks=ran", "hook_timeouts="]
+    assert ran.read_text(encoding="utf-8").splitlines() == ["materialize_daily_file "]
 
 
 # ----- the CLI ---------------------------------------------------------------------
@@ -523,21 +608,38 @@ def test_cli_prints_the_lines_for_the_runner(tmp_path: Path, monkeypatch: pytest
     assert seen["runner"] == "scout" and seen["runtime"] == "claude-code" and seen["claude_bin"] == "/x/claude"
 
 
-def test_cli_refuses_an_unknown_runner(tmp_path: Path) -> None:
-    result = CliRunner().invoke(app, ["run-start", "prepare", "--vault", str(tmp_path), "--runner", "x", "--mode", "m"])
-    assert result.exit_code == 2
+@pytest.mark.parametrize("step", ["prepare", "materialize"])
+def test_cli_refuses_an_unknown_runner(tmp_path: Path, step: str) -> None:
+    """Never with 2, which the runner reads as an engine without `run-start`."""
+    result = CliRunner().invoke(app, ["run-start", step, "--vault", str(tmp_path), "--runner", "x", "--mode", "m"])
+    assert result.exit_code == 64
 
 
-def test_cli_exits_143_when_the_run_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("raised", "want"),
+    [(run_start.Stopped(), 143), (run_start.Stopped(signal.SIGHUP), 129), (KeyboardInterrupt(), 130)],
+)
+@pytest.mark.parametrize(("step", "target"), [("prepare", "prepare"), ("materialize", "materialize_today")])
+def test_cli_exits_128_plus_the_signal_when_the_run_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: BaseException, want: int, step: str, target: str
+) -> None:
     def stopped(vault: Path, **kw: object) -> run_start.Prepared:
-        raise run_start.Stopped
+        raise raised
 
-    monkeypatch.setattr(run_start, "prepare", stopped)
-    result = CliRunner().invoke(
-        app, ["run-start", "prepare", "--vault", str(tmp_path), "--runner", "scout", "--mode", "m"]
-    )
-    assert result.exit_code == 143
+    monkeypatch.setattr(run_start, target, stopped)
+    result = CliRunner().invoke(app, ["run-start", step, "--vault", str(tmp_path), "--runner", "scout", "--mode", "m"])
+    assert result.exit_code == want
     assert "hooks=" not in result.stdout
+
+
+def test_cli_materialize_prints_the_lines(tmp_path: Path) -> None:
+    vault, ran = _vault_with_hooks(tmp_path)
+    result = CliRunner().invoke(
+        app, ["run-start", "materialize", "--vault", str(vault), "--runner", "research", "--mode", "research"]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == ["login=", "hooks=ran", "hook_timeouts="]
+    assert ran.read_text(encoding="utf-8").splitlines() == ["materialize_daily_file "]
 
 
 # ----- health ----------------------------------------------------------------------

@@ -149,12 +149,16 @@ def refresh_login(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     environ: dict[str, str] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    handle_sigterm: bool = True,
 ) -> RefreshResult:
     """Make the one minimal call with the interactive login, within ``timeout`` seconds.
 
     Skipped when the environment carries CLAUDE_CODE_OAUTH_TOKEN: the run uses that token, not
     the login, so there is nothing to refresh. On timeout the call's whole process group is
-    stopped, so nothing it started outlives it.
+    stopped, so nothing it started outlives it; so it is on any exception that ends the wait (the
+    caller's own signal handler, Ctrl-C), which then goes on up. With ``handle_sigterm`` (the
+    default, for ``scoutctl auth refresh-login``) a SIGTERM stops the call and says ``timed_out``;
+    a caller with a handler of its own (``scout.run_start``) passes False to keep it.
     """
     src = dict(os.environ if environ is None else environ)
     if src.get(claude_auth.ENV_VAR):
@@ -163,7 +167,8 @@ def refresh_login(
     proc: subprocess.Popen[bytes] | None = None
     # The handler goes in before the call starts: a TERM between Popen and the wait would otherwise
     # end this process and leave the call, in a session of its own, running with no timeout.
-    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, _stop_on_sigterm():
+    stop = _stop_on_sigterm() if handle_sigterm else contextlib.nullcontext()
+    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, stop:
         try:
             proc = subprocess.Popen(
                 refresh_argv(claude_bin),
@@ -184,6 +189,11 @@ def refresh_login(
                     proc.communicate(timeout=_KILL_GRACE_SECONDS)
             why = "it was stopped" if isinstance(e, _Stopped) else f"Claude didn't answer within {int(timeout)} s"
             return RefreshResult("timed_out", "timeout", why, clock() - started)
+        except BaseException:
+            # The call is in a session of its own: nothing else would stop it.
+            if proc is not None:
+                _kill_group(proc)
+            raise
     seconds = clock() - started
     assert proc is not None  # every path that leaves it None has returned
     if proc.returncode == 0:

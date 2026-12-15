@@ -249,7 +249,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_HOOK_TIMEOUTS",
         (
             "The pre-session hooks the run stopped at their time budget, comma-separated (#922; "
-            "`scoutctl run-start prepare`); recorded in the ledger row as `hook_timeouts`."
+            "`scoutctl run-start prepare` and `materialize`); recorded in the ledger row as `hook_timeouts`."
         ),
         default="—",
         set_by=("runner",),
@@ -599,8 +599,9 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_PRE_SESSION_HOOKS",
         (
-            "`ran`, or `skipped_sign_in` when no pre-session hook was started because Claude rejected the login "
-            "(#922); recorded in the ledger row as `pre_session_hooks`."
+            "`ran`; `skipped_sign_in` when Claude rejected the login, so no pre-session hook but today's "
+            "action-items file was started; or `failed` when `scoutctl run-start` failed (#922). The last two "
+            "are recorded in the ledger row as `pre_session_hooks`."
         ),
         default="—",
         set_by=("runner",),

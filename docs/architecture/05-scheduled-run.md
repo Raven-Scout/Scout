@@ -77,9 +77,11 @@ C4Dynamic
    brain file tells the session to read instead of re-deriving. Each has a time
    budget (`run_start.hook_timeouts_s`); one that runs past it has its process
    group stopped and the run goes on with what it left from earlier runs, and
-   the ledger row names it (`hook_timeouts`). Hooks never block a run; failures
-   fall back to live queries. After the session exits, the same edge carries
-   `backfill-prefixes`.
+   the ledger row names it (`hook_timeouts`). Today's action-items file is the
+   exception to "never pays": a run a gate skips, or whose login Claude
+   rejected, still makes it, so no session or app surface sees a missing list.
+   Hooks never block a run; failures fall back to live queries. After the
+   session exits, the same edge carries `backfill-prefixes`.
 5. **Budget is a gate, backoff is a memory.** `budget check` exits 1 when the
    rolling-window spend crosses `daily_budget × window/24 × skip_pct`, and 2
    when a `rate_limit` row or a non-zero exit sits inside the backoff window.
