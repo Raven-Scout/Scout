@@ -157,6 +157,15 @@ BACKSLASHES = [
     f"cat $${{x #}} {_NOTE}",
     f"echo $${{z:- #}} $(cat {_NOTE})",
 ]
+# A quote inside a string's own `${…}` or `$(…)` doesn't end the string.
+NESTED_QUOTES = [
+    f"echo ${{:-a #b}}; cat {_NOTE}",
+    f'echo "${{a:-"it\'s"}}"; cat {_NOTE}; echo "\'"',
+    f'echo "$(case x in x) echo "it\'s";; esac)"; cat {_NOTE}; echo "\'"',
+    f'echo "$(echo "it\'s")"; cat {_NOTE}; echo "\'"',
+    f'echo "`echo "it\'s"`"; cat {_NOTE}; echo "\'"',
+    f'echo "${{a:-"${{b:-"it\'s"}}"}}"; cat {_NOTE}; echo "\'"',
+]
 # A bare `esac` ends the case, in `esac)` too; `(esac)` is a pattern.
 ESACS = [
     f"cat $(case x in esac) {_NOTE}",
@@ -174,7 +183,7 @@ ESCAPED_BLANKS = [
     f"echo a \\\n# it's\ncat {_NOTE} # '",
     f"echo a\\\\ # it's\ncat {_NOTE} # '",
 ]
-REVIEW_1 = [*NO_ARITHMETIC, *SHORT_FORMS, *TEXT_HASHES, *TAGS, *BACKSLASHES, *ESACS]
+REVIEW_1 = [*NO_ARITHMETIC, *SHORT_FORMS, *TEXT_HASHES, *TAGS, *BACKSLASHES, *NESTED_QUOTES, *ESACS]
 REVIEW_1 += ESCAPED_BLANKS
 # Refused for caution: zsh reads most as errors, but a reader that places their ends wrongly would lose a line.
 CAUTION = [

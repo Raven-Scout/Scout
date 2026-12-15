@@ -1470,9 +1470,9 @@ def _quote_scan(text: str, even_dollars_escape: bool = False) -> tuple[list[tupl
             dollars = dollars + 1 if c == "$" else 0
             i += 2 if c == "\\" else 1
             continue
-        escapes = c == '"' or dollars % 2 == 1 or (dollars > 0 and even_dollars_escape)
+        escapes = dollars % 2 == 1 or (dollars > 0 and even_dollars_escape)
         dollars = 0
-        j = i + 1
+        j = _close_at(text, i + 1, '"')[0] if c == '"' else i + 1  # `"${a:-"it's"}"` is one string
         while j < n and text[j] != c:
             j += 2 if escapes and text[j] == "\\" else 1
         if j < n:
