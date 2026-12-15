@@ -371,52 +371,44 @@ struct SectionView: View {
     private var completedList: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(section.tasks) { t in
-                if selection != nil {
-                    completedRow(t)
-                        .padding(.vertical, 4)
-                } else {
-                    // A Button, not a tap gesture, so the line also opens
-                    // from the keyboard and VoiceOver.
-                    Button {
-                        openItem(t)
-                    } label: {
-                        completedRow(t)
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plainHit)
-                    .help("Open action item")
-                }
+                ActionItemRow(task: t, kind: .done, displayedDate: displayedDate,
+                              scoutDirectory: scoutDirectory, selection: selection,
+                              inCompletedList: true, onOp: onOp, open: { openItem(t) })
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(.top, 10)
     }
+}
 
-    private func completedRow(_ t: ActionTask) -> some View {
+struct CompletedRowLabel: View {
+    let task: ActionTask
+    let selection: Binding<Set<UUID>>?
+
+    var body: some View {
         HStack(alignment: .top, spacing: 8) {
             if selection != nil {
-                completedSelectionButton(t)
+                completedSelectionButton(task)
             }
             Image(systemName: "checkmark")
                 .font(DS.font(.caption2, weight: .medium))
                 .foregroundStyle(DS.Priority.done)
-            InlineMarkdownText(t.subject)
+            InlineMarkdownText(task.subject)
                 .dsFont(.body, .serif)
                 .strikethrough(color: DS.Ink.decorative)
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !t.comments.isEmpty {
+            if !task.comments.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "text.bubble")
                         .font(DS.font(.micro))
-                    Text("\(t.comments.count)")
+                    Text("\(task.comments.count)")
                         .font(DS.font(.caption2, .mono))
                 }
                 .foregroundStyle(DS.Ink.p4)
                 .padding(.top, 2)
-                .accessibilityLabel("\(t.comments.count) comments")
+                .accessibilityLabel("\(task.comments.count) comments")
             }
         }
     }

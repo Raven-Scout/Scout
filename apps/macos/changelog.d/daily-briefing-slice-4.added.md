@@ -4,5 +4,6 @@
 - Rows say "New today" or "Changed today" against the previous daily file.
 - Rows and the action item page show a due label from the action item's `due <date>`.
 - Rows and the action item page show an explicit context-note space when present, and a space filter narrows the page to one space when the day has more than one.
+- The Comment button on a Daily Briefing row opens a floating box to add a comment without opening the action item.
 - Press ⌘K on any page to ask Claude about your vault, the open action item, meeting or note.
 - The trackpad's two-finger swipe goes Back from an action item, note, digest or meeting page, as Esc does. It follows the "Swipe between pages" setting in System Settings.

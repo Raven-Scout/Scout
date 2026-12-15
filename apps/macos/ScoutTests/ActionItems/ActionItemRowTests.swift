@@ -9,19 +9,19 @@ import Testing
 @MainActor
 @Suite("Action item row")
 struct ActionItemRowTests {
-    @Test func anOpenRowOffersDoneSnoozeCopyAndAnAgent() {
+    @Test func anOpenRowOffersDoneSnoozeCopyCommentAndAnAgent() {
         let task = SmokeFixtures.task()
-        #expect(ActionItemRow.quickActions(for: task) == [.done, .snooze, .copy, .agent])
+        #expect(ActionItemRow.quickActions(for: task) == [.done, .snooze, .copy, .comment, .agent])
     }
 
     @Test func aSnoozedRowOffersTheSame() {
         // No Unsnooze: the engine has no command for it. Snooze again changes the date.
         let task = SmokeFixtures.task(snoozedUntil: SmokeFixtures.day.addingTimeInterval(86_400))
-        #expect(ActionItemRow.quickActions(for: task) == [.done, .snooze, .copy, .agent])
+        #expect(ActionItemRow.quickActions(for: task) == [.done, .snooze, .copy, .comment, .agent])
     }
 
-    @Test func aDoneRowOffersReopen() {
-        let task = SmokeFixtures.task(done: true)
+    @Test func anUntaggedDoneRowOffersOnlyReopen() {
+        let task = SmokeFixtures.task(done: true, subject: "Reply to Priya")
         #expect(ActionItemRow.quickActions(for: task) == [.reopen])
     }
 
@@ -30,6 +30,7 @@ struct ActionItemRowTests {
         #expect(!ActionItemRow.QuickAction.agent.needsWrites)
         #expect(ActionItemRow.QuickAction.done.needsWrites)
         #expect(ActionItemRow.QuickAction.snooze.needsWrites)
+        #expect(ActionItemRow.QuickAction.comment.needsWrites)
         #expect(ActionItemRow.QuickAction.reopen.needsWrites)
     }
 
@@ -190,7 +191,8 @@ extension ActionItemRowTests {
 
     @Test func quickActionsKeepTheirAccessibleLabels() async throws {
         let nodes = try await rowNodes([:])
-        for label in ["Mark done: Review the draft", "Snooze: Review the draft", "Copy this action item", "Start an agent session"] {
+        for label in ["Mark done: Review the draft", "Snooze: Review the draft", "Copy this action item",
+                      "Comment", "Start an agent session"] {
             #expect(nodes.contains { $0.role == "AXButton" && $0.label == label })
         }
     }
@@ -359,6 +361,8 @@ final class RowAgentTestLog {
     var scrollPastRows: () -> Void = { }
     var scrollToTop: () -> Void = { }
     var openedPage: UUID?
+    var writes: [WriteOp] = []
+    var writeError: ActionItemsWriterError?
 }
 
 struct RowAgentTestProbe: View {
@@ -373,7 +377,7 @@ struct RowAgentTestProbe: View {
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var liveActions = true
-    @State private var activeID: UUID?
+    @State private var active: RowBar?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -384,7 +388,10 @@ struct RowAgentTestProbe: View {
                         ForEach(Self.tasks) { task in
                             ActionItemRow(task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
                                           scoutDirectory: scoutDirectory, selection: nil,
-                                          onOp: { _ in }, open: { log.openedPage = task.id })
+                                          onOp: { op in
+                                              log.writes.append(op)
+                                              if let error = log.writeError { throw error }
+                                          }, open: { log.openedPage = task.id })
                                 .environment(\.actionItemsKeyboard, ActionItemsKeyboardContext(
                                     cursorID: liveActions ? task.id : nil))
                                 .id(task.id)
@@ -401,12 +408,12 @@ struct RowAgentTestProbe: View {
                 }
                 .padding(16)
             }
-            .environment(\.rowAgentID, $activeID)
+            .environment(\.rowBar, $active)
             .overlayPreferenceValue(RowAgentAnchorKey.self, alignment: .topLeading) { anchors in
-                RowAgentOverlay(activeID: $activeID, anchors: anchors)
+                RowAgentOverlay(active: $active, anchors: anchors)
             }
             .onAppear {
-                log.open = { activeID = $0 }
+                log.open = { id in active = id.map { .agent($0) } }
                 log.scrollToBottom = { proxy.scrollTo(Self.tasks[1].id, anchor: .bottom) }
                 log.scrollPastRows = { proxy.scrollTo("after-rows", anchor: .bottom) }
                 log.scrollToTop = { proxy.scrollTo(Self.tasks[0].id, anchor: .top) }

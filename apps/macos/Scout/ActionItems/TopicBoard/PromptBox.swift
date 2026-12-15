@@ -12,8 +12,8 @@ struct PromptBox: View {
 
     /// A Daily Briefing row uses the compact agent bar; other callers keep their note editor.
     var tag: String? = nil
-    /// A floating row bar closes on Start; launch failures stay visible on that row.
-    var onFailure: ((String) -> Void)? = nil
+    /// Clear the previous error on Start so opening the bar preserves the row's height.
+    var onLaunchError: ((String?) -> Void)? = nil
     /// Only the list overlay opts in; tagged standalone editors retain their original behaviour.
     var isFloatingRowBar = false
     /// Sessions without the vault as their folder need the content.
@@ -158,7 +158,10 @@ struct PromptBox: View {
         let choice = tag == nil ? "session" : launcher
         let sender = promptSender ?? BoardPromptSender.send
         sending = true
-        if isFloatingRowBar { isOpen = false }
+        if isFloatingRowBar {
+            onLaunchError?(nil)
+            isOpen = false
+        }
         Task {
             defer { sending = false }
             let destination = await AgentLauncher(choice, directory: scoutDirectory, cli: cli, session: session)
@@ -180,7 +183,7 @@ struct PromptBox: View {
             } catch {
                 let message = "Couldn't send: \(error.localizedDescription)"
                 failure = message
-                onFailure?(message)
+                onLaunchError?(message)
             }
         }
     }

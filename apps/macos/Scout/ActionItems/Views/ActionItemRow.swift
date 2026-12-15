@@ -13,7 +13,7 @@ import SwiftUI
 /// Sub-items (`indentLevel > 0`) are the light indented lines they were under a card (`ActionItemNestedRow`).
 struct ActionItemRow: View {
     enum QuickAction: Equatable {
-        case done, snooze, copy, agent, reopen
+        case done, snooze, copy, comment, agent, reopen
 
         /// The icon of an icon button; Reopen is a titled button.
         var systemImage: String? {
@@ -21,6 +21,7 @@ struct ActionItemRow: View {
             case .done: return "checkmark"
             case .snooze: return "moon.zzz"
             case .copy: return "doc.on.doc"
+            case .comment: return "text.bubble"
             case .agent: return "sparkles"
             case .reopen: return nil
             }
@@ -29,16 +30,16 @@ struct ActionItemRow: View {
         /// Saves to the day file, so it is off while writes are (the engine check, an earlier day).
         var needsWrites: Bool {
             switch self {
-            case .done, .snooze, .reopen: return true
+            case .done, .snooze, .comment, .reopen: return true
             case .copy, .agent: return false
             }
         }
     }
 
-    /// Open (snoozed too: Snooze again changes the date; the engine has no Unsnooze): Done, Snooze, Copy and
-    /// an agent session. Done: Reopen.
+    /// Snoozed rows keep the open actions. Done rows can take a comment only by tag, as on the page.
     static func quickActions(for task: ActionTask) -> [QuickAction] {
-        task.done ? [.reopen] : [.done, .snooze, .copy, .agent]
+        if task.done { return CommentRules.canComment(task) ? [.reopen, .comment] : [.reopen] }
+        return [.done, .snooze, .copy, .comment, .agent]
     }
 
     /// Compact density draws the title and its lines without the summary.
@@ -93,6 +94,8 @@ struct ActionItemRow: View {
     let selection: Binding<Set<UUID>>?
     let density: ActionItemsDisplay.Density
     let fields: ActionItemsDisplay.Fields
+    /// The one-line Recently completed list. Archive groups in that section still use standard rows.
+    let inCompletedList: Bool
     /// The workstream's name from `topics.md`, read once for the whole list; nil when it has none.
     let workstreamName: String?
     /// `@MainActor` is load-bearing: with default-MainActor and approachable concurrency, a non-isolated async
@@ -104,6 +107,7 @@ struct ActionItemRow: View {
     init(task: ActionTask, kind: ActionSection.Kind, displayedDate: Date, scoutDirectory: URL,
          selection: Binding<Set<UUID>>?, density: ActionItemsDisplay.Density = .comfortable,
          fields: ActionItemsDisplay.Fields = .init(), workstreamName: String? = nil,
+         inCompletedList: Bool = false,
          onOp: @escaping @MainActor (WriteOp) async throws -> Void, open: @escaping () -> Void) {
         self.task = task
         self.kind = kind
@@ -112,6 +116,7 @@ struct ActionItemRow: View {
         self.selection = selection
         self.density = density
         self.fields = fields
+        self.inCompletedList = inCompletedList
         self.workstreamName = workstreamName
         self.onOp = onOp
         self.open = open
@@ -121,12 +126,13 @@ struct ActionItemRow: View {
     @Environment(\.openCrossRef) private var openCrossRef
     @Environment(\.openURL) private var openURL
     @State private var hovered = false
-    @Environment(\.rowAgentID) private var rowAgentID
-    @Environment(\.rowAgentCanReturnFocus) private var canReturnAgentFocus
-    @FocusState private var agentFocused: Bool
-    /// Keep a real launcher in the hierarchy until focus has returned and then left it, including when
-    /// VoiceOver opened a row that was neither hovered nor the keyboard cursor.
-    @State private var returningAgentFocus = false
+    @Environment(\.rowBar) private var rowBar
+    @Environment(\.rowBarCanReturnFocus) private var canReturnBarFocus
+    @Environment(\.rowBarFocusList) private var focusList
+    @FocusState private var focusedBar: RowBar?
+    /// Remember how the bar opened, even when a different input closes it. Keep a keyboard or
+    /// VoiceOver launcher live until focus has returned and then left it.
+    @State private var returningBarFocus = false
     @State private var showingSnooze = false
     @Environment(\.actionItemDayFile) private var dayFile
     @State private var inlineError: String?
@@ -141,7 +147,7 @@ struct ActionItemRow: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        if task.indentLevel > 0 {
+        if task.indentLevel > 0 && !inCompletedList {
             ActionItemNestedRow(task: task, kind: effectiveKind, selection: selection)
         } else {
             row
@@ -154,11 +160,79 @@ struct ActionItemRow: View {
     private var closed: Bool { task.done || task.snoozedUntil != nil }
     private var isCursor: Bool { keyboard.cursorID == task.id }
     private var isSelected: Bool { selection?.wrappedValue.contains(task.id) == true }
-    private var asking: Bool { rowAgentID?.wrappedValue == task.id }
+    private var activeBar: RowBar? {
+        guard let bar = rowBar?.wrappedValue, bar.rowID == task.id else { return nil }
+        return bar
+    }
 
     // MARK: - The row
 
     private var row: some View {
+        Group {
+            if inCompletedList {
+                completedRow
+            } else {
+                standardRow
+            }
+        }
+        // The open bar spans this row; the entry exists only while this row's bar is open.
+        .transformAnchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchors, anchor in
+            anchors[task.id]?.row = anchor
+        }
+        .onChange(of: activeBar) { previous, current in
+            guard let previous, current == nil else { return }
+            guard rowBar?.wrappedValue == nil, canReturnBarFocus() else {
+                returningBarFocus = false
+                focusedBar = nil
+                return
+            }
+            // Wait for the field to leave the hierarchy. A replacement bar keeps its own focus.
+            let returnToLauncher = returningBarFocus
+            DispatchQueue.main.async {
+                guard rowBar?.wrappedValue == nil, canReturnBarFocus() else {
+                    if activeBar == nil { returningBarFocus = false }
+                    return
+                }
+                if returnToLauncher {
+                    focusedBar = previous
+                } else {
+                    focusedBar = nil
+                    focusList(previous.rowID)
+                }
+            }
+        }
+        .onChange(of: focusedBar) { _, focused in
+            if focused == nil, activeBar == nil { returningBarFocus = false }
+        }
+        .onDisappear {
+            if activeBar != nil { rowBar?.wrappedValue = nil }
+        }
+    }
+
+    /// Recently completed keeps its one-line label. The comment launcher sits outside the page button.
+    @ViewBuilder
+    private var completedRow: some View {
+        let label = CompletedRowLabel(task: task, selection: selection)
+        if selection != nil {
+            label.padding(.vertical, 4)
+        } else {
+            HStack(spacing: 8) {
+                Button(action: open) {
+                    label
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plainHit) // ds-guard: hit area, the completed line
+                .help("Open action item")
+                if task.indentLevel == 0, CommentRules.canComment(task) {
+                    quickButton(.comment, receivesBarFocus: true)
+                        .background { barAnchor }
+                }
+            }
+        }
+    }
+
+    private var standardRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 14) {
                 if let selection {
@@ -193,38 +267,9 @@ struct ActionItemRow: View {
             }
         }
         .background(hovered ? DS.Paper.hover : Color.clear)
-        // The open bar spans this row; the entry exists only while this row's bar is open.
-        .transformAnchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchors, anchor in
-            anchors[task.id]?.row = anchor
-        }
         .onHover { hovered = $0 }
         .dsCursorRing(keyboard.ringID == task.id, cornerRadius: 8, outset: -2)
         .contextMenu { contextMenuItems }
-        .onChange(of: asking) { wasOpen, isOpen in
-            if isOpen { returningAgentFocus = true }
-            guard wasOpen, !isOpen else { return }
-            guard rowAgentID?.wrappedValue == nil else { returningAgentFocus = false; return }
-            guard canReturnAgentFocus() else {
-                returningAgentFocus = false
-                agentFocused = false
-                return
-            }
-            // After the field leaves the hierarchy, return to its launcher. Opening another row instead
-            // leaves the keys for that row's prompt.
-            DispatchQueue.main.async {
-                if rowAgentID?.wrappedValue == nil, canReturnAgentFocus() {
-                    agentFocused = true
-                } else {
-                    returningAgentFocus = false
-                }
-            }
-        }
-        .onChange(of: agentFocused) { _, focused in
-            if !focused, !asking { returningAgentFocus = false }
-        }
-        .onDisappear {
-            if asking { rowAgentID?.wrappedValue = nil }
-        }
     }
 
     private func tapped() {
@@ -430,10 +475,10 @@ struct ActionItemRow: View {
 
     /// Whether the quick actions are live buttons: under the pointer, on the cursor row (its Done binds
     /// ⌘↵), while one of them is in use. Every other open row draws them as one picture of the same size,
-    /// with the buttons as its accessibility representation, so VoiceOver reaches them on every row: four
-    /// buttons a row cost more layout than a collapsed card did.
+    /// with the buttons as its accessibility representation, so VoiceOver reaches them on every row. Live
+    /// buttons on every row cost more layout than a collapsed card did.
     private var liveActions: Bool {
-        hovered || isCursor || showingSnooze || didCopy || asking || agentFocused || returningAgentFocus
+        hovered || isCursor || showingSnooze || didCopy || activeBar != nil || focusedBar != nil || returningBarFocus
     }
 
     /// One slot of fixed size, the prototype's `.meta .qa`: the picture always there, the live buttons laid
@@ -444,8 +489,8 @@ struct ActionItemRow: View {
         let actions = Self.quickActions(for: task)
         Group {
             if task.done {
-                // Reopen, a titled button: no picture, it is the row's one action.
-                quickActions(actions)
+                // Reopen is a titled button, so there is no picture.
+                quickActions(actions, receivesBarFocus: true)
             } else {
                 QuickActionsPicture(actions: actions, writesEnabled: writesEnabled)
                     .opacity(liveActions ? 0 : 1)
@@ -453,35 +498,38 @@ struct ActionItemRow: View {
                     // Live, the buttons over it are the ones VoiceOver reads.
                     .accessibilityHidden(liveActions)
                     .overlay(alignment: .leading) {
-                        if liveActions { quickActions(actions, receivesAgentFocus: true) }
+                        if liveActions { quickActions(actions, receivesBarFocus: true) }
                     }
             }
         }
-        .opacity(hovered || isCursor || closed || agentFocused ? 1 : 0.55)
+        .opacity(hovered || isCursor || closed || focusedBar != nil ? 1 : 0.55)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered || isCursor)
-        .background {
-            if asking {
-                Color.clear
-                    .accessibilityHidden(true)
-                    .anchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchor in
-                        [task.id: RowAgentAnchor(bounds: anchor, task: task, kind: effectiveKind,
-                                                scoutDirectory: scoutDirectory,
-                                                onFailure: { inlineError = $0 }, dayFile: dayFile)]
-                    }
-            }
+        .background { barAnchor }
+    }
+
+    @ViewBuilder
+    private var barAnchor: some View {
+        if activeBar != nil {
+            Color.clear
+                .accessibilityHidden(true)
+                .anchorPreference(key: RowAgentAnchorKey.self, value: .bounds) { anchor in
+                    [task.id: RowAgentAnchor(bounds: anchor, task: task, kind: effectiveKind,
+                                             scoutDirectory: scoutDirectory, onLaunchError: { inlineError = $0 },
+                                             addComment: addComment, dayFile: dayFile)]
+                }
         }
     }
 
-    private func quickActions(_ actions: [QuickAction], receivesAgentFocus: Bool = false) -> some View {
+    private func quickActions(_ actions: [QuickAction], receivesBarFocus: Bool = false) -> some View {
         HStack(spacing: QuickActionsPicture.spacing) {
             ForEach(actions, id: \.self) { action in
-                quickButton(action, receivesAgentFocus: receivesAgentFocus)
+                quickButton(action, receivesBarFocus: receivesBarFocus)
             }
         }
     }
 
     @ViewBuilder
-    private func quickButton(_ action: QuickAction, receivesAgentFocus: Bool) -> some View {
+    private func quickButton(_ action: QuickAction, receivesBarFocus: Bool) -> some View {
         switch action {
         case .done:
             iconButton(action.systemImage ?? "", label: "Mark done", namesSubject: true,
@@ -503,14 +551,29 @@ struct ActionItemRow: View {
         case .copy:
             iconButton(didCopy ? "checkmark" : action.systemImage ?? "", label: "Copy this action item",
                        help: "Copy this action item with its full context") { copy() }
-        case .agent:
-            let launcher = iconButton(action.systemImage ?? "", label: "Start an agent session",
-                                      help: "Tell Claude what to do about this action item") { ask() }
-                .accessibilityIdentifier("briefing-row-agent-\(task.id)")
+        case .comment, .agent:
+            let comment = action == .comment
+            let bar: RowBar = comment ? .comment(task.id) : .agent(task.id)
+            let launcher = iconButton(action.systemImage ?? "",
+                                      label: comment ? "Comment" : "Start an agent session",
+                                      help: comment ? nil : "Tell Claude what to do about this action item") {
+                // A shortcut can invoke the button without first focusing it. The picture's
+                // accessibility representation is also activated without a pointer.
+                let event = NSApp.currentEvent?.type
+                openBar(bar, returnToLauncher: !receivesBarFocus || event == .keyDown || event == .keyUp)
+            }
+            .writeControl(!action.needsWrites || writesEnabled)
+            .accessibilityIdentifier(comment ? "briefing-row-comment-\(task.id)" : "briefing-row-agent-\(task.id)")
             // Keep the live button's identity stable across open, close and focus return. The picture's
             // accessibility representation never registers a second binding for the same focus state.
-            if receivesAgentFocus {
-                launcher.focused($agentFocused)
+            if receivesBarFocus {
+                launcher.focused($focusedBar, equals: bar)
+                    .onKeyPress(keys: [.return, .space], phases: .down) { press in
+                        guard press.modifiers.isEmpty, focusedBar == bar,
+                              !action.needsWrites || writesEnabled else { return .ignored }
+                        openBar(bar, returnToLauncher: true)
+                        return .handled
+                    }
             } else {
                 launcher
             }
@@ -539,13 +602,11 @@ struct ActionItemRow: View {
         .accessibilityLabel(namesSubject ? "\(label): \(task.plainSubject)" : label)
     }
 
-    /// Opens the box that sends a note about this action item to Claude. Its field takes the keys, so the
-    /// click must not hand them to the list.
-    private func ask() {
-        clickFocus?.claimKeys()
-        inlineError = nil
-        returningAgentFocus = true
-        rowAgentID?.wrappedValue = task.id
+    /// The floating field takes the keys, so the click must not hand them to the list.
+    private func openBar(_ bar: RowBar, returnToLauncher: Bool) {
+        if !returnToLauncher { clickFocus?.claimKeys() }
+        returningBarFocus = returnToLauncher
+        rowBar?.wrappedValue = bar
     }
 
     private func copy() {
@@ -628,14 +689,24 @@ struct ActionItemRow: View {
 
     /// Sends `op` through the List's write path and keeps a failure under the row, in the shared wording.
     private func runOp(_ op: WriteOp) async {
+        inlineError = await write(op)
+    }
+
+    /// Keep a comment failure inside the floating bar so the rows stay in place.
+    private func addComment(_ text: String) async -> String? {
+        await write(.addComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
+                                text: text, author: CommentAuthor.configuredName()))
+    }
+
+    private func write(_ op: WriteOp) async -> String? {
         do {
             try await onOp(op)
-            inlineError = nil
+            return nil
         } catch let err as ActionItemsWriterError {
             let problem = WriteProblem.from(err, action: "save that change")
-            inlineError = "\(problem.title). \(problem.message)"
+            return "\(problem.title). \(problem.message)"
         } catch {
-            inlineError = error.localizedDescription
+            return error.localizedDescription
         }
     }
 
@@ -653,7 +724,7 @@ private extension View {
     }
 }
 
-/// An open row's four quick actions (Done, Snooze, Copy, agent) drawn as one view, box for box where the
+/// An open row's quick actions (Done, Snooze, Copy, Comment, agent) drawn as one view, box for box where the
 /// buttons sit: what a row shows until it is hovered or the cursor row (`ActionItemRow.liveActions`).
 private struct QuickActionsPicture: View {
     static let box = CGSize(width: 28, height: 26)
