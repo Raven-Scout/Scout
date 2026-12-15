@@ -28,19 +28,20 @@
   word or escaped separator in argument position is a group, and one read as a subshell but glued to more text is
   refused), so a quoted or escaped program name (`'rg'`, `\rg`) or a redirection (`2>&1`, `>|x`) can't hide one, and a
   here-document's body, another program's text (`python3 - <<'EOF'`) or quotes never count. A zsh glob qualifier with
-  an `e` or a `+` in it, which may run code (`docs/a.md(e:cmd:)`, `*(+fn)`, `(oe:cmd:)`), or a `[…]` subscript of
-  more than ASCII digits, `,` and `-` (`([v])`, `([٣])`: arithmetic that may run a command), is refused quoted or
-  not, a ksh group with no `|` and an explicit `(#q…)` included (`?(e:cmd:)` is still qualifiers under KSH_GLOB);
-  `NAME=(…)` counts as an array only for an ASCII name (the C locale reads `aé=(…)` as a pattern). A non-ASCII name
-  before `=` where a command's name or assignments go (`é=1 rg …`) is refused, since which word runs depends on the
-  locale, and every word with an `=` before env's program is one it sets (`env a.b=1 rg …`). `=(…)` is a process substitution only where a word starts (`docs/a.md~x=(…)` is a qualifier). `"$HOME"/…` is
-  read like `~/…` when the command names HOME only to read it. A pattern option's value (`rg -e "$p"`) and a loop's
-  own variable, set by nothing else in the command, also stay allowed: double-quoted over a folder's glob (`for f in
-  docs/*.md; do grep x "$f"; done`), or unquoted over literal words. It refuses words xargs or parallel add, unless
-  they land past a `--` (`xargs rg PATTERN --`), and counts ripgrep's `--no-config` only as an option. Both run gates
-  now read Homebrew's `genv`, `gnice`, `gnohup`, `gtimeout`, `gstdbuf`, `gxargs` and `gtime` as the prefixes they are,
-  and `busybox` or `toybox` before an applet as that applet. A plain decompressor (`--pre zcat`), a plain pager
-  (`cat`, `less -R`) and an empty value stay allowed; `rg --pre ./script` is judged as that script's run. The hook's
-  shell prefilter now hands every `man`, `less` and `more` call, a grep's `--filter`/`--pager`/`--view`/`--config`,
-  and any mention of those variables to the gate, so forms that name no KB path (`man -Pbash ./x`, `LESSKEY=./k less
-  x`) reach it at all.
+  an `e` or a `+` in it, which may run code (`docs/a.md(e:cmd:)`, `*(+fn)`, `(oe:cmd:)`), or a `[…]` subscript of more
+  than ASCII digits, `,` and `-` (`([v])`, `([٣])`: arithmetic that may run a command), is refused quoted or not, a
+  ksh group with no `|` and an explicit `(#q…)` included (`?(e:cmd:)` is still qualifiers under KSH_GLOB); `NAME=(…)`
+  counts as an array only for an ASCII name (the C locale reads `aé=(…)` as a pattern). A non-ASCII name before `=`
+  where a command's name or assignments go (`é=1 rg …`) is refused, since which word runs depends on the locale. So is
+  a word env sets that no shell would (`env a.b=1 =rg …`, `env -S 'a.b=1' rg …`), and a command's name that a zsh glob
+  qualifier rewrites (`rgx(:s/x//) …` runs rg). `=(…)` is a process substitution only where a word starts
+  (`docs/a.md~x=(…)` is a qualifier). `"$HOME"/…` is read like `~/…` when the command names HOME only to read it. A
+  pattern option's value (`rg -e "$p"`) and a loop's own variable, set by nothing else in the command, also stay
+  allowed: double-quoted over a folder's glob (`for f in docs/*.md; do grep x "$f"; done`), or unquoted over literal
+  words. It refuses words xargs or parallel add, unless they land past a `--` (`xargs rg PATTERN --`), and counts
+  ripgrep's `--no-config` only as an option. Both run gates now read Homebrew's `genv`, `gnice`, `gnohup`, `gtimeout`,
+  `gstdbuf`, `gxargs` and `gtime` as the prefixes they are, and `busybox` or `toybox` before an applet as that applet.
+  A plain decompressor (`--pre zcat`), a plain pager (`cat`, `less -R`) and an empty value stay allowed; `rg --pre
+  ./script` is judged as that script's run. The hook's shell prefilter now hands every `man`, `less` and `more` call,
+  a grep's `--filter`/`--pager`/`--view`/`--config`, and any mention of those variables to the gate, so forms that
+  name no KB path (`man -Pbash ./x`, `LESSKEY=./k less x`) reach it at all.

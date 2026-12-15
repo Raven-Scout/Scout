@@ -40,7 +40,48 @@ def _run(vault: Path, command: str, env: dict[str, str] = RUN):
     return gate.run(stdin=io.StringIO(json.dumps(body)), env={**env, "HOME": str(vault.parent)})
 
 
+# Review round 21: the shell runs another word than the one the gate's readers take for the program, so the command
+# fails closed: env sets any word with an `=` (zsh makes `=rg` rg's path first), and zsh globs a command's name too.
+UNPLACED = [
+    "env a.b=1 =rg --pre bash x docs",
+    "env 1=2 =rg --pre bash x docs",
+    "env é=1 =rg --pre bash x docs",
+    "command env a.b=1 =rg --pre bash x docs",
+    "env a.b=1 =man -P bash ./docs/a.md",
+    "env a.b=1 =git -c core.pager=bash log",
+    "env a.b=1 r?g --pre bash x docs",
+    "env a.b=1 $R --pre bash x docs",
+    'env a.b=1 "$(echo rg)" --pre bash x docs',
+    "env a.b=1 {rg,--pre=bash} x docs",
+    "env X=1 {rg,--pre=bash} x docs",
+    "env -u X a.b=1 =rg --pre bash x docs",
+    "env -- a.b=1 =rg --pre bash x docs",
+    "env X=1 env a.b=1 =rg --pre bash x docs",
+    "/usr/bin/env a.b=1 =rg --pre bash x docs",
+    "genv a.b=1 =rg --pre bash x docs",
+    "busybox env a.b=1 =rg --pre bash x docs",
+    "=env a.b=1 =rg --pre bash x docs",
+    "E=env; $E a.b=1 =rg --pre bash x docs",
+    "env X=1 =env a.b=1 =rg --pre bash x docs",
+    "nice env a.b=1 r?g --pre bash x docs",
+    "find docs -exec env a.b=1 =rg --pre bash x {} \\;",
+    "echo x | xargs env a.b=1 =rg --pre bash",
+    "env -S 'a.b=1' rg --pre bash x docs",
+    "env -Sa.b=1 rg --pre bash x docs",
+    "env -vS 'a.b=1' =rg --pre bash x docs",
+    "env --split-string='a.b=1' rg --pre bash x docs",
+    "env -S '-S a.b=1' rg --pre bash x docs",
+    "touch x=; env x=(:s/x=/rg/) --pre bash x docs",
+    "env a.b=1 x=(:s/x=/rg/) --pre bash x docs",
+    "touch rgx; rgx(:s/x//) --pre bash x docs",
+    "touch rgx; command rgx(:s/x//) --pre bash x docs",
+    "touch rgx; env rgx(:s/x//) --pre bash x docs",
+    "touch rgx; nice rgx(:s/x//) --pre bash x docs",
+    "touch rgx; xargs rgx(:s/x//) --pre bash x < docs/a.md",
+]
+
 MUST_DENY = [
+    *UNPLACED,
     # ripgrep's preprocessor: a shell, an interpreter, a runner, or a value the gate can't name
     "rg --pre bash x docs",
     "rg --pre=bash x docs",
@@ -667,6 +708,8 @@ def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command:
         return  # review round 17: a qualifier with an `e` or `+` in it (`(P:--pre=bash:)`) fails closed first
     if live_run._foreign_assignment(command.split()):
         return  # review round 20: which word is the program depends on the locale, so it fails closed first
+    if command in UNPLACED:
+        return  # review round 21
     assert RUNS_FILES in reason and "runs each file as a script" in reason
 
 
@@ -934,6 +977,16 @@ MUST_PASS = [
     "case x in é=1) rg x docs;; esac",
     "python3 - <<'EOF'\né=2\nEOF",
     "exec -a é=1 rg x docs",
+    # review round 21: words with an `=` that env doesn't set, or sets as a shell would
+    "echo env a.b=1 x",
+    "rg env a.b=1 docs",
+    "env X=1 ls docs",
+    "env FOO=a=b rg x docs",
+    'env "FOO=a b" rg x docs',
+    "env rg a=b docs",
+    "env -u X rg x docs",
+    "env -S 'X=1' ls docs",
+    "env | grep X=1",
     # review round 18: a subscript of digits, `,` and `-` is no arithmetic that runs anything
     "ls docs/a.md(om[1])",
     "ls docs/a.md([1,3])",

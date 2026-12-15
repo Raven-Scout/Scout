@@ -1837,6 +1837,32 @@ def _foreign_assignment(words: list[str]) -> bool:
     return False
 
 
+def _unplaced_program(words: list[str]) -> bool:
+    """Whether the gate's readers may take another word of a command for its program than the shell does (review of
+    #1036, round 21), at each place it names one (:func:`_command_word_indexes`): a word a glob group or qualifier
+    rewrote (zsh globs a command's name too: ``touch rgx; rgx(:s/x//) …`` runs rg, as ``env x=(:s/x=/rg/) …``
+    does), or one with an `=` that env sets and no shell name starts (``env a.b=1 =rg …``, ``env 'x y=1' r?g …``):
+    each reader of env's words knows a shell's assignments only and stops there. An ``env -S`` value's words come
+    first among env's (``env -S 'a.b=1' rg …``). Such a command fails closed."""
+    rewritten = _STATE["paren_words"]
+    for i in _command_word_indexes(words):
+        if words[i] in rewritten:
+            return True
+        past = _runner_end(words, i) if _runner_name(words[i]) == "env" else None
+        rest, options = (words[past[0] :], past[1]) if past else ([], [])
+        for flag, value in options:
+            if flag in ("-S", "--split-string") and value:
+                if _unplaced_program(["env", *_tokens(value.replace("\\_", " ")), *rest]):
+                    return True
+        for word in rest:
+            assigns = _ASSIGN_ANY.match(word) is not None
+            if word in rewritten or (not assigns and "=" in word[1:]):
+                return True
+            if not assigns:
+                break
+    return False
+
+
 def _reads_something(words: list[str], reads: list[str]) -> bool:
     from scout.kb import other_reads, raw_read
 
@@ -13887,11 +13913,13 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         if items and next_op == ")":
             _record_array(segments[k - 1][0], words)  # `cmd=(git status)`: "${cmd[@]}" is those words
         skip = pattern or arith or arith_depth > 0 or test or items or _STATE["literals"] > 0
-        if not skip and _foreign_assignment(words):
-            _STATE["unparsed"] = True  # which word is the program depends on the locale (round 20 of #1036)
         variants = [(words, word_literals)] if skip else _command_word_variants(words, word_literals)
         if not isinstance(variants, str):  # the read checks keep the words as before where none was filled in
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
+            # Judged with its command words filled in (`=env`, `$E`): which word is the program depends on the locale,
+            # on a rewrite, or on env (rounds 20 and 21 of #1036).
+            if not skip and any(_foreign_assignment(w) or _unplaced_program(w) for w, _lit in variants):
+                _STATE["unparsed"] = True
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         certain = (
             op in ("", ";", "\n", ")")
