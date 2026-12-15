@@ -2068,6 +2068,61 @@ _PLAIN_PRINTER = re.compile(
 )
 
 
+# What :func:`_zsh_tests` reads in the masked text: a test's `[[` and `]]` as bare words, and what may hold a `]]`
+# that ends no test (a pattern's or a substitution's parentheses, `${…}`, backquotes).
+_TEST_TOKEN = re.compile(r"\\.|\$\{|[(){}`]|(?<![^\s;&|(){}<>`])(?:\[\[(?=[\s(])|\]\](?=[\s;&|(){}<>`]|$))", re.S)
+_WHOLE_BRACED = r"\$\{[^{}]*\}"
+# The redirects a test takes after its `]]` (`[[ -n x ]] 2>/dev/null cmd`: zsh gives them to the test).
+_TEST_REDIRECTS = re.compile(
+    rf"(?:[ \t]*{REDIRECT_FD}?(?:{REDIRECT_OPS})[ \t]*(?:\\.|{_WHOLE_BRACED}|[^\s;&|()<>`\\])+)*[ \t]*", re.S
+)
+
+
+def _zsh_tests(command: str) -> str:
+    """``command`` with a separator after each ``[[ … ]]`` test that a command follows with none: zsh runs ``if [[
+    -n x ]] cat f``, ``while [[ … ]] { cmd }`` and ``elif [[ … ]] then cmd`` (bash the last too), where the walk took
+    the segment's one command for ``[[``. A quoted ``"]]"``, or one glued to its word (``[[:alpha:]]``), ends no test.
+
+    Where the end is in doubt the command is marked unparsed, so a run's is refused: a ``]]`` with a command after it
+    that is inside parentheses, ``${…}`` or backquotes the test opened (zsh reads ``(a ]] b)`` as one pattern) or past
+    a test's end, redirects it can't read, and a ``[[`` with no ``]]`` at all."""
+    if "[[" not in command:
+        return command
+    masked = _mask_quoted(command)
+    out: list[str] = []
+    at = 0
+    nest: list[str] = []  # what is open, innermost last: `[[`, `(`, `${` or a backquote
+    tested = unended = False  # a `[[` came; the last one has had no `]]` yet
+    for m in _TEST_TOKEN.finditer(masked):
+        token = m[0]
+        if token in ("[[", "(", "${") or (token == "`" and "`" not in nest):
+            nest.append(token)
+            if token == "[[":
+                tested = unended = True
+        elif token == "`":
+            del nest[nest.index("`") :]
+        elif token in (")", "}") and nest[-1:] == ["(" if token == ")" else "${"]:
+            nest.pop()
+        elif token == "]]" and tested:
+            unended = False
+            ends = nest[-1:] == ["[["]
+            if ends:
+                nest.pop()
+            redirects = _TEST_REDIRECTS.match(masked, m.end())
+            end = redirects.end() if redirects else m.end()
+            if end == len(masked) or masked[end] in ";&|)\n":
+                continue  # a separator (or the end) after it already
+            taken = masked[m.end() : end]
+            cut = bool(taken.strip()) and masked[end - 1] not in " \t"  # a target that goes on (`>$(…)`, `>a(b)`)
+            if not ends or cut or masked[end] in "<>" or "${" in re.sub(_WHOLE_BRACED, "", taken):
+                _STATE["unparsed"] = True
+            out += [command[at:end], ";"]
+            at = end
+    if unended:
+        _STATE["unparsed"] = True
+    return "".join([*out, command[at:]])
+
+
 def _redirect_amp(masked: str, i: int) -> bool:
     """Whether the ``&`` at ``i`` is a redirect's (``2>&1``, ``&>f``, ``<&3``), not a separator."""
     return masked[i - 1 : i] in ("<", ">") or masked[i + 1 : i + 2] == ">"
@@ -12898,9 +12953,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
     # cat), then the line continuations, as zsh's lexer reads them.
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
-    # zsh's glued brace groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
+    # A separator after each `[[ … ]]` a command follows with none (`if [[ -n x ]] cat f`), and zsh's glued brace
+    # groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).
-    grouped = _group_feeds(zsh_glued_groups(command))
+    grouped = _group_feeds(zsh_glued_groups(_zsh_tests(command)))
     if grouped != command:
         _STATE["texts"].append(grouped)
         command = grouped
