@@ -80,16 +80,17 @@ def record(vault: Path | None, row: dict[str, Any]) -> bool:
 
 
 @contextlib.contextmanager
-def step(vault: Path | None, name: str, **extra: Any) -> Iterator[None]:
+def step(vault: Path | None, name: str, **extra: Any) -> Iterator[bool]:
     """Record ``name``'s start, run the block, record its end with its duration.
 
-    A block that raises ends ``error`` with the exception's type, and the exception goes on as it was.
+    The block gets whether the start was written (``record``). A block that raises ends ``error`` with the
+    exception's type, and the exception goes on as it was.
     """
     started = now_ms()
-    record(vault, _row(EVENT_START, name, started, **extra))
+    recorded = record(vault, _row(EVENT_START, name, started, **extra))
     status, error = "ok", None
     try:
-        yield
+        yield recorded
     except BaseException as exc:
         status, error = "error", type(exc).__name__
         raise
