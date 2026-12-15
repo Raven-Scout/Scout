@@ -3834,6 +3834,42 @@ def cli_run_queue_list(
         typer.echo(f"{e.kind}: {e.mode} ({e.trigger}), asked for at {e.requested_at}, expires at {e.expires_at}")
 
 
+run_start_app = typer.Typer(help="The end of a run's start: the sign-in check, then the pre-session hooks (#922).")
+app.add_typer(run_start_app, name="run-start")
+
+
+@run_start_app.command("prepare")
+def cli_run_start_prepare(
+    vault: str = typer.Option(..., "--vault", help="The vault the run is for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI the run starts. Default: auto-detect."),
+) -> None:
+    """Check the run can sign in, then run the runner's pre-session hooks, each within its time budget.
+
+    Called by scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
+    output and one line per step go to stderr (the run log); stdout is `login=`, `hooks=` and `hook_timeouts=`
+    lines for the runner. Budgets: run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
+    """
+    from pathlib import Path as _Path
+
+    from scout import claude_sign_in as _si
+    from scout import run_start
+
+    if runner not in run_start.RUNNER_HOOKS:
+        typer.echo(f"unknown runner {runner!r}", err=True)
+        raise typer.Exit(2)
+    try:
+        got = run_start.prepare(
+            _Path(vault), runner=runner, mode=mode, runtime=runtime, claude_bin=_si.claude_bin_or_default(claude_bin)
+        )
+    except run_start.Stopped:
+        raise typer.Exit(143) from None
+    for line in got.lines():
+        typer.echo(line)
+
+
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
 app.add_typer(progress_app, name="progress")
 

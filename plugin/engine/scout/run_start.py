@@ -1,0 +1,403 @@
+"""The last step of a scheduled run's start: the sign-in check, then the pre-session hooks (#922).
+
+Every runner (``run-scout.sh``, ``run-dreaming.sh``, ``run-research.sh``, ``run-respond.sh``) takes
+the session lock, then runs its cheap gates (the budget check, the agent runtime, the gate probe, the
+write sandbox, the model), and only then calls ``scoutctl run-start prepare`` through
+``scripts/scout-lock.sh``'s ``scout_prepare_session``. Before #922 the hooks came first, so a run the
+budget gate was about to skip, or whose login was gone, still paid for them, and a hook that hung
+held the lock for as long as it liked. Now:
+
+1. **The sign-in check** is the pre-run login refresh ``claude-with-retry.sh`` already did
+   (:mod:`scout.run_login_refresh`, #893/#952), made here instead, before the hooks. It runs only
+   for a claude-code run on the interactive login: a token in the environment or in Scout's token
+   store, another runtime, or ``SCOUT_PRERUN_REFRESH=0`` skip it, as the wrapper skips it. Its
+   outcome goes back to the runner, which hands it to the wrapper (``SCOUT_LOGIN_REFRESH``) so the
+   login isn't refreshed twice. When Claude rejects the login (``rejected``: signed out, expired),
+   the hooks are not started: the session that follows fails on the same login within seconds, and
+   the wrapper's auth alert and the ledger's ``failure_class`` say so as before.
+2. **Each hook gets a time budget** (``run_start.hook_timeouts_s`` in scout-config.yaml, defaults in
+   :data:`HOOKS`). A hook runs in a process group of its own; when its budget runs out that group,
+   and only that group, gets SIGTERM and then SIGKILL, and the run goes on with whatever the hook
+   left from earlier runs. The hook's ``run-events.jsonl`` end row says ``timed_out``, and the
+   runner puts the names in the run's ledger row (``hook_timeouts``), which ``scoutctl health``
+   reads (``run.hook_timeout``).
+
+The hooks are the vault's own scripts (rendered from ``templates/``), run with the runner's
+environment, their output going to the run log through this process's stderr. Which hooks a runner
+has, and what it passes them, is :data:`RUNNER_HOOKS` and :func:`hook_argv`.
+
+Its stdout is a few ``key=value`` lines for the runner (:meth:`Prepared.lines`); the runner falls
+back to running the hooks itself, untimed, when no ``hooks=`` line comes back (an engine from
+before #922).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from scout import claude_auth, run_login_refresh, run_steps
+
+CLAUDE_CODE = "claude-code"
+CONFIG_SECTION = "run_start"
+CONFIG_KEY = "hook_timeouts_s"
+# A budget above this is a typo, not a plan: the lock reaper calls a holder wedged after two hours.
+MAX_TIMEOUT_S = 3600
+# After SIGTERM, how long a hook's group gets before SIGKILL.
+KILL_GRACE_S = 5.0
+
+# The sign-in check's outcomes that came from a real call: the runner hands these to the wrapper.
+REFRESHED = ("ok", "rejected", "failed", "timed_out")
+
+
+@dataclass(frozen=True)
+class Hook:
+    name: str
+    """Its step name in run-events.jsonl, and its key under ``run_start.hook_timeouts_s``."""
+    path: str
+    """Relative to the vault."""
+    args: tuple[str, ...]
+    """``{mode}`` is the hook mode (:func:`hook_mode`)."""
+    timeout_s: int
+    """The default budget. The 2026-12-08 audit (#922) saw the hooks take a median 64 s together under
+    heavy load, against ~27 s from run start to session before #918; one stalled for 5-35 minutes. Each
+    default is a few times its share of the loaded median, so a busy machine doesn't cut a working hook,
+    and the four together cap the start at 9 minutes instead of none."""
+
+
+HOOKS: tuple[Hook, ...] = (
+    Hook("kb_pre_filter", "hooks/kb-pre-filter.sh", ("{mode}",), 120),
+    Hook("pre_session_data", "scripts/pre-session-data.sh", ("{mode}",), 180),
+    Hook("cc_session_cache", "scripts/cc-session-cache.sh", ("24",), 180),
+    # The daily-file invariant: today's action-items file, copied from the last one when it's missing.
+    Hook("materialize_daily_file", "scripts/materialize-daily-file.sh", (), 60),
+)
+HOOK_NAMES = tuple(h.name for h in HOOKS)
+_ALL = HOOK_NAMES
+RUNNER_HOOKS: dict[str, tuple[str, ...]] = {
+    "scout": _ALL,
+    "dreaming": _ALL,
+    "respond": _ALL,
+    # Research reads no session caches; it only needs today's action-items file.
+    "research": ("materialize_daily_file",),
+}
+
+
+def hook_mode(runner: str, mode: str) -> str:
+    """What the mode-taking hooks are passed: the slot for a briefing or consolidation, else the runner's kind."""
+    return mode if runner == "scout" else runner
+
+
+def hook_argv(vault: Path, hook: Hook, *, runner: str, mode: str) -> list[str]:
+    m = hook_mode(runner, mode)
+    return [str(vault / hook.path), *(m if a == "{mode}" else a for a in hook.args)]
+
+
+def _warn(msg: str) -> None:
+    print(f"scout: run-start: {msg}", file=sys.stderr)
+
+
+def timeouts(vault: Path | None) -> dict[str, int]:
+    """Each hook's budget in seconds: scout-config.yaml's ``run_start.hook_timeouts_s.<hook>``, else its default.
+
+    A value that isn't a whole number from 1 to :data:`MAX_TIMEOUT_S` is reported (to the run log) and the
+    default used: a typo never takes a budget away, and never makes one so long it stops meaning anything.
+    """
+    out = {h.name: h.timeout_s for h in HOOKS}
+    try:
+        from scout.config import load_config
+
+        section = load_config(vault).get(CONFIG_SECTION)
+    except Exception as e:  # noqa: BLE001 - the defaults stand; a run never stops over its budgets
+        _warn(f"couldn't read the hook budgets ({type(e).__name__}); using the defaults")
+        return out
+    raw = section.get(CONFIG_KEY) if isinstance(section, dict) else None
+    if not isinstance(raw, dict):
+        return out
+    for name, value in raw.items():
+        if name not in out:
+            _warn(f"{CONFIG_SECTION}.{CONFIG_KEY}.{name}: no such hook; ignored")
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_TIMEOUT_S:
+            _warn(f"{CONFIG_SECTION}.{CONFIG_KEY}.{name}: want whole seconds, 1 to {MAX_TIMEOUT_S}; using {out[name]}")
+            continue
+        out[name] = value
+    return out
+
+
+# ----- the sign-in check -------------------------------------------------------
+
+
+def _stored_token(store: claude_auth.TokenStore | None) -> bool:
+    """Whether the wrapper will find a token in Scout's store, without reading the token.
+
+    A store that can't say (a locked Keychain) counts as none: the wrapper then runs on the login too.
+    """
+    try:
+        store = store or claude_auth.default_store()
+        if not store.exists():
+            return False
+    except OSError:
+        return False
+    if isinstance(store, claude_auth.FileTokenStore):
+        # The wrapper reads the file and uses it only when it isn't empty.
+        try:
+            return store.path.stat().st_size > 0 and os.access(store.path, os.R_OK)
+        except OSError:
+            return False
+    return True
+
+
+def sign_in_check(
+    *,
+    runtime: str,
+    claude_bin: str,
+    environ: Mapping[str, str] | None = None,
+    store: claude_auth.TokenStore | None = None,
+    refresh: Callable[..., run_login_refresh.RefreshResult] = run_login_refresh.refresh_login,
+) -> tuple[str, str]:
+    """``(outcome, log line)``: off | other_runtime | token | ok | rejected | failed | timed_out.
+
+    The same choice ``claude-with-retry.sh``'s ``prerun_refresh`` makes, in the same order, and the
+    same call. Never raises: a check that can't run says ``failed`` and the run goes ahead.
+    """
+    env = os.environ if environ is None else environ
+    if env.get(run_login_refresh.DISABLE_VAR, "1") == "0":
+        return "off", "no sign-in check (SCOUT_PRERUN_REFRESH=0)"
+    if (runtime or CLAUDE_CODE) != CLAUDE_CODE:
+        return "other_runtime", f"no sign-in check ({runtime} signs itself in)"
+    if env.get(claude_auth.ENV_VAR) or _stored_token(store):
+        return "token", "no sign-in check (the run uses a token, not your login)"
+    timeout = _seconds(env.get("SCOUT_PRERUN_REFRESH_TIMEOUT_S", ""), run_login_refresh.DEFAULT_TIMEOUT_SECONDS)
+    try:
+        result = refresh(claude_bin=claude_bin, timeout=timeout, environ=dict(env))
+    except Exception as e:  # noqa: BLE001 - the check never stops a run
+        return "failed", f"sign-in check couldn't run ({type(e).__name__}); the run goes ahead"
+    outcome = "ok" if result.outcome == "skipped" else result.outcome
+    return outcome, run_login_refresh.describe(result)
+
+
+def _seconds(raw: str, default: float) -> float:
+    # As the wrapper's seconds_or: digits only, at most 5, and 0 means the default.
+    if raw.isascii() and raw.isdigit() and len(raw) <= 5 and int(raw) > 0:
+        return float(int(raw))
+    return default
+
+
+# ----- the hooks -----------------------------------------------------------------
+
+
+class Stopped(Exception):
+    """The runner was stopped (SIGTERM/SIGHUP) while a hook ran: stop its group, then go."""
+
+
+@contextlib.contextmanager
+def _stop_on_signals() -> Iterator[None]:
+    def _raise(_sig: int, _frame: object) -> None:  # noqa: ARG001
+        raise Stopped
+
+    previous: list[tuple[signal.Signals, Any]] = []
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            previous.append((sig, signal.signal(sig, _raise)))
+    except ValueError:  # not the main thread: the budgets still hold
+        pass
+    try:
+        yield
+    finally:
+        for old_sig, handler in previous:
+            signal.signal(old_sig, handler)
+
+
+def _stop_group(proc: subprocess.Popen[bytes], grace: float) -> None:
+    """SIGTERM, then SIGKILL, to the hook's own process group, and nothing else.
+
+    The KILL goes to the group even when its leader left after the TERM: a member that ignored it
+    would otherwise go on writing the caches the session is about to read.
+    """
+    pgid = proc.pid
+    if pgid <= 1 or pgid == os.getpgrp():  # never this process's own group (or init's)
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=grace)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=grace)
+
+
+@dataclass(frozen=True)
+class HookResult:
+    name: str
+    status: str
+    """ok | failed | timed_out | missing (not in the vault, or not executable) | not_started"""
+    exit_code: int | None = None
+    seconds: float | None = None
+
+
+def run_hook(
+    argv: list[str],
+    *,
+    timeout: float,
+    out_fd: int = 2,
+    grace: float = KILL_GRACE_S,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[str, int | None, float]:
+    """Run one hook in a process group of its own, for at most ``timeout`` seconds.
+
+    ``(status, exit code, seconds)``. Its stdout and stderr go to ``out_fd`` (the run log). On timeout its
+    group is stopped and the status is ``timed_out``.
+    """
+    started = clock()
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out_fd, stderr=out_fd, process_group=0)
+    except OSError as e:
+        print(f"scout: run-start: couldn't start {argv[0]}: {e.strerror or e}", file=sys.stderr)
+        return "failed", None, clock() - started
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_group(proc, grace)
+        return "timed_out", None, clock() - started
+    except BaseException:
+        _stop_group(proc, grace)
+        raise
+    return ("ok" if rc == 0 else "failed"), rc, clock() - started
+
+
+@dataclass
+class Prepared:
+    login: str
+    hooks: str
+    """ran | skipped_sign_in"""
+    results: list[HookResult] = field(default_factory=list)
+
+    @property
+    def timed_out(self) -> list[str]:
+        return [r.name for r in self.results if r.status == "timed_out"]
+
+    def lines(self) -> list[str]:
+        return [f"login={self.login}", f"hooks={self.hooks}", f"hook_timeouts={','.join(self.timed_out)}"]
+
+
+def _event(vault: Path, event: str, name: str, at_ms: int, **extra: object) -> None:
+    run_steps.emit(vault, event, name, at_ms, **extra)
+
+
+def run_hooks(
+    vault: Path,
+    *,
+    runner: str,
+    mode: str,
+    budgets: Mapping[str, int] | None = None,
+    out_fd: int = 2,
+    grace: float = KILL_GRACE_S,
+) -> list[HookResult]:
+    """Run ``runner``'s hooks in order, each within its budget. A hook that fails or times out never stops the rest."""
+    budgets = dict(budgets) if budgets is not None else timeouts(vault)
+    by_name = {h.name: h for h in HOOKS}
+    results: list[HookResult] = []
+    for name in RUNNER_HOOKS.get(runner, ()):
+        hook = by_name[name]
+        argv = hook_argv(vault, hook, runner=runner, mode=mode)
+        if not os.access(argv[0], os.X_OK) or not os.path.isfile(argv[0]):
+            results.append(HookResult(name, "missing"))
+            continue
+        budget = budgets.get(name, hook.timeout_s)
+        tags = {"runner": runner or None, "mode": mode or None}
+        t0 = run_steps.now_ms()
+        _event(vault, run_steps.EVENT_START, name, t0, **tags)
+        status, rc, secs = "error", None, 0.0
+        try:
+            status, rc, secs = run_hook(argv, timeout=budget, out_fd=out_fd, grace=grace)
+        finally:
+            t1 = run_steps.now_ms()
+            _event(
+                vault,
+                run_steps.EVENT_END,
+                name,
+                t1,
+                **tags,
+                status=status,
+                exit_code=rc,
+                duration_ms=max(0, t1 - t0),
+                timeout_s=budget if status == "timed_out" else None,
+            )
+        if status == "timed_out":
+            print(
+                f"=== Pre-session hook {name} ran past its {budget} s budget: stopped it; "
+                "the run goes ahead with what it left from earlier runs ===",
+                file=sys.stderr,
+            )
+        results.append(HookResult(name, status, rc, secs))
+    return results
+
+
+def prepare(
+    vault: Path,
+    *,
+    runner: str,
+    mode: str,
+    runtime: str,
+    claude_bin: str,
+    environ: Mapping[str, str] | None = None,
+    sign_in: Callable[..., tuple[str, str]] = sign_in_check,
+    hooks: Callable[..., list[HookResult]] = run_hooks,
+) -> Prepared:
+    """The sign-in check, then, unless Claude rejected the login, the hooks."""
+    with _stop_on_signals():
+        t0 = run_steps.now_ms()
+        _event(vault, run_steps.EVENT_START, "sign_in_check", t0, runner=runner or None, mode=mode or None)
+        login, line = sign_in(runtime=runtime, claude_bin=claude_bin, environ=environ)
+        t1 = run_steps.now_ms()
+        _event(
+            vault,
+            run_steps.EVENT_END,
+            "sign_in_check",
+            t1,
+            runner=runner or None,
+            mode=mode or None,
+            status=login,
+            duration_ms=max(0, t1 - t0),
+        )
+        print(f"=== Claude sign-in: {line} ===", file=sys.stderr)
+        if login == "rejected":
+            print(
+                "=== Claude rejected the login, so the pre-session hooks were not started: "
+                "the session below will fail on it too and say how to sign in again ===",
+                file=sys.stderr,
+            )
+            return Prepared(login, "skipped_sign_in")
+        return Prepared(login, "ran", hooks(vault, runner=runner, mode=mode))
+
+
+__all__ = [
+    "CONFIG_KEY",
+    "CONFIG_SECTION",
+    "HOOKS",
+    "HOOK_NAMES",
+    "MAX_TIMEOUT_S",
+    "REFRESHED",
+    "RUNNER_HOOKS",
+    "Stopped",
+    "Hook",
+    "HookResult",
+    "Prepared",
+    "hook_argv",
+    "hook_mode",
+    "prepare",
+    "run_hook",
+    "run_hooks",
+    "sign_in_check",
+    "timeouts",
+]

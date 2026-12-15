@@ -22,6 +22,9 @@
 #                               (released on EXIT), or the vault isn't linked to
 #                               Agnes; 1 = skip, SCOUT_LEASE_SKIP says why
 #                               (lease_held | lease_unavailable)
+#   scout_prepare_session       after every gate: the sign-in check, then the
+#                               pre-session hooks, each within a time budget
+#                               (#922)
 #   scout_step <step> <cmd> …   run <cmd> as it would run, between a start and
 #                               an end event in .scout-logs/run-events.jsonl;
 #                               returns <cmd>'s status
@@ -985,4 +988,70 @@ _scout_lease_release() {
         wait "$SCOUT_LEASE_KEEPALIVE_PID" 2>/dev/null || true
         SCOUT_LEASE_KEEPALIVE_PID=""
     fi
+}
+
+# ----- the end of the start (#922) ------------------------------------------
+# scout_prepare_session: the last step before the session, after every gate (budget, runtime, gate probe,
+# sandbox, model), so a run that is skipped never pays for it. First the sign-in check (the pre-run login
+# refresh claude-with-retry.sh made before, #952), then the pre-session hooks, each within its time budget
+# in a process group of its own: `scoutctl run-start prepare` (engine/scout/run_start.py). When Claude
+# rejects the login, no hook is started. Sets and exports, for the run's ledger row:
+#   SCOUT_PRE_SESSION_HOOKS  ran | skipped_sign_in
+#   SCOUT_HOOK_TIMEOUTS      the hooks stopped at their budget, comma-separated (usually empty)
+# and SCOUT_LOGIN_REFRESH when the check refreshed the login, so the wrapper doesn't do it again.
+# An engine from before #922 (or none) prints no `hooks=` line: the hooks then run here as they did,
+# untimed, and the wrapper makes the sign-in check itself.
+# The runner sets, besides the variables at the top: SCOUTCTL_BIN, CLAUDE_BIN, SCOUT_AGENT_RUNTIME.
+scout_prepare_session() {
+    local out="" line login="" hooks="" timeouts=""
+    if [ -x "${SCOUTCTL_BIN:-}" ]; then
+        out="$("$SCOUTCTL_BIN" run-start prepare --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE" \
+            --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" --claude-bin "${CLAUDE_BIN:-}" </dev/null 2>>"$LOG_FILE")" || true
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            login=*) login="${line#login=}" ;;
+            hooks=*) hooks="${line#hooks=}" ;;
+            hook_timeouts=*) timeouts="${line#hook_timeouts=}" ;;
+        esac
+    done <<<"$out"
+    case "$hooks" in
+        ran | skipped_sign_in) ;;
+        *)
+            echo "=== Pre-session hooks: this engine has no \`scoutctl run-start\` — running them untimed ===" >> "$LOG_FILE"
+            _scout_hooks_untimed
+            hooks=ran login="" timeouts=""
+            ;;
+    esac
+    # Hook names only (engine/scout/run_start.py HOOK_NAMES): anything else is dropped.
+    case "$timeouts" in *[!a-z_,]*) timeouts="" ;; esac
+    SCOUT_PRE_SESSION_HOOKS="$hooks"
+    SCOUT_HOOK_TIMEOUTS="$timeouts"
+    export SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
+    case "$login" in
+        ok | rejected | failed | timed_out) export SCOUT_LOGIN_REFRESH="$login" ;;
+    esac
+    return 0
+}
+
+# The hooks as every runner ran them before #922, for an engine without `scoutctl run-start`. Keep in step
+# with run_start.RUNNER_HOOKS and hook_argv (tests/unit/test_run_start.py checks).
+_scout_hooks_untimed() {
+    local hook_mode="$RUNNER_KIND"
+    if [ "$RUNNER_KIND" = scout ]; then hook_mode="$MODE"; fi
+    if [ "$RUNNER_KIND" != research ]; then
+        if [ -x "$SCOUT_DIR/hooks/kb-pre-filter.sh" ]; then
+            scout_step kb_pre_filter "$SCOUT_DIR/hooks/kb-pre-filter.sh" "$hook_mode" >> "$LOG_FILE" 2>&1 || true
+        fi
+        if [ -x "$SCOUT_DIR/scripts/pre-session-data.sh" ]; then
+            scout_step pre_session_data "$SCOUT_DIR/scripts/pre-session-data.sh" "$hook_mode" >> "$LOG_FILE" 2>&1 || true
+        fi
+        if [ -x "$SCOUT_DIR/scripts/cc-session-cache.sh" ]; then
+            scout_step cc_session_cache "$SCOUT_DIR/scripts/cc-session-cache.sh" 24 >> "$LOG_FILE" 2>&1 || true
+        fi
+    fi
+    if [ -x "$SCOUT_DIR/scripts/materialize-daily-file.sh" ]; then
+        scout_step materialize_daily_file "$SCOUT_DIR/scripts/materialize-daily-file.sh" >> "$LOG_FILE" 2>&1 || true
+    fi
+    return 0
 }
