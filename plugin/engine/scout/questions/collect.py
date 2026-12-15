@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -29,6 +29,10 @@ _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _TAG_RE = re.compile(r"\[#([A-Za-z0-9]{2,12})\]")
 _ASKER_RE = re.compile(r"^(\S+) \[\d{1,2}:\d{2}")
 _MARKER_ANY_RE = re.compile(markers._MARKER_RE.pattern)
+# A pipe inside a ``[[wikilink|alias]]`` (escaped or not) does not end a digest cell.
+_WIKILINK_RE = re.compile(r"\[\[[^\[\]\n]*\]\]")
+# "+3 more in Questions": the line under a capped digest table, which some runs write as a row.
+_MORE_RE = re.compile(r"^\+\d+ more\b")
 
 
 @dataclass(frozen=True)
@@ -58,15 +62,22 @@ class MalformedFound:
 
 def collect(vault: Path, today: date | None = None) -> list[Found]:
     """Every marker question and unmatched digest row, sorted by file then line."""
-    return _scan(vault, today)[0]
+    return scan(vault, today)[0]
 
 
 def malformed(vault: Path) -> list[MalformedFound]:
     """Every ``[needs:`` in a counted file that does not parse, sorted by file then line."""
-    return _scan(vault, None)[1]
+    return scan(vault, None)[1]
 
 
-def _scan(vault: Path, today: date | None) -> tuple[list[Found], list[MalformedFound]]:
+def scan(
+    vault: Path, today: date | None = None, *, settled: Iterable[str] = ()
+) -> tuple[list[Found], list[MalformedFound]]:
+    """Both lists from one pass over the notes: the questions (:func:`collect`) and the malformed markers.
+
+    ``settled`` holds the wording of questions already dismissed or waiting in the answers inbox: a digest row
+    that repeats one is not a new question (its marker is gone, and today's digest was not rewritten).
+    """
     lay = layout.for_vault(vault)
     spaces = [s.key for s in scout_config.load_spaces(vault)] if lay.version >= 2 else []
     found: list[Found] = []
@@ -115,7 +126,7 @@ def _scan(vault: Path, today: date | None) -> tuple[list[Found], list[MalformedF
                 )
             )
     asked.save(seen_ids)
-    open_questions = {markers.normalize(f.question) for f in found}
+    open_questions = {markers.normalize(f.question) for f in found} | {markers.normalize(s) for s in settled}
     found.extend(_digest_rows(vault, lay, today or scout_config.today(vault), open_questions))
     found.sort(key=lambda f: (f.file, f.line))
     bad.sort(key=lambda b: (b.file, b.line))
@@ -156,6 +167,18 @@ def _frontmatter_space(text: str) -> str | None:
         return None
     m = re.search(r"^space:[ \t]*['\"]?([^'\"\n#]+?)['\"]?[ \t]*(?:#.*)?$", text[4:end], re.M)
     return m.group(1) if m else None
+
+
+def space_of_file(vault: Path, rel: str) -> str | None:
+    """The space of the note ``rel`` as a collected marker in it would carry; works when the note is gone."""
+    lay = layout.for_vault(vault)
+    if rel.startswith(lay["context_notes_dir"] + "/"):
+        try:
+            return _frontmatter_space((vault / rel).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return None
+    spaces = [s.key for s in scout_config.load_spaces(vault)] if lay.version >= 2 else []
+    return _space_of(rel, lay, spaces)
 
 
 def _heading_above(lines: list[str], idx: int) -> str | None:
@@ -219,6 +242,32 @@ def tag_in(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _cells(row: str) -> list[str]:
+    """The cells of a table row: split at bare pipes only. ``\\|`` is a pipe in the cell, and a pipe inside a
+    ``[[wikilink|alias]]`` belongs to the link (a question copied from its marker may hold one)."""
+    body = row.strip().removeprefix("|")
+    cells: list[str] = []
+    cur: list[str] = []
+    i = 0
+    while i < len(body):
+        if body.startswith("\\|", i):
+            cur.append("|")
+            i += 2
+        elif m := _WIKILINK_RE.match(body, i):
+            cur.append(m.group(0).replace("\\|", "|"))
+            i = m.end()
+        elif body[i] == "|":
+            cells.append("".join(cur).strip())
+            cur = []
+            i += 1
+        else:
+            cur.append(body[i])
+            i += 1
+    if "".join(cur).strip():
+        cells.append("".join(cur).strip())  # a row with no closing pipe
+    return cells
+
+
 def _digest_rows(vault: Path, lay: layout.Layout, today: date, open_questions: set[str]) -> list[Found]:
     rel = f"{lay['action_items_dir']}/action-items-{today.isoformat()}.md"
     try:
@@ -237,7 +286,7 @@ def _digest_rows(vault: Path, lay: layout.Layout, today: date, open_questions: s
             continue
         if not in_section or not stripped.startswith("|"):
             continue
-        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        cells = _cells(stripped)
         if not header_seen:
             header_seen = True  # the column names
             continue
@@ -246,6 +295,8 @@ def _digest_rows(vault: Path, lay: layout.Layout, today: date, open_questions: s
         if len(cells) < 2 or not cells[1]:
             continue
         question = cells[1]
+        if _MORE_RE.match(question.lstrip("*_ ")):
+            continue  # the cap line, not a question
         norm = markers.normalize(question)
         if norm in seen:
             continue

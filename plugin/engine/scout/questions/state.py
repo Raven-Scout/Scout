@@ -1,7 +1,7 @@
 """Question state, ``.scout-state/questions.json`` (design D5): snoozes and the stoplist.
 
-Engine-owned. A snooze ends on its date without a write. An unreadable file raises ``QuestionError`` and is
-never overwritten.
+Engine-owned. A snooze ends on its date without a write, and the next write drops it. An unreadable file raises
+``QuestionError`` and is never overwritten.
 """
 
 from __future__ import annotations
@@ -88,6 +88,9 @@ def load(vault: Path) -> State:
 def _update(vault: Path, change: Callable[[State], object]) -> None:
     with questions_lock(vault):
         current = load(vault)
+        today = config.today(vault)
+        for qid in [k for k, until in current.snoozed.items() if until <= today]:
+            del current.snoozed[qid]  # ended: it reads as open already
         change(current)
         path = _file(vault)
         path.parent.mkdir(parents=True, exist_ok=True)

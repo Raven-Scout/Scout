@@ -54,7 +54,7 @@ When a fact is missing that only {{USER_NAME}} can supply, or a choice is theirs
 | `standing-rule` | decision | Your rule | How to treat a kind of case from now on. |
 
 - A marker goes next to its fact in a knowledge-base note, a context note or `scout/records/`, never in the daily action-items file (rewritten daily, never collected).
-- Before asking, run `scout/scripts/scoutctl questions list`: it lists every open, snoozed, waiting and dismissed question. Never ask what is open, snoozed or on the stoplist, in any wording. A `reasked` line is a dismissed question asked again: delete that marker.
+- Before asking, run `scout/scripts/scoutctl questions list`: it lists every open, snoozed, waiting and dismissed question. Never ask what is open, snoozed or on the stoplist, in any wording. A `reasked` line is a dismissed question asked again: delete that marker. A `malformed:` line is a marker that does not parse: rewrite it to the syntax above, in this run.
 - A marker asks; the review queue proposes. A consequential claim you are unsure of goes to the review queue, and a connector failure is neither. A contradiction another source could settle goes to the review queue; one only {{USER_NAME}} can settle gets an `ambiguous-record` marker instead, never both.
 - The edit that writes the answer deletes the marker.
 

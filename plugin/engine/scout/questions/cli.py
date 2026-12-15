@@ -1,8 +1,9 @@
 """``scoutctl questions``: the questions Scout could not decide without the owner (design D6).
 
 Thin wrappers over :mod:`scout.questions`. Top-level imports stay minimal (Typer, stdlib, ``scout.errors``) so
-``scoutctl`` startup is unaffected. Write commands print ``changed`` paths with ``--json``, never commit, and a
-scheduled run may not call them (only the owner answers). The vault is ``paths.data_dir(--vault)``.
+``scoutctl`` startup is unaffected. Write commands print ``changed`` paths with ``--json`` and never commit. A
+scheduled run may not call the owner's verbs (only the owner answers); ``done`` is the one write a run makes,
+to remove an inbox entry it has acted on. The vault is ``paths.data_dir(--vault)``.
 """
 
 from __future__ import annotations
@@ -126,7 +127,8 @@ def cli_answer(
     """Answer a question: the next run writes the fact and removes the marker."""
     if not text.strip():
         raise QuestionError("an answer needs some text")
-    _put(ctx, id, "answer", text.strip(), as_json)
+    # A pasted CRLF answer would leave a lone "\r" at the end of each quoted line.
+    _put(ctx, id, "answer", text.replace("\r\n", "\n").replace("\r", "\n").strip(), as_json)
 
 
 @app.command("decide")
@@ -190,5 +192,32 @@ def cli_reopen(ctx: typer.Context, id: str = typer.Argument(...), as_json: bool 
     if st.stopped(id):
         state.unstop(vault, id)
     if id in st.snoozed or st.stopped(id):
+        changed.append(STATE_REL)
+    _changed(changed, as_json)
+
+
+@app.command("done")
+def cli_done(
+    ctx: typer.Context,
+    id: str = typer.Argument(..., help="The id of the inbox entry the run has acted on (q-...)."),
+    as_json: bool = _JsonOpt,
+) -> None:
+    """A run's own verb: remove the answers inbox entry it has acted on, and the question's snooze if it has one.
+
+    The one write a scheduled run makes here. It takes the questions lock, so an answer the owner sends while the
+    run works is never lost to a hand edit of the file. A dismissed question stays on the stoplist.
+    """
+    from scout.questions import inbox, state
+
+    vault = _vault(ctx)
+    try:
+        snoozed = id in state.load(vault).snoozed
+    except QuestionError:
+        snoozed = False  # an unreadable state file must not keep a run from clearing its entry
+    if not inbox.drop(vault, id):
+        raise QuestionError(GONE)
+    changed = [_inbox_rel(vault)]
+    if snoozed:
+        state.unsnooze(vault, id)
         changed.append(STATE_REL)
     _changed(changed, as_json)

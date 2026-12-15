@@ -122,7 +122,11 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-12-15, Questions review: +58 in every mode for write-protocol.md's review-queue ruling on `ambiguous-record`
 # and the note that `questions list` names every question not to ask again; SKILL and DREAMING +79 more for the
 # 10-row cap on "Your Input Needed", the `Decided for you:` line and Process Answers replacing an `[assumed]` fact.
-PINS = {"SKILL": 50_420, "DREAMING": 26_181, "RESEARCH": 12_437, "RESPOND": 7_366}
+# 2026-12-15, Questions final review: +25 in every mode for write-protocol.md's `malformed:` line (a marker that
+# does not parse is rewritten in this run, or its question reaches nobody); SKILL and DREAMING +29 more for Process
+# Answers removing an entry with `scoutctl questions done <id>` in place of a hand edit (an answer sent meanwhile
+# was lost) and for `+N more in Questions` being a line under the table, never a row (it was collected as a question).
+PINS = {"SKILL": 50_474, "DREAMING": 26_235, "RESEARCH": 12_462, "RESPOND": 7_391}
 GROWTH = 0.05
 SHRINK = 0.10
 

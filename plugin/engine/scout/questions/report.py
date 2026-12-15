@@ -9,6 +9,7 @@ question from a note its reader may not see: the same privacy gate ``scoutctl kb
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -62,7 +63,7 @@ class _Gate:
     """Which passages a scheduled run's reader may see (``scoutctl kb read``'s gate), by vault-relative file."""
 
     def __init__(self, vault: Path, reader: str | None) -> None:
-        from scout.kb.privacy import load_policy, reads_any
+        from scout.kb.privacy import FULL_READERS, load_policy, reads_any
         from scout.kb.reader import resolve_reader
 
         self.vault = vault.resolve()
@@ -70,8 +71,11 @@ class _Gate:
         self.reads = reads_any(self.reader)
         self.policy = load_policy(self.vault) if self.reads else None
         self.seen: dict[str, bool] = {}
+        self.all = self.reader in FULL_READERS
 
     def allows(self, rel: str) -> bool:
+        if self.all:
+            return True  # also a row whose note is gone (archived, renamed): there is no label left to refuse
         if not self.reads:
             return False
         if rel not in self.seen:
@@ -113,7 +117,7 @@ def _row(f: Found, today: date) -> dict[str, Any]:
     }
 
 
-def _entry_row(e: inbox.Entry, today: date) -> dict[str, Any]:
+def _entry_row(vault: Path, e: inbox.Entry) -> dict[str, Any]:
     """A question whose marker is gone but whose inbox entry a run has not yet removed."""
     try:
         kind = markers.kind_of(e.reason)
@@ -129,7 +133,7 @@ def _entry_row(e: inbox.Entry, today: date) -> dict[str, Any]:
         "line": None,
         "heading": None,
         "passage": None,  # the marker is gone
-        "space": None,
+        "space": collect.space_of_file(vault, e.file),  # so a space filter keeps the row
         "about": collect.tag_in(e.question),
         "due": None,
         "asked_at": None,
@@ -141,12 +145,21 @@ def _entry_row(e: inbox.Entry, today: date) -> dict[str, Any]:
     }
 
 
+def _scan(
+    vault: Path, today: date, st: state.State, entries: Iterable[inbox.Entry]
+) -> tuple[list[Found], list[collect.MalformedFound]]:
+    """One pass over the vault. A digest row repeating a question already dismissed or waiting is left out: its
+    marker is gone and its id differs from the marker's, so neither the stoplist nor the inbox would catch it."""
+    known = [(r["id"], r["question"]) for r in st.stoplist] + [(e.id, e.question) for e in entries]
+    settled = [text for qid, text in known if qid != markers.digest_id(text)]
+    return collect.scan(vault, today, settled=settled)
+
+
 def document(vault: Path, *, today: date, for_run: bool, reader: str | None = None) -> dict[str, Any]:
     """The whole document for ``vault`` as of ``today``; ``for_run`` drops questions from notes the run may not read."""
-    found = collect.collect(vault, today)
-    bad = collect.malformed(vault)
     st = state.load(vault)
     entries = {e.id: e for e in inbox.read(vault)}
+    found, bad = _scan(vault, today, st, entries.values())
 
     rows: dict[str, dict[str, Any]] = {}
     reasked: list[dict[str, Any]] = []
@@ -157,7 +170,8 @@ def document(vault: Path, *, today: date, for_run: bool, reader: str | None = No
             continue
         rows[f.id] = _row(f, today)
     for e in entries.values():
-        rows.setdefault(e.id, _entry_row(e, today))
+        if e.id not in rows:
+            rows[e.id] = _entry_row(vault, e)
 
     if for_run:
         # A question from a note the run's reader may not see is left out whole: its wording is as private as its text.
@@ -194,8 +208,9 @@ def document(vault: Path, *, today: date, for_run: bool, reader: str | None = No
 def stoplist(vault: Path, *, for_run: bool, reader: str | None = None) -> list[dict[str, str]]:
     """The dismissed questions (file and wording), for the plain list a run reads; never part of the JSON.
 
-    ``for_run`` drops rows from notes the run's reader may not see, as :func:`document` does; a row whose note is
-    gone is dropped too, since its label can no longer be read.
+    ``for_run`` drops rows from notes the run's reader may not see, as :func:`document` does. A row whose note is
+    gone (an archived daily file, a renamed note) stays for a reader that sees every file, so the question is
+    still never asked again; a narrower reader loses it, since its label can no longer be read.
     """
     rows = state.load(vault).stoplist
     if for_run:
@@ -245,4 +260,5 @@ def format_text(doc: dict[str, Any], dismissed: list[dict[str, str]] | None = No
 
 def find(vault: Path, qid: str, today: date) -> Found | None:
     """The current question ``qid`` (open or snoozed), or None when no marker or digest row has that id now."""
-    return next((f for f in collect.collect(vault, today) if f.id == qid), None)
+    found, _bad = _scan(vault, today, state.load(vault), inbox.read(vault))
+    return next((f for f in found if f.id == qid), None)

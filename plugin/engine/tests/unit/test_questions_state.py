@@ -89,3 +89,40 @@ def test_wrong_shape_raises(tmp_path: Path) -> None:
     _file(tmp_path).write_text('{"schema_version": 1, "snoozed": {"q": "soon"}}', encoding="utf-8")
     with pytest.raises(QuestionError):
         state.load(tmp_path)
+
+
+# --- the lock is this host's: the vault's .gitignore names it (review I1) -------------------------------------------
+
+
+def test_the_vault_gitignore_ignores_the_questions_lock_and_keeps_the_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import subprocess
+
+    from scout.scripts.bootstrap import merge_gitignore
+
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key)
+    template = (Path(__file__).resolve().parents[3] / "templates" / ".gitignore.tmpl").read_text(encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    def ignored(rel: str) -> bool:
+        done = subprocess.run(["git", "-C", str(tmp_path), "check-ignore", "--no-index", "-q", rel], check=False)
+        return done.returncode == 0
+
+    # An existing vault gets the line on upgrade (the merge is append-only), a new one from the template.
+    for text in (template, merge_gitignore(".scout-state/lab.lock\n.DS_Store\n", template)):
+        (tmp_path / ".gitignore").write_text(text, encoding="utf-8")
+        assert ignored(".scout-state/questions.lock")
+        assert not ignored(".scout-state/questions.json")
+
+
+def test_a_write_prunes_the_snoozes_that_have_ended(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review M7: an id does not stay in the file after its date."""
+    monkeypatch.setenv("SCOUT_EVAL_TODAY", TODAY.isoformat())
+    state.snooze(tmp_path, "q-aaaaaaaaaaaa", TODAY + timedelta(days=1))
+    state.snooze(tmp_path, "q-bbbbbbbbbbbb", TODAY + timedelta(days=3))
+    monkeypatch.setenv("SCOUT_EVAL_TODAY", (TODAY + timedelta(days=1)).isoformat())
+    state.snooze(tmp_path, "q-cccccccccccc", TODAY + timedelta(days=5))
+    assert sorted(state.load(tmp_path).snoozed) == ["q-bbbbbbbbbbbb", "q-cccccccccccc"]

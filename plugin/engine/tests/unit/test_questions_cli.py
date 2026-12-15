@@ -320,3 +320,142 @@ def test_the_json_carries_no_stoplist(vault: Path, run) -> None:  # type: ignore
     inbox.drop(vault, qid)
     (vault / WORK).write_text("# Client renewals\n\nPriya owns it.\n", encoding="utf-8")
     assert Q1 not in json.dumps(_list(vault))
+
+
+# --- the final review's fixes ---------------------------------------------------------------------------------------
+
+DIGEST = "action-items/action-items-2026-12-14.md"
+TABLE = "# Action items\n\n### Your Input Needed\n\n| Item | What Scout needs | Priority |\n|---|---|---|\n"
+
+
+def test_the_document_scans_the_vault_once(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review M6: the app re-reads on every knowledge-base change, so one read is one pass over the notes."""
+    from scout.questions import collect
+
+    passes = []
+    real = collect._files
+    monkeypatch.setattr(collect, "_files", lambda *a: passes.append(1) or real(*a))
+    _write(vault, "knowledge-base/work/projects/bad.md", "x [needs:unsure: Which one is it, Alex?]\n")
+    doc = _list(vault)
+    assert len(passes) == 1
+    assert [m["file"] for m in doc["malformed"]] == ["knowledge-base/work/projects/bad.md"]
+    assert doc["counts"]["open"] == 2
+
+
+def test_done_drops_the_entry_and_the_snooze_and_a_run_may_call_it(
+    vault: Path,
+    run,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """Review I7: a run removes the entry it acted on through the engine, under the lock, never by hand."""
+    q1, q2 = _qid(vault, Q1), _qid(vault, Q2)
+    run("snooze", q1)
+    run("answer", q1, "--text", "Priya, since 3 Dec.")
+    run("decide", q2)
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+
+    code, out, _ = run("done", q1, "--json")
+    assert code == 0
+    assert json.loads(out) == {"schema_version": 1, "changed": ["inbox/answers.md", ".scout-state/questions.json"]}
+    text = (vault / "inbox" / "answers.md").read_text(encoding="utf-8")
+    assert q1 not in text and q2 in text and text.startswith("# Answers\n")
+    assert json.loads((vault / ".scout-state" / "questions.json").read_text(encoding="utf-8"))["snoozed"] == {}
+
+    code, out, _ = run("done", q2)
+    assert code == 0 and out.strip() == "changed inbox/answers.md"
+
+    code, _, err = run("done", q2)
+    assert code == 2 and "that question is no longer there" in err
+
+
+def test_done_keeps_a_dismissed_question_on_the_stoplist(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    run("dismiss", qid)
+    assert run("done", qid)[0] == 0
+    doc = _list(vault)
+    assert [r["id"] for r in doc["reasked"]] == [qid]
+
+
+def test_done_without_an_entry_changes_nothing(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    qid = _qid(vault, Q1)
+    run("snooze", qid)
+    before = (vault / ".scout-state" / "questions.json").read_bytes()
+    code, _, err = run("done", qid)
+    assert code == 2 and "that question is no longer there" in err
+    assert (vault / ".scout-state" / "questions.json").read_bytes() == before
+    assert not (vault / "inbox" / "answers.md").exists()
+
+
+def test_a_pasted_crlf_answer_is_stored_with_plain_newlines(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    """Review M8."""
+    qid = _qid(vault, Q1)
+    run("answer", qid, "--text", "Priya.\r\nSince 3 Dec.\rSam agreed.")
+    assert b"\r" not in (vault / "inbox" / "answers.md").read_bytes()
+    assert _state_of(vault, qid)["answer"]["text"] == "Priya.\nSince 3 Dec.\nSam agreed."
+
+
+def test_a_waiting_row_whose_marker_is_gone_keeps_its_space(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    """Review M9: the row must not vanish from "Answered, waiting" when a space filter is on."""
+    qid = _qid(vault, Q1)
+    run("answer", qid, "--text", "Priya.")
+    (vault / WORK).write_text("# Client renewals\n\nPriya owns it.\n", encoding="utf-8")
+    assert _state_of(vault, qid)["space"] == "work"
+    (vault / WORK).unlink()  # the note moved: the folder still says which space
+    assert _state_of(vault, qid)["space"] == "work"
+
+
+def test_a_waiting_row_of_a_context_note_reads_its_space_from_the_note(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    q = "Does the renewal still need a quote, Alex?"
+    note = "action-items/context/RENEW.md"
+    _write(vault, note, f"---\nspace: personal\n---\n# Renewal\n\n- Quote. [needs:head-only: {q}]\n")
+    qid = _qid(vault, q)
+    run("decide", qid)
+    _write(vault, note, "---\nspace: personal\n---\n# Renewal\n\n- Quote.\n")
+    assert _state_of(vault, qid)["space"] == "personal"
+
+
+def test_a_run_that_reads_everything_keeps_a_stoplist_row_whose_note_is_gone(
+    vault: Path,
+    run,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """Review M4: an archived daily file or a renamed note must not let a run ask a dismissed question again."""
+    from scout.questions import inbox
+
+    for q in (Q1, Q2):
+        qid = _qid(vault, q)
+        run("dismiss", qid)
+        inbox.drop(vault, qid)
+    (vault / WORK).unlink()
+    (vault / PRIVATE).unlink()
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    _code, out, _ = run("list")
+    assert f"{WORK}\t{Q1}" in out and f"{PRIVATE}\t{Q2}" in out
+    monkeypatch.setenv("SCOUT_READER", "elsewhere")  # a narrower reader: a label that cannot be read is not shown
+    _code, out, _ = run("list")
+    assert Q1 not in out and Q2 not in out
+
+
+def test_a_digest_row_for_a_dismissed_or_waiting_question_is_not_a_new_one(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    """Review M5: a respond run deletes the marker and does not rewrite today's digest."""
+    from scout.questions import inbox
+
+    _write(vault, DIGEST, TABLE + f"| Renewals | {Q1} | High |\n| Health | {Q2} | Low |\n")
+    q1, q2 = _qid(vault, Q1), _qid(vault, Q2)
+    run("dismiss", q1)
+    inbox.drop(vault, q1)
+    run("answer", q2, "--text", "The first one.")
+    _write(vault, WORK, "# Client renewals\n\nPriya owns it.\n")  # the run deleted both markers
+    _write(vault, PRIVATE, "# Health\n\nChecked the plan.\n")
+    doc = _list(vault)
+    assert [(q["id"], q["state"], q["source"]) for q in doc["questions"]] == [(q2, "answered", "marker")]
+    assert doc["counts"] == {"open": 0, "snoozed": 0, "waiting": 1}
+
+
+def test_a_dismissed_digest_question_still_waits_with_its_row(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    q = "Which template should the renewal letter use?"
+    _write(vault, DIGEST, TABLE + f"| Renewals | {q} | High |\n")
+    qid = _qid(vault, q)
+    run("dismiss", qid)
+    row = _state_of(vault, qid)
+    assert (row["state"], row["source"], row["line"]) == ("dismissed", "digest", 7)

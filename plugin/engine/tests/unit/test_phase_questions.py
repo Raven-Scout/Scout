@@ -62,6 +62,7 @@ def test_every_run_gets_the_marker_rule_and_the_reason_table(brains: dict[str, s
     assert "A contradiction another source could settle goes to the review queue" in text
     assert "one only Test User can settle gets an `ambiguous-record` marker instead, never both" in text
     assert "A marker asks; the review queue proposes." in text
+    assert "A `malformed:` line is a marker that does not parse: rewrite it to the syntax above, in this run." in text
     assert "never in the daily action-items file" in text
     assert _ROW.findall(text) == _expected_rows()
 
@@ -84,6 +85,9 @@ def test_briefing_consolidation_and_dreaming_process_answers(brains: dict[str, s
     assert "An owner answer cited this way needs no verification marker" in block
     assert "it replaces an `[assumed]` fact and drops the `[assumed]`" in block
     assert "commit the note and the file together" in block
+    # A run never rewrites the inbox by hand: the owner may be answering while it works (final review I7).
+    assert f"remove the entry with `scout/scripts/scoutctl questions done <id>`, never by editing `{ANSWERS}`" in block
+    assert "header and comment" not in block
     assert "never edit `.scout-state/questions.json`" in block
     assert "Telegram" in block and "`inbox/inbox.md`" in block
 
@@ -104,7 +108,7 @@ def test_your_input_needed_copies_each_open_question_word_for_word(brains: dict[
     text = brains[kind]
     assert "one row per open question in `scout/scripts/scoutctl questions list`" in text
     assert "word for word" in text
-    assert "At most 10 rows, in the list's order, then `+N more in Questions`" in text
+    assert "At most 10 rows, in the list's order; `+N more in Questions` is a line under the table, never a row" in text
     assert "`by reason:` counts (nonzero reasons only)" in text
     digest = text.split("### Your Input Needed", 1)[1].split("\n### ", 1)[0]
     assert "\nDecided for you: " in digest
@@ -115,6 +119,7 @@ def test_no_brain_skill_holds_a_live_marker(brains: dict[str, str], kind: str) -
     assert markers.find(brains[kind]) == ([], [])
 
 
-def test_the_command_runs_are_told_to_use_exists() -> None:
-    result = CliRunner().invoke(scoutctl, ["questions", "list", "--help"])
+@pytest.mark.parametrize("verb", ["list", "done"])
+def test_the_commands_runs_are_told_to_use_exist(verb: str) -> None:
+    result = CliRunner().invoke(scoutctl, ["questions", verb, "--help"])
     assert result.exit_code == 0, result.output

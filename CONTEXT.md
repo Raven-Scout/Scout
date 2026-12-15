@@ -289,7 +289,8 @@ _Avoid_: priority, label (the label is the reason's wording in the app)
 
 **Answers inbox**:
 The vault file where `scoutctl questions` records the user's answer, "Let Scout decide" or dismissal of a
-question, for the next run to act on and remove.
+question, for the next run to act on and remove (with `scoutctl questions done`, never by hand). It is private and
+never synced: it can quote a question from a private note, so it stays on this computer.
 _Avoid_: a bare "inbox" (that is the **Inbox**), answers file
 
 **Stoplist**:

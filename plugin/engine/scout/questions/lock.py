@@ -1,7 +1,8 @@
 """One lock for the answers inbox and the question state: ``<vault>/.scout-state/questions.lock``.
 
-The lock file stays empty and untracked (``.scout-state/`` is per-machine runtime state, see
-``defaults/privacy.yaml``), so no commit picks it up.
+The lock file stays empty. Only named files under ``.scout-state/`` are ignored (``questions.json`` beside it is
+tracked on purpose), so the vault's ``.gitignore`` names the lock (``templates/.gitignore.tmpl``; an upgrade
+appends the line to an existing vault) and no commit picks it up.
 """
 
 from __future__ import annotations

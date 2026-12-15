@@ -575,6 +575,6 @@ Decided for you: <each answer picked from a decide entry, with its note>
 **Rules:**
 - If a digest already exists from an earlier session today, **update it in place** (don't duplicate) — bump the time, fold in this run's changes, and trim older detail so the section stays under ~6 KB.
 - Only include files that changed **substantively** (not just timestamp updates).
-- "Your Input Needed" lists ONLY items where {{USER_NAME}}'s action unblocks {{INSTANCE_NAME}} or a project: one row per open question in `scout/scripts/scoutctl questions list`, its question copied word for word into the middle column (the app matches it to its marker). At most 10 rows, in the list's order, then `+N more in Questions`. This run's 🪵 Run notes line gets that command's `by reason:` counts (nonzero reasons only).
+- "Your Input Needed" lists ONLY items where {{USER_NAME}}'s action unblocks {{INSTANCE_NAME}} or a project: one row per open question in `scout/scripts/scoutctl questions list`, its question copied word for word into the middle column (the app matches it to its marker). At most 10 rows, in the list's order; `+N more in Questions` is a line under the table, never a row. This run's 🪵 Run notes line gets that command's `by reason:` counts (nonzero reasons only).
 - Keep it scannable — no walls of text. Link to KB files for details.
 - On a `weekend-briefing` run, fold the **Monday Preview** into the digest rather than emitting it separately.

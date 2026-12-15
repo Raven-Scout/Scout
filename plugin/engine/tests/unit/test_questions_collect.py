@@ -281,3 +281,63 @@ def test_a_tag_in_the_question_wins_over_one_in_the_passage(vault: Path) -> None
     _write(vault, PROJECT, "Tracked as [#TAXDUE] too. [needs:keep-or-drop: Is [#RENEW] still wanted?]\n")
     (f,) = collect.collect(vault, today=TODAY)
     assert f.question == "Is [#RENEW] still wanted?" and f.about == "RENEW"
+
+
+# --- the digest table: cells split like Markdown, and the cap line is not a row (review I4) --------------------------
+
+_DIGEST = "action-items/action-items-2026-12-14.md"
+_TABLE = "# Action items\n\n### Your Input Needed\n\n| Item | What Scout needs | Priority |\n|---|---|---|\n"
+
+
+def test_a_digest_row_keeps_an_aliased_wikilink_whole_and_matches_its_marker(vault: Path) -> None:
+    aliased = "Did [[people/priya|Priya]] agree to the new renewal date?"
+    _write(vault, PROJECT, f"x [needs:in-person: {aliased}]\n")
+    for cell in (aliased, aliased.replace("|", "\\|")):
+        _write(vault, _DIGEST, _TABLE + f"| [#RENEW] Renewals | {cell} | High |\n")
+        found = collect.collect(vault, today=TODAY)
+        assert [(f.source, f.question) for f in found] == [("marker", aliased)], cell
+
+
+def test_an_escaped_pipe_in_a_digest_cell_is_a_pipe(vault: Path) -> None:
+    _write(vault, _DIGEST, _TABLE + "| [#RENEW] Renewals | Is it Priya \\| Sam who signs the renewal? | High |\n")
+    (d,) = collect.collect(vault, today=TODAY)
+    assert d.question == "Is it Priya | Sam who signs the renewal?"
+    assert d.passage == "[#RENEW] Renewals"
+
+
+def test_the_more_line_written_as_a_row_is_not_a_question(vault: Path) -> None:
+    _write(
+        vault,
+        _DIGEST,
+        _TABLE + "| [#TAXDUE] Tax | Confirm the filing amount with Priya? | Medium |\n"
+        "| | +3 more in Questions | |\n| | **+12 more** in Questions | |\n",
+    )
+    assert [f.question for f in collect.collect(vault, today=TODAY)] == ["Confirm the filing amount with Priya?"]
+
+
+# --- a digest row for a question already settled is not a new one (review M5) --------------------------------------
+
+
+def test_a_digest_row_for_a_settled_question_is_skipped(vault: Path) -> None:
+    _write(
+        vault,
+        _DIGEST,
+        _TABLE
+        + f"| [#RENEW] Renewals | {Q1} | High |\n| [#TAXDUE] Tax | Confirm the filing amount with Priya? | M |\n",
+    )
+    found, _bad = collect.scan(vault, TODAY, settled=[Q1.upper()])
+    assert [f.question for f in found] == ["Confirm the filing amount with Priya?"]
+
+
+# --- one scan gives the questions and the malformed list (review M6) -----------------------------------------------
+
+
+def test_scan_returns_questions_and_malformed_from_one_pass(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(vault, PROJECT, f"x [needs:ambiguous-record: {Q1}]\ny [needs:unsure: Which one is it, Alex?]\n")
+    passes = []
+    real = collect._files
+    monkeypatch.setattr(collect, "_files", lambda *a: passes.append(1) or real(*a))
+    found, bad = collect.scan(vault, TODAY)
+    assert [f.question for f in found] == [Q1]
+    assert [(b.file, b.line) for b in bad] == [(PROJECT, 2)]
+    assert len(passes) == 1
