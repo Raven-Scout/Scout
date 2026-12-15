@@ -535,4 +535,61 @@ struct BriefingStackTests {
                                               meetingTitle: { _ in "Platform standup" }, itemTitle: { _ in nil })
         #expect(first.map(\.label) == ["Meetings", "Platform standup", "2026-12-08"])
     }
+
+    // MARK: A question's page
+
+    private let asked = "Who owns the renewal thread now: Priya or Sam?"
+
+    private func questionCrumbs(_ path: [BriefingRoute], root: BriefingBreadcrumb.Root) -> [BriefingBreadcrumb.Crumb] {
+        BriefingBreadcrumb.crumbs(path, root: root,
+                                  questionTitle: { $0 == "q-8a9c4992a411" ? asked : nil }, itemTitle: titles)
+    }
+
+    @Test func aQuestionPushedTwiceIsOnePage() {
+        var stack = BriefingStack()
+        stack.push(.question("q-8a9c4992a411"))
+        let page = stack.topID
+        stack.push(.question("q-8a9c4992a411"))
+        #expect(stack.path == [.question("q-8a9c4992a411")])
+        #expect(stack.topID == page)
+        // Another question is another page.
+        stack.push(.question("q-bcc10157958b"))
+        #expect(stack.path.count == 2)
+        #expect(stack.topID != page)
+        #expect(!stack.showsPager)
+    }
+
+    @Test func aQuestionFromTheQuestionsPageSitsUnderQuestions() {
+        let crumbs = questionCrumbs([.question("q-8a9c4992a411")], root: .questions)
+        #expect(crumbs.map(\.label) == ["Questions", asked])
+        #expect(crumbs.map(\.target) == [.list, nil])
+    }
+
+    @Test func aQuestionFromTheDailyBriefingSitsUnderScoutIsAsking() {
+        let crumbs = questionCrumbs([.question("q-8a9c4992a411")], root: .dailyBriefing)
+        #expect(crumbs.map(\.label) == ["Daily Briefing", "Scout is asking", asked])
+        #expect(crumbs.map(\.target) == [.list, nil, nil])
+    }
+
+    @Test func aNoteOpenedFromAQuestionMakesTheQuestionALink() {
+        let path: [BriefingRoute] = [.question("q-8a9c4992a411"),
+                                     .note("knowledge-base/work/projects/client-renewals.md")]
+        let fromQuestions = questionCrumbs(path, root: .questions)
+        #expect(fromQuestions.map(\.label) == ["Questions", asked, "client-renewals"])
+        #expect(fromQuestions.map(\.target) == [.list, .depth(0), nil])
+        let fromBriefing = questionCrumbs(path, root: .dailyBriefing)
+        #expect(fromBriefing.map(\.label) == ["Daily Briefing", "Scout is asking", asked, "client-renewals"])
+        #expect(fromBriefing.map(\.target) == [.list, nil, .depth(0), nil])
+    }
+
+    /// "Scout is asking" says where the first page came from: a question reached from another page has none.
+    @Test func aQuestionDeeperOnTheStackHasNoBlockCrumb() {
+        let crumbs = questionCrumbs([.digest, .question("q-8a9c4992a411")], root: .dailyBriefing)
+        #expect(crumbs.map(\.label) == ["Daily Briefing", "Scout Digest", asked])
+    }
+
+    @Test func aQuestionTheListNoLongerHoldsIsNamedQuestion() {
+        let crumbs = questionCrumbs([.question("q-000000000000")], root: .questions)
+        #expect(crumbs.map(\.label) == ["Questions", "Question"])
+    }
 }

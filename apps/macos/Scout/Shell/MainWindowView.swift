@@ -6,6 +6,8 @@ struct MainWindowView: View {
     @State private var briefingHome = 0
     /// The same for Meetings.
     @State private var meetingsHome = 0
+    /// The same for Questions.
+    @State private var questionsHome = 0
     /// The status bar's height, as drawn (taller at larger text sizes).
     @State private var statusBarHeight = StatusBarView.minHeight
     /// The bottom safe area the detail column inherits from the split view (`statusBarClearance`).
@@ -77,6 +79,9 @@ struct MainWindowView: View {
                     }
                 } else {
                     detail
+                        // A question's page opens on the Daily Briefing's stack too, not only on Questions'.
+                        .environment(\.questionsService, appState.questionsService)
+                        .environment(\.questionsWriter, appState.questionsWriter)
                         .modifier(AskBar(scoutDirectory: appState.scoutDirectory))
                         // Keep the entire Ask group, including its background, above the status strip.
                         .padding(.bottom, statusClearance)
@@ -200,6 +205,7 @@ struct MainWindowView: View {
     private func requestHome(_ requested: SidebarItem) {
         briefingHome = Self.briefingHomeRequest(after: requested, current: briefingHome)
         meetingsHome = Self.homeRequest(after: requested, for: .meetings, current: meetingsHome)
+        questionsHome = Self.homeRequest(after: requested, for: .questions, current: questionsHome)
     }
 
     @ViewBuilder
@@ -230,10 +236,13 @@ struct MainWindowView: View {
             .environmentObject(appState.knowledgeBaseService)
             .environmentObject(appState.knowledgeBaseWriterBox)
         case .questions:
-            QuestionsView(write: { [appState] op, undoManager in
-                await appState.questionsWriter.run(op, undoManager: undoManager)
-            })
-            .environmentObject(appState.questionsService)
+            QuestionsView(scoutDirectory: appState.scoutDirectory,
+                          write: QuestionsView.write(through: appState.questionsWriter),
+                          homeRequest: questionsHome)
+                .environmentObject(appState.questionsService)
+                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
+                .environmentObject(appState.knowledgeBaseService)
+                .environmentObject(appState.knowledgeBaseWriterBox)
         case .meetings:
             MeetingsView(scoutDirectory: appState.scoutDirectory, homeRequest: meetingsHome)
                 .environmentObject(appState.actionItemsDocumentService)

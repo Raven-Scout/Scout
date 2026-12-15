@@ -14,6 +14,8 @@ import SwiftUI
 final class PageDrafts {
     enum Field: Hashable {
         case comment
+        /// The answer written on a question's page.
+        case answer
     }
 
     struct Key: Hashable {

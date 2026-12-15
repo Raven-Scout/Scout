@@ -256,6 +256,8 @@ nonisolated enum QuestionsListModel {
     // MARK: - Accessibility identifiers
 
     static func cardID(_ id: String) -> String { "question-card-\(id)" }
+    /// The open card's body, which opens the question's page.
+    static func openID(_ id: String) -> String { "question-open-\(id)" }
     /// The open card's "Write an answer…" button.
     static func answerID(_ id: String) -> String { "question-answer-\(id)" }
     static func askNowID(_ id: String) -> String { "question-ask-now-\(id)" }

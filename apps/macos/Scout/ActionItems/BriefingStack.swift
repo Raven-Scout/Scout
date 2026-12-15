@@ -8,6 +8,8 @@ nonisolated enum BriefingRoute: Hashable, Sendable {
     /// A meeting file: a rail row's Prep link, or a link to a dated meeting file.
     case meeting(MeetingRef)
     case digest
+    /// One of Scout's questions, by its id (`Question.id`).
+    case question(String)
 
     /// A meeting under its one target (`MeetingRef.resolved(by:)`); any other route as it is.
     func resolvingMeeting(_ resolve: (String) -> String?) -> BriefingRoute {
@@ -144,24 +146,33 @@ nonisolated enum BriefingBreadcrumb {
 
     /// Where the pages were opened from: the first crumb, a link back to it.
     enum Root: Equatable {
-        case dailyBriefing, meetings
+        case dailyBriefing, meetings, questions
 
         var label: String {
             switch self {
             case .dailyBriefing: "Daily Briefing"
             case .meetings: "Meetings"
+            case .questions: "Questions"
             }
         }
     }
 
+    /// The Daily Briefing's block of open questions: the crumb of a question opened from it.
+    static let askingBlock = "Scout is asking"
+    /// A question the list no longer holds.
+    static let goneQuestion = "Question"
+
     /// The root, then per route: an item adds its section title, then its title; a note its name; the digest
-    /// "Scout Digest"; a meeting, as the prototype's `crumbs()`:
+    /// "Scout Digest"; a question its text (`questionTitle`, by id; "Question" once the list no longer holds it),
+    /// after "Scout is asking" when it is the first page and was opened from the Daily Briefing, whose block has
+    /// that name (from the Questions page the root already says where it came from); a meeting, as the
+    /// prototype's `crumbs()`:
     /// - first on the stack, from the Daily Briefing: a meeting of `today` adds "Meetings today", then its name;
     ///   a meeting of another day its name, then `dayLabel(date)`;
     /// - first on the stack, from Meetings: its name, then "Today" or `dayLabel(date)`;
     /// - deeper (opened from a link on another page), or a meeting whose target names no date: its name.
     ///
-    /// The section, "Meetings today" and a meeting's name before its day say where the first page came from,
+    /// The section, "Scout is asking", "Meetings today" and a meeting's name before its day say where the first page came from,
     /// so only the first page adds them, and they are never links. The last crumb is never a link.
     ///
     /// A meeting's name is its file's title once its page has read the file (`meetingTitle`, by depth), else the
@@ -169,6 +180,7 @@ nonisolated enum BriefingBreadcrumb {
     static func crumbs(_ path: [BriefingRoute], root: Root = .dailyBriefing, today: String? = nil,
                        dayLabel: (String) -> String = { $0 },
                        meetingTitle: (Int) -> String? = { _ in nil },
+                       questionTitle: (String) -> String? = { _ in nil },
                        itemTitle: (ActionItemKey) -> (section: String, title: String)?) -> [Crumb] {
         var crumbs = [Crumb(label: root.label, target: .list)]
         for (depth, route) in path.enumerated() {
@@ -193,12 +205,18 @@ nonisolated enum BriefingBreadcrumb {
                 case .dailyBriefing where isToday:
                     crumbs.append(Crumb(label: "Meetings today", target: nil))
                     crumbs.append(Crumb(label: name, target: target))
-                case .dailyBriefing, .meetings:
+                case .dailyBriefing, .meetings, .questions:
                     crumbs.append(Crumb(label: name, target: nil))
                     crumbs.append(Crumb(label: isToday ? "Today" : dayLabel(date), target: target))
                 }
             case .digest:
                 crumbs.append(Crumb(label: "Scout Digest", target: target))
+            case .question(let id):
+                if depth == 0, root == .dailyBriefing {
+                    crumbs.append(Crumb(label: askingBlock, target: nil))
+                }
+                let title = questionTitle(id).flatMap { $0.isEmpty ? nil : $0 }
+                crumbs.append(Crumb(label: title ?? goneQuestion, target: target))
             }
         }
         return crumbs

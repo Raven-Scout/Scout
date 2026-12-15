@@ -42,10 +42,11 @@ struct QuestionsViewTests {
 
     /// The page in an off-screen window; the caller closes it.
     private func host(_ service: QuestionsService, _ writes: Writes, answering: String? = nil,
-                      draft: String = "") -> (NSWindow, NSView) {
+                      draft: String = "", startingRoute: BriefingRoute? = nil) -> (NSWindow, NSView) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Prague")!
-        let page = QuestionsView(write: writes.write, now: { Self.today }, answering: answering, draft: draft)
+        let page = QuestionsView(scoutDirectory: Self.vault, write: writes.write, startingRoute: startingRoute,
+                                 now: { Self.today }, answering: answering, draft: draft)
             .environmentObject(service)
             .environmentObject(VaultUndoController())
             .environment(\.calendar, calendar)
@@ -140,7 +141,7 @@ struct QuestionsViewTests {
         let undo = VaultUndoController()
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Prague")!
-        let page = QuestionsView(write: writes.write, now: { Self.today }, answering: Self.open, draft: "Sam")
+        let page = QuestionsView(scoutDirectory: Self.vault, write: writes.write, now: { Self.today }, answering: Self.open, draft: "Sam")
             .environmentObject(try await fixtureService())
             .environmentObject(undo)
             .environment(\.calendar, calendar)
@@ -244,5 +245,37 @@ struct QuestionsViewTests {
         defer { window.contentView = nil }
         let read = await nodes(host) { $0.shows(QuestionsListModel.emptyOpen) }
         #expect(read.shows(QuestionsListModel.emptyOpen))
+    }
+
+    // MARK: - The question's page
+
+    @Test func aCardsBodyOpensTheQuestionsPageUnderQuestions() async throws {
+        let writes = Writes()
+        let (window, host) = host(try await fixtureService(), writes)
+        defer { window.contentView = nil }
+        _ = await nodes(host) { $0.element(QuestionsListModel.openID(Self.open)) != nil }
+        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host))
+        let read = await nodes(host) { $0.element(QuestionPage.sendID) != nil }
+        let dump = read.map(\.description).joined(separator: "\n")
+        #expect(read.element(QuestionPage.sendID) != nil, "\(dump)")
+        // The crumbs: Questions, a link back to the list, then the question.
+        #expect(read.contains { $0.role == "AXButton" && $0.label == "Questions" }, "\(dump)")
+        #expect(read.shows("Who owns the renewal thread now: Priya or Sam?"))
+        // The list under the page is out of reach.
+        #expect(read.element(QuestionsListModel.answerID(Self.open)) == nil)
+        #expect(writes.ops.isEmpty)
+    }
+
+    @Test func anAnswerSentFromThePageGoesBackToTheList() async throws {
+        let writes = Writes()
+        let (window, host) = host(try await fixtureService(), writes, startingRoute: .question(Self.open))
+        defer { window.contentView = nil }
+        _ = await nodes(host) { $0.element(QuestionPage.decideID) != nil }
+        try #require(await AccessibilityTree.press(QuestionPage.decideID, in: host))
+        for _ in 0..<40 where writes.ops.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(writes.ops == [.decide(id: Self.open)])
+        let after = await nodes(host) { $0.element(QuestionsListModel.answerID(Self.open)) != nil }
+        #expect(after.element(QuestionPage.decideID) == nil)
+        #expect(after.element(QuestionsListModel.answerID(Self.open)) != nil)
     }
 }

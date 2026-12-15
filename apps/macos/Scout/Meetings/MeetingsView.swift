@@ -29,6 +29,9 @@ struct MeetingsView: View {
     @ObservedObject private var dayTick: DayTick
     /// The window's: opens a note on the Knowledge Base page.
     @Environment(\.openKBNote) private var openKBNote
+    /// The window's questions, for a question's page on this stack (`BriefingStackPages.questionPage`).
+    @Environment(\.questionsService) private var questionsService
+    @Environment(\.questionsWriter) private var questionsWriter
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
@@ -511,7 +514,8 @@ struct MeetingsView: View {
         let crumbs = BriefingBreadcrumb.crumbs(
             stack.path, root: .meetings, today: today,
             dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) },
-            meetingTitle: stackPages.meetingTitle(at:)
+            meetingTitle: stackPages.meetingTitle(at:),
+            questionTitle: BriefingStackPages.questionTitle(questionsService)
         ) { _ in nil }
         switch route {
         case .meeting(let meeting):
@@ -519,6 +523,11 @@ struct MeetingsView: View {
             stackPages.meetingPage(meeting, route: route, today: today, crumbs: crumbs, railRows: [])
         case .note(let target):
             stackPages.notePage(target, crumbs: crumbs)
+        case .question(let id):
+            // Nothing on this page opens one; drawn as on every stack. No day here: its action item row opens
+            // the context note.
+            stackPages.questionPage(id, route: route, crumbs: crumbs, questions: questionsService,
+                                    write: questionsWriter.map(QuestionsView.write(through:)), drafts: drafts)
         case .item, .digest:
             // Nothing here opens one (`openNote` never gives it): go back rather than show an empty page.
             Color.clear.onAppear { stack.back() }

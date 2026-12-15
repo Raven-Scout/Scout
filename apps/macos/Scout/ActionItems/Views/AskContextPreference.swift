@@ -13,6 +13,10 @@ extension EnvironmentValues {
     @Entry var actionItemDayFile: String? = nil
     @Entry var askFieldFocused: Bool = false
     /// A target-based launch override for in-process view tests. Nil uses the real launcher.
+    /// The window's questions, for a question's page on a stack other than the Questions page's (the Daily
+    /// Briefing's, Meetings'). Plain references: reading them observes nothing.
+    @Entry var questionsService: QuestionsService? = nil
+    @Entry var questionsWriter: QuestionsWriter? = nil
     @Entry var askLauncher: (@MainActor (ClaudeLauncher.Target, String) async throws -> Void)? = nil
 }
 

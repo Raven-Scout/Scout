@@ -5,19 +5,34 @@ import SwiftUI
 /// `QuestionsListModel.sections` lays them out. Everything it shows comes from `scoutctl questions` through
 /// `QuestionsService`; every write goes through `write`, which the window points at `QuestionsWriter`.
 ///
+/// A card's body opens the question's page (`QuestionPage`) on this page's own stack, under a breadcrumb rooted
+/// at "Questions"; a link on that page opens over it on the same stack (`QuestionsView+Pages`).
+///
 /// One answer box is open on the page at a time. A failed write lands in the window's
 /// `VaultUndoController.problem`, which `WriteFeedbackOverlay` shows, as the Lab's writes do.
 struct QuestionsView: View {
     typealias Write = @MainActor (QuestionOp, UndoManager?) async -> Result<QuestionWrite, WriteProblem>
 
-    @EnvironmentObject private var service: QuestionsService
+    let scoutDirectory: URL
+    /// Bumped when something asks for Questions, so it closes the pages open over its list.
+    let homeRequest: Int
+
+    @EnvironmentObject var service: QuestionsService
     @EnvironmentObject private var undo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
+    /// The window's: opens a note on the Knowledge Base page.
+    @Environment(\.openKBNote) var openKBNote
+    @Environment(\.calendar) var calendar
+    @Environment(\.locale) var locale
 
-    private let write: Write
-    /// Clicking a card's body: the question's own page (Task 7's route); nothing until then.
-    private let onOpen: (String) -> Void
-    private let now: () -> Date
+    let write: Write
+    let now: () -> Date
+
+    /// The pages open over the list (`QuestionsView+Pages`).
+    @State var stack: BriefingStack
+    @State var drafts = PageDrafts()
+    @State var editors = MeetingEditors()
+    @State var pageSlotHolder = PageSlotHolder.Box()
 
     @State private var kind: String?
     @State private var space: String?
@@ -28,17 +43,54 @@ struct QuestionsView: View {
     @State private var busy: Set<String> = []
 
     /// - Parameters:
+    ///   - startingRoute: opens the page with that page over the list.
     ///   - answering, draft: the box open at first, and its text (tests start with one open).
-    init(write: @escaping Write, onOpen: @escaping (String) -> Void = { _ in }, now: @escaping () -> Date = Date.init,
-         answering: String? = nil, draft: String = "") {
+    init(scoutDirectory: URL, write: @escaping Write, startingRoute: BriefingRoute? = nil, homeRequest: Int = 0,
+         now: @escaping () -> Date = Date.init, answering: String? = nil, draft: String = "") {
+        self.scoutDirectory = scoutDirectory
+        self.homeRequest = homeRequest
         self.write = write
-        self.onOpen = onOpen
         self.now = now
         _answering = State(initialValue: answering)
         _draft = State(initialValue: draft)
+        var stack = BriefingStack()
+        if let startingRoute {
+            stack.push(startingRoute, resolveMeeting: ActionItemsView.meetingResolver(scoutDirectory))
+        }
+        _stack = State(initialValue: stack)
+    }
+
+    /// The window's write path: every verb through `writer`, one at a time.
+    static func write(through writer: QuestionsWriter) -> Write {
+        { op, undoManager in await writer.run(op, undoManager: undoManager) }
     }
 
     var body: some View {
+        ZStack {
+            listPage
+                // Under a page the list stays alive, so its scroll, filters and open box are there on Back,
+                // but nothing reaches it: not the pointer, not Tab, not VoiceOver.
+                .opacity(stack.top == nil ? 1 : 0)
+                .disabled(stack.top != nil)
+                .accessibilityHidden(stack.top != nil)
+                .allowsHitTesting(stack.top == nil)
+            if let top = stack.top {
+                page(for: top)
+                    .id(stack.topID)
+                    .background(DS.Paper.base)
+            }
+        }
+        // The page slot's key holder, outside the page's `.id`: Esc between one page and the next goes Back.
+        .background { PageSlotHolder(holder: pageSlotHolder) { if stack.top != nil { stack.back() } } }
+        .onDisappear { BriefingStackPages.stackGone(editors: editors) }
+        .onChange(of: stack) { old, new in
+            BriefingStackPages.stackChanged(from: old, to: new, drafts: drafts, editors: editors,
+                                            holder: pageSlotHolder)
+        }
+        .onChange(of: homeRequest) { _, _ in stack.popToList() }
+    }
+
+    private var listPage: some View {
         VStack(spacing: 0) {
             header
             content
@@ -207,7 +259,7 @@ struct QuestionsView: View {
         return QuestionCard(
             question: question, look: look, document: document,
             answering: answering == question.id, draft: $draft, busy: busy.contains(question.id),
-            onOpen: onOpen,
+            onOpen: { push(.question($0)) },
             onWriteAnswer: {
                 if answering != question.id { draft = "" }
                 answering = question.id

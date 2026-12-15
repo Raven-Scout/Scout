@@ -80,6 +80,9 @@ struct ActionItemsView: View {
     @Environment(\.openSettings) private var openSettings
     /// The window's: opens a note on the Knowledge Base page.
     @Environment(\.openKBNote) var openKBNote
+    /// The window's questions, for a question's page on this stack (`BriefingStackPages.questionPage`).
+    @Environment(\.questionsService) var questionsService
+    @Environment(\.questionsWriter) var questionsWriter
     /// Whether the meetings and digest rail sits beside the list (`BriefingLayout`). Only this boolean
     /// is kept, read from the page's own width, which the rail cannot change (#83).
     @State private var railBeside = false

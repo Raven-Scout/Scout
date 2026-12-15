@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// What every page stack draws and keeps the same way, the Daily Briefing's (`ActionItemsView`) and Meetings'
-/// (`MeetingsView`): a meeting file's page, a note's read-only page, a crumb's way back, and what a stack change
+/// What every page stack draws and keeps the same way, the Daily Briefing's (`ActionItemsView`), Meetings'
+/// (`MeetingsView`) and the Questions page's (`QuestionsView`): a meeting file's page, a note's read-only page, a
+/// question's page, a crumb's way back, and what a stack change
 /// does to the drafts, the meeting editors and the keys its pages hold.
 @MainActor
 struct BriefingStackPages {
@@ -65,6 +66,35 @@ struct BriefingStackPages {
                              holder.changeFollowsAnEarlierKey()
                              stack.wrappedValue.back()
                          })
+    }
+
+    /// The page of question `id`, the route `route` on the stack. `questions` and `write` are the window's
+    /// (`\.questionsService`, `\.questionsWriter`, or the Questions page's own); a stack shown without them
+    /// (a test of another page) goes back rather than show an empty page. `sections`: the shown day's action
+    /// items, for the page's action item row; empty where the stack has no day.
+    ///
+    /// A write that settles the question closes its page, while it is still the one shown: a note opened
+    /// during the write stays.
+    @ViewBuilder
+    func questionPage(_ id: String, route: BriefingRoute, crumbs: [BriefingBreadcrumb.Crumb],
+                      questions: QuestionsService?, write: QuestionsView.Write?, sections: [ActionSection] = [],
+                      drafts: PageDrafts, now: @escaping () -> Date = Date.init) -> some View {
+        if let questions, let write {
+            let page = stack.wrappedValue.topID
+            QuestionPage(id: id, service: questions, crumbs: crumbs, sections: sections, write: write,
+                         onBack: { stack.wrappedValue.back() }, onCrumb: crumb,
+                         onPush: { [stack] in stack.wrappedValue.push($0) },
+                         onDone: { [stack] in if stack.wrappedValue.topID == page { stack.wrappedValue.back() } },
+                         draft: drafts.binding(.answer, on: route), now: now,
+                         holdKeys: { [holder] in holder.take() })
+        } else {
+            Color.clear.onAppear { stack.wrappedValue.back() }
+        }
+    }
+
+    /// A question's text for its crumb, from the last good list; nil once the list no longer holds it.
+    static func questionTitle(_ questions: QuestionsService?) -> (String) -> String? {
+        { id in questions?.question(id).map(QuestionsListModel.questionText) }
     }
 
     /// The view holding the stack went for good (a sidebar switch): every meeting page's editor is let go of as

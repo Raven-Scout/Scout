@@ -6,7 +6,8 @@ import SwiftUI
 extension ActionItemsView {
     /// The page for `route`, over the list. An action item is found again by its key on every body pass
     /// (cheap, and it follows each reparse); a note opens as the read-only note page, a meeting as its
-    /// meeting page; the digest page draws only its frame until the day's file is read.
+    /// meeting page, a question as its question page; the digest page draws only its frame until the day's
+    /// file is read.
     @ViewBuilder
     func page(for route: BriefingRoute) -> some View {
         let sections: [ActionSection]? = {
@@ -22,7 +23,8 @@ extension ActionItemsView {
         let crumbs = BriefingBreadcrumb.crumbs(
             stack.path, today: today,
             dayLabel: { BriefingBreadcrumb.meetingDay($0, calendar: calendar, locale: locale) },
-            meetingTitle: stackPages.meetingTitle(at:)
+            meetingTitle: stackPages.meetingTitle(at:),
+            questionTitle: BriefingStackPages.questionTitle(questionsService)
         ) { key in
             guard let found = key == topKey ? topFound : sections.flatMap(key.find(in:)) else { return nil }
             return (found.section.title, found.task.plainSubject)
@@ -66,6 +68,10 @@ extension ActionItemsView {
                        crumbs: crumbs,
                        onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                        openPage: openPage)
+        case .question(let id):
+            stackPages.questionPage(id, route: route, crumbs: crumbs, questions: questionsService,
+                                    write: questionsWriter.map(QuestionsView.write(through:)),
+                                    sections: sections ?? [], drafts: drafts)
         }
     }
 

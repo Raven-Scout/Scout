@@ -78,6 +78,7 @@ struct QuestionCard: View {
         .accessibilityLabel(QuestionsListModel.questionText(question))
         .accessibilityValue(bodySummary)
         .accessibilityAction { onOpen(question.id) }
+        .accessibilityIdentifier(QuestionsListModel.openID(question.id))
         if answering {
             AnswerBox(text: $draft, onSend: onSend, onCancel: onCancel)
                 .disabled(busy)

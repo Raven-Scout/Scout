@@ -38,7 +38,7 @@ struct PageLayoutTests {
                 .environmentObject(state.displayProfileService)
                 .environmentObject(state.knowledgeBaseService))
         case .questions:
-            view = AnyView(QuestionsView(write: { _, _ in .success(QuestionWrite(change: nil, commitFailed: nil)) })
+            view = AnyView(QuestionsView(scoutDirectory: state.scoutDirectory, write: { _, _ in .success(QuestionWrite(change: nil, commitFailed: nil)) })
                 .environmentObject(state.questionsService))
         case .meetings:
             view = AnyView(MeetingsView(scoutDirectory: state.scoutDirectory, homeRequest: 0)
