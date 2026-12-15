@@ -1,10 +1,11 @@
-"""A fire whose run left no ledger row: offered again when its runner was killed before its session (#919).
+"""A fire whose run left no ledger row: offered again when its runner was killed while it waited (#919).
 
 The tick records a fire when it spawns the runner; the run ledger's row, written when the run ends, is the fire's
 second phase. A runner killed (or a Mac that went down) before run-outcome.sh ran leaves no row at all. The
-runner's own step events (run-events.jsonl, #941) say how far it got: one that stopped inside a step it takes
-before its session, and whose process is gone, spent nothing, so its slot is offered again like one whose run
-lost its lock wait. Every other fire with no row is left as it was: the session may have run.
+runner's own step events (run-events.jsonl, #941) say how far it got: one killed inside one of the waits every
+runner takes first (the lock, the redundant-run wait, the lease), and whose process is gone, spent nothing, so its
+slot is offered again like one whose run lost its lock wait. Every other fire with no row is left as it was: the
+session may have run.
 
 All times here are a fake clock: nothing reads the wall clock or a real vault.
 """
@@ -127,11 +128,8 @@ def _due(
 # ----- offered again ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "steps",
-    [(), ("lock",), ("lock", "redundant_wait", "lease"), ("lock", "lease", "budget_check", "gate_probe")],
-)
-def test_a_run_killed_before_its_session_is_offered_again(alive: set[int], steps: tuple[str, ...]) -> None:
+@pytest.mark.parametrize("steps", [(), ("lock",), ("lock", "redundant_wait"), ("lock", "redundant_wait", "lease")])
+def test_a_run_killed_while_it_waited_is_offered_again(alive: set[int], steps: tuple[str, ...]) -> None:
     events = _spawned(FIRED) + _stuck(FIRED, *steps)
     stopped_at = FIRED + (len(steps) + 1) * SEC
     assert _due(events, now=stopped_at + st.REOFFER_GAP - SEC) == []
@@ -169,9 +167,13 @@ def test_a_killed_run_after_one_that_ended_with_a_row_is_counted_with_it(alive: 
         [("lock", "end")],  # ended a step and wrote nothing after: not killed inside one
         [("run", "end")],  # the whole run ended
         [("some_new_step", "start")],  # a step this engine does not know
+        # Past its waits: a few seconds before its session, where a kill is unlikely and a full disk that lost
+        # every later event (a completed run) is not.
+        [("lock", "end"), ("lease", "start"), ("lease", "end"), ("budget_check", "start")],
+        [("lock", "end"), ("integrity_snapshot", "start")],
     ],
 )
-def test_a_run_that_reached_its_session_or_did_not_stop_inside_a_step_is_not_offered_again(
+def test_a_run_that_reached_its_session_or_did_not_stop_inside_a_wait_is_not_offered_again(
     alive: set[int], tail: list[tuple[str, str]]
 ) -> None:
     events = _spawned(FIRED) + _stuck(FIRED, "lock")
@@ -225,6 +227,88 @@ def test_runs_killed_again_and_again_are_offered_again_twice_at_most(alive: set[
     assert st.REOFFER_MAX == 2
 
 
+def test_a_killed_run_counts_toward_the_cap_when_the_runs_after_it_end_with_rows(alive: set[int]) -> None:
+    """Review of #1075: the ledger's rows alone don't see a killed run. Killed, then skipped_lock twice, used to
+    start a fourth run (attempts 2, 2, 3); every spawn since the target counts, so the third run is the last."""
+    second, third = FIRED + 20 * MIN, FIRED + 40 * MIN
+    events = _spawned(FIRED) + _stuck(FIRED, "lock")
+    assert [c.attempt for c in _due(events, now=FIRED + 15 * MIN)] == [2]
+    events += _spawned(second, run=RUN_B)
+    rows = [_ended(second + MIN, "skipped_lock", run=RUN_B)]
+    assert [c.attempt for c in _due(events, rows, now=second + 15 * MIN, fired=second)] == [3]
+    events += _spawned(third, run=RUN_C)
+    rows.append(_ended(third + MIN, "skipped_lock", run=RUN_C))
+    notes: dict[str, str] = {}
+    assert _due(events, rows, now=third + 15 * MIN, fired=third, notes=notes) == []
+    assert notes["b"].endswith("offered again 2 times for this target already")
+    # Busy or not: counting reads the spawns, and a run going only adds one.
+    assert _due(events, rows, now=third + 15 * MIN, fired=third, busy=True) == []
+
+
+def test_a_row_with_no_run_id_may_be_any_spawns(alive: set[int]) -> None:
+    """An older run-outcome.sh writes no run id: its row stands for one of the spawns, not one more run."""
+    second = FIRED + 20 * MIN
+    events = _spawned(FIRED) + _spawned(second, run=RUN_B)
+    rows = [_ended(FIRED + MIN, "skipped_lock", run=None), _ended(second + MIN, "skipped_lock", run=None)]
+    assert [c.attempt for c in _due(events, rows, now=second + 15 * MIN, fired=second)] == [3]
+    # Without run events the rows count alone, as before.
+    assert [c.attempt for c in _due([], rows[:1], now=FIRED + 15 * MIN)] == [2]
+
+
+def test_a_queued_run_started_again_is_one_run(alive: set[int]) -> None:
+    """The run queue starts a run that lost its lock wait under a new id (#936): its `queued` row and the run
+    after it are one attempt, as the rows alone said."""
+    again = FIRED + 30 * MIN
+    events = _spawned(FIRED) + _spawned(again, run=RUN_B)
+    rows = [_ended(FIRED + MIN, "queued"), _ended(again + MIN, "skipped_lock", run=RUN_B)]
+    assert [c.attempt for c in _due(events, rows, now=again + 15 * MIN)] == [2]
+
+
+def test_a_fire_the_index_never_recorded_is_not_offered_again(alive: set[int]) -> None:
+    """The tick spawned a re-offer and then failed to record it (``_record_fire`` raised): the index still holds
+    the fire before. The latest spawn is not that fire, so the slot is left as it is however its run went, and a
+    row that run writes counts it with the rest."""
+    second = FIRED + 20 * MIN
+    events = _spawned(FIRED) + _stuck(FIRED, "lock") + _spawned(second, run=RUN_B)
+    for later in (second + 15 * MIN, second + HOUR):
+        assert _due(events, now=later) == []
+        assert _due(events + _stuck(second, "lock", run=RUN_B), now=later) == []
+    rows = [_ended(second + MIN, "skipped_lock", run=RUN_B)]
+    assert [c.attempt for c in _due(events, rows, now=second + 15 * MIN)] == [3]
+
+
+def test_a_run_a_signal_killed_while_it_waited_is_offered_again(alive: set[int]) -> None:
+    """A logout or a launchd bootout TERMs the runner: its EXIT trap ends the `run` step with 128 + the signal."""
+    stopped = _spawned(FIRED) + _stuck(FIRED, "lock")
+    end = _ev(FIRED + 9 * SEC, "run", "end", status="failed", exit_code=143, duration_ms=8000)
+    assert [c.attempt for c in _due(stopped + [end], now=FIRED + HOUR)] == [2]
+
+
+@pytest.mark.parametrize(
+    ("before", "end"),
+    [
+        ([], {"status": "failed", "exit_code": 1}),  # it gave up by itself
+        ([], {"status": "failed", "exit_code": 128}),
+        ([], {"status": "failed", "exit_code": "143"}),
+        ([], {"status": "failed", "exit_code": True}),
+        ([], {"status": "failed"}),
+        ([], {"status": "skipped_lock", "exit_code": 143}),  # a skip it recorded
+        ([("lock", "end")], {"status": "failed", "exit_code": 143}),  # not inside a wait
+        ([("lock", "end"), ("budget_check", "start")], {"status": "failed", "exit_code": 143}),
+    ],
+)
+def test_a_run_that_ended_otherwise_is_not_offered_again(
+    alive: set[int], before: list[tuple[str, str]], end: dict
+) -> None:
+    events = _spawned(FIRED) + _stuck(FIRED, "lock")
+    events += [_ev(FIRED + (n + 5) * SEC, step, event) for n, (step, event) in enumerate(before)]
+    events.append(_ev(FIRED + 9 * SEC, "run", "end", **end))
+    assert _due(events, now=FIRED + HOUR) == []
+    # A run killed right after it began has no wait the signal stopped.
+    begun = _spawned(FIRED) + [_ev(FIRED, "run"), _ev(FIRED + SEC, "run", "end", status="failed", exit_code=143)]
+    assert _due(begun, now=FIRED + HOUR) == []
+
+
 def test_an_earlier_fire_with_no_row_that_may_have_run_ends_the_offers(alive: set[int]) -> None:
     """The scheduled run reached its session and left no row (it may still be finishing, or died after it). A Run
     now killed while it waited for that run's lock is no reason to start the slot a third time."""
@@ -240,7 +324,7 @@ def test_a_latest_spawn_that_has_a_row_is_not_a_killed_run(alive: set[int]) -> N
     killed = st._killed_before_session(events, slot_key="b", target=TARGET, fired=FIRED, row_ids={RUN_A})
     assert killed is None
     assert st._killed_before_session(events, slot_key="b", target=TARGET, fired=FIRED, row_ids=set()) == st.Killed(
-        step="lock", at=FIRED + 2 * SEC, fires=1
+        step="lock", at=FIRED + 2 * SEC
     )
 
 
@@ -310,21 +394,18 @@ def test_explain_notes_say_where_a_killed_run_stopped(alive: set[int]) -> None:
     assert notes["b"] == "fired at 08:32 for its 08:30 run: fired at 08:32; its run has not ended yet"
 
 
-def test_pre_session_steps_are_the_steps_every_runner_takes_before_its_session() -> None:
-    """PRE_SESSION_STEPS must name each step a runner takes before `session`, and none after it. A step missing
-    leaves a killed run alone (safe); a later step in the set would run a slot twice."""
+def test_waiting_steps_are_the_steps_every_runner_takes_first() -> None:
+    """WAITING_STEPS are the steps every runner takes first, after its `run` begins and long before its session,
+    and never again. One taken later would run a slot twice."""
     templates = Path(__file__).resolve().parents[3] / "templates"
-    before: set[str] = set()
     for runner in RUNNERS:
         text = (templates / f"{runner}.tmpl").read_text()
         steps = re.findall(r"scout_step ([a-z_]+)", text)
-        assert "session" in steps and "scout_run_begin" in text, runner
-        first_session = steps.index("session")
-        assert set(steps[:first_session]) <= st.PRE_SESSION_STEPS, runner
-        assert not set(steps[first_session:]) & st.PRE_SESSION_STEPS, runner
-        before |= set(steps[:first_session])
-    assert before | {"run"} == st.PRE_SESSION_STEPS
-    assert st.SPAWN_STEP not in st.PRE_SESSION_STEPS
+        assert text.index("scout_run_begin") < text.index("scout_step lock"), runner
+        assert steps[:3] == ["lock", "redundant_wait", "lease"], runner
+        assert "session" in steps[3:] and not set(steps[3:]) & st.WAITING_STEPS, runner
+    assert {"run", "lock", "redundant_wait", "lease"} == st.WAITING_STEPS
+    assert st.SPAWN_STEP not in st.WAITING_STEPS
 
 
 def test_pid_alive(monkeypatch: pytest.MonkeyPatch) -> None:

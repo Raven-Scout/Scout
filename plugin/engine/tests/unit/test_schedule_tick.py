@@ -899,6 +899,48 @@ def test_a_fire_whose_runner_reached_its_session_never_fires_again(tmp_path, mon
         assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 1
 
 
+def test_a_killed_run_and_the_runs_after_it_share_the_cap(tmp_path, monkeypatch):
+    """Review of #1075: killed, then skipped_lock twice. The rows alone counted two runs and started a fourth."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    fired = _tick_with_events_at(tmp_path, t0 + timedelta(minutes=20))
+    assert [p.get("attempt") for p in fired] == [None, 2]
+    _record_outcome(tmp_path, t0 + timedelta(minutes=21), "skipped_lock", "", run_id=fired[-1]["run_id"])
+    fired = _tick_with_events_at(tmp_path, t0 + timedelta(minutes=35))
+    assert [p.get("attempt") for p in fired] == [None, 2, 3]
+    _record_outcome(tmp_path, t0 + timedelta(minutes=36), "skipped_lock", "", run_id=fired[-1]["run_id"])
+    for minutes in (50, 65, 120):
+        assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 3
+
+
+def test_a_reoffer_the_tick_could_not_record_is_not_offered_again(tmp_path, monkeypatch):
+    """The re-offer's runner started, then recording its fire failed: the next ticks leave the slot alone (its
+    latest spawn is not the fire the index holds) instead of starting it on every tick until the window closes."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    with (
+        patch("scout.scripts.schedule_tick._record_fire", side_effect=OSError("disk full")),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        _tick_with_events_at(tmp_path, t0 + timedelta(minutes=20))
+
+    def spawns() -> list[str]:
+        rows = map(json.loads, (tmp_path / ".scout-logs" / "run-events.jsonl").read_text().splitlines())
+        return [r["run_id"] for r in rows if r["step"] == "spawn" and r["event"] == "start"]
+
+    assert len(spawns()) == 2
+    _killed_in_lock_wait(tmp_path, spawns()[-1], t0 + timedelta(minutes=20, seconds=5))
+    for minutes in (35, 50, 120):
+        assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 1
+    assert len(spawns()) == 2
+
+
 _EVERY_DAY = "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
 
 
