@@ -2,9 +2,10 @@
 
 zsh ends a test at its ``]]`` and runs what follows: ``if [[ -n x ]] cat <note>``, ``while [[ … ]] { cmd }``, ``elif
 [[ … ]] then cmd`` (bash takes the ``then`` and ``do`` forms too). The walk both gates use took ``[[`` for the
-segment's only command and judged nothing after it, reads and writes alike.
-:func:`scout.kb.live_run._zsh_tests` now puts a separator after the test, so what follows is a command of its own.
-``(( … ))`` already ended where it closes, and ``[ … ]`` is a plain command zsh wants a separator after.
+segment's only command and judged nothing after it, reads and writes alike, and so did the read gate's check of
+folder-wide readers (``grep -r``, ``find``, ``xargs``). :func:`scout.kb.live_run.zsh_ended_tests` now puts a separator
+after the test for both, so what follows is a command of its own. ``(( … ))`` already ended where it closes, and
+``[ … ]`` is a plain command zsh wants a separator after.
 
 Each read the gate must deny is checked in the real /bin/zsh too, with the options a run's shell sets: it does print
 a stand-in note there. Synthetic vault and stand-in files only; these tests call the gate directly (the prefilter
@@ -113,6 +114,38 @@ MUST_DENY = [
     f"zsh <<'EOF'\nif [[ -n x ]] {_CAT}\nEOF",
     f"cat <<'EOF' | zsh\nif [[ -n x ]] {_CAT}\nEOF",
     f"cat <<EOF\n$(if [[ -n x ]] {_CAT})\nEOF",
+    # readers of a whole folder, or of the paths fed to them
+    "if [[ -n x ]] grep -r stand .",
+    "if [[ -n x ]] find . -name n.md -exec cat {} +",
+    "if [[ -n x ]] find . -name n.md | xargs cat",
+    f"if [[ -n x ]] xargs cat <<< {_NOTE}",
+    "if [[ -n x ]] tar cf - .",
+    "if [[ -n x ]] git grep --no-index stand",
+    "if [[ -n x ]] cat **/n.md",
+    "while [[ -n x ]] {grep -r stand .; break}",
+    "cat <<'EOF'\nit's\nEOF\nif [[ -n x ]] grep -r stand .; echo 'a'",
+    "if [[ -n x ]] >docs/o grep -r stand .",
+    "if [[ -n x ]] then grep -r stand .; fi",
+    "zsh -c 'if [[ -n x ]] grep -r stand .'",
+    # redirects to all output, or to what the test can't read
+    f"if [[ -n x ]] &> >(cat) {_CAT}",
+    f"if [[ -n x ]] &>> >(cat) {_CAT}",
+    f"if [[ -n x ]] 2>docs/e &> >(cat) {_CAT}",
+    f"if [[ -n x ]] &> >(cat) then {_CAT}; fi",
+    f"if [[ -n x ]] &> >(cat) eval '{_CAT}'",
+    f"if [[ -n x ]] &> >(cat) sh -c '{_CAT}'",
+    f"if [[ -n x ]] 2> >(cat) {_CAT}",
+    f"if [[ -n x ]] < <(echo a) {_CAT}",
+    # quotes inside a substitution's quotes, a comment's `#` that isn't one, and a test left open, then another
+    f"if [[ -n ${{:-a #b}} ]] {_CAT}\n[[ a ]]",
+    f'if [[ -n "$(echo "it\'s")" ]] {_CAT}; echo "\'"; [[ a ]]',
+    f'if [[ -n "$(echo "it\'s")" ]] {_CAT}; echo "\'" ]]',
+    f'echo "$(echo "it\'s")"; if [[ -n x ]] {_CAT}; echo "\'"',
+    f'echo "$(echo "it\'s")"; if [[ -n "\'" ]] {_CAT}',
+    # a select loop, which takes its words as a for loop does
+    f"if [[ -n x ]] select f in {_NOTE}; do cat $f; break; done <<< 1",
+    f"select f in {_NOTE}; do cat $f; break; done <<< 1",
+    f"select f ({_NOTE}) {{ cat $f; break }} <<< 1",
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -122,10 +155,10 @@ MUST_DENY = [
 
 # Where the test ends is in doubt (zsh runs none of these): refused, whatever follows.
 IN_DOUBT = [
-    "if [[ x == [)](a ]] b) || -n x ]] echo hi",
-    "if [[ x == (a[)] ]] b) || -n x ]] echo hi",
-    "[[ -n x ; echo hi",
-    "if [[ -n x ]] > ${a:-${b} c} echo hi",
+    f"if [[ x == [)](a ]] b) || -n x ]] {_CAT}",
+    f"if [[ x == (a[)] ]] b) || -n x ]] {_CAT}",
+    f"[[ -n x ; {_CAT}",
+    f"if [[ -n x ]] > ${{a:-${{b}} c}} {_CAT}",
 ]
 
 # The write gate reads the same walk: each is denied with a `;` after the test, and was allowed without one.
@@ -143,6 +176,7 @@ WRITES_DENIED = [
     "if [[ -n x ]] git -c core.pager=bash log",
     "if [[ -n x ]] sqlite3 x.db < docs/a.md",
     "if [[ -n x ]] unset SCOUT_MODE",
+    "if [[ -n x ]] &> >(cat) rm .git/hooks/pre-commit",
 ]
 
 MUST_PASS = [
@@ -174,7 +208,12 @@ MUST_PASS = [
     "for f in docs/*.md; do [[ -f $f ]] || continue; cat $f; done",
     "while read -r l; do [[ $l == \\#* ]] && continue; echo $l; done < docs/a.md",
     "bash -c 'if [[ -n x ]] then echo ok; fi'",
+    'echo "$(echo "it\'s")" && [[ -n x ]] && echo ok',
+    "select t in yes no; do echo $t; break; done <<< 1",
+    "select f in docs/a.md; do cat $f; break; done <<< 1",
     # brackets that are no test
+    "[[ a ]] && echo ]] b",
+    "[[ a ]] && echo see ]] b",
     "echo '[[wikilink]] cat'",
     "[[ -n x ]] && echo 'see [[note]] and ]] too'",
     "sed -n 's/[[:space:]]*x//p' docs/a.md",
@@ -236,6 +275,7 @@ def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: 
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        errors="replace",  # an archive is not text
         stdin=subprocess.DEVNULL,
         timeout=20,
         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
@@ -257,23 +297,27 @@ def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: 
         ("[[ a ]] 2>/dev/null; b", "[[ a ]] 2>/dev/null; b", False),
         ("([[ a ]]) | b", "([[ a ]]) | b", False),
         ("[[ a ]]\nb", "[[ a ]]\nb", False),
+        # quotes as the shell nests them, and each here-document's body on its own
+        ('a "$(b "c\'s")"; [[ x ]] d; e "\'"', 'a "$(b "c\'s")"; [[ x ]] ;d; e "\'"', False),
+        ('[[ "$(b "]]")" ]] c', '[[ "$(b "]]")" ]] ;c', False),
+        ("a <<'E'\n[[ b ]] c\nE\n[[ d ]] e", "a <<'E'\n[[ b ]] ;c\nE\n[[ d ]] ;e", False),
         # words that are no test's
         ("echo ]] b", "echo ]] b", False),
+        ("[[ a ]] && echo ]] b", "[[ a ]] && echo ]] b", False),
         ("echo '[[ a ]] b'", "echo '[[ a ]] b'", False),
+        ('echo "[[ a ]] b"', 'echo "[[ a ]] b"', False),
         ("ls [[:alpha:]]* b", "ls [[:alpha:]]* b", False),
-        # in doubt: inside what the test opened, after its end, redirects that don't read, and no end at all
+        # in doubt: inside what the test opened, redirects that don't read, and a `[[` left open
         ("[[ x == (a ]] b) ]] c", "[[ x == (a ]] ;b) ]] ;c", True),
-        ("[[ a ]] && echo ]] b", "[[ a ]] && echo ]] ;b", True),
-        ("[[ a ]] > $(b c) d", "[[ a ]] > $;(b c) d", True),
+        ("[[ a ]] > $(b c) d", "[[ a ]] ;> $(b c) d", True),
+        ("[[ a ]] &> >(b) c", "[[ a ]] ;&> >(b) c", True),
         ("[[ a ; b", "[[ a ; b", True),
+        ("[[ a ${b #c ]] d\n[[ e ]]", "[[ a ${b #c ]] d\n[[ e ]]", True),
+        ('[[ a "$(b ]] c\n[[ e ]]', '[[ a "$(b ]] ;c\n[[ e ]]', True),
     ],
 )
-def test_a_test_is_followed_by_a_separator(
-    monkeypatch: pytest.MonkeyPatch, command: str, written: str, in_doubt: bool
-) -> None:
-    monkeypatch.setitem(live_run._STATE, "unparsed", False)
-    assert live_run._zsh_tests(command) == written
-    assert live_run._STATE["unparsed"] is in_doubt
+def test_a_test_is_followed_by_a_separator(command: str, written: str, in_doubt: bool) -> None:
+    assert live_run.zsh_ended_tests(command) == (written, in_doubt)
 
 
 def test_finding_the_tests_is_linear() -> None:
@@ -284,10 +328,19 @@ def test_finding_the_tests_is_linear() -> None:
         best = float("inf")
         for _ in range(3):
             started = time.perf_counter()
-            live_run._zsh_tests(text)
+            live_run.zsh_ended_tests(text)
             best = min(best, time.perf_counter() - started)
         return best
 
-    for shape in ("[[ a ]] b; ", "[[ a ]] >x >y b; ", "[[ ( a ", "[[ a ]] " + ">x "):
-        small, large = seconds(shape * 2000), seconds(shape * 8000)
-        assert large < 8 * small + 0.05, (shape, small, large)
+    shapes = [
+        lambda n: "[[ a ]] b; " * n,
+        lambda n: "[[ a ]] >x >y b; " * n,
+        lambda n: "[[ ( a " * n,
+        lambda n: "[[ a ]] " + ">x " * n,
+        lambda n: "[[ a " + "(" * n + "`" * n,
+        lambda n: '[[ a "$(' * n,
+        lambda n: "case x in " * n + "[[ a ]] b",
+    ]
+    for shape in shapes:
+        small, large = seconds(shape(2000)), seconds(shape(8000))
+        assert large < 8 * small + 0.05, (shape(1), small, large)

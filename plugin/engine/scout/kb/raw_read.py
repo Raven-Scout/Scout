@@ -2249,8 +2249,12 @@ def raw_kb_read(
     # The command as written, with each `\<newline>` joined as zsh joins it (`ca\<NL>t knowledge-base/a.md` is
     # `cat`), and with `$'…'` decoded (`$'gr\x65p' -r TODO .` is grep): a read any of them makes counts. The
     # written form stays judged, since a join inside a comment or a quoted here-document would hide what follows.
+    # Each also with a separator after a `[[ … ]]` test that a command follows with none (`if [[ -n x ]] rg x`).
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     joined = join_continuations(command)
-    for text in dict.fromkeys((command, joined, _decode_ansi_c(joined))):
+    texts = (command, joined, _decode_ansi_c(joined))
+    for text in dict.fromkeys((*texts, *(zsh_ended_tests(t)[0] for t in texts))):
         if _raw_kb_read(text, in_kb, cwd, vault, env):
             return True
     return False

@@ -957,6 +957,7 @@ def _decide_bash(
         even_dollar_escape,
         expansion_escape,
         run_escape,
+        zsh_ended_tests,
         zsh_glued_groups,
     )
 
@@ -1507,7 +1508,7 @@ def _decide_bash(
         _record_hook_skip(vault, escape, mode)
         return _deny_skip_form(escape)
     # Each text as written and with zsh's glued brace groups written apart (`{cat x}`: zsh_glued_groups).
-    texts = dict.fromkeys([command, zsh_glued_groups(command)])
+    texts = dict.fromkeys([command, zsh_glued_groups(command), zsh_glued_groups(zsh_ended_tests(command)[0])])
     flagged = any(
         raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) for text in texts
     ) or any(

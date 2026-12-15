@@ -2068,59 +2068,100 @@ _PLAIN_PRINTER = re.compile(
 )
 
 
-# What :func:`_zsh_tests` reads in the masked text: a test's `[[` and `]]` as bare words, and what may hold a `]]`
-# that ends no test (a pattern's or a substitution's parentheses, `${…}`, backquotes).
-_TEST_TOKEN = re.compile(r"\\.|\$\{|[(){}`]|(?<![^\s;&|(){}<>`])(?:\[\[(?=[\s(])|\]\](?=[\s;&|(){}<>`]|$))", re.S)
-_WHOLE_BRACED = r"\$\{[^{}]*\}"
-# The redirects a test takes after its `]]` (`[[ -n x ]] 2>/dev/null cmd`: zsh gives them to the test).
+# What :func:`zsh_ended_tests` reads: in commands (a test's `[[` and `]]` are bare words there, and a `case` pattern's
+# `)` closes nothing), in an unquoted `${…}`, in a `"…"` string, and in a `${…}` inside one.
+_STRINGS = r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'"
+_IN_COMMANDS = re.compile(
+    rf"{_STRINGS}|\"|\$\{{|\$?\(|[)`]|(?<![^\s;&|(])#[^\n]*"
+    r"|(?<![^\s;&|(){}<>`])(?:\[\[(?=[\s(])|\]\](?=[\s;&|(){}<>`]|$)|esac(?![^\s;&|()`])"
+    r"|case\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"';&|])+\s+in(?=\s))",
+    re.S,
+)
+_IN_BRACES = re.compile(rf"{_STRINGS}|\"|\$\{{|\$\(|[`}}]", re.S)
+_IN_QUOTES = re.compile(r"\\.|\"|\$\{|\$\(|`", re.S)
+_IN_QUOTED_BRACES = re.compile(r"\\.|\"|\$\{|\$\(|[`}]", re.S)
+_READ_IN = {"${": _IN_BRACES, '"': _IN_QUOTES, '"${': _IN_QUOTED_BRACES}
+_TEST_OPENS = re.compile(r"\[\[[\s(]")
+_REDIRECT_AT = re.compile(rf"{REDIRECT_FD}?(?:{REDIRECT_OPS})")
+# The redirects a test takes after its `]]` (`[[ -n x ]] 2>/dev/null cmd`: zsh gives them to the test), up to one
+# whose target this can't read.
+_PLAIN_BRACED = r"\$\{[^{}\"'\\`]*\}"
 _TEST_REDIRECTS = re.compile(
-    rf"(?:[ \t]*{REDIRECT_FD}?(?:{REDIRECT_OPS})[ \t]*(?:\\.|{_WHOLE_BRACED}|[^\s;&|()<>`\\])+)*[ \t]*", re.S
+    rf"(?:[ \t]*{_REDIRECT_AT.pattern}[ \t]*(?:{_STRINGS}|{_PLAIN_BRACED}"
+    rf"|\"(?:\\.|{_PLAIN_BRACED}|\$(?![({{])|[^\"$\\`])*\"|\$(?![({{'\"])|[^\s;&|()<>`\"'\\$])+)*[ \t]*",
+    re.S,
 )
 
 
-def _zsh_tests(command: str) -> str:
-    """``command`` with a separator after each ``[[ … ]]`` test that a command follows with none: zsh runs ``if [[
-    -n x ]] cat f``, ``while [[ … ]] { cmd }`` and ``elif [[ … ]] then cmd`` (bash the last too), where the walk took
-    the segment's one command for ``[[``. A quoted ``"]]"``, or one glued to its word (``[[:alpha:]]``), ends no test.
+def zsh_ended_tests(command: str) -> tuple[str, bool]:
+    """``command`` with a separator after each ``[[ … ]]`` test that a command follows with none, and whether a
+    test's end is in doubt. zsh runs ``if [[ -n x ]] cat f``, ``while [[ … ]] { cmd }`` and ``elif [[ … ]] then cmd``
+    (bash the last too), where a reader that splits at separators takes the segment's one command for ``[[``.
 
-    Where the end is in doubt the command is marked unparsed, so a run's is refused: a ``]]`` with a command after it
-    that is inside parentheses, ``${…}`` or backquotes the test opened (zsh reads ``(a ]] b)`` as one pattern) or past
-    a test's end, redirects it can't read, and a ``[[`` with no ``]]`` at all."""
+    Quotes are read as the shell nests them (``"$(echo "it's")"``), and each here-document's body on its own. A quoted
+    ``"]]"``, one glued to its word (``[[:alpha:]]``) and one no test is open for (``echo ]] b``) end no test. In
+    doubt: a ``]]`` with a command after it inside parentheses the test opened (zsh reads ``(a ]] b)`` as one
+    pattern), a redirect after it that can't be read, and any ``[[`` left without its ``]]``."""
     if "[[" not in command:
-        return command
-    masked = _mask_quoted(command)
-    out: list[str] = []
+        return command, False
+    outer, bodies = command, []
+    docs = _heredocs(command, even_dollars_escape=False) if "<<" in command else []
+    for _at, _end, _expands, body, body_end, after in docs:
+        if body >= 0:
+            bodies.append((body, command[body:body_end]))
+            outer = outer[:body] + "\n" * (after - body) + outer[after:]
+    ends, doubt = _test_ends(outer)
+    for at, text in bodies:
+        more, unsure = _test_ends(text)
+        ends += [at + end for end in more]
+        doubt = doubt or unsure
+    out, kept = [], 0
+    for end in sorted(ends):
+        out += [command[kept:end], ";"]
+        kept = end
+    return "".join([*out, command[kept:]]), doubt
+
+
+def _test_ends(text: str) -> tuple[list[int], bool]:
+    """Where :func:`zsh_ended_tests` puts a separator in ``text`` (which holds no here-document), and its doubt."""
+    ends: list[int] = []
+    doubt = False
+    nest: list[tuple[str, int]] = []  # what is open, innermost last, and where it opened
+    tests = ticks = 0  # how many `[[` and backquotes are open
     at = 0
-    nest: list[str] = []  # what is open, innermost last: `[[`, `(`, `${` or a backquote
-    tested = unended = False  # a `[[` came; the last one has had no `]]` yet
-    for m in _TEST_TOKEN.finditer(masked):
-        token = m[0]
-        if token in ("[[", "(", "${") or (token == "`" and "`" not in nest):
-            nest.append(token)
-            if token == "[[":
-                tested = unended = True
-        elif token == "`":
-            del nest[nest.index("`") :]
-        elif token in (")", "}") and nest[-1:] == ["(" if token == ")" else "${"]:
+    while m := _READ_IN.get(nest[-1][0] if nest else "", _IN_COMMANDS).search(text, at):
+        token, at = m[0], m.end()
+        top = nest[-1][0] if nest else ""
+        if token == "`" and ticks:
+            while (closed := nest.pop()[0]) != "`":
+                tests -= closed == "[["
+                doubt = doubt or closed == "[["
+            ticks = 0
+        elif token == top == '"' or token == "}" or (token == ")" and top == "(") or (token, top) == ("esac", "case"):
             nest.pop()
-        elif token == "]]" and tested:
-            unended = False
-            ends = nest[-1:] == ["[["]
-            if ends:
+        elif token in ('"', "`", "(", "$(", "[["):
+            nest.append((token.lstrip("$"), m.start()))
+            ticks += token == "`"
+            tests += token == "[["
+        elif token == "${":
+            nest.append(('"${' if top[:1] == '"' else "${", m.start()))
+        elif token[:4] == "case":
+            nest.append(("case", m.start()))
+        elif token == "]]" and tests:
+            if top == "[[":
                 nest.pop()
-            redirects = _TEST_REDIRECTS.match(masked, m.end())
-            end = redirects.end() if redirects else m.end()
-            if end == len(masked) or masked[end] in ";&|)\n":
+                tests -= 1
+            redirects = _TEST_REDIRECTS.match(text, at)
+            end = redirects.end() if redirects else at
+            unread = _REDIRECT_AT.match(text, end) is not None
+            if not unread and (end == len(text) or text[end] in ";&|)\n"):
                 continue  # a separator (or the end) after it already
-            taken = masked[m.end() : end]
-            cut = bool(taken.strip()) and masked[end - 1] not in " \t"  # a target that goes on (`>$(…)`, `>a(b)`)
-            if not ends or cut or masked[end] in "<>" or "${" in re.sub(_WHOLE_BRACED, "", taken):
-                _STATE["unparsed"] = True
-            out += [command[at:end], ";"]
-            at = end
-    if unended:
-        _STATE["unparsed"] = True
-    return "".join([*out, command[at:]])
+            cut = bool(text[at:end].strip()) and text[end - 1] not in " \t"  # a target that goes on (`>$(…)`)
+            doubt = doubt or unread or cut or top != "[["
+            ends.append(end)
+    # Left open: a test, or what may have hidden one.
+    left = next((start for kind, start in nest if kind != "("), None)
+    return ends, doubt or tests > 0 or (left is not None and _TEST_OPENS.search(text, left) is not None)
 
 
 def _redirect_amp(masked: str, i: int) -> bool:
@@ -3577,8 +3618,9 @@ def _record_plain_vars(words: list[str]) -> None:
         assignments = words
     elif words[0] in ("export", "declare", "typeset", "local", "readonly"):
         assignments = [w for w in words[1:] if _ASSIGN.match(w)]
-    elif words[0] == "for" and len(words) >= 2:
+    elif words[0] in ("for", "select") and len(words) >= 2:
         values = [v for w in words[3:] for v in _substitute(w)] if words[2:3] == ["in"] else [SUBST]
+        values += [""] if words[0] == "select" else []  # an answer that is no item's number
         _set_var(words[1], values or [SUBST])
         return
     elif words[0] in ("read", "mapfile", "readarray") or (words[0] == "printf" and "-v" in words[1:-1]):
@@ -10848,7 +10890,7 @@ def _inner_starts(words: list[str]) -> list[int]:
     list's end is lost."""
     first = next((k for k, w in enumerate(words) if w not in _KEYWORDS), len(words))
     out = {j for j in range(first + 1, len(words)) if words[j - 1] in ("}", "always", "{") and words[j] != "}"}
-    loop = words[first : first + 1] in (["for"], ["foreach"])
+    loop = words[first : first + 1] in (["for"], ["foreach"], ["select"])
     if loop and len(words) > first + 2 and words[first + 2] != "in":
         out.update(range(first + 2, min(len(words), first + 18)))
     return sorted(out)[:24]
@@ -12956,7 +12998,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # A separator after each `[[ … ]]` a command follows with none (`if [[ -n x ]] cat f`), and zsh's glued brace
     # groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).
-    grouped = _group_feeds(zsh_glued_groups(_zsh_tests(command)))
+    ended, in_doubt = zsh_ended_tests(command)
+    _STATE["unparsed"] = _STATE["unparsed"] or in_doubt
+    grouped = _group_feeds(zsh_glued_groups(ended))
     if grouped != command:
         _STATE["texts"].append(grouped)
         command = grouped
