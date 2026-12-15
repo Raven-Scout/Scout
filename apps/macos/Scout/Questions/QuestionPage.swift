@@ -91,6 +91,15 @@ struct QuestionPage: View {
         }
     }
 
+    /// Whether "Your answer" heads the answer part: over the field (open, snoozed) and over a quoted answer.
+    nonisolated static func showsAnswerLabel(_ question: Question) -> Bool {
+        switch question.state {
+        case .open, .snoozed: true
+        case .answered: question.answer?.text?.isEmpty == false
+        case .deciding, .dismissed: false
+        }
+    }
+
     /// "Snoozed until tomorrow", "Snoozed until Sat"; "Snoozed" when the engine gave no day.
     nonisolated static func snoozedLine(for question: Question, today: Date, calendar: Calendar,
                                         locale: Locale) -> String {
@@ -106,6 +115,8 @@ struct QuestionPage: View {
         return state == .open || state == .snoozed
     }
     private var pageOwnsKeys: Bool { pageFocused && !editorFocused }
+    /// ⌘↩ is Send's: the answer field or the page holds the keys, and the Ask field does not.
+    private var sendsOnCommit: Bool { (editorFocused || pageFocused) && !askFieldFocused }
 
     // MARK: - Body
 
@@ -301,7 +312,9 @@ struct QuestionPage: View {
     @ViewBuilder
     private func answer(_ question: Question) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            PageSectionLabel(Self.answerLabel)
+            // Over the field, or over an answer to quote: not over the stamp of a question left to Scout or
+            // dismissed, which has no answer of the owner's.
+            if Self.showsAnswerLabel(question) { PageSectionLabel(Self.answerLabel) }
             switch question.state {
             case .open, .snoozed:
                 editor
@@ -393,7 +406,9 @@ struct QuestionPage: View {
                     }
                 }
                 .buttonStyle(.dsPrimary)
-                .keyboardShortcut(AppShortcut.commit)
+                // Only while the answer field or the page itself has the keys (`LabCommentComposer`'s rule):
+                // ⌘↩ in the Ask bar, or anywhere else in the window, must not send the answer.
+                .keyboardShortcut(sendsOnCommit ? AppShortcut.commit : nil)
                 .disabled(AnswerBox.sendable(text) == nil)
                 .accessibilityLabel(Self.send)
                 .accessibilityIdentifier(Self.sendID)

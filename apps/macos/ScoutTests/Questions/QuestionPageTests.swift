@@ -144,6 +144,7 @@ struct QuestionPageTests {
         let dump = read.map(\.description).joined(separator: "\n")
         #expect(read.shows("ANSWERED"), "\(dump)")
         #expect(read.shows("Priya, until the end of January."))
+        #expect(read.contains { $0.label == QuestionPage.answerLabel })
         #expect(read.element(QuestionPage.undoID)?.isEnabled == true)
         for id in [QuestionPage.fieldID, QuestionPage.sendID, QuestionPage.snoozeID, QuestionPage.decideID,
                    QuestionPage.dismissID, QuestionPage.askNowID] {
@@ -163,6 +164,8 @@ struct QuestionPageTests {
         let read = await nodes(host) { $0.element(QuestionPage.undoID) != nil }
         #expect(read.shows("SCOUT DECIDES"))
         #expect(read.shows(QuestionPage.waitingLine(for: .deciding) ?? "no line"))
+        // No answer of the owner's to head: the stamp stands alone.
+        #expect(!read.contains { $0.label == QuestionPage.answerLabel })
         #expect(read.element(QuestionPage.fieldID) == nil)
     }
 
@@ -227,19 +230,65 @@ struct QuestionPageTests {
         #expect(log.closed == 1)
     }
 
-    @Test func commandReturnSends() async throws {
-        let log = Log()
-        let (window, host) = host(Self.open, try await fixtureService(), log, draft: "Sam, until March.")
-        defer { window.contentView = nil }
-        _ = await nodes(host) { $0.element(QuestionPage.sendID)?.isEnabled == true }
+    /// The page in a key window, under the window's Ask bar as in the app; the caller closes it.
+    private func keyWindow(_ log: Log, draft: String) async throws -> NSWindow {
+        var text = draft
+        let crumbs = BriefingBreadcrumb.crumbs([.question(Self.open)], root: .questions) { _ in nil }
+        let page = QuestionPage(
+            id: Self.open, service: try await fixtureService(), crumbs: crumbs, write: log.write,
+            onBack: { log.backs += 1 }, onCrumb: { _ in }, onPush: { log.pushed.append($0) },
+            onDone: { log.closed += 1 },
+            draft: Binding(get: { text }, set: { text = $0 }), now: { Self.today })
+            .modifier(AskBar(scoutDirectory: Self.vault))
+            .environmentObject(VaultUndoController())
+            .frame(width: 1100, height: 800)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: page)
+        window.makeKeyAndOrderFront(nil)
+        // The page takes the keys a turn after it appears.
+        try await Task.sleep(for: .milliseconds(500))
+        return window
+    }
+
+    private func pressCommand(_ characters: String, keyCode: UInt16, in window: NSWindow) throws {
         let event = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
         _ = window.performKeyEquivalent(with: event)
-        try await settled(log)
-        #expect(log.ops == [.answer(id: Self.open, text: "Sam, until March.")])
-        #expect(log.closed == 1)
+    }
+
+    @Test func commandReturnSendsWhileThePageHoldsTheKeys() async throws {
+        try await KeyWindowGate.run {
+            let log = Log()
+            let window = try await keyWindow(log, draft: "Sam, until March.")
+            defer { window.close() }
+            try pressCommand("\r", keyCode: 36, in: window)
+            try await settled(log)
+            #expect(log.ops == [.answer(id: Self.open, text: "Sam, until March.")])
+            #expect(log.closed == 1)
+        }
+    }
+
+    /// With an answer typed, ⌘↩ in the Ask bar is not the page's: nothing is written to the vault.
+    @Test func commandReturnInTheAskFieldDoesNotSend() async throws {
+        try await KeyWindowGate.run {
+            let log = Log()
+            let window = try await keyWindow(log, draft: "Sam, until March.")
+            defer { window.close() }
+            // ⌘K puts the keys in the Ask field.
+            try pressCommand("k", keyCode: 40, in: window)
+            try await Task.sleep(for: .milliseconds(400))
+            let editor = try #require(window.firstResponder as? NSTextView,
+                                      "the Ask field never took the keys: \(String(describing: window.firstResponder))")
+            #expect(editor.isFieldEditor)
+            try pressCommand("\r", keyCode: 36, in: window)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(log.ops.isEmpty)
+            #expect(log.closed == 0)
+        }
     }
 
     @Test(arguments: [0, 1, 2])

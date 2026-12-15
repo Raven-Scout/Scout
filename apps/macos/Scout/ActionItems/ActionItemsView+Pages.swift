@@ -71,7 +71,7 @@ extension ActionItemsView {
         case .question(let id):
             stackPages.questionPage(id, route: route, crumbs: crumbs, questions: questionsService,
                                     write: questionsWriter.map(QuestionsView.write(through:)),
-                                    sections: sections ?? [], drafts: drafts)
+                                    sections: sections ?? [], drafts: drafts, now: now)
         }
     }
 
