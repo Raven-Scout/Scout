@@ -195,6 +195,12 @@ def _strip(words: list[str]) -> _Stripped:
             fed = fed or word in ("xargs", "parallel")
             pending = _PREFIX_POSITIONAL.get(word, 0)
             words.pop(0)
+        elif prefix == "env" and not word.startswith("-") and "=" in _unquoted(word):
+            # env sets any word with an `=` before its program (`env a.b=1 rg …`, `env é=1 rg …`), not only a
+            # shell name's (review of #1036, round 20)
+            env_name, _eq, env_value = _unquoted(word).partition("=")
+            assignments.append((env_name, env_value))
+            words.pop(0)
         elif word.startswith("-") and prefix is not None:
             words.pop(0)
             flag, value = _prefix_option(prefix, word, words)

@@ -1809,6 +1809,34 @@ def _tokens(segment: str) -> list[str]:
         return segment.split()
 
 
+def _foreign_assignment(words: list[str]) -> bool:
+    """Whether a word where a command's name or assignments go has a non-ASCII character before its first ``=``
+    (``é=1 rg …``, ``x=1 aé=x rg …``, ``command é=1 rg …``): zsh reads it as an assignment under UTF-8 (and bash
+    3.2 reads ``ê=1`` as one, its bytes Latin-1 letters), and as a program name in the C locale, so which word is
+    the program depends on the locale. The gate's readers take it as an unknown program and judge nothing after
+    it; the command fails closed instead (review of #1036, round 20)."""
+    head, value = True, False
+    for word in words:
+        if word in _COMMAND_START:
+            head, value = True, False
+            continue
+        if not head:
+            continue
+        if value:
+            value = False  # `exec -a NAME`'s name
+            continue
+        if word in _COMMAND_START_WORDS or word in ("exec", "-", "nocorrect", "coproc") or word.startswith("-"):
+            value = word == "-a"
+            continue
+        if _ASSIGN_WORD.match(word):
+            continue
+        name = word.partition("=")[0]
+        if name != word and not name.isascii():
+            return True
+        head = False
+    return False
+
+
 def _reads_something(words: list[str], reads: list[str]) -> bool:
     from scout.kb import other_reads, raw_read
 
@@ -13859,6 +13887,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         if items and next_op == ")":
             _record_array(segments[k - 1][0], words)  # `cmd=(git status)`: "${cmd[@]}" is those words
         skip = pattern or arith or arith_depth > 0 or test or items or _STATE["literals"] > 0
+        if not skip and _foreign_assignment(words):
+            _STATE["unparsed"] = True  # which word is the program depends on the locale (round 20 of #1036)
         variants = [(words, word_literals)] if skip else _command_word_variants(words, word_literals)
         if not isinstance(variants, str):  # the read checks keep the words as before where none was filled in
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]

@@ -17,6 +17,8 @@ import pytest
 from scout.hooks import kb_read_gate as gate
 from scout.kb import live_run
 from scout.kb.file_runners import RUNS_FILES, runs_files_form
+from tests.unit.test_hook_prefilter_differential import World, _judged
+from tests.unit.test_hook_prefilter_differential import world as world  # noqa: PLC0414 - the shell stage's fixture
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied
 
 
@@ -629,6 +631,32 @@ MUST_DENY = [
     "touch 'aé='; typeset aé=(e:touch RAN:)",
     "setopt extendedglob; ls docs/a.md(#qe:cmd|true:)",
     "setopt extendedglob; rg x docs/a.md(#qe:'rg --pre=bash x docs'|true:)",
+    # review round 20: a non-ASCII name before `=` where a command's name goes is an assignment under UTF-8 (zsh;
+    # bash 3.2 for Latin-1 letters) and the program name in the C locale: which word runs depends on the locale
+    "aé=(x) rg --pre bash x docs",
+    "aé=(x) MANPAGER=bash man ./docs/a.md",
+    "é=1 rg --pre bash x docs",
+    "ê=1 rg --pre bash x docs",
+    "é=(x) rg --pre bash x docs",
+    "é+=1 rg --pre bash x docs",
+    "x=1 é=1 rg --pre bash x docs",
+    "é=1 command rg --pre bash x docs",
+    "command é=1 rg --pre bash x docs",
+    "exec é=1 rg --pre bash x docs",
+    "noglob é=1 rg --pre bash x docs",
+    "- é=1 rg --pre bash x docs",
+    "é=1 MANPAGER=bash man ./docs/a.md",
+    "MANPAGER=bash é=1 man ./docs/a.md",
+    "é=1 sqlite3 x.db < docs/a.md",
+    "é=1 git -c core.pager=bash log",
+    "é=1 xargs rg x < docs/a.md",
+    "é=1 bash docs/stand-in.sh",
+    # and env sets any word with an `=` before its program, not only a shell name's
+    "env é=1 rg --pre bash x docs",
+    "env a.b=1 rg --pre bash x docs",
+    "env 'x y=1' rg --pre bash x docs",
+    "env 1=2 rg --pre bash x docs",
+    "env a.b=1 MANPAGER=bash man ./docs/a.md",
 ]
 
 
@@ -637,6 +665,8 @@ def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command:
     reason = _denied(_run(vault, command))
     if any(live_run._qualifier_runs_code(m[1]) for m in _GLUED_GROUP.finditer(command)):
         return  # review round 17: a qualifier with an `e` or `+` in it (`(P:--pre=bash:)`) fails closed first
+    if live_run._foreign_assignment(command.split()):
+        return  # review round 20: which word is the program depends on the locale, so it fails closed first
     assert RUNS_FILES in reason and "runs each file as a script" in reason
 
 
@@ -890,6 +920,20 @@ MUST_PASS = [
     "ls docs/*(.); rg x docs/a.md",
     # review round 16: `=(…)` starting a word, a backquote's own subshell, harmless qualifiers
     "setopt kshglob; ls docs/@(readme|a).md",
+    # review round 20: a non-ASCII word anywhere but where a command's name or assignments go
+    "cat docs/café.md",
+    "cat 'résumé.md'",
+    "rg x docs/naïve",
+    "echo é=1",
+    "echo é=1; rg x docs",
+    "rg é=1 docs",
+    "X=café; rg x docs",
+    "env X=café rg x docs",
+    "a=(é=1); rg x docs",
+    "[[ x == é=1 ]] && rg x docs",
+    "case x in é=1) rg x docs;; esac",
+    "python3 - <<'EOF'\né=2\nEOF",
+    "exec -a é=1 rg x docs",
     # review round 18: a subscript of digits, `,` and `-` is no arithmetic that runs anything
     "ls docs/a.md(om[1])",
     "ls docs/a.md([1,3])",
@@ -1229,3 +1273,35 @@ def test_a_qualifier_with_an_e_or_a_plus_may_run_code(inner: str, runs: bool) ->
 )
 def test_an_equals_paren_is_a_substitution_only_starting_a_word(text: str, at: int, starts: bool) -> None:
     assert live_run._equals_starts_word(text, at) is starts
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env a.b=1 sqlite3 x.db < docs/a.md",
+        "env a.b=1 git -c core.pager=bash log",
+        "env é=1 git -c core.pager=bash log",
+        "env 'x y=1' sqlite3 x.db < docs/a.md",
+    ],
+)
+def test_a_word_env_sets_is_no_program(vault: Path, world: World, command: str) -> None:
+    # Review round 20: env sets any word with an `=` before its program, so the program after it is still judged.
+    assert _denied(_run(vault, command))
+    assert _judged(world, command)
+
+
+@pytest.mark.parametrize(
+    ("words", "foreign"),
+    [
+        (["é=1", "rg"], True),
+        (["x=1", "aé=x", "rg"], True),
+        (["exec", "-a", "é=1", "rg"], False),  # exec's name for the program, not an assignment
+        (["command", "-p", "é=1", "rg"], True),
+        (["echo", "é=1"], False),
+        (["echo", "x", ";", "é=1", "rg"], True),
+        (["café", "x"], False),  # a program's name, whatever the locale
+        (["docs/café.md"], False),
+    ],
+)
+def test_a_non_ascii_name_before_an_equals_sign_is_locale_dependent(words: list[str], foreign: bool) -> None:
+    assert live_run._foreign_assignment(words) is foreign
