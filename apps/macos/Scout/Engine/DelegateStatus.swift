@@ -4,8 +4,8 @@ import Foundation
 /// mirror ("agent copy") — a filtered copy of the vault one of the owner's own agents reads off
 /// this Mac — with its remote, last sync, why a sync was refused, and what the copy held.
 ///
-/// A contract with the engine: `ScoutTests/Fixtures/delegate-status.json` is a byte copy of the
-/// engine's generated `plugin/engine/tests/fixtures/contract/delegate-status.json`. The engine
+/// A contract with the engine: the tests decode its generated
+/// `plugin/engine/tests/fixtures/contract/delegate-status.json`. The engine
 /// shape-checks the state it reads and never puts a note's content or name, a vault path, a key
 /// or a token in it; this app never reads the state file, the keys or the push token itself.
 /// Status values stay strings, so a value this build doesn't know never fails the decode.

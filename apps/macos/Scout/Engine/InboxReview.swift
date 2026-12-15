@@ -4,7 +4,7 @@ import Foundation
 /// the owner's agents sent that wait for review, the observations already accepted, and the previews that bind
 /// a promote or an unpromote to the exact text the owner saw.
 ///
-/// A contract with the engine: `ScoutTests/Fixtures/inbox-review.json` is a byte copy of the engine's generated
+/// A contract with the engine: the tests decode its generated
 /// `plugin/engine/tests/fixtures/contract/inbox-review.json`. Every text field is an agent's: the engine has
 /// already made hidden characters visible (`\u{…}`), and the app shows it as plain, monospaced text, never
 /// Markdown and never with links detected. Status values stay strings, so a value this build doesn't know never
