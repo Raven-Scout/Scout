@@ -5700,14 +5700,16 @@ _NAMEREF_OPTION = re.compile(r"[-+][A-Za-z]*n")
 # An argument to those whose name is plain: `local x=$1` may fill in its value, which never makes an option, as long
 # as the shell takes it for an assignment (_unsplit_declaration).
 _PLAIN_NAME_ASSIGNMENT = re.compile(r"[\"']?[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
-# `declare`, `typeset` or `local` in a command's text, and what comes right before one the shell reads as a
-# declaration (a command's start, after `;`, `&`, `|`, a bracket, `!` or a keyword): not `builtin declare`,
-# `command typeset`, `'declare'`, `\typeset` or `D=declare`, which bash and zsh run as plain commands whose
-# arguments they split.
-_DECLARATION_WORD = re.compile(r"(?<![\w/.$-])(?:declare|typeset|local)(?![\w/.-])")
-_DECLARATION_POSITION = re.compile(r"(?:\A|[;&|(){}\n!]|\b(?:then|do|else|elif|if|while|until|time))[ \t]*\Z")
+# A word of a segment's text that comes before its command word: a keyword, or an assignment whose name is plain.
+_WRITTEN_LEAD_IN = re.compile(r"[A-Za-z_]\w*\+?=\S*")
 # zsh options that split a word the shell fills in, in a command's text folded to lower case without underscores.
 _WORD_SPLITTING = re.compile(r"shwordsplit|\bemulate\b")
+# Builtins that fill a variable named in their arguments, the whole table where it is one (`zstat -H commands f`,
+# `zselect -A commands`, `read -A aliases`), and a table's name among them, alone or glued to an option (`-Hcommands`).
+_TABLE_SETTERS = {
+    *_STRICT_SETTERS, "stat", "zsystem", "zgetattr", "zlistattr", "pcre_match", "ztie", "zcurses", "zsocket", "ztcp",
+}  # fmt: skip
+_TABLE_ARGUMENT = re.compile(rf"(?:[-+][A-Za-z]*)?(?:{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})")
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
@@ -7174,29 +7176,33 @@ def _note_table_writes(text: str) -> None:
             _STATE["hashed"][_REBOUND if expansion["name"] in _NAME_TABLE_NAMES.split("|") else _ANY_WORD] = None
 
 
-def _unsplit_declaration(arg: str, led: bool) -> bool:
+def _written_command_word(segment: str) -> str | None:
+    """A segment's command word as its text spells it, past keywords and plain assignments: ``ty''peset``,
+    ``\\local``, ``$D`` stay as written, where the walk's words have them as ``typeset``, ``local``, ``declare``."""
+    return next((w for w in segment.split() if w not in _KEYWORDS and not _WRITTEN_LEAD_IN.fullmatch(w)), None)
+
+
+def _unsplit_declaration(arg: str, led: bool, segment: str) -> bool:
     """Whether an argument the shell fills in, given to ``declare``, ``typeset`` or ``local``, stays one word: a
     plain ``NAME=…`` to the bare declaration (``local x=$1``), which bash and zsh read as an assignment. Not after
-    ``builtin``, ``command`` or any other lead-in (``led``), nor quoted, escaped or filled in itself anywhere in the
-    command's text, nor split by zsh's ``$=``/``${=`` or its options: there the shell splits it, and a word such as
-    ``BASH_CMDS[x]=/bin/sh`` it makes is an argument of its own. A double-quoted one is no safer: ``"$@"``,
-    ``"${(@)=v}"`` and ``"${(f)v}"`` make several words."""
+    ``builtin``, ``command`` or any other lead-in (``led``), nor where the segment's text spells the declaration any
+    other way (``'declare'``, ``ty''peset``, ``\\local``, ``$D``), nor split by zsh's ``$=``/``${=`` or its
+    options: there the shell splits it, and a word such as ``BASH_CMDS[x]=/bin/sh`` it makes is an argument of its
+    own. A double-quoted one is no safer: ``"$@"``, ``"${(@)=v}"`` and ``"${(f)v}"`` make several words."""
     if led or not _PLAIN_NAME_ASSIGNMENT.match(arg) or "$=" in arg or "${=" in arg:
         return False
-    text = _STATE["command"]
-    if _WORD_SPLITTING.search(text.lower().replace("_", "")):
+    if _WORD_SPLITTING.search(_STATE["command"].lower().replace("_", "")):
         return False
-    return all(_DECLARATION_POSITION.search(text[: m.start()]) for m in _DECLARATION_WORD.finditer(text))
+    return _written_command_word(segment) in ("declare", "typeset", "local")
 
 
-def _record_hashed(words: list[str], filled_from: list[str] | None = None) -> None:
+def _record_hashed(words: list[str], segment: str = "") -> None:
     """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``
     and ``BASH_CMDS[c]=/x``, zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it
     out. Aliases (``alias s=sqlite3``, zsh's ``alias -g``/``-s`` and its ``aliases``, ``galiases`` and ``saliases``
     tables, bash's BASH_ALIASES), zsh's ``functions`` table and ``enable -a``/bash's ``enable -f`` naming a builtin
     (aliases turned back on, builtins loaded from a file) are noted under :data:`_REBOUND`: they bind no command word
-    the PATH check reads, but run_escape refuses them too. ``filled_from``: the words as written, when the walk
-    filled ``words`` in."""
+    the PATH check reads, but run_escape refuses them too. ``segment``: the segment's text, as written."""
 
     def place(value: str) -> str | None:
         value = _unshield(value)
@@ -7217,25 +7223,19 @@ def _record_hashed(words: list[str], filled_from: list[str] | None = None) -> No
     # walk splits an expansion at the spaces in its flags.
     _note_table_writes(" ".join(_unshield(w) for w in words))
 
-    def lead(words: list[str]) -> tuple[list[str], bool]:
-        led = False
-        while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
-            led = led or _program(words[0]) in _PREFIX
-            words = words[1:]
-        return words, led
-
-    words, led = lead(words)
-    if filled_from is not None:
-        written = lead(filled_from)[0]
-        led = led or bool(written) and _dynamic(_unshield(written[0]))  # `$D y=$v`, `for c in local; do $c …`
-    named = {_unshield(a) for a in words[1:]}
-    tables = {*_COMMAND_TABLE_NAMES.split("|"), *_NAME_TABLE_NAMES.split("|")}
-    if words and _PATH_SETTER.match(_program(words[0])) and named & tables:
-        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A aliases`, `declare -A BASH_ALIASES`
+    led = False
+    while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
+        led = led or _program(words[0]) in _PREFIX
+        words = words[1:]
+    setter = bool(words) and (_PATH_SETTER.match(_program(words[0])) or _program(words[0]) in _TABLE_SETTERS)
+    if setter and any(_TABLE_ARGUMENT.fullmatch(_unshield(a)) for a in words[1:]):
+        # `set -A commands …`, `read -Aaliases`, `declare -A BASH_ALIASES`, zsh/stat's `zstat -H commands f`
+        _STATE["hashed"][_ANY_WORD] = None
     head = _program(words[0]) if words else ""
     args = words[1:]
     if head in ("declare", "typeset", "local") and any(
-        _NAMEREF_OPTION.match(a) or (_dynamic(a) and not _unsplit_declaration(a, led)) for a in map(_unshield, args)
+        _NAMEREF_OPTION.match(a) or (_dynamic(a) and not _unsplit_declaration(a, led, segment))
+        for a in map(_unshield, args)
     ):
         # `declare -n r=BASH_CMDS`, `local -gn r`, `declare -- -n r`, `declare -$o r`, `-$(echo n)`, and
         # `builtin declare y=$v`, whose value may split into `-n` or `BASH_CMDS[x]=…`
@@ -10800,12 +10800,12 @@ def _record_array(assigning: str, items: list[str]) -> None:
         _note_word(m[1], "computed", [])
 
 
-def _after_segment(words: list[str]) -> None:
+def _after_segment(words: list[str], segment: str = "") -> None:
     """What a segment changes about the names that follow it: after ``.``, ``source`` or ``autoload`` the shell
     may hold any variable or function, so every variable is "computed" and every program may be a function
     (_STATE["sourced"]); ``hash c=…``, ``alias c=…``, ``commands[c]=…``, ``functions -c f c`` make c a program
     the gate can't read (_STATE["aliased"])."""
-    _record_hashed(words)
+    _record_hashed(words, segment)
     for w in words:
         table = _NAME_TABLES.match(w)
         if table is not None:
@@ -13251,7 +13251,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                 found = _path_word_form(words_)
             if words_ is not words:
                 _record_hashed(
-                    words_, words
+                    words_, segment
                 )  # `H=hash; $H s=/x`, `for c in hash; do $c s=/x`: as the walk filled it in
             if resolved is words and words_ is not words:
                 resolved = words_
@@ -13292,7 +13292,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             found = _links_race(words, may_race)
         if not _makes_no_link(words):
             _STATE["link_maker_ran"] = True
-        _after_segment(words)
+        _after_segment(words, segment)
         if _KB_READ is not None:
             _planted_done(depth)
         grown = len(_STATE["made_links"]) + len(_STATE["opaque_trees"])

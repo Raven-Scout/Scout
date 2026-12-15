@@ -9,7 +9,9 @@
   `functions` table, `enable -a`/bash's `enable -f` naming a builtin, and bash's namerefs (`declare -n`,
   `local -n`, or an option the shell fills in, such as `declare -$o`), which may name a table, and a
   declaration whose value the shell splits into more arguments (`builtin declare y=$v`, zsh's `typeset y=$=v`).
-  A bare `local x=$1` stays allowed. It holds when
+  A bare `local x=$1` stays allowed, but not a declaration spelled with quotes or a backslash (`ty''peset`).
+  zsh builtins that fill a whole table are refused too (zsh/stat's `zstat -H commands`, `zselect -A commands`).
+  It holds when
   `hash` or
   `enable` is filled in from a variable or a loop (`H=hash; $H …`) or given a binding in a variable (`hash $v`).
   Plain `hash`, `hash -r`, `hash NAME`, bash's `hash -d NAME`, `alias`, `alias NAME` and a bare `enable -a`

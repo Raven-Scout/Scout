@@ -234,6 +234,39 @@ ROUND_5 = [
     "emulate sh; local y=$1; ls",
     'builtin local x="$1"; ls',
 ]
+# Round 6: a declaration spelled with quotes or a backslash inside its word, and zsh builtins that fill a whole table.
+_SPLIT = 'n=commands; a=(y "${n}[x]=/bin/sh"); '
+RESPELLED_DECLARATIONS = [
+    _SPLIT + "ty''peset y=$a; x docs/a.md",
+    _SPLIT + "typ\\eset y=$a; x docs/a.md",
+    _SPLIT + '"ty"peset y=$a; x docs/a.md',
+    _SPLIT + "typese\\t y=$a; x docs/a.md",
+    _SPLIT + "de''clare y=$a; x docs/a.md",
+    "n=aliases; a=(y \"${n}[x]=sh docs/a.md\"); ty''peset y=$a; eval x",
+    _SPLIT + "typeset q=1; ty''peset y=$a; x docs/a.md",
+]
+WHOLE_TABLE_SETTERS = [
+    "ln -s /bin/sh docs/lnk; zmodload zsh/stat; zstat -L -H commands docs/lnk; link docs/a.md",
+    "ln -s /bin/sh docs/lnk; zmodload zsh/stat; stat -L -H commands docs/lnk; link docs/a.md",
+    "ln -s /bin/sh docs/lnk; zmodload -F zsh/stat b:zstat; zstat -L -H commands docs/lnk; link docs/a.md",
+    "ln -s /bin/sh docs/lnk; zmodload zsh/stat; zstat -L -Hcommands docs/lnk; link docs/a.md",
+]
+ROUND_6 = [
+    *RESPELLED_DECLARATIONS,
+    "f() { " + _SPLIT + "lo''cal y=$a; x docs/a.md; }; f",
+    "v='1 BASH_CMDS[x]=/bin/sh'; de\"\"clare y=$v; x docs/a.md",
+    *WHOLE_TABLE_SETTERS,
+    "zmodload zsh/stat; zstat -H aliases docs/a.md; ls",
+    "zmodload zsh/stat; zstat -H functions docs/a.md; ls",
+    "zmodload zsh/zselect; zselect -A commands -r 0; ls",
+    "zmodload zsh/zselect; zselect -Acommands -r 0; ls",
+    "read -Acommands < docs/a.md; ls",
+    "zparseopts -A commands a:=x; ls",
+    "zmodload zsh/system; zsystem flock -f commands docs/a.md; ls",
+    "zmodload zsh/attr; zgetattr docs/a.md user.x commands; ls",
+    "zmodload zsh/pcre; pcre_compile x; pcre_match -A commands x; ls",
+    "zmodload zsh/db/gdbm; ztie -d db/gdbm -f db.gdbm commands; ls",
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -253,6 +286,7 @@ MUST_DENY = [
     *ROUND_3,
     *ROUND_4,
     *ROUND_5,
+    *ROUND_6,
 ]
 
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
@@ -300,6 +334,11 @@ MUST_PASS = [
     'f() { local x="$1" y=$2; }; f a b; ls',
     "ls /usr/local; local q=$1",
     "echo --local; local q=$1",
+    # round 6: a plain assignment before the declaration, and zsh/stat into a variable of its own
+    "FOO=1 local x=$1; ls",
+    "zstat -L docs/a.md; ls",
+    "zmodload zsh/stat; zstat -H st docs/a.md; ls",
+    "stat docs/a.md",
 ]
 
 
@@ -386,6 +425,8 @@ REAL = [
     ("zsh", "a=; : ${functions[${a}\\]]::='sh docs/a.md'}; \\]", False),
     # round 5
     *[("zsh", command, False) for command in (*SPLIT_KEYS, *SPLIT_DECLARATIONS_ZSH)],
+    # round 6
+    *[("zsh", command, False) for command in (*RESPELLED_DECLARATIONS, *WHOLE_TABLE_SETTERS)],
     *[
         (bash, command, False)
         for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
