@@ -15,6 +15,9 @@ struct AnswerBox: View {
     static let cancelID = "answer-box-cancel"
 
     @FocusState private var focused: Bool
+    /// Off while the caller's write runs (`.disabled`); the field takes the keys back when it turns on
+    /// again, so a failed send can be fixed and sent at once.
+    @Environment(\.isEnabled) private var isEnabled
 
     init(text: Binding<String>, onSend: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
         self._text = text
@@ -49,6 +52,9 @@ struct AnswerBox: View {
                 .help("Close without sending (Escape)")
         }
         .onAppear { DispatchQueue.main.async { focused = true } }
+        .onChange(of: isEnabled) { _, enabled in
+            if enabled { focused = true }
+        }
     }
 
     private func send() {

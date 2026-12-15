@@ -142,6 +142,27 @@ struct QuestionsListModelTests {
         #expect(QuestionsListModel.passageText(bare) == "Sam chose a vendor.")
     }
 
+    @Test func theMetaTagsLeaveTheReasonOffADigestCard() throws {
+        let doc = try fixture()
+        let byId = Dictionary(uniqueKeysWithValues: doc.questions.map { ($0.id, $0) })
+        let tags = { (id: String) in
+            QuestionsListModel.metaTags(for: byId[id]!, in: doc, today: Self.today, calendar: Self.calendar)
+        }
+        #expect(tags("q-bcc10157958b") == ["Outside Scout's reach", "about #RENEW",
+                                           "asked by the 11:00 consolidation, 3 days ago"])
+        // The group heading already says "From the digest".
+        #expect(tags("q-905a114107a0") == ["about #RENEW"])
+    }
+
+    @Test func onlyAnOpenQuestionIsOpen() throws {
+        let doc = try fixture()
+        #expect(QuestionsListModel.isOpen("q-8a9c4992a411", in: doc))
+        #expect(!QuestionsListModel.isOpen("q-03a5c0c22d59", in: doc))   // snoozed
+        #expect(!QuestionsListModel.isOpen("q-4d7303e57005", in: doc))   // answered
+        #expect(!QuestionsListModel.isOpen("q-gone", in: doc))
+        #expect(!QuestionsListModel.isOpen("q-8a9c4992a411", in: nil))
+    }
+
     @Test func stamps() {
         #expect(QuestionsListModel.stamp(for: question(state: .answered)) == "ANSWERED")
         #expect(QuestionsListModel.stamp(for: question(state: .deciding)) == "SCOUT DECIDES")

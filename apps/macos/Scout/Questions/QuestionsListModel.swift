@@ -132,6 +132,21 @@ nonisolated enum QuestionsListModel {
         return reasons.first { $0.key == q.reason }?.label ?? DisplayName.humanize(q.reason)
     }
 
+    /// The open card's mono meta tags, in order: the reason (left out on a digest card, whose group heading
+    /// already says "From the digest"), "about #TAG", the asked line.
+    static func metaTags(for q: Question, in document: QuestionsDocument?, today: Date, calendar: Calendar) -> [String] {
+        var tags: [String] = []
+        if q.source != "digest" { tags.append(reasonLabel(for: q, in: document)) }
+        if let about = aboutLine(for: q) { tags.append(about) }
+        if let asked = askedLine(for: q, today: today, calendar: calendar) { tags.append(asked) }
+        return tags
+    }
+
+    /// Whether question `id` is still open in `document`: a box open on it closes when a re-read says no.
+    static func isOpen(_ id: String, in document: QuestionsDocument?) -> Bool {
+        document?.questions.contains { $0.id == id && $0.state == .open } ?? false
+    }
+
     /// The waiting card's stamp; empty for a question still open or snoozed.
     static func stamp(for q: Question) -> String {
         switch q.state {

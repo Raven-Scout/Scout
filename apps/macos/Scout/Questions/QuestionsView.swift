@@ -45,6 +45,14 @@ struct QuestionsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
+        // A re-read that no longer lists the question being answered (a run settled it, or it was answered
+        // elsewhere) closes its box and drops the draft.
+        .onChange(of: service.document) { _, document in
+            if let id = answering, !QuestionsListModel.isOpen(id, in: document) {
+                answering = nil
+                draft = ""
+            }
+        }
     }
 
     // MARK: - Header

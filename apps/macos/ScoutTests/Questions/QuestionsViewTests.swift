@@ -159,6 +159,47 @@ struct QuestionsViewTests {
         #expect(after.element(AnswerBox.fieldID) != nil)
     }
 
+    @Test func aReReadWithoutTheQuestionClosesItsBox() async throws {
+        // The second read no longer lists the question being answered: a run settled it.
+        var json = try #require(JSONSerialization.jsonObject(with: QuestionsTestData.fixtureData()) as? [String: Any])
+        let questions = try #require(json["questions"] as? [[String: Any]])
+        json["questions"] = questions.filter { ($0["id"] as? String) != Self.open }
+        let without = try JSONSerialization.data(withJSONObject: json)
+        let service = QuestionsService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                                       runner: QuestionsStubRunner([QuestionsTestData.ok(try QuestionsTestData.fixtureData()),
+                                                                    QuestionsTestData.ok(without),
+                                                                    QuestionsTestData.ok(try QuestionsTestData.fixtureData())]),
+                                       vault: Self.vault, fileEvents: NoopFS())
+        await service.refresh()
+        let writes = Writes()
+        let (window, host) = host(service, writes, answering: Self.open, draft: "Priya")
+        defer { window.contentView = nil }
+        let before = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
+        try #require(before.element(AnswerBox.fieldID) != nil)
+        await service.refresh()
+        let after = await nodes(host) { $0.element(AnswerBox.fieldID) == nil }
+        #expect(after.element(AnswerBox.fieldID) == nil, "\(after.map(\.description).joined(separator: "\n"))")
+        #expect(after.element(QuestionsListModel.cardID(Self.open)) == nil)
+        // When the question comes back (a run wrote the marker again), its box stays shut and the old
+        // draft is gone.
+        await service.refresh()
+        let back = await nodes(host) { $0.element(QuestionsListModel.answerID(Self.open)) != nil }
+        #expect(back.element(QuestionsListModel.answerID(Self.open)) != nil)
+        #expect(back.element(AnswerBox.fieldID) == nil)
+        #expect(!back.contains { $0.value == "Priya" })
+        #expect(writes.ops.isEmpty)
+    }
+
+    @Test func theCardBodyIsAButtonNamedByItsQuestion() async throws {
+        let (window, host) = host(try await fixtureService(), Writes())
+        defer { window.contentView = nil }
+        let read = await nodes(host) { $0.contains { $0.label == "Does the renewal for Priya still need a quote?" } }
+        let body = read.first { $0.label == "Does the renewal for Priya still need a quote?" }
+        #expect(body?.role == "AXButton", "\(read.map(\.description).joined(separator: "\n"))")
+        #expect(body?.value.contains("Quote requested for Priya.") == true)
+        #expect(body?.value.contains("about #RENEW") == true)
+    }
+
     @Test func undoOnAWaitingCardReopensIt() async throws {
         let writes = Writes()
         let (window, host) = host(try await fixtureService(), writes)

@@ -67,13 +67,17 @@ struct QuestionCard: View {
                     .dsFont(.headline, .serif)
                     .foregroundStyle(DS.Ink.p2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             }
             meta
         }
+        // No text selection here: a click on the body opens the question, whose page offers selection.
         .contentShape(Rectangle())
         .onTapGesture { onOpen(question.id) }
-        .accessibilityAction(named: "Open the question") { onOpen(question.id) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(QuestionsListModel.questionText(question))
+        .accessibilityValue(bodySummary)
+        .accessibilityAction { onOpen(question.id) }
         if answering {
             AnswerBox(text: $draft, onSend: onSend, onCancel: onCancel)
                 .disabled(busy)
@@ -89,10 +93,8 @@ struct QuestionCard: View {
     private var meta: some View {
         let due = QuestionsListModel.dueLabel(for: question, today: today, calendar: calendar, locale: locale)
         return FlowLayout(spacing: 8, lineSpacing: 4) {
-            tag(QuestionsListModel.reasonLabel(for: question, in: document))
-            if let about = QuestionsListModel.aboutLine(for: question) { tag("· \(about)") }
-            if let asked = QuestionsListModel.askedLine(for: question, today: today, calendar: calendar) {
-                tag("· \(asked)")
+            ForEach(Array(metaTags.enumerated()), id: \.offset) { index, text in
+                tag(index == 0 ? text : "· \(text)")
             }
             if let due {
                 // The action items' due label (`ActionItemRow.meta`).
@@ -109,6 +111,21 @@ struct QuestionCard: View {
         }
     }
 
+    /// The meta line's mono tags: reason (not on a digest card), about, asked.
+    private var metaTags: [String] {
+        QuestionsListModel.metaTags(for: question, in: document, today: today, calendar: calendar)
+    }
+
+    /// What VoiceOver reads after the question: the space, the passage and the meta line.
+    private var bodySummary: String {
+        let due = QuestionsListModel.dueLabel(for: question, today: today, calendar: calendar, locale: locale)
+        let parts: [String?] = [question.space.map { "Space \(MeetingsCatalog.spaceLabel($0))" },
+                                QuestionsListModel.passageText(question)]
+            + metaTags.map(Optional.some)
+            + [due?.text, QuestionsListModel.staleLine(for: question)]
+        return parts.compactMap { $0 }.joined(separator: ". ")
+    }
+
     /// The prototype's `.tag`: mono, 11 pt, quiet ink.
     private func tag(_ text: String) -> some View {
         Text(text)
@@ -122,7 +139,6 @@ struct QuestionCard: View {
             .foregroundStyle(DS.Ink.p1)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
     }
 
     // MARK: - Snoozed
@@ -167,7 +183,6 @@ struct QuestionCard: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(DS.Paper.sunk))
-                .textSelection(.enabled)
         }
     }
 }
