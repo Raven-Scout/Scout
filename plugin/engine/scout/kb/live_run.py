@@ -3462,7 +3462,7 @@ _STATE: dict[str, Any] = {
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
-    "words": {}, "functions": {}, "calls": 0, "literals": 0,
+    "words": {}, "sure": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "env_reader": None, "late_source": None, "locals": [],
     "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
@@ -10243,6 +10243,8 @@ _PLACES = {"HOME": "/__scout_home__", "PWD": "/__scout_pwd__"}
 _WORD_REF = re.compile(r"\$(?:\{([^{}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|(.)|$)", re.S)
 _GLOB_CHARS = re.compile(r"[*?\[]")
 _BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# What the shell may make no word, or several, of: an expansion, a pattern or a brace list (_shifted_variants).
+_EXPANDS = re.compile(r"[$`*?\[{]")
 # Programs that run the next word as a program, and the options whose value is the next word.
 # (shell_prefixes: the modifiers and launchers both gates share, and env/nohup, judged on their own besides).
 _RUNS_NEXT = _PREFIX | shell_prefixes.LAUNCHERS | {
@@ -11463,6 +11465,12 @@ def _record_command_words(words: list[str], array: bool, certain: bool = True) -
                 _note_word(name, "computed", [])
 
 
+def _assigned_names(words: list[str]) -> list[str]:
+    """The names a segment that only assigns gives values to (``X=5 Y=6``), else none."""
+    found = [_ASSIGN_ANY.match(w) for w in words]
+    return [m[1] for m in found if m is not None] if all(found) else []
+
+
 def _record_array(assigning: str, items: list[str]) -> None:
     """``NAME=(items)`` (the segment ``assigning`` ends ``NAME=``, and ``items`` are the array's words): NAME is
     those words as a command word (``"${cmd[@]}"``, zsh's ``$cmd``) when each is plain, else "computed"."""
@@ -11645,6 +11653,31 @@ def _command_word_variants(
         unknown = [*words[:head], _UNKNOWN_READER, *words[head + 1 :]]
         return [(words, literal), (unknown, [*literal[:head], _UNKNOWN_READER, *literal[head + 1 :]])]
     return [(words, literal)]
+
+
+def _shifted_variants(
+    variants: list[tuple[list[str], list[str]]], segment: str = "", depth: int = 1
+) -> str | list[tuple[list[str], list[str]]]:
+    """``variants`` (:func:`_command_word_variants`) once more for each other way the shell may read the words between
+    a runner and its program (``X=; nice -n $X 5 cat n`` runs cat: :mod:`scout.kb.runner_words`), their command words
+    filled in; or the form the first that can't be is denied as. ``segment``: the text they come from, for its quotes;
+    a variable set for sure is so only to the command's own walk (``depth`` 0), not to a child shell."""
+    if not any(_EXPANDS.search(w) or not w for _words, literal in variants for w in literal):
+        return []
+    from scout.kb import runner_words
+
+    quoted = runner_words.whole_quoted(segment)
+    out: list[tuple[list[str], list[str]]] = []
+    for words, literal in variants:
+        found = runner_words.readings(words, literal, quoted=quoted, sure={} if depth else _STATE["sure"])
+        for words_, literal_ in found or []:
+            filled = _command_word_variants(words_, literal_)
+            if isinstance(filled, str):
+                return filled
+            out += filled
+        if found is None or len(out) > MAX_CHECKED_PATHS:
+            return denied_word("too_many")
+    return out
 
 
 def _brace_end(masked: str, opening: int) -> int | None:
@@ -13171,6 +13204,10 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         variants = _command_word_variants(rest, rest)
         if isinstance(variants, str):
             return variants
+        shifted = _shifted_variants(variants)
+        if isinstance(shifted, str):
+            return shifted
+        variants += shifted
         gh_config = _env_gh_config(args, rest)
         return _merge([_words_escape(words, depth, gh_config) for words, _ in variants])
     if name == "unset":
@@ -13338,6 +13375,7 @@ def run_escape(
         _STATE.update(
             paren_words=set(),
             words={},
+            sure={},
             functions={},
             calls=0,
             literals=0,
@@ -13933,11 +13971,17 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         skip = pattern or arith or arith_depth > 0 or test or items or _STATE["literals"] > 0
         variants = [(words, word_literals)] if skip else _command_word_variants(words, word_literals)
         if not isinstance(variants, str):  # the read checks keep the words as before where none was filled in
+            # What a runner in it runs, however the shell reads the runner's own words (`nice -n $X 5 cat n`).
+            shifted = [] if skip else _shifted_variants(variants, segment, depth)
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
+            if isinstance(shifted, str):
+                variants, shifted = shifted, []
             # Judged with its command words filled in (`=env`, `$E`): which word is the program depends on the locale,
             # on a rewrite, or on env (rounds 20 and 21 of #1036).
-            if not skip and any(_foreign_assignment(w) or _unplaced_program(w) for w, _lit in variants):
+            elif not skip and any(_foreign_assignment(w) or _unplaced_program(w) for w, _lit in (*variants, *shifted)):
                 _STATE["unparsed"] = True
+        else:
+            shifted = []
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         certain = (
             op in ("", ";", "\n", ")")
@@ -13948,9 +13992,20 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             and _STATE["body_depths"][-1] == depth
         )
         _record_command_words(words, array, certain)
+        if (
+            depth == 0
+            and op in ("", ";", "\n")
+            and next_op not in ("|", "|&", "&")
+            and paren_depth <= 0
+            and compound == 0
+            and brace_depth == 0
+            and inside is None
+        ):  # `X=5` as a command that surely runs, in this shell: $X is no missing word after it (_shifted_variants)
+            _STATE["sure"].update((name, _STATE["words"].get(name)) for name in _assigned_names(words))
         found = variants if isinstance(variants, str) else None
         resolved = words
-        for words_, literal_ in [] if isinstance(variants, str) else variants:
+        as_written = 0 if isinstance(variants, str) else len(variants)
+        for n_, (words_, literal_) in enumerate([] if isinstance(variants, str) else [*variants, *shifted]):
             if _KB_READ is not None:
                 _record_listed_reads(words_, fed)
             _STATE["no_program"] = skip  # its first word names no program: no UNMODELLED operands (_kb_read)
@@ -13961,7 +14016,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
                 found = _path_word_form(words_)
-            if resolved is words and words_ is not words:
+            if resolved is words and words_ is not words and n_ < as_written:
                 resolved = words_
             if found is not None:
                 break
@@ -13971,7 +14026,11 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             if isinstance(inner, str):
                 found = inner
                 break
-            for words_, literal_ in inner:
+            wider = _shifted_variants(inner, segment, depth)
+            if isinstance(wider, str):
+                found = wider
+                break
+            for words_, literal_ in [*inner, *wider]:
                 literal_ = literal_words[j:] if literal_ == word_literals[j:] else literal_
                 found = _segment_escape(
                     words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op,
@@ -13987,7 +14046,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         others = [(c, o) for c, o, w in maybe if w is None and (c, o) != (cwd, oldpwd)]
         if found is None and not isinstance(variants, str):
             for other_cwd, other_old in others:
-                for words_, literal_ in variants:
+                for words_, literal_ in [*variants, *shifted]:
                     found = _segment_escape(
                         words_, literal_, segment, targets, literal_reads, strings, fed, other_cwd, other_old, depth,
                         next_op, procsubs=scripts, inputs=inputs,
@@ -14007,6 +14066,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _planted_done(depth)
         grown = len(_STATE["made_links"]) + len(_STATE["opaque_trees"])
         _record_made_links(resolved, cwd, word_literals if resolved is words else None)
+        for words_, _literal in shifted:
+            _record_made_links(words_, cwd)
         if piped_at is not None and len(_STATE["made_links"]) + len(_STATE["opaque_trees"]) > grown:
             # A link or extract in a later member of a pipeline may run before a write in an earlier one; one in
             # its first member, or a pipeline after it (`tar -C q 2>&1 | tail`), runs in the text's order.
@@ -14015,13 +14076,20 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             return "env"
         results.append((here, found))
         if _KB_READ is not None:
-            _STATE["links"].extend(_link_targets(words, cwd))
-            change = _changes_folders(words)
-            if change and _STATE["fs_changed"] != "vault-copy":
-                _STATE["fs_changed"] = change
+            for words_ in [words, *(w for w, _literal in shifted)]:
+                _STATE["links"].extend(_link_targets(words_, cwd))
+                change = _changes_folders(words_)
+                if change and _STATE["fs_changed"] != "vault-copy":
+                    _STATE["fs_changed"] = change
         previous = segment if resolved is words else _resolved_text(segment, words, resolved)
         if resolved is not words:  # for the gate's text check too (raw_read), in the folder it runs in
             RESOLVED.append(f"cd {shlex.quote(cwd)} && {previous}" if cwd else previous)
+        if shifted:
+            from scout.kb import runner_words
+
+            for text in dict.fromkeys(runner_words.as_text(w, lit) for w, lit in shifted):
+                for where_ in dict.fromkeys([cwd, *(c for c, _o in others)]):
+                    RESOLVED.append(f"cd {shlex.quote(where_)} && {text}" if where_ else text)
         assigned = [w.split("=", 1)[0] for w in words if re.fullmatch(r"[A-Za-z_]\w*=.*", w)]
         lead = [w for w in words if not re.fullmatch(r"[A-Za-z_]\w*=.*", w)][:1]
         sets_code = any(_LOADS_CODE.fullmatch(n) for n in assigned)  # `PYTHONPATH=x`: the environment Python reads
@@ -14036,7 +14104,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             RESOLVED.extend(f"cd {shlex.quote(c)} && {previous}" if c else previous for c, _o in others)
         if _FOLDER is not None:
             for where_ in dict.fromkeys([cwd, *(c for c, _o in others)]):
-                _record_removed(words, where_)  # wherever it may run: what it may remove may be gone
+                for words_ in [words, *(w for w, _literal in shifted)]:
+                    _record_removed(words_, where_)  # wherever it may run: what it may remove may be gone
             # A folder counts as made only where the segment surely runs, and before what follows: not in a
             # substitution, a subshell, a branch or loop, a function body, a pipeline, nor after `&&`/`||`.
             if (
