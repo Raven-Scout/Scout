@@ -118,6 +118,30 @@ struct QuestionsListModelTests {
         #expect(QuestionsListModel.reasonLabel(for: byId["q-905a114107a0"]!, in: doc) == "From the digest")
     }
 
+    @Test func linksAndTagsReadAsText() {
+        #expect(QuestionsListModel.displayText("Does the renewal for [[Priya]] still need a quote?")
+                == "Does the renewal for Priya still need a quote?")
+        #expect(QuestionsListModel.displayText("Ask [[people/sam|Sam]] about [[work/projects/client-renewals.md]]")
+                == "Ask Sam about client-renewals")
+        #expect(QuestionsListModel.displayText("Renewal letter for [#RENEW]") == "Renewal letter for #RENEW")
+        #expect(QuestionsListModel.displayText("Did you pay [#TAXDUE] for [[Alex]]?") == "Did you pay #TAXDUE for Alex?")
+        // Not a tag: lowercase, or a footnote-like bracket, stays as written.
+        #expect(QuestionsListModel.displayText("Is [#x] or [1] a tag?") == "Is [#x] or [1] a tag?")
+        #expect(QuestionsListModel.displayText("Plain question?") == "Plain question?")
+    }
+
+    @Test func aCardsQuestionAndPassageAreCleaned() {
+        let q = Question(id: "q-1", source: "marker", kind: "gap", reason: "head-only",
+                         question: "Does the renewal for [[Priya]] still need a quote?", file: "f.md", line: 1,
+                         heading: nil, passage: "Renewal letter for [#RENEW]", space: "work", about: "RENEW",
+                         due: nil, askedAt: nil, askedBy: nil, stale: false, state: .open, snoozedUntil: nil,
+                         answer: nil)
+        #expect(QuestionsListModel.questionText(q) == "Does the renewal for Priya still need a quote?")
+        #expect(QuestionsListModel.passageText(q) == "Renewal letter for #RENEW")
+        let bare = question()
+        #expect(QuestionsListModel.passageText(bare) == "Sam chose a vendor.")
+    }
+
     @Test func stamps() {
         #expect(QuestionsListModel.stamp(for: question(state: .answered)) == "ANSWERED")
         #expect(QuestionsListModel.stamp(for: question(state: .deciding)) == "SCOUT DECIDES")

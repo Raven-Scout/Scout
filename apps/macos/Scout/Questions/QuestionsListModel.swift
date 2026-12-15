@@ -102,6 +102,28 @@ nonisolated enum QuestionsListModel {
         ActionItemSpaces.ordered(Set(document.questions.compactMap(\.space)))
     }
 
+    // MARK: - Text without markup
+
+    /// A question or passage as words: a wikilink reads as its alias or its note's name
+    /// (`PlainText.strippingInlineMarkdown`, as card titles elsewhere), an action item tag `[#RENEW]` as
+    /// "#RENEW" (the app's tag grammar, `TopicsFileParser.tagPattern`).
+    static func displayText(_ raw: String) -> String {
+        let tagged = tagRe.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw),
+                                                    withTemplate: "#$1")
+        return PlainText.strippingInlineMarkdown(tagged)
+    }
+
+    private static let tagRe = try! NSRegularExpression(pattern: TopicsFileParser.tagPattern)
+
+    /// The question as a card shows it.
+    static func questionText(_ q: Question) -> String { displayText(q.question) }
+
+    /// The passage as a card shows it; nil when there is none.
+    static func passageText(_ q: Question) -> String? {
+        guard let passage = q.passage, !passage.isEmpty else { return nil }
+        return displayText(passage)
+    }
+
     // MARK: - Card words
 
     /// "Records disagree", from the engine's table; a reason it doesn't list reads as its key, humanized.

@@ -271,7 +271,7 @@ final class QuestionsWriter {
         let paths = commitPaths(reported: reported, moved: moved)
         let ignored = reported.filter { !candidatePaths.contains($0) }
         if !ignored.isEmpty {
-            log.error("questions \(op.verb, privacy: .public) reported \(ignored.count, privacy: .public) path(s) outside the answers inbox and the question state; not committed: \(ignored.joined(separator: ", "), privacy: .private)")
+            log.error("questions \(op.verb, privacy: .public) reported \(PlainText.count(ignored.count, "path"), privacy: .public) outside the answers inbox and the question state; not committed: \(ignored.joined(separator: ", "), privacy: .private)")
         }
         var commitFailed: String?
         if !paths.isEmpty {

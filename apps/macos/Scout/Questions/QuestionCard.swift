@@ -62,7 +62,7 @@ struct QuestionCard: View {
                 questionText(size: .title)
                 if let space = question.space { SpaceChip(space: space) }
             }
-            if let passage = question.passage, !passage.isEmpty {
+            if let passage = QuestionsListModel.passageText(question) {
                 Text(passage)
                     .dsFont(.headline, .serif)
                     .foregroundStyle(DS.Ink.p2)
@@ -117,7 +117,7 @@ struct QuestionCard: View {
     }
 
     private func questionText(size: DS.TextStyle) -> some View {
-        Text(question.question)
+        Text(QuestionsListModel.questionText(question))
             .dsFont(size, .serif, weight: .medium)
             .foregroundStyle(DS.Ink.p1)
             .fixedSize(horizontal: false, vertical: true)

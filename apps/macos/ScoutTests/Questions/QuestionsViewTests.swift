@@ -89,6 +89,11 @@ struct QuestionsViewTests {
         }
         #expect(read.shows("Who owns the renewal thread now: Priya or Sam?"))
         #expect(read.shows("asked by the 11:00 consolidation, 2 days ago"))
+        // Links and tags read as text, never as markup.
+        #expect(read.shows("Does the renewal for Priya still need a quote?"))
+        #expect(read.shows("Renewal letter for #RENEW"))
+        #expect(!read.shows("[[Priya]]"))
+        #expect(!read.shows("[#RENEW]"))
         #expect(read.shows("by Fri"))
         #expect(read.shows("open for a week"))
         #expect(read.shows("about #RENEW"))
