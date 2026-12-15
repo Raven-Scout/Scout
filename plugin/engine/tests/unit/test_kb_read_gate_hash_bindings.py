@@ -267,6 +267,50 @@ ROUND_6 = [
     "zmodload zsh/pcre; pcre_compile x; pcre_match -A commands x; ls",
     "zmodload zsh/db/gdbm; ztie -d db/gdbm -f db.gdbm commands; ls",
 ]
+# Round 7: zsh's `disable -r`, which takes the reserved word away so the bare declaration splits, and the declarations
+# besides declare, typeset and local.
+DISABLED_WORDS = [
+    _SPLIT + "disable -r typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "builtin disable -r typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "dis''able -r typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "\\disable -r typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "D=dis; ${D}able -r typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "$(echo disable) -r typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "o=-r; disable $o typeset; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "disable -rm 'type*'; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "disable {-r,typeset}; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "eval 'disable -r typeset'; eval 'typeset y=$a'; x docs/a.md",
+    _SPLIT + "disable -r export; eval 'export y=$a'; x docs/a.md",
+    'zsh -fc \'n=commands; a=(y "${n}[x]=/bin/sh"); disable -r typeset; eval "typeset y=\\$a"; x docs/a.md\'',
+]
+SPLIT_EXPORTS = [
+    _SPLIT + "ex''port y=$a; x docs/a.md",
+    _SPLIT + "builtin export y=$a; x docs/a.md",
+    _SPLIT + "\\export y=$a; x docs/a.md",
+    _SPLIT + '"export" y=$a; x docs/a.md',
+    _SPLIT + "E=export; $E y=$a; x docs/a.md",
+    _SPLIT + "export $a; x docs/a.md",
+]
+# zsh binds nothing through these: a precaution.
+OTHER_DECLARATIONS = [
+    _SPLIT + "read''only y=$a; x docs/a.md",
+    _SPLIT + "builtin readonly y=$a; x docs/a.md",
+    _SPLIT + "integ''er y=$a; x docs/a.md",
+    _SPLIT + "builtin integer y=$a; x docs/a.md",
+    _SPLIT + "flo''at y=$a; x docs/a.md",
+    _SPLIT + "builtin float y=$a; x docs/a.md",
+]
+ROUND_7 = [
+    *DISABLED_WORDS,
+    *SPLIT_EXPORTS,
+    *OTHER_DECLARATIONS,
+    _SPLIT + "disable -r typeset\ntypeset y=$a; x docs/a.md",
+    _SPLIT + "disable -r local; f() { eval 'local y=$a'; x docs/a.md; }; f",
+    "disable typeset; ls",
+    # no bash 4 or later here to run these in: refused in case bash splits the value then
+    "enable -n local; local y=$v",
+    "enable -n -- export; export y=$v",
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -287,8 +331,22 @@ MUST_DENY = [
     *ROUND_4,
     *ROUND_5,
     *ROUND_6,
+    *ROUND_7,
 ]
 
+# A bare declaration, which zsh reads as a reserved word: the value stays one word and binds nothing.
+UNSPLIT_DECLARATIONS = [
+    *[_SPLIT + f"{w} y=$a; x docs/a.md" for w in ("declare", "typeset", "local", "export", "readonly")],
+    _SPLIT + "FOO=1 typeset y=$a; x docs/a.md",
+    _SPLIT + "FOO=1 export y=$a; x docs/a.md",
+    _SPLIT + "typeset -g y=$a; x docs/a.md",
+    _SPLIT + "f() { local -x y=$a; x docs/a.md; }; f",
+    _SPLIT + "if false; then :; else typeset y=$a; fi; x docs/a.md",
+    _SPLIT + "f() { case b in (a) :;; (b) local y=$a;; esac; x docs/a.md; }; f",
+    _SPLIT + "f() { case b in a) :;; b) local y=$a;; esac; x docs/a.md; }; f",
+]
+# These two bind nothing either, but the PATH check refuses a bare word after their arithmetic, as it did before.
+UNSPLIT_NUMBERS = [_SPLIT + "integer y=$a; x docs/a.md", _SPLIT + "float y=$a; x docs/a.md"]
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
 MUST_PASS = [
     "hash",
@@ -339,6 +397,22 @@ MUST_PASS = [
     "zstat -L docs/a.md; ls",
     "zmodload zsh/stat; zstat -H st docs/a.md; ls",
     "stat docs/a.md",
+    # round 7: the bare declarations, `local` after `;;` and `else`, and a builtin turned off by its plain name
+    *UNSPLIT_DECLARATIONS,
+    "export FOO=$HOME; ls",
+    'export FOO=$(pwd) BAR="$HOME"; ls',
+    "export FOO; ls",
+    "export -n FOO; ls",
+    "export -p",
+    "integer n=$v",
+    "float n=$v",
+    "if true; then :; else local x=$1; fi; ls",
+    "case $1 in a) local x=$1;; esac; ls",
+    "case $1 in a) :;; b) local x=$1;; *) local y=$2;; esac; ls",
+    "disable; ls",
+    "disable log; ls",
+    "disable log 2>/dev/null; ls",
+    "echo disable -r typeset",
 ]
 
 
@@ -427,6 +501,8 @@ REAL = [
     *[("zsh", command, False) for command in (*SPLIT_KEYS, *SPLIT_DECLARATIONS_ZSH)],
     # round 6
     *[("zsh", command, False) for command in (*RESPELLED_DECLARATIONS, *WHOLE_TABLE_SETTERS)],
+    # round 7
+    *[("zsh", command, False) for command in (*DISABLED_WORDS, *SPLIT_EXPORTS)],
     *[
         (bash, command, False)
         for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
@@ -460,3 +536,12 @@ def test_each_binding_runs_the_file_in_the_real_shell(vault: Path, shell: str, c
     subprocess.run(argv, cwd=vault, env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=30, check=False)
     assert (vault / "RAN").exists()
     assert command in MUST_DENY
+
+
+@pytest.mark.parametrize("command", [*UNSPLIT_DECLARATIONS, *UNSPLIT_NUMBERS])
+def test_a_bare_declaration_binds_nothing_in_the_real_shell(vault: Path, command: str) -> None:
+    if shutil.which("zsh") is None:
+        pytest.skip("needs zsh")
+    env = {"PATH": "/usr/bin:/bin"}
+    subprocess.run(["zsh", "-f", "-c", command], cwd=vault, env=env, capture_output=True, timeout=30, check=False)
+    assert not (vault / "RAN").exists()

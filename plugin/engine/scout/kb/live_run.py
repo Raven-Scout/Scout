@@ -5695,7 +5695,7 @@ _TABLE_EXPANSION = re.compile(
 )
 # bash's `declare -n`/`typeset -n`/`local -n`, alone or among other flags (`-gn`, `-An`): a nameref, a second name
 # for any variable, such as a table (`declare -n r=BASH_CMDS; r[x]=/bin/sh`, `declare -n r; r=BASH_CMDS`). A run
-# never needs one.
+# never needs one. `export -n` is none: it unexports.
 _NAMEREF_OPTION = re.compile(r"[-+][A-Za-z]*n")
 # An argument to those whose name is plain: `local x=$1` may fill in its value, which never makes an option, as long
 # as the shell takes it for an assignment (_unsplit_declaration).
@@ -7183,7 +7183,7 @@ def _written_command_word(segment: str) -> str | None:
 
 
 def _unsplit_declaration(arg: str, led: bool, segment: str) -> bool:
-    """Whether an argument the shell fills in, given to ``declare``, ``typeset`` or ``local``, stays one word: a
+    """Whether an argument the shell fills in, given to a declaration (:data:`_DECLARERS`), stays one word: a
     plain ``NAME=…`` to the bare declaration (``local x=$1``), which bash and zsh read as an assignment. Not after
     ``builtin``, ``command`` or any other lead-in (``led``), nor where the segment's text spells the declaration any
     other way (``'declare'``, ``ty''peset``, ``\\local``, ``$D``), nor split by zsh's ``$=``/``${=`` or its
@@ -7193,7 +7193,7 @@ def _unsplit_declaration(arg: str, led: bool, segment: str) -> bool:
         return False
     if _WORD_SPLITTING.search(_STATE["command"].lower().replace("_", "")):
         return False
-    return _written_command_word(segment) in ("declare", "typeset", "local")
+    return _written_command_word(segment) in _DECLARERS
 
 
 def _record_hashed(words: list[str], segment: str = "") -> None:
@@ -7202,7 +7202,8 @@ def _record_hashed(words: list[str], segment: str = "") -> None:
     out. Aliases (``alias s=sqlite3``, zsh's ``alias -g``/``-s`` and its ``aliases``, ``galiases`` and ``saliases``
     tables, bash's BASH_ALIASES), zsh's ``functions`` table and ``enable -a``/bash's ``enable -f`` naming a builtin
     (aliases turned back on, builtins loaded from a file) are noted under :data:`_REBOUND`: they bind no command word
-    the PATH check reads, but run_escape refuses them too. ``segment``: the segment's text, as written."""
+    the PATH check reads, but run_escape refuses them too. So are zsh's ``disable -r`` and bash's ``enable -n local``,
+    after which the shell splits a bare declaration's value. ``segment``: the segment's text, as written."""
 
     def place(value: str) -> str | None:
         value = _unshield(value)
@@ -7233,13 +7234,17 @@ def _record_hashed(words: list[str], segment: str = "") -> None:
         _STATE["hashed"][_ANY_WORD] = None
     head = _program(words[0]) if words else ""
     args = words[1:]
-    if head in ("declare", "typeset", "local") and any(
-        _NAMEREF_OPTION.match(a) or (_dynamic(a) and not _unsplit_declaration(a, led, segment))
+    if head in _DECLARERS and any(
+        (head != "export" and _NAMEREF_OPTION.match(a)) or (_dynamic(a) and not _unsplit_declaration(a, led, segment))
         for a in map(_unshield, args)
     ):
         # `declare -n r=BASH_CMDS`, `local -gn r`, `declare -- -n r`, `declare -$o r`, `-$(echo n)`, and
         # `builtin declare y=$v`, whose value may split into `-n` or `BASH_CMDS[x]=…`
         _STATE["hashed"][_ANY_WORD] = None
+    if head == "disable" and any(not re.fullmatch(r"\w+", a) or a in _DECLARERS for a in map(_unshield, args)):
+        # `disable -r typeset`, `disable -rm 'type*'`, `disable {-r,typeset}`: a reserved word may be gone, so the
+        # text is no longer read as the gate reads it. `disable log`, a builtin by its plain name, is left alone.
+        _STATE["hashed"][_REBOUND] = None
     if head not in ("hash", "enable", "alias"):
         return
     options = [_unshield(a) for a in args if re.match(r"[-+][^-]", _unshield(a))]
@@ -7251,6 +7256,8 @@ def _record_hashed(words: list[str], segment: str = "") -> None:
     if head == "enable":
         if operands and (any(_dynamic(a) for a in args) or re.search("[af]", "".join(options))):
             _STATE["hashed"][_REBOUND] = None  # `enable -a s`, `enable -f ./x.so s`; bare `enable -a` lists
+        if "n" in "".join(options) and any(a in _DECLARERS for a in operands):
+            _STATE["hashed"][_REBOUND] = None  # bash's `enable -n local`: no assignment builtin any more
         return
     for k, a in enumerate(args):
         m = _ASSIGN_ANY.match(a)

@@ -9,7 +9,9 @@
   `functions` table, `enable -a`/bash's `enable -f` naming a builtin, and bash's namerefs (`declare -n`,
   `local -n`, or an option the shell fills in, such as `declare -$o`), which may name a table, and a
   declaration whose value the shell splits into more arguments (`builtin declare y=$v`, zsh's `typeset y=$=v`).
-  A bare `local x=$1` stays allowed, but not a declaration spelled with quotes or a backslash (`ty''peset`).
+  A bare `local x=$1` or `export FOO=$HOME` stays allowed, but not a declaration spelled with quotes or a
+  backslash (`ty''peset`, `ex''port`), nor zsh's `disable -r` or bash's `enable -n local`, after which the shell
+  may split the bare one too.
   zsh builtins that fill a whole table are refused too (zsh/stat's `zstat -H commands`, `zselect -A commands`).
   It holds when
   `hash` or
