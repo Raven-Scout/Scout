@@ -686,7 +686,9 @@ def find_exec(args: list[str]) -> OtherReads | None:
         if args[i] not in _FIND_EXEC:
             i += 1
             continue
-        end = next((j for j in range(i + 1, len(args)) if _plain(args[j]) in (";", "\\;", "+")), len(args))
+        end = i + 1
+        while end < len(args) and args[end] != ";" and not (args[end] == "+" and _plain(args[end - 1]) == "{}"):
+            end += 1
         command = args[i + 1 : end]
         name = _plain(command[0]).rsplit("/", 1)[-1].lower() if command else ""
         run = raw_read._strip(command).words  # past `env`, `timeout 5`, `xargs`, `nice`…

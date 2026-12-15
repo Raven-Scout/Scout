@@ -600,7 +600,7 @@ def _find_roots(args: list[str], bfs: bool) -> list[str]:
         if a in _FIND_EXEC:  # the command runs up to `;`, or a `+` right after `{}`
             while (
                 i < len(args)
-                and args[i].strip("\"'\\") != ";"
+                and args[i] != ";"  # a quoted `'\\;'` is the command's own argument
                 and not (args[i].strip("\"'") == "+" and args[i - 1].strip("\"'") == "{}")
             ):
                 i += 1
@@ -994,7 +994,7 @@ def _fd_without_exec(args: list[str]) -> tuple[list[str], bool]:
     runs = skipping = False
     for a in args:
         if skipping:
-            skipping = a not in (";", "\\;")
+            skipping = a != ";"  # a quoted `'\\;'` is the command's own argument
         elif _fd_exec_starts(a):
             runs = skipping = True
         else:

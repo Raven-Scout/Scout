@@ -119,10 +119,54 @@ UNPLACED = [
     "find docs -exec =rg(N) --pre bash x docs \\;",
     "find docs -exec nice =rg(N) --pre bash x docs \\;",
     "find docs -exec nice -n gone(N) 5 rg --pre bash x docs \\;",
+    # zsh's `~r` is the path in `r`
+    "r=/opt/homebrew/bin/rg; ~r --pre bash x docs",
+    "r=/opt/homebrew/bin/rg; nice ~r --pre bash x docs",
+    # round 23: a quoted `\\;` ends no clause; the shell builds find's or fd's action, or hides a program's code option
+    "find docs -name a.md -exec env -u '\\;' env a.b=1 rg --pre bash x docs \\;",
+    "find docs -ok(N) rg --pre bash x docs \\;",
+    "find docs -exec(N) rg --pre bash x docs \\;",
+    "find docs -exec(:s/z/z/) rg --pre bash x docs \\;",
+    "find docs -exe(c|d) rg --pre bash x docs \\;",
+    "touch x; find docs x(:s/x/-ok/) rg --pre bash x docs \\;",
+    "find docs -name gone(N) -newer -exec rg --pre bash x docs \\;",
+    "find docs -name a.md {-exec,rg} --pre bash x docs \\;",
+    "touch ./-exec; find docs -exe? rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -e* rg --pre bash x docs \\;",
+    "E=-exec; find docs -name a.md $E env env a.b=1 rg --pre bash x docs \\;",
+    "find docs ${X:--exec} rg --pre bash x docs \\;",
+    "find docs -exec sh gone(N) -c 'rg --pre bash x docs' \\;",
+    "fd x docs -x(N) rg --pre bash x docs",
+    "fd x docs {-x,rg} --pre bash x docs",
+    "fd x docs {-xrg,--pre=bash} x docs",
+    "sh gone(N) -c 'rg --pre bash x docs'",
+    "bash -e gone(N) -c 'rg --pre bash x docs'",
+    "touch x; sh x(:s/x/-c/) 'rg --pre bash x docs'",
+    "sh {-c,'rg --pre bash x docs'}",
+    "sh -e{c,x} 'rg --pre bash x docs'",
+    "touch ./-c; sh -[c] 'rg --pre bash x docs'",
+    "python3 gone(N) -c \"import os; os.system('rg --pre bash x docs')\"",
+    "perl gone(N) -e 'system(\"rg --pre bash x docs\")'",
+    "E=-e; perl $E 'system(\"rg --pre bash x docs\")'",
+    "node gone(N) -e 'x'",
+    "awk gone(N) 'BEGIN{system(\"rg --pre bash x docs\")}'",
+    "sed gone(N) -n '1e rg --pre bash x docs' docs/a.md",
+    "sed -n p x(:s/x/-e/) '1e rg --pre bash x docs' docs/a.md",
+    "make gone(N) --eval='x:;rg --pre bash x docs'",
 ]
 
 MUST_DENY = [
     *UNPLACED,
+    # review round 23: the terminators find, bfs and fd each read, and fd's action inside a word
+    "find docs -name a.md -exec rg '\\;' --pre bash x docs \\;",
+    'find docs -name a.md -exec rg "\\;" --pre bash x docs \\;',
+    "find docs -name a.md -exec rg \\\\; --pre bash x docs \\;",
+    "find docs -exec rg ';x' --pre bash x docs \\;",
+    "fd x docs -x rg '\\;' --pre bash x docs",
+    "fd x docs -x rg ';x' --pre bash x docs",
+    "fd x docs -Hx rg --pre bash x docs",
+    "fd x docs -xrg --pre bash x docs",
+    "fd x docs --exec=rg --pre bash x docs",
     # ripgrep's preprocessor: a shell, an interpreter, a runner, or a value the gate can't name
     "rg --pre bash x docs",
     "rg --pre=bash x docs",
@@ -1038,6 +1082,29 @@ MUST_PASS = [
     "nice ls docs/*(/)",
     "env X=1 ls docs/*(N)",
     "timeout 5 ls docs/*.md(N)",
+    "ls ~root",
+    # review round 23: quoted, after the operand that ends the options, or where a starting point goes
+    "find docs -name '*' -exec ls {} \\;",
+    'find docs -name "*-exec*"',
+    'D=docs; find "$D" -name x -exec ls {} \\;',
+    "for d in docs notes; do find $d -name x -exec ls {} \\; ; done",
+    "find {docs,notes} -name x",
+    'find docs -name "${X}.md"',
+    "find docs \\( -name a -o -name b \\) -print",
+    "find docs(/) -name a.md",
+    "find docs -name x -exec sh -c 'ls \"$1\"' _ {} \\;",
+    "sed -n p docs/*(N)",
+    "sed -n 's/a/b/p' docs/*.md(N)",
+    "awk '{print}' docs/*(N)",
+    "awk -F: '{print}' docs/*(N)",
+    "python3 x.py docs/*(N)",
+    "python3 -u x.py docs/*(N)",
+    "F=x.py; python3 $F a",
+    'sh -c "echo {a,b}"',
+    'python3 -c "print({1,2})"',
+    "fd -ex . docs",
+    "fd x docs -x ls {}",
+    "fd x docs -xls",
     # review round 18: a subscript of digits, `,` and `-` is no arithmetic that runs anything
     "ls docs/a.md(om[1])",
     "ls docs/a.md([1,3])",
@@ -1409,3 +1476,16 @@ def test_a_word_env_sets_is_no_program(vault: Path, world: World, command: str) 
 )
 def test_a_non_ascii_name_before_an_equals_sign_is_locale_dependent(words: list[str], foreign: bool) -> None:
     assert live_run._foreign_assignment(words) is foreign
+
+
+def test_a_quoted_terminator_ends_no_find_or_fd_command() -> None:
+    """The tokenizer gives an escaped ``\\;`` as ``;`` and a quoted ``'\\;'`` as ``\\;``, which find, bfs and fd hand
+    to the command they run; find's ``+`` ends one only after ``{}`` (the follow-up of #1036)."""
+    from scout.kb import network_reads, raw_read
+
+    assert raw_read._fd_without_exec(["x", "-x", "true", "\\;", "-d", "1", ";", "docs"]) == (["x", "docs"], True)
+    for word in ("\\;", "+"):
+        assert live_run._runs_on_found("find", ["docs", "-exec", "cp", "-RL", word, "{}", "d", ";"])
+        sent = network_reads.find_exec(["docs", "-exec", "env", "-u", word, "curl", "-T", "{}", "h", ";"])
+        assert sent is not None and "curl" in sent.programs[0]
+    assert network_reads.find_exec(["docs", "-exec", "echo", "{}", "+", "curl"]) is None

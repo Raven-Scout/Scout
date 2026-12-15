@@ -1848,8 +1848,8 @@ def _unplaced_program(words: list[str]) -> bool:
     closed."""
     rewritten = _STATE["paren_words"]
     for i in _command_word_indexes(words):
-        if words[i] in rewritten:
-            return True
+        if words[i] in rewritten or re.fullmatch(r"~\w+", words[i]):
+            return True  # zsh's `~r` is the path in `r` (`r=/bin/rg; ~r …`); as a home folder it is no program
         name = _runner_name(words[i])
         past = _runner_end(words, i) if name in _RUNS_NEXT else None
         if past is None:
@@ -1869,6 +1869,77 @@ def _unplaced_program(words: list[str]) -> bool:
                 return True
             if not assigns:
                 break
+    return False
+
+
+# The last letters of the options of a program that runs code whose value may be the next word (`sed -ne`, `awk -F`),
+# for those whose operands a run often globs. Any other's option may take one.
+_CODE_VALUES = {"sed": "efils", "awk": "fFveilE", "python": "cmWXQ"}
+# What a rewritten word holds of a qualifier that may make it any text: a modifier (`(:s/x/-c/)`) or `(P:-c:)`.
+_REWRITES_TEXT = re.compile(r"[:P]")
+
+
+def _built_option(words: list[str], literal: list[str]) -> bool:
+    """Whether the shell may build, or a glob group or qualifier move, an option that gives a command's program
+    another one to run, which the gate's readers then don't see (review of #1036, round 23): an action of ``find``
+    or ``fd`` (``find docs {-exec,rg} …``, ``-exec(N)``, ``E=-exec; find docs $E …``), or the code of a shell, an
+    interpreter, ``awk``, ``sed`` or ``make`` (``sh gone(N) -c '…'``, ``sh {-c,'…'}``). ``literal`` is ``words``
+    with what quotes keep literal shielded. Such a command fails closed; a rewritten word where a starting point of
+    find's goes (``find docs/*(/) …``), or after the operand that ends the options (``sed -n p docs/*(N)``), is
+    none."""
+    rewritten = _STATE["paren_words"]
+    for i in _command_word_indexes(words):
+        name = _runner_name(words[i])
+        args = list(zip(words[i + 1 :], literal[i + 1 :], strict=True))
+        if name in _FIND_NAMES or name in _FD_NAMES:
+            start = True
+            for word, lit in args:
+                if word in rewritten:
+                    if not start or _REWRITES_TEXT.search(word) or not re.match(r"[\w./~]", word):
+                        return True
+                elif _may_be_action(word, lit, name in _FD_NAMES):
+                    return True
+                start = start and not word.startswith("-")
+            continue
+        kind = "python" if name.startswith("python") else {"gsed": "sed", "gawk": "awk", "mawk": "awk"}.get(name, name)
+        if not (name in _SHELLS or kind in ("sed", "awk", "nawk", "make", "gmake") or _INTERPRETER.match(name)):
+            continue
+        options = True
+        after = False  # the word before is an option that may take this one as its value
+        for word, lit in args:
+            if word in rewritten and (options or _REWRITES_TEXT.search(word)):
+                return True
+            if options and (_BRACE_LIST.search(lit) or re.match(r"-[^{]*[*?\[]", lit)):
+                return True
+            if options and "$" in lit and name not in _SHELLS:  # `E=-e; perl $E '…'`; a shell's are filled in
+                if any(re.match(r"-.", part) for value in _substitute(lit) for part in value.split()):
+                    return True
+            dashed = len(word) > 1 and word[0] in "-+"
+            options = options and (dashed or after)
+            after = dashed and (kind not in _CODE_VALUES or word[-1] in _CODE_VALUES[kind])
+    return False
+
+
+def _may_be_action(word: str, literal: str, fd: bool) -> bool:
+    """Whether the shell may make find's (or ``fd``'s) argument ``word`` an action that runs a command, when it
+    isn't one as written: a brace list, a glob a file's name may match, or a variable the command sets to one (or,
+    where the gate can't fill it in, a word that starts as an option does or spells the action)."""
+    from scout.kb import raw_read
+
+    if not re.search(r"[$`{*?\[]", literal):
+        return False
+    texts = [literal]
+    if "$" in literal or "`" in literal:
+        texts = [part for value in _substitute(literal) for part in value.split()]
+    actions = _FD_EXEC if fd else _FIND_EXEC
+    for text in texts:
+        if re.search(r"[$`]", text) and (text.startswith("-") or any(action in text for action in actions)):
+            return True
+        for one in raw_read.brace_expand(text) or [text]:
+            if any(fnmatch.fnmatchcase(action, one) for action in actions):
+                return True
+            if fd and raw_read._fd_exec_starts(one):
+                return True
     return False
 
 
@@ -4623,7 +4694,7 @@ def _runs_on_found(name: str, args: list[str]) -> bool:
         if not starts:
             i += 1
             continue
-        end = next((j for j in range(i + 1, len(args)) if plain[j] in (";", "+")), len(args))
+        end = _exec_end(args, i + 1, exact=True)
         command = args[i + 1 : end]
         run = raw_read._strip(command).words
         program = raw_read._command_name(run[0]) if run else ""
@@ -10513,7 +10584,7 @@ def _command_word_indexes(words: list[str]) -> list[int]:
         if name in _FIND_NAMES:
             for j in range(i + 1, n - 1):
                 if words[j] in _FIND_EXEC:
-                    end = next((k for k in range(j + 1, n) if words[k] in (";", "\\;")), n)
+                    end = next((k for k in range(j + 1, n) if words[k] == ";"), n)  # a quoted `\\;` ends nothing
                     inner = (j + 1 + k for k in _command_word_indexes(words[j + 1 : end]))
                     out += [k for k in (j + 1, *inner) if k not in out]
             break
@@ -10980,11 +11051,12 @@ def _fill_slots(word: str, job: list[str], replace: str | None) -> list[str]:
     return [word.replace(replace, " ".join(job)) if replace else word]
 
 
-def _exec_end(args: list[str], at: int) -> int:
+def _exec_end(args: list[str], at: int, *, exact: bool = False) -> int:
     """Where the find command starting at ``args[at]`` ends: its `;` (macOS find ends one at any word that starts
-    with `;`: `';x'`), or a `+` right after `{}`; past the end when there is none."""
+    with `;`: `';x'`; bfs and GNU find only at `;` itself, ``exact``), or a `+` right after `{}`; past the end when
+    there is none. A quoted `'\\;'` is an argument like any other (review of #1036, round 23)."""
     end = at
-    while end < len(args) and not (args[end].startswith(";") or args[end] == "\\;"):
+    while end < len(args) and not (args[end] == ";" if exact else args[end].startswith(";")):
         if args[end] == "+" and end > at and args[end - 1] == "{}":
             break
         end += 1
@@ -11067,6 +11139,8 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
         if a in _FIND_EXEC:
             end = _exec_end(args, i)
             spans.append((a, i, end))
+            if args[end : end + 1] not in ([], [";"], ["+"]):
+                spans.append((a, i, _exec_end(args, i, exact=True)))  # `';x'`: the end for one find, not another
             i = end + 1
         elif a in _FIND_WRITES and i < n:
             files.append(args[i])
@@ -11156,6 +11230,16 @@ def _fd_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]]
     """The commands an ``fd args`` runs (``-x``/``-X``, up to a `;`), each match's placeholders (``{}``, ``{.}``,
     ``{/}``, ``{/.}``: the match; ``{//}``: its folder) as :func:`_find_commands` puts them. Its pattern is a
     regex the gate doesn't read: any path below a starting point may match."""
+    from scout.kb import raw_read
+
+    split: list[str] = []
+    for a in args:  # `-Hx cmd`, `-xcmd`, `--exec=cmd`: the action a word of its own, then the command's first
+        glued = re.fullmatch(r"(?:--exec(?:-batch)?=|-[^xX]*[xX]=?)(.*)", a, re.DOTALL)
+        if a not in _FD_EXEC and glued is not None and raw_read._fd_exec_starts(a):
+            split += ["-x", *([glued[1]] if glued[1] else [])]
+        else:
+            split.append(a)
+    args = split
     i, n = 0, len(args)
     plain: list[str] = []
     spans: list[tuple[int, int]] = []
@@ -11165,7 +11249,7 @@ def _fd_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]]
         i += 1
         if a in _FD_EXEC:
             end = i
-            while end < n and not (args[end].startswith(";") or args[end] == "\\;"):
+            while end < n and args[end] != ";":  # fd ends one at a whole `;` only
                 end += 1
             spans.append((i, end))
             i = end + 1
@@ -13932,12 +14016,13 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _record_array(segments[k - 1][0], words)  # `cmd=(git status)`: "${cmd[@]}" is those words
         skip = pattern or arith or arith_depth > 0 or test or items or _STATE["literals"] > 0
         variants = [(words, word_literals)] if skip else _command_word_variants(words, word_literals)
+        # Judged with its command words filled in (`=env`, `$E`): which word is the program depends on the locale,
+        # on a rewrite, or on env, or the shell builds an option that names one (rounds 20 to 23 of #1036).
+        if not skip and not isinstance(variants, str):
+            if any(_foreign_assignment(w) or _unplaced_program(w) or _built_option(w, lit) for w, lit in variants):
+                _STATE["unparsed"] = True
         if not isinstance(variants, str):  # the read checks keep the words as before where none was filled in
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
-            # Judged with its command words filled in (`=env`, `$E`): which word is the program depends on the locale,
-            # on a rewrite, or on env (rounds 20 and 21 of #1036).
-            if not skip and any(_foreign_assignment(w) or _unplaced_program(w) for w, _lit in variants):
-                _STATE["unparsed"] = True
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         certain = (
             op in ("", ";", "\n", ")")
