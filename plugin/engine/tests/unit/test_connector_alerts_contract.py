@@ -4,10 +4,9 @@ The engine rewrites the file on every connector-health run; the app's
 `ConnectorAlert.parseFile` reads it for the alert banner and keys its
 acknowledgements on `connector_key|level|first_seen`.
 
-``tests/fixtures/contract/connector-alerts.json`` is the canonical copy; the app
-keeps a byte copy at ``apps/macos/ScoutTests/Fixtures/connector-alerts.json``
-(``contract.yml`` compares them). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite the
-canonical file from the deterministic runs below, then ``cp`` it over the app copy.
+``tests/fixtures/contract/connector-alerts.json`` is the only copy; the app's
+tests read it from their bundle (#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite
+it from the deterministic runs below, never by hand.
 """
 
 from __future__ import annotations
@@ -83,9 +82,7 @@ def test_connector_alerts_matches_the_shared_fixture(vault: Path) -> None:
     text = _render(vault)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/connector-alerts.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_exercises_the_contract_shape(vault: Path) -> None:

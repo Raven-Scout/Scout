@@ -551,6 +551,43 @@ def test_run_files_temp_and_session_files_are_written(world: World) -> None:
     assert res.returncode == 0 and res.stdout.strip() == "ok", res.stderr
 
 
+def test_kb_read_gate_records_a_runs_script_once_inside_the_profile(world: World) -> None:
+    """kb-read-gate runs inside the run's sandbox. Its once-per-run record of a run's script used to live in the
+    owner's store, which the profile denies: every call failed with EPERM, logged to engine-errors.jsonl and
+    recorded the script again. Read back from its audit rows, it records the script once and logs no error."""
+    (world.vault / "scripts" / "mine.py").write_text("print(1)\n")
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    body = json.dumps(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "python3 scripts/mine.py"},
+            "cwd": str(world.vault),
+            "session_id": "s1",
+        }
+    )
+    code = "import io, sys; from scout.hooks import kb_read_gate as g; print(g.run(stdin=io.StringIO(sys.argv[1])))"
+    env = {**world.env, "SCOUT_DATA_DIR": str(world.vault), "SCOUT_MODE": "morning-briefing"}
+    env["SCOUT_READER"] = "autonomous"
+    for _ in range(2):
+        done = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", code, body],
+            cwd=world.vault,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0 and done.stdout.strip() == "None", done.stderr + done.stdout
+    rows = [
+        json.loads(line)
+        for log in sorted((world.vault / ".scout-logs").glob("schedule-events-*.jsonl"))
+        for line in log.read_text().splitlines()
+    ]
+    recorded = [r["payload"]["categories"] for r in rows if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert recorded == [["program_path:vault_script"]]
+    assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
+
+
 # -- the wrapper ---------------------------------------------------------------------------------------------------
 
 

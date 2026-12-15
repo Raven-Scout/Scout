@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scout import health
+from scout import health, run_start
 from scout.scripts.phase_assembly import render_template
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
@@ -75,8 +75,12 @@ def test_run_respond_takes_the_shared_session_lock_before_claude() -> None:
 def test_run_respond_builds_the_session_context_for_this_run_before_claude() -> None:
     """RESPOND.md's manual-run fallback trusts session-context.json only when this run wrote it."""
     text = _rendered()
-    pre = text.index('"$PRE_SESSION" respond >> "$LOG_FILE" 2>&1 || true')
-    assert pre < text.index(CLAUDE_LAUNCH)
+    # The runner's one start call runs pre-session-data.sh, with `respond`, before the session (#922).
+    assert text.index("\nscout_prepare_session\n") < text.index(CLAUDE_LAUNCH)
+    assert "pre_session_data" in run_start.RUNNER_HOOKS["respond"]
+    data = next(h for h in run_start.HOOKS if h.name == "pre_session_data")
+    argv = run_start.hook_argv(Path("/vault"), data, runner="respond", mode="respond")
+    assert argv == ["/vault/scripts/pre-session-data.sh", "respond"]
 
 
 def test_run_respond_exports_the_session_type_for_the_cost_step() -> None:

@@ -104,6 +104,7 @@ _TABLE: dict[str, _Rule] = {
     "runs.sandbox_env_off": (FIX, OPEN_SETTINGS),
     "run.integrity_restored": (WAITING, INVESTIGATE),
     "run.integrity_unchecked": (FIX, INVESTIGATE),
+    "run.hook_timeout": (FYI, INVESTIGATE),
     "runs.broker_unavailable": (FIX, UPDATE_SCOUT),
     "broker.queue_unsafe": (BROKEN, INVESTIGATE),
     "broker.queue_failed": (WAITING, INVESTIGATE),

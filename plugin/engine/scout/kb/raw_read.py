@@ -181,13 +181,25 @@ def _strip(words: list[str]) -> _Stripped:
         if prefix == "runner" and not word.startswith("-") and re.search(r"\.py[w]?$", _unquoted(word)):
             words.insert(0, "python3")  # `uv run x.py`: python runs it
             break
-        if base in _PREFIX_WORDS and (fold(_unquoted(word)) == base or "/" in word):
+        if base in shell_prefixes.MULTICALL and len(words) > 1:
+            words.pop(0)  # `busybox xargs rg x`: the applet named next is what runs
+            continue
+        spelled = fold(_unquoted(word))
+        if base in shell_prefixes.GNU and (spelled == base or "/" in word):
+            base, spelled = shell_prefixes.GNU[base], shell_prefixes.GNU[base]  # `gnice` is nice
+        if base in _PREFIX_WORDS and (spelled == base or "/" in word):
             if base == "command" and len(words) > 1 and words[1] in ("-v", "-V") and not _names_kb(" ".join(words[2:])):
                 return _Stripped([], fed, chdir)  # a lookup: nothing runs (main denied one naming a KB path)
             word = base
             prefix = word
             fed = fed or word in ("xargs", "parallel")
             pending = _PREFIX_POSITIONAL.get(word, 0)
+            words.pop(0)
+        elif prefix == "env" and not word.startswith("-") and "=" in _unquoted(word)[1:]:
+            # env sets any word with an `=` before its program (`env a.b=1 rg …`, `env é=1 rg …`), not only a
+            # shell name's (review of #1036, round 20); one that starts with it is zsh's `=rg`, the program
+            env_name, _eq, env_value = _unquoted(word).partition("=")
+            assignments.append((env_name, env_value))
             words.pop(0)
         elif word.startswith("-") and prefix is not None:
             words.pop(0)

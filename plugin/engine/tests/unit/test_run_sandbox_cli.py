@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from typer.testing import CliRunner
 
 from scout.cli import app
 from scout.kb import hook_paths
-from scout.sandbox import launch, replay
+from scout.sandbox import backend, launch, replay
 from scout.sandbox import profile as sbx
 from scout.scripts import bootstrap_doctor
 
@@ -91,6 +92,7 @@ def _fake_sandbox_exec(monkeypatch, *, rc: int, write_canary: bool = False, writ
             Path(ordinary).write_text("y")
         return subprocess.CompletedProcess(argv, rc, "", "boom")
 
+    monkeypatch.setattr(backend, "current", backend.SandboxExec)  # the macOS backend on any platform
     monkeypatch.setattr(sbx.subprocess, "run", run)
 
 
@@ -157,12 +159,13 @@ def test_self_test_fails_when_sandbox_exec_wont_run(monkeypatch) -> None:
     def run(*_a, **_k):
         raise OSError("no such file")
 
+    monkeypatch.setattr(backend, "current", backend.SandboxExec)
     monkeypatch.setattr(sbx.subprocess, "run", run)
     assert "didn't run" in (sbx.self_test("(version 1)") or "")
 
 
 def test_available_is_false_off_macos(monkeypatch) -> None:
-    monkeypatch.setattr(sbx.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     assert sbx.available() is False
 
 

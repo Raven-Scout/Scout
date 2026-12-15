@@ -1,8 +1,8 @@
 import Foundation
 
 // Codable mirrors of `scoutctl lab list --json` and `scoutctl lab show <slug> --json`.
-// The engine pins the shape in `plugin/engine/tests/unit/test_lab_contract.py`; the three
-// fixtures in `ScoutTests/Fixtures/lab-*.json` are byte copies, checked by `contract.yml`.
+// The engine pins the shape in `plugin/engine/tests/unit/test_lab_contract.py`; the tests
+// decode the three fixtures it generates, `plugin/engine/tests/fixtures/contract/lab-*.json`.
 //
 // Stored properties are `var` on purpose: later tests adjust decoded fixture copies in code.
 // Unknown keys are ignored (Codable skips them), so an additive engine change never breaks

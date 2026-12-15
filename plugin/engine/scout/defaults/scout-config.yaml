@@ -103,6 +103,19 @@ vault_maintenance:
 # agent_runtimes:
 #   default: claude-code
 
+# The pre-session hooks every scheduled run starts with, after its gates and
+# its sign-in check: seconds each may take before it is stopped and the run
+# goes ahead with what it left from earlier runs (#922). Whole seconds, 1 to
+# 3600; anything else keeps the default, and the run log says so. MUST equal
+# the defaults in scout/run_start.py's HOOKS; tests/unit/test_run_start.py
+# fails the build if they drift.
+run_start:
+  hook_timeouts_s:
+    kb_pre_filter: 120
+    pre_session_data: 180
+    cc_session_cache: 180
+    materialize_daily_file: 60
+
 # Day planning for /scout-plan. MUST equal PlanningSettings()'s defaults in
 # scout/planning/settings.py; tests/unit/test_planning_settings.py fails the
 # build if they drift. Times are quoted: YAML 1.1 reads a bare 09:00 as a

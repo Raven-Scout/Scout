@@ -345,7 +345,7 @@ ALLOWED = [
     "x=$(git rev-parse HEAD); echo ${x:0:7}; git log -1",
     'out=$(grep -c x a.md); [ "$out" -eq 0 ] && echo none; ls',
     "for i in $(seq 1 3); do echo $((i * 2)); done; ls",
-    'read x; n=$((n+1)); grep -c "$x" notes.txt',
+    'read x; n=$((n+1)); grep -c -e "$x" notes.txt',  # a read word is a pattern only after -e
     # `grep -n … | cut -d: -f1` prints line numbers (the #879 replay's midday runs), single and doubled
     "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; ls",
     "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; "

@@ -1,9 +1,8 @@
 """`scoutctl protection status --json` is a contract with the macOS app's Run protection card.
 
-``tests/fixtures/contract/protection-status.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/protection-status.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below, then ``cp`` it over
-the app copy and update the pins in ``apps/macos/ScoutTests/Engine/RunProtectionTests.swift``.
+``tests/fixtures/contract/protection-status.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below, never by hand, and update
+what ``apps/macos/ScoutTests/Engine/RunProtectionTests.swift`` expects in the same commit.
 
 The vault exercises every block: the owner turned the write sandbox off, the last privacy-check probe failed, the
 last run had its protected files put back by the integrity check and ran without its broker, and two slots run
@@ -137,9 +136,7 @@ def test_protection_status_matches_the_shared_fixture(tmp_path: Path) -> None:
     text = render(tmp_path)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/protection-status.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 @pytest.fixture

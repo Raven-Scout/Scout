@@ -4,9 +4,8 @@ import Foundation
 
 /// `lab-list.json`, `lab-list-detached.json` and `lab-thread.json` are written by the
 /// engine (`scoutctl lab list --json` / `lab show --json`, pinned by
-/// `plugin/engine/tests/unit/test_lab_contract.py`). The files in `Fixtures/` are byte
-/// copies of `plugin/engine/tests/fixtures/contract/` (`contract.yml` compares them), so
-/// these pins break if either side moves.
+/// `plugin/engine/tests/unit/test_lab_contract.py`). The test target bundles them from
+/// `plugin/engine/tests/fixtures/contract/`, so these pins break if either side moves.
 @Suite("Lab contract")
 struct LabContractTests {
     private static func fixture(_ name: String) throws -> Data {

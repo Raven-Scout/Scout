@@ -199,9 +199,9 @@ def test_the_index_is_kb_through_a_glob_too(home: Path) -> None:
         "sed -i '' 's/^import re$/import re/' scripts/a.md",
         "sed -i .bak 's/a$/b/' docs/a.md",
         # xargs fed by a lister of other folders, or with a replace string that isn't the file
-        "git ls-files scripts | xargs rg TODO",
+        "git ls-files scripts | xargs rg TODO --",  # --: xargs' words are operands (#1036)
         "find docs -name '*.md' | xargs wc -l",
-        "grep -l alpha docs/*.md | xargs grep -H -m1 '^priority:'",
+        "grep -l alpha docs/*.md | xargs grep -H -m1 '^priority:' --",
         "rg -l alpha scripts | xargs head -1",
         "grep -n x docs/a.md | cut -d: -f1 | xargs -I{} sed -n '{}p' docs/a.md",
         "echo docs/a.md | xargs -I % cat %",
