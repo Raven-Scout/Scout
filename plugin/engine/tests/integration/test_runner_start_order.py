@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -291,17 +292,71 @@ def test_a_run_stopped_during_the_start_ends_there(tmp_path: Path, name: str, sl
 
 
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
-def test_a_failed_start_step_is_no_old_engine(tmp_path: Path, name: str, slot: str) -> None:
+def test_a_failed_start_step_runs_the_hooks_untimed(tmp_path: Path, name: str, slot: str) -> None:
+    """An engine bug (exit 1) isn't an old engine, but the session still never starts without its hooks: they run
+    untimed, as before #922, and the ledger says the start step failed."""
     rig = Rig(tmp_path, name)
 
     result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT="1")
 
     assert result.returncode == 0, result.stderr
-    assert rig.hooks_ran() == []
+    assert _ran_names(rig) == list(run_start.RUNNER_HOOKS[_kind(name)])
+    assert all(line.endswith("lock=held") for line in rig.hooks_ran())
     assert rig.session_env.read_text(encoding="utf-8") == "login=unset hooks=failed timeouts=\n"
     (row,) = rig.ledger()
     assert row["pre_session_hooks"] == "failed"
-    assert "`scoutctl run-start` failed (exit 1); the run goes ahead without it" in rig.log()
+    log = rig.log()
+    assert "`scoutctl run-start` failed (exit 1)" in log and "running them untimed instead" in log
+    starts = rig.starts()
+    assert starts.index(run_start.RUNNER_HOOKS[_kind(name)][-1]) < starts.index("session")
+
+
+def test_ctrl_c_during_a_hook_ends_the_run_and_stops_the_hook(tmp_path: Path) -> None:
+    """A real SIGINT to the runner's process group, as Ctrl-C sends it: the hook, in a group of its own, gets none,
+    so the engine stops it and exits 130, and the runner ends there."""
+    rig = Rig(tmp_path, "run-scout.sh.tmpl")
+    pid_file = tmp_path / "hook.pid"
+    _exec(rig.vault / "hooks" / "kb-pre-filter.sh", f'#!/bin/bash\necho $$ > "{pid_file}"\nexec sleep 300\n')
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_") and k != "CLAUDE_CODE_OAUTH_TOKEN"}
+    env.update(PATH=rig.path, SCOUT_RUN_SANDBOX="off", SCOUT_LOCK_WAIT_SECS="0", SCOUT_FORCE_MODE="morning-briefing")
+    runner = subprocess.Popen(
+        [str(rig.script)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + RUN_TIMEOUT_S
+        while not (pid_file.exists() and pid_file.read_text(encoding="utf-8").strip()):
+            assert runner.poll() is None, runner.stderr.read() if runner.stderr else ""
+            assert time.monotonic() < deadline, "the hook never started"
+            time.sleep(0.05)
+        hook_pid = int(pid_file.read_text(encoding="utf-8"))
+        os.killpg(runner.pid, signal.SIGINT)
+        returncode = runner.wait(timeout=RUN_TIMEOUT_S)
+    finally:
+        if runner.poll() is None:
+            os.killpg(runner.pid, signal.SIGKILL)
+            runner.wait()
+    # The engine exits 130. A bash with "wait and cooperative exit" for command substitution then exits 130
+    # itself; macOS's /bin/bash 3.2 saw the SIGINT too and ends with it once the engine is done. Either way the
+    # run ends here.
+    assert returncode in (130, -signal.SIGINT), returncode
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.kill(hook_pid, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline, "the hook outlived the stopped run"
+        time.sleep(0.05)
+    assert not rig.session_env.exists()
+    assert "running them untimed" not in rig.log()
+    assert _ran_names(rig) == []  # the stub hooks after it never started
+    ends = {r["step"]: r for r in run_steps.read(rig.vault) if r["event"] == "end"}
+    assert ends["kb_pre_filter"]["status"] != "ok"
 
 
 def test_an_inherited_sign_in_result_never_reaches_the_wrapper(tmp_path: Path) -> None:

@@ -600,8 +600,8 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_PRE_SESSION_HOOKS",
         (
             "`ran`; `skipped_sign_in` when Claude rejected the login, so no pre-session hook but today's "
-            "action-items file was started; or `failed` when `scoutctl run-start` failed (#922). The last two "
-            "are recorded in the ledger row as `pre_session_hooks`."
+            "action-items file was started; or `failed` when `scoutctl run-start` failed and the hooks ran "
+            "untimed (#922). The last two are recorded in the ledger row as `pre_session_hooks`."
         ),
         default="—",
         set_by=("runner",),

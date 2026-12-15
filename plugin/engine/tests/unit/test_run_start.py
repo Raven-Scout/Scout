@@ -406,6 +406,42 @@ def test_stop_group_waits_out_a_leader_that_wont_die(monkeypatch: pytest.MonkeyP
     assert sent == [signal.SIGTERM, signal.SIGKILL]
 
 
+def test_a_second_stop_during_the_grace_never_skips_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A TERM while the group is being stopped is held until it's gone, then still stops the run."""
+    sent: list = []
+    monkeypatch.setattr(os, "killpg", lambda _pg, sig: sent.append(sig))
+
+    class _P:
+        pid = 999_999
+        waits = 0
+
+        def wait(self, timeout: float) -> int:
+            self.waits += 1
+            if self.waits == 1:  # the handler runs here, as a TERM in the wait would run it
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            raise subprocess.TimeoutExpired("x", timeout)
+
+    with pytest.raises(run_start.Stopped) as e, run_start._stop_on_signals():
+        run_start._stop_group(_P(), 0.01)
+    assert e.value.signum == signal.SIGTERM
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
+    assert run_start._held is None
+
+
+def test_a_group_stopped_with_no_signal_raises_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "killpg", lambda _pg, _sig: None)
+
+    class _P:
+        pid = 999_999
+
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    with run_start._stop_on_signals():
+        run_start._stop_group(_P(), 0.01)
+    assert run_start._held is None
+
+
 def test_a_stop_while_a_hook_runs_stops_the_hook_too(tmp_path: Path) -> None:
     pid_file = tmp_path / "pid"
     hook = _script(tmp_path / "h.sh", f'echo $$ > "{pid_file}"\nexec sleep 300\n')

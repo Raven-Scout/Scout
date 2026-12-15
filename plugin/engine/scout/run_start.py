@@ -207,6 +207,12 @@ def _seconds(raw: str, default: float) -> float:
 # ----- the hooks -----------------------------------------------------------------
 
 
+# What stops a run: the lock reaper and launchd send TERM, a closed terminal HUP.
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+# While a hook's group is being stopped (_signals_held), the stop signals that arrive, held for later.
+_held: list[int] | None = None
+
+
 class Stopped(BaseException):
     """The runner was stopped (SIGTERM/SIGHUP): stop what is running, then exit 128 + the signal.
 
@@ -222,11 +228,14 @@ class Stopped(BaseException):
 @contextlib.contextmanager
 def _stop_on_signals() -> Iterator[None]:
     def _raise(sig: int, _frame: object) -> None:
+        if _held is not None:
+            _held.append(sig)
+            return
         raise Stopped(sig)
 
     previous: list[tuple[signal.Signals, Any]] = []
     try:
-        for sig in (signal.SIGTERM, signal.SIGHUP):
+        for sig in _STOP_SIGNALS:
             previous.append((sig, signal.signal(sig, _raise)))
     except ValueError:  # not the main thread: the budgets still hold
         pass
@@ -246,14 +255,34 @@ def _stop_group(proc: subprocess.Popen[bytes], grace: float) -> None:
     pgid = proc.pid
     if pgid <= 1 or pgid == os.getpgrp():  # never this process's own group (or init's)
         return
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pgid, signal.SIGTERM)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=grace)
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pgid, signal.SIGKILL)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=grace)
+    # A second TERM (or a HUP) during the grace would raise Stopped in the wait and skip the KILL: hold it
+    # until the group is gone, then stop the run.
+    with _signals_held():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace)
+
+
+@contextlib.contextmanager
+def _signals_held() -> Iterator[None]:
+    """:func:`_stop_on_signals`'s handler holds a stop while the block runs; one that came is raised after it.
+
+    A flag the handler reads, not a signal mask: the handler always runs on the main thread, and a mask is
+    per-thread, so another thread could take the signal anyway. Never nested (only _stop_group uses it).
+    """
+    global _held
+    _held = []
+    try:
+        yield
+    finally:
+        got, _held = _held, None
+    if got:
+        raise Stopped(got[0])
 
 
 @dataclass(frozen=True)
