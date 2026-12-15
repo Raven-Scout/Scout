@@ -42,6 +42,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 from __future__ import annotations
 
 import fnmatch
+import functools
 import itertools
 import os
 import posixpath
@@ -1427,15 +1428,29 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
     Shells disagree on ``$$'``: bash reads the process id and then a plain single quote, zsh and sh read
     a ``$`` and then ``$'…'``. ``even_dollars_escape`` picks the second reading for an even run of ``$``.
     """
+    return list(_quote_scan(text, even_dollars_escape)[0])
+
+
+@functools.lru_cache(maxsize=256)
+def _quote_scan(text: str, even_dollars_escape: bool = False) -> tuple[list[tuple[int, int]], list[int]]:
+    """:func:`_quoted_spans`, and where each comment starts: a ``#`` that starts a word outside quotes, except in a
+    ``${…}`` or ``((…))``, where it is text (``${x/ #a/b}``, ``$(( #c ))``). Callers must not change the lists."""
     spans: list[tuple[int, int]] = []
+    comments: list[int] = []
     i, n = 0, len(text)
     dollars = 0  # how many unescaped "$" come directly before text[i]
+    text_until = 0  # the end of the `${…}` or `((…))` text[i] is in
     while i < n:
         c = text[i]
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|(") and i >= text_until:
+            comments.append(i)
             end = text.find("\n", i)
             i, dollars = (n if end < 0 else end), 0
             continue
+        if i >= text_until and ((c == "{" and dollars % 2) or text.startswith("((", i)):  # `$${`: $$ and a `{`
+            end = _close_at(text, i + 1 + (c == "("), "}" if c == "{" else "((")[0]
+            if end < n and (c == "{" or text.startswith("))", end)):  # one never closed hides no comment
+                text_until = end
         if c not in "'\"":
             dollars = dollars + 1 if c == "$" else 0
             i += 2 if c == "\\" else 1
@@ -1450,7 +1465,7 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
             i = j + 1
         else:
             i += 1
-    return spans
+    return spans, comments
 
 
 def _mask_quoted(text: str, *, even_dollars_escape: bool = False) -> str:
@@ -1523,10 +1538,9 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
         pending.clear()
         return j
 
-    def scan(i: int, end: int, kind: str, pending: _Pending) -> int:
-        """Read ``command[i:end]`` as commands (``kind`` "" or ")") or as a double-quoted string (``kind`` '"');
-        the index after what closes it, else ``end``. A ``$(…)`` or backtick body gets a ``pending`` of its
-        own: a here-document still open when it ends has no body."""
+    def scan(i: int, end: int, quoted: bool, pending: _Pending) -> None:
+        """Read ``command[i:end]`` as commands, or as what double quotes or a ``${…}`` hold (``quoted``). A ``$(…)``
+        or backtick body gets a ``pending`` of its own: a here-document still open when it ends has no body."""
         dollars = 0  # how many unescaped "$" come directly before command[i]
         last = ""  # the plain character directly before command[i], if there is one
         while i < end:
@@ -1537,14 +1551,14 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 i += 2
             elif c == "`":
                 close = min(_close(command, i + 1, "`"), end)
-                scan(i + 1, close, "", [])
+                scan(i + 1, close, False, [])
                 i = close + 1
-            elif kind == '"':
-                if c == '"':
-                    return i + 1
-                i = scan(i + 2, end, ")", []) if command.startswith("$(", i) else i + 1
-            elif c == kind:
-                return i + 1
+            elif quoted:
+                if command.startswith("$(", i):
+                    close = min(_close(command, i + 2, ")"), end)
+                    scan(i + 2, close, False, [])
+                    i = close
+                i += 1
             elif c == "\n" and pending:
                 i = take_bodies(i, end, pending)
             elif c == "'":
@@ -1556,13 +1570,15 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
             elif c == '"':
                 close = _close(command, i + 1, '"')
                 if close < end:
-                    scan(i + 1, close, '"', pending)
+                    scan(i + 1, close, True, pending)
                     i = close + 1
                 else:
                     i += 1  # never closed: no string
-            elif c == "(":
-                # A subshell's here-documents take their bodies below its line, like any command's.
-                i = scan(i + 1, end, ")", [] if previous and previous in "$<>" else pending)
+            elif (c == "(" and previous and previous in "$<>") or (c == "{" and previous == "$"):
+                # A subshell's here-documents take their bodies below its line, like any command's: it is read on.
+                close = min(_close(command, i + 1, ")" if c == "(" else "}"), end)
+                scan(i + 1, close, c == "{", [])
+                i = close + 1
             elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
                 j = command.find("\n", i, end)
                 i = end if j < 0 else j
@@ -1574,9 +1590,8 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 dollars = before + 1 if c == "$" else 0
                 last = c
                 i += 1
-        return end
 
-    scan(0, len(command), "", [])
+    scan(0, len(command), False, [])
     return [(*op, *cuts.get(number, (-1, -1, -1))) for number, op in enumerate(ops)]
 
 
@@ -1595,56 +1610,271 @@ def _heredoc_body(s: str, i: int, end: int, word: str, strip_tabs: bool) -> tupl
 
 
 def _close(s: str, i: int, kind: str) -> int:
-    """The index of what closes a ``kind`` (``)``, a backtick or ``"``) opened just before ``i``, else ``len(s)``.
+    """The index of what closes a ``kind`` (``)``, a backtick, ``"`` or ``}``) opened just before ``i``, else
+    ``len(s)``: see :func:`_close_at`. A form it can't place fails the command closed, a read and a write alike."""
+    end, odd = _close_at(s, i, kind)
+    if odd:
+        _STATE["capped"] = True
+    return end
 
-    Quotes, nested substitutions, comments and here-documents inside it are skipped the way the shell does.
-    A backtick substitution is the exception: nothing inside it hides the backtick that ends it.
-    """
+
+@functools.lru_cache(maxsize=4096)
+def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
+    """Where what opened just before ``i`` closes, else ``len(s)``, and whether the shell may read it otherwise.
+
+    ``kind``: ``)`` for commands (``$(…)``, ``<(…)``), ``(`` for a group of words (an array, a glob), ``((`` for
+    arithmetic, ``}`` for a ``${…}`` and ``}"`` for one inside double quotes, ``"`` and a backtick. Quotes, nested
+    substitutions, comments, here-documents and a ``case``'s patterns are skipped the way zsh does. A backtick
+    substitution is the exception: nothing inside it hides the backtick that ends it."""
     n = len(s)
     if kind == "`":  # the shell ends it at the next backtick with no backslash before it, inside quotes or not
         while i < n and s[i] != "`":
             i += 2 if s[i] == "\\" else 1
-        return min(i, n)
-    pending: list[tuple[str, bool]] = []
+        return min(i, n), False
+    if kind == ")":
+        if s.startswith("(", i):
+            end, odd = _close_at(s, i + 1, "((")
+            if s.startswith("))", end):
+                return end + 1, odd  # `$((…))`: arithmetic, which the shell tries first
+        return _close_commands(s, i)
+    closing = ")" if kind[0] == "(" else kind[0]
+    opening = {"(": "(", "((": "(", "}": "{"}.get(kind)  # plain ones nest, but not inside double quotes
+    quoted = kind in ('"', '}"', "((")  # a `'` is text there
+    depth, odd = 0, False
     while i < n:
         c = s[i]
-        if c == "\\":
+        if c == closing and not depth:
+            return i, odd
+        inner = _opens(s, i, quoted)
+        if inner is not None:
+            end, inner_odd = _close_at(s, *inner)
+            odd = odd or inner_odd
+            i = end + 1
+        elif c == "\\":
             i += 2
-            continue
-        if kind == '"':
-            if c == '"':
-                return i
-            if s.startswith("$(", i):
-                i = _close(s, i + 2, ")") + 1
-            elif c == "`":
-                i = _close(s, i + 1, "`") + 1
-            else:
-                i += 1
-            continue
-        if c == kind:
-            return i
-        if c == "'":
-            j = s.find("'", i + 1)
-            i = n if j < 0 else j + 1
-        elif c == '"':
-            i = _close(s, i + 1, '"') + 1
-        elif c == "`":
-            i = _close(s, i + 1, "`") + 1
-        elif c == "(":
-            i = _close(s, i + 1, ")") + 1
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|("):
-            j = s.find("\n", i)
-            i = n if j < 0 else j
-        elif s.startswith("<<", i) and not s.startswith("<<<", i) and (m := _HEREDOC_AT.match(s, i)):
-            if not _HD_MARK.fullmatch(m[4] or ""):  # a marker's body is cut out already: no lines to skip
-                pending.append((m[2] or m[3] or m[4], bool(m[1])))
-            i = m.end()
-        elif c == "\n" and pending:
-            i = _skip_bodies(s, i + 1, pending)
-            pending = []
+        elif c == "'" and not quoted:
+            i = _after_single(s, i)
+        elif c == "#" and kind == "(" and (s[i - 1] in " \t\n" or s.endswith("=(", 0, i)):
+            i = _line_end(s, i)  # a comment; `(#i)x` is a glob flag
         else:
+            depth += (c == opening) - (c == closing)
             i += 1
-    return n
+    return n, odd or kind[0] == "}"
+
+
+def _opens(s: str, i: int, quoted: bool) -> tuple[int, str] | None:
+    """What opens at ``i`` inside words, quoted or not: its first index and :func:`_close_at`'s kind, else None."""
+    if s.startswith("$(", i):
+        return i + 2, ")"
+    if s.startswith("${", i):
+        return i + 2, '}"' if quoted else "}"
+    return (i + 1, s[i]) if s[i] in '"`' else None
+
+
+def _after_single(s: str, i: int) -> int:
+    """The index after the single-quoted string at ``i``; ``$'…'`` takes escapes (``$$'…'`` too, as zsh reads it)."""
+    escapes = s.endswith("$", 0, i) and not s.endswith("\\$", 0, i)
+    j = i + 1
+    while j < len(s) and s[j] != "'":
+        j += 2 if escapes and s[j] == "\\" else 1
+    return j + 1
+
+
+def _dollar_run(s: str, i: int) -> int:
+    """How many unescaped ``$`` come directly before ``s[i]``."""
+    j = i
+    while j > 0 and s[j - 1] == "$":
+        j -= 1
+    return i - j - (j > 0 and s[j - 1] == "\\" and i > j)
+
+
+def _line_end(s: str, i: int) -> int:
+    end = s.find("\n", i)
+    return len(s) if end < 0 else end
+
+
+@dataclass
+class _Case:
+    """An open ``case``, for :class:`_Places`."""
+
+    # "word": what it matches comes next; then "in"; "start": a pattern list or the closing word comes next;
+    # "list": inside a pattern list; "body": a branch's commands.
+    part: str = "word"
+    braces: bool = False  # zsh's `case x { … }`
+    groups: int = 0  # the brace groups open in its branch
+
+
+class _Places:
+    """Where the next word of a command text stands, as zsh's lexer tells: whether it may be a reserved word, and
+    which part of which ``case`` it is in, so :func:`_close_commands` knows a pattern's ``)`` from a closing one."""
+
+    def __init__(self) -> None:
+        self.command = True  # a command word comes next, where `case` and `esac` are reserved words
+        self.sure = True  # nothing since the last separator but keywords: no assignment, redirect or `(…)`
+        self.target = False  # a redirect's file comes next
+        self.argument = 0  # the words since a `case` that stands as an argument (`echo case x in`), itself included
+        self.cases: list[_Case] = []
+        self.odd = False  # a form whose end can't be placed
+
+    @property
+    def part(self) -> str:
+        return self.cases[-1].part if self.cases else "body"
+
+    def separator(self) -> None:
+        """After ``;``, ``&``, ``|`` or a line break: a command starts, but not between a case's own words."""
+        if self.part == "body":
+            self.command, self.sure, self.target, self.argument = True, True, False, 0
+
+    def unsure(self) -> None:
+        """After a ``(…)`` or a ``}``: zsh's short forms put a command right there (``for x (a b) case …``)."""
+        self.command, self.sure = True, False
+
+    def word(self, word: str) -> None:
+        case = self.cases[-1] if self.cases else _Case("body")
+        if self.target:
+            self.target = False
+        elif case.part == "word":
+            case.part = "in"
+        elif case.part == "in":
+            case.part, case.braces = "start", word == "{"
+            self.odd = self.odd or word not in ("in", "{")
+        elif case.part == "start":
+            if word.rstrip("}") == "esac" or (word == "}" and case.braces):
+                self._close_case()
+            else:
+                case.part = "list"
+        elif case.part == "body":
+            # A brace form's own `}` can't be told from one glued to a word.
+            self.odd = self.odd or (case.braces and word not in ("{", "}") and any(c in word for c in "{}"))
+            self._command_word(word.lstrip("{") or "{", case)
+
+    def _close_case(self) -> None:
+        self.cases.pop()
+        self.command = False
+
+    def _command_word(self, word: str, case: _Case) -> None:
+        if self.command and word == "case":
+            self.odd = self.odd or not self.sure
+            self.cases.append(_Case())
+        elif word == "case" or self.argument:
+            self.argument += 1
+            # `echo case x in x)`: an argument as far as this reader knows, but zsh has short forms it doesn't.
+            self.odd = self.odd or (self.argument == 3 and word in ("in", "{"))
+        elif not self.command:
+            return
+        elif self.cases and (word.rstrip("}") == "esac" or (word == "}" and case.braces and not case.groups)):
+            self._close_case()
+        elif word == "}":
+            case.groups -= 1
+            self.unsure()
+        elif word in _CASE_LEAD:
+            case.groups += word == "{"
+        elif _ASSIGN_ANY.match(word):
+            self.sure = False
+        else:
+            self.command = False
+
+
+_REDIRECT_RUN = re.compile(r"&?[<>]+[&|!]?")
+_NO_PARAMETERS = re.compile(r"\([ \t]*\)")
+
+
+def _close_commands(s: str, i: int) -> tuple[int, bool]:
+    """:func:`_close_at` for commands: the ``)`` that is neither a ``case`` pattern's nor inside anything."""
+    n = len(s)
+    at = _Places()
+    outer: list[_Places] = []  # the commands around each open subshell
+    odd = False
+    start = -1  # where the word being read starts, or -1 between words
+    pending: list[tuple[str, bool]] = []
+
+    def past(opened: int, kind: str) -> int:
+        nonlocal odd
+        end, inner_odd = _close_at(s, opened, kind)
+        odd = odd or inner_odd
+        return end + 1
+
+    while i < n:
+        c = s[i]
+        if c in "<>" and s.startswith("(", i + 1):  # `<(…)`, `>(…)`: part of a word
+            start = i if start < 0 else start
+            i = past(i + 2, ")")
+            continue
+        redirect = _REDIRECT_RUN.match(s, i) if c in "<>&" else None
+        if start >= 0 and (redirect or c in " \t\n;&|)"):
+            if not (redirect and s[start:i].isdigit()):  # `2>f`: the 2 is no word
+                at.word(s[start:i])
+            start = -1
+        if redirect:
+            at.sure = at.sure and not at.command
+            heredoc = _HEREDOC_AT.match(s, i) if redirect[0] == "<<" else None
+            if heredoc is None:
+                at.target = True
+                i = redirect.end()
+                continue
+            if not _HD_MARK.fullmatch(heredoc[4] or ""):  # a marker's body is cut out already: no lines to skip
+                pending.append((heredoc[2] or heredoc[3] or heredoc[4], bool(heredoc[1])))
+            i = heredoc.end()
+        elif c in " \t":
+            i += 1
+        elif start < 0 and s.startswith("\\\n", i):
+            i += 2
+        elif c == ")" and at.part in ("start", "list"):
+            at.cases[-1].part = "body"
+            at.separator()
+            i += 1
+        elif c == ")":
+            odd = odd or at.odd or bool(at.cases)
+            if not outer:
+                return i, odd
+            at = outer.pop()
+            at.unsure()
+            i += 1
+        elif c == ";" and at.cases and at.part == "body" and s[i + 1 : i + 2] in (";", "&", "|"):
+            at.cases[-1].part, at.cases[-1].groups = "start", 0
+            i += 2
+        elif c in "\n;&|":
+            at.separator()
+            i += 1
+            if c == "\n" and pending:
+                i = _skip_bodies(s, i, pending)
+                pending = []
+        elif c == "#" and start < 0:
+            i = _line_end(s, i)
+        elif c == "(" and start < 0 and at.part == "start":
+            i = past(i + 1, "(")  # a pattern list in parentheses, unless more of it follows: `(a|b)*)`
+            at.cases[-1].part = "list" if s.startswith(")", i) else "body"
+            at.odd = at.odd or s[i : i + 1] not in ("", " ", "\t", "\n", ";", ")")
+            at.separator()
+        elif c == "(" and at.part == "body" and s[i - 1] != "=" and (m := _NO_PARAMETERS.match(s, i)):
+            start = -1  # `f() case …`, `f () …`, `() { … }`
+            at.separator()
+            i = m.end()
+        elif c == "(" and start < 0 and at.part == "body" and at.command:
+            end, inner_odd = _close_at(s, i + 2, "((") if s.startswith("((", i) else (n, False)
+            if s.startswith("))", end):  # `((…))`: arithmetic
+                odd = odd or inner_odd
+                at.unsure()
+                i = end + 2
+            else:
+                outer.append(at)
+                at = _Places()
+                i += 1
+        elif c == "(" and start < 0 and at.part == "body":
+            i = past(i + 1, "(")
+            at.unsure()
+        else:
+            start = i if start < 0 else start
+            inner = _opens(s, i, False)
+            if inner is not None:
+                i = past(*inner)
+            elif c == "(":
+                i = past(i + 1, ")" if s[start:i] == "=" else "(")  # `=(…)`; `a=(…)`, `x(a|b)`
+            elif c == "'":
+                i = _after_single(s, i)
+            else:
+                i += 2 if c == "\\" else 1
+    return n, odd or at.odd or bool(at.cases)
 
 
 def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
@@ -1667,6 +1897,7 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
     """
     spans: list[tuple[int, int, int, int]] = []
     n, i, in_dq = len(s), 0, False
+    text_until = 0
     while i < n:
         c = s[i]
         if c == "\\":
@@ -1687,10 +1918,15 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             in_dq = True
             i += 1
             continue
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()"):
+        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()") and i >= text_until:
             j = s.find("\n", i)
             i = n if j < 0 else j
             continue
+        opens = s.startswith("${", i) and _dollar_run(s, i) % 2 == 0  # `$${`: $$ and a `{`
+        if quotes and i >= text_until and (opens or (not in_dq and s.startswith("((", i))):
+            end = _close_at(s, i + 2, ('}"' if in_dq else "}") if c == "$" else "((")[0]
+            if end < n and (c == "$" or s.startswith("))", end)):  # a `#` in it is text (_quote_scan)
+                text_until = end
         if s.startswith("$(", i):
             end = _close(s, i + 2, ")")
             spans.append((i, min(end + 1, n), i + 2, end))
@@ -1954,21 +2190,15 @@ def _shield_double(inner: str) -> str:
 
 
 def _strip_comments(command: str) -> str:
-    """``command`` without its comments: a ``#`` that starts a word (the rule :func:`_quoted_spans` and
-    :func:`_close` use) outside quotes, to the end of its line. ``cat x # it's`` is ``cat x``; ``a#b``, ``${#x}``,
-    ``$#`` and ``\\#`` keep theirs. Run after :func:`_ansi_c`."""
+    """``command`` without its comments (:func:`_quote_scan`'s), each to the end of its line. ``cat x # it's`` is
+    ``cat x``; ``a#b``, ``${#x}``, ``${x/ #a/b}``, ``$#`` and ``\\#`` keep theirs. Run after :func:`_ansi_c`."""
     if "#" not in command:
         return command
-    spans = _quoted_spans(command)
     out: list[str] = []
-    at = i = 0
-    while (i := command.find("#", i)) >= 0:
-        if (i == 0 or command[i - 1] in " \t\n;&|(") and not any(x <= i < y for x, y in spans):
-            end = command.find("\n", i)
-            out.append(command[at:i])
-            at = i = len(command) if end < 0 else end
-        else:
-            i += 1
+    at = 0
+    for i in _quote_scan(command)[1]:
+        out.append(command[at:i])
+        at = _line_end(command, i)
     return "".join([*out, command[at:]])
 
 
@@ -3818,7 +4048,7 @@ def _write_targets(program: str) -> set[str]:
     """The string literals inside a writing call's arguments (``open('x', 'w')``, ``Path('x').write_text``)."""
     out: set[str] = set()
     for m in _WRITE_TARGET_CALL.finditer(program):
-        end = min(_close(program, m.end(), ")"), m.end() + 2000)
+        end = min(_close_at(program, m.end(), "(")[0], m.end() + 2000)
         for pattern in _PATH_LITERALS[:2]:
             out.update(lit[1] for lit in pattern.finditer(program[m.end() : end]))
     return out
