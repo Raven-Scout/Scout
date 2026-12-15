@@ -79,6 +79,11 @@ def record(vault: Path | None, row: dict[str, Any]) -> bool:
     return True
 
 
+def emit(vault: Path | None, event: str, name: str, at_ms: int, **extra: Any) -> bool:
+    """Append one start or end row, for a caller that times the step itself (``scout.run_start``'s hooks)."""
+    return record(vault, _row(event, name, at_ms, **extra))
+
+
 @contextlib.contextmanager
 def step(vault: Path | None, name: str, **extra: Any) -> Iterator[bool]:
     """Record ``name``'s start, run the block, record its end with its duration.
@@ -153,6 +158,7 @@ __all__ = [
     "FILENAME",
     "MAX_BYTES",
     "Step",
+    "emit",
     "events_path",
     "now_ms",
     "pairs",

@@ -354,6 +354,16 @@ if integrity in ("clean", "restored", "unrestored", "error", "unchecked"):
 git_config_pin = os.environ.get("SCOUT_GIT_CONFIG_PIN", "")
 if git_config_pin in ("pinned", "preset", "xdg", "include", "home", "unknown"):
     row["git_config_pin"] = git_config_pin
+# The pre-session hooks (#922; scout-lock.sh's scout_prepare_session): the ones stopped at their time budget
+# (the run went on with what they left from earlier runs), "skipped_sign_in" when none but today's action-items
+# file was started because Claude rejected the login, and "failed" when `scoutctl run-start` failed (the hooks
+# then ran untimed). Each left out when there's nothing to say, and for rows from older runners.
+hook_timeouts = [h for h in os.environ.get("SCOUT_HOOK_TIMEOUTS", "").split(",") if h]
+known_hooks = ("kb_pre_filter", "pre_session_data", "cc_session_cache", "materialize_daily_file")
+if hook_timeouts and all(h in known_hooks for h in hook_timeouts):
+    row["hook_timeouts"] = sorted(set(hook_timeouts), key=known_hooks.index)
+if os.environ.get("SCOUT_PRE_SESSION_HOOKS", "") in ("skipped_sign_in", "failed"):
+    row["pre_session_hooks"] = os.environ["SCOUT_PRE_SESSION_HOOKS"]
 # The model the runner passed to claude (scoutctl model resolve), so health and
 # eval can attribute a run's cost; left out for rows from older runners.
 model = os.environ.get("SCOUT_MODEL", "").strip().lower()
