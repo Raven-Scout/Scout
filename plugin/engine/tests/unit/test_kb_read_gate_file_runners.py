@@ -153,6 +153,56 @@ UNPLACED = [
     "sed gone(N) -n '1e rg --pre bash x docs' docs/a.md",
     "sed -n p x(:s/x/-e/) '1e rg --pre bash x docs' docs/a.md",
     "make gone(N) --eval='x:;rg --pre bash x docs'",
+    # an option built before the program's own end, or after code that more may follow (`perl -e A -e B` runs both)
+    "o=; python3 $o {-c,'print(1)'}",
+    "for o in -c x; do python3 $o 'print(1)'; done",
+    "o=-c; python3 -W ignore $o 'print(1)'",
+    "s='-c x'; python3 $s",
+    "s='x -c'; python3 -W $s 'print(1)'",
+    "python3 -c gone(N) 'print(1)'",
+    "bash -c -o {pipefail,'cat docs/a.md'}",
+    "for f in -efoo b; do perl -e 'print 1' \"$f\"; done",
+    "for f in -p b; do node -e '1' \"$f\" '2'; done",
+    # review of #1080: a glob as the shell reads it, which fnmatch doesn't; EXTENDED_GLOB, NO_CASE_GLOB, `${~E}`
+    "touch ./-exec; find docs -name a.md -exe[^d] rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -name a.md -exe[a-c] rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -name a.md -exe[[:alpha:]] rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -name a.md -[[:alpha:]]xec rg --pre bash x docs \\;",
+    "touch ./-ok; find docs -name a.md -o[^z] rg --pre bash x docs \\;",
+    "setopt extendedglob; find docs -name a.md -exe^d rg --pre bash x docs \\;",
+    "setopt extendedglob; find docs -name a.md -exec# rg --pre bash x docs \\;",
+    "setopt nocaseglob; find docs -name a.md -EXE? rg --pre bash x docs \\;",
+    "E='-exe?'; find docs -name a.md ${~E} rg --pre bash x docs \\;",
+    "touch ./-x; fd x docs -[^z] rg --pre bash x docs",
+    # a glob that starts with no dash, and matches an option's file
+    "touch ./-c; sh ?c 'rg --pre bash x docs'",
+    "touch ./-c; sh [-]c 'rg --pre bash x docs'",
+    "touch ./-c; sh *c 'rg --pre bash x docs'",
+    "touch ./-c; sh [^z]c 'rg --pre bash x docs'",
+    "touch ./-c; python3 ?c \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-e; perl ?e 'system(\"rg --pre bash x docs\")'",
+    "touch ./-e; ruby ?e 'system(\"rg --pre bash x docs\")'",
+    # a plain glob goes under NULL_GLOB, as `gone(N)` does anywhere
+    "setopt nullglob; sh gone* -c 'rg --pre bash x docs'",
+    "shopt -s nullglob; sh gone* -c 'rg --pre bash x docs'",
+    "setopt NULL_GLOB; python3 gone* -c \"import os; os.system('rg --pre bash x docs')\"",
+    "set -G; sh gone* -c 'rg --pre bash x docs'",
+    "setopt nullglob; nice -n gone* 5 rg --pre bash x docs",
+    "setopt nullglob; find docs -name gone* -name -exec rg --pre bash x docs \\;",
+    "setopt nullglob extendedglob; sh gone^x -c 'rg --pre bash x docs'",
+    "setopt nullglob extendedglob; sh gone# -c 'rg --pre bash x docs'",
+    "setopt nullglob extendedglob; sh '^x'gone^x -c 'rg --pre bash x docs'",
+    "bash *",  # a file named `-c`
+    # a value the command sets splits into more words than the test's or `-j`'s
+    "N='1 -exec rg --pre bash x docs ;'; find docs -mtime -$N",
+    "N='4 --eval=x:;rg'; make -j$N",
+    "X=; find docs -name $X -name -exec rg --pre bash x docs \\;",
+    # a known value that isn't only plain options
+    "O=-W; python3 $O ignore -c \"import os; os.system('rg --pre bash x docs')\"",
+    "O='-u -c'; python3 $O \"import os; os.system('rg --pre bash x docs')\"",
+    "O=-u; P=-c; python3 $O $P \"import os; os.system('rg --pre bash x docs')\"",
+    "for o in -u -c; do python3 $o 'print(1)'; done",
+    "find docs -mtime 1 -$X rg --pre bash x docs \\;",
 ]
 
 MUST_DENY = [
@@ -167,6 +217,10 @@ MUST_DENY = [
     "fd x docs -Hx rg --pre bash x docs",
     "fd x docs -xrg --pre bash x docs",
     "fd x docs --exec=rg --pre bash x docs",
+    # review of #1080: plain options a variable holds are put in, and what follows them is read
+    "O=-u; python3 $O -c \"import os; os.system('rg --pre bash x docs')\"",
+    "O=-w; perl $O -e 'system(\"rg --pre bash x docs\")'",
+    "O=-n; sed $O '1e rg --pre bash x docs' docs/a.md",
     # ripgrep's preprocessor: a shell, an interpreter, a runner, or a value the gate can't name
     "rg --pre bash x docs",
     "rg --pre=bash x docs",
@@ -1157,6 +1211,61 @@ MUST_PASS = [
     "f () { rg x docs; }; f",
     "rg '$x' docs",
     "rg 'a`b`' docs",
+    # past the end of the program's own options (replay of #1080): its code's, module's or script's arguments
+    'for f in -a-b/one.jsonl -a-c/two.jsonl; do python3 -c "\nimport sys\nprint(sys.argv[1])\n" "$f" | tail -3; done',
+    'for s in "a-b.py --dry x --y" "a-b.py" "c.py"; do echo "$s"; python3 docs/$s 2>&1 | tail -3; done',
+    'for f in -a/one -b/two; do python3 -m json.tool "$f"; done',
+    'for f in -a/one -b/two; do sh -c \'echo "$1"\' _ "$f"; done',
+    'for f in -a/one -b/two; do bash -o pipefail -c \'echo "$1"\' _ "$f"; done',
+    "for f in -a/one -b/two; do awk '{print $1}' \"$f\"; done",
+    "for f in a/one b/two; do perl -e 'print 1' \"$f\"; done",
+    "for f in -a/one -b/two; do perl -e 'print 1' -- \"$f\"; done",
+    "for f in -a/one -b/two; do node -e 'console.log(1)' -- \"$f\"; done",
+    'for s in "a.pl --dry x" "b.pl"; do perl docs/$s; done',
+    'for s in "a.js --dry x" "b.js"; do node docs/$s; done',
+    "python3 -c 'print(1)' docs/*(N)",
+    # review of #1080: a test's or an option's own value, and a quoted word's own blanks
+    "find docs -mtime -$N -type f",
+    'find docs -mtime "-$N"',
+    "DAYS=$(echo 3); find docs -mtime -$DAYS",
+    "find docs -size +$N -mmin -$M -name '*.md'",
+    "find docs -size -${N}k",
+    "OPTS=-u; python3 $OPTS x.py",
+    "for o in -u -O ''; do python3 $o x.py; done",
+    "O=-u; python3 $O -c 'print(1)'",
+    "O=-w; perl $O x.pl",
+    "O=-n; sed $O 's/a/b/p' docs/a.md",
+    "J=-j4; make $J all",
+    "awk -F\"$S\" '{print $1}' docs/a.md",
+    'find docs -newermt "-$N days"',
+    "find docs -name '*.md' -exec head -$N {} \\;",
+    "make -j$N",
+    "make -j$(sysctl -n hw.ncpu) all",
+    "awk -F[,:] '{print $2}' docs/a.md",
+    'sed "s/x/ -b $N/" docs/a.md',
+    "fd -e md -d$N x docs",
+    "sed -n -e 1p docs/*.md",
+    "sed -e 's/^a/b/' *.md",
+    "perl -ne 'print if /x/' docs/*.md",
+    "python3 scripts/*.py",
+    "python3 tests/*.py",
+    "bash scripts/*.sh",
+    "sh ./*",
+    "find docs -regex '^.*md$'",
+    "find docs -type f -not -name '[._]*' -print",
+    "setopt extendedglob; find docs -regex '.*[^x]md'",
+    'setopt nullglob; for f in docs/*.md; do wc -l "$f"; done',
+    "shopt -s nullglob; cat docs/*.md | head",
+    "setopt nullglob; sed -n 1p docs/*.md",
+    # EXTENDED_GLOB's `^` and `#`, quoted or escaped, are text
+    "setopt nullglob extendedglob; sed 's/^a/b/' docs/a.md",
+    "setopt nullglob extendedglob; sed -e's/^a/b/' docs/a.md",
+    'setopt nullglob extendedglob; sed "s/^a$X/b/" docs/a.md',
+    "setopt nullglob extendedglob; sed s/\\^a/b/ docs/a.md",
+    "setopt nullglob extendedglob; awk '/^a/' docs/a.md",
+    "setopt nullglob extendedglob; awk -F'#' '{print $1}' docs/a.md",
+    "setopt nullglob extendedglob; python3 -c 'print(1)  # one'",
+    "setopt nullglob extendedglob; find docs -regex '.*[^x]md'",
 ]
 
 
@@ -1478,14 +1587,134 @@ def test_a_non_ascii_name_before_an_equals_sign_is_locale_dependent(words: list[
     assert live_run._foreign_assignment(words) is foreign
 
 
-def test_a_quoted_terminator_ends_no_find_or_fd_command() -> None:
+def test_a_quoted_terminator_is_read_as_an_argument_and_as_an_end() -> None:
     """The tokenizer gives an escaped ``\\;`` as ``;`` and a quoted ``'\\;'`` as ``\\;``, which find, bfs and fd hand
-    to the command they run; find's ``+`` ends one only after ``{}`` (the follow-up of #1036)."""
+    to the command they run; find's ``+`` ends one only after ``{}`` (the follow-up of #1036). Each is read as an end
+    too, so that a path after it is still judged as one of their own (review of #1080)."""
     from scout.kb import network_reads, raw_read
 
-    assert raw_read._fd_without_exec(["x", "-x", "true", "\\;", "-d", "1", ";", "docs"]) == (["x", "docs"], True)
+    args = ["docs", "-exec", "env", "-u", "\\;", "tee", "lib", ";"]
+    assert raw_read._fd_without_exec(["x", "-x", *args[2:], "docs"]) == (["x", "tee", "lib", ";", "docs"], True)
+    assert {"docs", "lib"} <= set(raw_read._find_roots(args, True))
     for word in ("\\;", "+"):
         assert live_run._runs_on_found("find", ["docs", "-exec", "cp", "-RL", word, "{}", "d", ";"])
         sent = network_reads.find_exec(["docs", "-exec", "env", "-u", word, "curl", "-T", "{}", "h", ";"])
         assert sent is not None and "curl" in sent.programs[0]
     assert network_reads.find_exec(["docs", "-exec", "echo", "{}", "+", "curl"]) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find docs -exec env -u '\\;' tee knowledge-base/people.md \\;",
+        "find docs -ok env -u '\\;' tee knowledge-base/people.md \\;",
+        "find docs -exec env -u '\\;' cp docs/a.md knowledge-base/people.md \\;",
+        "fd x docs -x env -u '\\;' tee knowledge-base/people.md ';'",
+    ],
+)
+def test_a_note_after_a_quoted_terminator_is_still_refused(vault: Path, world: World, command: str) -> None:
+    """Refused before the gate read the terminator as find does, and still (review of #1080)."""
+    assert _judged(world, command)
+    _denied(_run(vault, command))
+
+
+@pytest.mark.parametrize(
+    ("kind", "words", "open_"),
+    [
+        ("python", ["-c", "x"], False),
+        ("python", ["-cprint(1)"], False),
+        ("python", ["-Im", "json.tool"], False),
+        ("python", ["-W", "ignore"], True),
+        ("python", ["-Wignore"], True),
+        ("python", ["-u"], True),
+        ("python", ["docs/a.py"], False),
+        ("python", ["--version"], True),
+        ("python", ["--"], False),
+        ("python", ["-W", "--"], True),  # the value of `-W`
+        ("shell", ["-c", "x"], False),
+        ("shell", ["-c", "-x"], True),  # `bash -c -x CODE`
+        ("shell", ["-o", "pipefail"], True),
+        ("shell", ["-"], False),
+        ("perl", ["-e", "x"], True),
+        ("perl", ["-e", "x", "--"], False),
+        ("sed", ["-ne", "p"], True),
+        ("sed", ["-n", "p"], False),
+    ],
+)
+def test_a_programs_options_end_where_it_stops_reading_them(kind: str, words: list[str], open_: bool) -> None:
+    state = (True, False, False)
+    for word in words:
+        state = live_run._next_options(kind, word, state)
+    assert state[0] is open_
+
+
+@pytest.mark.parametrize(
+    ("glob", "extended", "may"),
+    [
+        ("-exe?", False, True),
+        ("-e*", False, True),
+        ("*", False, True),
+        ("-e*d", False, False),
+        ("-exe[^d]", False, True),
+        ("-exe[^c]", False, False),
+        ("-exe[!a-d]", False, False),
+        ("-exe[a-d]", False, True),
+        ("-exe[0-9]", False, False),
+        ("-exe[x-]", False, False),
+        ("[]-]exec", False, True),
+        ("-exe[[:digit:]x]", False, True),  # a class the gate doesn't read is any character
+        ("-exe[[:digit:]", False, True),
+        ("-exe[A-c]", False, True),  # so is a range across cases
+        ("-exe[\\c]", False, True),
+        ("-exe[c", False, False),  # an unclosed `[` is itself
+        ("-EX[E]?", False, True),  # NO_CASE_GLOB
+        ("-xec", False, False),  # a quoted `*`
+        ("-exec#", False, False),
+        ("-exec#", True, True),
+        ("-exe^d", True, True),
+        ("-ex*~y", True, True),
+        ("~/docs", True, False),
+        ("docs*", False, False),
+    ],
+)
+def test_a_glob_is_read_as_the_shell_reads_it(
+    monkeypatch: pytest.MonkeyPatch, glob: str, extended: bool, may: bool
+) -> None:
+    """Whether a file named ``-exec`` may match it."""
+    monkeypatch.setitem(live_run._STATE, "extended_glob", extended)
+    assert live_run._glob_may_be(glob, "-exec") is may
+
+
+def test_more_option_values_than_are_filled_in_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    flags = ["-" + "u" * n for n in range(1, 10)]
+    monkeypatch.setitem(live_run._STATE, "vars", {"a": flags, "b": flags})
+    monkeypatch.setitem(live_run._STATE, "paren_words", set())
+    one, two = ["python3", "$a", "x.py"], ["python3", "$a", "$b", "x.py"]
+    assert len(live_run._plain_options_filled(one, one)) == 9
+    assert live_run._plain_options_filled(two, two) == [(two, two)]
+    assert live_run._built_option(two, two)
+
+
+@pytest.mark.parametrize(
+    ("word", "may"),
+    [
+        ("?c", True),
+        ("*c", True),
+        ("[-]c", True),
+        ("*-[a-z]", True),
+        ("*", True),
+        ("??", True),
+        ("-n?", True),
+        ("-[ce]", True),
+        ("?", False),
+        ("[^-]c", False),
+        ("*.py", False),
+        ("docs/*", False),
+        ("[a-c]*", False),
+        ("-c", False),
+        ("c", False),
+    ],
+)
+def test_a_glob_may_be_an_option(monkeypatch: pytest.MonkeyPatch, word: str, may: bool) -> None:
+    monkeypatch.setitem(live_run._STATE, "extended_glob", False)
+    assert live_run._may_be_option(word) is may
