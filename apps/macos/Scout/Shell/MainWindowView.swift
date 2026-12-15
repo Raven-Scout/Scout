@@ -230,8 +230,10 @@ struct MainWindowView: View {
             .environmentObject(appState.knowledgeBaseService)
             .environmentObject(appState.knowledgeBaseWriterBox)
         case .questions:
-            QuestionsPlaceholderPage()
-                .environmentObject(appState.questionsService)
+            QuestionsView(write: { [appState] op, undoManager in
+                await appState.questionsWriter.run(op, undoManager: undoManager)
+            })
+            .environmentObject(appState.questionsService)
         case .meetings:
             MeetingsView(scoutDirectory: appState.scoutDirectory, homeRequest: meetingsHome)
                 .environmentObject(appState.actionItemsDocumentService)
