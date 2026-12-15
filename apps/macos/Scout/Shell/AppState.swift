@@ -857,9 +857,13 @@ final class AppState: ObservableObject {
         updateLabBadge(labService.list)
     }
 
-    /// The open count, hidden on an engine without `scoutctl questions` (the row stays).
+    /// The open count, from a good read only: none on an engine without `scoutctl questions`, a gated
+    /// engine or a failed read (the row stays), since a stale count is worse than none.
     nonisolated static func questionsBadge(_ document: QuestionsDocument?, _ availability: QuestionsAvailability) -> Int {
-        availability == .engineTooOld ? 0 : QuestionsService.openCount(document)
+        switch availability {
+        case .ready, .loading: return QuestionsService.openCount(document)
+        case .engineTooOld, .engineUnavailable, .failed: return 0
+        }
     }
 
     private func updateQuestionsBadge(_ document: QuestionsDocument?, _ availability: QuestionsAvailability) {

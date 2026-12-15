@@ -149,8 +149,37 @@ struct QuestionsWriterTests {
         #expect(QuestionOp.dismiss(id: "q").commitMessage(question: q) == "Dismiss a question: \(q)")
         #expect(QuestionOp.snooze(id: "q").commitMessage(question: q) == "Snooze a question: \(q)")
         #expect(QuestionOp.reopen(id: "q").commitMessage(question: q) == "Reopen a question: \(q)")
+        // Newlines and runs of spaces collapse to one space before the 60-character cut.
+        let spread = "Who owns\n  the renewal\tthread now:\r\n\nPriya or Sam? The issue PROJ-1234 still names Sam."
+        let subject = QuestionOp.answer(id: "q", text: "x").commitMessage(question: spread)
+        #expect(subject == "Answer a question: " + "Who owns the renewal thread now: Priya or Sam? The issue PRO")
+        #expect(!subject.contains("\n") && !subject.contains("\t"))
         // A question the list doesn't hold is named by its id.
         #expect(QuestionOp.decide(id: "q-9").commitMessage(question: nil) == "Let Scout decide: q-9")
+    }
+
+    @Test func onlyTheInboxAndTheStateAreEverCommitted() async throws {
+        let vault = try QuestionsTempVault()
+        let git = LabCommitLog()
+        // The engine names a note and a path outside the vault besides the inbox, and leaves out the
+        // state file it also wrote.
+        let runner = LabRecordingRunner { _ in
+            try vault.append(QuestionsTempVault.inbox, "\n## q-1 · dismiss · 2026-12-15 10:32\n")
+            try vault.write(QuestionsTempVault.state, #"{"snoozed": {}, "stopped": ["q-1"]}"# + "\n")
+            try vault.write("knowledge-base/work/x.md", "# x\n")
+            return changed([QuestionsTempVault.inbox, "knowledge-base/work/x.md", "../x"])
+        }
+        let h = try Harness(vault, runner: runner, git: git)
+        let write = try await h.writer.run(.dismiss(id: "q-1")).get()
+        #expect(await git.commits.map(\.paths) == [[QuestionsTempVault.inbox, QuestionsTempVault.state]])
+        #expect(Set(write.change?.urls ?? []) == [vault.url(QuestionsTempVault.inbox), vault.url(QuestionsTempVault.state)])
+    }
+
+    @Test func commitPathsAreTheCandidatesOnly() {
+        let inbox = QuestionsTempVault.inbox, state = QuestionsTempVault.state
+        #expect(QuestionsWriter.commitPaths(reported: [state, inbox], moved: []) == [inbox, state])
+        #expect(QuestionsWriter.commitPaths(reported: ["knowledge-base/work/x.md", "../x"], moved: [state]) == [state])
+        #expect(QuestionsWriter.commitPaths(reported: [], moved: []).isEmpty)
     }
 
     @Test func aDismissalCommitsTheInboxAndTheState() async throws {

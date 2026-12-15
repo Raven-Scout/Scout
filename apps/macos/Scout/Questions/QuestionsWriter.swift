@@ -51,7 +51,8 @@ nonisolated enum QuestionOp: Equatable, Sendable {
         case .snooze:  lead = "Snooze a question"
         case .reopen:  lead = "Reopen a question"
         }
-        let text = question?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One line: a question's newlines and runs of spaces would break the commit subject.
+        let text = question?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let named = (text?.isEmpty == false ? text! : id).prefix(60)
         return "\(lead): \(named)"
     }
@@ -265,9 +266,13 @@ final class QuestionsWriter {
             ? VaultChange(actionName: op.actionName, before: pairs.map(\.before), after: pairs.map(\.after))
             : nil
 
-        // Exactly what the engine says it changed; the bytes that moved when its answer can't be read.
-        let paths = (changedPaths(result.stdout)
-            ?? (change?.urls ?? []).compactMap { BoardWriter.relativePath(of: $0, in: vault) })
+        let moved = (change?.urls ?? []).compactMap { BoardWriter.relativePath(of: $0, in: vault) }
+        let reported = changedPaths(result.stdout) ?? []
+        let paths = commitPaths(reported: reported, moved: moved)
+        let ignored = reported.filter { !candidatePaths.contains($0) }
+        if !ignored.isEmpty {
+            log.error("questions \(op.verb, privacy: .public) reported \(ignored.count, privacy: .public) path(s) outside the answers inbox and the question state; not committed: \(ignored.joined(separator: ", "), privacy: .private)")
+        }
         var commitFailed: String?
         if !paths.isEmpty {
             do {
@@ -279,6 +284,13 @@ final class QuestionsWriter {
             }
         }
         return .success(QuestionWrite(change: change, commitFailed: commitFailed))
+    }
+
+    /// What a write commits: the candidates the engine reported changed, plus any whose bytes moved
+    /// though the engine left it out, in `candidatePaths` order. Anything else the engine reports is
+    /// never committed: a question verb only writes the answers inbox and the question state.
+    nonisolated static func commitPaths(reported: [String], moved: [String]) -> [String] {
+        candidatePaths.filter { reported.contains($0) || moved.contains($0) }
     }
 
     /// The `changed` list of a verb's `--json` answer, or nil when it isn't one.

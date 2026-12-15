@@ -101,10 +101,13 @@ struct QuestionsServiceTests {
         #expect(QuestionsService.openCount(service.document) == 5)
     }
 
-    @Test func theBadgeIsTheOpenCountAndHiddenOnAnOldEngine() throws {
+    @Test func theBadgeIsTheOpenCountFromAGoodReadOnly() throws {
         let doc = try QuestionsContractTests.fixture()
         #expect(AppState.questionsBadge(doc, .ready) == 5)
-        #expect(AppState.questionsBadge(doc, .failed("busy")) == 5)
+        #expect(AppState.questionsBadge(doc, .loading) == 5)
+        // A stale count is worse than none.
+        #expect(AppState.questionsBadge(doc, .failed("busy")) == 0)
+        #expect(AppState.questionsBadge(doc, .engineUnavailable) == 0)
         #expect(AppState.questionsBadge(doc, .engineTooOld) == 0)
         #expect(AppState.questionsBadge(nil, .loading) == 0)
     }
