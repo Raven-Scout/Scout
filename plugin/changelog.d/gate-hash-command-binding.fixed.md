@@ -10,11 +10,13 @@
   `local -n`, or an option the shell fills in, such as `declare -$o`), which may name a table, and a
   declaration whose value the shell splits into more arguments (`builtin declare y=$v`, zsh's `typeset y=$=v`).
   A bare `local x=$1` or `export FOO=$HOME` stays allowed, but not a declaration spelled with quotes or a
-  backslash (`ty''peset`, `ex''port`), nor zsh's `disable -r` or bash's `enable -n local`, after which the shell
-  may split the bare one too.
+  backslash (`ty''peset`, `ex''port`), nor one whose name or `=` is (`export "y="$v`), nor zsh's `disable -r` or
+  bash's `enable -n local`, after which the shell may split the bare one too. An argument that is one double-quoted
+  string with only plain variables (`export "FOO=$HOME"`) stays allowed.
   zsh builtins that fill a whole table are refused too (zsh/stat's `zstat -H commands`, `zselect -A commands`).
   It holds when
   `hash` or
-  `enable` is filled in from a variable or a loop (`H=hash; $H …`) or given a binding in a variable (`hash $v`).
+  `enable` is filled in from a variable or a loop (`H=hash; $H …`) or given a binding in a variable or a brace list
+  (`hash $v`, `hash {c=/x,d=/y}`).
   Plain `hash`, `hash -r`, `hash NAME`, bash's `hash -d NAME`, `alias`, `alias NAME` and a bare `enable -a`
   bind nothing and stay allowed.

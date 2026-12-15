@@ -311,6 +311,66 @@ ROUND_7 = [
     "enable -n local; local y=$v",
     "enable -n -- export; export y=$v",
 ]
+# Round 8: a word judged with its quotes dropped. zsh takes `y=$a` for an assignment only where the name and the `=` are
+# written bare, so it splits these.
+QUOTED_NAMES = [
+    _SPLIT + 'export "y="$a; x docs/a.md',
+    _SPLIT + "export 'y'=$a; x docs/a.md",
+    _SPLIT + "export \\y=$a; x docs/a.md",
+    _SPLIT + "export y\\=$a; x docs/a.md",
+    _SPLIT + 'export y"="$a; x docs/a.md',
+    _SPLIT + "export y''=$a; x docs/a.md",
+    _SPLIT + "export $'y'=$a; x docs/a.md",
+    _SPLIT + 'export "y=${a[@]}"; x docs/a.md',
+    _SPLIT + 'export "y=$a[@]"; x docs/a.md',
+    _SPLIT + 'f() { export "y=$@"; x docs/a.md; }; f $a',
+    _SPLIT + 'typeset "y="$a; x docs/a.md',
+    _SPLIT + 'declare "y="$a; x docs/a.md',
+    _SPLIT + 'local "y="$a; x docs/a.md',
+    _SPLIT + 'export q=1 "y="$a; x docs/a.md',
+    _SPLIT + "eval 'export \"y=\"$a'; x docs/a.md",
+    'n=aliases; a=(y "${n}[x]=sh docs/a.md"); export "y="$a; eval x',
+    'n=functions; a=(y "${n}[x]=sh docs/a.md"); export "y="$a; x',
+    # an argument after an array's `)`, or after a `;` inside a `${…}`
+    _SPLIT + 'typeset q=(1) "y="$a; x docs/a.md',
+    _SPLIT + 'typeset q=(1) r=(2) "y="$a; x docs/a.md',
+    _SPLIT + 'typeset q=${z:-;} "y="$a; x docs/a.md',
+]
+# The same for several words the shell makes of one written word, and for `hash` after a glob's `)`.
+MADE_WORDS = [
+    "hash {x=/bin/sh,y=/bin/ls}; x docs/a.md",
+    "hash q(N) x=/bin/sh; x docs/a.md",
+]
+# A table named by a variable.
+NAMED_TABLES = [
+    "n=commands; set -A $n x /bin/sh; x docs/a.md",
+    "n='commands[x]'; : ${(P)n::=/bin/sh}; x docs/a.md",
+    "n='commands[x]'; read $n <<< /bin/sh; x docs/a.md",
+    "n='commands[x]'; printf -v $n /bin/sh; x docs/a.md",
+    "n='commands[x]'; print -v $n /bin/sh; x docs/a.md",
+    "read 'commands[x]' <<< /bin/sh; x docs/a.md",
+    "printf -v 'commands[x]' /bin/sh; x docs/a.md",
+]
+ROUND_8 = [
+    *QUOTED_NAMES,
+    *MADE_WORDS,
+    *NAMED_TABLES,
+    # these bind nothing in zsh 5.9: refused as words the gate can't read
+    "typeset {y=1,commands[x]=/bin/sh}; x docs/a.md",
+    "typeset comm{ands,x}'[x]=/bin/sh'; x docs/a.md",
+    "n=commands; : ${(PAA)n::=x /bin/sh}; x docs/a.md",
+    _SPLIT + 'export q="${z#\'"\'}" "y="$a \'\' ""; x docs/a.md',
+    # a quote inside a `${…}` nests: where its words end is the shell's call, refused for caution
+    'local q=${z:-"1"} y=$1; ls',
+    "o=p; hash -$o /bin/sh x; x docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; declare \"y=\"$v; x docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; export y\\=$v; x docs/a.md",
+    "declare -{n,g} r=BASH_CMDS; r[x]=/bin/sh; x docs/a.md",
+    "export é=$v; ls",  # no name bash takes
+    # an alias that the next line uses, quoted or not
+    "alias r=rg\nr --pre=bash x docs/a.md",
+    "alias 'r=rg'\nr --pre bash x docs/a.md",
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -332,6 +392,7 @@ MUST_DENY = [
     *ROUND_5,
     *ROUND_6,
     *ROUND_7,
+    *ROUND_8,
 ]
 
 # A bare declaration, which zsh reads as a reserved word: the value stays one word and binds nothing.
@@ -344,9 +405,20 @@ UNSPLIT_DECLARATIONS = [
     _SPLIT + "if false; then :; else typeset y=$a; fi; x docs/a.md",
     _SPLIT + "f() { case b in (a) :;; (b) local y=$a;; esac; x docs/a.md; }; f",
     _SPLIT + "f() { case b in a) :;; b) local y=$a;; esac; x docs/a.md; }; f",
+    # round 8: after other arguments, with `+=`, and a string quoted whole
+    _SPLIT + 'FOO="a b" typeset y=$a; x docs/a.md',
+    _SPLIT + 'typeset "q=1" y=$a; x docs/a.md',
+    _SPLIT + "typeset q 2>/dev/null y=$a; x docs/a.md",
+    _SPLIT + "typeset q=(1) y=$a; x docs/a.md",
+    _SPLIT + "y=1; typeset y+=$a; x docs/a.md",
+    _SPLIT + 'typeset "y=$a"; x docs/a.md',
+    _SPLIT + 'typeset "y=${a}"; x docs/a.md',
 ]
-# These two bind nothing either, but the PATH check refuses a bare word after their arithmetic, as it did before.
-UNSPLIT_NUMBERS = [_SPLIT + "integer y=$a; x docs/a.md", _SPLIT + "float y=$a; x docs/a.md"]
+# These bind nothing either, but the PATH check refuses a bare word after their arithmetic, as it did before.
+UNSPLIT_NUMBERS = [
+    _SPLIT + "integer y=$a; x docs/a.md",
+    _SPLIT + "float y=$a; x docs/a.md",
+]
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
 MUST_PASS = [
     "hash",
@@ -413,6 +485,15 @@ MUST_PASS = [
     "disable log; ls",
     "disable log 2>/dev/null; ls",
     "echo disable -r typeset",
+    # round 8: strings quoted whole, and arrays
+    'export "FOO=$HOME"; ls',
+    'export "FOO=${HOME}/x:$HOME" BAR=1; ls',
+    'export "FOO=$(date)"; ls',
+    'f() { local "x=$1" y="$2"; }; f a b; ls',
+    "local a=(1 2) b=$1; ls",
+    "local a=(1 2); local b=$1; ls",
+    'local s="${1//x/_}"; ls',
+    "hash -v ls",
 ]
 
 
@@ -503,6 +584,9 @@ REAL = [
     *[("zsh", command, False) for command in (*RESPELLED_DECLARATIONS, *WHOLE_TABLE_SETTERS)],
     # round 7
     *[("zsh", command, False) for command in (*DISABLED_WORDS, *SPLIT_EXPORTS)],
+    # round 8
+    *[("zsh", command, False) for command in (*QUOTED_NAMES, *MADE_WORDS, *NAMED_TABLES)],
+    ("bash", "o=p; hash -$o /bin/sh x; x docs/a.md", False),
     *[
         (bash, command, False)
         for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
