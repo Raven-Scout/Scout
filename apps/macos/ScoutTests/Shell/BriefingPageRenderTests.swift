@@ -592,11 +592,17 @@ struct BriefingPageRenderTests {
     @Test func theNoteBoxNeverCollapses() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
         let service = vault.state.knowledgeBaseService
-        let short = await AccessibilityTree.nodes(of: notePage(vault, service), size: CGSize(width: 1280, height: 260))
+        // The page reads its note off the main actor, so wait for the box: CI's runner is slower than the first frame.
+        func page(height: CGFloat) async -> [AccessibilityTree.Node] {
+            let tree = await LiveAccessibilityTree(notePage(vault, service), size: CGSize(width: 1280, height: height))
+            defer { tree.close() }
+            return await tree.nodes(until: { $0.contains { $0.label == "Note" } }, timeout: .seconds(10))
+        }
+        let short = await page(height: 260)
         let shortNote = try #require(short.first { $0.label == "Note" },
                                      "\(short.map(\.description).joined(separator: "\n"))")
         #expect(shortNote.frame.height >= BriefingNotePage.minNoteHeight - 1, "\(shortNote.frame)")
-        let tall = await AccessibilityTree.nodes(of: notePage(vault, service), size: CGSize(width: 1280, height: 860))
+        let tall = await page(height: 860)
         let tallNote = try #require(tall.first { $0.label == "Note" })
         #expect(tallNote.frame.height > 400, "the box does not fill the column: \(tallNote.frame)")
     }

@@ -418,6 +418,8 @@ extension FocusContainerWindowTests {
             try await settle(150)
             WindowEvents.press(("\r", 36), in: setup.window)
             try await settle(Int(NSEvent.doubleClickInterval * 1000) + 400)
+            // CI's runner can take longer than the double-click interval to hand the keys back: poll, up to 3 s more.
+            for _ in 0..<30 where keyedBox(setup)?.accessibilityLabel() == nil { try await settle(100) }
             #expect(keyedBox(setup)?.accessibilityLabel() == "Open Action Items from Last Session, editing",
                     "the box is \(String(describing: keyedBox(setup)?.accessibilityLabel()))")
         }
