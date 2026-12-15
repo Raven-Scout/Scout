@@ -231,7 +231,8 @@ struct BriefingPageRenderTests {
 
     @Test func aKnownNoteShowsItsPage() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
-        let nodes = await nodes(vault, route: .note("people/priya"))
+        // The page reads its note off the main actor: on a slow machine the first frame still says "Reading".
+        let nodes = await nodes(vault, route: .note("people/priya")) { $0.contains { $0.label == "Note" } }
         let dump = nodes.map(\.description).joined(separator: "\n")
         let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
             .map { $0.label.isEmpty ? $0.value : $0.label }
@@ -249,7 +250,7 @@ struct BriefingPageRenderTests {
 
     @Test func anUnknownNoteFallsBackToObsidian() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
-        let nodes = await nodes(vault, route: .note("people/nobody"))
+        let nodes = await nodes(vault, route: .note("people/nobody")) { $0.shows("This note was not found.") }
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("This note was not found."), "\(dump)")
         #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
@@ -634,8 +635,10 @@ struct BriefingPageRenderTests {
     /// tall as its minimum.
     @Test func theNotePageFitsTheNarrowestPage() async throws {
         let vault = try await noteVault(); defer { vault.tearDown() }
-        let nodes = await AccessibilityTree.nodes(of: view(vault, route: .note("people/priya")),
-                                                  size: CGSize(width: Self.minPageWidth, height: MainWindowSize.minHeight))
+        let tree = await LiveAccessibilityTree(view(vault, route: .note("people/priya")),
+                                               size: CGSize(width: Self.minPageWidth, height: MainWindowSize.minHeight))
+        defer { tree.close() }
+        let nodes = await tree.nodes(until: { $0.contains { $0.label == "Note" } }, timeout: .seconds(10))
         let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
         let note = try #require(nodes.first { $0.label == "Note" }, "\(dump)")
         #expect(note.frame.width >= 440, "the note box is \(note.frame.width) wide:\n\(dump)")

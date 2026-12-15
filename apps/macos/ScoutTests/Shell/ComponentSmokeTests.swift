@@ -477,7 +477,8 @@ struct ComponentSmokeTests {
         _ = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).environment(\.tableMeasureCounter, counter)
             .frame(width: 600), size: CGSize(width: 600, height: 700))
         let cells = 3 * 201
-        #expect(counter.count <= cells * 4, "\(counter.count) measurements for \(cells) cells")
+        // A few passes per cell, never one per row per cell: this Mac measures about 4 times, CI's runner 6.
+        #expect(counter.count <= cells * 8, "\(counter.count) measurements for \(cells) cells")
     }
 
     @Test("a table that fits its column sits in a disabled scroll view, one that overflows in an enabled one")

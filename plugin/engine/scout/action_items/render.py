@@ -155,7 +155,7 @@ def table_cells(row: str) -> list[str]:
             current.append("|")
             i += 2
             continue
-        if not in_link and ch == "[" and i > 0 and inner[i - 1] == "[" and "]]" in inner[i + 1:]:
+        if not in_link and ch == "[" and i > 0 and inner[i - 1] == "[" and "]]" in inner[i + 1 :]:
             in_link = True
         if in_link and ch == "]" and i > 0 and inner[i - 1] == "]":
             in_link = False

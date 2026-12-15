@@ -602,7 +602,8 @@ extension FocusContainerWindowTests {
             defer { setup.close() }
             let tree = try await nodes(setup)
             let part = try #require(tree.element(MeetingPage.partIdentifier(0)), "no element for the part:\n\(dump(tree))")
-            let link = tree.first { $0.role == "AXLink" && part.frame.insetBy(dx: -1, dy: -1).contains($0.frame) }
+            // By its centre: a link's frame can stand a few points taller than its line (CI's fonts make it 4 pt).
+            let link = tree.first { $0.role == "AXLink" && part.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
             #expect(link != nil, "the part's link is not an element:\n\(dump(tree))")
         }
     }
