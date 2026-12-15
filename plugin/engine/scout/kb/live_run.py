@@ -1718,20 +1718,25 @@ def _qualifier_runs_code(inner: str) -> bool:
     """Whether ``inner``, a group glued to a word, may be zsh glob qualifiers that run code: any ``e`` or ``+``
     (``e:cmd:`` with any delimiter, ``+fn``, the sort keys ``oe:…:`` and ``o+fn``), which the shell runs for each
     name and the walk never sees, and any ``[…]`` holding more than digits, ``,`` and ``-`` (a subscript is
-    arithmetic: ``([v])`` or ``(om[v])`` with ``v='a[$(cmd)]'`` runs ``cmd``; review of #1036, round 18). Read by
-    character, never by the qualifier grammar (rounds 16 and 17): it also refuses a harmless ``(mh+1)`` or an odd
-    group like ``docs/(readme)``, which runs don't write. A group with a `|` is a glob group, never qualifiers."""
-    return "|" not in inner and ("e" in inner or "+" in inner or re.search(r"\[(?![\d,-]*\])", inner) is not None)
+    arithmetic: ``([v])`` or ``(om[v])`` with ``v='a[$(cmd)]'`` runs ``cmd``; review of #1036, round 18). The
+    digits are ASCII: zsh may read ``[٣]`` or ``[１]`` as a variable (round 19). Read by character, never by the
+    qualifier grammar (rounds 16 and 17): it also refuses a harmless ``(mh+1)`` or an odd group like
+    ``docs/(readme)``, which runs don't write. A group with a `|` is a glob group, not qualifiers, except
+    EXTENDED_GLOB's explicit ``(#q…)``, whose ``e`` may hold one (``(#qe:cmd|true:)``)."""
+    if "|" in inner and not inner.startswith("#q"):
+        return False
+    return "e" in inner or "+" in inner or re.search(r"\[(?![0-9,-]*\])", inner) is not None
 
 
 # A word shaped like an array's assignment (`a=(x y)`, `a+=(z)`, `a[k]=(…)`), up to its `=`; what comes before it
-# in its command (reserved words, other assignments, a declaration builtin and its options).
-_ARRAY_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(`])([A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=)$")
+# in its command (reserved words, other assignments, a declaration builtin and its options). ASCII names only:
+# zsh in the C locale reads `aé=(e:cmd:)` as a pattern and runs its qualifier (review of #1036, round 19).
+_ARRAY_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(`])([A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=)$", re.ASCII)
 _ASSIGNMENT_HEAD = re.compile(
     r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|coproc|nocorrect)\s+)*"
     r"(?:(?:typeset|declare|local|export|readonly|integer|float)\s.*"
     r"|(?:[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=\S*\s+)*)",
-    re.S,
+    re.S | re.ASCII,
 )
 
 
@@ -10269,8 +10274,9 @@ _HEAD_WORDS = {"}", "always", "coproc"}
 _CASE_LEAD = frozenset({"!", "{", "then", "do", "else", "elif", "if", "while", "until", "time", "nocorrect", "coproc"})
 # A short-form loop's opening, up to its word list's `(` (`for i (…)`, `foreach x (…)`, `select s (…)`), as the
 # command's own first words: matched against the text since the last separator.
-_WORD_LIST_OPENER = re.compile(
-    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+(?!in(?![\w]))[A-Za-z_]\w*)+\s*"
+_WORD_LIST_OPENER = re.compile(  # ASCII names, as zsh's C locale reads them (review of #1036, round 19)
+    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+(?!in(?![\w]))[A-Za-z_]\w*)+\s*",
+    re.ASCII,
 )
 
 

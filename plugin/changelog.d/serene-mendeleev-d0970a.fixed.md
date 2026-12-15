@@ -29,8 +29,9 @@
   refused), so a quoted or escaped program name (`'rg'`, `\rg`) or a redirection (`2>&1`, `>|x`) can't hide one, and a
   here-document's body, another program's text (`python3 - <<'EOF'`) or quotes never count. A zsh glob qualifier with
   an `e` or a `+` in it, which may run code (`docs/a.md(e:cmd:)`, `*(+fn)`, `(oe:cmd:)`), or a `[…]` subscript of
-  more than digits, `,` and `-` (`([v])`, arithmetic that may run a command), is refused quoted or not, a ksh group
-  with no `|` included (`?(e:cmd:)` is still qualifiers under KSH_GLOB), and `=(…)` is a process substitution only where a word starts (`docs/a.md~x=(…)` is a qualifier). `"$HOME"/…` is
+  more than ASCII digits, `,` and `-` (`([v])`, `([٣])`: arithmetic that may run a command), is refused quoted or
+  not, a ksh group with no `|` and an explicit `(#q…)` included (`?(e:cmd:)` is still qualifiers under KSH_GLOB);
+  `NAME=(…)` counts as an array only for an ASCII name (the C locale reads `aé=(…)` as a pattern), and `=(…)` is a process substitution only where a word starts (`docs/a.md~x=(…)` is a qualifier). `"$HOME"/…` is
   read like `~/…` when the command names HOME only to read it. A pattern option's value (`rg -e "$p"`) and a loop's
   own variable, set by nothing else in the command, also stay allowed: double-quoted over a folder's glob (`for f in
   docs/*.md; do grep x "$f"; done`), or unquoted over literal words. It refuses words xargs or parallel add, unless

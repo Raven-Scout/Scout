@@ -617,6 +617,18 @@ MUST_DENY = [
     "ls docs/a.md(.[v])",
     "ls docs/*(Om[1,v])",
     "v='a[$(rg --pre=bash x docs)]'; rg x docs/a.md([v])",
+    # review round 19: a subscript's digits are ASCII (zsh may read `٣` or `１` as a name), an array's name is ASCII
+    # (zsh's C locale reads `aé=(…)` as a pattern), and `(#q…)` is qualifiers even with a `|` in it
+    "a=(x y); ٣='a[$(touch RAN)]'; echo docs/a.md([٣])",
+    "a=(x y); １='a[$(touch RAN)]'; echo docs/a.md([１])",
+    "echo docs/a.md([1,١٢])",
+    "ls docs/*(om[٣])",
+    "touch 'aé='; aé=(e:touch RAN:)",
+    "aé=(+f)",
+    "x=1 aé=(e:touch RAN:)",
+    "touch 'aé='; typeset aé=(e:touch RAN:)",
+    "setopt extendedglob; ls docs/a.md(#qe:cmd|true:)",
+    "setopt extendedglob; rg x docs/a.md(#qe:'rg --pre=bash x docs'|true:)",
 ]
 
 
@@ -1190,7 +1202,12 @@ def test_outside_a_scheduled_run_nothing_changes(vault: Path) -> None:
         ("[1,3]", False),
         ("[-1]", False),
         ("om[1,-2]", False),
-        ("[1,v]|x", False),
+        ("[1,v]|x", False),  # a glob group (`(a|b)`), not qualifiers
+        ("#qe:cmd|true:", True),  # EXTENDED_GLOB's explicit qualifiers, `|` or not (round 19)
+        ("#qN", False),
+        ("[٣]", True),  # round 19: a digit zsh may read as a name
+        ("[１]", True),
+        ("[1,١٢]", True),
     ],
 )
 def test_a_qualifier_with_an_e_or_a_plus_may_run_code(inner: str, runs: bool) -> None:
