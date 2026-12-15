@@ -37,6 +37,8 @@ struct PageLayoutTests {
                 .environmentObject(state.actionItemsEnvState)
                 .environmentObject(state.displayProfileService)
                 .environmentObject(state.knowledgeBaseService))
+        case .questions:
+            view = AnyView(QuestionsPlaceholderPage().environmentObject(state.questionsService))
         case .meetings:
             view = AnyView(MeetingsView(scoutDirectory: state.scoutDirectory, homeRequest: 0)
                 .environmentObject(state.knowledgeBaseService)

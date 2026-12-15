@@ -22,6 +22,8 @@ struct SidebarView: View {
     /// Lab proposals, close proposals and unseen Scout replies — drives the
     /// badge on the Lab row (`AppState.labBadge`).
     var labBadge: Int = 0
+    /// Open questions (`AppState.questionsBadge`); none on an engine without them.
+    var questionsBadge: Int = 0
     /// Number of update tracks (app, plugin) with an update available — drives
     /// the badge on the Settings row; it opens Settings ▸ Updates.
     var settingsBadge: Int = 0
@@ -85,6 +87,7 @@ struct SidebarView: View {
         case .sessions:  return sessionsBadge
         case .changes:   return changesBadge
         case .lab:       return labBadge
+        case .questions: return questionsBadge
         default:         return 0
         }
     }

@@ -1,0 +1,289 @@
+import Foundation
+import os
+
+/// One owner verb on a question, as `scoutctl questions …` runs it.
+nonisolated enum QuestionOp: Equatable, Sendable {
+    case answer(id: String, text: String)
+    /// "Let Scout decide": the next run picks the most likely answer and records that it guessed.
+    case decide(id: String)
+    /// "Don't ask again": the question goes on the stoplist.
+    case dismiss(id: String)
+    /// "Ask me tomorrow": `until` is `YYYY-MM-DD`, or nil for the engine's default (tomorrow).
+    case snooze(id: String, until: String? = nil)
+    /// Drops the snooze, the inbox entry and the stoplist row, whichever exist.
+    case reopen(id: String)
+
+    var id: String {
+        switch self {
+        case .answer(let id, _), .decide(let id), .dismiss(let id), .snooze(let id, _), .reopen(let id):
+            return id
+        }
+    }
+
+    var verb: String {
+        switch self {
+        case .answer:  return "answer"
+        case .decide:  return "decide"
+        case .dismiss: return "dismiss"
+        case .snooze:  return "snooze"
+        case .reopen:  return "reopen"
+        }
+    }
+
+    /// Shown in the Edit menu as "Undo <actionName>".
+    var actionName: String {
+        switch self {
+        case .answer:  return "Answer Question"
+        case .decide:  return "Let Scout Decide"
+        case .dismiss: return "Dismiss Question"
+        case .snooze:  return "Snooze Question"
+        case .reopen:  return "Reopen Question"
+        }
+    }
+
+    /// `Answer a question: <first 60 characters of the question>`; the id when the list doesn't hold it.
+    func commitMessage(question: String?) -> String {
+        let lead: String
+        switch self {
+        case .answer:  lead = "Answer a question"
+        case .decide:  lead = "Let Scout decide"
+        case .dismiss: lead = "Dismiss a question"
+        case .snooze:  lead = "Snooze a question"
+        case .reopen:  lead = "Reopen a question"
+        }
+        let text = question?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let named = (text?.isEmpty == false ? text! : id).prefix(60)
+        return "\(lead): \(named)"
+    }
+}
+
+/// A verb the engine took. The files are written even when `commitFailed` is set.
+nonisolated struct QuestionWrite: Equatable, Sendable {
+    /// The files' bytes before and after, for Edit ▸ Undo. nil when no byte changed or a file couldn't be read.
+    let change: VaultChange?
+    /// Why the git commit failed (often a run holding git's lock), or nil when it worked. The next run's
+    /// commit picks the files up.
+    let commitFailed: String?
+}
+
+/// Why a question verb didn't land.
+nonisolated enum QuestionsWriterError: Error, Equatable {
+    /// The id is in no note, inbox entry or state row any more (the engine's exit 2, "that question is no
+    /// longer there"): a run may have settled it.
+    case gone
+    /// The engine has no `scoutctl questions`.
+    case engineTooOld
+    /// The engine refused the verb. `message` is its last stderr line, without `Error: `.
+    case cliNonZeroExit(exitCode: Int32, message: String)
+    /// No engine to run (gated), or the process couldn't start.
+    case processFailed(String)
+    /// The engine couldn't be started even after looking for it again (`EngineLaunchFailure`).
+    case engineNotStarted
+}
+
+/// A `WriteProblem` is what `QuestionsWriter.run` fails with.
+extension WriteProblem: Error {}
+
+/// Runs the owner's question verbs through `scoutctl questions …`, one at a time, then commits what
+/// changed, registers Edit ▸ Undo and re-reads the list.
+///
+/// Each write snapshots the two files a verb may change (the answers inbox and the questions state file),
+/// runs the verb with `--json`, commits exactly the files its `changed` names through `appEditGit`, and
+/// keeps the before and after bytes as a `VaultChange`. A failure is returned as a `WriteProblem`; the
+/// caller shows it (e.g. through `VaultUndoController.problem`), as it does a `commitFailed`.
+@MainActor
+final class QuestionsWriter {
+    /// The questions state file (snoozes, stoplist), vault-relative. The engine's `STATE_REL` in
+    /// `scout/questions/cli.py`: the layout contract (`vault-layout.json`) has no key for it, so it is not
+    /// in `VaultLayout`, where every path is pinned to that fixture.
+    nonisolated static let statePath = ".scout-state/questions.json"
+
+    /// The files a verb may write, vault-relative.
+    nonisolated static let candidatePaths = [VaultLayout.answersInbox, statePath]
+
+    private let scoutctl: @MainActor @Sendable () -> URL?
+    private let argumentsPrefix: [String]
+    private let vault: URL
+    private let runner: any ProcessRunner
+    private let git: (any GitServiceProtocol)?
+    private let service: QuestionsService
+    private let undo: VaultUndoController
+    /// Tail of the serial chain, as `LabWriter`: a write starts once the one before has finished.
+    private var tail: Task<Void, Never>?
+
+    private nonisolated static let log = Logger(subsystem: "com.scout.Scout", category: "QuestionsWriter")
+
+    /// - Parameters:
+    ///   - scoutctl: the engine binary, or nil while it is gated (`AppState`'s `gatedEngine`).
+    ///   - git: the app passes `appEditGit`, so each verb also counts as one app edit (engagement).
+    ///   - service: re-read after every write, landed or not.
+    ///   - undo: the window's undo controller; a landed write with changed bytes registers there.
+    init(
+        scoutctl: @escaping @MainActor @Sendable () -> URL?,
+        argumentsPrefix: [String],
+        vault: URL,
+        runner: any ProcessRunner,
+        git: (any GitServiceProtocol)?,
+        service: QuestionsService,
+        undo: VaultUndoController
+    ) {
+        self.scoutctl = scoutctl
+        self.argumentsPrefix = argumentsPrefix
+        self.vault = vault
+        self.runner = runner
+        self.git = git
+        self.service = service
+        self.undo = undo
+    }
+
+    /// Run `op`. Writes are strictly serialised, even across concurrent callers.
+    /// - Parameter undoManager: the window's, for Edit ▸ Undo; nil registers the toast's Undo only.
+    func run(_ op: QuestionOp, undoManager: UndoManager? = nil) async -> Result<QuestionWrite, WriteProblem> {
+        let previous = tail
+        let message = op.commitMessage(question: service.question(op.id)?.question)
+        let executable = scoutctl()
+        let task = Task { [argumentsPrefix, vault, runner, git] in
+            _ = await previous?.value
+            return await Self.perform(op, executable: executable, message: message, argumentsPrefix: argumentsPrefix,
+                                      vault: vault, runner: runner, git: git)
+        }
+        tail = Task { _ = await task.value }
+        let outcome = await task.value
+        await service.refresh()
+        switch outcome {
+        case .failure(let error):
+            return .failure(Self.problem(for: error, op: op))
+        case .success(let write):
+            if let change = write.change {
+                let service = service
+                undo.register(
+                    .restoring(change) { [weak self] change, direction in
+                        try await self?.restore(change, direction)
+                    },
+                    with: undoManager
+                ) { await service.refresh() }
+            }
+            return .success(write)
+        }
+    }
+
+    /// Undo or redo a change this writer made, in the same serial chain, then commit it.
+    func restore(_ change: VaultChange, _ direction: UndoDirection) async throws {
+        let previous = tail
+        let task = Task { [git, vault] in
+            _ = await previous?.value
+            try await change.apply(direction, git: git, repo: vault)
+        }
+        tail = Task { _ = try? await task.value }
+        try await task.value
+    }
+
+    // MARK: - Arguments and problems
+
+    nonisolated static func arguments(for op: QuestionOp) -> [String] {
+        switch op {
+        case .answer(let id, let text): return ["questions", "answer", id, "--text", text, "--json"]
+        case .snooze(let id, let until):
+            return ["questions", "snooze", id] + (until.map { ["--until", $0] } ?? []) + ["--json"]
+        case .decide(let id), .dismiss(let id), .reopen(let id):
+            return ["questions", op.verb, id, "--json"]
+        }
+    }
+
+    /// What one failed verb means. The engine's gone-id refusal and an engine without the command both
+    /// exit 2, so the text decides.
+    nonisolated static func failure(exitCode: Int32, stderr: String) -> QuestionsWriterError {
+        if QuestionsService.isEngineTooOld(exitCode: exitCode, stderr: stderr) { return .engineTooOld }
+        if exitCode == 2 && stderr.contains("that question is no longer there") { return .gone }
+        return .cliNonZeroExit(exitCode: exitCode, message: LabWriter.engineMessage(stderr, exitCode: exitCode))
+    }
+
+    static func problem(for error: QuestionsWriterError, op: QuestionOp) -> WriteProblem {
+        let title = "Couldn't \(op.actionName.lowercased())"
+        switch error {
+        case .gone:
+            return WriteProblem(kind: .notFound, title: title,
+                                message: "That question is no longer there. A run may have settled it; the list now shows the questions still open.",
+                                retryable: false)
+        case .engineTooOld:
+            return WriteProblem(kind: .environment, title: title,
+                                message: "Scout's engine is older than the questions. Update it in Settings ▸ Engine, then try again.",
+                                retryable: true, settingsAnchor: SettingsAnchor.engine)
+        case .cliNonZeroExit(let code, let message):
+            return WriteProblem(kind: .failed, title: title, message: message,
+                                details: "exit \(code)\n\(message)", retryable: false)
+        case .processFailed(let m):
+            return WriteProblem(kind: .environment, title: title,
+                                message: "Scout couldn't start its engine. Check Settings ▸ Engine.",
+                                details: m, retryable: true)
+        case .engineNotStarted:
+            return WriteProblem(kind: .environment, title: title, message: EngineLaunchFailure.message, retryable: true)
+        }
+    }
+
+    // MARK: - Writing
+
+    private nonisolated static func perform(
+        _ op: QuestionOp,
+        executable: URL?,
+        message: String,
+        argumentsPrefix: [String],
+        vault: URL,
+        runner: any ProcessRunner,
+        git: (any GitServiceProtocol)?
+    ) async -> Result<QuestionWrite, QuestionsWriterError> {
+        guard let executable else { return .failure(.processFailed("the Scout engine isn't ready")) }
+
+        let urls = candidatePaths.map { vault.appendingPathComponent($0) }
+        // A file that can't be read is nil here, never "missing" (FileSnapshot's rule).
+        let before = urls.map { try? FileSnapshot.capture($0) }
+
+        let result: ProcessResult
+        do {
+            result = try await runner.run(
+                executable: executable,
+                arguments: argumentsPrefix + arguments(for: op),
+                environment: [:],
+                workingDirectory: vault)
+        } catch is EngineLaunchFailure {
+            return .failure(.engineNotStarted)
+        } catch {
+            return .failure(.processFailed(error.localizedDescription))
+        }
+        guard result.exitCode == 0 else {
+            return .failure(failure(exitCode: result.exitCode, stderr: String(data: result.stderr, encoding: .utf8) ?? ""))
+        }
+
+        let after = urls.map { try? FileSnapshot.capture($0) }
+        var pairs: [(before: FileSnapshot, after: FileSnapshot)] = []
+        var readable = true
+        for (b, a) in zip(before, after) {
+            guard let b, let a else { readable = false; continue }
+            pairs.append((b, a))
+        }
+        let change = readable
+            ? VaultChange(actionName: op.actionName, before: pairs.map(\.before), after: pairs.map(\.after))
+            : nil
+
+        // Exactly what the engine says it changed; the bytes that moved when its answer can't be read.
+        let paths = (changedPaths(result.stdout)
+            ?? (change?.urls ?? []).compactMap { BoardWriter.relativePath(of: $0, in: vault) })
+        var commitFailed: String?
+        if !paths.isEmpty {
+            do {
+                try await git?.commitPaths(paths, message: message)
+            } catch {
+                commitFailed = error.localizedDescription
+                // The verb is public; the id and git's message stay private.
+                log.error("Commit of questions \(op.verb, privacy: .public) \(op.id, privacy: .private) failed: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+        return .success(QuestionWrite(change: change, commitFailed: commitFailed))
+    }
+
+    /// The `changed` list of a verb's `--json` answer, or nil when it isn't one.
+    nonisolated static func changedPaths(_ stdout: Data) -> [String]? {
+        struct Answer: Decodable { let changed: [String] }
+        return (try? JSONDecoder().decode(Answer.self, from: stdout))?.changed
+    }
+}

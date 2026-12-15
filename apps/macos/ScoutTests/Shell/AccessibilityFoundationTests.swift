@@ -91,18 +91,22 @@ struct AccessibilityFoundationTests {
 
     // MARK: - Sidebar and Go menu metadata
 
-    @Test("Go menu numbers count down the sidebar: ⌘N is the Nth row")
+    @Test("Go menu numbers count down the sidebar: ⌘N is the Nth row with a key")
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's two page groups, in the order it draws them.
-        for (index, item) in SidebarItem.allCases.enumerated() {
-            #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
+        // The sidebar's two page groups, in the order it draws them, skipping the one row without a key.
+        let keyed = SidebarItem.allCases.filter { $0.goShortcutKey != nil }
+        for (index, item) in keyed.enumerated() {
+            #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is keyed row \(index + 1)")
         }
         // Settings isn't a page: it is the ⌘, window only (UI audit #10).
         #expect(!SidebarItem.allCases.map(\.title).contains("Settings"))
-        // Nine pages, keys 1 to 9: the Daily Briefing opens the list, Changes closes it.
-        #expect(SidebarItem.allCases.count == 9)
+        // Ten pages, keys 1 to 9: the Daily Briefing opens the list, Changes closes it, and Questions,
+        // the tenth, has no key (all nine digits are taken, design D8).
+        #expect(SidebarItem.allCases.count == 10)
+        #expect(keyed.count == 9)
+        #expect(SidebarItem.allCases.filter { $0.goShortcutKey == nil } == [.questions])
         #expect(SidebarItem.actionItems.goShortcutKey == "1")
         #expect(SidebarItem.meetings.goShortcutKey == "2")
         #expect(SidebarItem.actionItems.title == "Daily Briefing")
@@ -128,9 +132,10 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
-    @Test("Meetings is the second page, at ⌘2")
+    @Test("Meetings follows Questions, at ⌘2")
     func meetingsIsSecond() {
-        #expect(SidebarItem.workPages[1] == .meetings)
+        #expect(SidebarItem.workPages[2] == .meetings)
+        #expect(SidebarItem.meetings.goShortcutKey == "2")
         #expect(SidebarItem.meetings.title == "Meetings")
         #expect(SidebarItem.meetings.accessibilityIdentifier == "sidebar-meetings")
     }
@@ -146,10 +151,34 @@ struct AccessibilityFoundationTests {
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {
             switch item {
-            case .controlCenter, .health, .sessions, .actionItems, .meetings, .schedules, .changes, .lab, .knowledgeBase:
+            case .controlCenter, .health, .sessions, .actionItems, .questions, .meetings, .schedules, .changes, .lab,
+                 .knowledgeBase:
                 break
             }
         }
+    }
+
+    @Test("the Questions row sits after the Daily Briefing, with no Go key")
+    func questionsRow() {
+        #expect(Array(SidebarItem.workPages.prefix(3)) == [.actionItems, .questions, .meetings])
+        #expect(SidebarItem.questions.title == "Questions")
+        #expect(SidebarItem.questions.systemImage == "questionmark.circle")
+        #expect(SidebarItem.questions.statusLabel == "questions")
+        #expect(SidebarItem.questions.accessibilityIdentifier == "sidebar-questions")
+        #expect(SidebarItem.questions.goShortcutKey == nil)
+        #expect(SidebarItem.questions.badgeDescription(3) == "3 open")
+        #expect(SidebarView.accessibilityValue(for: .questions, badge: 2, attention: false, tabsGated: false) == "2 open")
+    }
+
+    @Test("the sidebar shows the open questions on the Questions row")
+    func questionsBadgeIsRead() async {
+        var selection = SidebarItem.actionItems
+        let binding = Binding(get: { selection }, set: { selection = $0 })
+        let nodes = await AccessibilityTree.nodes(
+            of: SidebarView(selection: binding, questionsBadge: 4), size: CGSize(width: 240, height: 700))
+        let row = nodes.first { $0.identifier == SidebarItem.questions.accessibilityIdentifier }
+        #expect(row?.label == "Questions")
+        #expect(row?.value == "4 open")
     }
 
     @Test("a sidebar row's spoken value combines badge, attention and the gate")

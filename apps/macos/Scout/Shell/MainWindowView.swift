@@ -58,6 +58,7 @@ struct MainWindowView: View {
                         sessionsBadge: appState.sessionsNeedsYouCount,
                         changesBadge: appState.changesNeedsYouCount,
                         labBadge: appState.labBadge,
+                        questionsBadge: appState.questionsBadge,
                         settingsBadge: updates.availableCount,
                         settingsAttention: appState.engineNeedsAttention,
                         healthAttention: appState.runHealthNeedsAttention,
@@ -228,6 +229,9 @@ struct MainWindowView: View {
             .environmentObject(appState.displayProfileService)
             .environmentObject(appState.knowledgeBaseService)
             .environmentObject(appState.knowledgeBaseWriterBox)
+        case .questions:
+            QuestionsPlaceholderPage()
+                .environmentObject(appState.questionsService)
         case .meetings:
             MeetingsView(scoutDirectory: appState.scoutDirectory, homeRequest: meetingsHome)
                 .environmentObject(appState.actionItemsDocumentService)
@@ -265,10 +269,10 @@ struct MainWindowView: View {
 /// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
 /// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
-    case actionItems, meetings, sessions, lab, knowledgeBase, controlCenter, health, schedules, changes
+    case actionItems, questions, meetings, sessions, lab, knowledgeBase, controlCenter, health, schedules, changes
 
     /// The sidebar's first group: the pages about the user's work.
-    static let workPages: [SidebarItem] = [.actionItems, .meetings, .sessions, .lab, .knowledgeBase]
+    static let workPages: [SidebarItem] = [.actionItems, .questions, .meetings, .sessions, .lab, .knowledgeBase]
     /// The sidebar's second group: the pages about Scout itself.
     static let systemPages: [SidebarItem] = [.controlCenter, .health, .schedules, .changes]
 
@@ -279,6 +283,7 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
         case .health:        return "health"
         case .sessions:      return "sessions"
         case .actionItems:   return "briefing"
+        case .questions:     return "questions"
         case .meetings:      return "meetings"
         case .schedules:     return "schedules"
         case .changes:       return "changes"

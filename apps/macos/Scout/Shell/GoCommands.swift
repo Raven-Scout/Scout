@@ -11,6 +11,7 @@ nonisolated extension SidebarItem {
         case .health:        return "Health"
         case .sessions:      return "Sessions"
         case .actionItems:   return "Daily Briefing"
+        case .questions:     return "Questions"
         case .meetings:      return "Meetings"
         case .schedules:     return "Schedules"
         case .changes:       return "Changes"
@@ -25,6 +26,7 @@ nonisolated extension SidebarItem {
         case .health:        return "heart.text.square"
         case .sessions:      return "rectangle.stack.badge.person.crop"
         case .actionItems:   return "checklist"
+        case .questions:     return "questionmark.circle"
         case .meetings:      return "calendar"
         case .schedules:     return "calendar.badge.clock"
         case .changes:       return "chart.xyaxis.line"
@@ -33,8 +35,8 @@ nonisolated extension SidebarItem {
         }
     }
 
-    /// The Go menu's ⌘-number: the page's place in the sidebar's two
-    /// page groups, so ⌘3 is the third row. Settings isn't a page: the App
+    /// The Go menu's ⌘-number: the page's place among the keyed rows of the
+    /// sidebar's two page groups, so ⌘3 is the third row that has a key. Settings isn't a page: the App
     /// section's Settings row opens the ⌘, window (UI audit #10). Spelled
     /// out per page, not derived from the case order: there are only nine
     /// digits, so a new page has to be given
@@ -47,6 +49,8 @@ nonisolated extension SidebarItem {
         case .health:        return "7"
         case .sessions:      return "3"
         case .actionItems:   return "1"
+        // All nine digits are taken (design D8): the Go menu lists Questions without a key.
+        case .questions:     return nil
         case .meetings:      return "2"
         case .schedules:     return "8"
         case .changes:       return "9"
@@ -62,6 +66,7 @@ nonisolated extension SidebarItem {
         case .health:        return "sidebar-health"
         case .sessions:      return "sidebar-sessions"
         case .actionItems:   return "sidebar-action-items"
+        case .questions:     return "sidebar-questions"
         case .meetings:      return "sidebar-meetings"
         case .schedules:     return "sidebar-schedules"
         case .changes:       return "sidebar-changes"
@@ -74,6 +79,7 @@ nonisolated extension SidebarItem {
     func badgeDescription(_ count: Int) -> String {
         switch self {
         case .sessions, .changes, .lab: return "\(count) need\(count == 1 ? "s" : "") you"
+        case .questions: return "\(count) open"
         default:         return "\(count)"
         }
     }
