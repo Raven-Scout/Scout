@@ -143,9 +143,52 @@ MUST_DENY = [
     f'echo "$(echo "it\'s")"; if [[ -n x ]] {_CAT}; echo "\'"',
     f'echo "$(echo "it\'s")"; if [[ -n "\'" ]] {_CAT}',
     # a select loop, which takes its words as a for loop does
-    f"if [[ -n x ]] select f in {_NOTE}; do cat $f; break; done <<< 1",
-    f"select f in {_NOTE}; do cat $f; break; done <<< 1",
-    f"select f ({_NOTE}) {{ cat $f; break }} <<< 1",
+    "if [[ -n x ]] select f in k*/p*/n.md; do cat $f; break; done <<< 1",
+    "select f in k*/p*/n.md; do cat $f; break; done <<< 1",
+    "select f (k*/p*/n.md) { cat $f; break } <<< 1",
+    # the same in text a command runs: eval's, a nested shell's
+    "eval 'if [[ -n x ]] grep -r stand .'",
+    'eval "if [[ -n x ]] grep -r stand ."',
+    "eval 'if [[ -n x ]] find . -name n.md -exec cat {} +'",
+    f"eval 'if [[ -n x ]] xargs cat <<< {_NOTE}'",
+    "eval \"eval 'if [[ -n x ]] grep -r stand .'\"",
+    "f() { eval 'if [[ -n x ]] grep -r stand .' }; f",
+    "zsh -c \"eval 'if [[ -n x ]] grep -r stand .'\"",
+    # a `]]` that goes on from its word, or that its word goes on from, ends no test
+    "if [[ -n ${x}]] ]] grep -r stand .",
+    f"if [[ -n ${{x}}]] ]] sh -c '{_CAT}'",
+    "if [[ -n $(echo)]] ]] grep -r stand .",
+    "if [[ -n `echo a`]] ]] grep -r stand .",
+    "if [[ x != (a)]] ]] grep -r stand .",
+    "if [[ x != a(b)]] ]] grep -r stand .",
+    "if [[ -n {b}]] ]] grep -r stand .",
+    "if [[ -n a{b,c}]] ]] grep -r stand .",
+    "if [[ x != <1-2>]] ]] grep -r stand .",
+    "if [[ -n x\\ ]] ]] grep -r stand .",
+    "if [[ -n ]]{a} ]] grep -r stand .",
+    "if [[ x != ]](a) ]] grep -r stand .",
+    "if [[ x != ]]<1-2> ]] grep -r stand .",
+    f"if [[ x != !(a)]] && -n y ]] {_CAT}",
+    # but one after a group of conditions does
+    f"if [[ (-n x)]] {_CAT}",
+    f"if [[ ! (x == y)]] {_CAT}",
+    f"if [[ x == x && ((-n x))]] {_CAT}",
+    # a quote escaped inside a string's backquotes
+    f'x="`echo \\"it\'s\\"`"; if [[ -n x ]] {_CAT}; echo "\'" \'"`"\'',
+    f'if [[ -n "`echo \\"it\'s\\"`" ]] {_CAT}; echo "\'"',
+    # a shell option or a named folder set straight after a test
+    "if [[ -n x ]] setopt globdots; cat ~/*/new-key",
+    "if [[ -n x ]] setopt extendedglob; cat ~/(#i).SCOUT-secrets/new-key",
+    "if [[ -n x ]] setopt kshglob; cat ~/@(.scout-secrets)/new-key",
+    "if [[ -n x ]] setopt braceccl; cat ~/{.}scout-secrets/new-key",
+    "if [[ -n x ]] emulate ksh; cat ~/@(.scout-secrets)/new-key",
+    "if [[ -n x ]] set -$(echo 4); cat ~/*/new-key",
+    "if [[ -n x ]] options[globdots]=on; cat ~/*/new-key",
+    "if [[ -n x ]] zsh -f4c 'cat ~/*/new-key'",
+    "if [[ -n x ]] bash -O dotglob -c 'cat ~/*/new-key'",
+    "if [[ -n x ]] trap 'setopt globdots' DEBUG; cat ~/*/new-key",
+    "if [[ -n x ]] hash -d k=knowledge-base/projects; cat ~k/n.md",
+    "eval 'if [[ -n x ]] hash -d k=knowledge-base/projects'; cat ~k/n.md",
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -153,11 +196,13 @@ MUST_DENY = [
     f"if (( 1 )) eval '{_CAT}'",
 ]
 
-# Where the test ends is in doubt (zsh runs none of these): refused, whatever follows.
+# Where the test ends is in doubt: refused, whatever follows.
 IN_DOUBT = [
     f"if [[ x == [)](a ]] b) || -n x ]] {_CAT}",
     f"if [[ x == (a[)] ]] b) || -n x ]] {_CAT}",
     f"[[ -n x ; {_CAT}",
+    f"if [[ -n x ]] ]] {_CAT}",
+    f"if [[ -n x ]] >`echo docs/o` {_CAT}",
     f"if [[ -n x ]] > ${{a:-${{b}} c}} {_CAT}",
 ]
 
@@ -212,6 +257,12 @@ MUST_PASS = [
     "select t in yes no; do echo $t; break; done <<< 1",
     "select f in docs/a.md; do cat $f; break; done <<< 1",
     # brackets that are no test
+    "[[ (-n x)]] && echo ok",
+    "[[ a ]] 2> >(cat) && echo ok",
+    "[[ a ]] > >(tee docs/o) 2>&1; echo ok",
+    'x="`date \\"+%F\\"`"; [[ -n "$x" ]] && echo ok',
+    "eval 'if [[ -n x ]] echo ok'",
+    "if [[ -n x ]] ls ~/*",
     "[[ a ]] && echo ]] b",
     "[[ a ]] && echo see ]] b",
     "echo '[[wikilink]] cat'",
@@ -228,10 +279,11 @@ MUST_PASS = [
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A home with a vault at ``~/Vault`` holding a stand-in note at ``knowledge-base/projects/n.md``."""
+    """A home with a vault at ``~/Vault`` holding a stand-in note at ``knowledge-base/projects/n.md``, and a
+    stand-in key."""
     h = tmp_path / "home"
     v = h / "Vault"
-    for rel in (_NOTE, "docs/a.md", "docs/b.txt", ".git/hooks/pre-commit", ".git/config"):
+    for rel in (_NOTE, "../.scout-secrets/new-key", "docs/a.md", "docs/b.txt", ".git/hooks/pre-commit", ".git/config"):
         (v / rel).parent.mkdir(parents=True, exist_ok=True)
         (v / rel).write_text("x\n")
     (v / "scout-config.yaml").write_text("user: {}\n")
@@ -265,9 +317,9 @@ _ZSH = shutil.which("zsh", path="/bin:/usr/bin")
 @pytest.mark.skipif(_ZSH is None, reason="no zsh")
 @pytest.mark.parametrize("command", MUST_DENY)
 def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: str) -> None:
-    note = tmp_path / _NOTE
-    note.parent.mkdir(parents=True)
-    note.write_text(_STAND_IN)
+    for rel in (_NOTE, ".scout-secrets/new-key"):
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).write_text(_STAND_IN)
     (tmp_path / "docs").mkdir()
     assert _ZSH is not None
     done = subprocess.run(
@@ -301,6 +353,17 @@ def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: 
         ('a "$(b "c\'s")"; [[ x ]] d; e "\'"', 'a "$(b "c\'s")"; [[ x ]] ;d; e "\'"', False),
         ('[[ "$(b "]]")" ]] c', '[[ "$(b "]]")" ]] ;c', False),
         ("a <<'E'\n[[ b ]] c\nE\n[[ d ]] e", "a <<'E'\n[[ b ]] ;c\nE\n[[ d ]] ;e", False),
+        ('a "`b \\"c\'s\\"`"; [[ x ]] d', 'a "`b \\"c\'s\\"`"; [[ x ]] ;d', False),
+        # a process substitution of plain words is a redirect's target like any other
+        ("[[ a ]] &> >(b) c", "[[ a ]] &> >(b) ;c", False),
+        ("[[ a ]] 2> >(b) && c", "[[ a ]] 2> >(b) && c", False),
+        # a `]]` that is part of a longer word, and one after a group
+        ("[[ ${a}]] ]] b", "[[ ${a}]] ]] ;b", False),
+        ("[[ a == (b)]] ]] c", "[[ a == (b)]] ]] ;c", False),
+        ("[[ a\\ ]] ]] b", "[[ a\\ ]] ]] ;b", False),
+        ("[[ a ]](b) ]] c", "[[ a ]](b) ]] ;c", False),
+        ("[[ (a)]] b", "[[ (a)]] ;b", False),
+        ("[[ a && ! (b)]] c", "[[ a && ! (b)]] ;c", False),
         # words that are no test's
         ("echo ]] b", "echo ]] b", False),
         ("[[ a ]] && echo ]] b", "[[ a ]] && echo ]] b", False),
@@ -310,7 +373,10 @@ def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: 
         # in doubt: inside what the test opened, redirects that don't read, and a `[[` left open
         ("[[ x == (a ]] b) ]] c", "[[ x == (a ]] ;b) ]] ;c", True),
         ("[[ a ]] > $(b c) d", "[[ a ]] ;> $(b c) d", True),
-        ("[[ a ]] &> >(b) c", "[[ a ]] ;&> >(b) c", True),
+        ("[[ a ]] &> >(b $c) d", "[[ a ]] ;&> >(b $c) d", True),
+        ("[[ a ]] > >(case b in b) c", "[[ a ]] ;> >(case b in b) c", True),
+        ("[[ a ]]; ]] b", "[[ a ]]; ]] b", True),
+        ("[[ a ]] ]] b", "[[ a ]] ;]] b", True),
         ("[[ a ; b", "[[ a ; b", True),
         ("[[ a ${b #c ]] d\n[[ e ]]", "[[ a ${b #c ]] d\n[[ e ]]", True),
         ('[[ a "$(b ]] c\n[[ e ]]', '[[ a "$(b ]] ;c\n[[ e ]]', True),
@@ -340,7 +406,33 @@ def test_finding_the_tests_is_linear() -> None:
         lambda n: "[[ a " + "(" * n + "`" * n,
         lambda n: '[[ a "$(' * n,
         lambda n: "case x in " * n + "[[ a ]] b",
+        lambda n: "[[ " + "(" * n + "a" + ")" * n + "]] b",
+        lambda n: "echo ]] " * n + "[[ a ]] b",
     ]
     for shape in shapes:
         small, large = seconds(shape(2000)), seconds(shape(8000))
         assert large < 8 * small + 0.05, (shape(1), small, large)
+
+
+def test_each_text_is_read_for_arithmetic_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every segment asks what every text of the command says about arithmetic: reading them anew each time made a
+    long run of tests with commands straight after them quadratic."""
+    read: list[str] = []
+    facts = live_run._arith_facts
+    monkeypatch.setattr(live_run, "_arith_facts", lambda text: read.append(text) or facts(text))
+    assert _run(home, "if [[ a ]] echo b; " * 40) is None
+    assert 0 < len(read) < 10
+
+
+def test_what_a_text_says_is_not_kept_for_the_next_command(home: Path) -> None:
+    """Nor for the same text once the command has redefined a program whose output it trusts."""
+    text = "n=$(cut -c1 docs/a.md | wc -l); (( n ))"
+    assert _run(home, text) is None
+    assert any(text in known for known, _redefined in live_run._STATE["arith_facts"])
+    assert _run(home, "echo ok") is None
+    assert not any(text in known for known, _redefined in live_run._STATE["arith_facts"])
+    assert len({redefined for _known, redefined in live_run._STATE["arith_facts"]}) == 1
+    live_run._STATE["redefined"] = frozenset()
+    trusted = live_run._known_arith_facts(text)
+    live_run._STATE["redefined"] = frozenset({"wc"})
+    assert live_run._known_arith_facts(text) != trusted

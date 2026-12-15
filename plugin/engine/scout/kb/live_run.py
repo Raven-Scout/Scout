@@ -2073,7 +2073,7 @@ _PLAIN_PRINTER = re.compile(
 _STRINGS = r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'"
 _IN_COMMANDS = re.compile(
     rf"{_STRINGS}|\"|\$\{{|\$?\(|[)`]|(?<![^\s;&|(])#[^\n]*"
-    r"|(?<![^\s;&|(){}<>`])(?:\[\[(?=[\s(])|\]\](?=[\s;&|(){}<>`]|$)|esac(?![^\s;&|()`])"
+    r"|(?<![^\s;&|()])\]\](?=[\s;&|)}>]|<(?!\d*-\d*>)|$)|(?<![^\s;&|(){}<>`])(?:\[\[(?=[\s(])|esac(?![^\s;&|()`])"
     r"|case\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"';&|])+\s+in(?=\s))",
     re.S,
 )
@@ -2084,10 +2084,10 @@ _READ_IN = {"${": _IN_BRACES, '"': _IN_QUOTES, '"${': _IN_QUOTED_BRACES}
 _TEST_OPENS = re.compile(r"\[\[[\s(]")
 _REDIRECT_AT = re.compile(rf"{REDIRECT_FD}?(?:{REDIRECT_OPS})")
 # The redirects a test takes after its `]]` (`[[ -n x ]] 2>/dev/null cmd`: zsh gives them to the test), up to one
-# whose target this can't read.
+# whose target this can't read. A process substitution is read when its commands are plain words (`2> >(cat)`).
 _PLAIN_BRACED = r"\$\{[^{}\"'\\`]*\}"
 _TEST_REDIRECTS = re.compile(
-    rf"(?:[ \t]*{_REDIRECT_AT.pattern}[ \t]*(?:{_STRINGS}|{_PLAIN_BRACED}"
+    rf"(?:[ \t]*{_REDIRECT_AT.pattern}[ \t]*(?:{_STRINGS}|{_PLAIN_BRACED}|[<>]\((?![^()]*case)[\w\s./|>&-]*\)"
     rf"|\"(?:\\.|{_PLAIN_BRACED}|\$(?![({{])|[^\"$\\`])*\"|\$(?![({{'\"])|[^\s;&|()<>`\"'\\$])+)*[ \t]*",
     re.S,
 )
@@ -2099,9 +2099,10 @@ def zsh_ended_tests(command: str) -> tuple[str, bool]:
     (bash the last too), where a reader that splits at separators takes the segment's one command for ``[[``.
 
     Quotes are read as the shell nests them (``"$(echo "it's")"``), and each here-document's body on its own. A quoted
-    ``"]]"``, one glued to its word (``[[:alpha:]]``) and one no test is open for (``echo ]] b``) end no test. In
-    doubt: a ``]]`` with a command after it inside parentheses the test opened (zsh reads ``(a ]] b)`` as one
-    pattern), a redirect after it that can't be read, and any ``[[`` left without its ``]]``."""
+    ``"]]"``, one glued to its word (``[[:alpha:]]``, ``${x}]]``, a pattern's ``(a)]]`` but not a group's ``(-n x)]]``)
+    and one no test is open for (``echo ]] b``) end no test. In doubt: a ``]]`` with a command after it inside
+    parentheses the test opened (zsh reads ``(a ]] b)`` as one pattern) or where a command would start, a redirect
+    after it that can't be read, backquotes nested in backquotes, and any ``[[`` left without its ``]]``."""
     if "[[" not in command:
         return command, False
     outer, bodies = command, []
@@ -2122,25 +2123,56 @@ def zsh_ended_tests(command: str) -> tuple[str, bool]:
     return "".join([*out, command[kept:]]), doubt
 
 
+def _back(text: str, at: int, blanks: str) -> int:
+    """Where the last character before ``at`` that is none of ``blanks`` ends."""
+    while at and text[at - 1] in blanks:
+        at -= 1
+    return at
+
+
+def _opens_group(text: str, outer: tuple[str, int], at: int) -> bool:
+    """Whether the ``(`` at ``at`` groups conditions of the test or group ``outer`` (``[[ (-n x)]]``, ``! (…)``,
+    ``a && (…)``): any other is part of a pattern (``x == (a|b)``)."""
+    before = _back(text, at, " \t\n")
+    last = text[max(0, before - 2) : before]
+    return outer == ("[[", before - 2) or last in ("&&", "||") or last[-1:] == "(" or (last[-1:] == "!" and before < at)
+
+
 def _test_ends(text: str) -> tuple[list[int], bool]:
     """Where :func:`zsh_ended_tests` puts a separator in ``text`` (which holds no here-document), and its doubt."""
     ends: list[int] = []
     doubt = False
-    nest: list[tuple[str, int]] = []  # what is open, innermost last, and where it opened
+    nest: list[tuple[str, int]] = []  # what is open, innermost last, and where it opened ("[[(": a test's group)
     tests = ticks = 0  # how many `[[` and backquotes are open
+    quoted_ticks = False  # the backquotes are in a string: the shell takes the backslash off `\"` before it reads them
     at = 0
+    glued = ended = -1  # the end of the last token that its word may go on from, and of the last test's redirects
     while m := _READ_IN.get(nest[-1][0] if nest else "", _IN_COMMANDS).search(text, at):
         token, at = m[0], m.end()
         top = nest[-1][0] if nest else ""
-        if token == "`" and ticks:
+        if ticks and (token == "\\`" or (quoted_ticks and token == "\\\\" and text[at : at + 1] in ("\\", '"', "'"))):
+            doubt = True  # backquotes in backquotes, or a quote escaped twice
+        if quoted_ticks and token == '\\"':
+            token = '"'
+        if m.start() == glued and token[0] in "]#":
+            at = m.start() + 1  # `x\ ]]`, `a\ #b`, `(a)]]`: the word goes on
+        elif token[0] in "\\'" or token[:2] == "$'":
+            glued = at
+        elif token == "`" and ticks:
             while (closed := nest.pop()[0]) != "`":
                 tests -= closed == "[["
                 doubt = doubt or closed == "[["
-            ticks = 0
-        elif token == top == '"' or token == "}" or (token == ")" and top == "(") or (token, top) == ("esac", "case"):
+            ticks, quoted_ticks, glued = 0, False, at
+        elif token == top == '"' or token == "}" or (token == ")" and top in ("(", "[[(")):
             nest.pop()
+            glued = -1 if top == "[[(" else at
+        elif (token, top) == ("esac", "case"):
+            nest.pop()
+        elif token == "(" and top in ("[[", "[[(") and _opens_group(text, nest[-1], m.start()):
+            nest.append(("[[(", m.start()))
         elif token in ('"', "`", "(", "$(", "[["):
             nest.append((token.lstrip("$"), m.start()))
+            quoted_ticks = quoted_ticks or (token == "`" and top[:1] == '"')
             ticks += token == "`"
             tests += token == "[["
         elif token == "${":
@@ -2152,15 +2184,18 @@ def _test_ends(text: str) -> tuple[list[int], bool]:
                 nest.pop()
                 tests -= 1
             redirects = _TEST_REDIRECTS.match(text, at)
-            end = redirects.end() if redirects else at
+            end = ended = redirects.end() if redirects else at
             unread = _REDIRECT_AT.match(text, end) is not None
             if not unread and (end == len(text) or text[end] in ";&|)\n"):
                 continue  # a separator (or the end) after it already
             cut = bool(text[at:end].strip()) and text[end - 1] not in " \t"  # a target that goes on (`>$(…)`)
             doubt = doubt or unread or cut or top != "[["
             ends.append(end)
+        elif token == "]]":  # no test is open: where a command would start, the last one may have ended too early
+            before = _back(text, m.start(), " \t")
+            doubt = doubt or m.start() == ended or before == 0 or text[before - 1] in ";&|\n("
     # Left open: a test, or what may have hidden one.
-    left = next((start for kind, start in nest if kind != "("), None)
+    left = next((start for kind, start in nest if kind not in ("(", "[[(")), None)
     return ends, doubt or tests > 0 or (left is not None and _TEST_OPENS.search(text, left) is not None)
 
 
@@ -3360,7 +3395,7 @@ _STATE: dict[str, Any] = {
     "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
-    "glob_options": None, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
+    "glob_options": None, "arith_facts": {}, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
@@ -6303,13 +6338,25 @@ def _arith_facts(text: str) -> _Facts:
     return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, from_input
 
 
+def _known_arith_facts(text: str) -> _Facts:
+    """:func:`_arith_facts`, read once per command for a text: every segment asks about every text."""
+    known: dict[tuple[str, frozenset[str]], tuple[_Facts, bool]] = _STATE["arith_facts"]
+    key = (text, _STATE["redefined"])
+    unparsed, _STATE["unparsed"] = _STATE["unparsed"], False
+    if key not in known:
+        facts = _arith_facts(text)
+        known[key] = (facts, _STATE["unparsed"])
+    _STATE["unparsed"] = unparsed or known[key][1]  # what reading it found unparsed counts each time
+    return known[key][0]
+
+
 def _arith_through_value(texts: list[str]) -> bool:
     """Whether the command may set PATH through a value read as arithmetic (:func:`_arith_facts`): it reads some
     value as arithmetic, and a value could spell a PATH assignment, or one the gate can't read reaches arithmetic,
     by name or through another variable's value. Facts come from every text at once: a nested shell reads the
     values its parent exports."""
     _STATE["redefined"] = _redefined_producers(texts)
-    facts = [_arith_facts(text) for text in texts]
+    facts = [_known_arith_facts(text) for text in texts]
     if not any(f[0] for f in facts):
         return False
     if any(f[1] or f[7] for f in facts):  # a risky literal, or `(( $(…) ))`, `(( $1 ))`, `(( x$v ))`
@@ -12620,6 +12667,7 @@ def run_escape(
             walk_folders=[],
             walk_stack=[],
             glob_options=None,
+            arith_facts={},
             home=home,
             session_cwd=session_cwd,
             run_path=run_path or "",
@@ -13000,6 +13048,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).
     ended, in_doubt = zsh_ended_tests(command)
     _STATE["unparsed"] = _STATE["unparsed"] or in_doubt
+    _STATE["named_dirs"] = _STATE["named_dirs"] or _NAMED_DIRS.search(ended) is not None
     grouped = _group_feeds(zsh_glued_groups(ended))
     if grouped != command:
         _STATE["texts"].append(grouped)

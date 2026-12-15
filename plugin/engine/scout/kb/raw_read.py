@@ -3363,6 +3363,8 @@ def _judge_recursive(
     """The recursive-read rule: a search that gets to a KB note from the folder it starts in. ``read``: what
     ``command`` prints is handed to a reader as its files (``cat $(find .)``), so a name listing counts as a read
     of what it lists."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     if vault is None or depth > 4:
         return False
     command, run_bodies = _heredoc_parts(command)
@@ -3505,7 +3507,7 @@ def _judge_recursive(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'rg x'`
-                text = _restored(" ".join(words), substitutions)
+                text = zsh_ended_tests(_restored(" ".join(words), substitutions))[0]
                 if any(_judge_recursive(text, in_kb, f, vault, env, depth + 1) for f in folders):
                     return True
                 continue
@@ -3655,6 +3657,7 @@ def _judge_other(
     the KB, or any relative one run from inside it; a recursive one rooted where it reaches a KB note (``cwd``
     and ``vault`` given); a stdin list from a pipe that carries KB paths (``find knowledge-base | cpio -o``); and
     the shell commands such a program runs. A copy into the KB reads nothing out of it."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
     from scout.kb.other_reads import into_kb_counts, other_reads
 
     if depth > 4:
@@ -3672,7 +3675,11 @@ def _judge_other(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'tar cf - .'`
-                if _judge_other(" ".join(words), in_kb, here, vault, env, depth + 1):
+                text = " ".join(words)
+                ended = zsh_ended_tests(text)[0]
+                if ended != text and _judge(ended, in_kb, here, vault, env):  # it splits inside quotes, not at a `]]`
+                    return True
+                if _judge_other(ended, in_kb, here, vault, env, depth + 1):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
