@@ -459,7 +459,7 @@ _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=",
 _SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)(?:[ \t]|\\\n)*")  # its tag: _heredoc_tag
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 _DETACH = {
     "nohup", "setsid", "disown", "launchctl", "osascript", "open", "tmux", "screen", "script", "at", "batch",
@@ -1415,7 +1415,18 @@ def _one_name_output(body: str) -> str | None:
     return ANY_NAME if iso and not formats else None
 
 
-_HEREDOC_AT = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+_TAG_PART = re.compile(r"""'([^']*)'|"([^"\\$`]*)"|\\([^\n])|(\$(?!['"({])|[^\s;&|<>()'"\\$`])""")
+
+
+def _heredoc_tag(s: str, i: int) -> tuple[int, str, bool] | None:
+    """The word at ``i`` that names where a here-document ends: the index after it, the word without its quotes and
+    whether it had none (the body expands). None where it can't be read: there is none, or it is built."""
+    word, plain, at = "", True, i
+    while m := _TAG_PART.match(s, at):
+        word += m[m.lastindex or 0]
+        plain = plain and m.lastindex == 4
+        at = m.end()
+    return None if at == i or s[at : at + 1] in tuple("'\"\\$`(") else (at, word, plain)
 
 
 def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple[int, int]]:
@@ -1440,17 +1451,21 @@ def _quote_scan(text: str, even_dollars_escape: bool = False) -> tuple[list[tupl
     i, n = 0, len(text)
     dollars = 0  # how many unescaped "$" come directly before text[i]
     text_until = 0  # the end of the `${…}` or `((…))` text[i] is in
+    failed = 0  # the `((` that were no arithmetic
     while i < n:
         c = text[i]
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|(") and i >= text_until:
+        if c == "#" and i >= text_until and _comment_may_start(text, i, " \t\n;&|("):
             comments.append(i)
             end = text.find("\n", i)
             i, dollars = (n if end < 0 else end), 0
             continue
-        if i >= text_until and ((c == "{" and dollars % 2) or text.startswith("((", i)):  # `$${`: $$ and a `{`
-            end = _close_at(text, i + 1 + (c == "("), "}" if c == "{" else "((")[0]
-            if end < n and (c == "{" or text.startswith("))", end)):  # one never closed hides no comment
-                text_until = end
+        if i >= text_until and c == "{" and dollars:
+            end = _close_at(text, i + 1, "}")[0]
+            text_until = end if end < n else text_until  # one never closed hides no comment
+        elif i >= text_until and text.startswith("((", i) and failed < _MAX_NO_ARITHMETIC:
+            arithmetic = _arithmetic(text, i)
+            text_until = arithmetic[0] if arithmetic else text_until
+            failed += arithmetic is None
         if c not in "'\"":
             dollars = dollars + 1 if c == "$" else 0
             i += 2 if c == "\\" else 1
@@ -1526,6 +1541,13 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
     """
     ops: list[tuple[int, int, bool]] = []
     cuts: dict[int, tuple[int, int, int]] = {}
+    failed = 0  # the `((` that were no arithmetic
+
+    def arithmetic_end(i: int) -> int:
+        nonlocal failed
+        found = _arithmetic(command, i) if failed < _MAX_NO_ARITHMETIC else None
+        failed += found is None
+        return -1 if found is None else found[0]
 
     def take_bodies(i: int, end: int, pending: _Pending) -> int:
         """At the line end ``command[i]``: find the pending bodies below it; where to read on."""
@@ -1574,18 +1596,29 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                     i = close + 1
                 else:
                     i += 1  # never closed: no string
+            elif command.startswith("((", i) and (close := arithmetic_end(i)) >= 0:
+                scan(i + 2, min(close, end), True, [])  # `<<` in it is a shift
+                i = min(close + 2, end)
+            elif c == "[" and previous == "$" and (close := _close_at(command, i + 1, "]")[0]) < end:
+                scan(i + 1, close, True, [])  # `$[…]`: arithmetic too
+                i = close + 1
             elif (c == "(" and previous and previous in "$<>") or (c == "{" and previous == "$"):
                 # A subshell's here-documents take their bodies below its line, like any command's: it is read on.
                 close = min(_close(command, i + 1, ")" if c == "(" else "}"), end)
                 scan(i + 1, close, c == "{", [])
                 i = close + 1
-            elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            elif c == "#" and _comment_may_start(command, i, " \t\n;&|("):
                 j = command.find("\n", i, end)
                 i = end if j < 0 else j
-            elif c == "<" and (m := _HEREDOC.match(command, i)) and m.end() <= end:
-                pending.append((len(ops), m[2] or m[3] or m[4], bool(m[1])))
-                ops.append((i, m.end(), m[4] is not None and "\\" + m[4] not in m[0]))
-                i = m.end()
+            elif c == "<" and (m := _HEREDOC.match(command, i)):
+                tag = _heredoc_tag(command[:end], m.end())
+                if tag is None:
+                    _STATE["capped"] = True  # no telling which lines are its body
+                    i = m.end()
+                    continue
+                pending.append((len(ops), tag[1], bool(m[1])))
+                ops.append((i, tag[0], tag[2]))
+                i = tag[0]
             else:
                 dollars = before + 1 if c == "$" else 0
                 last = c
@@ -1615,6 +1648,8 @@ def _close(s: str, i: int, kind: str) -> int:
     end, odd = _close_at(s, i, kind)
     if odd:
         _STATE["capped"] = True
+        if end == len(s) and s.count("((", i) >= _MAX_NO_ARITHMETIC:
+            _STATE["unclosed"] = True
     return end
 
 
@@ -1622,9 +1657,9 @@ def _close(s: str, i: int, kind: str) -> int:
 def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
     """Where what opened just before ``i`` closes, else ``len(s)``, and whether the shell may read it otherwise.
 
-    ``kind``: ``)`` for commands (``$(…)``, ``<(…)``), ``(`` for a group of words (an array, a glob), ``((`` for
-    arithmetic, ``}`` for a ``${…}`` and ``}"`` for one inside double quotes, ``"`` and a backtick. Quotes, nested
-    substitutions, comments, here-documents and a ``case``'s patterns are skipped the way zsh does. A backtick
+    ``kind``: ``)`` for commands (``$(…)``, ``<(…)``), ``(`` for a group of words (an array, a glob), ``((`` and
+    ``]`` for arithmetic, ``}`` for a ``${…}`` and ``}"`` for one inside double quotes, ``"`` and a backtick. Quotes,
+    nested substitutions, comments, here-documents and a ``case``'s patterns are skipped the way zsh does. A backtick
     substitution is the exception: nothing inside it hides the backtick that ends it."""
     n = len(s)
     if kind == "`":  # the shell ends it at the next backtick with no backslash before it, inside quotes or not
@@ -1632,14 +1667,13 @@ def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
             i += 2 if s[i] == "\\" else 1
         return min(i, n), False
     if kind == ")":
-        if s.startswith("(", i):
-            end, odd = _close_at(s, i + 1, "((")
-            if s.startswith("))", end):
-                return end + 1, odd  # `$((…))`: arithmetic, which the shell tries first
+        arithmetic = _arithmetic(s, i - 1) if s.startswith("((", i - 1) else None
+        if arithmetic:  # `$((…))`, which the shell tries first
+            return arithmetic[0] + 1, arithmetic[1]
         return _close_commands(s, i)
     closing = ")" if kind[0] == "(" else kind[0]
-    opening = {"(": "(", "((": "(", "}": "{"}.get(kind)  # plain ones nest, but not inside double quotes
-    quoted = kind in ('"', '}"', "((")  # a `'` is text there
+    opening = {"(": "(", "((": "(", "}": "{", "]": "["}.get(kind)  # plain ones nest, but not inside double quotes
+    quoted = kind in ('"', '}"', "((", "]")  # a `'` is text there
     depth, odd = 0, False
     while i < n:
         c = s[i]
@@ -1654,12 +1688,32 @@ def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
             i += 2
         elif c == "'" and not quoted:
             i = _after_single(s, i)
-        elif c == "#" and kind == "(" and (s[i - 1] in " \t\n" or s.endswith("=(", 0, i)):
+        elif c == "#" and kind == "(" and (_comment_may_start(s, i, " \t\n") or s.endswith("=(", 0, i)):
             i = _line_end(s, i)  # a comment; `(#i)x` is a glob flag
         else:
             depth += (c == opening) - (c == closing)
             i += 1
     return n, odd or kind[0] == "}"
+
+
+# How many `((` that turn out to be no arithmetic one text may hold: each is looked for to the end of the text.
+_MAX_NO_ARITHMETIC = 64
+
+
+@functools.lru_cache(maxsize=4096)
+def _arithmetic(s: str, i: int) -> tuple[int, bool] | None:
+    """Where the ``))`` of the ``((…))`` at ``i`` starts, and whether the shell may end it elsewhere; None when it is
+    no arithmetic. A quote is text to zsh there, and a ``[`` needs its ``]``: where that fails it reads commands
+    (``$((echo "(" …); …)``), so with a quote, a backslash or a bracket inside both readings must end alike."""
+    if s.find("))", i + 2) < 0:
+        return None  # never closed, and a search of each `(` in a long run of them would be slow
+    end, odd = _close_at(s, i + 2, "((")
+    if not s.startswith("))", end):
+        return None
+    if not odd and any(c in "'\"\\[]" for c in s[i + 2 : end]):
+        other, odd = _close_commands(s, i + 1)
+        odd = odd or other != end + 1
+    return end, odd
 
 
 def _opens(s: str, i: int, quoted: bool) -> tuple[int, str] | None:
@@ -1673,7 +1727,7 @@ def _opens(s: str, i: int, quoted: bool) -> tuple[int, str] | None:
 
 def _after_single(s: str, i: int) -> int:
     """The index after the single-quoted string at ``i``; ``$'…'`` takes escapes (``$$'…'`` too, as zsh reads it)."""
-    escapes = s.endswith("$", 0, i) and not s.endswith("\\$", 0, i)
+    escapes = _dollar_run(s, i) > 0
     j = i + 1
     while j < len(s) and s[j] != "'":
         j += 2 if escapes and s[j] == "\\" else 1
@@ -1685,7 +1739,15 @@ def _dollar_run(s: str, i: int) -> int:
     j = i
     while j > 0 and s[j - 1] == "$":
         j -= 1
-    return i - j - (j > 0 and s[j - 1] == "\\" and i > j)
+    return max(i - j - _escaped(s, j), 0)  # after an odd number of backslashes the first `$` is a character
+
+
+def _comment_may_start(s: str, i: int, after: str) -> bool:
+    """Whether ``s[i]`` starts a word: nothing, or one of ``after``, comes before it. An escaped blank is part of the
+    word (``a\\ #b``), and an escaped line break is no character at all."""
+    while i > 1 and s[i - 1] == "\n" and _escaped(s, i - 1):
+        i -= 2
+    return i == 0 or (s[i - 1] in after and not _escaped(s, i - 1))
 
 
 def _line_end(s: str, i: int) -> int:
@@ -1713,6 +1775,8 @@ class _Places:
         self.sure = True  # nothing since the last separator but keywords: no assignment, redirect or `(…)`
         self.target = False  # a redirect's file comes next
         self.argument = 0  # the words since a `case` that stands as an argument (`echo case x in`), itself included
+        self.naming = False  # after `function`: names, until its `{` or `()`
+        self.closed = False  # the last word was a `}`, so `always` may follow
         self.cases: list[_Case] = []
         self.odd = False  # a form whose end can't be placed
 
@@ -1720,14 +1784,16 @@ class _Places:
     def part(self) -> str:
         return self.cases[-1].part if self.cases else "body"
 
-    def separator(self) -> None:
+    def separator(self, *, line: bool = False) -> None:
         """After ``;``, ``&``, ``|`` or a line break: a command starts, but not between a case's own words."""
         if self.part == "body":
-            self.command, self.sure, self.target, self.argument = True, True, False, 0
+            self.command, self.sure, self.target, self.naming, self.closed = True, True, False, False, False
+            if not (line and self.argument == 2):  # a `case x` may have its `in` on a later line
+                self.argument = 0
 
     def unsure(self) -> None:
         """After a ``(…)`` or a ``}``: zsh's short forms put a command right there (``for x (a b) case …``)."""
-        self.command, self.sure = True, False
+        self.command, self.sure, self.naming = True, False, False
 
     def word(self, word: str) -> None:
         case = self.cases[-1] if self.cases else _Case("body")
@@ -1753,20 +1819,35 @@ class _Places:
         self.command = False
 
     def _command_word(self, word: str, case: _Case) -> None:
-        if self.command and word == "case":
-            self.odd = self.odd or not self.sure
-            self.cases.append(_Case())
-        elif word == "case" or self.argument:
+        closed, self.closed = self.closed, word == "}"
+        if word == "}":  # zsh ends a group with it where a command could not start too (`{ true }`)
+            if case.braces and not case.groups:
+                self._close_case()
+            else:
+                case.groups -= 1
+                self.unsure()
+            return
+        if self.naming:
+            self.odd = self.odd or word == "case"
+            if word != "{":
+                return
+            self.command, self.sure, self.naming = True, True, False
+        if self.argument or (word == "case" and not self.command):
             self.argument += 1
             # `echo case x in x)`: an argument as far as this reader knows, but zsh has short forms it doesn't.
             self.odd = self.odd or (self.argument == 3 and word in ("in", "{"))
-        elif not self.command:
+        if not self.command:
             return
-        elif self.cases and (word.rstrip("}") == "esac" or (word == "}" and case.braces and not case.groups)):
+        self.argument = 0
+        if word == "case":
+            self.odd = self.odd or not self.sure
+            self.cases.append(_Case())
+        elif word == "function":
+            self.command, self.naming = False, True
+        elif closed and word == "always":
+            self.sure = True
+        elif self.cases and word.rstrip("}") == "esac":
             self._close_case()
-        elif word == "}":
-            case.groups -= 1
-            self.unsure()
         elif word in _CASE_LEAD:
             case.groups += word == "{"
         elif _ASSIGN_ANY.match(word):
@@ -1785,6 +1866,7 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
     at = _Places()
     outer: list[_Places] = []  # the commands around each open subshell
     odd = False
+    failed = 0  # the `((` that were no arithmetic
     start = -1  # where the word being read starts, or -1 between words
     pending: list[tuple[str, bool]] = []
 
@@ -1807,14 +1889,16 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
             start = -1
         if redirect:
             at.sure = at.sure and not at.command
-            heredoc = _HEREDOC_AT.match(s, i) if redirect[0] == "<<" else None
-            if heredoc is None:
+            heredoc = _HEREDOC.match(s, i) if redirect[0] == "<<" else None
+            tag = _heredoc_tag(s, heredoc.end()) if heredoc else None
+            if heredoc is None or tag is None:
+                odd = odd or heredoc is not None
                 at.target = True
                 i = redirect.end()
                 continue
-            if not _HD_MARK.fullmatch(heredoc[4] or ""):  # a marker's body is cut out already: no lines to skip
-                pending.append((heredoc[2] or heredoc[3] or heredoc[4], bool(heredoc[1])))
-            i = heredoc.end()
+            if not _HD_MARK.fullmatch(tag[1]):  # a marker's body is cut out already: no lines to skip
+                pending.append((tag[1], bool(heredoc[1])))
+            i = tag[0]
         elif c in " \t":
             i += 1
         elif start < 0 and s.startswith("\\\n", i):
@@ -1834,7 +1918,7 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
             at.cases[-1].part, at.cases[-1].groups = "start", 0
             i += 2
         elif c in "\n;&|":
-            at.separator()
+            at.separator(line=c == "\n")
             i += 1
             if c == "\n" and pending:
                 i = _skip_bodies(s, i, pending)
@@ -1851,17 +1935,21 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
             at.separator()
             i = m.end()
         elif c == "(" and start < 0 and at.part == "body" and at.command:
-            end, inner_odd = _close_at(s, i + 2, "((") if s.startswith("((", i) else (n, False)
-            if s.startswith("))", end):  # `((…))`: arithmetic
-                odd = odd or inner_odd
+            arithmetic = _arithmetic(s, i) if s.startswith("((", i) else None
+            if arithmetic:
+                odd = odd or arithmetic[1]
                 at.unsure()
-                i = end + 2
+                i = arithmetic[0] + 2
             else:
+                failed += s.startswith("((", i)
+                if failed > _MAX_NO_ARITHMETIC:
+                    return n, True
                 outer.append(at)
                 at = _Places()
                 i += 1
         elif c == "(" and start < 0 and at.part == "body":
             i = past(i + 1, "(")
+            at.argument += at.argument > 0
             at.unsure()
         else:
             start = i if start < 0 else start
@@ -1874,7 +1962,7 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
                 i = _after_single(s, i)
             else:
                 i += 2 if c == "\\" else 1
-    return n, odd or at.odd or bool(at.cases)
+    return n, True  # never closed: no telling what follows it
 
 
 def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
@@ -1888,6 +1976,9 @@ def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
     return i
 
 
+_PLAIN_BRACES = re.compile(r"""\$\{[^\s#;&|()<>'"`\\{}]*\}""")
+
+
 def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, int]]:
     """The outermost ``$( … )``, backtick, ``<( … )`` / ``>( … )`` and zsh's ``=( … )`` in ``s``: (start, end, body
     start, body end).
@@ -1897,7 +1988,7 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
     """
     spans: list[tuple[int, int, int, int]] = []
     n, i, in_dq = len(s), 0, False
-    text_until = 0
+    text_until = failed = 0
     while i < n:
         c = s[i]
         if c == "\\":
@@ -1918,15 +2009,23 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             in_dq = True
             i += 1
             continue
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()") and i >= text_until:
+        elif c == "#" and i >= text_until and _comment_may_start(s, i, " \t\n;&|()"):
             j = s.find("\n", i)
             i = n if j < 0 else j
             continue
-        opens = s.startswith("${", i) and _dollar_run(s, i) % 2 == 0  # `$${`: $$ and a `{`
-        if quotes and i >= text_until and (opens or (not in_dq and s.startswith("((", i))):
-            end = _close_at(s, i + 2, ('}"' if in_dq else "}") if c == "$" else "((")[0]
-            if end < n and (c == "$" or s.startswith("))", end)):  # a `#` in it is text (_quote_scan)
-                text_until = end
+        if quotes and i >= text_until and s.startswith("${", i):  # a `#` in it is text (_quote_scan)
+            end = _close_at(s, i + 2, '}"' if in_dq else "}")[0]
+            text_until = end if end < n else text_until
+            if _dollar_run(s, i) % 2 and not _PLAIN_BRACES.match(s, i):
+                _STATE["capped"] = True  # `$${x #}`: zsh reads a `${…}`, bash its `$$` and a `{`
+        elif quotes and i >= text_until and not in_dq and s.startswith("((", i):
+            arithmetic = _arithmetic(s, i) if failed < _MAX_NO_ARITHMETIC else None
+            failed += arithmetic is None
+            text_until = arithmetic[0] if arithmetic else text_until
+            if failed == _MAX_NO_ARITHMETIC:
+                _STATE["capped"] = _STATE["unclosed"] = True
+            elif arithmetic and arithmetic[1]:
+                _STATE["capped"] = True
         if s.startswith("$(", i):
             end = _close(s, i + 2, ")")
             spans.append((i, min(end + 1, n), i + 2, end))
@@ -3685,6 +3784,7 @@ MAX_LITERAL_READS = 4096
 MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
+    "unclosed": False,
     "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
@@ -13504,6 +13604,7 @@ def run_escape(
             bodies=[],
             unparsed=False,
             capped=False,
+            unclosed=False,
             parsing=False,
             fs_changed="",
             made=[],
@@ -13924,6 +14025,14 @@ def _cdpath_set(command: str) -> bool:
     return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
+def _unclosed() -> str | None:
+    """TOO_MANY once a text has :data:`_MAX_NO_ARITHMETIC` ``((`` that never close: a run's read or write is refused
+    whatever the rest of it says, and the checks after this one read each ``(`` to the end of the text."""
+    from scout.kb.hook_paths import TOO_MANY
+
+    return TOO_MANY if _STATE["unclosed"] and (_KB_READ is not None or _PROTECT is not None) else None
+
+
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     # This walk's only, not its nested ones'.
@@ -13939,6 +14048,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     if split:
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
+    if (given_up := _unclosed()) is not None:
+        return given_up
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
     # cat), then the line continuations, as zsh's lexer reads them.
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
@@ -13962,6 +14073,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Each body is judged when the walk below gets to it, so it sees the variables set before it
     # (`f=docs/a.md && echo "$(wc -c < $f)"`, `for f in a b; do n=$(grep -c x "$f"); done`).
     spans = _substitutions(command)
+    if (given_up := _unclosed()) is not None:
+        return given_up
     pending: list[tuple[int, str, bool, bool]] = []
     rebuilt, at, shift = [], 0, 0
     # Where each `<(…)` and `=(…)` is in the rebuilt command, and its command: what a shell or interpreter given it

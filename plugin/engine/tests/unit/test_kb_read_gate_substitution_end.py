@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from scout.hooks import kb_read_gate as gate
+from scout.kb import live_run
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
 
 # The options a run's shell sets before it evaluates a command (Claude Code's shell snapshot).
@@ -117,14 +118,81 @@ PROBES = [
     f"setopt extendedglob; cat (#i)DOCS/a.md {_NOTE}",
     f"setopt extendedglob; cat $(: (#i)DOCS) {_NOTE}",
 ]
-# Refused for caution: zsh reads each as an error, but a reader that took the `#` for text would lose a line.
+# `$((` that zsh reads as a substitution holding a subshell: a quoted parenthesis or a bracket ends no arithmetic.
+NO_ARITHMETIC = [
+    f"cat $((echo \"(\" '))\n: ' ); true) {_NOTE} \\'",
+    f"cat $((echo [ '))\n: ' ); true) {_NOTE} \\'",
+    f"cat $((echo ']' '))\n: ' ); true) {_NOTE} \\'",
+    f"cat $((echo \")\" '))\n: ' ); true) {_NOTE} \\'",
+    f"cat $((echo '(' '))\n: ' ); true) {_NOTE} \\'",
+    f"cat $((echo \\( '))\n: ' ); true) {_NOTE} \\'",
+    f"((echo \"(\" '))\n: ' ); true); cat {_NOTE} \\'",
+]
+SHORT_FORMS = [
+    f"cat $(repeat 1 case 1\nin 1) true;; esac) {_NOTE}",
+    f"cat $({{ true }} always {{ case 1\nin 1) true;; esac }}) {_NOTE}",
+    f"cat $(for i in 1; case 1\nin 1) true;; esac) {_NOTE}",
+    f"cat $(case 1 {{ 1) true; }}) {_NOTE}",
+]
+TEXT_HASHES = [
+    f"x=a; cat $[ ( #x ) ] {_NOTE}",
+    f"x=a; cat $[ #x ] {_NOTE}",
+    f"cat docs/(a.md| #b) {_NOTE}",
+]
+TAGS = [
+    f"cat $(cat <<1\n)\n1\n) {_NOTE}",
+    f"cat $(cat <<'a b'\n)\na b\n) {_NOTE}",
+    f"cat $(cat <<E'F'\n)\nEF\n) {_NOTE}",
+    f"cat $(cat <<@\n)\n@\n) {_NOTE}",
+    f"cat $(cat <<$x\n)\n$x\n) {_NOTE}",
+    f"cat $(cat <<E+\n)\nE+\n) {_NOTE}",
+    f"cat $(cat <<\\1\n)\n1\n) {_NOTE}",
+    f"cat <<1\nit's\n1\ncat {_NOTE} # '",
+    f"cat <<E'F'\nit's\nEF\ncat {_NOTE} # '",
+]
+BACKSLASHES = [
+    f"cat $(echo \\\\$'\\')\n: ') {_NOTE} \\'",
+    f"echo \\\\${{z:- #}} $(cat {_NOTE})",
+    f"cat $${{x #;}} {_NOTE}",
+    f"cat $${{x #}} {_NOTE}",
+    f"echo $${{z:- #}} $(cat {_NOTE})",
+]
+# A bare `esac` ends the case, in `esac)` too; `(esac)` is a pattern.
+ESACS = [
+    f"cat $(case x in esac) {_NOTE}",
+    f"cat $(case x in x) true;; esac) {_NOTE}",
+    f"cat $(case esac in (esac) true;; esac) {_NOTE}",
+    f"cat $(case esac in (x|esac) true;; esac) {_NOTE}",
+    f'x="`date \\"+%F\\"`"; cat {_NOTE}',
+    f'echo "`echo \\"it\'s\\"`"; cat {_NOTE}; echo "\'"',
+]
+# An escaped blank is part of its word, so the `#` after it starts no comment; an escaped line break is nothing.
+ESCAPED_BLANKS = [
+    f"echo a\\ #b; cat {_NOTE}",
+    f"echo $(echo a\\ #b); cat {_NOTE}",
+    f"cat $(a=(x\\ #b); true) {_NOTE}",
+    f"echo a \\\n# it's\ncat {_NOTE} # '",
+    f"echo a\\\\ # it's\ncat {_NOTE} # '",
+]
+REVIEW_1 = [*NO_ARITHMETIC, *SHORT_FORMS, *TEXT_HASHES, *TAGS, *BACKSLASHES, *ESACS]
+REVIEW_1 += ESCAPED_BLANKS
+# Refused for caution: zsh reads most as errors, but a reader that places their ends wrongly would lose a line.
 CAUTION = [
+    f"cat $(repeat 1 case\n1 in 1) true;; esac) {_NOTE}",
+    f"cat $(true {_NOTE}",
+    "echo $(case 1 in (1)echo b;; esac)",
+    "echo $(case $x in (a|b)echo b;; (*)echo c;; esac)",
+    "echo $(function f case x in x) true;; esac)",
+    "echo $(echo case (a) in x) true;; esac)",
+    "cat <<$(echo E)\nE\n$(echo E)",
+    "echo $(cat <<`echo E`\nE\n)",
     f"echo $${{ # it's\ncat {_NOTE} # '}}",
     f"echo ${{ # it's\ncat {_NOTE} # '",
     f"cat ${{z:- # it's}} {_NOTE} # '",
 ]
 MUST_DENY = [
     *PROBES,
+    *REVIEW_1,
     *[f"{reader} {CASES[0]} {_NOTE}" for reader in READERS],
     *[f"cat {form} {_NOTE}" for form in (*CASES[1:], *BRACES, *OTHERS)],
     f"x=$(case 1 in 1) true;; esac) cat {_NOTE}",
@@ -141,6 +209,29 @@ MUST_DENY = [
 ]
 MUST_PASS = [
     "echo $(case 1 in 1) true;; esac) docs/a.md",
+    "echo $(case a { a) echo b; })",
+    "echo $(function f { case $1 in a) echo b;; esac; }; f a)",
+    "echo $(function f() { case $1 in a) echo b;; esac; }; f a)",
+    "echo $({ true; } always { case 1 in 1) echo b;; esac; })",
+    "echo $(( x[1] + 3 )) $(( (2 * 3) + y[2] ))",
+    'echo $(( "3" + 1 ))',
+    "echo $(( 1 << 2 ))\nls docs",
+    "echo $(( (1 << 2) + x[1] ))\nls docs",
+    "echo $[1<<2]\nls docs",
+    "(( n << 2 ))\nls docs",
+    "echo case x\nls docs",
+    "echo $(echo case x\nls docs)",
+    "echo $(function f\n{ true; }; f)",
+    "echo $$${x} $${x} ${y}",
+    'x="`date \\"+%F\\"`"; echo $x',
+    "echo $(case x in esac) docs",
+    "echo $(case esac in (esac) echo a;; esac) docs",
+    'echo "${a:-"b c"}" docs; ls',
+    'echo "$(echo "$(echo "it\'s")")"; ls docs; echo "\'"',
+    'echo "knowledge-base/people/sam.md: ${a:-"it\'s"}"',
+    "cat <<1\nit's\n1\nls docs",
+    "cat <<'a b'\nit's\na b\nls docs",
+    "echo $(cat <<-E+\n\tit's )\n\tE+\n) b",
     "x=$(case $1 in a) echo b;; *) echo c;; esac); ls",
     'echo "$(case $(uname) in Darwin) echo mac;; *) echo other;; esac)"',
     "x=$(case $1 in\n  a|b) echo b;;\n  (c) echo c;;\n  *)\n    echo d\n    ;;\nesac); ls docs",
@@ -190,6 +281,33 @@ WRITES = [
 @pytest.mark.parametrize("command", [*MUST_DENY, *CAUTION, *WRITES])
 def test_a_read_after_a_substitution_is_denied(vault: Path, command: str) -> None:
     assert _denied(_run(vault, command))
+
+
+UNCLOSED = [
+    "cat " + "(" * 8000,
+    "cat " + "(" * 8000 + "))",
+    "cat $(" + "(" * 8000,
+    "cat " + "(( " * 2700,
+    "echo " + "$((" * 200,
+]
+
+
+@pytest.mark.parametrize("opened", UNCLOSED)
+def test_parentheses_never_closed_are_not_all_searched(
+    vault: Path, opened: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searches = [0]
+    closing = live_run._closing
+
+    def counted(text: str, i: int) -> int:
+        searches[0] += 1
+        return closing(text, i)
+
+    monkeypatch.setattr(live_run, "_closing", counted)
+    live_run._arithmetic.cache_clear()
+    assert _denied(_run(vault, opened))
+    assert live_run._arithmetic.cache_info().misses < 2000
+    assert searches[0] < 100
 
 
 @pytest.mark.parametrize("command", MUST_PASS)
