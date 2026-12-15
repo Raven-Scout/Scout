@@ -298,6 +298,23 @@ def _deny_sqlite_unchecked(form: str) -> str:
     )
 
 
+def _deny_runs_files(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a search or a pager doesn't hand the files it reads to another program ({form}): "
+        "ripgrep's --pre or --hostname-bin, ugrep's --filter, --view or --config, a pager or LESSOPEN that is a shell "
+        "or interpreter, or a config file that may set one. A shell there runs each file as a script, which the gate "
+        "never reads. Search the files as they are (`rg PATTERN docs`, `--pre zcat` for compressed ones), and give a "
+        "pager only as cat or less, or none. A file sourced in the same command (`. ./env`, a virtualenv's activate) "
+        "may set those variables, before the search or, in a loop or a trap, after it; and a word that holds an "
+        "expansion (a variable, a command's output, `~`, a glob such as a bare `*.md`, a brace list) or one xargs adds "
+        "may become one of those options. Run the search or pager in its own command with its options spelled out, "
+        'and put `--` before any file named that way (`rg PATTERN -- "$X"`, `rg PATTERN -- *.md`); give a variable '
+        "pattern as `rg -e \"$p\"`, and quote a pattern (`grep -E '^#{1,3} '`). End the command xargs runs with `--` "
+        "(`xargs rg PATTERN --`). In a loop over files, loop over `./*.md` (or `docs/*.md`) and quote the variable "
+        '(`grep x "$f"`), or pass `--` before the files (`grep x -- $f`).'
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -680,6 +697,7 @@ def _deny_interactive(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
+    from scout.kb.file_runners import RUNS_FILES
     from scout.kb.live_run import (
         BUILT_COMMAND,
         EVAL_SINK_FORM,
@@ -696,6 +714,8 @@ def _deny_skip_form(form: str) -> str:
         return _deny_git_form(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
+    if form.startswith(RUNS_FILES):
+        return _deny_runs_files(form)
     if form == INTERACTIVE_FORM:
         return _deny_interactive(form)
     if form == EVAL_SINK_FORM:

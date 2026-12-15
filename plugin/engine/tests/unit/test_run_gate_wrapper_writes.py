@@ -405,7 +405,7 @@ def test_the_reviews_forms_are_denied(present: Path, home: Path, form: str) -> N
         "find {S} -name x -execdir cp /tmp/x y \\;",
         # Not `~`: since #865 a search of a folder that holds secrets is a secret read of its own.
         "find {S} -maxdepth 0 -execdir true \\;",
-        "find notes -name '*.md' -print0 | xargs -0 grep -l TODO",
+        "find notes -name '*.md' -print0 | xargs -0 grep -l TODO --",
         "ls notes | xargs -I{{}} cp notes/{{}} {S}/n/",
         "echo {S}/a | xargs rm",
         "find {S} -name '*.tmp' | xargs rm",

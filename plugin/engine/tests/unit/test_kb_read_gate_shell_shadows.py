@@ -248,11 +248,11 @@ ALLOWED = [
     ("", "cd scripts && cat `find .`"),
     ("", "(cd docs && cat $(find .))"),
     ("", "cd docs && cd .. && cd scripts && cat $(find .)"),
-    ("", "grep -r TODO $(echo docs)"),
+    ("", "grep -r TODO -- $(echo docs)"),  # --: a substitution's words are operands (#1036)
     ("", "find $(echo docs) -name '*.md'"),
-    ("docs", "grep -l TODO $(ls)"),
-    ("", "grep -l TODO $(ls docs)"),
-    ("", "grep -l TODO $(ls *.yaml)"),
+    ("docs", "grep -l TODO -- $(ls)"),
+    ("", "grep -l TODO -- $(ls docs)"),
+    ("", "grep -l TODO -- $(ls *.yaml)"),
     ("", "GREP -l x action-items/*"),  # BSD grep: context/ is only "Is a directory"
 ]
 
@@ -489,10 +489,10 @@ GIT_MUST_DENY = [
 ]
 GIT_ALLOWED = [
     ("docs", "cat $(git ls-files '../*.py')"),
-    ("", "grep -l x $(git ls-files '*.py')"),
-    ("", "grep -rl x $(git ls-files '*.py')"),
+    ("", "grep -l x -- $(git ls-files '*.py')"),
+    ("", "grep -rl x -- $(git ls-files '*.py')"),
     ("", "cat $(git ls-files docs)"),
-    ("", "rg TODO $(git ls-files scripts)"),
+    ("", "rg TODO -- $(git ls-files scripts)"),
 ]
 
 
@@ -1322,8 +1322,8 @@ def test_cd_to_the_repository_top_is_placed_only_at_the_vault(home: Path) -> Non
     [
         "pushd scripts >/dev/null; grep -rn x .; popd >/dev/null; grep -rn x docs",
         "pushd docs >/dev/null; popd >/dev/null; find scripts -name '*.py'",
-        "for f in $(git ls-files '*.py'); do grep -n x $f; done",
-        "for f in `ls scripts`; do grep -n x scripts/$f; done",
+        "for f in $(git ls-files '*.py'); do grep -n x -- $f; done",
+        "for f in `ls scripts`; do grep -n x -- scripts/$f; done",
     ],
 )
 def test_a_pushd_popd_pair_and_a_loop_over_output_are_allowed(home: Path, command: str) -> None:
