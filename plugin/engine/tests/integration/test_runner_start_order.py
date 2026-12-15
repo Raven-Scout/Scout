@@ -296,6 +296,9 @@ def test_a_run_stopped_during_the_start_ends_there(tmp_path: Path, name: str, sl
     assert not rig.session_env.exists()
     assert f"stopped by signal {code - 128}" in rig.log()
     assert "running them untimed" not in rig.log()
+    # The schedule tick reads this end to tell a run a signal killed from one that finished (#919).
+    (end,) = [r for r in run_steps.read(rig.vault) if r["step"] == "run" and r["event"] == "end"]
+    assert (end["status"], end["exit_code"]) == ("failed", code)
 
 
 @pytest.mark.parametrize("code", [1, 134, 137, 139])

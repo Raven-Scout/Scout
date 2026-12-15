@@ -11,7 +11,7 @@ import subprocess
 import textwrap
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,26 @@ from scout.cli import app
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 DEFAULTS = REPO_ROOT / "engine" / "scout" / "defaults" / "scout-config.yaml"
 LOCK_LIB = REPO_ROOT / "templates" / "scripts" / "scout-lock.sh.tmpl"
+
+
+@pytest.fixture(autouse=True)
+def _default_stop_signals() -> Iterator[None]:
+    """Each test starts with the stop signals at their defaults, and leaves them as it found them.
+
+    `_stop_on_signals` leaves an ignored signal ignored, and this process may have one ignored: pytest started
+    under nohup, or an earlier test in the same worker that ran a CLI command which ignores SIGHUP.
+    """
+    defaults = {
+        signal.SIGTERM: signal.SIG_DFL,
+        signal.SIGHUP: signal.SIG_DFL,
+        signal.SIGINT: signal.default_int_handler,
+    }
+    previous = {sig: signal.signal(sig, handler) for sig, handler in defaults.items()}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def _script(path: Path, body: str) -> Path:
@@ -284,8 +304,6 @@ def test_a_stop_before_the_refresh_call_starts_goes_on_up(tmp_path: Path, monkey
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
 def test_a_stop_during_the_real_refresh_stops_its_call_too(tmp_path: Path, sig: signal.Signals) -> None:
     """The refresh's `claude -p` runs in a session of its own: a stopped run must not leave it running."""
-    if signal.getsignal(sig) is signal.SIG_IGN:
-        pytest.skip(f"{sig.name} is ignored in this test process, so the run would keep it ignored too")
     pid_file = tmp_path / "pid"
     claude = _script(tmp_path / "claude", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
 

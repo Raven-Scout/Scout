@@ -17,6 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from scout import run_login_refresh as rlr
+from scout import run_start
 from scout.cli import app
 
 FAKE_SECRET = "sk-ant-oat01-FAKE-NEVER-PRINT-0000000000"
@@ -268,6 +269,26 @@ def test_kill_group_escalates_when_terminate_is_ignored(tmp_path: Path, monkeypa
     monkeypatch.setattr(rlr, "_KILL_GRACE_SECONDS", 0.5)
     rlr._kill_group(proc)
     assert proc.returncode == -signal.SIGKILL
+
+
+def test_a_stop_during_the_grace_never_skips_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call timed out and the run's first stop arrives in the grace: run_start's handler raises in the wait."""
+    sent: list[int] = []
+    monkeypatch.setattr(os, "killpg", lambda _pg, sig: sent.append(sig))
+
+    class _P:
+        pid = 999_999
+        waits = 0
+
+        def wait(self, timeout: float) -> int:
+            self.waits += 1
+            if self.waits == 1:
+                raise run_start.Stopped(signal.SIGTERM)
+            return -signal.SIGKILL
+
+    with pytest.raises(run_start.Stopped):
+        rlr._kill_group(_P())
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
 
 
 def test_refresh_env_defaults_to_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
