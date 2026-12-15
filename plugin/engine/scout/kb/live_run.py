@@ -3462,7 +3462,7 @@ _STATE: dict[str, Any] = {
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
-    "words": {}, "sure": {}, "functions": {}, "calls": 0, "literals": 0,
+    "words": {}, "sure": {}, "args": [], "shifts": 0, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "env_reader": None, "late_source": None, "locals": [],
     "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
@@ -10244,7 +10244,7 @@ _WORD_REF = re.compile(r"\$(?:\{([^{}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|(.)|$)", re.
 _GLOB_CHARS = re.compile(r"[*?\[]")
 _BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 # What the shell may make no word, or several, of: an expansion, a pattern or a brace list (_shifted_variants).
-_EXPANDS = re.compile(r"[$`*?\[{]")
+_EXPANDS = re.compile(r"[$`*?\[{#^~]")
 # Programs that run the next word as a program, and the options whose value is the next word.
 # (shell_prefixes: the modifiers and launchers both gates share, and env/nohup, judged on their own besides).
 _RUNS_NEXT = _PREFIX | shell_prefixes.LAUNCHERS | {
@@ -11439,6 +11439,15 @@ def _record_command_words(words: list[str], array: bool, certain: bool = True) -
     if head == "set" and args[:1] in (["-A"], ["+A"]) and len(args) > 1:
         _note_word(args[1], "computed", [])  # zsh's `set -A x …`: an array
         return
+    if head == "set":  # `set -- 5 cat`: what `$1` and `$@` are from here on (scout.kb.runner_words)
+        given = args
+        while given and given[0].startswith(("-", "+")):
+            done = given[0] in ("-", "--")
+            given = given[2 if given[0].endswith("o") else 1 :]
+            if done:
+                break
+        if given:
+            _STATE["args"] = [*_STATE["args"], (given, True)]
     if head == "for":
         if len(words) < 2 or not _PLAIN_NAME.fullmatch(words[1]):
             return
@@ -11662,10 +11671,16 @@ def _shifted_variants(
     a runner and its program (``X=; nice -n $X 5 cat n`` runs cat: :mod:`scout.kb.runner_words`), their command words
     filled in; or the form the first that can't be is denied as. ``segment``: the text they come from, for its quotes;
     a variable set for sure is so only to the command's own walk (``depth`` 0), not to a child shell."""
-    if not any(_EXPANDS.search(w) or not w for _words, literal in variants for w in literal):
-        return []
     from scout.kb import runner_words
 
+    if (
+        "<" in segment
+        and runner_words.NUMBER_GLOB.search(_mask_quoted(segment))
+        and any(runner_words.runs_a_word(words) for words, _literal in variants)
+    ):
+        return denied_word("glob")  # zsh's `nice -n <1-9> 5 cat n`: the tokenizer read `<1-9` and `> 5`
+    if not any(_EXPANDS.search(w) or not w for _words, literal in variants for w in literal):
+        return []
     quoted = runner_words.whole_quoted(segment)
     out: list[tuple[list[str], list[str]]] = []
     for words, literal in variants:
@@ -11675,7 +11690,9 @@ def _shifted_variants(
             if isinstance(filled, str):
                 return filled
             out += filled
-        if found is None or len(out) > MAX_CHECKED_PATHS:
+        # Counted over the whole command: each may hold a nested shell with readings of its own.
+        _STATE["shifts"] += len(found or [])
+        if found is None or len(out) > MAX_CHECKED_PATHS or _STATE["shifts"] > runner_words.MAX_IN_ALL:
             return denied_word("too_many")
     return out
 
@@ -11779,10 +11796,28 @@ def _arg_text(arg: str) -> str:
     return shlex.quote(arg)
 
 
-def _put_args(body: str, name: str, args: list[str]) -> str:
-    """``body`` with its positional parameters replaced by ``args`` as text (``"$@"`` by every one of them)."""
+def _put_args(body: str, name: str, args: list[str], *, split: bool = False) -> str:
+    """``body`` with its positional parameters replaced by ``args`` as text (``"$@"`` by every one of them).
+    ``split``: the unquoted ones as bash leaves them, an argument that holds blanks several words."""
+    from scout.kb import runner_words
+
+    spans = _quoted_spans(body) if split else []
+
+    def spread(arg: str) -> str:
+        """``arg`` unquoted: its expansions bare, so how their values split is judged as any other's, and each word of
+        the rest quoted, so an operator in it stays text."""
+        return "".join(
+            piece.text if piece.live else re.sub(r"\S+", lambda m: shlex.quote(m[0]), piece.text)
+            for piece in runner_words._pieces(arg)
+        )
 
     def one(m: re.Match[str]) -> str:
+        if split and not any(a <= m.start() < b for a, b in spans):
+            key = m[3] or m[4]
+            if key in ("@", "*"):
+                return " ".join(spread(a) for a in args)
+            if key not in ("#", "0") and int(key) <= len(args):
+                return spread(args[int(key) - 1])
         key = m[1] or m[2] or m[3] or m[4]
         if key == "#":
             return str(len(args))
@@ -11796,6 +11831,14 @@ def _put_args(body: str, name: str, args: list[str]) -> str:
         return _arg_text(args[n - 1]) if n <= len(args) else "''"
 
     return _POSITIONAL_REF.sub(one, body)
+
+
+def _splits_args(body: str, args: list[str]) -> bool:
+    """Whether ``body`` gives a runner or a command word an argument of its own that bash may split where zsh
+    doesn't, so it is judged both ways (:func:`_put_args`)."""
+    from scout.kb import runner_words
+
+    return any(re.search(r"[\s$`]", a) for a in args) and runner_words.runs_its_arguments(body)
 
 
 def _call_escape(name: str, args: list[str], depth: int, cwd: str = "") -> str | None:
@@ -11820,10 +11863,16 @@ def _call_escape(name: str, args: list[str], depth: int, cwd: str = "") -> str |
             # fill (`"$@[1]"`) as written, as a definition whose unresolved words are recorded.
             filled = own or _substitutable(body)
             _STATE["defining"] = (defining and not own) or (None if filled else "recorded")
+            given = _STATE["args"]
+            _STATE["args"] = [(args, bool(_SHIFTS.search(body)))]
             try:
-                text = _put_args(body, name, args[k:]) if filled and not own else body
-                results.append(_run_escape(text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack))
+                texts = [_put_args(body, name, args[k:])] if filled and not own else [body]
+                if filled and not own and _splits_args(body, args[k:]):
+                    texts.append(_put_args(body, name, args[k:], split=True))
+                for text in dict.fromkeys(texts):
+                    results.append(_run_escape(text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack))
             finally:
+                _STATE["args"] = given
                 _leave_body(saved, marks)
                 _STATE["defining"] = defining
     _mark_caller(marks)
@@ -11920,19 +11969,25 @@ def _bind_script(script: str, rest: list[str]) -> str:
     # zsh's `$argv` is the arguments too, in forms _put_args doesn't fill.
     computed = _COMPUTED_WORD.search(outside) or _ARGV.search(outside) or _ARGS_ARRAY.search(outside)
     if in_eval or unfound or not _substitutable(outside) or computed:
-        return _unseen_positionals(script)
+        texts = [_unseen_positionals(script)]
+        if _splits_args(outside, rest):
+            texts.append(_unseen_positionals(script, split=True))
+        return "\n".join(texts)
     name, args = rest[0], rest[1:]
     moves = _SHIFT_WORD.search(outside) or _SHIFT_WORD.search(_unquoted(outside))  # `sh""ift` is shift too
 
-    def put(given: list[str]) -> str:
+    def put(given: list[str], split: bool = False) -> str:
         pieces, last = [], 0
         for start, end in bodies:
-            pieces += [_put_args(script[last:start], name, given), script[start:end]]
+            pieces += [_put_args(script[last:start], name, given, split=split), script[start:end]]
             last = end
-        return "".join([*pieces, _put_args(script[last:], name, given)])
+        return "".join([*pieces, _put_args(script[last:], name, given, split=split)])
 
     shifts = range(len(args) + 1) if moves else range(1)
-    return "\n".join(put(args[k:]) for k in shifts)
+    texts = [put(args[k:]) for k in shifts]
+    if _splits_args(outside, args):
+        texts += [put(args[k:], split=True) for k in shifts]
+    return "\n".join(dict.fromkeys(texts))
 
 
 # A command word that is an expansion, where a command starts (past its assignments).
@@ -11947,19 +12002,19 @@ _ARGS_ARRAY = re.compile(r"(?<![\w$])[A-Za-z_]\w*\+?=\([^)]*\$(?:\{?[@*0-9]|\{?a
 _ARRAY_ALL = re.compile(r"\$\{[A-Za-z_]\w*\[[@*]\]\}")
 
 
-def _unseen_positionals(script: str) -> str:
+def _unseen_positionals(script: str, split: bool = False) -> str:
     """``script`` with each positional parameter as input the gate can't see. One that can spread into several
     words (``"$@"``, ``${@: -2}``, ``$*``, zsh's ``$argv``) is two of them, each a word of its own even inside
     double quotes, so a ``cp`` given them still has a destination (``find a ~/.zshrc -exec bash -c 'cp
-    "${@: -2}"' _ {} +``: review of #855, round 4)."""
+    "${@: -2}"' _ {} +``: review of #855, round 4). ``split``: so is any unquoted one, as bash splits it."""
     spans = _quoted_spans(script)
 
     def one(m: re.Match[str]) -> str:
         text = m[0].lstrip("\\")
         spread = text.startswith(("$@", "$*", "${@", "${*", "${#@", "${#*")) or _ARGV.fullmatch(text)
-        if not (spread or _ARRAY_ALL.fullmatch(text)):
-            return UNSEEN_INPUT
         quoted = any(a < m.start() < b and script[a] == '"' for a, b in spans)
+        if not (spread or _ARRAY_ALL.fullmatch(text) or (split and not quoted)):
+            return UNSEEN_INPUT
         return f'{UNSEEN_INPUT}" "{UNSEEN_INPUT}' if quoted else f"{UNSEEN_INPUT} {UNSEEN_INPUT}"
 
     # An array built from the arguments (`a=("$@"); cp "${a[@]}"`): its every-element forms spread them too
@@ -13376,6 +13431,8 @@ def run_escape(
             paren_words=set(),
             words={},
             sure={},
+            args=[],
+            shifts=0,
             functions={},
             calls=0,
             literals=0,

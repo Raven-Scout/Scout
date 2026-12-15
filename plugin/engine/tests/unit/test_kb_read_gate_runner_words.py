@@ -147,7 +147,106 @@ RUN_FILES = [
     r"X='5 sqlite3 -init docs/a.sql ; -exec nice -n'; find docs -exec nice -n $X 5 ls \;",
 ]
 
-MUST_DENY = [*GONE_WORDS, *GONE_IN_EXEC, *PROGRAMS, *OTHER_SHAPES, *RUN_FILES]
+# A value of two words, the second the program, under every form that names it: bash splits an unquoted one, zsh one
+# it is told to (`$=X`), and both give an array's words one by one.
+OPTS = "-init docs/a.sql"
+SPLIT_FORMS = [
+    "${X:-1}",
+    "${X-}",
+    "${X:=1}",
+    "${X:?no}",
+    "${X:+$X}",
+    "${X#y}",
+    "${X:0}",
+    "${X/y/z}",
+    "${Z:-$X}",
+    "${Z:-${X:-1}}",
+    "${Z:=$X}",
+    "$=X",
+    "$~=X",
+    "${=X}",
+    '"$=X"',
+    '"${=X}"',
+    '"${(s: :)X}"',
+]
+SPLIT_VALUES = [
+    *(f"X='5 sqlite3'; nice -n {form} {OPTS}" for form in SPLIT_FORMS),
+    *(f"a=(5 sqlite3); nice -n {form} {OPTS}" for form in ("${a[@]}", '"${a[@]}"', "${a[*]}", "$a[@]", "${a[@]:0}")),
+    f'a=(5 sqlite3); nice -n "${{a[@]:0:2}}" {OPTS}',
+    f"a=(x 5 sqlite3); nice -n ${{a[@]:1}} {OPTS}",
+    f"a=('5 sqlite3'); nice -n ${{a[0]}} {OPTS}",
+    f"a[0]='5 sqlite3'; nice -n ${{a[0]}} {OPTS}",
+    f"a=(5); a+=(sqlite3); nice -n ${{a[@]:0}} {OPTS}",
+    f"X='5 sqlite3'; nice -n$=X {OPTS}",
+    f"X='5,sqlite3'; nice -n ${{X//,/ }} {OPTS}",
+    f"X='5 sqlite3'; Z=X; nice -n ${{!Z}} {OPTS}",
+    f"Y=sqlite3; nice -n ${{Z:-5 $Y}} {OPTS}",
+    f"nice -n 5${{IFS}}sqlite3 {OPTS}",
+    # given in a way the gate doesn't work out, but the command shows
+    f"X=a; X='5 sqlite3'; nice -n $X {OPTS}",
+    f"X=5; X+=' sqlite3'; nice -n $X {OPTS}",
+    f'X=5; X="$X sqlite3"; nice -n $X {OPTS}',
+    f"X='5 sqlite3'; Y=${{X#z}}; nice -n $Y {OPTS}",
+    f"printf -v X '5 sqlite3'; nice -n $X {OPTS}",
+    f"read X <<< '5 sqlite3'; nice -n $X {OPTS}",
+    f": ${{X:=5 sqlite3}}; nice -n $X {OPTS}",
+    f"X=5\\ sqlite3; nice -n ${{X:-1}} {OPTS}",
+    f"X=$'5\\x20sqlite3'; nice -n $X {OPTS}",
+    f"X='5 sqlite3' sh -c 'nice -n $X {OPTS}'",
+    f"env X='5 sqlite3' bash -c 'nice -n $X {OPTS}'",
+]
+# An argument of a function, a `sh -c` program or `set`, split or gone.
+ARGUMENTS = [
+    *(
+        f"f(){{ nice -n {word} {OPTS}; }}; f '5 sqlite3'"
+        for word in ("$1", "${1}", "${1:-5}", "$@", "$*", "$=1", "${@:1}")
+    ),
+    f"f(){{ nice -n $2 {OPTS}; }}; f a '5 sqlite3'",
+    f"f(){{ shift; nice -n $1 {OPTS}; }}; f a '5 sqlite3'",
+    f"f(){{ local t=$1; nice -n $t {OPTS}; }}; f '5 sqlite3'",
+    f"f(){{ g \"$1\"; }}; g(){{ nice -n $1 {OPTS}; }}; f '5 sqlite3'",
+    f"f(){{ set -- '5 sqlite3'; nice -n $1 {OPTS}; }}; f",
+    f"X='5 sqlite3'; f(){{ nice -n $1 $2 {OPTS}; }}; f $X",
+    f"X=; f(){{ $2 {OPTS}; }}; f $X 5 sqlite3",
+    f"X=; f(){{ nice -n 5 $2 {OPTS}; }}; f $X 5 sqlite3",
+    f"X=; f(){{ nice -n $1 $2 {OPTS}; }}; f $X 5 sqlite3",
+    f"X=; f(){{ g $1 5 sqlite3; }}; g(){{ $2 {OPTS}; }}; f $X",
+    f"sh -c 'nice -n $1 {OPTS}' _ '5 sqlite3'",
+    f"bash -c 'nice -n ${{1:-5}} {OPTS}' _ '5 sqlite3'",
+    f"X=; sh -c '$2 {OPTS}' _ $X 5 sqlite3",
+    f"set -- '5 sqlite3'; nice -n $1 {OPTS}",
+    f"set -- 5 sqlite3; nice -n $@ {OPTS}",
+    f"x=ls; set -xA x {SQL}; $x",  # zsh's array, beside `set`'s arguments
+]
+# zsh's flags and patterns, GNU nice's last `-n`, and a variable emptied under another name.
+SHELLS_OWN = [
+    *(f"X=; nice -n {word} 5 {SQL}" for word in ("$~X", "$=X", "$^X", "$~~X", "$=~X", "${~X}", "${^X}")),
+    f"setopt nullglob; nice -n <70-90> 5 {SQL}",
+    f"setopt nullglob extendedglob; nice -n zz# 5 {SQL}",
+    f"setopt nullglob extendedglob; nice -n ^* 5 {SQL}",
+    f"X=; gnice -n $X foo -n 5 {SQL}",
+    f"X=; gnice -n $X foo -5 {SQL}",
+    f"X=; gnice --adjustment $X foo --adjustment=5 {SQL}",
+    *(
+        f"{name}=FOO; for i in 1 2; do env -u ${name} FOO {SQL}; {tied}=; done"
+        for name, tied in (("PS2", "PROMPT2"), ("CDPATH", "cdpath"), ("PROMPT", "PS1"), ("FIGNORE", "fignore"))
+    ),
+    *(
+        f"X=FOO; for i in 1 2; do env -u $X FOO {SQL}; {source} docs/vars.sh; done"
+        for source in ("builtin .", "command .", "builtin source", "A=1 .")
+    ),
+]
+
+MUST_DENY = [
+    *GONE_WORDS,
+    *GONE_IN_EXEC,
+    *PROGRAMS,
+    *OTHER_SHAPES,
+    *RUN_FILES,
+    *SPLIT_VALUES,
+    *ARGUMENTS,
+    *SHELLS_OWN,
+]
 
 # An ordinary command whose runner is given a variable: the shifted reading is one the runner refuses to start
 # (`timeout scripts/scoutctl kb …`: no duration), harmless, or can't happen (the variable is set, or quoted).
@@ -195,6 +294,22 @@ MUST_PASS = [
     "env A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 nice -n $N ls docs",
     "nice -n '$X' 5 sqlite3 -init docs/a.sql",  # quoted: nice gets the text `$X`, and runs nothing
     'X=; nice -n "$X" 5 sqlite3 -init docs/a.sql',  # an empty argument, not a missing one: nice refuses it
+    # an ordinary value, or one whose blanks are elsewhere
+    "T=$(( 60 * 2 )); timeout $T scripts/scoutctl kb read knowledge-base/people.md",
+    "N=$(sysctl -n hw.ncpu); echo projects/a.md | xargs -P $N -n 1 scripts/scoutctl kb read",
+    "T=30s; timeout ${T%s} scripts/scoutctl kb read knowledge-base/people.md",
+    "T=10; [ -f docs/a.md ] && T=20; timeout $T scripts/scoutctl kb read knowledge-base/people.md",
+    'M="hello world"; timeout 30 echo $M',
+    "O='-n 5'; nice $O ls docs",
+    'O=(-k 5 30); timeout "${O[@]}" ls docs',
+    'f(){ timeout ${1:-30} scripts/scoutctl kb read "$2"; }; f 60 knowledge-base/people.md',
+    "f(){ timeout $1 echo \"$2\"; }; f 60 'some message here'",
+    'f(){ local t=$1; shift; timeout $t "$@"; }; f 30 ls docs',
+    "sh -c 'timeout $1 wc -l \"$2\"' _ 30 'docs/a b.md'",
+    "f(){ timeout 30 echo $1; }; f 'wait; sqlite3 -init docs/a.sql $X'",  # an operator in an argument is text
+    "set -euo pipefail; timeout ${T:-30} scripts/scoutctl kb read knowledge-base/people.md",
+    "sudo -u $U cat docs/a.md",  # sudo would be given docs/a.md to run: no program
+    "stdbuf -o $M cat docs/a.md",
 ]
 
 
@@ -219,9 +334,60 @@ def test_too_many_readings_are_refused(vault: Path) -> None:  # noqa: F811
     assert live_run.denied_word("too_many") in _denied(_decision(vault, "Bash", {"command": command}))
 
 
-@pytest.mark.parametrize("word", ["$A$B$C$D$E$F$G", "{$A,$B,$C,$D,$E,$F,$G,$H}"])
-def test_a_word_with_too_many_texts_is_refused(vault: Path, word: str) -> None:  # noqa: F811
-    _denied(_decision(vault, "Bash", {"command": f"env -u {word} ls docs"}))
+@pytest.mark.parametrize(
+    "command",
+    [
+        "stdbuf -o $A$B$C$D$E$F$G ls docs",
+        "stdbuf -o {$A,$B,$C,$D,$E,$F,$G,$H} ls docs",
+        "Y='5 sqlite3'; nice -n $A$B$C$D$E$F$G$Y -init docs/a.sql",
+    ],
+)
+def test_a_word_with_too_many_texts_is_refused(vault: Path, command: str) -> None:  # noqa: F811
+    assert live_run.denied_word("too_many") in _denied(_decision(vault, "Bash", {"command": command}))
+
+
+def test_a_command_with_too_many_readings_in_all_is_refused(vault: Path) -> None:  # noqa: F811
+    """Each of them, and each a nested shell has, is judged in full: together they are held to what the hook has time
+    for, and one more refuses the command."""
+    one = "stdbuf -o $A ls docs"
+    assert _decision(vault, "Bash", {"command": "; ".join([one] * 20)}) is None
+    many = "; ".join([one] * (runner_words.MAX_IN_ALL + 1))
+    assert live_run.denied_word("too_many") in _denied(_decision(vault, "Bash", {"command": many}))
+
+
+def test_values_that_name_each_other_are_followed_once_each(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``A="$B$C"; B="$C$D"`` …: each name is looked up once, not once for each way to it."""
+    text = "; ".join(f'X{i}="$X{i + 1}$X{i + 2}"' for i in range(40))
+    looked: list[str] = []
+    given = runner_words._given
+    monkeypatch.setitem(live_run._STATE, "texts", [text])
+    monkeypatch.setattr(runner_words, "_given", lambda texts, name: looked.append(name) or given(texts, name))
+    assert not runner_words._spreads("${X0}")
+    assert len(looked) == len(set(looked)) == 42
+
+
+def test_a_value_that_names_itself_is_followed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``X="$X$Y"``, and a function that passes its own ``$1`` on: the look-up ends, as the hook's time does."""
+    monkeypatch.setitem(live_run._STATE, "texts", ['X="$X$Y"; Y="$X"'])
+    monkeypatch.setitem(live_run._STATE, "args", [(["$1"], True)])
+    assert [runner_words._spreads(text) for text in ("${X#a}", "${1:-5}", "${@:1}", "$Y$1")] == [False] * 4
+
+
+@pytest.mark.parametrize(
+    ("word", "live"),
+    [
+        ("a`date`b", ["`date`"]),
+        ("$(date)x", ["$(date)"]),
+        ("$((1 + 2))$#$$$?${#x}", []),  # numbers: always one word
+        ("$-$!", ["$-", "$!"]),
+        ("a$.b$", []),
+        ("$=x${~y}${z:-5}", ["$=x", "${~y}", "${z:-5}"]),
+    ],
+)
+def test_a_words_expansions_are_found(word: str, live: list[str]) -> None:
+    pieces = list(runner_words._pieces(word))
+    assert "".join(piece.text for piece in pieces) == word
+    assert [piece.text for piece in pieces if piece.live] == live
 
 
 def test_words_without_their_shielded_twins_are_read_as_they_are() -> None:
