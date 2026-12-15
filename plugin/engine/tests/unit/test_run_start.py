@@ -11,6 +11,7 @@ import subprocess
 import textwrap
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -280,9 +281,11 @@ def test_a_stop_before_the_refresh_call_starts_goes_on_up(tmp_path: Path, monkey
         run_login_refresh.refresh_login(claude_bin="claude", environ={"HOME": str(tmp_path)}, handle_sigterm=False)
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
 def test_a_stop_during_the_real_refresh_stops_its_call_too(tmp_path: Path, sig: signal.Signals) -> None:
     """The refresh's `claude -p` runs in a session of its own: a stopped run must not leave it running."""
+    if signal.getsignal(sig) is signal.SIG_IGN:
+        pytest.skip(f"{sig.name} is ignored in this test process, so the run would keep it ignored too")
     pid_file = tmp_path / "pid"
     claude = _script(tmp_path / "claude", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
 
@@ -406,26 +409,72 @@ def test_stop_group_waits_out_a_leader_that_wont_die(monkeypatch: pytest.MonkeyP
     assert sent == [signal.SIGTERM, signal.SIGKILL]
 
 
-def test_a_second_stop_during_the_grace_never_skips_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A TERM while the group is being stopped is held until it's gone, then still stops the run."""
+class _Lingering:
+    """A hook's group leader that outlives every wait; ``on_first_wait`` runs in the first."""
+
+    pid = 999_999
+
+    def __init__(self, on_first_wait: Callable[[], object]) -> None:
+        self.waits = 0
+        self.on_first_wait = on_first_wait
+
+    def wait(self, timeout: float) -> int:
+        self.waits += 1
+        if self.waits == 1:
+            self.on_first_wait()
+        raise subprocess.TimeoutExpired("x", timeout)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_stop_during_the_grace_never_skips_the_kill(monkeypatch: pytest.MonkeyPatch, sig: int) -> None:
+    """A stop signal while a group is stopped for its budget is held until it's gone, then still stops the run."""
     sent: list = []
-    monkeypatch.setattr(os, "killpg", lambda _pg, sig: sent.append(sig))
-
-    class _P:
-        pid = 999_999
-        waits = 0
-
-        def wait(self, timeout: float) -> int:
-            self.waits += 1
-            if self.waits == 1:  # the handler runs here, as a TERM in the wait would run it
-                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
-            raise subprocess.TimeoutExpired("x", timeout)
+    monkeypatch.setattr(os, "killpg", lambda _pg, s: sent.append(s))
 
     with pytest.raises(run_start.Stopped) as e, run_start._stop_on_signals():
-        run_start._stop_group(_P(), 0.01)
-    assert e.value.signum == signal.SIGTERM
+        # The handler runs in the wait, as the signal arriving there would run it.
+        run_start._stop_group(_Lingering(lambda: signal.getsignal(sig)(sig, None)), 0.01)
+    assert e.value.signum == sig
     assert sent == [signal.SIGTERM, signal.SIGKILL]
-    assert run_start._held is None
+    assert run_start._Signals.held is None
+
+
+def test_a_ctrl_c_with_no_handler_still_lets_the_kill_go(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list = []
+    monkeypatch.setattr(os, "killpg", lambda _pg, s: sent.append(s))
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_start._stop_group(_Lingering(interrupt), 0.01)
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
+
+
+def test_after_the_first_stop_every_later_one_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reaper's second TERM (to each pid, after the group's) lands while the run stops: it changes nothing."""
+    sent: list = []
+    monkeypatch.setattr(os, "killpg", lambda _pg, s: sent.append(s))
+
+    with run_start._stop_on_signals():
+        with pytest.raises(run_start.Stopped):
+            run_start._on_stop_signal(signal.SIGTERM, None)
+        assert run_start._on_stop_signal(signal.SIGINT, None) is None
+        # The group the first stop interrupted is stopped in full, with no stop raised out of it.
+        run_start._stop_group(_Lingering(lambda: run_start._on_stop_signal(signal.SIGTERM, None)), 0.01)
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
+    assert not run_start._Signals.stopping
+
+
+def test_a_signal_ignored_at_the_start_stays_ignored() -> None:
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        with run_start._stop_on_signals():
+            assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+            assert signal.getsignal(signal.SIGTERM) is run_start._on_stop_signal
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def test_a_group_stopped_with_no_signal_raises_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -439,7 +488,7 @@ def test_a_group_stopped_with_no_signal_raises_nothing(monkeypatch: pytest.Monke
 
     with run_start._stop_on_signals():
         run_start._stop_group(_P(), 0.01)
-    assert run_start._held is None
+    assert run_start._Signals.held is None
 
 
 def test_a_stop_while_a_hook_runs_stops_the_hook_too(tmp_path: Path) -> None:

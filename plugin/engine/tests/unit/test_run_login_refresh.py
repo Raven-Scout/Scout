@@ -248,6 +248,16 @@ def test_no_sigterm_handler_off_the_main_thread() -> None:
     assert seen == [True]
 
 
+def test_only_the_first_sigterm_stops_the_call() -> None:
+    """A second TERM while the call's group is being stopped (_kill_group's grace) mustn't skip its KILL."""
+    with rlr._stop_on_sigterm():
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        with pytest.raises(rlr._Stopped):
+            handler(signal.SIGTERM, None)
+        assert handler(signal.SIGTERM, None) is None
+
+
 def test_kill_group_escalates_when_terminate_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 

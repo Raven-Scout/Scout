@@ -9,6 +9,7 @@ real Keychain out of it; HOME is a per-test temp dir (conftest).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -145,17 +146,22 @@ def _ran_names(rig: Rig) -> list[str]:
     return [line.split()[0] for line in rig.hooks_ran()]
 
 
-@pytest.mark.parametrize("old_engine", ["", "1"], ids=["engine", "old_engine"])
+@pytest.mark.parametrize(
+    "engine",
+    [{}, {"SCOUT_TEST_OLD_ENGINE": "1"}, {"SCOUT_TEST_RUN_START_EXIT": "1"}],
+    ids=["engine", "old_engine", "engine_crashed"],
+)
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
 def test_a_budget_skipped_run_starts_no_hook_but_makes_todays_file(
-    tmp_path: Path, name: str, slot: str, old_engine: str
+    tmp_path: Path, name: str, slot: str, engine: dict[str, str]
 ) -> None:
     """No sign-in check and no pre-session hook, but today's action-items file, with the lock held: every run that
-    got the lock made it before #922, and no session or app surface should see a missing list."""
+    got the lock made it before #922, and no session or app surface should see a missing list. When
+    `run-start materialize` crashes, the runner runs the script itself, as when the engine has no `run-start`."""
     rig = Rig(tmp_path, name)
     rig.budget(ok=False)
 
-    result = rig.run(slot, SCOUT_TEST_OLD_ENGINE=old_engine)
+    result = rig.run(slot, **engine)
 
     assert result.returncode == 0, result.stderr
     assert _ran_names(rig) == ["materialize_daily_file"]
@@ -276,28 +282,31 @@ def test_an_engine_without_run_start_runs_the_hooks_untimed(tmp_path: Path, name
     assert starts.index(run_start.RUNNER_HOOKS[_kind(name)][0]) < starts.index("session")
 
 
+@pytest.mark.parametrize("code", [129, 130, 143])
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
-def test_a_run_stopped_during_the_start_ends_there(tmp_path: Path, name: str, slot: str) -> None:
-    """Ctrl-C on a run started by hand: the hook in its own group gets no SIGINT, the engine exits 130, and the
-    runner ends there instead of running the hooks again untimed as if the engine had no `run-start`."""
+def test_a_run_stopped_during_the_start_ends_there(tmp_path: Path, name: str, slot: str, code: int) -> None:
+    """A HUP, a Ctrl-C (a run started by hand) or a TERM: the engine stops the hook in its own group and exits
+    128 + the signal, and the runner ends there instead of running the hooks again untimed."""
     rig = Rig(tmp_path, name)
 
-    result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT="130")
+    result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT=str(code))
 
-    assert result.returncode == 130, result.stderr
+    assert result.returncode == code, result.stderr
     assert rig.hooks_ran() == []
     assert not rig.session_env.exists()
-    assert "stopped by signal 2" in rig.log()
+    assert f"stopped by signal {code - 128}" in rig.log()
     assert "running them untimed" not in rig.log()
 
 
+@pytest.mark.parametrize("code", [1, 134, 137, 139])
 @pytest.mark.parametrize(("name", "slot"), RUNNERS)
-def test_a_failed_start_step_runs_the_hooks_untimed(tmp_path: Path, name: str, slot: str) -> None:
-    """An engine bug (exit 1) isn't an old engine, but the session still never starts without its hooks: they run
-    untimed, as before #922, and the ledger says the start step failed."""
+def test_a_failed_start_step_runs_the_hooks_untimed(tmp_path: Path, name: str, slot: str, code: int) -> None:
+    """An engine bug (exit 1) or a crash (SIGABRT, a kill for memory, SIGSEGV) isn't an old engine or a stopped
+    run: the session still starts, never without its hooks. They run untimed, as before #922, and the ledger
+    says the start step failed."""
     rig = Rig(tmp_path, name)
 
-    result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT="1")
+    result = rig.run(slot, SCOUT_TEST_RUN_START_EXIT=str(code))
 
     assert result.returncode == 0, result.stderr
     assert _ran_names(rig) == list(run_start.RUNNER_HOOKS[_kind(name)])
@@ -306,14 +315,18 @@ def test_a_failed_start_step_runs_the_hooks_untimed(tmp_path: Path, name: str, s
     (row,) = rig.ledger()
     assert row["pre_session_hooks"] == "failed"
     log = rig.log()
-    assert "`scoutctl run-start` failed (exit 1)" in log and "running them untimed instead" in log
+    assert f"`scoutctl run-start` failed (exit {code})" in log and "running them untimed instead" in log
+    assert "stopped by signal" not in log
     starts = rig.starts()
     assert starts.index(run_start.RUNNER_HOOKS[_kind(name)][-1]) < starts.index("session")
 
 
 def test_ctrl_c_during_a_hook_ends_the_run_and_stops_the_hook(tmp_path: Path) -> None:
     """A real SIGINT to the runner's process group, as Ctrl-C sends it: the hook, in a group of its own, gets none,
-    so the engine stops it and exits 130, and the runner ends there."""
+    so the engine stops it and exits 130, and the runner ends there.
+
+    The runner starts with SIGINT at its default, as in a terminal: under `&` or nohup this test's own SIGINT may be
+    ignored, and a shell never un-ignores one it started with."""
     rig = Rig(tmp_path, "run-scout.sh.tmpl")
     pid_file = tmp_path / "hook.pid"
     _exec(rig.vault / "hooks" / "kb-pre-filter.sh", f'#!/bin/bash\necho $$ > "{pid_file}"\nexec sleep 300\n')
@@ -326,7 +339,10 @@ def test_ctrl_c_during_a_hook_ends_the_run_and_stops_the_hook(tmp_path: Path) ->
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     )
+    hook_pid = 0
+    hook_gone = False
     try:
         deadline = time.monotonic() + RUN_TIMEOUT_S
         while not (pid_file.exists() and pid_file.read_text(encoding="utf-8").strip()):
@@ -340,23 +356,34 @@ def test_ctrl_c_during_a_hook_ends_the_run_and_stops_the_hook(tmp_path: Path) ->
         if runner.poll() is None:
             os.killpg(runner.pid, signal.SIGKILL)
             runner.wait()
+        hook_gone = _gone_or_killed(hook_pid)
     # The engine exits 130. A bash with "wait and cooperative exit" for command substitution then exits 130
     # itself; macOS's /bin/bash 3.2 saw the SIGINT too and ends with it once the engine is done. Either way the
     # run ends here.
     assert returncode in (130, -signal.SIGINT), returncode
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            os.kill(hook_pid, 0)
-        except ProcessLookupError:
-            break
-        assert time.monotonic() < deadline, "the hook outlived the stopped run"
-        time.sleep(0.05)
+    assert hook_gone, "the hook outlived the stopped run"
     assert not rig.session_env.exists()
     assert "running them untimed" not in rig.log()
     assert _ran_names(rig) == []  # the stub hooks after it never started
     ends = {r["step"]: r for r in run_steps.read(rig.vault) if r["event"] == "end"}
     assert ends["kb_pre_filter"]["status"] != "ok"
+
+
+def _gone_or_killed(pgid: int, after: float = 10.0) -> bool:
+    """Whether the stand-in hook's group (its own: run_hook starts it so) ended within ``after`` seconds. One
+    still there is KILLed, so a failing test leaves nothing running."""
+    if pgid <= 1:
+        return True
+    deadline = time.monotonic() + after
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    return False
 
 
 def test_an_inherited_sign_in_result_never_reaches_the_wrapper(tmp_path: Path) -> None:

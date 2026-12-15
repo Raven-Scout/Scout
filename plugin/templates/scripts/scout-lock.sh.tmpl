@@ -1014,10 +1014,12 @@ _scout_lease_release() {
 #   0 with a `hooks=` line   done
 #   2 with none              an engine from before #922 (or none): the hooks run here as they did,
 #                            untimed, and the wrapper makes the sign-in check itself
-#   128 + N                  signal N stopped it (130: Ctrl-C on a run started by hand): the run ends
-#                            here, with that status, as it would have with the hooks in its own group
-#   anything else            it failed (an engine bug): logged, and the hooks run here untimed, as
-#                            before #922, so the session never starts without them
+#   129, 130, 143            a HUP, an INT (Ctrl-C on a run started by hand) or a TERM stopped it: the
+#                            run ends here, with that status, as it would have with the hooks in its
+#                            own group
+#   anything else            it failed: an engine bug, or a crash (134 SIGABRT, 137 a kill for memory,
+#                            139 SIGSEGV). Logged, and the hooks run here untimed, as before #922, so
+#                            the session never starts without them
 # The runner sets, besides the variables at the top: SCOUTCTL_BIN, CLAUDE_BIN, SCOUT_AGENT_RUNTIME.
 scout_prepare_session() {
     unset SCOUT_LOGIN_REFRESH
@@ -1093,7 +1095,8 @@ _scout_run_start() {
 }
 
 # What _scout_run_start's run came to: 0 done; 1 no `run-start` (run the hooks here); 2 it failed (logged);
-# 3 a signal stopped it (logged: the caller decides whether the run ends).
+# 3 a stop signal (HUP, INT, TERM) stopped it (logged: the caller decides whether the run ends). Any other
+# signal's status is a crash, which is a failure: the run must not end on it with no session and no row.
 _scout_run_start_verdict() {
     if [ "$_SCOUT_RS_RC" -eq 0 ]; then
         case "$_SCOUT_RS_HOOKS" in ran | skipped_sign_in) return 0 ;; esac
@@ -1101,10 +1104,12 @@ _scout_run_start_verdict() {
     if [ "$_SCOUT_RS_RC" -eq 2 ] && [ -z "$_SCOUT_RS_HOOKS" ]; then
         return 1
     fi
-    if [ "$_SCOUT_RS_RC" -gt 128 ] && [ "$_SCOUT_RS_RC" -lt 160 ]; then
-        echo "=== $1: stopped by signal $((_SCOUT_RS_RC - 128)) ===" >> "$LOG_FILE"
-        return 3
-    fi
+    case "$_SCOUT_RS_RC" in
+        129 | 130 | 143)
+            echo "=== $1: stopped by signal $((_SCOUT_RS_RC - 128)) ===" >> "$LOG_FILE"
+            return 3
+            ;;
+    esac
     echo "=== $1: \`scoutctl run-start\` failed (exit $_SCOUT_RS_RC) ===" >> "$LOG_FILE"
     return 2
 }

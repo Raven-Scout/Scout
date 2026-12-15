@@ -118,7 +118,14 @@ class _Stopped(Exception):
 
 @contextlib.contextmanager
 def _stop_on_sigterm() -> Iterator[None]:
+    fired = False
+
     def _raise(_sig: int, _frame: object) -> None:
+        # Once: a second TERM while the call's group is being stopped (_kill_group) must not skip its KILL.
+        nonlocal fired
+        if fired:
+            return
+        fired = True
         raise _Stopped
 
     try:
