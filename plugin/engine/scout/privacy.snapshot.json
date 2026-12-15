@@ -1,5 +1,5 @@
 {
-  "engine_version": "0.18.23",
+  "engine_version": "0.18.30",
   "policy": {
     "federation": {
       "enabled": false
@@ -67,7 +67,8 @@
         ".mcp.json",
         ".env*",
         ".scout-state/**",
-        ".scout-inbox/agents/**"
+        ".scout-inbox/agents/**",
+        "inbox/answers.md"
       ],
       "default": [
         ".scout-inbox/agents/**"
@@ -109,6 +110,10 @@
       },
       {
         "glob": ".scout-inbox/**",
+        "visibility": "private"
+      },
+      {
+        "glob": "inbox/answers.md",
         "visibility": "private"
       }
     ],
