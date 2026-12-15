@@ -22,6 +22,7 @@ from itertools import takewhile
 from pathlib import Path
 
 from scout import health_groups, run_state
+from scout import run_id as run_ids
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
@@ -236,6 +237,8 @@ class OutcomeRow:
     # When a run the queue started (#936) first asked for the session lock: its `queued` row's start. None for a run
     # that was never queued, and for rows from older runners.
     queued_since: datetime | None = None
+    # The run's id (SCOUT_RUN_ID, #941), which its events in run-events.jsonl carry too. None for older runners.
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -386,6 +389,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         runner=_member(obj.get("runner"), _RUNNERS),
         trigger=_member(obj.get("trigger"), _TRIGGERS),
         queued_since=_opt_epoch(obj.get("queued_since")),
+        run_id=_opt_token(obj.get("run_id"), run_ids.RUN_ID_RE),
         sign_in=_member(obj.get("sign_in"), _SIGN_INS),
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),

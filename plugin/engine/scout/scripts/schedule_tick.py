@@ -12,7 +12,8 @@ design spec at
      yesterday's while its missed window is open. A slot already fired for
      its target is due again when the run ledger says that run did not happen
      (``REOFFER_SKIPS``, ``REOFFER_FAILURES``) or a budget skip for a limit
-     that has lifted (``REOFFER_BUDGET_REASONS``), twice at most.
+     that has lifted (``REOFFER_BUDGET_REASONS``), or its run left no row because it was killed
+     before its session (``_killed_before_session``, from the run's own step events), twice at most.
   4. Apply per-slot ``on_miss`` policy (fire / skip / collapse-within-type).
      A ``skip`` slot whose time fell while the Mac was asleep or off is dropped
      for that target first (``_asleep_skips``): every tick stamps the time it
@@ -56,7 +57,7 @@ import subprocess
 import sys
 import time as _time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -121,6 +122,37 @@ REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=60)  # budget_check.DEFAULT_FAILURE_BACKOFF_MIN
+
+# A fire whose run left no ledger row at all (#919): the runner was killed, or the Mac went down, before
+# run-outcome.sh could write one. Its own step events (run-events.jsonl, #941) say how far it got. It is offered
+# again, as a run that did not happen is, only when all of these hold: every event its runner wrote is the start or
+# end of a step a runner takes before its session (PRE_SESSION_STEPS), the last of them a start it never ended (it
+# stopped inside that step), and no process that wrote one is still alive. A runner that wrote no events (one
+# rendered before #941), reached its session or any later step, or ended its `run` step is never offered again: its
+# session may have run. The tick looks only while no run is going or starting, and the slot's spawns since its
+# target (`spawn` events, Run now's included) count toward REOFFER_MAX, so a run killed again and again is offered
+# twice at most, as any other.
+PRE_SESSION_STEPS = frozenset(
+    {
+        "run",
+        "lock",
+        "redundant_wait",
+        "lease",
+        "kb_pre_filter",
+        "pre_session_data",
+        "cc_session_cache",
+        "materialize_daily_file",
+        "budget_check",
+        "runtime_resolve",
+        "gate_probe",
+        "agent_home",
+        "sandbox_profile",
+        "runtime_check",
+        "model_resolve",
+        "integrity_snapshot",
+    }
+)
+SPAWN_STEP = "spawn"  # the tick's own event for a runner it started (_spawn)
 _DAY = _dt.timedelta(days=1)
 
 # A skip is reported once per slot, target and reason: a slot that went stale at noon used to log a
@@ -501,6 +533,110 @@ def _clock(dt: _dt.datetime, now: _dt.datetime) -> str:
     return local.strftime("%H:%M") if local.date() == now.date() else local.strftime("%a %H:%M")
 
 
+@dataclass(frozen=True)
+class Killed:
+    """The run of a slot's latest fire, which left no ledger row: it stopped inside its ``step`` step, started
+    at ``at``, before a session started, and no process of it is left. ``fires`` is how many times the slot was
+    spawned since its target, that run included."""
+
+    step: str
+    at: _dt.datetime
+    fires: int
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether ``pid`` names a live process. One this user may not signal is alive; so is a pid reused since
+    (after a restart): either way the run is left as it is."""
+    if pid <= 1:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _stopped_before_session(
+    rows: list[dict[str, Any]], alive: Callable[[int], bool]
+) -> tuple[str, _dt.datetime] | None:
+    """The step a run stopped inside, and when that step started, from the events its runner wrote (``rows``,
+    in file order, the tick's ``spawn`` excluded); None unless it stopped before its session and is gone."""
+    if not rows:
+        return None  # a runner that writes no events: nothing says how far it got
+    pids: set[int] = set()
+    for row in rows:
+        if row.get("step") not in PRE_SESSION_STEPS or row.get("event") not in (
+            run_steps.EVENT_START,
+            run_steps.EVENT_END,
+        ):
+            return None
+        pid = row.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            return None
+        pids.add(pid)
+    last = rows[-1]
+    at = jsonl_log.parse_ts(last.get("ts"))
+    if last.get("event") != run_steps.EVENT_START or at is None:
+        return None  # it ended a step, or the whole run, and wrote nothing after: not a run that was killed
+    if any(alive(pid) for pid in pids):
+        return None
+    return str(last["step"]), at
+
+
+def _killed_before_session(
+    events: list[dict[str, Any]],
+    *,
+    slot_key: str,
+    target: _dt.datetime,
+    fired: _dt.datetime,
+    row_ids: Collection[str],
+    alive: Callable[[int], bool] | None = None,
+) -> Killed | None:
+    """Whether the run of ``slot_key``'s latest fire, at ``fired``, was killed before its session started.
+
+    ``events`` is run-events.jsonl, oldest first. The slot's spawns since ``target`` are matched to their runs by
+    run id, and ``row_ids`` (the ledger rows' run ids) says which of them ended with a row. The latest spawn must be
+    the fire the index holds, and every spawn with no row, not only the latest, must have stopped before a session
+    (``_stopped_before_session``): an earlier one that may still be going, or whose session may have run, leaves
+    the slot as it is.
+    """
+    floor = target - FIRE_MATCH_SLACK
+    spawns: list[str] = []
+    last_spawn: _dt.datetime | None = None
+    by_run: dict[str, list[dict[str, Any]]] = {}
+    for row in events:
+        rid = row.get("run_id")
+        if not isinstance(rid, str) or not run_ids.valid(rid):
+            continue
+        if row.get("step") != SPAWN_STEP:
+            by_run.setdefault(rid, []).append(row)
+            continue
+        at = jsonl_log.parse_ts(row.get("ts"))
+        if row.get("event") != run_steps.EVENT_START or row.get("mode") != slot_key or at is None or at < floor:
+            continue
+        spawns.append(rid)
+        last_spawn = at
+    if last_spawn is None or abs(fired - last_spawn) > FIRE_MATCH_SLACK:
+        return None  # the fire the index holds is not one the events have
+    check = _pid_alive if alive is None else alive
+    stopped = [_stopped_before_session(by_run.get(rid, []), check) for rid in spawns if rid not in row_ids]
+    last = stopped[-1] if stopped and spawns[-1] not in row_ids else None
+    if last is None or None in stopped:
+        return None
+    return Killed(step=last[0], at=last[1], fires=len(spawns))
+
+
+def _read_run_events(vault: Path) -> list[dict[str, Any]]:
+    """run-events.jsonl, oldest first; empty when it can't be read, which leaves every fire with no row as it is."""
+    try:
+        return list(run_steps.read(vault))
+    except Exception as exc:  # noqa: BLE001 - an event log the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: run events not read: {type(exc).__name__}", file=sys.stderr)
+        return []
+
+
 def _next_attempt(
     rows: list[OutcomeRow],
     slot_key: str,
@@ -510,6 +646,7 @@ def _next_attempt(
     now: _dt.datetime,
     budget_backoff: Callable[[], _dt.timedelta] = lambda: _DEFAULT_BUDGET_BACKOFF,
     queued_slots: Callable[[], frozenset[str]] = frozenset,
+    killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
 
@@ -523,8 +660,26 @@ def _next_attempt(
     the slot's key. One of them that happened, or that stopped for a reason that does not clear
     by itself, ends the offers for this target. So a slot that ran is not run again because a
     later Run now failed early.
+
+    A latest fire with no row is asked about with ``killed`` (``_killed_before_session``, given the run ids of the
+    slot's rows since ``target``): a run killed before its session is offered again as one that did not happen.
     """
     mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
+
+    def unended(why: str, earlier: int) -> Reoffer:
+        # The latest fire has no row. ``earlier`` fires for this target ended with one, each of them cleared.
+        dead = killed(frozenset(r.run_id for _, r in mine if r.run_id is not None))
+        if dead is None:
+            return Reoffer(None, why)
+        fires = max(dead.fires, earlier + 1)
+        if fires > REOFFER_MAX:
+            return Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
+        ended = f"its run stopped in its {dead.step} step at {_clock(dead.at, now)}, before a session, and left no row"
+        clears = max(dead.at, fired) + REOFFER_GAP
+        if now < clears:
+            return Reoffer(None, f"{ended}; offered again from {_clock(clears, now)}")
+        return Reoffer(fires + 1, ended)
+
     # A `queued` row is not how a run ended: the run queue starts that run again, and its own row says (#936).
     # One that is the slot's newest row with no live queue entry behind it (the tick died between the queue's write
     # and the spawn, the entry was unreadable, its row was never written) is a lost wait: skipped_lock, as before.
@@ -538,7 +693,7 @@ def _next_attempt(
     if not attempts:
         if mine:
             return Reoffer(None, "its run lost its wait for the lock and is queued: the run queue starts it again")
-        return Reoffer(None, f"fired at {_clock(fired, now)}; its run has not ended yet")
+        return unended(f"fired at {_clock(fired, now)}; its run has not ended yet", 0)
     clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff) for i, r in attempts]
     for (_, r), at in zip(attempts, clears, strict=True):
         if at is None:
@@ -550,7 +705,7 @@ def _next_attempt(
     # The index holds the dispatch or the session's end, a moment before the row's finished_at
     # (health._schedule_findings matches them the same way).
     if last.finished_at < fired - FIRE_MATCH_SLACK:
-        return Reoffer(None, f"fired again at {_clock(fired, now)}; that run has not ended yet")
+        return unended(f"fired again at {_clock(fired, now)}; that run has not ended yet", len(attempts))
     ended = f"its run ended {_ended_as(last)} at {_clock(last.finished_at, now)}"
     if last_clears is not None and now < last_clears:
         return Reoffer(None, f"{ended}; offered again from {_clock(last_clears, now)}")
@@ -566,6 +721,8 @@ def _compute_due_slots(
     budget_backoff: Callable[[], _dt.timedelta] | None = None,
     notes: dict[str, str] | None = None,
     queued_slots: Callable[[], frozenset[str]] | None = None,
+    run_events: Callable[[], list[dict[str, Any]]] | None = None,
+    busy: Callable[[], bool] | None = None,
 ) -> list[SlotCandidate]:
     """Return slots whose target has passed and that are not blocked by a cooldown.
 
@@ -574,6 +731,10 @@ def _compute_due_slots(
     ledger's rows; read once, and only if such a slot exists) says its run did not happen
     (``_next_attempt``). Without ``outcomes`` a fired slot stays fired. ``budget_backoff`` is the
     budget check's failure backoff a budget skip waits out (read once, and only for such a skip).
+
+    A fire whose run left no row is offered again when ``run_events`` (run-events.jsonl) says it was killed before
+    its session (``_killed_before_session``). That is asked only while ``busy`` says no run is going or starting,
+    and the events are read once, and only then. Without both, such a fire is still running, as before.
 
     With ``notes``, each slot that is not a candidate gets the reason why, for ``--explain``.
     """
@@ -598,6 +759,24 @@ def _compute_due_slots(
         if live is None:
             live = queued_slots() if queued_slots is not None else frozenset()
         return live
+
+    events: list[dict[str, Any]] | None = None
+    idle: bool | None = None
+
+    def killed_for(key: str, target: _dt.datetime, fired: _dt.datetime) -> Callable[[Collection[str]], Killed | None]:
+        def killed(row_ids: Collection[str]) -> Killed | None:
+            nonlocal events, idle
+            if run_events is None or busy is None:
+                return None
+            if idle is None:
+                idle = not busy()
+            if not idle:
+                return None  # a run is going: a killed one is judged once it has ended, as its re-offer would wait
+            if events is None:
+                events = run_events()
+            return _killed_before_session(events, slot_key=key, target=target, fired=fired, row_ids=row_ids)
+
+        return killed
 
     for key, slot in schedule.items():
         target = _due_target(slot, now)
@@ -629,6 +808,7 @@ def _compute_due_slots(
                 now=now,
                 budget_backoff=read_backoff,
                 queued_slots=read_queued,
+                killed=killed_for(key, target, prev_fire),
             )
             if reoffer.attempt is None:
                 note(key, f"{fired}: {reoffer.why}")
@@ -1031,6 +1211,18 @@ def _report_closed_holds(
             },
         )
         result.skipped.append({"slot_key": key, "reason": WINDOW_CLOSED_WHILE_HELD})
+
+
+def _once(ask: Callable[[], bool]) -> Callable[[], bool]:
+    """``ask``, asked once: a tick reads the run state at most once however many steps need it."""
+    answer: list[bool] = []
+
+    def once() -> bool:
+        if not answer:
+            answer.append(ask())
+        return answer[0]
+
+    return once
 
 
 def _run_busy(vault: Path, log_dir: Path, now: _dt.datetime) -> bool:
@@ -1585,6 +1777,7 @@ def _do_tick(
     schedule = _load_or_default(vault)
     last_fire = _get_last_fire_index(state_dir, tracker_path)
     now = _now()
+    busy = _once(lambda: _run_busy(vault, log_dir, now))
 
     candidates = _compute_due_slots(
         schedule,
@@ -1593,6 +1786,8 @@ def _do_tick(
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
         queued_slots=lambda: _queued_slots(vault, now),
+        run_events=lambda: _read_run_events(vault),
+        busy=busy,
     )
     cand_index = candidates_by_key(candidates)
     asleep_already = _read_asleep_skips(state_dir)
@@ -1603,7 +1798,7 @@ def _do_tick(
 
     result = _TickResult()
     reported = _SkipsReported.read(state_dir)
-    held = _hold_reoffers(decisions, cand_index, lambda: _run_busy(vault, log_dir, now))
+    held = _hold_reoffers(decisions, cand_index, busy)
     result.deferred.extend(held)
     _report_closed_holds(log_dir, reported, cand_index, now, result)
     for k in held:
@@ -2099,6 +2294,7 @@ def explain() -> str:
         tracker_path
     )
     now = _now()
+    busy = _once(lambda: _run_busy(vault, log_dir, now))
 
     notes: dict[str, str] = {}
     candidates = _compute_due_slots(
@@ -2109,6 +2305,8 @@ def explain() -> str:
         budget_backoff=lambda: _budget_backoff(vault),
         notes=notes,
         queued_slots=lambda: _queued_slots(vault, now),
+        run_events=lambda: _read_run_events(vault),
+        busy=busy,
     )
     cand_index = candidates_by_key(candidates)
     kept, asleep = _asleep_skips(
@@ -2116,7 +2314,7 @@ def explain() -> str:
     )
     decisions = _apply_miss_rules(kept, now=now)
     decisions.update(asleep)
-    _hold_reoffers(decisions, cand_index, lambda: _run_busy(vault, log_dir, now))
+    _hold_reoffers(decisions, cand_index, busy)
     winner = _filter_winner_by_priority(schedule, decisions)
     reported = _SkipsReported.read(state)
 
