@@ -184,6 +184,56 @@ ROUND_4 = [
     # a read with a later `=`, refused as the cost of not finding the subscript's end
     ": ${commands[rg]:-a=b}; ls",
 ]
+# Round 5: a subscript the walk splits, at a blank or between commands, and a declaration whose argument the shell
+# splits: after `builtin` or `command`, quoted, escaped or filled in, or through zsh's `$=`.
+SPLIT_KEYS = [
+    ": ${commands[x y]::=/bin/sh}; 'x y' docs/a.md",
+    ": ${commands[x\ty]::=/bin/sh}; 'x\ty' docs/a.md",
+    ": ${commands[ x]::=/bin/sh}; ' x' docs/a.md",
+    ": ${commands[x ]::=/bin/sh}; 'x ' docs/a.md",
+    ": ${commands[(e)x y]::=/bin/sh}; 'x y' docs/a.md",
+    ": ${commands[${:-x y}]::=/bin/sh}; 'x y' docs/a.md",
+    ": ${commands[x;y]::=/bin/sh}; 'x;y' docs/a.md",
+    ": ${commands[x|y]::=/bin/sh}; 'x|y' docs/a.md",
+    ": ${commands[x&&y]::=/bin/sh}; 'x&&y' docs/a.md",
+    ": ${commands[x<y]::=/bin/sh}; 'x<y' docs/a.md",
+    ": ${commands[x>y]::=/bin/sh}; 'x>y' docs/a.md",
+    ": ${comm\\\nands[x;y]::=/bin/sh}; 'x;y' docs/a.md",  # joined at a backslash-newline
+]
+SPLIT_DECLARATIONS_ZSH = [
+    "v='1 commands[x]=/bin/sh'; builtin typeset y=$=v; x docs/a.md",
+    "v='1 commands[x]=/bin/sh'; \"typeset\" y=$=v; x docs/a.md",
+    "v='1 commands[x]=/bin/sh'; \\typeset y=$=v; x docs/a.md",
+    "v='1 commands[x]=/bin/sh'; builtin typeset y=${=v}; x docs/a.md",
+    "v='1 aliases[s]=sqlite3'; builtin typeset y=$=v; eval \"echo '.shell touch RAN' | s :memory:\"",
+    "v='1 commands[x]=/bin/sh'; builtin typeset y=\"${(@)=v}\"; x docs/a.md",
+    "v=$'1\\ncommands[x]=/bin/sh'; builtin typeset y=\"${(f)v}\"; x docs/a.md",
+]
+SPLIT_BASH = [
+    ": ${BASH_CMDS[x y]:=/bin/sh}; 'x y' docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; builtin declare y=$v; x docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; command declare y=$v; x docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; 'declare' y=$v; x docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; \\declare y=$v; x docs/a.md",
+    "v='1 BASH_CMDS[x]=/bin/sh'; builtin typeset y=$v; x docs/a.md",
+    "set -- 1 'BASH_CMDS[x]=/bin/sh'; builtin declare y=\"$@\"; x docs/a.md",
+    "D=declare; v='1 BASH_CMDS[x]=/bin/sh'; $D y=$v; x docs/a.md",
+]
+ROUND_5 = [
+    *SPLIT_KEYS,
+    *SPLIT_DECLARATIONS_ZSH,
+    *SPLIT_BASH,
+    "D=lo; f() { ${D}cal y=$v; }; f",
+    "f() { v='1 commands[x]=/bin/sh'; builtin local y=$=v; x docs/a.md; }; f",
+    # refused for caution, though the bare declaration never splits: a read followed by an unrelated `=`, `$=`
+    # anywhere, zsh's word-splitting options, and a quoted value after `builtin`
+    "echo ${commands[rg]}; x=1",
+    "v=x; typeset y=$=v; ls",
+    "setopt shwordsplit; local y=$1; ls",
+    "setopt SH_WORD_SPLIT; local y=$1; ls",
+    "emulate sh; local y=$1; ls",
+    'builtin local x="$1"; ls',
+]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -202,6 +252,7 @@ MUST_DENY = [
     *ROUND_2,
     *ROUND_3,
     *ROUND_4,
+    *ROUND_5,
 ]
 
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
@@ -243,6 +294,12 @@ MUST_PASS = [
     'local y="$HOME"; ls',
     "declare z=$(pwd); ls",
     "typeset -a w=($HOME); ls",
+    # round 5: a bare declaration, double-quoted or not
+    'local x="$1"; ls',
+    'if true; then local x="$1"; fi; ls',
+    'f() { local x="$1" y=$2; }; f a b; ls',
+    "ls /usr/local; local q=$1",
+    "echo --local; local q=$1",
 ]
 
 
@@ -327,6 +384,8 @@ REAL = [
     ("zsh", ": ${commands[\\]\\}]::=/bin/sh}; \\]\\} docs/a.md", False),
     ("zsh", ": ${commands[(e)\\}\\]]::=/bin/sh}; \\}\\] docs/a.md", False),
     ("zsh", "a=; : ${functions[${a}\\]]::='sh docs/a.md'}; \\]", False),
+    # round 5
+    *[("zsh", command, False) for command in (*SPLIT_KEYS, *SPLIT_DECLARATIONS_ZSH)],
     *[
         (bash, command, False)
         for bash in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
@@ -346,6 +405,7 @@ REAL = [
             'BASH_CMDS["]"]=/bin/sh; \\] docs/a.md',
             *DYNAMIC_NAMEREFS,
             *BRACED_KEYS,
+            *SPLIT_BASH,
         )
     ],
 ]
