@@ -12,6 +12,9 @@ deterministically.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -113,7 +116,10 @@ def test_the_coverage_floor_checks_both_parts_combined_and_fails_the_job() -> No
     # half the suite.
     assert "for part in rest gate; do" in combine["run"] and "exit 1" in combine["run"]
     data = '"$RUNNER_TEMP/coverage/coverage-rest.data" "$RUNNER_TEMP/coverage/coverage-gate.data"'
-    assert f".venv/bin/coverage combine {data}" in combine["run"]
+    # An unreadable part is only a warning to `coverage combine`: -W error makes it fail, and the step
+    # checks coverage's own count of the files it combined.
+    assert f"out=$(.venv/bin/python -W error -m coverage combine {data} 2>&1)" in combine["run"]
+    assert "printf '%s\\n' \"$out\" | grep -qx 'Combined 2 files' ||" in combine["run"]
     assert floor["run"] == ".venv/bin/coverage report"
     for s in (combine, floor):
         assert not s.get("continue-on-error") and "if" not in s
@@ -123,3 +129,68 @@ def test_the_coverage_floor_checks_both_parts_combined_and_fails_the_job() -> No
 def test_coverage_gate_needs_the_test_and_coverage_jobs() -> None:
     needs = _workflow()["jobs"]["plugin-test"]["needs"]
     assert "test" in needs and "coverage" in needs
+
+
+def _combine_step(tmp_path: Path, rest: bytes | None, gate: bytes | None) -> subprocess.CompletedProcess[str]:
+    """Run the combine step's shell on the given parts' data (None: the part is missing), with real coverage."""
+    steps = _workflow()["jobs"]["coverage"]["steps"]
+    script = next(s for s in steps if s.get("name") == "Combine both parts")["run"]
+    work = tmp_path / "engine"
+    (work / ".venv" / "bin").mkdir(parents=True)
+    # A wrapper, not a symlink: a symlinked interpreter outside its venv loses the venv's packages.
+    python = work / ".venv" / "bin" / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
+    runner_temp = tmp_path / "rt"
+    (runner_temp / "coverage").mkdir(parents=True)
+    for part, data in (("rest", rest), ("gate", gate)):
+        if data is not None:
+            (runner_temp / "coverage" / f"coverage-{part}.data").write_bytes(data)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(runner_temp)}
+    return subprocess.run(["bash", "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+
+
+@pytest.fixture(scope="module")
+def coverage_data(tmp_path_factory: pytest.TempPathFactory) -> tuple[bytes, bytes]:
+    """Two real coverage data files, as each part's job leaves them."""
+    d = tmp_path_factory.mktemp("cov")
+    (d / "m.py").write_text("def f(x):\n    if x:\n        return 1\n    return 2\n", encoding="utf-8")
+    (d / "r.py").write_text("import sys\nimport m\nm.f(sys.argv[1] == '1')\n", encoding="utf-8")
+    out = []
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    for arg in ("1", "0"):
+        subprocess.run(
+            [sys.executable, "-m", "coverage", "run", "--branch", "r.py", arg], cwd=d, env=env, check=True, timeout=60
+        )
+        out.append((d / ".coverage").read_bytes())
+        (d / ".coverage").unlink()
+    return out[0], out[1]
+
+
+def test_the_combine_step_passes_with_both_parts(tmp_path: Path, coverage_data: tuple[bytes, bytes]) -> None:
+    proc = _combine_step(tmp_path, *coverage_data)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Combined 2 files" in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        pytest.param(lambda _good: None, id="missing"),
+        pytest.param(lambda _good: b"", id="empty"),
+        pytest.param(lambda _good: b"not a database" * 30, id="not-sqlite"),
+        pytest.param(lambda good: good[:1000], id="truncated"),
+    ],
+)
+@pytest.mark.parametrize("which", ["rest", "gate"])
+def test_the_combine_step_fails_when_a_part_is_missing_or_unreadable(
+    tmp_path: Path, coverage_data: tuple[bytes, bytes], which: str, spoil: Any
+) -> None:
+    rest, gate = coverage_data
+    if which == "rest":
+        rest = spoil(rest)
+    else:
+        gate = spoil(gate)
+    proc = _combine_step(tmp_path, rest, gate)
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "Combined 2 files" not in proc.stdout.splitlines()

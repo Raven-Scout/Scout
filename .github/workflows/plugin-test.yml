@@ -356,13 +356,21 @@ jobs:
           pattern: coverage-data-*
           path: ${{ runner.temp }}/coverage
           merge-multiple: true
+      # A part that is there but unreadable (truncated, or written by another
+      # coverage version) is only a warning to `coverage combine`, which still
+      # exits 0 having combined the other one ("Combined 1 file, 1 file
+      # errored"): the floor would then be checked on half the suite. So the
+      # warning is an error here (-W error), and the step also insists on
+      # coverage's own count of what it combined.
       - name: Combine both parts
         run: |
           ls -l "$RUNNER_TEMP/coverage"
           for part in rest gate; do
             [ -s "$RUNNER_TEMP/coverage/coverage-$part.data" ] || { echo "::error::no coverage data from the $part part"; exit 1; }
           done
-          .venv/bin/coverage combine "$RUNNER_TEMP/coverage/coverage-rest.data" "$RUNNER_TEMP/coverage/coverage-gate.data"
+          out=$(.venv/bin/python -W error -m coverage combine "$RUNNER_TEMP/coverage/coverage-rest.data" "$RUNNER_TEMP/coverage/coverage-gate.data" 2>&1)
+          echo "$out"
+          printf '%s\n' "$out" | grep -qx 'Combined 2 files' || { echo "::error::coverage did not combine both parts"; exit 1; }
       - name: Coverage floor
         run: .venv/bin/coverage report
 
