@@ -1318,8 +1318,19 @@ def _network_ready(
 # ----- runner spawn -------------------------------------------------------
 
 
+class UnrecordedSpawn(OSError):
+    """A runner that must not start unless its ``spawn`` event is written (``_spawn``'s ``recorded_spawn``)
+    whose event could not be: it was not started."""
+
+
 def _spawn_runner(
-    vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None, run_id: str | None = None
+    vault: Path,
+    slot_key: str,
+    slot: Slot,
+    *,
+    trigger: str | None = None,
+    run_id: str | None = None,
+    recorded_spawn: bool = False,
 ) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
 
@@ -1347,7 +1358,15 @@ def _spawn_runner(
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
-    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger, run_id=run_id)
+    return _spawn(
+        vault,
+        slot.runner,
+        slot_key,
+        where=f"slot {slot_key}",
+        trigger=trigger,
+        run_id=run_id,
+        recorded_spawn=recorded_spawn,
+    )
 
 
 def _spawn(
@@ -1359,6 +1378,7 @@ def _spawn(
     trigger: str | None = None,
     run_id: str | None = None,
     base_env: Mapping[str, str] | None = None,
+    recorded_spawn: bool = False,
 ) -> int:
     """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID.
 
@@ -1366,6 +1386,11 @@ def _spawn(
     tells the runner it is its own (:mod:`scout.run_id`), and the start is the run's ``spawn`` step in
     ``run-events.jsonl``. ``base_env`` is the environment to start from instead of the tick's own (a queued
     run's, ``run_queue.spawn_env``).
+
+    With ``recorded_spawn`` the runner is started only once that ``spawn`` start is written, and
+    ``UnrecordedSpawn`` is raised instead. A slot offered again is (#919): the next tick counts it, and
+    knows it is not the killed run before it, only from that event. On a full disk the fire's own record in
+    the usage tracker is lost too, and the slot would otherwise be started on every tick.
     """
     from scout.schedule import check_runner
 
@@ -1381,7 +1406,9 @@ def _spawn(
     rid = run_id if run_id is not None and run_ids.valid(run_id) else run_ids.mint()
     env[run_ids.ENV] = rid
     env[run_ids.FRESH_ENV] = "1"
-    with run_steps.step(vault, "spawn", run_id=rid, mode=mode):
+    with run_steps.step(vault, "spawn", run_id=rid, mode=mode) as recorded:
+        if recorded_spawn and not recorded:
+            raise UnrecordedSpawn(f"{where}: its spawn could not be written to {run_steps.FILENAME}; not started")
         proc = subprocess.Popen(
             [str(runner_path)],
             cwd=str(vault),
@@ -1870,7 +1897,8 @@ def _do_tick(
         winner_attempt = cand_index[winner_key].attempt
         run_id = run_ids.mint()
         try:
-            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id)
+            # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
+            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id, recorded_spawn=winner_attempt > 1)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,

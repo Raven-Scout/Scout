@@ -408,6 +408,47 @@ def test_waiting_steps_are_the_steps_every_runner_takes_first() -> None:
     assert st.SPAWN_STEP not in st.WAITING_STEPS
 
 
+@pytest.mark.parametrize("written", [True, False])
+def test_a_runner_that_must_be_recorded_starts_only_once_its_spawn_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: bool
+) -> None:
+    from scout import run_steps
+
+    started: list[list[str]] = []
+
+    class Proc:
+        pid = 4242
+
+    def popen(cmd: list[str], **_kw: object) -> Proc:
+        started.append(cmd)
+        return Proc()
+
+    monkeypatch.setattr(st.subprocess, "Popen", popen)
+    monkeypatch.setattr(run_steps, "record", lambda _vault, _row: written)
+    slot = _slot("b")
+    # Any other start goes ahead with its event lost, as before.
+    assert st._spawn_runner(tmp_path, "b", slot, run_id=RUN_A) == 4242
+    if written:
+        assert st._spawn_runner(tmp_path, "b", slot, run_id=RUN_B, recorded_spawn=True) == 4242
+        assert len(started) == 2
+    else:
+        with pytest.raises(st.UnrecordedSpawn, match=r"slot b: its spawn could not be written"):
+            st._spawn_runner(tmp_path, "b", slot, run_id=RUN_B, recorded_spawn=True)
+        assert len(started) == 1
+
+
+def test_a_step_says_whether_its_start_was_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout import run_steps
+
+    monkeypatch.setattr(run_steps, "_reported", True)  # the error log is another test's
+    with run_steps.step(tmp_path, "work") as recorded:
+        assert recorded is True
+    (tmp_path / ".scout-logs" / "run-events.jsonl").unlink()
+    (tmp_path / ".scout-logs" / "run-events.jsonl").mkdir()  # a folder at its name: it can't be written
+    with run_steps.step(tmp_path, "work") as recorded:
+        assert recorded is False
+
+
 def test_pid_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     assert st._pid_alive(os.getpid())
     assert st._pid_alive(0) and st._pid_alive(1)  # never a run's: left alone

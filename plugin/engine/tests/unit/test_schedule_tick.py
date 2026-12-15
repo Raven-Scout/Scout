@@ -941,6 +941,29 @@ def test_a_reoffer_the_tick_could_not_record_is_not_offered_again(tmp_path, monk
     assert len(spawns()) == 2
 
 
+def test_a_reoffer_whose_spawn_cannot_be_written_is_not_started(tmp_path, monkeypatch):
+    """Review of #1075: on a full disk the spawn event and the fire's record are both lost, so nothing would say
+    the re-offer ran and it would start on every tick. It starts only once its spawn is written."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    for minutes in (20, 25, 30):
+        with (
+            patch("scout.scripts.schedule_tick._now", return_value=t0 + timedelta(minutes=minutes)),
+            patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+            patch("scout.scripts.schedule_tick.subprocess.Popen") as popen,
+            patch("scout.run_steps.record", return_value=False),
+        ):
+            tick_run()
+        popen.assert_not_called()
+    failed = _events(tmp_path, "slot.fire_failed")
+    assert len(failed) == 3 and all("UnrecordedSpawn" in p["error"] for p in failed)
+    # The log can be written again: the re-offer starts, once.
+    assert [p.get("attempt") for p in _tick_with_events_at(tmp_path, t0 + timedelta(minutes=35))] == [None, 2]
+
+
 _EVERY_DAY = "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
 
 
