@@ -74,12 +74,21 @@ actor KnowledgeBaseFileWriter {
     /// Returns the bytes before and after for undo (nil for an unchanged save).
     /// A `.commitFailed` error still means the file was written; the change
     /// is then not undoable from the app.
+    ///
+    /// `missingIsConflict`: a file gone from disk under a non-nil baseline is a
+    /// `.conflict` (a run deleted it), not a write that brings it back.
+    ///
+    /// `commits` false: the file is written with the same checks and not
+    /// committed; the caller commits it later with `commit(fileURL:label:)`
+    /// (a meeting page writes as you type and commits once per edit).
     @discardableResult
     func save(
         fileURL: URL,
         contents: String,
         baselineContents: String?,
-        label: String
+        label: String,
+        missingIsConflict: Bool = false,
+        commits: Bool = true
     ) async throws -> VaultChange? {
         try ensureWritable(fileURL)
         let previous = tail
@@ -87,7 +96,33 @@ actor KnowledgeBaseFileWriter {
             _ = await previous?.value
             return try await Self.performSave(
                 fileURL: fileURL, contents: contents, baselineContents: baselineContents,
-                label: label, scoutDirectory: scoutDirectory, gitService: gitService)
+                label: label, missingIsConflict: missingIsConflict,
+                scoutDirectory: scoutDirectory, gitService: commits ? gitService : nil)
+        }
+        tail = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    /// Commits `fileURL`, scoped to that path, with the message `save` gives
+    /// it ("app: edit <label>"): what earlier saves with `commits: false`
+    /// wrote. Only when the file still holds exactly `written`, byte for byte,
+    /// checked on the writer's queue just before the commit: a file someone
+    /// else wrote since (a run, Obsidian) is theirs to commit, so it is left
+    /// as it is and the answer is false. Nothing changed since the last commit
+    /// makes no commit. A git failure throws `.commitFailed`.
+    @discardableResult
+    func commit(fileURL: URL, label: String, written: String) async throws -> Bool {
+        try ensureWritable(fileURL)
+        let previous = tail
+        let task = Task { [scoutDirectory, gitService] in
+            _ = await previous?.value
+            // `bytes(_:match:)` also takes a file that keeps its byte order mark, which a save puts back.
+            // Accepted (review m1): `git commit -- path` reads the working tree again after this check, so a run
+            // that writes in between (tens of ms, about 1 s with lock retries) has its bytes in this commit.
+            guard let disk = try? Data(contentsOf: fileURL), Self.bytes(disk, match: written) else { return false }
+            let rel = Self.relativePathInRepo(fileURL: fileURL, repo: scoutDirectory)
+            try await Self.commitOrThrow(gitService, paths: [rel], message: "app: edit \(label)")
+            return true
         }
         tail = Task { _ = try? await task.value }
         return try await task.value
@@ -226,6 +261,7 @@ actor KnowledgeBaseFileWriter {
 
     private static func performSave(
         fileURL: URL, contents: String, baselineContents: String?, label: String,
+        missingIsConflict: Bool = false,
         scoutDirectory: URL, gitService: GitServiceProtocol?
     ) async throws -> VaultChange? {
         // Conflict check: the bytes on disk must still be exactly what the
@@ -237,6 +273,9 @@ actor KnowledgeBaseFileWriter {
         do { onDisk = try FileSnapshot.capture(fileURL).data }
         catch { throw KBWriterError.conflict(file: fileURL.lastPathComponent) }
         if let onDisk, !Self.bytes(onDisk, match: baselineContents) {
+            throw KBWriterError.conflict(file: fileURL.lastPathComponent)
+        }
+        if onDisk == nil, baselineContents != nil, missingIsConflict {
             throw KBWriterError.conflict(file: fileURL.lastPathComponent)
         }
         // Keep a UTF-8 byte-order mark the file had: the editor's text was

@@ -454,7 +454,7 @@ struct AppStateEngineDecisionTests {
         try f.writeManagedPointer()
         await f.appState.engineHealth.refresh()   // the gate lifts; the check runs and fails
         #expect(try await waitUntil { !f.appState.actionItemsEnvState.result.ok })
-        #expect(!ActionItemsView.writesEnabled(f.appState.actionItemsEnvState.result))
+        #expect(!ActionItemsView.writesEnabled(f.appState.actionItemsEnvState.result, displayed: ActionItemsDay.today(), today: ActionItemsDay.today()))
 
         probe.passes = true
         await f.appState.engineHealth.refresh()   // Check now: same engine, no gate change

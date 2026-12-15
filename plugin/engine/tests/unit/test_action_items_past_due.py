@@ -495,3 +495,20 @@ def test_a_reader_that_sees_nothing_gets_no_past_due_set(vault: Path, monkeypatc
     monkeypatch.setenv("SCOUT_READER", "agent:person:priya@example.com")
     ctx = gather("morning-briefing", scout_dir=vault, now=dt.datetime(2026, 4, 15, 7, 0, tzinfo=dt.UTC))
     assert ctx.past_due_tasks == [] and ctx.past_due_source == ""
+
+
+def test_note_entries_reads_contract_timeline() -> None:
+    fixture = json.loads((Path(__file__).resolve().parents[1] / "fixtures/contract/context-note.json").read_text())
+    today = dt.date(2026, 12, 11)
+    for case in [fixture["canonical"], *fixture["legacy"]]:
+        entries = note_entries(case["markdown"], today)
+        for expected in case["timeline"]:
+            # The engine retains the prefix and dated headings; the app strips the prefix for display.
+            assert any(
+                e.on.isoformat() == expected["date"] and expected["text"].split("\n")[0] in e.text for e in entries
+            )
+    canonical = note_entries(fixture["canonical"]["markdown"], today)
+    marker = next(e for e in canonical if e.is_marker)
+    assert marker.on == dt.date(2026, 12, 10) and not marker.is_evidence
+    assert next(e for e in canonical if "Priya replied" in e.text).is_evidence
+    assert not next(e for e in canonical if "still waiting" in e.text).is_evidence

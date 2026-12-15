@@ -125,14 +125,18 @@ final class VaultUndoController: ObservableObject {
     static let liveLimit = 100
 
     /// Register a completed write. `refresh` reloads the page from disk after
-    /// an undo or redo, whether it worked or not.
+    /// an undo or redo, whether it worked or not. `offersToast` false puts the
+    /// step in Edit ▸ Undo without the "Undo" toast (an edit saved as it is
+    /// typed): a toast already showing keeps offering its own action, which
+    /// is no longer the newest, so its Undo reverses just that action.
     func register(
         _ step: UndoStep,
         with manager: UndoManager?,
+        offersToast: Bool = true,
         refresh: @escaping @MainActor () async -> Void
     ) {
         let token = Token(step: step, refresh: refresh)
-        latest = Registered(actionName: step.actionName, token: token)
+        if offersToast { latest = Registered(actionName: step.actionName, token: token) }
         latestRegisteredToken = token
         token.manager = manager
         // The manager drops its oldest group past this many, so an entry

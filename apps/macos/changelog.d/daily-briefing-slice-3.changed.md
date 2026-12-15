@@ -1,0 +1,2 @@
+- **Go menu shortcuts after the Daily Briefing move down by one** (`Scout/Shell/`): Meetings is ⌘2, Sessions ⌘3, Lab ⌘4, Knowledge Base ⌘5, Control Center ⌘6, Health ⌘7, Schedules ⌘8 and Changes ⌘9.
+- A meeting row in the Daily Briefing's rail is one button that opens the meeting page; it shows the meeting's space. A row with no prep file is not clickable.

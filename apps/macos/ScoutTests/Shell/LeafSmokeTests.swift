@@ -56,6 +56,57 @@ struct LeafSmokeTests {
             size: CGSize(width: 800, height: 120))
     }
 
+    @Test("a board card renders for every kind")
+    func boardCardRendersEveryKind() {
+        for kind in [ActionSection.Kind.urgent, .todo, .watching, .personal,
+                     .focus, .meetings, .done, .digest, .neutral] {
+            ViewHost.render(
+                BoardCardView(task: SmokeFixtures.task(), kind: kind, scoutDirectory: Self.vault),
+                size: CGSize(width: 280, height: 160))
+        }
+    }
+
+    @Test("a board card renders a done and a snoozed task")
+    func boardCardRendersDoneAndSnoozed() {
+        ViewHost.render(
+            BoardCardView(task: SmokeFixtures.task(done: true), kind: .done, scoutDirectory: Self.vault),
+            size: CGSize(width: 280, height: 160))
+        ViewHost.render(
+            BoardCardView(
+                task: SmokeFixtures.task(
+                    snoozedUntil: SmokeFixtures.day.addingTimeInterval(86_400)),
+                kind: .todo, scoutDirectory: Self.vault),
+            size: CGSize(width: 280, height: 160))
+    }
+
+    @Test("a board card and the board render compact and with every field flipped")
+    func boardRendersDisplayOptions() {
+        let task = SmokeFixtures.task(
+            comments: SmokeFixtures.comments, deepLinks: SmokeFixtures.deepLinks,
+            snoozedUntil: SmokeFixtures.day.addingTimeInterval(86_400))
+        let flipped = ActionItemsDisplay.Fields(refs: false, snooze: false, comments: true)
+        ViewHost.render(
+            BoardCardView(task: task, kind: .todo, scoutDirectory: Self.vault, density: .compact, fields: flipped),
+            size: CGSize(width: 280, height: 160))
+        let sections = [SmokeFixtures.section(kind: .urgent), SmokeFixtures.section(kind: .todo)]
+        ViewHost.render(
+            BoardView(columns: ActionBoardColumn.columns(from: sections, sort: .alphabetical),
+                      scoutDirectory: Self.vault, density: .compact, fields: flipped),
+            size: CGSize(width: 1200, height: 700))
+    }
+
+    @Test("the board renders populated and empty")
+    func boardRenders() {
+        let sections = [
+            SmokeFixtures.section(kind: .urgent),
+            SmokeFixtures.section(kind: .todo),
+            SmokeFixtures.section(kind: .watching),
+            SmokeFixtures.section(kind: .done),
+        ]
+        ViewHost.render(BoardView(sections: sections, scoutDirectory: Self.vault), size: CGSize(width: 1200, height: 700))
+        ViewHost.render(BoardView(sections: [], scoutDirectory: Self.vault), size: CGSize(width: 1200, height: 400))
+    }
+
     // MARK: - Schedules list
 
     @Test("the schedules list renders, with and without a new unsaved schedule, and with none")

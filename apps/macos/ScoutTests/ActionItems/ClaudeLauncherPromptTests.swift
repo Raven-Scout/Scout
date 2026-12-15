@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 import Foundation
 @testable import Scout
@@ -212,17 +213,113 @@ struct ClaudeLauncherPromptTests {
         #expect(first[1].contains("Context note:\nOnly for B."))
     }
 
+    @Test func completedReferenceIncludesOnlyOpenableLinksInOrder() {
+        let task = makeTask(
+            plainSubject: "Review the draft", body: "Do not paste this.",
+            comments: [TaskComment(author: "alex", timestamp: "", text: "Or this.")],
+            deepLinks: [
+                .githubPR(repo: "example-org/app", number: 42,
+                          rawURL: URL(string: "https://github.com/example-org/app/pull/42")!),
+                .crossRef(tag: "IOTA"), .plainRef(text: "the demo"),
+                .entity(path: "action-items/context/XI7391", label: "context"),
+                .entity(path: "knowledge-base/work/people/priya", label: nil),
+                .slackThread(URL(string: "https://acme-co.slack.com/archives/C0123456789/p1700000000000000")!)
+            ],
+            details: [TaskDetail(depth: 0, text: "Or the details.")], tag: "XI7391", done: true)
+        let path = "action-items/archive/action-items-2026-12-11.md"
+        #expect(ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true) == """
+        Help me make progress on this action item: [#XI7391] Review the draft (completed)
+
+        Read these in this vault before you start:
+        - The action item: action-items/archive/action-items-2026-12-11.md, the line tagged [#XI7391]
+        - Its context note: action-items/context/XI7391.md
+        - PR example-org/app#42: https://github.com/example-org/app/pull/42
+        - \(TaskDeepLink.entity(path: "knowledge-base/work/people/priya", label: nil).displayLabel): knowledge-base/work/people/priya.md
+        - Slack thread: https://acme-co.slack.com/archives/C0123456789/p1700000000000000
+        """)
+        #expect(!ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true).contains("obsidian:"))
+    }
+
+    @Test func referenceWithoutNoteOrKnownDay() {
+        let task = makeTask(plainSubject: "Book the room", tag: "IOTA")
+        #expect(ClaudeLauncher.referencePrompt(for: task, dayFile: nil, hasContextNote: false) == """
+        Help me make progress on this action item: [#IOTA] Book the room
+
+        Read these in this vault before you start:
+        - The action item: today's file in action-items/, the line tagged [#IOTA]
+        """)
+    }
+
+    @Test func untaggedReferenceFallsBackToFullContext() {
+        let task = makeTask(plainSubject: "Reply to Sam", body: "Send the draft.",
+                            details: [TaskDetail(depth: 0, text: "Ask Priya first.")])
+        #expect(ClaudeLauncher.referencePrompt(for: task, dayFile: nil, hasContextNote: false)
+                == ClaudeLauncher.prompt(for: task, format: .fullContext))
+    }
+
+    @MainActor
+    @Test func onlyVaultLaunchersUseReferencesAndCopyStaysPortable() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        let folder = vault.root.appendingPathComponent(VaultLayout.contextNotesDir)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "Ask Priya first.".write(to: folder.appendingPathComponent("IOTA.md"), atomically: true, encoding: .utf8)
+        let task = makeTask(plainSubject: "Reply to Sam", body: "Send the draft.", tag: "IOTA")
+        let path = "action-items/action-items-2026-12-12.md"
+        let menu = LaunchClaudeMenu(task: task, scoutDirectory: vault.root, dayFile: path, launchError: .constant(nil))
+        let full = """
+        Help me make progress on this action item:
+
+        Reply to Sam
+
+        Send the draft.
+
+        Context note:
+        Ask Priya first.
+        """
+        for choice in ["chat", "cowork", "cli", "code", "session"] {
+            let launcher = await AgentLauncher(choice, directory: vault.root, cli: .auto, session: nil)
+            let prompt = try await menu.prompt(launcher.usesReferences)
+            if choice == "chat" {
+                #expect(prompt == full)
+            } else {
+                #expect(prompt == ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true))
+            }
+        }
+        let alias = vault.root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: vault.root)
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        let local = await AgentLauncher("session", directory: vault.root, cli: .auto, session: id,
+                                        folderFor: { _ in alias })
+        #expect(local.route == .resume(id: id, folder: alias))
+        #expect(try await menu.prompt(local.usesReferences)
+                == ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true))
+        let other = await AgentLauncher("session", directory: vault.root, cli: .auto, session: id,
+                                        folderFor: { _ in folder })
+        #expect(other.route == .resume(id: id, folder: folder))
+        #expect(try await menu.prompt(other.usesReferences) == full)
+        let cloud = await AgentLauncher("session", directory: vault.root, cli: .auto,
+                                        session: "https://claude.ai/code/session_0123")
+        #expect(try await menu.prompt(cloud.usesReferences) == full)
+        #expect(ClaudeLauncher.prompt(for: task, format: .fullContext, contextNote: "Ask Priya first.") == full)
+        #expect(ClaudeLauncher.prompt(for: task, format: .concise, contextNote: "Ask Priya first.")
+                == "Reply to Sam\nSend the draft.")
+        #expect(ClaudeLauncher.prompt(for: task, format: .markdownChecklist, contextNote: "Ask Priya first.")
+                == "- [ ] Reply to Sam\n  Send the draft.")
+    }
+
     private func makeTask(
         plainSubject: String,
         body: String = "",
         comments: [TaskComment] = [],
         deepLinks: [TaskDeepLink] = [],
-        details: [TaskDetail] = []
+        details: [TaskDetail] = [],
+        tag: String? = nil, done: Bool = false
     ) -> ActionTask {
         ActionTask(
             id: UUID(),
             lineNumber: 1,
-            done: false,
+            done: done,
             subject: plainSubject,
             plainSubject: plainSubject,
             body: body,
@@ -230,7 +327,8 @@ struct ClaudeLauncherPromptTests {
             deepLinks: deepLinks,
             details: details,
             snoozedUntil: nil,
-            carriedInFrom: nil
+            carriedInFrom: nil,
+            shortPrefix: tag
         )
     }
 }

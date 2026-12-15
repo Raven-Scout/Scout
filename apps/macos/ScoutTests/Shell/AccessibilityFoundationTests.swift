@@ -95,19 +95,28 @@ struct AccessibilityFoundationTests {
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's Scout section, in the order it draws them.
+        // The sidebar's two page groups, in the order it draws them.
         for (index, item) in SidebarItem.allCases.enumerated() {
             #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
         }
         // Settings isn't a page: it is the ⌘, window only (UI audit #10).
         #expect(!SidebarItem.allCases.map(\.title).contains("Settings"))
-        // Eight pages, keys 1…8; Changes sits at ⌘6, the Lab at ⌘7.
-        #expect(SidebarItem.allCases.count == 8)
-        #expect(SidebarItem.changes.goShortcutKey == "6")
-        #expect(SidebarItem.lab.goShortcutKey == "7")
-        #expect(SidebarItem.knowledgeBase.goShortcutKey == "8")
+        // Nine pages, keys 1 to 9: the Daily Briefing opens the list, Changes closes it.
+        #expect(SidebarItem.allCases.count == 9)
+        #expect(SidebarItem.actionItems.goShortcutKey == "1")
+        #expect(SidebarItem.meetings.goShortcutKey == "2")
+        #expect(SidebarItem.actionItems.title == "Daily Briefing")
+        #expect(SidebarItem.controlCenter.title == "Control Center")
+        #expect(SidebarItem.lab.goShortcutKey == "4")
+        #expect(SidebarItem.knowledgeBase.goShortcutKey == "5")
+        #expect(SidebarItem.changes.goShortcutKey == "9")
         #expect(SidebarItem.changes.title == "Changes")
         #expect(SidebarItem.changes.systemImage == "chart.xyaxis.line")
+    }
+
+    @Test("The sidebar's two groups are every page, once, in order")
+    func sidebarGroupsCoverEveryPage() {
+        #expect(SidebarItem.workPages + SidebarItem.systemPages == SidebarItem.allCases)
     }
 
     @Test("page titles and identifiers are unique and non-empty")
@@ -119,18 +128,25 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
-    @Test("the Lab row replaces Research at ⌘7")
+    @Test("Meetings is the second page, at ⌘2")
+    func meetingsIsSecond() {
+        #expect(SidebarItem.workPages[1] == .meetings)
+        #expect(SidebarItem.meetings.title == "Meetings")
+        #expect(SidebarItem.meetings.accessibilityIdentifier == "sidebar-meetings")
+    }
+
+    @Test("the Lab row replaces Research at ⌘4")
     func labRowReplacesResearch() {
         #expect(SidebarItem.lab.title == "Lab")
         #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
-        #expect(SidebarItem.lab.goShortcutKey == "7")
+        #expect(SidebarItem.lab.goShortcutKey == "4")
         #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
         #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
         #expect(SidebarItem.lab.statusLabel == "lab")
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {
             switch item {
-            case .controlCenter, .health, .sessions, .actionItems, .schedules, .changes, .lab, .knowledgeBase:
+            case .controlCenter, .health, .sessions, .actionItems, .meetings, .schedules, .changes, .lab, .knowledgeBase:
                 break
             }
         }

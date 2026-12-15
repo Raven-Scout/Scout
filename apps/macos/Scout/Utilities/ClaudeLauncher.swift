@@ -8,9 +8,8 @@ import AppKit
 /// supported), or Claude Desktop (a new Claude Code session in the Code tab,
 /// the main chat, or a Cowork task).
 ///
-/// The full action-item context is always copied to the clipboard so the
-/// user can paste it with Cmd+V as a reliable fallback if the platform's
-/// native prefill mechanism is flaky.
+/// The launch prompt is copied to the clipboard so the user can paste it
+/// with Cmd+V if the platform drops the prefilled prompt.
 enum ClaudeLauncher {
     enum CopyFormat: String, CaseIterable, Identifiable {
         case fullContext
@@ -55,6 +54,15 @@ enum ClaudeLauncher {
     enum Target {
         case cli(cwd: URL, config: CLIConfig)
         case claudeDesktop(DesktopMode)
+
+        /// Whether the session can read the vault, so the prompt may point at files instead of pasting them.
+        /// Cowork is given the vault as its folder; a Chat has no folder.
+        var usesReferences: Bool {
+            switch self {
+            case .cli, .claudeDesktop(.code), .claudeDesktop(.cowork): true
+            case .claudeDesktop(.chat): false
+            }
+        }
     }
 
     /// Why a CLI session is being opened. An action item starts a fresh
@@ -166,10 +174,52 @@ enum ClaudeLauncher {
         prompt(for: task, format: .fullContext, contextNote: contextNote)
     }
 
+    /// Vault-scoped sessions read the source files themselves. Copy keeps using `prompt`.
+    /// What an action item's prompt opens with when the reader typed nothing: the request itself.
+    static let defaultAsk = "Help me make progress on this action item"
+    /// What it opens with under a typed note: the note is the request, so this only names the subject.
+    static let subjectLead = "This is about the action item"
+
+    /// An action item's prompt as context under a typed note: the same text, opening with `subjectLead`.
+    static func asContext(_ prompt: String) -> String {
+        prompt.hasPrefix(defaultAsk + ":") ? subjectLead + prompt.dropFirst(defaultAsk.count) : prompt
+    }
+
+    static func referencePrompt(for task: ActionTask, dayFile: String?, hasContextNote: Bool) -> String {
+        guard let tag = task.shortPrefix else { return prompt(for: task) }
+        let source = dayFile ?? "today's file in \(VaultLayout.actionItemsDir)/"
+        var lines = [
+            "\(defaultAsk): [#\(tag)] \(subjectLine(for: task))",
+            "",
+            "Read these in this vault before you start:",
+            "- The action item: \(source), the line tagged [#\(tag)]",
+        ]
+        let contextNote = "\(VaultLayout.contextNotesDir)/\(tag).md"
+        if hasContextNote {
+            lines.append("- Its context note: \(contextNote)")
+        }
+        lines += task.deepLinks.compactMap { link in
+            // A note in the vault goes by its path, which the session can read; an Obsidian link is for a person.
+            if case .entity(let path, _) = link {
+                let file = (path as NSString).pathExtension.isEmpty ? path + ".md" : path
+                return file == contextNote ? nil : "- \(link.displayLabel): \(file)"
+            }
+            return link.openURL.map { "- \(link.displayLabel): \($0.absoluteString)" }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// A Chat cannot read vault references. Untagged action items keep their full content too.
+    static func launchPrompt(for task: ActionTask, dayFile: String?, contextNote: String?,
+                             usesReferences: Bool = true, hasContextNote: Bool? = nil) -> String {
+        guard usesReferences, task.shortPrefix != nil else { return prompt(for: task, contextNote: contextNote) }
+        return referencePrompt(for: task, dayFile: dayFile, hasContextNote: hasContextNote ?? (contextNote != nil))
+    }
+
     static func prompt(for task: ActionTask, format: CopyFormat, contextNote: String? = nil) -> String {
         switch format {
         case .fullContext:
-            return "Help me make progress on this action item:\n\n"
+            return "\(defaultAsk):\n\n"
                 + fullContextBody(for: task, contextNote: contextNote)
         case .concise:
             return conciseBody(for: task)

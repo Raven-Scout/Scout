@@ -13,7 +13,7 @@ struct ParserContractTests {
     /// On an intentional corpus change: re-copy the canonical corpus into both
     /// repos, then update this digest to the output of
     /// `shasum -a 256 ScoutTests/Fixtures/parser-corpus.json`.
-    static let canonicalSHA256 = "17c3b75c31d182b2d321a79d05d6230c7ce7afc42f1a8f64e8d970d7dec199fe"
+    static let canonicalSHA256 = "9f5e1b763865ffbcfc492a2ad72667ca98ff2c23ef74bec36d1fb5f687fa2c9d"
 
     struct Corpus: Decodable {
         let entries: [Entry]
@@ -50,6 +50,7 @@ struct ParserContractTests {
             let subject: String
             let plain_subject: String
             let body: String
+            let due: String?
             let fields: Fields?
             let plan: Plan?
             let comment_authors: [String]?
@@ -97,6 +98,27 @@ struct ParserContractTests {
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #expect(digest == Self.canonicalSHA256,
                 "Corpus drift: scout-app copy != scout-plugin canonical. Re-copy, don't edit one side.")
+    }
+
+    @Test func dueMatchesContract() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let near = calendar.date(from: DateComponents(year: 2026, month: 6, day: 4))!
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let entries = try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: Self.corpusURL())).entries
+        #expect(!entries.isEmpty)
+        for entry in entries {
+            let text = "# T\n\n## 🔴 Urgent\n\n" + ([entry.line] + (entry.sub_lines ?? [])).joined(separator: "\n") + "\n"
+            let doc = try ActionItemsParser.parse(text: text,
+                sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-06-04.md"), sourceBytes: text.utf8.count)
+            let task = try #require(doc.sections.flatMap { $0.tasks }.first)
+            let due = DueDate.parse(task.body, near: near, calendar: calendar)
+            #expect(due.map { formatter.string(from: $0) } == entry.expected.due, "\(entry.name): due")
+        }
     }
 
     @Test func parserMatchesContract() throws {

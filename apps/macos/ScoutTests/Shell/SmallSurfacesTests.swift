@@ -17,7 +17,7 @@ struct ViewModeEnumTests {
         #expect(ActionItemsViewMode.board.id == "board")
         #expect(ActionItemsViewMode.list.displayName == "List")
         #expect(ActionItemsViewMode.board.displayName == "Board")
-        #expect(ActionItemsViewMode.topics.displayName == "Topics")
+        #expect(ActionItemsViewMode.topics.displayName == "Workstreams")
     }
 
     @Test("view modes are hashable so they key scene storage dictionaries")

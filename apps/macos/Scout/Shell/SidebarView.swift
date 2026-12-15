@@ -4,7 +4,7 @@ import SwiftUI
 /// style, so arrow keys move between pages, VoiceOver reads each row as a
 /// selectable item with its badge, and the row highlight follows the system.
 /// (It was a hand-built stack of buttons with none of that, C7.) The Go menu
-/// (`GoCommands`) reaches the same pages, ⌘1–⌘8 in this order.
+/// (`GoCommands`) reaches the same pages, ⌘1–⌘9 in this order.
 ///
 /// The last row, Settings, isn't a page: it opens the Settings window (⌘,),
 /// Scout's only Settings (UI audit #10), and keeps its update count and
@@ -37,8 +37,13 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: listSelection) {
-            Section("Scout") {
-                ForEach(SidebarItem.allCases, id: \.self) { item in
+            Section {
+                ForEach(SidebarItem.workPages, id: \.self) { item in
+                    row(item)
+                }
+            }
+            Section("Scout itself") {
+                ForEach(SidebarItem.systemPages, id: \.self) { item in
                     row(item)
                 }
             }
@@ -156,7 +161,7 @@ struct SidebarView: View {
             Image(systemName: item.systemImage)
         }
         .badge(count)
-        .opacity(Self.isDimmed(item, tabsGated: tabsGated) ? 0.5 : 1)
+        .opacity(Self.isDimmed(item, tabsGated: tabsGated) ? DS.Opacity.dimmed : 1)
         .tag(item)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(item.title)

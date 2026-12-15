@@ -21,6 +21,8 @@ enum DS {
         static let base   = Palette.paperBase.color
         static let sunk   = Palette.paperSunk.color
         static let raised = Palette.paperRaised.color
+        /// A hovered row inside a raised card.
+        static let hover  = Palette.paperHover.color
     }
 
     /// Ink is the foreground type. 1 is primary, 4 is the faintest UI hint.
@@ -79,6 +81,12 @@ enum DS {
     /// `Priority.urgent` so the urgent red means only Urgent (audit #107).
     enum Attention {
         static let you = Palette.attentionYou.color
+    }
+
+    /// Opacity for something still shown but no longer current: a page a gate holds back in the sidebar, a
+    /// meeting that is over (the prototype's `.mt.past { opacity: .5 }`).
+    enum Opacity {
+        static let dimmed: Double = 0.5
     }
 
     // MARK: - Typography
@@ -212,6 +220,19 @@ enum DS {
         return (scaled(style.pointSize) * serifExtraLeading).rounded()
     }
 
+    /// The line spacing that makes a line `lineHeight` ems tall (CSS's `line-height`) over a face whose own
+    /// line is `natural` ems. Rounded to the point; never negative.
+    nonisolated static func leading(pointSize: CGFloat, lineHeight: CGFloat, natural: CGFloat) -> CGFloat {
+        (pointSize * max(0, lineHeight - natural)).rounded()
+    }
+
+    /// The line spacing for serif text in `style` set `lineHeight` ems tall: the long reading on a page,
+    /// which the prototype sets at 1.55. Newsreader's own line is 1.00 em, New York's 1.19.
+    static func serifLeading(_ style: TextStyle, lineHeight: CGFloat) -> CGFloat {
+        leading(pointSize: scaled(style.pointSize), lineHeight: lineHeight,
+                natural: BrandFont.available ? 1 : 1 + serifExtraLeading)
+    }
+
     /// The semantic font for a role. Prefer this over a raw `sans(_:)` size.
     /// Serif text takes `View.dsFont(_:.serif)`, which adds its leading.
     static func font(_ style: TextStyle, _ voice: Voice = .sans, weight: Font.Weight = .regular) -> Font {
@@ -333,6 +354,13 @@ extension View {
         font(DS.font(style, voice, weight: weight))
             .lineSpacing(DS.extraLeading(style, voice))
     }
+
+    /// Serif reading text in a role with its lines `lineHeight` ems tall (`DS.serifLeading`); nil keeps
+    /// `dsFont`'s leading.
+    func dsReading(_ style: DS.TextStyle, weight: Font.Weight = .regular, lineHeight: CGFloat?) -> some View {
+        font(DS.font(style, .serif, weight: weight))
+            .lineSpacing(lineHeight.map { DS.serifLeading(style, lineHeight: $0) } ?? DS.extraLeading(style, .serif))
+    }
 }
 
 // MARK: - Color bridging
@@ -448,6 +476,31 @@ struct PaperBackdrop: View {
 
 // MARK: - Shared surfaces
 
+/// A floating agent bar, with its field's focus shown around the whole surface.
+/// Inactive leaves Board and Workstreams prompt editors unchanged.
+struct DSAgentBar: ViewModifier {
+    var active: Bool
+    var focused: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            let shape = RoundedRectangle(cornerRadius: 10)
+            content
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background {
+                    shape.fill(DS.Paper.raised)
+                        .shadow(color: DS.Neumorphic.shadow, radius: 15, x: 0, y: 10)
+                        .overlay(shape.strokeBorder(DS.Rule.hard, lineWidth: 0.5))
+                }
+                .dsFocusRing(focused, cornerRadius: 10, outset: 0)
+        } else {
+            content
+        }
+    }
+}
+
 /// The design system's card (design-system v2): raised paper with a hairline,
 /// no drop shadow (cards sit in scroll views, where shadows cost scroll
 /// performance). It draws every state itself:
@@ -478,8 +531,14 @@ struct EditorialCard: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 shape.fill(marked ? DS.Accent.wash.opacity(0.55) : DS.Paper.raised)
-                    .overlay(shape.strokeBorder(Self.stroke(marked: marked, hovered: hovered),
-                                                lineWidth: hovered && !marked ? 1 : 0.5))
+            }
+            // The edge goes over the content, not under it: a row that fills itself on hover reaches the
+            // card's edge and would otherwise paint over the border.
+            .overlay {
+                shape.strokeBorder(Self.stroke(marked: marked, hovered: hovered),
+                                   lineWidth: hovered && !marked ? 1 : 0.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .overlay(alignment: .leading) {
                 if let accentBar {
@@ -563,8 +622,14 @@ extension ButtonStyle where Self == DSCardButtonStyle {
 /// A single hairline rule, full width, for separating editorial sections.
 struct EditorialRule: View {
     var color: Color = DS.Rule.soft
+    /// `.vertical` draws a hairline between two columns.
+    var axis: Axis = .horizontal
     var body: some View {
-        Rectangle().fill(color).frame(height: 0.5)
+        if axis == .horizontal {
+            Rectangle().fill(color).frame(height: 0.5)
+        } else {
+            Rectangle().fill(color).frame(width: 0.5)
+        }
     }
 }
 

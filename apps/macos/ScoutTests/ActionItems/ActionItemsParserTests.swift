@@ -65,6 +65,13 @@ struct ActionItemsParserTests {
         }
     }
 
+    @Test func escapedFinalPipeBelongsToTheCell() throws {
+        let text = "# Day\n## 📅 Meetings\n| Time | Meeting |\n| --- | --- |\n| 10:00 | Demo \\|\n| 11:00 | Review |"
+        let doc = try ActionItemsParser.parse(text: text, sourceURL: Self.stableURL, sourceBytes: text.utf8.count)
+        let table = try #require(doc.sections.first?.tables.first)
+        #expect(table.rows == [["10:00", "Demo |"], ["11:00", "Review"]])
+    }
+
     @Test func meetingsTableParses() throws {
         let f = try loadFixture("action-items-2026-04-20")
         let doc = try ActionItemsParser.parse(text: f.text, sourceURL: f.url, sourceBytes: f.bytes)
@@ -102,6 +109,13 @@ struct ActionItemsParserTests {
         let focus = try #require(doc.sections.first { $0.kind == .focus })
         #expect(focus.bullets == ["1. Ship the fix."])
         #expect(doc.sections.filter { $0.kind == .neutral }.isEmpty)
+    }
+
+    @Test("A 🎯 heading that is not Today's Focus is not a focus section")
+    func reusedFocusEmojiIsNeutral() {
+        #expect(ActionItemsParser.kindFor(emoji: "🎯", title: "Since the last run (newest window first)") == .neutral)
+        #expect(ActionItemsParser.kindFor(emoji: "🎯", title: "Today's Focus") == .focus)
+        #expect(ActionItemsParser.kindFor(emoji: "💡", title: "Today's Focus (continuity from yesterday)") == .focus)
     }
 
     @Test func nestedTasksParsedWithIndentLevel() throws {

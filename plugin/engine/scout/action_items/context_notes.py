@@ -14,14 +14,31 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from scout import safe_write
+import yaml
+
+from scout import config, paths, safe_write
 from scout.ids import leading_prefix_pattern
 from scout.kb.lint_config import load_lint_config
+from scout.yaml_safe import load_yaml_key
 
 _TASK = re.compile(r"^(\s*)- \[([ xX])\] (.*)$")
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _RETAG = re.compile(r"re-tagged from `?\[#([A-Z0-9]{2,8})\]`?")
 _DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# Multi-word titles cannot be space keys. Reserve single-word section titles even without an emoji.
+_SECTION_NAMES = {
+    "urgent",
+    "watching",
+    "parked",
+    "done",
+    "meetings",
+    "digest",
+    "inbox",
+    "focus",
+    "backlog",
+    "carryover",
+    "snoozed",
+}
 
 
 def context_note_rel(tag: str) -> str:
@@ -88,10 +105,55 @@ def _pick(blocks: list[list[str]], title: str, *, own_tag: bool) -> list[str] | 
     return blocks[0] if own_tag else None
 
 
-def render_note(tag: str, title: str, day: str, block: list[str]) -> str:
+def creation_spaces(vault: Path, sources: list[str]) -> dict[str, str]:
+    """Registered spaces for new notes, from source metadata and sections, never Lane prose.
+
+    No explicit registry means no reliable configuration for this authoring operation.
+    Sources are in precedence order (the daily file before the backlog).
+    """
+    try:
+        raw = load_yaml_key(paths.config_path(vault).read_text(encoding="utf-8"), "spaces")
+        if raw is None:
+            return {}
+        registry = config.parse_spaces(raw)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, config.ConfigError):
+        return {}
+    keys = {space.key for space in registry}
+    default = config.default_space(registry).key
+    out: dict[str, str] = {}
+    for text in sources:
+        text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        explicit = None
+        if text.startswith("---\n") and "\n---" in text[4:]:
+            try:
+                value = load_yaml_key(text.split("\n---", 1)[0][4:], "space")
+            except yaml.YAMLError:
+                value = None
+            if isinstance(value, str) and value in keys:
+                explicit = value
+        section_space = None
+        for line in text.splitlines():
+            if line.startswith("## "):
+                heading = line[3:].strip()
+                # A registered key named by the source heading is explicit metadata.
+                words = heading.lower().split()
+                if len(words) == 2 and not any(ch.isalnum() for ch in words[0]):
+                    words = words[1:]
+                name = words[0] if len(words) == 1 else ""
+                section_space = name if name in keys and name not in _SECTION_NAMES else None
+                if section_space is None and ("🐾" in heading or heading.lower() == "personal"):
+                    section_space = "personal" if "personal" in keys else None
+            match = _TASK.match(line)
+            if match and (tag := _tag_of(match.group(3))) is not None:
+                out.setdefault(tag, explicit or section_space or default)
+    return out
+
+
+def render_note(tag: str, title: str, day: str, block: list[str], *, space: str | None = None) -> str:
     return (
         f"---\ntag: {tag}\ntitle: {json.dumps(title, ensure_ascii=False)}\n"
-        f"created: {day}\nupdated: {day}\n---\n\n"
+        + (f"space: {space}\n" if space is not None else "")
+        + f"created: {day}\nupdated: {day}\n---\n\n"
         f"Restored verbatim from the {day} pre-restructure snapshot.\n\n" + "\n".join(block) + "\n"
     )
 
@@ -137,6 +199,14 @@ def backfill_context(*, data_dir: Path, snapshot: Path, daily: Path, write: bool
     m = _DATE.search(snapshot.name)
     day = m.group(1) if m else ""
     cfg = load_lint_config(data_dir)
+    backlog = data_dir / "action-items" / "backlog.md"
+    spaces = creation_spaces(
+        data_dir,
+        [
+            daily.read_text(encoding="utf-8") if daily.exists() else "",
+            backlog.read_text(encoding="utf-8") if backlog.exists() else "",
+        ],
+    )
     report = BackfillContextReport()
     seen: set[str] = set()
     for tag, title, raw in _open_items(daily) + _open_items(data_dir / "action-items" / "backlog.md"):
@@ -159,7 +229,7 @@ def backfill_context(*, data_dir: Path, snapshot: Path, daily: Path, write: bool
         if block is None:
             report.missing.append(tag)
             continue
-        text = render_note(tag, title, day, block)
+        text = render_note(tag, title, day, block, space=spaces.get(tag))
         size = len(text.encode("utf-8"))
         budget = cfg.budget_for(rel)
         if budget is not None and size > budget:

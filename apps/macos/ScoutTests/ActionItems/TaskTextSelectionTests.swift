@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import Scout
 
-/// Mounts real cards in one in-process window and copies through the responder
+/// Mounts real pages and cards in one in-process window and copies through the responder
 /// chain, the way Edit ▸ Copy does. It finds selectable text by behaviour (a view
 /// that takes focus and exposes its text), not by SwiftUI's private class names.
 ///
@@ -79,12 +79,11 @@ struct TaskTextSelectionTests {
         return pasteboard.string(forType: .string)
     }
 
-    @Test func anOpenCardsBodySubBulletsAndCommentsCanBeCopied() async throws {
+    @Test("an action item page's body, sub-bullets and comments can be copied")
+    func anItemPagesBodySubBulletsAndCommentsCanBeCopied() async throws {
         try await KeyWindowGate.run {
             let task = SmokeFixtures.task(comments: SmokeFixtures.comments, details: SmokeFixtures.details)
-            let window = try await mount(TaskCardView(
-                task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
-                scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), startsExpanded: true, onOp: { _, _ in }))
+            let window = try await mount(SmokeFixtures.page(task), size: CGSize(width: 1100, height: 800))
             defer { window.close() }
 
             let texts = try await selectableTexts(in: window, waitingFor: [
@@ -93,11 +92,36 @@ struct TaskTextSelectionTests {
             #expect(texts.contains { $0.contains("RFC by Friday") })
             #expect(texts.contains("Priya opens this tracker on Tuesday."))
             #expect(texts.contains("Saw three alerts in ten minutes."))
-            // A click on the title opens and closes the card, so it stays a click target.
-            #expect(!texts.contains { $0.contains("Reply to Priya") })
 
             let comment = try #require(selectableViews(in: window).first { text(of: $0) == "Saw three alerts in ten minutes." })
             #expect(try await copyAll(comment, in: window) == "Saw three alerts in ten minutes.")
+        }
+    }
+
+    @Test func aBoardCardsSubjectCanBeCopied() async throws {
+        try await KeyWindowGate.run {
+            let window = try await mount(
+                BoardCardView(task: SmokeFixtures.task(), kind: .todo, scoutDirectory: URL(fileURLWithPath: "/tmp/scout")),
+                size: CGSize(width: 320, height: 200))
+            defer { window.close() }
+
+            _ = try await selectableTexts(in: window, waitingFor: ["Reply to Priya"])
+            let subject = try #require(selectableViews(in: window).first { text(of: $0).contains("Reply to Priya") })
+            #expect(try await copyAll(subject, in: window)?.contains("Reply to Priya") == true)
+        }
+    }
+
+    @Test func aTopicStepsDetailCanBeCopied() async throws {
+        try await KeyWindowGate.run {
+            let body = "Walk Sam through the rollout checklist before Thursday, then hand the dashboard to Priya."
+            let task = SmokeFixtures.task(body: body, details: SmokeFixtures.details)
+            let window = try await mount(StepDetailView(
+                task: task, rootSession: nil, prompt: { "" }, scoutDirectory: URL(fileURLWithPath: "/tmp/scout")))
+            defer { window.close() }
+
+            let texts = try await selectableTexts(in: window, waitingFor: [body, "Priya opens this tracker on Tuesday."])
+            #expect(texts.contains(body))
+            #expect(texts.contains("Priya opens this tracker on Tuesday."))
         }
     }
 }

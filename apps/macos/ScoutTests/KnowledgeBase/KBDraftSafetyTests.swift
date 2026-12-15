@@ -70,6 +70,16 @@ struct KBDraftSafetyTests {
         #expect(result == .editing(.fromDisk("disk", date: date), restored: false))
     }
 
+    /// The draft was saved by the editor that held it (a meeting page) before its own store entry was cleared:
+    /// the Knowledge Base page opens the file clean, never as an unsaved draft that then "changed on disk".
+    @Test("a held draft the disk already has opens clean")
+    func aDraftTheDiskHasOpensClean() {
+        let date = Date(timeIntervalSince1970: 5)
+        let held = KBDraft(text: "typed", originalText: "before", baselineContents: "before", baselineDate: nil)
+        let result = KBEditorView.resolveLoad(diskText: "typed", fileExists: true, diskDate: date, stashed: held)
+        #expect(result == .editing(.fromDisk("typed", date: date), restored: false))
+    }
+
     @Test("a file that exists but can't be read is unreadable, not an empty document")
     func unreadableIsNotEmpty() {
         #expect(KBEditorView.resolveLoad(

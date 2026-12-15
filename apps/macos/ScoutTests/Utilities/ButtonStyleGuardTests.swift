@@ -15,8 +15,6 @@ struct ButtonStyleGuardTests {
 
     /// Files allowed a system or hand-built style, and why.
     static let allowlist: [String: String] = [
-        // A toolbar control: the window toolbar draws its own bezel.
-        "ActionItems/Views/DatePickerToolbarItem.swift": "toolbar",
         // The status-bar health cell: the whole cell is the hit area, and its
         // accent text is a "fix" hint inside it, not a button label.
         "Shell/StatusBarView.swift": "hit area",
