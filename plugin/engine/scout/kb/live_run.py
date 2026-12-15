@@ -1839,18 +1839,27 @@ def _foreign_assignment(words: list[str]) -> bool:
 
 def _unplaced_program(words: list[str]) -> bool:
     """Whether the gate's readers may take another word of a command for its program than the shell does (review of
-    #1036, round 21), at each place it names one (:func:`_command_word_indexes`): a word a glob group or qualifier
-    rewrote (zsh globs a command's name too: ``touch rgx; rgx(:s/x//) …`` runs rg, as ``env x=(:s/x=/rg/) …``
-    does), or one with an `=` that env sets and no shell name starts (``env a.b=1 =rg …``, ``env 'x y=1' r?g …``):
-    each reader of env's words knows a shell's assignments only and stops there. An ``env -S`` value's words come
-    first among env's (``env -S 'a.b=1' rg …``). Such a command fails closed."""
+    #1036, rounds 21 and 22), at each place it names one (:func:`_command_word_indexes`): a word a glob group or
+    qualifier rewrote (zsh globs a command's name too: ``touch rgx; rgx(:s/x//) …`` runs rg, as
+    ``env x=(:s/x=/rg/) …`` does), also among a runner's options, where one that goes moves the program
+    (``nice -n gone(N) 5 rg …`` runs rg), or one with an `=` that env sets and no shell name starts
+    (``env a.b=1 =rg …``, ``env 'x y=1' r?g …``): each reader of env's words knows a shell's assignments only and
+    stops there. An ``env -S`` value's words come first among env's (``env -S 'a.b=1' rg …``). Such a command fails
+    closed."""
     rewritten = _STATE["paren_words"]
     for i in _command_word_indexes(words):
         if words[i] in rewritten:
             return True
-        past = _runner_end(words, i) if _runner_name(words[i]) == "env" else None
-        rest, options = (words[past[0] :], past[1]) if past else ([], [])
-        for flag, value in options:
+        name = _runner_name(words[i])
+        past = _runner_end(words, i) if name in _RUNS_NEXT else None
+        if past is None:
+            continue
+        if any(word in rewritten for word in words[i : past[0]]):
+            return True
+        if name != "env":
+            continue
+        rest = words[past[0] :]
+        for flag, value in past[1]:
             if flag in ("-S", "--split-string") and value:
                 if _unplaced_program(["env", *_tokens(value.replace("\\_", " ")), *rest]):
                     return True
@@ -10487,7 +10496,8 @@ def denied_word(kind: str) -> str:
 def _command_word_indexes(words: list[str]) -> list[int]:
     """Where ``words`` has a program to run: its first word past keywords and assignments, and past each program
     that runs the next one (``sudo -u x``, ``env A=1``, ``timeout 5``, ``nohup``) the word after its options;
-    and for ``find``, the word after each ``-exec``."""
+    and for ``find``, the word after each ``-exec`` (or ``-execdir``, ``-ok``, ``-okdir``), and what it runs in turn
+    (``-exec nice env A=1 rg … \\;``)."""
     out: list[int] = []
     i, n = 0, len(words)
     while i < n:
@@ -10501,7 +10511,11 @@ def _command_word_indexes(words: list[str]) -> list[int]:
         out.append(i)
         name = _runner_name(words[i])
         if name in _FIND_NAMES:
-            out += [j + 1 for j in range(i + 1, n - 1) if words[j] in _FIND_EXEC]
+            for j in range(i + 1, n - 1):
+                if words[j] in _FIND_EXEC:
+                    end = next((k for k in range(j + 1, n) if words[k] in (";", "\\;")), n)
+                    inner = (j + 1 + k for k in _command_word_indexes(words[j + 1 : end]))
+                    out += [k for k in (j + 1, *inner) if k not in out]
             break
         if name not in _RUNS_NEXT:
             break
@@ -11593,6 +11607,10 @@ def _command_word_variants(
     if len(literal) != len(words):
         literal = words
     for i in _command_word_indexes(words):
+        if words[i] in _STATE["paren_words"]:
+            # A glob group or qualifier may rewrite a command's name, and filling it in hides that (`=rg(:t)`,
+            # `${X}x(:s/x//)`): the command fails closed (round 22 of #1036).
+            _STATE["unparsed"] = True
         verdict = _word_verdict(words[i], literal[i])
         if verdict is None:
             continue
