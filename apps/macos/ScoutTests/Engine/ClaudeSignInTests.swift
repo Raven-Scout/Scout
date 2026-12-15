@@ -5,8 +5,8 @@ import Testing
 /// "Sign in with Claude" for scheduled runs (#894): the `scoutctl auth … --json` contract, the service
 /// that runs it, where the button shows up, and what the app never does with the sign-in.
 ///
-/// `claude-auth.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/claude-auth.json` (root CLAUDE.md). When it is regenerated,
+/// `claude-auth.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/claude-auth.json`, bundled (root CLAUDE.md). When it is regenerated,
 /// update the pins in `decodesTheSharedFixture`. No real `scoutctl` or `claude` runs here: a rule-based
 /// runner and a scripted line process stand in, and nothing touches a keychain.
 @Suite("Claude sign-in for scheduled runs")

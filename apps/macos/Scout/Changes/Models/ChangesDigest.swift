@@ -3,7 +3,7 @@ import Foundation
 /// `scoutctl changes digest --json` (engine `scout/changes/digest.py`): the weekly
 /// "what changed, what it did" summary.
 ///
-/// A contract: `ScoutTests/Fixtures/changes-digest.json` is a byte copy of the engine's
+/// A contract: the tests decode the engine's generated
 /// `plugin/engine/tests/fixtures/contract/changes-digest.json`. A bad row in any list
 /// costs that row only and is counted in `skippedRows` (computed here).
 nonisolated struct ChangesDigest: Equatable, Sendable, Decodable {

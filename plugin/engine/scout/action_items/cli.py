@@ -443,8 +443,12 @@ def cli_materialize(
     banner, so no session or app surface ever renders a missing/stub list.
     Deterministic and idempotent — a no-op when the file already exists.
     Runner preambles call this before every session (Pattern #110 backstop).
+
+    First, on every call, daily files dated more than 7 days before the day
+    move into `action-items/archive/` (the action-items phase's Step 0). A
+    name the archive already holds stays where it is: nothing is overwritten.
     """
-    from scout.action_items.materialize import materialize
+    from scout.action_items.materialize import archive_old_daily_files, materialize, target_day
 
     target_date: _dt.date | None = None
     if date is not None:
@@ -453,6 +457,18 @@ def cli_materialize(
         except ValueError as e:
             raise ActionItemError(f"--date: invalid date {date!r}") from e
 
+    # The archive counts back from the real today (or the eval's pinned day), never from a later
+    # --date: a future --date must not sweep this week's files into archive/.
+    today = target_day(data_dir)[0]
+    archived = archive_old_daily_files(data_dir, min(target_date, today) if target_date else today)
+    for name in archived.moved:
+        sys.stdout.write(f"materialize: archived action-items/{name} -> action-items/archive/{name}\n")
+    for name in archived.kept:
+        sys.stderr.write(
+            f"materialize: left action-items/{name} in place: archive/ already has one, or it would not move\n"
+        )
+    if archived.error:
+        sys.stderr.write(f"materialize: archiving old daily files failed: {archived.error}\n")
     created = materialize(data_dir=data_dir, date=target_date)
     if created is None:
         sys.stdout.write("materialize: nothing to do (daily file exists or no prior file within 7 days)\n")

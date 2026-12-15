@@ -111,7 +111,12 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # phase runs one `scoutctl action-items precommit` instead of eight check commands and two greps, each with its
 # own exit-code text; its new `layout` and `parents` checks replace prose, and duplicated text is gone (one file
 # template in the fixed section order, the board's placement steps, the restated budget and run-notes rules).
-PINS = {"SKILL": 47_292, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
+# 2026-12-13 (#931 part 2): SKILL re-pinned to the new measure (47,292 -> 47,194, -98): the pre-session step now
+# writes the mistake audit's Open patterns, the task surface-rule verdicts and the day counts into the session
+# context, and `materialize` does Step 0's archive move, so the phase reads lists instead of explaining the reading,
+# the date arithmetic and the move. The bigger saving is at run time: no whole-audit read per run. Its review
+# added +54 back: a `judge` row's conditions, date distances included, are the run's to decide on daily tasks too.
+PINS = {"SKILL": 47_194, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

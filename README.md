@@ -437,10 +437,11 @@ xcodebuild test -scheme Scout -destination 'platform=macOS' -only-testing:ScoutT
 - **One version, one tag, one release.** The app and the plugin share one `X.Y.Z`, tagged `vX.Y.Z` and cut with
   `scripts/release.sh`. `versioning check` (CI: `plugin-lint` and `contract`) fails on drift. Never create `app/v*`
   or `plugin/v*` tags.
-- **Contract artifacts are generated, never hand-edited.** The connector roster, the schedule snapshot, the parser
-  corpus and the doctor fixture each have one canonical file under `plugin/engine/`, and the app holds byte copies that
-  `contract.yml` compares. Never edit a `*.snapshot.json` by hand. The regenerate-and-copy steps are in
-  [`CLAUDE.md`](CLAUDE.md).
+- **Contract artifacts are generated, never hand-edited.** The connector roster and the schedule snapshot each have one
+  canonical file under `plugin/engine/scout/`, and the app holds byte copies that `contract.yml` compares. The JSON
+  contract fixtures (`plugin/engine/tests/fixtures/contract/`) have no app copy at all: the app's test target bundles
+  that folder, and `contract.yml` regenerates them and fails if one is stale. Never edit a `*.snapshot.json` or a
+  generated fixture by hand. The steps are in [`CLAUDE.md`](CLAUDE.md).
 - **`.claude-plugin/marketplace.json` lives at the repo root** and pins the plugin to the `stable` branch. Everything
   the plugin needs at runtime must stay under `plugin/`.
 - **A change that spans both subtrees lands as one commit**, with `contract.yml` as the gate.
