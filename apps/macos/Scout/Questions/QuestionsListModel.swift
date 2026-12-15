@@ -86,6 +86,8 @@ nonisolated enum QuestionsListModel {
     }
 
     private static let digestKey = "unsorted"
+    /// The heading over the digest's questions; the Daily Briefing's block says it on a digest row.
+    static let fromTheDigest = "From the digest"
 
     /// A digest row is grouped under "From the digest" whatever kind it carries.
     private static func groupKey(_ q: Question) -> String {
@@ -93,7 +95,7 @@ nonisolated enum QuestionsListModel {
     }
 
     private static func groupTitle(_ key: String, in document: QuestionsDocument) -> String {
-        if key == digestKey { return "From the digest" }
+        if key == digestKey { return fromTheDigest }
         return document.kinds.first { $0.key == key }?.label ?? DisplayName.humanize(key)
     }
 

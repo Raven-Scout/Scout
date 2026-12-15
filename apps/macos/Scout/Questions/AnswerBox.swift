@@ -51,6 +51,9 @@ struct AnswerBox: View {
                 .accessibilityIdentifier(Self.cancelID)
                 .help("Close without sending (Escape)")
         }
+        // The Daily Briefing reads it as a comment editor's: while the field has the keys, the list's own keys
+        // and the cursor row's ⌘↩ are off, and the list takes the keys back when the box goes.
+        .preference(key: CommentEditorFocusedKey.self, value: focused)
         .onAppear { DispatchQueue.main.async { focused = true } }
         .onChange(of: isEnabled) { _, enabled in
             if enabled { focused = true }

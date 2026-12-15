@@ -687,6 +687,9 @@ struct ActionItemsView: View {
         let notListed = extra + [railSections.meetings, railSections.digest].compactMap { $0 }
         let drawn = ListFolding.drawn(ExtraSections.removing(notListed, from: arranged.sections))
         let ask = self.ask
+        // "Scout is asking" sits under Today's focus, or leads the sections on a day that draws none.
+        let beforeAsking = BriefingLayout.sectionBeforeAsking(drawn)
+        if beforeAsking == nil { askingBlock }
         ForEach(drawn) { section in
             SectionView(
                 section: section,
@@ -706,6 +709,7 @@ struct ActionItemsView: View {
                 ask: ask,
                 workstreamNames: workstreamNames
             )
+            if section.id == beforeAsking { askingBlock }
         }
         if ask.isSearching, !ListFolding.holdsTasks(drawn) {
             Text("No action items match “\(ask.search)”.")
@@ -723,6 +727,18 @@ struct ActionItemsView: View {
         }
         if !ask.isSearching {
             ExtraSectionsView(sections: extra, day: displayedDate, today: today())
+        }
+    }
+
+    /// The open questions, today only (`AskingBlock`). It draws nothing on an earlier day, under a search,
+    /// on an engine without questions or with none open in the shown space; a window without the questions
+    /// (a test's) has no block at all.
+    @ViewBuilder
+    private var askingBlock: some View {
+        if let questionsService, let questionsWriter {
+            AskingBlock(service: questionsService, showsToday: displayedDate == today(), space: filter.space,
+                        searching: ask.isSearching, write: QuestionsView.write(through: questionsWriter),
+                        today: now(), open: { push(.question($0)) }, allQuestions: { openPage(.questions) })
         }
     }
 
