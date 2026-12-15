@@ -269,37 +269,33 @@ def _names_kb(text: str) -> bool:
 _KB_PATHS = "knowledge-base/__scoutctl_kb_paths__"
 
 
-def _substitutions(command: str) -> list[tuple[int, int]]:
-    """The ``(start, end)`` spans of each outermost ``$(…)`` and backtick substitution."""
-    spans: list[tuple[int, int]] = []
+def _substitutions(command: str) -> list[tuple[int, int, bool]]:
+    """The ``(start, end, odd)`` of each outermost ``$(…)`` and backtick substitution, ended where live_run ends it.
+    ``odd``: its end can't be placed, so ``end`` is only past its opening and what follows is read on."""
+    from scout.kb.live_run import _close_at  # live_run imports this module
+
+    spans: list[tuple[int, int, bool]] = []
     i, n = 0, len(command)
     while i < n:
-        if command.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if command.startswith("$(", j):
-                    depth, j = depth + 1, j + 2
-                    continue
-                depth += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
-            spans.append((i, j))
-            i = j
-        elif command[i] == "`":
-            j = command.find("`", i + 1)
-            j = n if j < 0 else j + 1
-            spans.append((i, j))
-            i = j
-        else:
+        opening = 2 if command.startswith("$(", i) else int(command[i] == "`")
+        if not opening:
             i += 1
+            continue
+        close, odd = _close_at(command, i + opening, ")" if opening == 2 else "`")
+        end = i + opening if odd else min(close + 1, n)
+        spans.append((i, end, odd))
+        i = end
     return spans
 
 
 def _with_kb_paths(command: str) -> str:
     """``command`` with each substitution that runs a path-printing ``scoutctl kb`` replaced by
-    :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``."""
+    :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``. One whose end can't be placed
+    may run any ``scoutctl kb`` after it: the paths are put in and its own text stays."""
     out, last = [], 0
-    for start, end in _substitutions(command):
-        if _KB_SOURCE.search(command[start:end]) and _SCOUTCTL_KB.search(command[start:end]):
+    for start, end, odd in _substitutions(command):
+        body = command[start:] if odd else command[start:end]
+        if _KB_SOURCE.search(body) and _SCOUTCTL_KB.search(body):
             out += [command[last:start], " ", _KB_PATHS, " "]
             last = end
     return "".join(out) + command[last:] if out else command

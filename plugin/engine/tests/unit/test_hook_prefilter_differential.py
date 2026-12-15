@@ -1895,10 +1895,11 @@ def test_every_glued_brace_group_form_reaches_python_in_a_run(world: World, shel
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_substitution_end_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every read after a `$(…)` with a `)` of its own (a case pattern's, a `${…}`'s) that the gate must refuse
-    (test_kb_read_gate_substitution_end)."""
+    (test_kb_read_gate_substitution_end), and every read of the notes one prints (…_substitution_output)."""
+    from tests.unit import test_kb_read_gate_substitution_output as output
     from tests.unit.test_kb_read_gate_substitution_end import CAUTION, MUST_DENY, WRITES
 
-    assert [c for c in (*MUST_DENY, *CAUTION, *WRITES) if not _judged(world, c, shell)] == []
+    assert [c for c in (*MUST_DENY, *CAUTION, *WRITES, *output.MUST_DENY) if not _judged(world, c, shell)] == []
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
