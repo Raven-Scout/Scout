@@ -3351,6 +3351,15 @@ def _lister_reaches(
     return any(reaches(_Recursive([root], True, levels), where) for root, levels in listed)
 
 
+def _trap_code(args: list[str]) -> str:
+    """What ``trap`` given ``args`` (their own quotes gone) runs later (``trap 'rm -f x' EXIT``), or "" when it sets
+    nothing."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
+    args = args[1:] if args[:1] == ["--"] else args
+    return zsh_ended_tests(args[0])[0] if len(args) > 1 and args[0][:1] != "-" else ""
+
+
 def _judge_recursive(
     command: str,
     in_kb: bool,
@@ -3467,6 +3476,7 @@ def _judge_recursive(
     # the walk can't follow. `dirs` with operands writes the stack itself.
     stack_written = bool(re.search(r"\bdirstack\b", command))  # `dirstack=(…)`, `set -A dirstack`, `read -A dirstack`
     visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
+    trapped: list[str] = []  # the code each `trap` sets
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
             folders, certain = chain, sure and landed
@@ -3512,6 +3522,8 @@ def _judge_recursive(
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap":
+                trapped.append(_restored(_trap_code(args), substitutions))
             if name == "dirs" and args:
                 stack_written = True  # `dirs ../x /y`: the stack is what it says
             spelled = _expand(words[0], env, local)
@@ -3558,6 +3570,10 @@ def _judge_recursive(
     # folder a statement of the command may run in.
     for body in run_bodies:
         if any(_judge_recursive(body, in_kb, f, vault, env, depth + 1) for f in _union(visited)):
+            return True
+    # A trap's code runs later, in whatever folder the shell is in by then.
+    for code in trapped:
+        if any(_judge_recursive(code, in_kb, f, vault, env, depth + 1) for f in _union(visited, after)):
             return True
     # A substitution no piece holds (none should be): judged from where the command starts, as before.
     rest = [s for i, s in enumerate(substitutions) if i not in judged]
@@ -3683,6 +3699,9 @@ def _judge_other(
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap" and (code := _trap_code(args)):
+                if _judge(code, in_kb, here, vault, env) or _judge_other(code, in_kb, here, vault, env, depth + 1):
+                    return True
             if name in ("cd", "pushd"):
                 in_kb = _names_kb(" ".join(args))
                 here = _cd(here, args[0] if args else "~", env, local)
