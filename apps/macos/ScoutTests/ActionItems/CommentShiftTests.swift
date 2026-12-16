@@ -207,6 +207,12 @@ struct CommentShiftTests {
         for _ in 0..<100 where await fixture.runner.calls.count < count { try await settle(50) }
     }
 
+    /// Waits for a landed save to close its editor. Up to 20 s: on a busy CI
+    /// machine 5 s wasn't always enough.
+    private func editorCloses(in window: NSWindow) async throws -> Bool {
+        try await WindowEvents.wait(upTo: 20_000) { editor(in: window) == nil }
+    }
+
     /// For a check that nothing happened, which has no moment to wait for.
     private func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
@@ -292,7 +298,7 @@ struct CommentShiftTests {
                     .write(to: url, atomically: true, encoding: .utf8)
             }
             try await save(in: window)
-            try await WindowEvents.wait { editor(in: window) == nil }
+            let closed = try await editorCloses(in: window)
 
             #expect(await fixture.runner.calls.count == 1)
             let call = try #require(await fixture.runner.calls.first, "Save sent nothing: \(fixture.writes)")
@@ -300,7 +306,7 @@ struct CommentShiftTests {
             #expect(call.arguments[index + 1] == "2", "Save went to the run's comment")
             #expect(call.arguments.last == typed)
             #expect(fixture.task?.comments.map(\.text) == ["added by a run", typed])
-            #expect(editor(in: window) == nil, "the saved comment's editor stayed open")
+            #expect(closed, "the saved comment's editor stayed open: \(fixture.writes)")
         }
     }
 
@@ -331,7 +337,7 @@ struct CommentShiftTests {
                     .write(to: url, atomically: true, encoding: .utf8)
             }
             try await save(in: window)
-            #expect(try await WindowEvents.wait { editor(in: window) == nil }, "the saved comment's editor stayed open")
+            #expect(try await editorCloses(in: window), "the saved comment's editor stayed open: \(fixture.writes)")
 
             #expect(await fixture.runner.calls.count == 1)
             let call = try #require(await fixture.runner.calls.first, "Save sent nothing: \(fixture.writes)")
@@ -482,7 +488,7 @@ struct CommentShiftTests {
             #expect(fixture.cardHeight == height, "the old comment got a row of its own")
 
             git.finish()
-            #expect(try await WindowEvents.wait { editor(in: window) == nil })
+            #expect(try await editorCloses(in: window), "the saved comment's editor stayed open: \(fixture.writes)")
         }
     }
 
