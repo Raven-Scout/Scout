@@ -377,10 +377,10 @@ struct BoardPanelTests {
             func nodes(_ row: CommentRow) async -> [AccessibilityTree.Node] {
                 await AccessibilityTree.nodes(of: row.environment(\.actionItemsSaving, saving), size: CGSize(width: 500, height: 160))
             }
-            let hovered = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in true }, onDelete: { _ in }, hovering: true))
+            let hovered = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in { true } }, onDelete: { _ in { true } }, hovering: true))
             #expect(hovered.first { $0.label == "Delete comment" }?.isEnabled == !saving, "\(hovered)")
             #expect(hovered.first { $0.label == "Edit comment" }?.isEnabled == true, "opening the editor is no write")
-            let edited = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in true }, onDelete: { _ in }, draft: "Agreed, Monday."))
+            let edited = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in { true } }, onDelete: { _ in { true } }, draft: "Agreed, Monday."))
             #expect(edited.first { $0.label == "Save" }?.isEnabled == !saving, "\(edited)")
             #expect(edited.first { $0.label == "Cancel" }?.isEnabled == true)
         }

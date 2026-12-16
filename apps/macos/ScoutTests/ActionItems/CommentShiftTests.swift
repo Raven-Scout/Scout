@@ -176,7 +176,7 @@ struct CommentShiftTests {
         var body: some View {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    CommentListView(comments: saves.comments, onEdit: { _, _ in await saves.save() })
+                    CommentListView(comments: saves.comments, onEdit: { _, _ in { await saves.save() } })
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { saves.height = $0 }
                 Spacer(minLength: 0)

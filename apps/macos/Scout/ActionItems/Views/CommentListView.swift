@@ -11,12 +11,20 @@ import SwiftUI
 /// `ActionTask.commentSelector(at:)`.
 struct CommentListView: View {
     let comments: [TaskComment]
-    /// Invoked when the user clicks edit on a comment. The closure receives
-    /// the 1-based index of the comment and the new body text.
-    var onEdit: ((Int, String) async -> Bool)? = nil
-    /// Invoked when the user clicks delete on a comment. The closure
-    /// receives the 1-based index of the comment.
-    var onDelete: ((Int) async -> Void)? = nil
+    /// The write for an edit: from the 1-based index of the comment and the new
+    /// body text. Nil when the comment can't be written to.
+    var onEdit: Edit? = nil
+    /// The write for a delete: from the 1-based index of the comment.
+    var onDelete: Delete? = nil
+
+    /// Runs a write; says whether it landed.
+    ///
+    /// The index is used up before anything async starts. Built with Xcode
+    /// 26.3, an `async` handler that took the index itself got 0 for it
+    /// (#1084), and Save and Delete did nothing.
+    typealias Write = @MainActor () async -> Bool
+    typealias Edit = @MainActor (Int, String) -> Write?
+    typealias Delete = @MainActor (Int) -> Write?
 
     /// The open editors and delete questions, in the order they opened.
     @State private var editors: [Editor] = []
@@ -159,8 +167,8 @@ struct CommentRow: View {
     /// See `CommentListView.Row.index`.
     let index: Int?
     let comment: TaskComment
-    let onEdit: ((Int, String) async -> Bool)?
-    let onDelete: ((Int) async -> Void)?
+    let onEdit: CommentListView.Edit?
+    let onDelete: CommentListView.Delete?
     let onEditing: (CommentListView.EditorState) -> Void
 
     @State private var hovering = false
@@ -176,7 +184,7 @@ struct CommentRow: View {
     /// `hovering` and `draft` start the row under the pointer or being edited,
     /// for tests: both states otherwise need the pointer in a key window.
     init(index: Int?, comment: TaskComment,
-         onEdit: ((Int, String) async -> Bool)?, onDelete: ((Int) async -> Void)?,
+         onEdit: CommentListView.Edit?, onDelete: CommentListView.Delete?,
          onEditing: @escaping (CommentListView.EditorState) -> Void = { _ in },
          hovering: Bool = false, draft: String? = nil) {
         self.index = index
@@ -302,12 +310,13 @@ struct CommentRow: View {
 
     private func performSave() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !submitting, trimmed != comment.text, let index, let onEdit else { return }
+        guard !trimmed.isEmpty, !submitting, trimmed != comment.text,
+              let index, let write = onEdit?(index, trimmed) else { return }
         submitting = true
         onEditing(.saving(trimmed))
         Task { @MainActor in
             // A failed write keeps the editor open with the text intact.
-            let landed = await onEdit(index, trimmed)
+            let landed = await write()
             submitting = false
             guard landed else {
                 // Cancel may have closed the editor meanwhile: told it is open
@@ -321,10 +330,10 @@ struct CommentRow: View {
     }
 
     private func performDelete() {
-        guard !submitting, let index, let onDelete else { return }
+        guard !submitting, let index, let write = onDelete?(index) else { return }
         submitting = true
         Task { @MainActor in
-            await onDelete(index)
+            _ = await write()
             submitting = false
         }
     }
