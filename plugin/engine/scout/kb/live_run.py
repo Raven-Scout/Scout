@@ -1577,7 +1577,7 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 i = close + 1
             elif quoted:
                 if command.startswith("$(", i):
-                    close = min(_close(command, i + 2, ")"), end)
+                    close = min(_close(command, i + 2, ')"'), end)
                     scan(i + 2, close, False, [])
                     i = close
                 i += 1
@@ -1658,19 +1658,20 @@ def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
     """Where what opened just before ``i`` closes, else ``len(s)``, and whether the shell may read it otherwise.
 
     ``kind``: ``)`` for commands (``$(…)``, ``<(…)``), ``(`` for a group of words (an array, a glob), ``((`` and
-    ``]`` for arithmetic, ``}`` for a ``${…}`` and ``}"`` for one inside double quotes, ``"`` and a backtick. Quotes,
-    nested substitutions, comments, here-documents and a ``case``'s patterns are skipped the way zsh does. A backtick
-    substitution is the exception: nothing inside it hides the backtick that ends it."""
+    ``]`` for arithmetic, ``}`` for a ``${…}``, ``)"`` and ``}"`` for one inside double quotes, ``"`` and a backtick.
+    Quotes, nested substitutions, comments, here-documents and a ``case``'s patterns are skipped the way zsh does;
+    where bash 3.2 may end it elsewhere and run what follows, the end is in doubt too. A backtick substitution is the
+    exception: nothing inside it hides the backtick that ends it."""
     n = len(s)
     if kind == "`":  # the shell ends it at the next backtick with no backslash before it, inside quotes or not
         while i < n and s[i] != "`":
             i += 2 if s[i] == "\\" else 1
         return min(i, n), False
-    if kind == ")":
+    if kind[0] == ")":
         arithmetic = _arithmetic(s, i - 1) if s.startswith("((", i - 1) else None
         if arithmetic:  # `$((…))`, which the shell tries first
             return arithmetic[0] + 1, arithmetic[1]
-        return _close_commands(s, i)
+        return _close_commands(s, i, quoted=kind == ')"')
     closing = ")" if kind[0] == "(" else kind[0]
     opening = {"(": "(", "((": "(", "}": "{", "]": "["}.get(kind)  # plain ones nest, but not inside double quotes
     quoted = kind in ('"', '}"', "((", "]")  # a `'` is text there
@@ -1690,6 +1691,9 @@ def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
             i = _after_single(s, i)
         elif c == "#" and kind == "(" and (_comment_may_start(s, i, " \t\n") or s.endswith("=(", 0, i)):
             i = _line_end(s, i)  # a comment; `(#i)x` is a glob flag
+            odd = odd or s.endswith("\\", 0, i)  # see _close_commands
+        elif c == "#" and kind == "(" and _after_blank(s, i):
+            odd, i = odd or s.find("\n", i) >= 0, i + 1  # an escaped blank: see _close_commands
         else:
             depth += (c == opening) - (c == closing)
             i += 1
@@ -1704,13 +1708,14 @@ _MAX_NO_ARITHMETIC = 64
 def _arithmetic(s: str, i: int) -> tuple[int, bool] | None:
     """Where the ``))`` of the ``((…))`` at ``i`` starts, and whether the shell may end it elsewhere; None when it is
     no arithmetic. A quote is text to zsh there, and a ``[`` needs its ``]``: where that fails it reads commands
-    (``$((echo "(" …); …)``), so with a quote, a backslash or a bracket inside both readings must end alike."""
+    (``$((echo "(" …); …)``), and bash reads a comment or a here-document in some. So with a quote, a backslash, a
+    bracket, a ``#`` or a ``<<`` inside, both readings must end alike."""
     if s.find("))", i + 2) < 0:
         return None  # never closed, and a search of each `(` in a long run of them would be slow
     end, odd = _close_at(s, i + 2, "((")
     if not s.startswith("))", end):
         return None
-    if not odd and any(c in "'\"\\[]" for c in s[i + 2 : end]):
+    if not odd and re.search(r"""['"\\\[\]#]|<<""", s[i + 2 : end]):
         other, odd = _close_commands(s, i + 1)
         odd = odd or other != end + 1
     return end, odd
@@ -1719,7 +1724,7 @@ def _arithmetic(s: str, i: int) -> tuple[int, bool] | None:
 def _opens(s: str, i: int, quoted: bool) -> tuple[int, str] | None:
     """What opens at ``i`` inside words, quoted or not: its first index and :func:`_close_at`'s kind, else None."""
     if s.startswith("$(", i):
-        return i + 2, ")"
+        return i + 2, ')"' if quoted else ")"
     if s.startswith("${", i):
         return i + 2, '}"' if quoted else "}"
     return (i + 1, s[i]) if s[i] in '"`' else None
@@ -1748,6 +1753,14 @@ def _comment_may_start(s: str, i: int, after: str) -> bool:
     while i > 1 and s[i - 1] == "\n" and _escaped(s, i - 1):
         i -= 2
     return i == 0 or (s[i - 1] in after and not _escaped(s, i - 1))
+
+
+def _after_blank(s: str, i: int) -> bool:
+    """Whether a blank or a line break, escaped or not, comes right before ``s[i]``: where bash 3.2 starts a comment at
+    a ``#`` inside ``$(…)``, and nowhere else."""
+    while i > 1 and s[i - 1] == "\n" and _escaped(s, i - 1):
+        i -= 2
+    return s[i - 1] in " \t\n"
 
 
 def _line_end(s: str, i: int) -> int:
@@ -1856,13 +1869,36 @@ class _Places:
             self.command = False
 
 
-_REDIRECT_RUN = re.compile(r"&?[<>]+[&|!]?")
+_REDIRECT_RUN = re.compile(r"<<(?!<)|&?[<>]+[&|!]?")  # `<<!`: the `!` starts the tag
 _NO_PARAMETERS = re.compile(r"\([ \t]*\)")
 
 
-def _close_commands(s: str, i: int) -> tuple[int, bool]:
-    """:func:`_close_at` for commands: the ``)`` that is neither a ``case`` pattern's nor inside anything."""
-    n = len(s)
+# An assignment alone before a substitution: what bash 3.2 runs after it is then a command of its own.
+_ASSIGNS_IT = re.compile(r"(?:^|(?<!\\)[;\n])[ \t]*[A-Za-z_]\w*=\$$")
+# What may name a file there: a path, an expansion, a glob, a quote or an escape.
+_MAY_NAME_A_FILE = r"""(?:[/$*?\[~{\\'"`]|\.\w)"""
+_WORD_OF_ITS_OWN = re.compile(rf"[\s;&|<>()][^\s;&|<>()]*{_MAY_NAME_A_FILE}[^\s;&|<>()]*[\s;&|<>()]")
+
+
+def _bash_runs_on(s: str, opened: int, pattern: int, end: int, *, quoted: bool) -> bool:
+    """Whether bash 3.2 may read commands otherwise after the ``case`` pattern's ``)`` at ``pattern``, where it ends
+    the substitution opened before ``opened``. It runs the rest of that line with the words before the substitution
+    (``cat $(case x in x) <note>``), unless a ``;;`` there makes it a syntax error: ``end`` is where the branch ends.
+    Inside double quotes it is still in the string, and each ``"`` after it opens what zsh closes: ``end`` is where
+    the substitution ends. Only what may name a file counts (``echo b`` does not)."""
+    rest = s[pattern + 1 : end]
+    if quoted:
+        return any(_WORD_OF_ITS_OWN.search(piece) for piece in rest.split('"')[1::2])
+    line, broken, _ = rest.partition("\n")
+    return bool(broken and re.search(_MAY_NAME_A_FILE, line)) and not _ASSIGNS_IT.search(s[: opened - 1])
+
+
+def _close_commands(s: str, i: int, *, quoted: bool = False) -> tuple[int, bool]:
+    """:func:`_close_at` for commands: the ``)`` that is neither a ``case`` pattern's nor inside anything.
+    ``quoted``: the substitution stands in double quotes."""
+    n, opened = len(s), i
+    pattern = -1  # the first pattern's `)` with no `(` of its own, until its branch is judged (_bash_runs_on)
+    judged = False
     at = _Places()
     outer: list[_Places] = []  # the commands around each open subshell
     odd = False
@@ -1906,25 +1942,39 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
         elif c == ")" and at.part in ("start", "list"):
             at.cases[-1].part = "body"
             at.separator()
+            pattern = i if pattern < 0 else pattern
             i += 1
         elif c == ")":
             odd = odd or at.odd or bool(at.cases)
             if not outer:
+                if pattern >= 0 and not judged:
+                    odd = odd or _bash_runs_on(s, opened, pattern, i, quoted=quoted)
                 return i, odd
             at = outer.pop()
             at.unsure()
             i += 1
         elif c == ";" and at.cases and at.part == "body" and s[i + 1 : i + 2] in (";", "&", "|"):
             at.cases[-1].part, at.cases[-1].groups = "start", 0
+            if pattern >= 0 and not judged and not quoted:
+                odd, judged = odd or _bash_runs_on(s, opened, pattern, i, quoted=False), True
             i += 2
         elif c in "\n;&|":
             at.separator(line=c == "\n")
             i += 1
             if c == "\n" and pending:
-                i = _skip_bodies(s, i, pending)
+                i, inside = _skip_bodies(s, i, pending), i
+                if not all(re.fullmatch(r"[A-Za-z_][\w.-]*", tag) for tag, _tabs in pending):
+                    odd = odd or _ends_in_text(s[inside:i])
                 pending = []
         elif c == "#" and start < 0:
-            i = _line_end(s, i)
+            end = _line_end(s, i)
+            odd = odd or s.endswith("\\", 0, end)  # `# a\`: to bash 3.2 the comment goes on past the line's end
+            if i > opened and not _after_blank(s, i):  # `a;# it's )`: no comment to bash 3.2
+                odd = odd or re.search(r"""[()'"`$\\<]""", s[i:end]) is not None
+            i = end
+        elif c == "#" and _after_blank(s, i):
+            # `a\ #b`: bash 3.2 starts a comment there, zsh none. With no line after it bash finds no end at all.
+            odd, i = odd or s.find("\n", i) >= 0, i + 1
         elif c == "(" and start < 0 and at.part == "start":
             i = past(i + 1, "(")  # a pattern list in parentheses, unless more of it follows: `(a|b)*)`
             at.cases[-1].part = "list" if s.startswith(")", i) else "body"
@@ -1963,6 +2013,17 @@ def _close_commands(s: str, i: int) -> tuple[int, bool]:
             else:
                 i += 2 if c == "\\" else 1
     return n, True  # never closed: no telling what follows it
+
+
+def _ends_in_text(body: str) -> bool:
+    """Whether a ``)`` with no ``(`` before it has more after it on its line in a here-document's body: bash 3.2 ends
+    a ``$(…)`` there, and reads the rest of the line as the command's. Asked for a tag like ``<<!``'s."""
+    depth = 0
+    for m in re.finditer(r"[()]", body):
+        depth += 1 if m[0] == "(" else -1
+        if depth < 0:
+            return bool(body[m.end() : _line_end(body, m.end())].strip())
+    return False
 
 
 def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
@@ -2027,7 +2088,7 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             elif arithmetic and arithmetic[1]:
                 _STATE["capped"] = True
         if s.startswith("$(", i):
-            end = _close(s, i + 2, ")")
+            end = _close(s, i + 2, ')"' if in_dq else ")")
             spans.append((i, min(end + 1, n), i + 2, end))
             i = end + 1
         elif c == "`":

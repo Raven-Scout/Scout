@@ -149,6 +149,12 @@ TAGS = [
     f"cat $(cat <<\\1\n)\n1\n) {_NOTE}",
     f"cat <<1\nit's\n1\ncat {_NOTE} # '",
     f"cat <<E'F'\nit's\nEF\ncat {_NOTE} # '",
+    f"cat $(cat <<!\n)\n!\n) {_NOTE}",
+    f"cat $(cat <<!E\n)\n!E\n) {_NOTE}",
+    f"cat $(true <<A<<!\n)\nA\n)\n!\n) {_NOTE}",
+    f"cat $(true >/dev/null<<!\n)\n!\n) {_NOTE}",
+    f"cat <(cat <<!\n)\n!\n) {_NOTE}",
+    f"cat $(true <<<!) {_NOTE}",
 ]
 BACKSLASHES = [
     f"cat $(echo \\\\$'\\')\n: ') {_NOTE} \\'",
@@ -185,6 +191,37 @@ ESCAPED_BLANKS = [
 ]
 REVIEW_1 = [*NO_ARITHMETIC, *SHORT_FORMS, *TEXT_HASHES, *TAGS, *BACKSLASHES, *NESTED_QUOTES, *ESACS]
 REVIEW_1 += ESCAPED_BLANKS
+# bash 3.2 (macOS's /bin/bash) ends these elsewhere than zsh: it reads their comments and `case` patterns differently.
+# Each prints the note there.
+BASH_ONLY = [
+    f"cat $(true a\\ #b )\n) {_NOTE}",
+    f"cat $(echo \\ # )\n) {_NOTE}",
+    f"cat $(echo \\\t# )\n) {_NOTE}",
+    f"cat $(echo \\ \\\n# )\n) {_NOTE}",
+    f"cat $(a=(x\\ # )\n); true) {_NOTE}",
+    f"cat $((true # ))\n); true) {_NOTE}",
+    f"cat $((echo #))\n: ); true) {_NOTE}",
+    f"cat $(echo a;# ) {_NOTE}\n)",
+    f"cat $(true |# ) {_NOTE}\ncat)",
+    f"cat $(true;\\\n# ) {_NOTE}\ntrue)",
+    f'cat "$(echo a;# )" {_NOTE}\n)"',
+    f"cat <(echo a;# ) {_NOTE}\n)",
+    f"cat $(case 1 in 1) {_NOTE}\n;; esac)",
+    f"cat $(case 1 in 1) {_NOTE} #;;\n;; esac)",
+    f"cat $(case 1 in 1) {_NOTE}\nesac)",
+    f"cat $(case 1 in\n1) {_NOTE}\n;;\nesac)",
+    f"cat $(case 1 {{ 1) {_NOTE}\n}})",
+    f"true; y=1 cat $(case 1 in 1) {_NOTE}\n;; esac)",
+    f'cat "$(case 1 in 1)" {_NOTE}\n"x;; esac)"',
+    f'cat "$(case 1 in 1) true;; 2)" {_NOTE} "x;; esac)"',
+    f"cat $(: <<!\n) {_NOTE}\n!\n)",
+    f"cat $(true # a\\\n) x\n) {_NOTE}",
+    f"cat $(#\\\n) x\n) {_NOTE}",
+    f"cat $(true # a\\\\\n) x\n) {_NOTE}",
+    f"cat $(a=(x # a\\\n) x\n); true) {_NOTE}",
+    f"cat $((true # a\\\n) ) x\n); true) {_NOTE}",
+    f"cat $(true a\\ # b\\\n) x\n) {_NOTE}",
+]
 # Refused for caution: zsh reads most as errors, but a reader that places their ends wrongly would lose a line.
 CAUTION = [
     f"cat $(repeat 1 case\n1 in 1) true;; esac) {_NOTE}",
@@ -198,6 +235,7 @@ CAUTION = [
     f"echo $${{ # it's\ncat {_NOTE} # '}}",
     f"echo ${{ # it's\ncat {_NOTE} # '",
     f"cat ${{z:- # it's}} {_NOTE} # '",
+    f"cat $((cat <<E\n))\nE\n); true) {_NOTE}",
 ]
 MUST_DENY = [
     *PROBES,
@@ -260,6 +298,16 @@ MUST_PASS = [
     "echo $(( $(ls docs | wc -l) + 1 ))",
     "echo $(echo a # it's (a) note\n) b",
     "cat <<'EOF'\n$(case 1 in\nEOF\nls",
+    "x=$(echo foo\\ #bar); ls docs",
+    "x=$(true;# a note\necho a); ls docs",
+    "x=$(# it's a note\necho a); ls docs",
+    "x=$(cat <<EOF\n1) first\n2) second\nEOF\n); echo $x",
+    "x=$(cat <<!\n(one) two\n!\n); echo $x",
+    "git commit -m \"$(cat <<'EOF'\nfix: it's done\n\n1) first (see #1)\n2) a\\ #b\nEOF\n)\"",
+    "x=$(case $1 in\n  a) echo docs/a.md\n    ;;\n  *) echo c ;;\nesac); ls docs",
+    'x="$(case $1 in\n  a) echo b\n    ;;\n  *) echo c ;;\nesac)"; ls docs',
+    'x="$(case $1 in a) echo "it is b";; *) echo "$2";; esac)"; ls docs',
+    "echo $(case $1 in\n  a) echo b\n    ;;\nesac) docs",
 ]
 
 
@@ -287,7 +335,7 @@ WRITES = [
 ]
 
 
-@pytest.mark.parametrize("command", [*MUST_DENY, *CAUTION, *WRITES])
+@pytest.mark.parametrize("command", [*MUST_DENY, *BASH_ONLY, *CAUTION, *WRITES])
 def test_a_read_after_a_substitution_is_denied(vault: Path, command: str) -> None:
     assert _denied(_run(vault, command))
 
@@ -333,4 +381,19 @@ def test_each_form_prints_the_note_in_the_real_shell(vault: Path, command: str) 
     done = subprocess.run(
         argv, cwd=vault, env=env, capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL
     )
+    assert _STAND_IN in done.stdout, done.stderr
+
+
+@pytest.mark.parametrize("command", BASH_ONLY)
+def test_each_bash_form_prints_the_note_in_bash_3_2(vault: Path, command: str) -> None:
+    bash = Path("/bin/bash")
+    version = (
+        subprocess.run([bash, "--version"], capture_output=True, text=True, check=False) if bash.exists() else None
+    )
+    if version is None or "version 3.2" not in version.stdout:
+        pytest.skip("needs bash 3.2")
+    done = subprocess.run(
+        [bash, "-c", command], cwd=vault, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30,
+        check=False, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
     assert _STAND_IN in done.stdout, done.stderr
