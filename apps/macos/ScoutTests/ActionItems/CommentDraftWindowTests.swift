@@ -204,10 +204,9 @@ struct CommentDraftWindowTests {
     }
 
     /// Hand check of #789, item 7: an unsaved edit of comment 2, then comment
-    /// 1 deleted from the file while the card stays open. The rows are by
-    /// position, so the row that now shows the comment kept its old state
-    /// (not editing) and the kept edit vanished until the card was closed and
-    /// opened again, while the quit prompt still named it.
+    /// 1 deleted from the file while the card stays open. The kept edit used
+    /// to vanish until the card was closed and opened again, while the quit
+    /// prompt still named it.
     @Test("a reparse while the card is open keeps the comment editor open on the kept edit")
     func reparseWhileOpenKeepsTheEdit() async throws {
         try await KeyWindowGate.run {
@@ -220,8 +219,9 @@ struct CommentDraftWindowTests {
                                    })
             }
             let before = task(["First", "Sent the RFC"])
-            let edit = CommentDraftKey(task: CommentDraftTaskKey(day: day, task: before),
-                                       target: .edit(index: 2, original: "Sent the RFC"))
+            let edit = CommentDraftID(
+                task: CommentDraftTaskKey(day: day, task: before),
+                target: .edit(CommentListView.rows(for: before.comments)[1].id, copies: 1))
             store.update("Sent the RFC to Alex", for: edit, task: before)
             let holder = ReparsedTask(before)
             let window = try await open(ReparsedCardProbe(holder: holder, store: store))
@@ -229,8 +229,8 @@ struct CommentDraftWindowTests {
             try #require(editors(in: window.contentView).map(\.string) == ["Sent the RFC to Alex"],
                          "the card didn't open on the kept edit")
 
-            // Comment 1 deleted elsewhere: the file reparses, the store
-            // follows the edit to its comment's new place, the card redraws.
+            // Comment 1 deleted elsewhere: the file reparses, the card
+            // redraws.
             let after = task(["Sent the RFC"])
             store.reconcile(day: day, sections: [ActionSection(
                 id: UUID(), emoji: "", title: "Urgent", kind: .urgent, tasks: [after], bullets: [],

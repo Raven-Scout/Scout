@@ -17,6 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from scout import run_login_refresh as rlr
+from scout import run_start
 from scout.cli import app
 
 FAKE_SECRET = "sk-ant-oat01-FAKE-NEVER-PRINT-0000000000"
@@ -174,7 +175,7 @@ def _wait_gone(pid: int, seconds: float = 30.0) -> bool:
 def _hanging_claude(tmp_path: Path) -> tuple[Path, Path]:
     child = tmp_path / "child.pid"
     # A child of its own that would outlive the call if only the CLI were stopped.
-    body = f'sleep 60 &\necho $! > "{child}"\nwait\n'
+    body = f'sleep 600 &\necho $! > "{child}"\nwait\n'
     return _fake_claude(tmp_path, body), child
 
 
@@ -191,7 +192,7 @@ def test_timeout_stops_the_whole_process_group(tmp_path: Path) -> None:
     claude, child = _hanging_claude(tmp_path)
     started = time.monotonic()
     result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=3)
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 60  # the 3 s timeout, not the CLI's 600 s (about 3 s on a dev Mac)
     assert (result.outcome, result.reason, result.exit_code) == ("timed_out", "timeout", 3)
     assert _wait_gone(_read_pid(child))
     assert "timed out" in rlr.describe(result)
@@ -248,6 +249,16 @@ def test_no_sigterm_handler_off_the_main_thread() -> None:
     assert seen == [True]
 
 
+def test_only_the_first_sigterm_stops_the_call() -> None:
+    """A second TERM while the call's group is being stopped (_kill_group's grace) mustn't skip its KILL."""
+    with rlr._stop_on_sigterm():
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        with pytest.raises(rlr._Stopped):
+            handler(signal.SIGTERM, None)
+        assert handler(signal.SIGTERM, None) is None
+
+
 def test_kill_group_escalates_when_terminate_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 
@@ -258,6 +269,26 @@ def test_kill_group_escalates_when_terminate_is_ignored(tmp_path: Path, monkeypa
     monkeypatch.setattr(rlr, "_KILL_GRACE_SECONDS", 0.5)
     rlr._kill_group(proc)
     assert proc.returncode == -signal.SIGKILL
+
+
+def test_a_stop_during_the_grace_never_skips_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call timed out and the run's first stop arrives in the grace: run_start's handler raises in the wait."""
+    sent: list[int] = []
+    monkeypatch.setattr(os, "killpg", lambda _pg, sig: sent.append(sig))
+
+    class _P:
+        pid = 999_999
+        waits = 0
+
+        def wait(self, timeout: float) -> int:
+            self.waits += 1
+            if self.waits == 1:
+                raise run_start.Stopped(signal.SIGTERM)
+            return -signal.SIGKILL
+
+    with pytest.raises(run_start.Stopped):
+        rlr._kill_group(_P())
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
 
 
 def test_refresh_env_defaults_to_this_process(monkeypatch: pytest.MonkeyPatch) -> None:

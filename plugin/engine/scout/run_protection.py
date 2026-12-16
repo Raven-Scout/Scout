@@ -2,7 +2,7 @@
 
 ``scoutctl protection status --json`` prints :func:`report`. The macOS app's Settings ▸ Engine "Run protection"
 card reads only this, so it is a contract: ``tests/fixtures/contract/protection-status.json`` is generated from
-``tests/unit/test_run_protection_contract.py`` and byte-copied to ``apps/macos/ScoutTests/Fixtures/``.
+``tests/unit/test_run_protection_contract.py`` and read by the macOS app's tests.
 
 It gathers what other commands already decide, and decides nothing new:
 

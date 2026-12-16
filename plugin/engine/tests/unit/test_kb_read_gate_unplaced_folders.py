@@ -428,25 +428,48 @@ def test_fd_normal_takes_each_step_as_the_kernel_does(word: str, folded: str) ->
 
 
 def test_a_tail_glob_with_many_double_stars_stays_quick() -> None:
-
+    """Each `**` is a repeated group in the regex, and each more multiplies its backtracking on a path that doesn't
+    match, so the check is how many the regex holds (a run of them is one; past four apart, one), not seconds."""
+    tails = ("**/" * 24 + "zzz/n.md", "**/x*/" * 12 + "zzz/n.md", "**/**/**/a/*.md", "**/x*/" * 4 + "n.md")
+    for tail in tails:
+        assert gate._tail_glob(tail).count(")*") <= 4, tail  # `(?:[^/]*/)*` per `**`
     assert gate._tail_glob("**/**/**/a/*.md") == gate._tail_glob("**/a/*.md")
     assert gate._tail_glob("**/x*/" * 12 + "n.md") == gate._tail_glob("**/n.md")  # a superset: any path ending so
     started = time.monotonic()
-    for tail in ("**/" * 24 + "zzz/n.md", "**/x*/" * 12 + "zzz/n.md"):
+    for tail in tails:
         re.search(f"(?:^|/){gate._tail_glob(tail)}$", "knowledge-base/" + "xa/" * 30 + "n.md")
-    assert time.monotonic() - started < 1.0
+    # A backstop for a hang only: the backtracking is in the C regex engine, which the group count stands in for.
+    assert time.monotonic() - started < 30
 
 
-def test_reads_from_an_unplaced_folder_stay_quick_in_a_large_kb(home: Path) -> None:
-    """The KB is listed once per call, and only when a read's folder can't be placed: 3,000 notes and 200 reads
-    from an unplaced folder stay well under the watchdog."""
+def test_reads_from_an_unplaced_folder_stay_quick_in_a_large_kb(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The KB is listed once per call, and only when a read's folder can't be placed, and a read is matched only
+    against the KB paths with its last name: 3,000 notes and 200 reads from an unplaced folder stay well under the
+    watchdog. The check is that work, not seconds (0.2 s here was tight on a shared CI runner): listing the KB per
+    read, or matching each read against every KB path, is 200 listings or 600,000 paths matched."""
     kb = home / "Vault" / "knowledge-base" / "people"
     kb.mkdir(parents=True)
     for i in range(3000):
         (kb / f"p{i}.md").write_text("x\n")
     reads = " ".join(f"new{i}.md" for i in range(200))
-    started = time.monotonic()
+    work = {"listings": 0, "matched": 0}
+
+    class _Counted(list):
+        def __iter__(self):
+            work["matched"] += len(self)
+            return super().__iter__()
+
+    list_kb = gate._list_kb
+
+    def counted_list_kb(vault: Path, kb_paths: dict[str, list[tuple[str, str]]]) -> None:
+        work["listings"] += 1
+        list_kb(vault, kb_paths)
+        for name, listed in kb_paths.items():
+            kb_paths[name] = _Counted(listed)
+
+    monkeypatch.setattr(gate, "_list_kb", counted_list_kb)
     assert _gate(home, f'cd "$(pwd)/docs" && cat {reads}') is None
     assert _gate(home, 'cd "$(pwd)/docs" && cat p17.md') is None  # no KB path ends with docs/p17.md
     assert _denied(_gate(home, 'cd "$(pwd)/people" && cat p17.md'))
-    assert time.monotonic() - started < 3.0
+    assert work["listings"] <= 3, work  # once per call at most
+    assert work["matched"] <= 10, work  # the paths named p17.md, once a call

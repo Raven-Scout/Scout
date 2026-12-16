@@ -30,14 +30,15 @@ struct CommentDraftStoreTests {
     static let day = "2026-04-20"
 
     static func task(_ subject: String, tag: String? = nil, done: Bool = false,
-                     comments: [String] = [], id: UUID = UUID()) -> ActionTask {
+                     comments: [String] = [], reachable: Bool = true, indent: Int = 0,
+                     id: UUID = UUID()) -> ActionTask {
         ActionTask(id: id, lineNumber: 4, done: done, subject: subject, plainSubject: subject,
                    body: "",
                    comments: comments.enumerated().map {
-                       TaskComment(author: "alex", timestamp: "", text: $1, engineIndex: $0 + 1)
+                       TaskComment(author: "alex", timestamp: "", text: $1, engineIndex: reachable ? $0 + 1 : nil)
                    },
                    deepLinks: [], details: [],
-                   snoozedUntil: nil, carriedInFrom: nil, shortPrefix: tag)
+                   snoozedUntil: nil, carriedInFrom: nil, indentLevel: indent, shortPrefix: tag)
     }
 
     static func section(_ tasks: [ActionTask], archived: [ActionTask] = []) -> ActionSection {
@@ -49,8 +50,13 @@ struct CommentDraftStoreTests {
     }
 
     static func key(_ task: ActionTask, _ target: CommentDraftTarget = .new,
-                    day: String = day) -> CommentDraftKey {
-        CommentDraftKey(task: CommentDraftTaskKey(day: day, task: task), target: target)
+                    day: String = day) -> CommentDraftID {
+        CommentDraftID(task: CommentDraftTaskKey(day: day, task: task), target: target)
+    }
+
+    /// An edit of comment `copy` of those that read `text`, as a row keys it.
+    static func edit(_ text: String, copy: Int = 1, of copies: Int = 1) -> CommentDraftTarget {
+        .edit(.init(content: TaskComment(author: "alex", timestamp: "", text: text), copy: copy), copies: copies)
     }
 
     // MARK: Kept across a collapse
@@ -96,7 +102,7 @@ struct CommentDraftStoreTests {
     func editDraftsAreSeparate() {
         let store = CommentDraftStore()
         let task = Self.task("Reply to Priya")
-        let edit = Self.key(task, .edit(index: 1, original: "Sent the RFC"))
+        let edit = Self.key(task, Self.edit("Sent the RFC"))
         store.update("Sent the RFC to Alex", for: edit, task: task)
         #expect(store.text(for: edit) == "Sent the RFC to Alex")
         #expect(store.text(for: Self.key(task)) == nil)
@@ -112,7 +118,7 @@ struct CommentDraftStoreTests {
         store.update("draft", for: Self.key(task), task: task)
         store.update(" \n ", for: Self.key(task), task: task)
         #expect(store.text(for: Self.key(task)) == nil)
-        #expect(!store.hasUnsavedDrafts)
+        #expect(store.unsavedTaskNames.isEmpty)
     }
 
     // MARK: Discarded
@@ -157,19 +163,19 @@ struct CommentDraftStoreTests {
         #expect(store.text(for: key) == "Ping Sam")
     }
 
-    @Test("completing the task clears its draft")
+    @Test("a task finished with no comment editor on screen: its drafts go")
     func completingClears() {
         let store = CommentDraftStore()
-        let open = Self.task("Reply to Priya", tag: "TAG1")
+        let open = Self.task("Reply to Priya", tag: "TAG1", comments: ["x"])
+        let finished = Self.task("Reply to Priya", tag: "TAG1", done: true, comments: ["x"])
         store.update("draft", for: Self.key(open), task: open)
-        store.update("edit", for: Self.key(open, .edit(index: 1, original: "x")), task: open)
-        let dropped = store.reconcile(day: Self.day,
-                                      sections: [Self.section([Self.task("Reply to Priya", tag: "TAG1", done: true)])])
+        store.update("edit", for: Self.key(open, Self.edit("x")), task: open)
+        let dropped = store.reconcile(day: Self.day, sections: [Self.section([finished])])
         #expect(dropped.count == 2)
         #expect(!store.hasDraft(CommentDraftTaskKey(day: Self.day, task: open)))
     }
 
-    @Test("archiving the task, or its leaving the file, clears its draft")
+    @Test("a task archived with no comment editor on screen, or gone from the file: its drafts go")
     func archivingClears() {
         let store = CommentDraftStore()
         let archived = Self.task("Parked one", tag: "TAG2")
@@ -177,7 +183,109 @@ struct CommentDraftStoreTests {
         store.update("a", for: Self.key(archived), task: archived)
         store.update("b", for: Self.key(gone), task: gone)
         store.reconcile(day: Self.day, sections: [Self.section([], archived: [archived])])
-        #expect(!store.hasUnsavedDrafts)
+        #expect(store.text(for: Self.key(archived)) == nil)
+        #expect(store.text(for: Self.key(gone)) == nil)
+    }
+
+    // MARK: The file changes under an open editor
+
+    @Test("a task finished or archived under its open editor keeps the drafts once the card is closed",
+          arguments: [false, true])
+    func finishedUnderAnOpenEditorKeeps(archived: Bool) {
+        let store = CommentDraftStore()
+        let open = Self.task("Reply to Priya", tag: "TAG1", comments: ["x"])
+        let keys = [Self.key(open), Self.key(open, Self.edit("x"))]
+        for key in keys {
+            store.editorOpened(key)
+            store.update("typed", for: key, task: open)
+        }
+        let after = archived
+            ? Self.section([], archived: [open])
+            : Self.section([Self.task("Reply to Priya", tag: "TAG1", done: true, comments: ["x"])])
+        #expect(store.reconcile(day: Self.day, sections: [after]).isEmpty)
+        keys.forEach { store.editorClosed($0) }
+        // The next run's write changes nothing about it.
+        store.reconcile(day: Self.day, sections: [after])
+        #expect(keys.map { store.text(for: $0) } == ["typed", "typed"])
+        #expect(store.mark(for: keys[0].task).isDrafted)
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+
+        // Opened again, Cancel ends it.
+        keys.forEach { store.discard($0) }
+        #expect(store.unsavedTaskNames.isEmpty)
+    }
+
+    @Test("an open editor whose box can't be opened again keeps its draft while on screen only, and the quit prompt never names it",
+          arguments: ["left the file", "finished without a tag", "became a sub-task"])
+    func strandedDraftLastsWhileOnScreen(how: String) {
+        let store = CommentDraftStore()
+        let open = Self.task("Reply to Priya")
+        let key = Self.key(open)
+        store.editorOpened(key)
+        store.update("typed", for: key, task: open)
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+        let left = switch how {
+        case "left the file": [Self.task("Another one")]
+        case "became a sub-task": [Self.task("Reply to Priya", indent: 1)]
+        default: [Self.task("Reply to Priya", done: true)]
+        }
+        store.reconcile(day: Self.day, sections: [Self.section(left)])
+        #expect(store.text(for: key) == "typed", "the box on screen was emptied")
+        #expect(store.unsavedTaskNames.isEmpty)
+        // Typing on, also after clearing the box, doesn't bring the name back.
+        store.update("", for: key, task: open)
+        store.update("typed again", for: key, task: open)
+        #expect(store.unsavedTaskNames.isEmpty)
+        #expect(!store.mark(for: key.task).isDrafted)
+
+        store.editorClosed(key)
+        #expect(store.text(for: key) == nil)
+        #expect(store.unsavedTaskNames.isEmpty)
+    }
+
+    @Test("a task that comes back while its editor is still on screen keeps the draft after all")
+    func strandedDraftIsRescued() {
+        let store = CommentDraftStore()
+        let task = Self.task("Reply to Priya")
+        let key = Self.key(task)
+        store.editorOpened(key)
+        store.update("typed", for: key, task: task)
+        store.reconcile(day: Self.day, sections: [Self.section([])])
+        store.reconcile(day: Self.day, sections: [Self.section([task])])
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+        store.editorClosed(key)
+        #expect(store.text(for: key) == "typed")
+    }
+
+    @Test("a draft on two screens at once goes only when both have closed")
+    func twoEditorsOfOneDraft() {
+        let store = CommentDraftStore()
+        let task = Self.task("Follow up")
+        let key = Self.key(task)
+        store.editorOpened(key)
+        store.editorOpened(key)
+        store.update("typed", for: key, task: task)
+        store.reconcile(day: Self.day, sections: [Self.section([])])
+        store.editorClosed(key)
+        #expect(store.text(for: key) == "typed")
+        store.editorClosed(key)
+        #expect(store.text(for: key) == nil)
+    }
+
+    @Test("a task that gets its tag under an open editor takes the draft along")
+    func editorMovesWithItsTask() {
+        let store = CommentDraftStore()
+        let before = Self.task("Reply to Priya"), after = Self.task("Reply to Priya", tag: "TAG1")
+        store.editorOpened(Self.key(before))
+        store.update("typed", for: Self.key(before), task: before)
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        // The card redraws with the new file.
+        store.editorMoved(from: Self.key(before), to: Self.key(after))
+        store.editorClosed(Self.key(after))
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        #expect(store.text(for: Self.key(after)) == "typed")
+        #expect(store.text(for: Self.key(before)) == nil)
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
     }
 
     @Test("an open task keeps its draft through a reparse; another day's drafts are left alone")
@@ -224,41 +332,54 @@ struct CommentDraftStoreTests {
         store.reconcile(day: Self.day, sections: [Self.section([task])])
         store.update("draft", for: Self.key(task), task: task)
         store.reconcile(day: Self.day, sections: [Self.section([], archived: [task])])
-        #expect(!store.hasUnsavedDrafts)
+        #expect(store.unsavedTaskNames.isEmpty)
     }
 
-    @Test("an edit follows its comment when one above it is deleted")
+    @Test("an edit is kept by what its comment says: one added or deleted above changes nothing")
     func editFollowsAMovedComment() {
         let store = CommentDraftStore()
         let before = Self.task("Reply to Priya", tag: "TAG1", comments: ["First", "Sent the RFC"])
-        let edit = Self.key(before, .edit(index: 2, original: "Sent the RFC"))
+        let edit = Self.key(before, Self.edit("Sent the RFC"))
         store.update("Sent the RFC to Alex", for: edit, task: before)
-        let after = Self.task("Reply to Priya", tag: "TAG1", comments: ["Sent the RFC"])
-        store.reconcile(day: Self.day, sections: [Self.section([after])])
-        #expect(store.text(for: edit) == nil)
-        #expect(store.text(for: Self.key(after, .edit(index: 1, original: "Sent the RFC"))) == "Sent the RFC to Alex")
+        for comments in [["Sent the RFC"], ["New", "First", "Sent the RFC"]] {
+            store.reconcile(day: Self.day, sections: [Self.section([
+                Self.task("Reply to Priya", tag: "TAG1", comments: comments)])])
+            #expect(store.text(for: edit) == "Sent the RFC to Alex")
+        }
         #expect(store.unsavedTaskNames == ["Reply to Priya"])
     }
 
-    @Test("an edit whose comment is gone, or now in two places, is dropped: no ghost Draft tag")
-    func orphanedEditIsDropped() {
+    @Test("an edit whose comment is gone, or has one more or one less like it, goes: no ghost Draft tag",
+          arguments: [["Something else"], ["ok"], ["ok", "ok", "ok"]])
+    func orphanedEditIsDropped(after: [String]) {
         let store = CommentDraftStore()
-        let task = Self.task("Reply to Priya", tag: "TAG1", comments: ["Sent the RFC"])
-        let edit = Self.key(task, .edit(index: 1, original: "Sent the RFC"))
+        let before = Self.task("Reply to Priya", tag: "TAG1", comments: ["ok", "ok"])
+        let edit = Self.key(before, Self.edit("ok", copy: 1, of: 2))
         let mark = store.mark(for: edit.task)
-        store.update("Sent the RFC to Alex", for: edit, task: task)
-        #expect(mark.isDrafted)
-        store.reconcile(day: Self.day, sections: [Self.section([Self.task("Reply to Priya", tag: "TAG1",
-                                                                          comments: ["Something else"])])])
-        #expect(!store.hasUnsavedDrafts)
-        #expect(!mark.isDrafted)
-        #expect(store.unsavedTaskNames.isEmpty)
+        let section = Self.section([Self.task("Reply to Priya", tag: "TAG1", comments: after)])
+        for onScreen in [false, true] {
+            if onScreen { store.editorOpened(edit) }
+            store.update("ok then", for: edit, task: before)
+            store.reconcile(day: Self.day, sections: [Self.section([before])])
+            #expect(mark.isDrafted)
+            store.reconcile(day: Self.day, sections: [section])
+            #expect(store.text(for: edit) == (onScreen ? "ok then" : nil))
+            #expect(!mark.isDrafted)
+            #expect(store.unsavedTaskNames.isEmpty)
+            if onScreen { store.editorClosed(edit) }
+            #expect(store.text(for: edit) == nil)
+        }
+    }
 
-        // Moved to where the same text sits twice: a guess could edit the wrong one.
-        store.update("Sent the RFC to Alex", for: Self.key(task, .edit(index: 3, original: "Sent the RFC")), task: task)
-        store.reconcile(day: Self.day, sections: [Self.section([Self.task("Reply to Priya", tag: "TAG1",
-                                                                          comments: ["Sent the RFC", "Sent the RFC"])])])
-        #expect(!store.hasUnsavedDrafts)
+    @Test("an edit of a comment scoutctl can't reach any more goes")
+    func unreachableCommentsEditIsDropped() {
+        let store = CommentDraftStore()
+        let task = Self.task("Reply to Priya", tag: "TAG1", comments: ["ok"])
+        let edit = Self.key(task, Self.edit("ok"))
+        store.update("ok then", for: edit, task: task)
+        let after = Self.task("Reply to Priya", tag: "TAG1", comments: ["ok"], reachable: false)
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        #expect(store.text(for: edit) == nil)
     }
 
     @Test("a second Send while one is on its way is refused, and the rebuilt composer sees it")
@@ -387,7 +508,7 @@ struct CommentDraftStoreTests {
         let store = CommentDraftStore()
         let task = Self.task("Reply to Priya")
         store.update("draft", for: Self.key(task), task: task)
-        store.update("edit", for: Self.key(task, .edit(index: 1, original: "x")), task: task)
+        store.update("edit", for: Self.key(task, Self.edit("x")), task: task)
         #expect(store.unsavedTaskNames == ["Reply to Priya"])
         #expect(AppDelegate.unsavedDraftsMessage(notes: [], slots: [], comments: store.unsavedTaskNames)
                 == "1 action item has an unsent comment (Reply to Priya). Quitting discards them.")

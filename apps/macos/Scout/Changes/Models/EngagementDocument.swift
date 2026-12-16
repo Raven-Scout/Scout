@@ -2,7 +2,7 @@ import Foundation
 
 /// `scoutctl engagement --json`: the owner's engagement and noise counts per day.
 ///
-/// A contract: `ScoutTests/Fixtures/engagement.json` is a byte copy of the engine's
+/// A contract: the tests decode the engine's generated
 /// `plugin/engine/tests/fixtures/contract/engagement.json`. A bad day costs that
 /// day only and is counted in `skippedRows` (computed here, not read from the JSON).
 nonisolated struct EngagementDocument: Equatable, Sendable, Decodable {

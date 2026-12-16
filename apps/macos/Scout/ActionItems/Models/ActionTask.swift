@@ -167,11 +167,12 @@ nonisolated struct ActionTask: Identifiable, Equatable, Hashable, Sendable {
     /// when `scoutctl` can't reach that comment (see
     /// `TaskComment.engineIndex`). `scoutctl`'s `--index` is not the card's:
     /// it counts the plan markers this app hides and skips the comment forms
-    /// the engine doesn't list.
+    /// the engine doesn't list. The selector carries the comment, so the
+    /// writer can tell when another one has taken its place.
     func commentSelector(at index: Int) -> CommentSelector? {
         guard comments.indices.contains(index - 1),
               let engineIndex = comments[index - 1].engineIndex else { return nil }
-        return .index(engineIndex)
+        return .index(engineIndex, shown: comments[index - 1])
     }
 
     /// Search filter. `lowercasedNeedle` must already be lowercased; an empty

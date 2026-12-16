@@ -7,7 +7,7 @@ import Foundation
 /// latest run raised, plus earlier ones on connectors it didn't call), so
 /// Swift does not duplicate the sustained-state alert logic. The
 /// format is documented on `render_alerts_state` in that module, and the
-/// shared fixture `ScoutTests/Fixtures/connector-alerts.json` is a byte copy of
+/// tests decode the engine's generated
 /// `plugin/engine/tests/fixtures/contract/connector-alerts.json`.
 ///
 /// `connector-alerts.log` beside it is the human-readable history; the app

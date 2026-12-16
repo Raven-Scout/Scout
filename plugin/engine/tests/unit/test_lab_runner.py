@@ -13,14 +13,16 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scout.errors import LabError
 from scout.kb.privacy import FULL_READERS
 from scout.lab import paths, runner
-from scout.sandbox import broker, profile
+from scout.sandbox import backend, broker, profile
 from tests.unit import lab_runner_helpers as h
 
 kernel = pytest.mark.skipif(not profile.available(), reason="needs sandbox-exec")
@@ -54,7 +56,7 @@ def test_timeout_kills_process_group(tmp_path: Path) -> None:
     vault = h.make_vault(tmp_path)
     started = time.monotonic()
     out = h.run(vault, tmp_path, "echo $$ > pgid.txt; sleep 300 & sleep 300", timeout_s=2)
-    assert time.monotonic() - started < 30
+    assert time.monotonic() - started < 60  # the 2 s timeout, not the script's 300 s (about 2.2 s on a dev Mac)
     assert out.timed_out is True and out.exit != 0
     pgid = int((h.exp_dir(vault) / "pgid.txt").read_text())
     with pytest.raises(ProcessLookupError):
@@ -145,7 +147,7 @@ def test_sweep_leaves_other_sandboxes_alone(tmp_path: Path) -> None:
         f'(version 1)(allow default)(allow file-write* (subpath "{kb}"))',
         '(version 1)(allow default)(deny file-write* (subpath "/"))(allow file-write* (subpath "/private/tmp"))',
     ]
-    others = [subprocess.Popen([str(profile.SANDBOX_EXEC), "-p", text, "/bin/sleep", "60"]) for text in profiles]
+    others = [subprocess.Popen([str(backend.SANDBOX_EXEC), "-p", text, "/bin/sleep", "60"]) for text in profiles]
     try:
         time.sleep(0.3)
         out = h.run(vault, tmp_path, "true")
@@ -362,10 +364,10 @@ def test_more_processes_than_the_limit_are_killed_by_the_runner(tmp_path: Path) 
     """The allowance is the runner's: the kernel cap leaves the headroom over it, and the runner kills a script
     that holds more than ``max_processes`` at a poll."""
     vault = h.make_vault(tmp_path)
-    script = "i=0; while [ $i -lt 30 ]; do sleep 60 & i=$((i+1)); done; wait"
+    script = "i=0; while [ $i -lt 30 ]; do sleep 600 & i=$((i+1)); done; wait"
     started = time.monotonic()
-    out = h.run(vault, tmp_path, script, timeout_s=30, max_processes=8)
-    assert time.monotonic() - started < 20
+    out = h.run(vault, tmp_path, script, timeout_s=400, max_processes=8)
+    assert time.monotonic() - started < 60  # killed at a poll, not at the script's end (about 1.2 s on a dev Mac)
     assert out.over_processes is True and out.timed_out is False and out.exit != 0
     log = next(h.exp_dir(vault).glob("run-*.log")).read_text()
     assert "over_processes: true" in log
@@ -429,8 +431,8 @@ def test_writing_past_the_total_bytes_cap_is_killed(tmp_path: Path, where: str) 
     two = f"open('{where}', 'wb').write(b'x' * 716800); open('{where}.2', 'wb').write(b'x' * 716800)"
     write = f'{h.PY} -I -c "{two}"'  # each file under the per-file limit (the cap), together over it
     started = time.monotonic()
-    out = h.run(vault, tmp_path, f"{write}; echo wrote; sleep 30", timeout_s=40, max_total_bytes=1 << 20)
-    assert time.monotonic() - started < 20
+    out = h.run(vault, tmp_path, f"{write}; echo wrote; sleep 300", timeout_s=400, max_total_bytes=1 << 20)
+    assert time.monotonic() - started < 60  # killed at a poll, not at the script's end (about 1.2 s on a dev Mac)
     assert out.over_bytes is True and out.timed_out is False and out.exit != 0, out.stderr_tail
     assert out.stdout_tail.strip() == "wrote"
     log = next(h.exp_dir(vault).glob("run-*.log")).read_text()
@@ -478,9 +480,10 @@ def test_run_stops_when_free_space_falls_below_the_floor(tmp_path: Path, monkeyp
         return HUGE if calls["n"] <= 3 else FLOOR - 1  # the launch check and two polls see room; the third doesn't
 
     monkeypatch.setattr(runner, "free_bytes", free)
-    started = time.monotonic()
     out = h.run(vault, tmp_path, "sleep 60", timeout_s=50, max_total_bytes=BUDGET, disk_free_floor_bytes=FLOOR)
-    assert time.monotonic() - started < 20
+    # Counted, not timed: the run is killed at the poll that first sees too little room, so free space is read at
+    # the launch check and three polls and never again, however slow the machine is.
+    assert calls["n"] == 4, calls
     assert out.over_disk_floor is True and out.timed_out is False and out.exit != 0
     assert out.over_bytes is False and out.over_memory is False
     log = next(h.exp_dir(vault).glob("run-*.log")).read_text()
@@ -517,6 +520,122 @@ def test_a_vanished_holder_counts_zero_toward_memory(tmp_path: Path, monkeypatch
     monkeypatch.setattr(runner, "footprint_bytes", lambda pid: None)
     out = h.run(vault, tmp_path, "sleep 2; echo done", max_memory_bytes=1)
     assert out.exit == 0 and out.over_memory is False
+
+
+def _exits_zero_after_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kill's race, made certain: the script's children die before it does, its bare ``wait`` returns 0 and it
+    exits 0 before its own SIGKILL lands, so the runner reaps a 0 where the kill's -SIGKILL would have been. A
+    status the script chose itself is left as it was."""
+    real = runner._kill_all
+
+    def kill_all(proc: subprocess.Popen[bytes], *rest: Any) -> bool:
+        clean = real(proc, *rest)
+        if proc.returncode == -signal.SIGKILL:
+            proc.returncode = 0
+        return clean
+
+    monkeypatch.setattr(runner, "_kill_all", kill_all)
+
+
+def _no_room_after_the_launch_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"n": 0}
+
+    def free(_vault: Path) -> int:
+        calls["n"] += 1
+        return HUGE if calls["n"] == 1 else FLOOR - 1  # the launch check sees room; the first poll doesn't
+
+    monkeypatch.setattr(runner, "free_bytes", free)
+
+
+# Each way the runner ends a run: the script, the limits, what forces it at the first poll, the flag it sets.
+_KILLS = [
+    pytest.param("sleep 60", {"timeout_s": 1}, None, "timed_out", id="timed_out"),
+    pytest.param("sleep 60 & sleep 60 & wait", {"max_processes": 1}, None, "over_processes", id="over_processes"),
+    pytest.param(
+        "sleep 60",
+        {},
+        lambda mp: mp.setattr(runner, "_total_bytes", lambda *_: None),  # the bytes can't be counted: over
+        "over_bytes",
+        id="over_bytes",
+    ),
+    pytest.param(
+        "sleep 60",
+        {"max_total_bytes": 1 << 20, "disk_free_floor_bytes": 10_000},
+        _no_room_after_the_launch_check,
+        "over_disk_floor",
+        id="over_disk_floor",
+    ),
+    pytest.param(
+        "sleep 60",
+        {"max_memory_bytes": 1000},
+        lambda mp: mp.setattr(runner, "footprint_bytes", lambda pid: 2000),
+        "over_memory",
+        id="over_memory",
+    ),
+    pytest.param("sleep 60", {"should_stop": lambda: "the deadline passed"}, None, "stopped", id="should_stop"),
+]
+
+
+@kernel
+@pytest.mark.parametrize(("script", "limits", "force", "flag"), _KILLS)
+def test_a_run_the_runner_killed_never_reports_exit_0(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: str,
+    limits: dict[str, Any],
+    force: Callable[[pytest.MonkeyPatch], None] | None,
+    flag: str,
+) -> None:
+    """Whatever the script returned in the kill's race, a run the runner ended reports the signal it sent."""
+    vault = h.make_vault(tmp_path)
+    _exits_zero_after_the_kill(monkeypatch)
+    if force is not None:
+        force(monkeypatch)
+    limits = dict(limits)  # the parameter's own dict outlives a retried run
+    out = h.run(vault, tmp_path, script, timeout_s=limits.pop("timeout_s", 50), **limits)
+    assert getattr(out, flag), out
+    assert out.exit == -signal.SIGKILL, out
+    assert f"exit: {-signal.SIGKILL}" in next(h.exp_dir(vault).glob("run-*.log")).read_text()
+
+
+@kernel
+def test_a_script_that_exits_on_its_own_keeps_its_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the runner's own kill overrides the status: a script that finished before any limit keeps its own."""
+    vault = h.make_vault(tmp_path)
+    _exits_zero_after_the_kill(monkeypatch)
+    out = h.run(vault, tmp_path, "echo done; exit 7")
+    assert out.exit == 7 and out.stdout_tail.strip() == "done", out.stderr_tail
+    assert not (out.timed_out or out.over_bytes or out.over_processes or out.over_disk_floor or out.over_memory)
+    assert out.stopped is None
+
+
+@kernel
+def test_a_script_that_exits_while_a_limit_trips_keeps_its_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race the other way: the script exits by itself during the poll that finds a limit passed, before the
+    kill. Nothing the runner sent ended it, so it keeps its own status. The stop lets the script go, and the
+    runner's check before the kill sees the exit it then waits for, however long the script takes."""
+    vault = h.make_vault(tmp_path)
+    go = h.exp_dir(vault) / "go"
+    tripped: list[bool] = []
+
+    def stop() -> str:
+        go.touch()  # the script exits 7 once it sees this
+        tripped.append(True)
+        return "the deadline passed"
+
+    real_poll = subprocess.Popen.poll
+
+    def poll(self: subprocess.Popen[bytes]) -> int | None:
+        if tripped and isinstance(self.args, list) and self.args[:1] == [str(backend.SANDBOX_EXEC)]:
+            return self.wait()  # the script's own exit
+        return real_poll(self)
+
+    monkeypatch.setattr(subprocess.Popen, "poll", poll)
+    out = h.run(vault, tmp_path, "while [ ! -e go ]; do sleep 0.05; done; exit 7", should_stop=stop)
+    assert tripped and out.stopped == "the deadline passed"
+    assert out.exit == 7, out
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: reads hw.memsize with sysctl, a Mac's key")
@@ -636,8 +755,8 @@ def test_open_unlinked_temp_files_count_toward_the_bytes_cap(tmp_path: Path) -> 
     folder.mkdir()
     (folder / "unlinked.py").write_text(_UNLINKED)
     started = time.monotonic()
-    out = h.run(vault, tmp_path, f"{h.PY} unlinked.py 3 716800 30", timeout_s=40, max_total_bytes=1 << 20)
-    assert time.monotonic() - started < 20
+    out = h.run(vault, tmp_path, f"{h.PY} unlinked.py 3 716800 300", timeout_s=400, max_total_bytes=1 << 20)
+    assert time.monotonic() - started < 60  # killed at a poll, not at the script's end (about 1.2 s on a dev Mac)
     assert out.over_bytes is True and out.timed_out is False and out.exit != 0, out.stderr_tail
     assert out.stdout_tail.strip() == "held 3"
     assert [p.name for p in folder.iterdir() if p.name not in ("unlinked.py",) and not p.name.startswith("run-")] == []

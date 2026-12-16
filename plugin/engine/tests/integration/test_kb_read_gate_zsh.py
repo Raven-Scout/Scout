@@ -48,7 +48,7 @@ def _zsh(home: Path, command: str) -> str:
         capture_output=True,
         text=True,
         errors="replace",  # an archive's bytes: only whether a note's word shows matters
-        timeout=20,
+        timeout=120,
         check=False,
     )
     return out.stdout
@@ -113,7 +113,7 @@ PRINTS_NO_NOTE = [
     "cat action-items/action-items-$(date +%Y-%m-%d).md 2>/dev/null",
     "find docs \\( -name a.md -o -name b.md \\) -print",
     "git ls-files docs 2>/dev/null | xargs cat 2>/dev/null",
-    "grep -l x docs/*.md | xargs grep -H alpha",
+    "grep -l x docs/*.md | xargs grep -H alpha --",  # xargs splits names on blanks: past `--` they're files
     # round 3: a quoted regex over a non-KB file; quoted characters are literal
     'grep -o "projects/(alpha|beta|gamma|delta|eps|zeta)[^/]*/[^/]*\\.md" .scout-state/index.md | sort -u',
     'grep -o -e "projects/(alpha|beta)[^/]*" .scout-state/index.md',

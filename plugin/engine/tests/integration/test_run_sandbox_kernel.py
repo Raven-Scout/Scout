@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -552,6 +551,43 @@ def test_run_files_temp_and_session_files_are_written(world: World) -> None:
     assert res.returncode == 0 and res.stdout.strip() == "ok", res.stderr
 
 
+def test_kb_read_gate_records_a_runs_script_once_inside_the_profile(world: World) -> None:
+    """kb-read-gate runs inside the run's sandbox. Its once-per-run record of a run's script used to live in the
+    owner's store, which the profile denies: every call failed with EPERM, logged to engine-errors.jsonl and
+    recorded the script again. Read back from its audit rows, it records the script once and logs no error."""
+    (world.vault / "scripts" / "mine.py").write_text("print(1)\n")
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    body = json.dumps(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "python3 scripts/mine.py"},
+            "cwd": str(world.vault),
+            "session_id": "s1",
+        }
+    )
+    code = "import io, sys; from scout.hooks import kb_read_gate as g; print(g.run(stdin=io.StringIO(sys.argv[1])))"
+    env = {**world.env, "SCOUT_DATA_DIR": str(world.vault), "SCOUT_MODE": "morning-briefing"}
+    env["SCOUT_READER"] = "autonomous"
+    for _ in range(2):
+        done = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", code, body],
+            cwd=world.vault,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0 and done.stdout.strip() == "None", done.stderr + done.stdout
+    rows = [
+        json.loads(line)
+        for log in sorted((world.vault / ".scout-logs").glob("schedule-events-*.jsonl"))
+        for line in log.read_text().splitlines()
+    ]
+    recorded = [r["payload"]["categories"] for r in rows if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert recorded == [["program_path:vault_script"]]
+    assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
+
+
 # -- the wrapper ---------------------------------------------------------------------------------------------------
 
 
@@ -1037,7 +1073,7 @@ def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_pa
     assert sorted(p.name for p in folder.iterdir()) == [path.name]
 
 
-def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) -> None:
+def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Review of #1031: a run that could read the index saw every note's links and frontmatter, private ones included,
     past the KB read gate, and a read transaction it held stalled the owner's writes ("database is locked"). Runs
     never use the index, so the profile denies every read in its folder, listing included."""
@@ -1070,12 +1106,13 @@ def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path) ->
          f'for i in $(seq 200); do /usr/bin/sqlite3 "{path}" "BEGIN; SELECT count(*) FROM notes;" 2>/dev/null; done'],
         env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
     )  # fmt: skip
+    # No wait for a busy lock: with a busy timeout of 0, SQLite reports any lock the reader held at once and the
+    # refresh falls back (None). So rows below means it never met one, shown by what happened, not by seconds (a 1.5 s
+    # bound on the call measured the runner's load as much as the lock).
+    monkeypatch.setattr(note_index, "BUSY_TIMEOUT_MS", 0)
     try:
-        start = time.monotonic()
         rows = note_index.backlinks(vault, "owner", "notes/seed.md")
-        took = time.monotonic() - start
     finally:
         out, _ = reader.communicate(timeout=120)
     assert out == ""
     assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
-    assert took < note_index.BUSY_TIMEOUT_MS / 1000

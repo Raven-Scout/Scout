@@ -1,8 +1,9 @@
 import Foundation
 
-/// What the Action Items page draws for one day's file, top to bottom.
+/// What the Action Items page's List draws for one day's file, top to bottom.
+/// The Board, its optional second view, is `ActionBoardColumn`'s.
 ///
-/// There is one view. It starts from the file's sections and moves rows so
+/// It starts from the file's sections and moves rows so
 /// that each item is on screen once, in the place that says what it needs:
 ///
 /// - **Focus** shows Scout's picks, at most `focusLimit` of them, each as the

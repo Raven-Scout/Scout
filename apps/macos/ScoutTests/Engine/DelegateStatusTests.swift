@@ -5,8 +5,8 @@ import Testing
 /// Settings ▸ Agent copies (#550): the `scoutctl delegate status --json` contract, its
 /// plain-language model, and the only commands the card runs.
 ///
-/// `delegate-status.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/delegate-status.json` (root CLAUDE.md). When it is
+/// `delegate-status.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/delegate-status.json`, bundled (root CLAUDE.md). When it is
 /// regenerated, update the pins in `decodesTheSharedFixture`.
 @Suite("Agent copies")
 @MainActor

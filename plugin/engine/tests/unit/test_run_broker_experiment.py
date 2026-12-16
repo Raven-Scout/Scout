@@ -1149,11 +1149,13 @@ def test_timeout_only_lowers(
 ) -> None:
     import time
 
-    _commit_script(vault, "slow.sh", "#!/bin/sh\nsleep 30\n")
+    _commit_script(vault, "slow.sh", "#!/bin/sh\nsleep 300\n")
     env = _owner_env(vault, tmp_path)
     started = time.monotonic()
     code = broker.client_experiment(SLUG, EID, ["./slow.sh"], env=env, timeout_s=5)
-    assert time.monotonic() - started < 30
+    # Stopped at its own 5 s, not at the script's 300 s end nor the owner's 1800 s: about 5.5 s on a dev Mac, and
+    # the bound is ten times that, for a loaded runner.
+    assert time.monotonic() - started < 60
     assert code != 0 and capsys.readouterr().err.rstrip("\n").splitlines()[-1] == f"experiment ran: exit {code}"
     log = next(paths.experiment_dir(_note(vault)).glob("run-*.log")).read_text(encoding="utf-8")
     assert "timed_out: true" in log

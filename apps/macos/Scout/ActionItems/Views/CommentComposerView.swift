@@ -23,6 +23,8 @@ struct CommentComposerView: View {
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
     @Environment(\.cardClickFocus) private var clickFocus
+    /// Only Send is off: typing goes on.
+    @Environment(\.actionItemsSaving) private var saving
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
@@ -37,21 +39,24 @@ struct CommentComposerView: View {
         _state = State(initialValue: CommentDraftState.restored(drafts.text(for: key)))
     }
 
-    static func draftKey(_ task: ActionTask, _ displayedDate: Date) -> CommentDraftKey {
-        CommentDraftKey(task: CommentDraftTaskKey(task: task, displayedDate: displayedDate), target: .new)
+    static func draftKey(_ task: ActionTask, _ displayedDate: Date) -> CommentDraftID {
+        CommentDraftID(task: CommentDraftTaskKey(task: task, displayedDate: displayedDate), target: .new)
     }
 
-    private var draftKey: CommentDraftKey { Self.draftKey(task, displayedDate) }
+    private var draftKey: CommentDraftID { Self.draftKey(task, displayedDate) }
 
     private var expanded: Bool { state.expanded }
 
     var body: some View {
         if expanded {
             expandedEditor
+                .keepsDraft(draftKey, in: drafts)
                 .onChange(of: state.text) { _, text in drafts.update(text, for: draftKey, task: task) }
                 // A Send begun before the card collapsed landed: close as
                 // its own composer would have.
-                .onChange(of: sending.landed) { state.finishSubmit(succeeded: true) }
+                .onChange(of: sending.landed) { before, landed in
+                    if landed > before { state.finishSubmit(succeeded: true) }
+                }
         } else {
             EditorialActionButton("Add comment", systemImage: "text.bubble") {
                 // The editor takes the keys, not the list the click is on.
@@ -84,9 +89,10 @@ struct CommentComposerView: View {
                     "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
-                    .disabled(!state.canSubmit || sending.inFlight)
+                    .disabled(!state.canSubmit || sending.inFlight || saving)
             }
         }
+        .preference(key: CommentDraftKey.self, value: state.holdsText)
     }
 
     private func cancel() {
@@ -105,7 +111,7 @@ struct CommentComposerView: View {
     }
 
     /// Cancel: the editor closes and the kept draft goes.
-    static func cancel(_ state: inout CommentDraftState, drafts: CommentDraftStore, key: CommentDraftKey) {
+    static func cancel(_ state: inout CommentDraftState, drafts: CommentDraftStore, key: CommentDraftID) {
         state.cancel()
         drafts.discard(key)
     }
@@ -113,9 +119,9 @@ struct CommentComposerView: View {
     /// Send: writes `text` and, once it lands, drops the kept draft. A failed
     /// write keeps it, to retry or copy. While one is on its way a second is
     /// refused (`CommentDraftStore.send`).
-    static func send(_ text: String, drafts: CommentDraftStore, key: CommentDraftKey,
-                     onSubmit: (String) async -> Bool) async -> Bool {
-        await drafts.send(text, for: key, through: onSubmit)
+    static func send(_ text: String, drafts: CommentDraftStore, key: CommentDraftID,
+                     onSubmit: @MainActor (String) async -> Bool) async -> Bool {
+        await drafts.send(for: key) { await onSubmit(text) }
     }
 }
 
@@ -140,6 +146,11 @@ struct CommentDraftState: Equatable {
 
     var canSubmit: Bool {
         !submitting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Something typed that isn't saved yet, also while it is being sent.
+    var holdsText: Bool {
+        expanded && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Marks the draft as sending and returns the text to write, or nil when
@@ -188,6 +199,16 @@ struct CommentTextEditor: View {
 /// reads it so ⌘↵ goes to that editor's Send or Save, not to Done on the
 /// keyboard-current card: two buttons bound to one key would fire either.
 struct CommentEditorFocusedKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+/// True while a comment editor on the page holds text that isn't saved,
+/// focused or not. The Board's details panel reads it so Esc doesn't drop the
+/// text once the focus has moved elsewhere in the panel.
+struct CommentDraftKey: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()

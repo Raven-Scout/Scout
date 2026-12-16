@@ -133,7 +133,7 @@ def world(tmp_path: Path, broker_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
         yield w
     finally:
         proc.terminate()
-        proc.wait(timeout=30)
+        proc.wait(timeout=60)
 
 
 # -- in-session git ------------------------------------------------------------------------------------------------

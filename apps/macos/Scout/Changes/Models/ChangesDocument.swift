@@ -54,9 +54,9 @@ nonisolated struct ChangesLossy<T: Decodable & Sendable>: Decodable, Sendable {
 /// `scoutctl changes --json` (engine `scout/changes`): the change history, each
 /// change with its test verdict, plus the owner's pending approvals.
 ///
-/// A contract: `ScoutTests/Fixtures/changes.json` is a byte copy of the engine's
-/// `plugin/engine/tests/fixtures/contract/changes.json` (`contract.yml` compares
-/// them). Unknown keys are ignored and enum-like values stay `String`. A bad row
+/// A contract: the tests decode the engine's generated
+/// `plugin/engine/tests/fixtures/contract/changes.json`. Unknown keys are ignored
+/// and enum-like values stay `String`. A bad row
 /// costs that row only and is counted in `skippedRows`.
 nonisolated struct ChangesDocument: Equatable, Sendable, Decodable {
     static let supportedSchemaVersion = 1

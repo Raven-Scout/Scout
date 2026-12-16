@@ -166,6 +166,11 @@ CASE_RULES = (
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)",
     # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
     _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
+    # a search or pager that hands what it reads to another program: man, less, more, a grep's --filter and kin,
+    # and the variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
+    _W + r"(man|less|more)([^A-Za-z0-9_.-]|$)",
+    _W + r"[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))",
+    r"(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)",
     # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
     _W + r"security([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
@@ -1863,6 +1868,15 @@ def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) ->
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_file_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every search or pager call the gate must refuse for handing files to another program
+    (test_kb_read_gate_file_runners), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_file_runners import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_zsh_repeat_loop_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every zsh `repeat N` loop that feeds a shell the gate must refuse (test_kb_read_gate_zsh_repeat)."""
     from tests.unit.test_kb_read_gate_zsh_repeat import MUST_DENY
@@ -1874,6 +1888,15 @@ def test_every_zsh_repeat_loop_form_reaches_python_in_a_run(world: World, shell:
 def test_every_glued_brace_group_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every zsh brace group written without blanks the gate must refuse (test_kb_read_gate_zsh_glued_groups)."""
     from tests.unit.test_kb_read_gate_zsh_glued_groups import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_procsub_fed_compound_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every compound command fed a process substitution that the gate must refuse
+    (test_kb_read_gate_procsub_compound_feeds), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_procsub_compound_feeds import MUST_DENY
 
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
 

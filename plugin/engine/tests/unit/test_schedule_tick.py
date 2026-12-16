@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -841,6 +841,127 @@ def test_run_now_failing_after_the_slot_ran_does_not_fire_it_again(tmp_path, mon
     for minutes in (67, 72, 120):
         fired = _tick_at(tmp_path, t0 + timedelta(minutes=minutes))
         assert [p.get("attempt") for p in fired if not p.get("manual")] == [None], minutes
+
+
+def _tick_with_events_at(tmp_path: Path, now: datetime) -> list[dict]:
+    """``_tick_at``, with the tick's ``spawn`` event stamped at ``now`` too (run_steps reads the real clock)."""
+    with patch("scout.run_steps.now_ms", return_value=int(now.timestamp() * 1000)):
+        return _tick_at(tmp_path, now)
+
+
+def _killed_in_lock_wait(tmp_path: Path, run_id: str, at: datetime) -> None:
+    """The events a runner writes before it is killed while it waits for the session lock (no ledger row)."""
+    ts = at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    with (tmp_path / ".scout-logs" / "run-events.jsonl").open("a", encoding="utf-8") as f:
+        for step in ("run", "lock"):
+            f.write(json.dumps({"ts": ts, "event": "start", "step": step, "run_id": run_id, "pid": 4242}) + "\n")
+
+
+def test_a_fire_whose_runner_was_killed_before_its_session_fires_again(tmp_path, monkeypatch):
+    """#919: a runner killed while it waited for the lock leaves no ledger row. Its events show it never reached
+    its session, so the slot fires again; a run killed every time is started three times at most."""
+    from scout.scripts.schedule_tick import explain
+
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW  # 08:05
+    fired = _tick_with_events_at(tmp_path, t0)
+    assert [p.get("attempt") for p in fired] == [None]
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    with patch("scout.scripts.schedule_tick._now", return_value=t0 + timedelta(minutes=5)):
+        waiting = explain()
+    assert (
+        "its run stopped in its lock step at 08:05, before a session, and left no row; offered again from 08:15"
+        in waiting
+    )
+    assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=5))) == 1
+    fired = _tick_with_events_at(tmp_path, t0 + timedelta(minutes=20))
+    assert [p.get("attempt") for p in fired] == [None, 2]
+    _killed_in_lock_wait(tmp_path, fired[-1]["run_id"], t0 + timedelta(minutes=20, seconds=5))
+    fired = _tick_with_events_at(tmp_path, t0 + timedelta(minutes=35))
+    assert [p.get("attempt") for p in fired] == [None, 2, 3]
+    _killed_in_lock_wait(tmp_path, fired[-1]["run_id"], t0 + timedelta(minutes=35, seconds=5))
+    for minutes in (50, 65, 120):
+        assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 3
+
+
+def test_a_fire_whose_runner_reached_its_session_never_fires_again(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    ts = (t0 + timedelta(minutes=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    session = {"ts": ts, "event": "start", "step": "session", "run_id": fired[0]["run_id"], "pid": 4242}
+    with (tmp_path / ".scout-logs" / "run-events.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(session) + "\n")
+    for minutes in (20, 60, 180):
+        assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 1
+
+
+def test_a_killed_run_and_the_runs_after_it_share_the_cap(tmp_path, monkeypatch):
+    """Review of #1075: killed, then skipped_lock twice. The rows alone counted two runs and started a fourth."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    fired = _tick_with_events_at(tmp_path, t0 + timedelta(minutes=20))
+    assert [p.get("attempt") for p in fired] == [None, 2]
+    _record_outcome(tmp_path, t0 + timedelta(minutes=21), "skipped_lock", "", run_id=fired[-1]["run_id"])
+    fired = _tick_with_events_at(tmp_path, t0 + timedelta(minutes=35))
+    assert [p.get("attempt") for p in fired] == [None, 2, 3]
+    _record_outcome(tmp_path, t0 + timedelta(minutes=36), "skipped_lock", "", run_id=fired[-1]["run_id"])
+    for minutes in (50, 65, 120):
+        assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 3
+
+
+def test_a_reoffer_the_tick_could_not_record_is_not_offered_again(tmp_path, monkeypatch):
+    """The re-offer's runner started, then recording its fire failed: the next ticks leave the slot alone (its
+    latest spawn is not the fire the index holds) instead of starting it on every tick until the window closes."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    with (
+        patch("scout.scripts.schedule_tick._record_fire", side_effect=OSError("disk full")),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        _tick_with_events_at(tmp_path, t0 + timedelta(minutes=20))
+
+    def spawns() -> list[str]:
+        rows = map(json.loads, (tmp_path / ".scout-logs" / "run-events.jsonl").read_text().splitlines())
+        return [r["run_id"] for r in rows if r["step"] == "spawn" and r["event"] == "start"]
+
+    assert len(spawns()) == 2
+    _killed_in_lock_wait(tmp_path, spawns()[-1], t0 + timedelta(minutes=20, seconds=5))
+    for minutes in (35, 50, 120):
+        assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 1
+    assert len(spawns()) == 2
+
+
+def test_a_reoffer_whose_spawn_cannot_be_written_is_not_started(tmp_path, monkeypatch):
+    """Review of #1075: on a full disk the spawn event and the fire's record are both lost, so nothing would say
+    the re-offer ran and it would start on every tick. It starts only once its spawn is written."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
+    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+    t0 = _FROZEN_NOW
+    fired = _tick_with_events_at(tmp_path, t0)
+    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
+    for minutes in (20, 25, 30):
+        with (
+            patch("scout.scripts.schedule_tick._now", return_value=t0 + timedelta(minutes=minutes)),
+            patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+            patch("scout.scripts.schedule_tick.subprocess.Popen") as popen,
+            patch("scout.run_steps.record", return_value=False),
+        ):
+            tick_run()
+        popen.assert_not_called()
+    failed = _events(tmp_path, "slot.fire_failed")
+    assert len(failed) == 3 and all("UnrecordedSpawn" in p["error"] for p in failed)
+    # The log can be written again: the re-offer starts, once.
+    assert [p.get("attempt") for p in _tick_with_events_at(tmp_path, t0 + timedelta(minutes=35))] == [None, 2]
 
 
 _EVERY_DAY = "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
