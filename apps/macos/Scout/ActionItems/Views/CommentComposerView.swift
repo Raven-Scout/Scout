@@ -53,9 +53,9 @@ struct CommentComposerView: View {
                 .keepsDraft(draftKey, in: drafts)
                 .onChange(of: state.text) { _, text in drafts.update(text, for: draftKey, task: task) }
                 // A Send begun before the card collapsed landed: close as
-                // its own composer would have.
+                // its own composer would have. Text typed since stays.
                 .onChange(of: sending.landed) { before, landed in
-                    if landed > before { state.finishSubmit(succeeded: true) }
+                    if landed > before, state.text == sending.sent { state.finishSubmit(succeeded: true) }
                 }
         } else {
             EditorialActionButton("Add comment", systemImage: "text.bubble") {
@@ -103,10 +103,11 @@ struct CommentComposerView: View {
         guard !sending.inFlight, let text = state.beginSubmit() else { return }
         // Captured, so a write that lands after the card collapsed still
         // clears the kept draft: this view's state is gone by then.
-        let drafts = drafts, key = draftKey, onSubmit = onSubmit
+        let drafts = drafts, key = draftKey, onSubmit = onSubmit, sent = state.text
         Task { @MainActor in
             let landed = await Self.send(text, drafts: drafts, key: key, onSubmit: onSubmit)
-            state.finishSubmit(succeeded: landed)
+            // Other text by now was not sent: it stays, in an open box.
+            state.finishSubmit(succeeded: landed && state.text == sent)
         }
     }
 

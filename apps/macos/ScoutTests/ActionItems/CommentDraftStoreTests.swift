@@ -215,7 +215,7 @@ struct CommentDraftStoreTests {
         #expect(store.unsavedTaskNames.isEmpty)
     }
 
-    @Test("an open editor whose box can't be opened again keeps its draft while on screen only, and the quit prompt never names it",
+    @Test("an open editor whose box can't be opened again keeps its draft while on screen only: the quit prompt names it, the Draft tag doesn't show",
           arguments: ["left the file", "finished without a tag", "became a sub-task"])
     func strandedDraftLastsWhileOnScreen(how: String) {
         let store = CommentDraftStore()
@@ -231,11 +231,14 @@ struct CommentDraftStoreTests {
         }
         store.reconcile(day: Self.day, sections: [Self.section(left)])
         #expect(store.text(for: key) == "typed", "the box on screen was emptied")
-        #expect(store.unsavedTaskNames.isEmpty)
-        // Typing on, also after clearing the box, doesn't bring the name back.
+        // Keep Editing goes back to the open box.
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+        #expect(!store.mark(for: key.task).isDrafted)
+        // Typing on, also after clearing the box, doesn't bring the tag back.
         store.update("", for: key, task: open)
-        store.update("typed again", for: key, task: open)
         #expect(store.unsavedTaskNames.isEmpty)
+        store.update("typed again", for: key, task: open)
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
         #expect(!store.mark(for: key.task).isDrafted)
 
         store.editorClosed(key)
@@ -286,6 +289,145 @@ struct CommentDraftStoreTests {
         #expect(store.text(for: Self.key(after)) == "typed")
         #expect(store.text(for: Self.key(before)) == nil)
         #expect(store.unsavedTaskNames == ["Reply to Priya"])
+    }
+
+    // MARK: An untagged task gets its tag
+
+    @Test("a closed card's drafts follow its task when a run gives it a tag")
+    func closedCardsDraftsFollowANewTag() {
+        let store = CommentDraftStore()
+        let before = Self.task("Reply to Priya", comments: ["x"])
+        let after = Self.task("Reply to Priya", tag: "TAG1", comments: ["x"])
+        store.reconcile(day: Self.day, sections: [Self.section([before])])
+        store.update("typed", for: Self.key(before), task: before)
+        store.update("x, reworded", for: Self.key(before, Self.edit("x")), task: before)
+        let dropped = store.reconcile(day: Self.day, sections: [Self.section([after, Self.task("Another one", tag: "TAG2")])])
+        #expect(dropped.isEmpty)
+        #expect(store.text(for: Self.key(after)) == "typed")
+        #expect(store.text(for: Self.key(after, Self.edit("x"))) == "x, reworded")
+        #expect(store.mark(for: Self.key(after).task).isDrafted)
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+        // Nothing is left under the old key.
+        #expect(store.text(for: Self.key(before)) == nil)
+        #expect(!store.hasDraft(Self.key(before).task))
+
+        // The usual rules go on from there.
+        store.reconcile(day: Self.day, sections: [Self.section([
+            Self.task("Reply to Priya", tag: "TAG1", done: true, comments: ["x"])])])
+        #expect(store.unsavedTaskNames.isEmpty)
+    }
+
+    @Test("tagged and finished, archived, or without the edited comment, in one write: the draft goes as it would have",
+          arguments: ["finished", "archived", "comment gone"])
+    func taggedAndGoneInOneWrite(how: String) {
+        let store = CommentDraftStore()
+        let before = Self.task("Reply to Priya", comments: ["x"])
+        let edit = Self.key(before, Self.edit("x"))
+        store.update("x, reworded", for: edit, task: before)
+        let tagged = Self.task("Reply to Priya", tag: "TAG1", done: how == "finished",
+                               comments: how == "comment gone" ? [] : ["x"])
+        let after = how == "archived" ? Self.section([], archived: [tagged]) : Self.section([tagged])
+        #expect(store.reconcile(day: Self.day, sections: [after]).count == 1)
+        #expect(store.unsavedTaskNames.isEmpty)
+        #expect(!store.mark(for: Self.key(tagged).task).isDrafted)
+    }
+
+    @Test("a new tag on one of several with the subject: the draft goes to the one just tagged, never to one tagged before")
+    func aTaggedNamesakeIsNotMistakenForTheTask() {
+        let store = CommentDraftStore()
+        let untagged = Self.task("Follow up")
+        let namesake = Self.task("Follow up", tag: "TAG1")
+        store.reconcile(day: Self.day, sections: [Self.section([namesake, untagged])])
+        store.update("typed", for: Self.key(untagged), task: untagged)
+        let tagged = Self.task("Follow up", tag: "TAG2")
+        store.reconcile(day: Self.day, sections: [Self.section([namesake, tagged])])
+        #expect(store.text(for: Self.key(tagged)) == "typed")
+        #expect(store.text(for: Self.key(namesake)) == nil)
+
+        // And when the untagged one leaves the file, its draft goes with it.
+        let other = CommentDraftStore()
+        other.reconcile(day: Self.day, sections: [Self.section([namesake, untagged])])
+        other.update("typed", for: Self.key(untagged), task: untagged)
+        other.reconcile(day: Self.day, sections: [Self.section([namesake])])
+        #expect(other.text(for: Self.key(namesake)) == nil, "the draft turned up on another item")
+        #expect(other.unsavedTaskNames.isEmpty)
+    }
+
+    @Test("two namesakes tagged in one write: nothing says which the draft was for, so it is on neither")
+    func twoNewTagsAreNotGuessedBetween() {
+        let store = CommentDraftStore()
+        let before = Self.task("Follow up")
+        store.update("typed", for: Self.key(before), task: before)
+        let after = [Self.task("Follow up", tag: "TAG1"), Self.task("Follow up", tag: "TAG2")]
+        store.reconcile(day: Self.day, sections: [Self.section(after)])
+        #expect(after.allSatisfy { store.text(for: Self.key($0)) == nil })
+    }
+
+    @Test("tagged and finished under an open editor: the draft stays, also when the card is built anew instead of redrawn",
+          arguments: [true, false])
+    func taggedUnderAnOpenEditor(redrawn: Bool) {
+        let store = CommentDraftStore()
+        let before = Self.task("Reply to Priya")
+        let after = Self.task("Reply to Priya", tag: "TAG1", done: true)
+        store.editorOpened(Self.key(before))
+        store.update("typed", for: Self.key(before), task: before)
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        if redrawn {
+            store.editorMoved(from: Self.key(before), to: Self.key(after))
+            store.editorClosed(Self.key(after))
+        } else {
+            store.editorClosed(Self.key(before))
+        }
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        #expect(store.text(for: Self.key(after)) == "typed")
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+    }
+
+    @Test("tagged under an open edit whose comment is gone too: kept on screen only")
+    func taggedUnderAStrandedEdit() {
+        let store = CommentDraftStore()
+        let before = Self.task("Reply to Priya", comments: ["x"])
+        let after = Self.task("Reply to Priya", tag: "TAG1")
+        let old = Self.key(before, Self.edit("x")), new = Self.key(after, Self.edit("x"))
+        store.editorOpened(old)
+        store.update("x, reworded", for: old, task: before)
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        store.editorMoved(from: old, to: new)
+        #expect(store.text(for: new) == "x, reworded")
+        #expect(store.unsavedTaskNames == ["Reply to Priya"])
+        #expect(!store.mark(for: new.task).isDrafted)
+        store.editorClosed(new)
+        #expect(store.unsavedTaskNames.isEmpty)
+    }
+
+    @Test("a write under way when its task gets a tag: not offered again meanwhile, and the moved draft goes once it lands",
+          arguments: [true, false], [false, true])
+    func taggedDuringASend(lands: Bool, edit: Bool) async {
+        let store = CommentDraftStore()
+        let before = Self.task("Reply to Priya", comments: ["x"])
+        let after = Self.task("Reply to Priya", tag: "TAG1", comments: ["x"])
+        let target = edit ? Self.edit("x") : .new
+        let old = Self.key(before, target), new = Self.key(after, target)
+        store.update("Ping Sam", for: old, task: before)
+        let write = HeldWrite()
+        let first = Task { @MainActor in await store.send(for: old) { _ = await write.run(); return lands } }
+        while !write.isHeld { await Task.yield() }
+
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+        #expect(store.text(for: new) == "Ping Sam")
+        let state = store.sendState(for: new)
+        #expect(state.inFlight, "Send is offered a second time")
+        #expect(await store.send(for: new) { true } == false)
+        // Another run's write meanwhile.
+        store.reconcile(day: Self.day, sections: [Self.section([after])])
+
+        write.release()
+        #expect(await first.value == lands)
+        #expect(!state.inFlight)
+        #expect(state.landed == (lands ? 1 : 0))
+        #expect(store.text(for: new) == (lands ? nil : "Ping Sam"))
+        #expect(store.mark(for: new.task).isDrafted == !lands)
+        #expect(store.unsavedTaskNames == (lands ? [] : ["Reply to Priya"]))
     }
 
     @Test("an open task keeps its draft through a reparse; another day's drafts are left alone")
@@ -365,9 +507,10 @@ struct CommentDraftStoreTests {
             store.reconcile(day: Self.day, sections: [section])
             #expect(store.text(for: edit) == (onScreen ? "ok then" : nil))
             #expect(!mark.isDrafted)
-            #expect(store.unsavedTaskNames.isEmpty)
+            #expect(store.unsavedTaskNames == (onScreen ? ["Reply to Priya"] : []))
             if onScreen { store.editorClosed(edit) }
             #expect(store.text(for: edit) == nil)
+            #expect(store.unsavedTaskNames.isEmpty)
         }
     }
 
@@ -405,6 +548,24 @@ struct CommentDraftStoreTests {
         #expect(!state.inFlight)
         #expect(state.landed == 1)
         #expect(store.text(for: key) == nil)
+    }
+
+    @Test("a new comment typed while one is on its way is kept when that one lands")
+    func textTypedDuringASendIsKept() async {
+        let store = CommentDraftStore()
+        let task = Self.task("A", tag: "TAG1")
+        let key = Self.key(task)
+        store.update("Ping Sam", for: key, task: task)
+        let write = HeldWrite()
+        let first = Task { @MainActor in
+            await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in await write.run() }
+        }
+        while !write.isHeld { await Task.yield() }
+        store.discard(key)
+        store.update("And Alex", for: key, task: task)
+        write.release()
+        #expect(await first.value)
+        #expect(store.text(for: key) == "And Alex")
     }
 
     @Test("marks are pruned: only this file's cards and kept drafts hold one")

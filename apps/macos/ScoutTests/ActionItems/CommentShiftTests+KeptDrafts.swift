@@ -167,10 +167,12 @@ extension CommentShiftTests {
             try await settle()
             #expect(texts(in: window) == [typed], "the typed text is gone")
             #expect(!WindowEvents.commit(in: window), "Save is still on")
-            #expect(fixture.drafts.unsavedTaskNames.isEmpty)
+            // Keep Editing goes back to the box, where the text can be copied.
+            #expect(fixture.drafts.unsavedTaskNames == ["Draft the demo outline"])
 
             try await toggleCard(of: fixture)
             #expect(boxes(in: window).isEmpty)
+            #expect(try await WindowEvents.wait { fixture.drafts.unsavedTaskNames.isEmpty })
             try await toggleCard(of: fixture)
             #expect(boxes(in: window).isEmpty, "an edit of nothing opened again")
             #expect(await fixture.runner.calls.isEmpty)
@@ -211,6 +213,56 @@ extension CommentShiftTests {
                     "the saved comment's editor stayed open: \(fixture.writes)")
             #expect(await fixture.runner.calls.count == 1)
             #expect(fixture.drafts.unsavedTaskNames.isEmpty)
+        }
+    }
+
+    @Test("a comment kept on a closed card whose item then gets its tag is there when the card opens, and is sent")
+    func taggedWhileClosed() async throws {
+        try await KeyWindowGate.run {
+            let fixture = try await Fixture(tag: nil, comments: ["alex: first"])
+            _ = try begin("Ping", on: fixture)
+            let window = try await open(fixture)
+            defer { window.close() }
+            try await type(" Sam", in: window)
+            try await toggleCard(of: fixture)
+            try #require(boxes(in: window).isEmpty, "the card didn't close")
+
+            try fixture.rewrite(["alex: first"], newTag: "QZX7")
+            await fixture.docs.reparseCurrent()
+            try #require(fixture.task?.shortPrefix == "QZX7")
+            #expect(fixture.drafts.unsavedTaskNames == ["Draft the demo outline"])
+            try await toggleCard(of: fixture)
+            #expect(texts(in: window) == ["Ping Sam"])
+
+            try await type("!", in: window)
+            try await save(in: window)
+            try await wait(forCall: 1, of: fixture)
+            let call = try #require(await fixture.runner.calls.first, "Send sent nothing: \(fixture.writes)")
+            #expect(call.arguments.contains("Ping Sam!") && call.arguments.contains("QZX7"), "\(call.arguments)")
+            #expect(try await WindowEvents.wait { self.boxes(in: window).isEmpty })
+            #expect(fixture.drafts.unsavedTaskNames.isEmpty)
+        }
+    }
+
+    @Test("typing on while a comment is being sent: the box stays open with the text when the comment lands")
+    func typingOnDuringASend() async throws {
+        try await KeyWindowGate.run {
+            let git = SlowGit()
+            defer { git.finish() }
+            let fixture = try await Fixture(tag: "QZX7", comments: ["alex: first"], git: git)
+            _ = try begin("Ping", on: fixture)
+            let window = try await open(fixture)
+            defer { window.close() }
+            try await type(" Sam", in: window)
+            try await save(in: window)
+            try #require(try await WindowEvents.wait { git.hasStarted }, "nothing was committed: \(fixture.writes)")
+            try await type(" and Alex", in: window)
+
+            git.finish()
+            try #require(try await WindowEvents.wait(upTo: 20_000) { fixture.writes.last?.hasSuffix("done") == true })
+            try await settle()
+            #expect(texts(in: window) == ["Ping Sam and Alex"])
+            #expect(fixture.drafts.unsavedTaskNames == ["Draft the demo outline"])
         }
     }
 

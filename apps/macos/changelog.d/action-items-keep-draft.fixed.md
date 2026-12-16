@@ -5,8 +5,9 @@
   holding one shows a small "Draft" tag. A kept draft goes when you Cancel it, when it is sent or saved, or when
   the action item is completed or archived with its comment box closed. With the box open the text stays, and
   is there again when you open the item, unless there is nothing left to open: the item left the file, or the
-  comment you were editing is gone. Then it stays until the box closes. A comment begun in the List is in the
-  Board's details panel too. Reopening a card mid-Send doesn't offer Send a second time. A draft is never
+  comment you were editing is gone. Then it stays until the box closes. An item that gets its `[#TAG]` takes
+  its drafts along. A comment begun in the List is in the Board's details panel too, and what you type while a
+  comment is being sent stays in the box. Reopening a card mid-Send doesn't offer Send a second time. A draft is never
   written to the vault, and quitting Scout asks first while one remains.
 - **Action Items: collapsing a card no longer leaves a Tab stop without a ring.** When the comment editor had
   the keys, closing its card took the editor away, and the list only took the keys back once it noticed, a

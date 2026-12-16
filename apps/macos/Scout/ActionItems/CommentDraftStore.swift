@@ -21,13 +21,23 @@ nonisolated struct CommentDraftTaskKey: Hashable, Sendable {
         self.task = Self.identity(of: task)
     }
 
+    fileprivate init(day: String, identity: String) {
+        self.day = day
+        task = identity
+    }
+
     init(task: ActionTask, displayedDate: Date) {
         self.init(day: ActionItemsDay.stem(for: displayedDate), task: task)
     }
 
     static func identity(of task: ActionTask) -> String {
         if let tag = task.shortPrefix { return "#" + tag }
-        return "subject:" + task.matchableSubject
+        return untaggedIdentity(of: task)
+    }
+
+    /// What `task` is known as without its tag, or was before it got one.
+    static func untaggedIdentity(of task: ActionTask) -> String {
+        "subject:" + task.matchableSubject
     }
 }
 
@@ -67,6 +77,8 @@ final class CommentSendState {
     fileprivate(set) var inFlight = false
     /// Counts the writes that landed, for an editor to close on.
     fileprivate(set) var landed = 0
+    /// The draft as it was when the write began.
+    fileprivate(set) var sent: String?
 }
 
 /// Unsent Action Items comments, new and edited, kept for the app's lifetime
@@ -77,7 +89,8 @@ final class CommentSendState {
 ///
 /// A draft goes when
 /// - the owner cancels it (Cancel in the composer or the comment editor),
-/// - it lands (Send or Save, once the write succeeds; a failed write keeps it),
+/// - it lands (Send or Save, once the write succeeds; a failed write keeps it,
+///   and so does a new comment's text that changed since Send),
 /// - its editor is emptied, or an edit is put back to the comment's text,
 /// - its task is completed or archived while no editor for it is on screen,
 /// - its box can't be opened again and is not on screen: the task left the
@@ -89,8 +102,11 @@ final class CommentSendState {
 /// - finished or archived under it, the draft stays for as long as the box can
 ///   be opened again, from the task's card or the Board's details panel;
 /// - when the box can't be opened again, the draft lasts until the editor
-///   closes. The quit prompt and the Draft marker leave it out from the start:
-///   there would be nothing to go back to.
+///   closes. The quit prompt names it, since the open box is still there to
+///   copy from; the Draft marker, which points to a box to open, leaves it out.
+///
+/// A task that gets its `[#TAG]` takes its drafts along, with its card open or
+/// closed (`keyAfterTagging`).
 ///
 /// `reconcile` applies the rules about the file each time a day's file parses.
 ///
@@ -114,6 +130,37 @@ final class CommentDraftStore {
         /// The card was in an archive region when last looked at, so finding
         /// it there isn't an archiving.
         var wasArchived: Bool
+        /// The tagged tasks with this task's subject when last looked at: one
+        /// of those is another task, not this one with a new tag.
+        var namesakes: Set<String>
+    }
+
+    /// A day's file as last parsed, its tasks by `CommentDraftTaskKey.task`.
+    private struct ParsedDay {
+        let day: String
+        let live: [String: [ActionTask]]
+        let parked: [String: [ActionTask]]
+        /// The tagged tasks, by what they would be known as without the tag.
+        let tagged: [String: Set<String>]
+
+        init(day: String, sections: [ActionSection]) {
+            self.day = day
+            let shown = sections.flatMap(\.tasks), archived = sections.flatMap(\.collapsed).flatMap(\.tasks)
+            // Two untagged tasks can share a subject, so an identity can have
+            // more than one task.
+            live = Dictionary(grouping: shown, by: CommentDraftTaskKey.identity(of:))
+            parked = Dictionary(grouping: archived, by: CommentDraftTaskKey.identity(of:))
+            tagged = Dictionary(grouping: (shown + archived).filter { $0.shortPrefix != nil },
+                                by: CommentDraftTaskKey.untaggedIdentity(of:))
+                .mapValues { Set($0.map(CommentDraftTaskKey.identity(of:))) }
+        }
+
+        func tasks(_ identity: String) -> [ActionTask] { live[identity, default: []] + parked[identity, default: []] }
+        /// The task sits only in an archive region, or nowhere.
+        func isArchived(_ identity: String) -> Bool { live[identity] == nil }
+        func canOpen(_ key: CommentDraftID) -> Bool {
+            tasks(key.task.task).contains { CommentDraftStore.offers(key.target, on: $0) }
+        }
     }
 
     private var entries: [CommentDraftID: Entry] = [:]
@@ -123,9 +170,8 @@ final class CommentDraftStore {
     private var onScreen: [CommentDraftID: Int] = [:]
     /// Those on screen whose box can't be opened again once it closes.
     private var stranded: Set<CommentDraftID> = []
-    /// The tasks of the day parsed last that sit only in an archive region,
-    /// by identity: where a draft begun now was typed.
-    private var archivedOnly: (day: String, tasks: Set<String>)?
+    /// The day parsed last: where a draft begun now was typed.
+    private var parsed: ParsedDay?
 
     func text(for key: CommentDraftID) -> String? { entries[key]?.text }
 
@@ -139,14 +185,20 @@ final class CommentDraftStore {
             let old = entries[key]
             entries[key] = Entry(text: text, label: task.plainSubject,
                                  wasDone: old?.wasDone ?? task.done,
-                                 wasArchived: old?.wasArchived ?? isArchived(key.task))
+                                 wasArchived: old?.wasArchived ?? isArchived(key.task),
+                                 namesakes: old?.namesakes ?? file(of: key.task)?.tagged[key.task.task] ?? [])
         }
         syncMark(key.task)
     }
 
+    /// The file `task` is in, when it is the one parsed last.
+    private func file(of task: CommentDraftTaskKey) -> ParsedDay? {
+        parsed.flatMap { $0.day == task.day ? $0 : nil }
+    }
+
     private func isArchived(_ task: CommentDraftTaskKey) -> Bool {
-        guard let archivedOnly, archivedOnly.day == task.day else { return false }
-        return archivedOnly.tasks.contains(task.task)
+        guard let file = file(of: task), file.parked[task.task] != nil else { return false }
+        return file.isArchived(task.task)
     }
 
     // MARK: Editors on screen
@@ -169,12 +221,21 @@ final class CommentDraftStore {
     }
 
     /// The open editor's task goes by another key now: a run gave it a
-    /// `[#TAG]`, say. Its draft goes along.
+    /// `[#TAG]`, say. Its draft goes along, unless `reconcile` moved it.
     func editorMoved(from old: CommentDraftID, to new: CommentDraftID) {
         guard old != new else { return }
         editorOpened(new)
-        if let entry = entries.removeValue(forKey: old), entries[new] == nil { entries[new] = entry }
+        moveDraft(from: old, to: new)
+        if let file = file(of: new.task), !file.canOpen(new) { stranded.insert(new) }
         editorClosed(old)
+        syncMark(new.task)
+    }
+
+    /// Puts the draft under `new`, with the write it may be in: an editor on
+    /// `new` sees that write, and `send` finds the draft when it lands.
+    private func moveDraft(from old: CommentDraftID, to new: CommentDraftID) {
+        if let entry = entries.removeValue(forKey: old) { entries[new] = entry }
+        if let state = sends[old], state.inFlight { sends[new] = state }
         syncMark(old.task)
         syncMark(new.task)
     }
@@ -193,16 +254,22 @@ final class CommentDraftStore {
     /// draft once it lands. Returns whether it landed (false, too, when one was
     /// already going).
     ///
+    /// The draft is dropped wherever it is by then: its task may have got a tag
+    /// meanwhile. A new comment whose text has changed since stays: it was not
+    /// sent. (An edit's editor closes when its Save lands, so its draft goes.)
+    ///
     /// `write` takes no arguments, like `CommentListView.Write`: built with
     /// Xcode 26.3, an async handler given the index received 0 (#1084).
     func send(for key: CommentDraftID, through write: @MainActor () async -> Bool) async -> Bool {
         let state = sendState(for: key)
         guard !state.inFlight else { return false }
         state.inFlight = true
+        state.sent = entries[key]?.text
         let landed = await write()
         state.inFlight = false
         if landed {
-            discard(key)
+            let keys = [key] + sends.filter { $0.value === state }.keys
+            for key in keys where key.target != .new || entries[key]?.text == state.sent { discard(key) }
             state.landed += 1
         }
         return landed
@@ -237,24 +304,31 @@ final class CommentDraftStore {
     /// of the dropped drafts.
     @discardableResult
     func reconcile(day: String, sections: [ActionSection]) -> [CommentDraftID] {
-        // Two untagged tasks can share a subject, so an identity can have more
-        // than one task.
-        let live = Dictionary(grouping: sections.flatMap(\.tasks), by: CommentDraftTaskKey.identity(of:))
-        let parked = Dictionary(grouping: sections.flatMap(\.collapsed).flatMap(\.tasks),
-                                by: CommentDraftTaskKey.identity(of:))
-        archivedOnly = (day, Set(parked.keys).subtracting(live.keys))
+        let file = ParsedDay(day: day, sections: sections)
+        parsed = file
+
+        // Drafts moved to a new tag whose editor is on screen under the old key
+        // until the card redraws.
+        var openElsewhere: Set<CommentDraftID> = []
+        for (old, entry) in entries where old.task.day == day {
+            guard let new = Self.keyAfterTagging(old, entry, in: file), entries[new] == nil else { continue }
+            let open = onScreen[old] != nil
+            // Open with nothing to open again: it stays with its editor.
+            if open, !file.canOpen(new) { continue }
+            if open { openElsewhere.insert(new) }
+            moveDraft(from: old, to: new)
+        }
 
         var dropped: [CommentDraftID] = []
         var touched: Set<CommentDraftTaskKey> = []
         for key in Set(entries.keys).union(onScreen.keys) where key.task.day == day {
             touched.insert(key.task)
             let identity = key.task.task
-            let tasks = live[identity, default: []] + parked[identity, default: []]
-            let canOpen = tasks.contains { Self.offers(key.target, on: $0) }
+            let canOpen = file.canOpen(key)
             // One still open keeps a draft its namesakes share.
-            let done = tasks.allSatisfy(\.done)
-            let archived = live[identity] == nil
-            if onScreen[key] != nil {
+            let done = file.tasks(identity).allSatisfy(\.done)
+            let archived = file.isArchived(identity)
+            if onScreen[key] != nil || openElsewhere.contains(key) {
                 if canOpen { stranded.remove(key) } else { stranded.insert(key) }
             } else if let entry = entries[key],
                       !canOpen || (done && !entry.wasDone) || (archived && !entry.wasArchived) {
@@ -264,16 +338,28 @@ final class CommentDraftStore {
             }
             entries[key]?.wasDone = done
             entries[key]?.wasArchived = archived
+            entries[key]?.namesakes = file.tagged[identity] ?? []
         }
         touched.forEach(syncMark)
         // Marks and send states are made per card drawn; keep only those a
         // card of this file, an open editor or a kept draft still needs.
         marks = marks.filter { task, _ in
             entries.keys.contains { $0.task == task }
-                || (task.day == day && (live[task.task] != nil || parked[task.task] != nil))
+                || (task.day == day && !file.tasks(task.task).isEmpty)
         }
         sends = sends.filter { key, state in state.inFlight || entries[key] != nil || onScreen[key] != nil }
         return dropped
+    }
+
+    /// The key of a draft whose untagged task is gone from the file while one
+    /// with the same subject is newly tagged: the same task, given its tag. A
+    /// run's end tags the items that lack one. Nil with more than one: nothing
+    /// says which of them the draft was for.
+    private static func keyAfterTagging(_ key: CommentDraftID, _ entry: Entry, in file: ParsedDay) -> CommentDraftID? {
+        guard file.tasks(key.task.task).isEmpty else { return nil }
+        let tagged = file.tagged[key.task.task, default: []].subtracting(entry.namesakes)
+        guard tagged.count == 1, let identity = tagged.first else { return nil }
+        return CommentDraftID(task: CommentDraftTaskKey(day: key.task.day, identity: identity), target: key.target)
     }
 
     /// Whether `task`'s card, opened now, offers the box a draft for `target`
@@ -289,10 +375,11 @@ final class CommentDraftStore {
 
     // MARK: Quitting
 
-    /// The subjects of tasks holding a draft that can be opened again, sorted
-    /// and once each, for the quit prompt.
+    /// The subjects of tasks holding a draft, sorted and once each, for the
+    /// quit prompt. Also those whose box can't be opened again: such a draft is
+    /// in an editor on screen, and Keep Editing goes back to it.
     var unsavedTaskNames: [String] {
-        Array(Set(entries.filter { !stranded.contains($0.key) }.values.map(\.label))).sorted()
+        Array(Set(entries.values.map(\.label))).sorted()
     }
 
     private func syncMark(_ task: CommentDraftTaskKey) {

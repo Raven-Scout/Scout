@@ -57,8 +57,8 @@ struct CommentShiftTests {
         deinit { try? FileManager.default.removeItem(at: root) }
 
         /// A scheduled run rewrites the task's comments.
-        func rewrite(_ comments: [String], done: Bool = false) throws {
-            try CommentShiftTests.dayText(tag: tag, comments, done: done).write(to: dayFile, atomically: true, encoding: .utf8)
+        func rewrite(_ comments: [String], done: Bool = false, newTag: String? = nil) throws {
+            try CommentShiftTests.dayText(tag: newTag ?? tag, comments, done: done).write(to: dayFile, atomically: true, encoding: .utf8)
         }
 
         var dayFile: URL { root.appendingPathComponent("action-items/\(CommentShiftTests.fileName)") }
