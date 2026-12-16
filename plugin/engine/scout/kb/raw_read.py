@@ -269,10 +269,11 @@ def _names_kb(text: str) -> bool:
 _KB_PATHS = "knowledge-base/__scoutctl_kb_paths__"
 
 
-def _substitutions(command: str) -> list[tuple[int, int, bool]]:
-    """The ``(start, end, odd)`` of each outermost ``$(…)`` and backtick substitution, ended where live_run ends it.
+def _substitutions(command: str, *, bash: bool = False) -> list[tuple[int, int, bool]]:
+    """The ``(start, end, odd)`` of each outermost ``$(…)`` and backtick substitution, ended where zsh ends it, or
+    bash 3.2 (``bash``), as live_run finds it.
     ``odd``: its end can't be placed, so ``end`` is only past its opening and what follows is read on."""
-    from scout.kb.live_run import _close_at  # live_run imports this module
+    from scout.kb.live_run import _bash_close, _zsh_close  # live_run imports this module
 
     spans: list[tuple[int, int, bool]] = []
     i, n = 0, len(command)
@@ -281,19 +282,19 @@ def _substitutions(command: str) -> list[tuple[int, int, bool]]:
         if not opening:
             i += 1
             continue
-        close, odd = _close_at(command, i + opening, ")" if opening == 2 else "`")
+        close, odd = (_bash_close if bash else _zsh_close)(command, i + opening, ")" if opening == 2 else "`")
         end = i + opening if odd else min(close + 1, n)
         spans.append((i, end, odd))
         i = end
     return spans
 
 
-def _with_kb_paths(command: str) -> str:
+def _with_kb_paths(command: str, *, bash: bool = False) -> str:
     """``command`` with each substitution that runs a path-printing ``scoutctl kb`` replaced by
     :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``. One whose end can't be placed
     may run any ``scoutctl kb`` after it: the paths are put in and its own text stays."""
     out, last = [], 0
-    for start, end, odd in _substitutions(command):
+    for start, end, odd in _substitutions(command, bash=bash):
         body = command[start:] if odd else command[start:end]
         if _KB_SOURCE.search(body) and _SCOUTCTL_KB.search(body):
             out += [command[last:start], " ", _KB_PATHS, " "]
@@ -2277,9 +2278,10 @@ def _raw_kb_read(command: str, in_kb: bool, cwd: str | None, vault: str | None, 
     command = _MESSAGE_ARG.sub(r"\1 ''", command)
     if _judge(command, in_kb, cwd, vault, env):
         return True
-    expanded = _with_kb_paths(command)
-    if expanded != command and _judge(expanded, in_kb, cwd, vault, env):
-        return True
+    # As zsh ends each substitution, and as bash 3.2 does.
+    for expanded in {_with_kb_paths(command), _with_kb_paths(command, bash=True)} - {command}:
+        if _judge(expanded, in_kb, cwd, vault, env):
+            return True
     return _judge_recursive(command, in_kb, cwd, vault, env) or _judge_other(command, in_kb, cwd, vault, env)
 
 

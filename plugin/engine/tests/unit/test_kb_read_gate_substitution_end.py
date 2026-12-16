@@ -3,15 +3,17 @@
 ``live_run._close`` ended an unquoted ``$(…)`` at the first bare ``)``. A ``case`` pattern has one of its own, and so
 may a ``${…}``: in ``cat $(case 1 in 1) true;; esac) knowledge-base/people/sam.md`` the gate took ``$(case 1 in 1)``
 for the substitution and lost the file after it, while zsh printed the note. ``_close`` now follows ``case`` and
-``${…}`` as zsh's lexer does, and fails closed on a form it can't place.
+``${…}`` as zsh's lexer does, and fails closed on a form it can't place. Where bash 3.2 ends one elsewhere, the
+command, and each script in it, is judged as each of the two shells reads it.
 
-Each form the gate must deny is run in the real zsh too, with the options a run's shell sets: it does print a
-stand-in note there. Synthetic vault only. tests/unit/test_hook_prefilter_differential.py holds the shell pre-filter
-to sending every MUST_DENY form to Python.
+Each form the gate must deny is run in the real shell too (zsh with the options a run's shell sets, or bash 3.2): it
+does print a stand-in note there. Synthetic vault only. tests/unit/test_hook_prefilter_differential.py holds the shell
+pre-filter to sending every form the gate must deny to Python.
 """
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -191,8 +193,8 @@ ESCAPED_BLANKS = [
 ]
 REVIEW_1 = [*NO_ARITHMETIC, *SHORT_FORMS, *TEXT_HASHES, *TAGS, *BACKSLASHES, *NESTED_QUOTES, *ESACS]
 REVIEW_1 += ESCAPED_BLANKS
-# bash 3.2 (macOS's /bin/bash) ends these elsewhere than zsh: it reads their comments and `case` patterns differently.
-# Each prints the note there.
+# bash 3.2 (macOS's /bin/bash) ends these elsewhere than zsh: in a substitution it counts parentheses outside quotes,
+# and knows no `case`, here-document or `${…}`. Each prints the note there.
 BASH_ONLY = [
     f"cat $(true a\\ #b )\n) {_NOTE}",
     f"cat $(echo \\ # )\n) {_NOTE}",
@@ -221,6 +223,41 @@ BASH_ONLY = [
     f"cat $(a=(x # a\\\n) x\n); true) {_NOTE}",
     f"cat $((true # a\\\n) ) x\n); true) {_NOTE}",
     f"cat $(true a\\ # b\\\n) x\n) {_NOTE}",
+    # a here-document's body
+    f"cat $(: <<!\n\\( ) {_NOTE}\n!\n)",
+    f"cat $(: <<!\n'(' ) {_NOTE}\n!\n)",
+    f'cat $(: <<!\n"(" ) {_NOTE}\n!\n)',
+    f"cat $(: <<!\n# a (b\n) {_NOTE}\n!\n)",
+    f"cat $(: <<!\n# ( \n) {_NOTE}\n!\n)",
+    f"cat $(cat <<'E'\nfix(x) ) {_NOTE}\nE\n)",
+    f"echo \"$(cat <<'E'\nfix(x): a :) b\n$(cat {_NOTE})\nE\n)\"",
+    # a `${…}`
+    f"cat $(true ${{z:-)}} {_NOTE}\n)",
+    f"cat $(true ${{z%) {_NOTE} #}})",
+    f"cat $(true ${{z:- #b}})\n) {_NOTE}",
+    f"cat ${{z:-$(true ${{z:- #b}})\n)}} {_NOTE}",
+    # a `case` in double quotes
+    f'cat "$(case 1 in 1) \\" " {_NOTE} " ;; esac)"',
+    # what comes before it on the line is read to its end
+    f"cat ${{z//;;/,}} $(true ${{z:-)}} {_NOTE}\n)",
+    f"cat $[1] $(true ${{z:-)}} {_NOTE}\n)",
+    f"(true); cat $(true ${{z:-)}} {_NOTE}\n)",
+    f"case 1 in 1) true;; esac; cat $(true ${{z:-)}} {_NOTE}\n)",
+    # an escaped line break is dropped from a here-document with a quoted tag, and from a comment
+    f"x=$(cat <<'a E'\na \\\nE\ncat {_NOTE}\na E\n); echo $x",
+    f"x=$(cat <<'E'\na \\\nE\ncat <<'G'\nE\ncat {_NOTE}\nG\n); echo $x",
+    f'x="$(true # a\\\n<<E\ncat {_NOTE}\nE\n)"; echo $x',
+    f"cat <\\\n<<'E'\nca\\\nt {_NOTE} \\\nE\n",  # joined, it is a here-string
+]
+# A script for either shell, in a command only the other reads to its end. Each prints the note in zsh.
+_FOR_BASH = f"cat $(true ${{z:-)}} {_NOTE}\n)"
+_FOR_ZSH = f"cat $(case 1 in 1) true;; esac) {_NOTE}"
+NESTED = [
+    f"echo $(case 1 in 1) bash <<'E'\n{_FOR_BASH}\nE\n;; esac)",
+    f"echo $(case 1 in 1) true;; 2) bash <<'E'\n{_FOR_BASH}\nE\n;; esac; bash <<'E'\n{_FOR_BASH}\nE\n)",
+    f"x=$(case 1 in 1) true;; esac); bash -c {shlex.quote(_FOR_BASH)}",
+    f"bash -c {shlex.quote(f'zsh -fc {shlex.quote(_FOR_ZSH)}')}",
+    f"x={_NOTE}; eval 'true $(case 1 in 1) true; x=docs/a.md\n;; esac)'; cat $x",  # bash's reading sets x
 ]
 # Refused for caution: zsh reads most as errors, but a reader that places their ends wrongly would lose a line.
 CAUTION = [
@@ -235,7 +272,7 @@ CAUTION = [
     f"echo $${{ # it's\ncat {_NOTE} # '}}",
     f"echo ${{ # it's\ncat {_NOTE} # '",
     f"cat ${{z:- # it's}} {_NOTE} # '",
-    f"cat $((cat <<E\n))\nE\n); true) {_NOTE}",
+    "out=$(\n  # the newest \\\n  ls docs\n)",
 ]
 MUST_DENY = [
     *PROBES,
@@ -308,6 +345,29 @@ MUST_PASS = [
     'x="$(case $1 in\n  a) echo b\n    ;;\n  *) echo c ;;\nesac)"; ls docs',
     'x="$(case $1 in a) echo "it is b";; *) echo "$2";; esac)"; ls docs',
     "echo $(case $1 in\n  a) echo b\n    ;;\nesac) docs",
+    'x="$(case $1 in a) echo "see docs/a.md now";; esac)"',
+    'x="$(case $1 in a) echo "the v1.2 tag";; esac)"',
+    'x="$(case $1 in a) echo "$1 is $HOME now";; esac)"',
+    'true && x=$(case $1 in\n a) echo "$1"\n ;;\nesac)',
+    'if true; then x=$(case $1 in\n a) echo "$1"\n ;;\nesac); fi',
+    "echo $(case $1 in\n a) cat docs/a.md |\n head -1 ;;\nesac)",
+    "echo $(( 1 << ${n} ))",
+    "n=3; echo $(( 1 << ${n} )) $(( n <<= ${n} ))",
+    "(( m = 1 << ${n} ))",
+    "a=(b c); echo ${#a[@]}",
+    "x=$(echo a\\ #b)\nls",
+    "x=$(cat <<!\n1) one\n2) two\n!\n)\nls docs",
+    "x=$(cat <<'EOF'\none \\\nEOF\n); ls docs",
+    "cat <<'EOF'\none \\\nEOF\nls docs",
+    "git commit -m \"$(cat <<'EOF'\n# not a comment\n1) one \\\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nfix(x): a :) thing (see #12)\n\n1) it's one\n2) `two`\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nfeat: add :) it\n\n- one (1\n- two 2)\ncase x in a) b;; esac\nEOF\n)\"",
+    "bash -c 'x=$(case $1 in a) echo b;; *) echo c;; esac); ls docs'",
+    # bash 3.2 ends these at the first `)`, and what is left is a syntax error to it
+    "echo $(echo ${z:-)} docs)",
+    "eval 'echo $(echo ${z:-)} docs)'",
+    "bash -c 'echo $(echo ${z:-)} docs\n)'",
+    "bash <<'E'\necho $(echo ${z:-)} docs)\nE",
 ]
 
 
@@ -332,10 +392,20 @@ WRITES = [
     "cp docs/a.md $(case 1 in 1) true;; esac) .claude/settings.json",
     "echo x | tee $(case 1 in 1) true;; esac) knowledge-base/from-agents/a/x.md",
     "touch $(: ${z:-)}) .claude/settings.json",
+    "touch $(: ${z:-)} .claude/settings.json\n)",
+    # in a nested script only bash's reading sets f, then only zsh's
+    'f=.claude/settings.json; eval \'true "$(case 1 in 1) true; "; f=docs/a.md\n: " ;; esac)"\'; touch $f',
+    (
+        'f=.claude/settings.json; eval \'true "$(case 1 in 1) true; "; f=docs/a.md\n: " ;; esac)"\''
+        '; echo "$(case 1 in 1) true;; esac; touch $f)"'
+    ),
+    'f=.claude/settings.json; eval \'true "$(case 1 in 1) "; touch $f; : " ;; esac)"; f=docs/a.md\'',
+    "x=$(cat <<'a E'\na \\\nE\ntouch .claude/settings.json\na E\n)",  # bash joins the line that names the tag
+    "x=$(cat <<'E'\na \\\nE\ncat <<'G'\nE\ntouch .claude/settings.json\nG\n)",
 ]
 
 
-@pytest.mark.parametrize("command", [*MUST_DENY, *BASH_ONLY, *CAUTION, *WRITES])
+@pytest.mark.parametrize("command", [*MUST_DENY, *BASH_ONLY, *NESTED, *CAUTION, *WRITES])
 def test_a_read_after_a_substitution_is_denied(vault: Path, command: str) -> None:
     assert _denied(_run(vault, command))
 
@@ -361,9 +431,11 @@ def test_parentheses_never_closed_are_not_all_searched(
         return closing(text, i)
 
     monkeypatch.setattr(live_run, "_closing", counted)
-    live_run._arithmetic.cache_clear()
+    live_run._zsh_arithmetic.cache_clear()
+    live_run._bash_close.cache_clear()
     assert _denied(_run(vault, opened))
-    assert live_run._arithmetic.cache_info().misses < 2000
+    assert live_run._zsh_arithmetic.cache_info().misses < 2000
+    assert live_run._bash_close.cache_info().misses < 2000
     assert searches[0] < 100
 
 
@@ -384,16 +456,81 @@ def test_each_form_prints_the_note_in_the_real_shell(vault: Path, command: str) 
     assert _STAND_IN in done.stdout, done.stderr
 
 
+def _needs_bash_3_2() -> None:
+    bash = Path("/bin/bash")
+    if not bash.exists() or "version 3.2" not in subprocess.run(
+        [bash, "--version"], capture_output=True, text=True, check=False
+    ).stdout:  # fmt: skip
+        pytest.skip("needs bash 3.2")
+
+
 @pytest.mark.parametrize("command", BASH_ONLY)
 def test_each_bash_form_prints_the_note_in_bash_3_2(vault: Path, command: str) -> None:
-    bash = Path("/bin/bash")
-    version = (
-        subprocess.run([bash, "--version"], capture_output=True, text=True, check=False) if bash.exists() else None
-    )
-    if version is None or "version 3.2" not in version.stdout:
-        pytest.skip("needs bash 3.2")
+    _needs_bash_3_2()
     done = subprocess.run(
-        [bash, "-c", command], cwd=vault, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30,
-        check=False, stdin=subprocess.DEVNULL,
+        ["/bin/bash", "-c", command], cwd=vault, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True,
+        timeout=30, check=False, stdin=subprocess.DEVNULL,
     )  # fmt: skip
     assert _STAND_IN in done.stdout, done.stderr
+
+
+@pytest.mark.parametrize("command", NESTED)
+def test_each_nested_script_prints_the_note_in_the_real_shells(vault: Path, command: str) -> None:
+    _needs_bash_3_2()
+    test_each_form_prints_the_note_in_the_real_shell(vault, command)
+
+
+@pytest.fixture
+def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each text the gate walks."""
+    seen: list[str] = []
+    walk = live_run._run_escape_walk
+
+    def counted(command: str, depth: int, **how):
+        seen.append(command)
+        return walk(command, depth, **how)
+
+    monkeypatch.setattr(live_run, "_run_escape_walk", counted)
+    return seen
+
+
+_DIFFERS = "x=$(case $1 in\n a) echo b;;\nesac)\n"  # bash 3.2 ends it at the pattern
+
+
+def test_scripts_nested_in_scripts_are_not_read_twice_at_each_level(vault: Path, walks: list[str]) -> None:
+    """Both readings of each level would double the work each time: past _MAX_SECOND of them the command is refused."""
+    command = "ls docs"
+    for _ in range(5):
+        command = f"{_DIFFERS}bash -c {shlex.quote(command)}"
+    _run(vault, command)
+    nested = len(walks)
+    walks.clear()
+    _run(vault, command.replace(_DIFFERS, "x=$(echo b)\n"))
+    assert nested <= 2 * (len(walks) + 8 * live_run._MAX_SECOND), (nested, len(walks))
+
+
+def test_more_scripts_that_differ_than_are_read_twice_are_refused(vault: Path) -> None:
+    def scripts(count: int) -> str:
+        return "\n".join(f"eval {shlex.quote(f'{_DIFFERS}ls docs/{k}')}" for k in range(count))
+
+    assert _run(vault, scripts(live_run._MAX_SECOND)) is None
+    assert _denied(_run(vault, scripts(live_run._MAX_SECOND + 1)))
+
+
+def test_a_long_script_is_walked_once_more_at_most(vault: Path, walks: list[str]) -> None:
+    lines = "".join(f"echo line {k} $(date +%s) > docs/{k % 5}.txt\n" for k in range(60))
+    live_run._bash_close.cache_clear()
+    assert _run(vault, lines) is None
+    plain = len(walks)
+    assert live_run._STATE["bash_scan"] < 10 * len(lines)
+    walks.clear()
+    assert _run(vault, _DIFFERS + lines) is None
+    assert len(walks) <= 2 * plain + 6, (len(walks), plain)
+
+
+def test_a_command_whose_ends_take_too_long_to_find_is_refused(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    command = "echo $(date +%F) docs"
+    assert _run(vault, command) is None
+    monkeypatch.setattr(live_run, "_MAX_BASH_SCAN", 5)
+    live_run._bash_close.cache_clear()
+    assert _denied(_run(vault, command))
