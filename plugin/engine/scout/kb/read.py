@@ -121,6 +121,7 @@ from scout.kb.privacy import (
     note_facts,
     read_head,
     reads_any,
+    under_from_agents,
     visible_to,
 )
 from scout.kb.read_log import log_event
@@ -387,7 +388,7 @@ def _all_labels(
         entry = old.get(rel)
         label: Label | None = None
         facts: NoteFacts | None = None
-        if isinstance(entry, dict) and entry.get("key") == key:
+        if isinstance(entry, dict) and entry.get("key") == key and not under_from_agents(rel):
             facts = _facts_from_json(entry.get("facts"))
             if facts is not None and same_policy:
                 label = _label_from_json(entry.get("label"), rel)
@@ -545,7 +546,7 @@ class IndexStore:
         if old_policy != self.policy_hash and self.files:
             for rel, entry in list(self.files.items()):
                 facts = _facts_from_json(entry.get("facts")) if isinstance(entry, dict) else None
-                if facts is None:
+                if facts is None or under_from_agents(rel):
                     del self.files[rel]
                 else:
                     entry["label"] = label_from_facts(rel, facts, policy).to_json()
@@ -553,7 +554,7 @@ class IndexStore:
 
     def get(self, rel: str, key: tuple[int, ...]) -> tuple[NoteFacts, dict[str, Any] | None] | None:
         entry = self.files.get(rel)
-        if not isinstance(entry, dict) or entry.get("key") != list(key) or "fm" not in entry:
+        if under_from_agents(rel) or not isinstance(entry, dict) or entry.get("key") != list(key) or "fm" not in entry:
             return None
         facts = _facts_from_json(entry.get("facts"))
         if facts is None:
@@ -579,7 +580,7 @@ class IndexStore:
         if time.time_ns() - key[0] <= _RACY_WINDOW_NS:  # key[0] is mtime_ns
             return
         entry = self.files.get(rel)
-        if facts is None and isinstance(entry, dict) and entry.get("key") == list(key):
+        if facts is None and isinstance(entry, dict) and entry.get("key") == list(key) and not under_from_agents(rel):
             facts = _facts_from_json(entry.get("facts"))
         if facts is None:
             text, unreadable = read_head(path)

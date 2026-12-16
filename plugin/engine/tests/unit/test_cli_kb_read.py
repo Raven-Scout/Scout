@@ -500,6 +500,41 @@ def test_a_note_changed_since_it_was_cached_is_labelled_again(own_vault: Path) -
     assert not _seen_by(own_vault, "autonomous")
 
 
+def _plant(vault: Path, *, accepted: bool, spelling: str | None = None, omit: bool = False) -> None:
+    index = vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    entry = data["files"].pop(_AGENT_NOTE)
+    entry["facts"]["accepted"] = accepted
+    entry["key"] = kb_read._stat_key((vault / _AGENT_NOTE).stat())
+    if not omit:
+        data["files"][spelling or _AGENT_NOTE] = entry
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["same-path", "other-spelling", "omitted"])
+def test_an_agent_note_is_labelled_from_the_note_not_from_the_stored_index(own_vault: Path, how: str) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    kb_read.visible_files(own_vault, "autonomous")
+    spelling = _AGENT_NOTE.replace("knowledge-base", "Knowledge-Base") if how == "other-spelling" else None
+    _plant(own_vault, accepted=True, spelling=spelling, omit=how == "omitted")
+    assert not _seen_by(own_vault, "autonomous")
+    assert _seen_by(own_vault, "owner")
+    assert _AGENT_NOTE not in kb(own_vault, "files", reader="autonomous").output
+    assert _AGENT_NOTE not in kb(own_vault, "search", "Body", reader="autonomous").output
+    assert kb(own_vault, "read", _AGENT_NOTE, reader="autonomous").exit_code != 0
+    assert kb(own_vault, "read", _AGENT_NOTE, reader="owner").exit_code == 0
+
+
+def test_an_accepted_agent_note_is_seen_by_a_run_with_or_without_a_stored_entry(own_vault: Path) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n")
+    _settle(own_vault)
+    assert _seen_by(own_vault, "autonomous")
+    _plant(own_vault, accepted=False)
+    assert _seen_by(own_vault, "autonomous")
+    assert _AGENT_NOTE in kb(own_vault, "files", reader="autonomous").output
+
+
 def test_an_index_from_an_older_classifier_is_not_trusted_for_an_agent_note(own_vault: Path) -> None:
     _agent_note(own_vault, "source: delegate:agnes\n")
     _settle(own_vault)

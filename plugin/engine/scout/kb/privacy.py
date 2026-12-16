@@ -1300,10 +1300,15 @@ def holds_delegate(rel_path: str, facts: NoteFacts) -> bool:
     return facts.state != "ok" or facts.delegate_source or (rel_path.startswith(FROM_AGENTS) and not facts.promoted)
 
 
+def under_from_agents(rel_path: str) -> bool:
+    """Whether the vault-relative ``rel_path`` is under :data:`FROM_AGENTS` (case-insensitive)."""
+    return rel_path.casefold().startswith(FROM_AGENTS)
+
+
 def holds_unaccepted(rel_path: str, facts: NoteFacts) -> bool:
     """``Label.unaccepted``: a note under :data:`FROM_AGENTS` that isn't accepted, or whose frontmatter can't be
     read (fail closed). Anything but a stored ``accepted`` of exactly True counts as not accepted."""
-    if not rel_path.casefold().startswith(FROM_AGENTS):
+    if not under_from_agents(rel_path):
         return False
     return facts.state != "ok" or facts.accepted is not True
 
