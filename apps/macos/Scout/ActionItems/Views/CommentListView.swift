@@ -18,8 +18,25 @@ struct CommentListView: View {
     /// receives the 1-based index of the comment.
     var onDelete: ((Int) async -> Void)? = nil
 
-    /// Rows whose editor is open, as their comments read when it opened.
-    @State private var editing: [Row] = []
+    /// The open editors, in the order they opened.
+    @State private var editors: [Editor] = []
+
+    /// What a row reports about its editor.
+    enum EditorState: Equatable {
+        case open, saving(String), closed
+    }
+
+    /// An open editor, with what its row needs to stay in place once its
+    /// comment is gone from the file.
+    struct Editor: Equatable {
+        let row: Row
+        /// The row above when the editor opened, and the number of rows above
+        /// it, for when that one is gone too.
+        let above: Row.ID?
+        let offset: Int
+        /// The text being saved.
+        var saving: String?
+    }
 
     /// One row, known by what its comment says. Not by its place: a run that
     /// adds or removes a comment above would leave an open editor, or the
@@ -40,20 +57,51 @@ struct CommentListView: View {
         let index: Int?
     }
 
-    /// A row per comment, then one for each open editor whose comment is no
-    /// longer there, so what was typed stays on screen.
-    static func rows(for comments: [TaskComment], editing: [Row] = []) -> [Row] {
+    /// A row per comment, and one for each open editor whose comment is no
+    /// longer there, where it was, so what was typed stays on screen.
+    static func rows(for comments: [TaskComment], editors: [Editor] = []) -> [Row] {
         var copies: [TaskComment: Int] = [:]
-        let rows = comments.enumerated().map { offset, comment in
+        var rows = comments.enumerated().map { offset, comment in
             let content = TaskComment(author: comment.author, timestamp: comment.timestamp, text: comment.text)
             let copy = copies[content, default: 0] + 1
             copies[content] = copy
             return Row(id: .init(content: content, copy: copy), comment: comment,
                        index: comment.engineIndex == nil ? nil : offset + 1)
         }
-        let shown = Set(rows.map(\.id))
-        return rows + editing.filter { !shown.contains($0.id) }
-            .map { Row(id: $0.id, comment: $0.comment, index: nil) }
+        let held = Set(editors.map(\.row.id))
+        for editor in editors where !rows.contains(where: { $0.id == editor.row.id }) {
+            let id = editor.row.id
+            let above = editor.above.flatMap { above in rows.firstIndex { $0.id == above } }
+            let place = above.map { $0 + 1 } ?? min(editor.offset, rows.count)
+            // The same comment under another name: a copy that reads the same,
+            // or the new text of this editor's own save, which the page can
+            // show before the save is done.
+            let saved = place < rows.count && rows[place].comment.text == editor.saving
+                && rows[place].comment.author == id.content.author && !held.contains(rows[place].id)
+            if let same = rows.firstIndex(where: { $0.id.content == id.content && !held.contains($0.id) })
+                ?? (saved ? place : nil) {
+                rows[same] = Row(id: id, comment: rows[same].comment, index: rows[same].index)
+            } else {
+                rows.insert(Row(id: id, comment: editor.row.comment, index: nil), at: place)
+            }
+        }
+        return rows
+    }
+
+    private func note(_ state: EditorState, of row: Row, in rows: [Row]) {
+        let known = editors.firstIndex { $0.row.id == row.id }
+        switch state {
+        case .open:
+            if let known {
+                editors[known].saving = nil
+            } else if let offset = rows.firstIndex(of: row) {
+                editors.append(Editor(row: row, above: offset > 0 ? rows[offset - 1].id : nil, offset: offset))
+            }
+        case .saving(let text):
+            if let known { editors[known].saving = text }
+        case .closed:
+            editors.removeAll { $0.row.id == row.id }
+        }
     }
 
     /// Edit and delete show only for a comment `scoutctl` can reach by
@@ -65,7 +113,7 @@ struct CommentListView: View {
     }
 
     var body: some View {
-        let rows = Self.rows(for: comments, editing: editing)
+        let rows = Self.rows(for: comments, editors: editors)
         if rows.isEmpty {
             EmptyView()
         } else {
@@ -76,10 +124,7 @@ struct CommentListView: View {
                         comment: row.comment,
                         onEdit: onEdit,
                         onDelete: onDelete,
-                        onEditing: { open in
-                            editing.removeAll { $0.id == row.id }
-                            if open { editing.append(row) }
-                        }
+                        onEditing: { note($0, of: row, in: rows) }
                     )
                 }
             }
@@ -100,8 +145,7 @@ private struct CommentRow: View {
     let comment: TaskComment
     let onEdit: ((Int, String) async -> Bool)?
     let onDelete: ((Int) async -> Void)?
-    /// The editor opened or closed.
-    let onEditing: (Bool) -> Void
+    let onEditing: (CommentListView.EditorState) -> Void
 
     @State private var hovering = false
     @State private var editing = false
@@ -146,7 +190,7 @@ private struct CommentRow: View {
             }
         }
         .onKeyWindowHover { hovering = $0 }
-        .onChange(of: editing) { _, open in onEditing(open) }
+        .onChange(of: editing) { _, open in onEditing(open ? .open : .closed) }
         .alert("Delete this comment?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) { performDelete() }
             Button("Cancel", role: .cancel) {}
@@ -224,11 +268,12 @@ private struct CommentRow: View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !submitting, trimmed != comment.text, let index, let onEdit else { return }
         submitting = true
+        onEditing(.saving(trimmed))
         Task { @MainActor in
             // A failed write keeps the editor open with the text intact.
             let landed = await onEdit(index, trimmed)
             submitting = false
-            guard landed else { return }
+            guard landed else { return onEditing(.open) }
             editing = false
             draft = ""
         }

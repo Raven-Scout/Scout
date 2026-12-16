@@ -331,17 +331,8 @@ actor ActionItemsWriter {
 
         // Stale check and undo baseline. A file we can't read here is left to
         // scoutctl to report; the write just won't be undoable.
-        let before = try? FileSnapshot.capture(dailyFile)
-        if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest {
-            throw ActionItemsWriterError.stale(file: dailyFile.lastPathComponent)
-        }
-        if let shown = op.shownComment, let data = before?.data {
-            let (tag, subject) = (op.shortPrefix, op.subject)
-            // Off the main actor: it parses the day.
-            let moved = await Task.detached(priority: .userInitiated) {
-                Self.hasMoved(shown, tag: tag, subject: subject, in: data, of: dailyFile)
-            }.value
-            if moved { throw ActionItemsWriterError.stale(file: dailyFile.lastPathComponent) }
+        let before = try await Self.baseline(for: op, of: dailyFile, shownDigest: shownDigest) {
+            try? FileSnapshot.capture(dailyFile)
         }
 
         let result: ProcessResult
@@ -380,19 +371,48 @@ actor ActionItemsWriter {
         return WriteResult(stderr: stderr, change: change, undoUnavailable: unavailable)
     }
 
-    /// Whether the task is in the file but `shown`, its `engineIndex`
-    /// included, isn't one of its comments any more. A task or file that
-    /// can't be read is left to scoutctl to report.
+    /// The file as it is right before scoutctl runs, checked: throws `.stale`
+    /// when `op` could now reach another line than the one it was meant for.
+    /// nil when the file can't be read.
+    ///
+    /// Finding a comment parses the day, which can take hundreds of
+    /// milliseconds, so the file is read again after it and checked again if
+    /// it changed. One that changes on every try is refused.
+    static func baseline(
+        for op: WriteOp, of file: URL, shownDigest: Data?, read: () -> FileSnapshot?
+    ) async throws -> FileSnapshot? {
+        let stale = ActionItemsWriterError.stale(file: file.lastPathComponent)
+        var before = read()
+        for _ in 0..<3 {
+            if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest { throw stale }
+            // Even when the digest matches: the page may have reloaded since
+            // the selector was made.
+            guard let shown = op.shownComment, let data = before?.data else { return before }
+            let (tag, subject) = (op.shortPrefix, op.subject)
+            let moved = await Task.detached(priority: .userInitiated) {
+                Self.hasMoved(shown, tag: tag, subject: subject, in: data, of: file)
+            }.value
+            if moved { throw stale }
+            let now = read()
+            if now == before { return before }
+            before = now
+        }
+        throw stale
+    }
+
+    /// Whether `shown`, its `engineIndex` included, is no longer one of the
+    /// task's comments. True too when the app can't find the task: scoutctl
+    /// reads more line forms as tasks than the app does (a `- [#TAG]` bullet
+    /// without a checkbox), so it could still write to another comment.
     nonisolated private static func hasMoved(
         _ shown: TaskComment, tag: String?, subject: String, in data: Data, of file: URL
     ) -> Bool {
         guard let text = String(data: data, encoding: .utf8),
               let day = try? ActionItemsParser.parse(text: text, sourceURL: file, sourceBytes: data.count)
-        else { return false }
-        let tasks = day.sections.flatMap(ActionItemsPage.allTasks).filter {
-            tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag
+        else { return true }
+        return !day.sections.flatMap(ActionItemsPage.allTasks).contains {
+            (tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag) && $0.comments.contains(shown)
         }
-        return !tasks.isEmpty && !tasks.contains { $0.comments.contains(shown) }
     }
 
     /// The byte-undoable change for `op`, or why there is none. (nil, nil)

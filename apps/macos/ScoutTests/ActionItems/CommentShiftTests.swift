@@ -32,14 +32,14 @@ struct CommentShiftTests {
         let writer: ActionItemsWriter
         private let tag: String?
 
-        init(tag: String?, comments: [String]) async throws {
+        init(tag: String?, comments: [String], git: (any GitServiceProtocol)? = nil) async throws {
             self.tag = tag
             let dir = root.appendingPathComponent("action-items")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             docs = ActionItemsDocumentService(directory: dir, fileEvents: NoopFS())
             writer = ActionItemsWriter(
                 scoutctl: URL(fileURLWithPath: "/usr/local/bin/scoutctl"),
-                actionItemsDirectory: dir, scoutDirectory: root, runner: runner, gitService: nil)
+                actionItemsDirectory: dir, scoutDirectory: root, runner: runner, gitService: git)
             try rewrite(comments)
             await docs.load(date: CommentShiftTests.day)
         }
@@ -68,6 +68,20 @@ struct CommentShiftTests {
                 throw error
             }
         }
+    }
+
+    /// A commit that takes until `finish()`.
+    private final class SlowGit: GitServiceProtocol, @unchecked Sendable {
+        private let gate = AsyncStream<Void>.makeStream()
+        private let begun = AsyncStream<Void>.makeStream()
+
+        func commitPaths(_ relPaths: [String], message: String) async throws {
+            begun.continuation.finish()
+            for await _ in gate.stream {}
+        }
+
+        func started() async { for await _ in begun.stream {} }
+        func finish() { gate.continuation.finish() }
     }
 
     /// The card the List and the Board share, following the file as the page does.
@@ -101,6 +115,14 @@ struct CommentShiftTests {
         window.makeKeyAndOrderFront(nil)
         try await settle(400)
         return window
+    }
+
+    /// Waits until `condition` holds, for up to 5 s.
+    private func wait(until condition: () async -> Bool) async throws {
+        for _ in 0..<100 {
+            if await condition() { return }
+            try await settle(50)
+        }
     }
 
     private func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
@@ -162,7 +184,7 @@ struct CommentShiftTests {
                     .write(to: url, atomically: true, encoding: .utf8)
             }
             #expect(WindowEvents.commit(in: window), "⌘↵ reached no Save")
-            for _ in 0..<30 where editor(in: window) != nil { try await settle(100) }
+            try await wait { editor(in: window) == nil }
 
             #expect(await fixture.runner.calls.count == 1)
             let call = try #require(await fixture.runner.calls.first, "Save sent nothing")
@@ -210,12 +232,88 @@ struct CommentShiftTests {
             let sheet = try #require(window.attachedSheet, "the question closed")
             let delete = try #require(Self.button("Delete", in: sheet.contentView))
             delete.performClick(nil)
-            for _ in 0..<30 where await fixture.runner.calls.isEmpty { try await settle(100) }
+            try await wait { await !fixture.runner.calls.isEmpty }
 
             #expect(await fixture.runner.calls.count == 1)
             let call = try #require(await fixture.runner.calls.first, "Delete sent nothing")
             let index = try #require(call.arguments.firstIndex(of: "--index"))
             #expect(call.arguments[index + 1] == "2", "Delete took the run's comment")
+        }
+    }
+
+    @Test("the delete question takes nothing when its comment is gone",
+          arguments: ["QZX7", nil], [[], ["sam: second"]])
+    func deleteAfterTheCommentIsGone(tag: String?, after: [String]) async throws {
+        try await KeyWindowGate.run {
+            let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
+            let window = try await open(fixture)
+            defer { window.close() }
+            try await clickFirstRow(x: Self.trashX, in: window) { window.attachedSheet != nil }
+
+            try fixture.rewrite(after)
+            await fixture.docs.reparseCurrent()
+            try await settle()
+            // The question goes with its row. One still up has nothing to delete.
+            Self.button("Delete", in: window.attachedSheet?.contentView)?.performClick(nil)
+            try await settle(400)
+            #expect(await fixture.runner.calls.isEmpty)
+        }
+    }
+
+    // MARK: - While a save runs
+
+    @Test("a failed save keeps the editor and the text, and the next one can land")
+    func aFailedSaveKeepsTheText() async throws {
+        try await KeyWindowGate.run {
+            let fixture = try await Fixture(tag: "QZX7", comments: ["alex: first"])
+            fixture.runner.scripted = [ProcessResult(exitCode: 1, stdout: Data(), stderr: Data("no".utf8))]
+            let window = try await open(fixture)
+            defer { window.close() }
+            try await clickFirstRow(x: Self.pencilX, in: window) { editor(in: window)?.string == "first" }
+            WindowEvents.type("!", in: window)
+            try await settle()
+            let typed = try #require(editor(in: window)?.string)
+
+            #expect(WindowEvents.commit(in: window))
+            try await wait { await fixture.runner.calls.count == 1 }
+            try await settle()
+            #expect(editor(in: window)?.string == typed, "the failed save took the text")
+
+            #expect(WindowEvents.commit(in: window), "Save stayed off after the failure")
+            try await wait { await fixture.runner.calls.count == 2 }
+            #expect(await fixture.runner.calls.count == 2)
+        }
+    }
+
+    @Test("a reload while the save is still being committed leaves the editor in its place")
+    func aReloadDuringTheCommit() async throws {
+        try await KeyWindowGate.run {
+            let git = SlowGit()
+            defer { git.finish() }
+            let fixture = try await Fixture(tag: "QZX7", comments: ["alex: first", "sam: second"], git: git)
+            let window = try await open(fixture)
+            defer { window.close() }
+            try await clickFirstRow(x: Self.pencilX, in: window) { editor(in: window)?.string == "first" }
+            WindowEvents.type("!", in: window)
+            try await settle()
+            let open = try #require(editor(in: window))
+            let (typed, place) = (open.string, open.convert(open.bounds, to: nil))
+            fixture.runner.onCall = { [url = fixture.dayFile] _ in
+                try? Self.dayText(tag: "QZX7", ["alex: \(typed)", "sam: second"])
+                    .write(to: url, atomically: true, encoding: .utf8)
+            }
+
+            #expect(WindowEvents.commit(in: window))
+            await git.started()
+            await fixture.docs.reparseCurrent()
+            try await settle()
+            #expect(fixture.task?.comments.map(\.text) == [typed, "second"])
+            let during = try #require(editor(in: window), "the editor closed before the save was done")
+            #expect(during.convert(during.bounds, to: nil) == place, "the editor moved")
+
+            git.finish()
+            try await wait { editor(in: window) == nil }
+            #expect(editor(in: window) == nil)
         }
     }
 
@@ -257,15 +355,98 @@ struct CommentShiftTests {
         #expect(await fixture.runner.calls.count == 1)
     }
 
-    @Test("a task that left the file is scoutctl's to report")
-    func theTaskIsGone() async throws {
+    /// scoutctl still finds a `- [#TAG]` bullet without a checkbox; the app
+    /// doesn't, so it can't tell which comment is at the index.
+    @Test("a task the app can't find is refused", arguments: [
+        "- [ ] [#WVB2] **Another item**\n  - sam: other\n",
+        "- [#QZX7] **Draft the demo outline**\n  - scout: added by a run\n  - alex: first\n",
+    ])
+    func theTaskIsGone(now: String) async throws {
         let fixture = try await Fixture(tag: "QZX7", comments: ["alex: first"])
         let selector = try #require(fixture.task?.commentSelector(at: 1))
-        try Self.dayText(tag: "WVB2", ["sam: other"]).write(to: fixture.dayFile, atomically: true, encoding: .utf8)
-        try await fixture.writer.submit(
-            .deleteComment(subject: "x", shortPrefix: "QZX7", selector: selector),
-            displayedDate: Self.day, shownDigest: fixture.docs.shownDigest)
-        #expect(await fixture.runner.calls.count == 1)
+        try "# Action items\n\n## 🔥 Urgent\n\n\(now)".write(to: fixture.dayFile, atomically: true, encoding: .utf8)
+        await #expect(throws: ActionItemsWriterError.stale(file: Self.fileName)) {
+            try await fixture.writer.submit(
+                .deleteComment(subject: "x", shortPrefix: "QZX7", selector: selector),
+                displayedDate: Self.day, shownDigest: fixture.docs.shownDigest)
+        }
+        #expect(await fixture.runner.calls.isEmpty)
+    }
+
+    /// Every comment the page offers an edit for, in the places it finds
+    /// tasks: a child, a done item, a closed block, a twin without a tag.
+    @Test func anUnchangedFileIsNeverRefused() async throws {
+        let fixture = try await Fixture(tag: nil, comments: [])
+        try """
+        # Action items
+
+        ## 🔥 Urgent
+
+        - [ ] [#QZX7] **Draft the demo outline** — with a body
+          - block: 2026-04-20 10:00-10:45 (event: abc123)
+          - alex: first
+          - scout: second
+          - [ ] [#WVB2] A child
+            - sam: on the child
+        - [ ] 🔴 **Call the venue** _(today)_
+          - priya: no tag here
+        - [ ] 🔴 **Call the venue** _(tomorrow)_
+          - priya: nor here
+
+        ## ✅ Done
+
+        - [x] ~~**Send the note**~~
+          - alex: sent
+
+        ## 👀 Watching
+
+        <details><summary>Parked</summary>
+
+        - [ ] **Parked item**
+          - sam: later
+
+        </details>
+        """.write(to: fixture.dayFile, atomically: true, encoding: .utf8)
+        await fixture.docs.reparseCurrent()
+        guard case .loaded(let day) = fixture.docs.state else { return #expect(Bool(false), "not loaded") }
+
+        var sent = 0
+        for task in day.sections.flatMap(ActionItemsPage.allTasks) {
+            for index in task.comments.indices {
+                guard let selector = task.commentSelector(at: index + 1) else { continue }
+                try await fixture.writer.submit(
+                    .editComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
+                                 selector: selector, newText: "mine"),
+                    displayedDate: Self.day, shownDigest: fixture.docs.shownDigest)
+                sent += 1
+            }
+        }
+        #expect(sent >= 6, "the day offers fewer edits than it was written to")
+        #expect(await fixture.runner.calls.count == sent)
+    }
+
+    @Test("a file that changes during the check is checked again", arguments: ["QZX7", nil])
+    func aChangeDuringTheCheck(tag: String?) async throws {
+        let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
+        let task = try #require(fixture.task)
+        let op = WriteOp.deleteComment(subject: task.matchableSubject, shortPrefix: tag,
+                                       selector: try #require(task.commentSelector(at: 1)))
+        let shown = FileSnapshot.text(fixture.dayFile, Self.dayText(tag: tag, ["alex: first"]))
+        let below = FileSnapshot.text(fixture.dayFile, Self.dayText(tag: tag, ["alex: first", "sam: second"]))
+        let above = FileSnapshot.text(fixture.dayFile, Self.dayText(tag: tag, ["sam: second", "alex: first"]))
+        /// What the writer gets when the file reads like `reads`, one by one.
+        func baseline(_ reads: [FileSnapshot]) async throws -> FileSnapshot? {
+            var left = reads
+            return try await ActionItemsWriter.baseline(for: op, of: fixture.dayFile, shownDigest: nil) {
+                left.count > 1 ? left.removeFirst() : left.first
+            }
+        }
+        let stale = ActionItemsWriterError.stale(file: Self.fileName)
+
+        #expect(try await baseline([shown]) == shown)
+        #expect(try await baseline([shown, below]) == below, "undo needs the bytes that were checked last")
+        await #expect(throws: stale) { try await baseline([shown, above]) }
+        await #expect(throws: stale) { try await baseline([shown, below, shown, below, shown]) }
     }
 
     // MARK: - Rows
@@ -279,13 +460,50 @@ struct CommentShiftTests {
         #expect(Set(before.map(\.id)).count == 3, "two comments that read the same are two rows")
 
         // A run put one above and took "a" out, whose editor is open.
+        let first = CommentListView.Editor(row: before[0], above: nil, offset: 0)
+        let second = CommentListView.Editor(row: before[1], above: before[0].id, offset: 1)
         let after = CommentListView.rows(
-            for: [comment("new", at: 1), comment("ok", at: 2), comment("ok", at: 3)], editing: [before[0], before[1]])
-        #expect(after.map(\.comment.text) == ["new", "ok", "ok", "a"])
-        #expect(after.map(\.index) == [1, 2, 3, nil])
-        #expect(after[1...].map(\.id) == [before[1].id, before[2].id, before[0].id])
+            for: [comment("new", at: 1), comment("ok", at: 2), comment("ok", at: 3)], editors: [first, second])
+        #expect(after.map(\.comment.text) == ["a", "new", "ok", "ok"])
+        #expect(after.map(\.index) == [nil, 1, 2, 3])
+        #expect([after[0], after[2], after[3]].map(\.id) == before.map(\.id))
 
         // Still there, but scoutctl can't reach it any more.
-        #expect(CommentListView.rows(for: [comment("a", at: nil)], editing: [before[0]]).map(\.index) == [nil])
+        #expect(CommentListView.rows(for: [comment("a", at: nil)], editors: [first]).map(\.index) == [nil])
+    }
+
+    @Test func aGoneCommentsEditorStaysWhereItWas() {
+        func comment(_ text: String, at index: Int) -> TaskComment {
+            TaskComment(author: "alex", timestamp: "", text: text, engineIndex: index)
+        }
+        let before = CommentListView.rows(for: [comment("a", at: 1), comment("b", at: 2), comment("c", at: 3)])
+        var editor = CommentListView.Editor(row: before[1], above: before[0].id, offset: 1)
+
+        // Under the comment it was under, also when a run put one on top.
+        #expect(CommentListView.rows(
+            for: [comment("new", at: 1), comment("a", at: 2), comment("c", at: 3)], editors: [editor]
+        ).map(\.comment.text) == ["new", "a", "b", "c"])
+        // Reworded by someone else: both show, and there is nothing to save to.
+        let reworded = [comment("a", at: 1), comment("b2", at: 2), comment("c", at: 3)]
+        #expect(CommentListView.rows(for: reworded, editors: [editor]).map(\.index) == [1, nil, 2, 3])
+        // Reworded by this editor's own save: one row, the editor's.
+        editor.saving = "b2"
+        let saved = CommentListView.rows(for: reworded, editors: [editor])
+        #expect(saved.map(\.comment.text) == ["a", "b2", "c"])
+        #expect(saved[1].id == before[1].id)
+    }
+
+    @Test func aCopyThatIsLeftKeepsTheEditor() {
+        func ok(_ index: Int) -> TaskComment { TaskComment(author: "alex", timestamp: "", text: "ok", engineIndex: index) }
+        let before = CommentListView.rows(for: [ok(1), ok(2)])
+        let editors = [
+            CommentListView.Editor(row: before[1], above: before[0].id, offset: 1),
+            CommentListView.Editor(row: before[0], above: nil, offset: 0),
+        ]
+        let left = CommentListView.rows(for: [ok(1)], editors: [editors[0]])
+        #expect(left.map(\.id) == [before[1].id])
+        #expect(left.map(\.index) == [1])
+        // Both are being edited: the one left can't belong to both.
+        #expect(CommentListView.rows(for: [ok(1)], editors: editors).map(\.index) == [1, nil])
     }
 }
