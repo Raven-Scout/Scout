@@ -20,6 +20,7 @@ struct TaskActionsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Off while the engine check fails; Launch and Copy still work.
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
+    @Environment(\.actionItemsSaving) private var saving
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -28,17 +29,17 @@ struct TaskActionsView: View {
                     EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward") {
                         Task { await onOp(.reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
                     }
-                    .disabled(!writesEnabled)
+                    .disabled(!writesEnabled || saving)
                 } else {
                     EditorialActionButton("Done", systemImage: "checkmark", style: .primary,
                                           keyboardShortcut: doneShortcut) {
                         Task { await onOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
                     }
-                    .disabled(!writesEnabled)
+                    .disabled(!writesEnabled || saving)
                     EditorialActionButton("Snooze", systemImage: "moon.zzz") {
                         showingSnooze = true
                     }
-                    .disabled(!writesEnabled)
+                    .disabled(!writesEnabled || saving)
                     .popover(isPresented: $showingSnooze) {
                         SnoozePopoverView(sourceDate: displayedDate) { target in
                             await onOp(.snooze(
