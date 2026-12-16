@@ -686,15 +686,19 @@ def find_exec(args: list[str]) -> OtherReads | None:
         if args[i] not in _FIND_EXEC:
             i += 1
             continue
-        end = next((j for j in range(i + 1, len(args)) if _plain(args[j]) in (";", "\\;", "+")), len(args))
-        command = args[i + 1 : end]
-        name = _plain(command[0]).rsplit("/", 1)[-1].lower() if command else ""
-        run = raw_read._strip(command).words  # past `env`, `timeout 5`, `xargs`, `nice`…
-        names = {name, raw_read._command_name(_plain(run[0])) if run else ""}
-        text = " ".join(_plain(w) for w in [*command[1:], *run])
-        if names & SENDERS or (names & _SHELLS and re.search(rf"\b(?:{'|'.join(sorted(SENDERS))})\b", text)):
-            programs.append(_as_command(command))
-        i = end + 1
+        # A quoted `'\\;'`, and a `+` not after `{}`, may end the command or be its argument: judged as both.
+        soonest = next((j for j in range(i + 1, len(args)) if _plain(args[j]) in (";", "\\;", "+")), len(args))
+        end = i + 1
+        while end < len(args) and args[end] != ";" and not (args[end] == "+" and _plain(args[end - 1]) == "{}"):
+            end += 1
+        for command in dict.fromkeys((tuple(args[i + 1 : end]), tuple(args[i + 1 : soonest]))):
+            name = _plain(command[0]).rsplit("/", 1)[-1].lower() if command else ""
+            run = raw_read._strip(list(command)).words  # past `env`, `timeout 5`, `xargs`, `nice`…
+            names = {name, raw_read._command_name(_plain(run[0])) if run else ""}
+            text = " ".join(_plain(w) for w in [*command[1:], *run])
+            if names & SENDERS or (names & _SHELLS and re.search(rf"\b(?:{'|'.join(sorted(SENDERS))})\b", text)):
+                programs.append(_as_command(list(command)))
+        i = soonest + 1
     return OtherReads(programs=programs) if programs else None
 
 

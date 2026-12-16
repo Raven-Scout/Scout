@@ -205,7 +205,13 @@ UNSEEN = live_run.UNSEEN_INPUT
         (
             ["find", "s", "-exec", "true", ";x", "-exec", "cp", "a", "b", ";"],
             "",
-            [(["true"], [], ""), (["cp", "a", "b"], [], "")],
+            # `;x` ends the command for macOS find, and is an argument for bfs and GNU find: both are judged
+            [
+                (["true"], [], ""),
+                (["true", ";x", "-exec", "cp", "a", "b"], [], ""),
+                (["cp", "a", "b"], [], ""),
+                (["cp", "a", "b"], [], ""),
+            ],
         ),
         (
             ["find", "s", "-exec", "cp", "x", "+", "y", "{}", "+"],
