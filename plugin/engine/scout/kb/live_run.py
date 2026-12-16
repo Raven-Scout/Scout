@@ -1965,14 +1965,25 @@ _MAX_OPTION_FILLS = 64
 
 def _may_go(word: str, literal: str) -> bool:
     """Whether NULL_GLOB may take ``word`` away: a glob, or a variable the command sets to one. One that only a
-    ``for`` gives is a name by then."""
+    ``for`` gives is a name by then, unless its list quotes it (``for E in 'gone*'``)."""
     if not _STATE["null_glob"] or word in _STATE["paren_words"]:
         return False
     if _globs(_EDITED.sub("$_", literal)) or word in _STATE["gone_words"]:  # or quoted, as in _without_flags
         return True
     names = re.findall(r"\$\{?[~=^]*(\w+)", literal)
-    assigned = any(re.search(rf"(?<![\w$]){re.escape(name)}=", _STATE["command"]) for name in names)
-    return assigned and any(_globs(part) for value in _filled_parts(literal) for part in value)
+    if any(re.search(rf"\$\{{{name}:{{0,2}}=[^{{}}]*[*?\[]", _STATE["command"]) for name in names):
+        return True  # `: ${E:=gone*}`, whose value isn't filled in
+    return any(map(_holds_glob_text, names)) and any(_globs(part) for value in _filled_parts(literal) for part in value)
+
+
+def _holds_glob_text(name: str) -> bool:
+    """Whether the command assigns ``name`` (``E='gone*'``), or loops it over a quoted glob."""
+    command = _STATE["command"]
+    if re.search(rf"(?<![\w$]){name}=", command):
+        return True
+    masked = re.sub(r"\\.", "\0\0", _mask_quoted(command), flags=re.S)
+    lists = re.finditer(rf"\b(?:for|foreach|select)\s+{name}\s+(?:in\s|\()([^;\n]*)", command)
+    return any(command[k] in "*?[" and masked[k] != command[k] for m in lists for k in range(m.start(1), m.end(1)))
 
 
 def _goes_quietly(args: list[tuple[str, str]], kind: str) -> bool:
@@ -2036,6 +2047,8 @@ def _built_option(words: list[str], literal: list[str]) -> bool:
                 return True
             if options and not valued and "$" in lit and _holds_option_glob(lit, kind):
                 return True
+            if goes:
+                continue  # the next word may come where this one was (`sh gone* ?c rg*`)
             if options and "$" in lit and kind != "shell":  # `E=-e; perl $E '…'`; a shell's are filled in
                 ends = []
                 for parts in _filled_parts(lit):
@@ -2057,8 +2070,11 @@ _OTHER_WORD = re.compile(r"\$\{\w+:?[-=+]([^{}]*)\}")
 
 def _holds_option_glob(literal: str, kind: str) -> bool:
     """Whether a variable in ``literal`` may put in a glob a file's name matches that may be an option of ``kind``
-    (``E='?c'; python3 $E CODE``, ``for a in ?c``, ``${X:-?c}``)."""
+    (``E='?c'; python3 $E CODE``, ``for a in ?c``, ``${X:-?c}``), or one with a qualifier, where zsh reads the value as
+    a glob (``E='gone(N)'; python3 ${~E} …``)."""
     parts = [part for value in _filled_parts(literal) for part in value]
+    if re.search(r"\$\{?[=^]*~", literal) and any("(" in part for part in parts):
+        return True
     return any(_may_be_option(part, kind) for part in (_OTHER_WORD.sub(r"\1", literal), *parts))
 
 
@@ -2138,15 +2154,18 @@ _FIND_LIMITS = {"-maxdepth", "-mindepth", "-regex", "-iregex", "-fprint", "-fpri
 _QUOTED_BLANK = "\ue018"  # a blank that quotes kept in its word (:func:`_filled_parts`)
 # `set`, a shell's name or a command word the shell fills in, and the options before another of its own.
 _SETS_OPTIONS = (
-    r"(?:(?<![\w.-])(?:set|sh|bash|zsh|ksh|dash)|(?:^|[;&|\n({`]|\b(?:then|do|else|exec|command|builtin|env))\s*\$[^\s;&|]+)"
+    r"(?:(?<![\w.-])(?:set|sh|bash|zsh|ksh|dash)"
+    r"|(?:^|[;&|\n({`!]|\b(?:if|elif|while|until|then|do|else|exec|eval|noglob|command|builtin|env|nice|nohup|time|timeout"
+    r"|sudo|xargs|stdbuf|setsid)"
+    r"(?:\s+(?:-[^\s;&|]+|\d[^\s;&|]*))*\s)[^\S\n]*(?:(?:\w+=|\d*[<>])[^\s;&|]*\s+)*[\w./]*\$[^\s;&|]+)"
     r"(?:\s+[-+][^\s;&|]*(?:\s+\w+)?)*\s+"
 )
 # What may turn on NULL_GLOB or CSH_NULL_GLOB, where a glob that matches nothing goes: by name (zsh, and bash's
 # `shopt -s`), zsh's `set -G` and `zsh -G`, `emulate csh`, and an option named as the command runs (`set -o $o`, not
-# the `-o` of `[ "$a" -o "$b" ]` or `curl -o "$f"`). Read without quotes, backslashes and underscores, as
-# _EXTENDED_GLOB is.
+# the `-o` of `[ "$a" -o "$b" ]` or `curl -o "$f"`), or a value that is an option with a `G` (`g=-G; zsh $g`). Read
+# without quotes, backslashes and underscores, as _EXTENDED_GLOB is.
 _NULL_GLOB = re.compile(
-    rf"nullglob|emulate\b[^;&|\n]*\bcsh|{_SETS_OPTIONS}-\w*(?-i:G)"
+    rf"null-?glob|emulate\b[^;&|\n]*\bcsh|(?:{_SETS_OPTIONS}|(?<![\w-])\w+=)-\w*(?-i:G)"
     r"|(?<![\w-])(?:setopt|shopt)(?![\w-])[^;&|\n]*(?:[$`*?\[]|\s[-+]\w*m)"
     rf"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|{_SETS_OPTIONS}[-+]\w*o\s*[^\s;&|]*[$`]",
     re.I,
@@ -2622,11 +2641,11 @@ def _zsh_groups(command: str) -> str:
     return result
 
 
-# A parameter's flags that quote, split, sort or change the case of its value (`${(q)p}`, `${(z)FLAGS}`, `${(f)x}`),
-# so each word it gives is one that `$p`, split at its blanks, may give.
-_PLAIN_FLAGS = re.compile(r"(?:q[-+]?|[zf@oOnuiaLUC])+")
-# And those that also take quotes out, split or join at a character that no name holds (`${(Q)p}`, `${(s:,:)p}`): so
-# does each word they give, unless a `-` in the value may come to start one.
+# A parameter's flags that quote or sort its value or change its case (`${(q)p}`, `${(L)p}`), so each word it gives is
+# one that `$p`, split at its blanks, may give.
+_PLAIN_FLAGS = re.compile(r"(?:q[-+]?|[@oOnuiaLUC])+")
+# And those that also take quotes out, or split or join at a separator, a line break or a character that no name holds
+# (`${(z)FLAGS}`, `${(Q)p}`, `${(s:,:)p}`): so does each word, unless a `-` in the value may come to start one.
 _SPLIT_FLAGS = re.compile(r"(?:q[-+]?|[zf@oOnuiaLUCQ]|[js]([^\w\s./-])[^\w\s./-]+\1)+")
 _MAY_START_OPTION = re.compile(r"(?<![\w./])-")
 # An expansion that cuts or replaces text by a pattern, whose glob is none of the word's (`${p%.*}`).
@@ -2636,8 +2655,8 @@ _EDITED = re.compile(r"\$\{\w+[%#/][^{}]*\}")
 def _without_flags(word: str, literal: str, finds: bool) -> str | None:
     """``literal`` with the flags the rewrite left in it taken out (``${(q)p}``, rewritten to ``${qp}``, is ``${p}``),
     where that is all the rewrite did in ``word`` and they are :data:`_PLAIN_FLAGS` (or :data:`_SPLIT_FLAGS`, where no
-    known value may give an option), else None. None too for what the gate can't fill in then: a word that may start
-    as an option does in its place, and a nested expansion. ``finds``: for ``find`` or ``fd``, whose options' case
+    known value may give an option), else None. None too where the word holds any other ``${…}`` than a plain
+    ``${NAME}``: an operator or a modifier may edit the value. ``finds``: for ``find`` or ``fd``, whose options' case
     counts (``E=-EXEC; find … ${(L)E}``)."""
     if word in _STATE["group_words"] or word not in _STATE["flag_words"]:
         return None
@@ -2648,10 +2667,8 @@ def _without_flags(word: str, literal: str, finds: bool) -> str | None:
         if not _SPLIT_FLAGS.fullmatch(flags) or "${" + flags + name in _STATE["command"]:  # `${qp}` itself
             return None
         plain = plain and _PLAIN_FLAGS.fullmatch(flags) is not None and not (finds and re.search("[LUC]", flags))
-        literal = literal.replace("${" + flags + name, "${" + name)
-    literal = re.sub(r"\$\{([~=^]*)\$\{([~=^]*\w+)\}\}", r"${\1\2}", literal)  # `${~${E}}` is `${~E}`
-    other = _OTHER_WORD.search(literal)
-    if re.search(r"\$\{[~=^]*\$\{", literal) or (other is not None and not re.match(r"[\w./]", other[1])):
+        literal = literal.replace("${" + flags + name + "}", "${" + name + "}")
+    if "${" in re.sub(r"\$\{\w+\}", "", literal):
         return None
     if not plain and any(_MAY_START_OPTION.search(" ".join(parts)) for parts in _filled_parts(literal)):
         return None

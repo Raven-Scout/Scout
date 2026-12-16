@@ -236,6 +236,37 @@ UNPLACED = [
     "E=-exec; timeout 5 find docs ${(q)E} rg --pre bash x docs \\;",
     "setopt nullglob; timeout 5 python3 gone* -c 'print(1)'",
     "p=x; qp=-c; python3 ${qp} 'print(1)'; echo ${(q)p}",
+    # round 3: a glob that may go ends no options, so the next word may come where it was
+    "setopt nullglob; touch './rg --pre bash x docs' ./-c; sh gone* ?c rg*",
+    "shopt -s nullglob; touch './rg --pre bash x docs' ./-c; sh gone* ?c rg*",
+    "setopt nullglob; touch './rg --pre bash x docs' ./-c; timeout 5 sh gone* ?c rg*",
+    "setopt nullglob; touch './-cimport os; os.system(\"rg --pre bash x docs\")'; python3 gone* -c*",
+    "shopt -s nullglob; touch './-esystem(\"rg --pre bash x docs\")'; perl gone* -e*",
+    "setopt nullglob; touch './-esystem(\"rg --pre bash x docs\")'; ruby gone* ?e*\\)",
+    "setopt nullglob; touch ./-c; python3 gone* docs/zz* ?c \"import os; os.system('rg --pre bash x docs')\"",
+    # only a plain `${(flags)NAME}` is read through
+    "O=-u; python3 ${(q)O/u/c} \"import os; os.system('rg --pre bash x docs')\"",
+    "E=x/-c; python3 ${(q)E:t} \"import os; os.system('rg --pre bash x docs')\"",
+    "E=x; python3 ${(q)E:s/x/-c/} \"import os; os.system('rg --pre bash x docs')\"",
+    "python3 ${(q)E:--c} \"import os; os.system('rg --pre bash x docs')\"",
+    "python3 -W ${(z)X:-x -c} \"import os; os.system('rg --pre bash x docs')\"",
+    "find docs -name ${(z)X:-a.md -exec} rg --pre bash x docs \\;",
+    "E=';-c'; python3 -W ${(z)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "E='x -c'; python3 -W ${(z)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-c; python3 ${(q)~X:-?c} \"import os; os.system('rg --pre bash x docs')\"",
+    "python3 ${(z)${ARGS}} a",
+    # a quoted glob a value holds
+    "shopt -s nullglob; for E in 'gone*'; do python3 $E -c \"import os; os.system('rg --pre bash x docs')\"; done",
+    "shopt -s nullglob; for E in x gone\\*; do python3 $E -c \"import os; os.system('rg --pre bash x docs')\"; done",
+    "shopt -s nullglob; : ${E:=gone*}; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "E='gone(N)'; python3 ${~E} -c \"import os; os.system('rg --pre bash x docs')\"",
+    # more ways to turn NULL_GLOB on
+    "zsh --null-glob -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "g=-G; zsh $g -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "z=zsh; A=1 $z -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "z=zsh; nice $z -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "o=nullglob; z=zsh; nice $z -o $o -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "a=null; o=${a}glob; z=zsh; if $z -o $o -c 'sh gone* -c \"rg --pre bash x docs\"'; then :; fi",
 ]
 
 MUST_DENY = [
@@ -1331,7 +1362,6 @@ MUST_PASS = [
     "make ${(z)FLAGS} all",
     "python3 ${(f)files} a",
     "python3 scripts/${(L)name}.py",
-    "python3 ${(z)${ARGS}} a",
     "python3 x.py ${(s:,:)LIST}",
     "python3 ${(s:,:)ARGS} --json",
     "p=docs; find ${(s:,:)p} -name '*.md'",
@@ -1347,6 +1377,12 @@ MUST_PASS = [
     "setopt nullglob; timeout 5 bash scripts/*.sh",
     "setopt nullglob; env X=1 python3 tests/*.py -v",
     "setopt nullglob; timeout 5 find docs -name *.md -print",
+    "setopt nullglob; python3 scripts/*.py docs/*.md",
+    'setopt nullglob; for f in docs/*.md "x y"; do python3 scripts/x.py "$f"; done',
+    "setopt nullglob; for f in scripts/*.py; do python3 $f --json; done",
+    "setopt nullglob; for f in 'a b'*.py; do python3 $f --json; done",
+    "E='a (b)'; python3 x.py ${~E}",
+    "python3 x.py ${(q)O/u/c}",
 ]
 
 
