@@ -11946,7 +11946,7 @@ def _command_code_words(
         out += [(w, "word") for w in args]
     elif name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
-        if rest and not rest[0].startswith("-"):
+        if rest and rest[0] not in ("-", "-l", "-p"):
             out.append((rest[0], "word"))
     elif name == "emulate":
         at = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
@@ -12567,7 +12567,7 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return _run_escape(script, depth + 1, stdin=stdin, folders=folders, stack=stack)
     if name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
-        if len(rest) >= 2 and rest[0] and not rest[0].startswith("-"):
+        if len(rest) >= 2 and rest[0] and rest[0] not in ("-", "-l", "-p"):
             return _run_escape(_dq_unescape(rest[0]), depth + 1)  # `trap 'cmd' EXIT` runs cmd later
     return None
 
@@ -13058,8 +13058,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
-    # cat), then the line continuations, as zsh's lexer reads them.
-    command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
+    # cat), then the line continuations, as zsh's lexer reads them: taken out, so a word goes on (`[\<NL>[` is `[[`).
+    command = _CONTINUED.sub(r"\1", _strip_comments(_ansi_c(command)))
     # A separator after each `[[ … ]]` a command follows with none (`if [[ -n x ]] cat f`), and zsh's glued brace
     # groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).

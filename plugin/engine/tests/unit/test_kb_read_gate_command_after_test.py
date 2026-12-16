@@ -223,6 +223,10 @@ MUST_DENY = [
     "trap -- '- grep -r stand .' EXIT",
     f"trap '- xargs cat <<< {_NOTE}' EXIT",
     "trap '- find . -name n.md -exec cat {} +' EXIT",
+    f"trap '- {_CAT}' EXIT",
+    f"trap -- '- {_CAT}' EXIT",
+    f'trap "- {_CAT}" 0',
+    f"trap '- eval \"{_CAT}\"' EXIT",
     # a line continued at the test's edge, where the shell takes the backslash and the newline out
     "eval 'if [[ -n x \\\n]] grep -r stand .'",
     "eval 'if [[ -n x ]]\\\n grep -r stand .'",
@@ -241,6 +245,15 @@ MUST_DENY = [
     'echo "$(echo "it\'s")"; if [[ -n x \\\n]] grep -r stand .',
     f"if [[ -n x \\\n]] {_CAT}",
     f"if [[ -n x ]]\\\n {_CAT}",
+    # ... in the middle of its `[[` or `]]`, too
+    f"eval 'if [\\\n[ -n x ]] {_CAT}'",
+    f"zsh -fc 'if [\\\n[ -n x ]] {_CAT}'",
+    f"trap 'if [\\\n[ -n x ]] {_CAT}' EXIT",
+    f"eval 'if [[ -n x ]\\\n] {_CAT}; echo ]]'",
+    f'echo "$(echo "it\'s")"; if [\\\n[ -n x ]] {_CAT}',
+    f"if [\\\n[ -n x ]\\\n] {_CAT}",
+    f"eval 'ca\\\nt {_NOTE}'",
+    "eval 'cat knowledge-base/pro\\\njects/n.md'",
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -274,6 +287,13 @@ WRITES_DENIED = [
     "if [[ -n x ]] sqlite3 x.db < docs/a.md",
     "if [[ -n x ]] unset SCOUT_MODE",
     "if [[ -n x ]] &> >(cat) rm .git/hooks/pre-commit",
+    "eval 'if [\\\n[ -n x ]] rm .git/hooks/pre-commit'",
+    "zsh -c 'if [\\\n[ -n x ]] rm .git/hooks/pre-commit'",
+    "eval 'if [[ -n x ]\\\n] rm .git/hooks/pre-commit; echo ]]'",
+    "eval 'if [[ -n x \\\n]] rm .git/hooks/pre-commit'",
+    "trap 'if [\\\n[ -n x ]] rm .git/hooks/pre-commit' EXIT",
+    "trap '- rm .git/hooks/pre-commit' EXIT",
+    "trap -- '- rm .git/hooks/pre-commit' EXIT",
 ]
 
 MUST_PASS = [
@@ -319,12 +339,17 @@ MUST_PASS = [
     "f() { trap 'rm -f docs/o' EXIT }; f",
     "trap '- rm -f docs/o' EXIT; ls docs",
     "trap -- - EXIT; trap -l; trap -p EXIT",
+    "trap -- '- echo ok' EXIT",
     # lines continued around a test
     "if [[ -n x &&\\\n -n y ]]; then echo ok; fi",
     "[[ -n x ]] \\\n  && echo ok \\\n  || echo no",
     "[[ -n x ]] \\\n  2>/dev/null \\\n  && echo ok",
     "eval 'if [[ -n x \\\n]]; then echo ok; fi'",
     "eval 'if [[ -n x ]] \\\n; then echo ok; fi'",
+    "eval 'if [\\\n[ -n x ]] echo ok'",
+    "git log \\\n  --oneline \\\n  -3",
+    "cat docs/\\\na.md; cd doc\\\ns; ls",
+    "grep -n 'x \\\ny' docs/a.md",
     "ls docs \\\n  | head -2 # the first [[ \\\necho ok",
     # brackets that are no test
     "[[ (-n x)]] && echo ok",
