@@ -248,11 +248,11 @@ ALLOWED = [
     ("", "cd scripts && cat `find .`"),
     ("", "(cd docs && cat $(find .))"),
     ("", "cd docs && cd .. && cd scripts && cat $(find .)"),
-    ("", "grep -r TODO $(echo docs)"),
+    ("", "grep -r TODO -- $(echo docs)"),  # --: a substitution's words are operands (#1036)
     ("", "find $(echo docs) -name '*.md'"),
-    ("docs", "grep -l TODO $(ls)"),
-    ("", "grep -l TODO $(ls docs)"),
-    ("", "grep -l TODO $(ls *.yaml)"),
+    ("docs", "grep -l TODO -- $(ls)"),
+    ("", "grep -l TODO -- $(ls docs)"),
+    ("", "grep -l TODO -- $(ls *.yaml)"),
     ("", "GREP -l x action-items/*"),  # BSD grep: context/ is only "Is a directory"
 ]
 
@@ -489,10 +489,10 @@ GIT_MUST_DENY = [
 ]
 GIT_ALLOWED = [
     ("docs", "cat $(git ls-files '../*.py')"),
-    ("", "grep -l x $(git ls-files '*.py')"),
-    ("", "grep -rl x $(git ls-files '*.py')"),
+    ("", "grep -l x -- $(git ls-files '*.py')"),
+    ("", "grep -rl x -- $(git ls-files '*.py')"),
     ("", "cat $(git ls-files docs)"),
-    ("", "rg TODO $(git ls-files scripts)"),
+    ("", "rg TODO -- $(git ls-files scripts)"),
 ]
 
 
@@ -557,6 +557,8 @@ def test_run_models() -> None:
         (["-O3", "-j4", "-S", "dfs", "docs"], [], ["docs"]),
         (["docs", "-exec", "grep", "x", "{}", ";", "."], ["docs"], ["docs", "."]),
         (["docs", "-exec", "cat", "{}", "+", "lib"], ["docs"], ["docs", "lib"]),
+        # a quoted `'\\;'` is the command's own word: `;` ends it, so -fprintf is no option here (#1036's follow-up)
+        (["docs", "-exec", "true", "\\;", "-fprintf", ";", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-fprintf", "out", "%p", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-depth", "3", "-exit", "1", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-newermt", "2026-01-01", "lib"], ["docs"], ["docs", "lib"]),
@@ -1322,8 +1324,8 @@ def test_cd_to_the_repository_top_is_placed_only_at_the_vault(home: Path) -> Non
     [
         "pushd scripts >/dev/null; grep -rn x .; popd >/dev/null; grep -rn x docs",
         "pushd docs >/dev/null; popd >/dev/null; find scripts -name '*.py'",
-        "for f in $(git ls-files '*.py'); do grep -n x $f; done",
-        "for f in `ls scripts`; do grep -n x scripts/$f; done",
+        "for f in $(git ls-files '*.py'); do grep -n x -- $f; done",
+        "for f in `ls scripts`; do grep -n x -- scripts/$f; done",
     ],
 )
 def test_a_pushd_popd_pair_and_a_loop_over_output_are_allowed(home: Path, command: str) -> None:

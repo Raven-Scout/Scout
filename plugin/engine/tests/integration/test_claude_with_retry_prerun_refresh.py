@@ -283,6 +283,44 @@ def test_a_retry_after_a_sign_in_race_refreshes_again(tmp_path: Path, home: Path
     assert rig.text().count("=== Claude sign-in: pre-run login refresh done") == 2
 
 
+@pytest.mark.parametrize("outcome", ["ok", "rejected", "failed", "timed_out"])
+def test_the_runners_sign_in_check_stands_for_the_first_attempt(tmp_path: Path, home: Path, outcome: str) -> None:
+    """The runner made the call before the pre-session hooks (#922): the wrapper doesn't make it again."""
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_LOGIN_REFRESH=outcome)
+    assert res.returncode == 0, res.stderr
+    assert rig.calls() == ["claude"]
+    assert rig.record()["login_refresh"] == outcome
+    assert f"the runner's sign-in check already refreshed the login ({outcome})" in rig.text()
+
+
+@pytest.mark.parametrize("value", ["", "token", "off", "nonsense"])
+def test_a_runner_value_that_isnt_a_refresh_is_ignored(tmp_path: Path, home: Path, value: str) -> None:
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_LOGIN_REFRESH=value)
+    assert res.returncode == 0, res.stderr
+    assert [c.split(" ", 1)[0] for c in rig.calls()] == ["refresh", "claude"]
+
+
+def test_a_retry_after_a_sign_in_race_refreshes_even_after_the_runners_check(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    scoutctl = rig.scoutctl()
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="ok")
+    assert res.returncode == 0, res.stderr
+    assert [c.split(" ", 1)[0] for c in rig.calls()] == ["claude", "refresh", "claude"]
+
+
+def test_a_token_wins_over_the_runners_check(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), CLAUDE_CODE_OAUTH_TOKEN=FAKE, SCOUT_LOGIN_REFRESH="rejected")
+    assert res.returncode == 0, res.stderr
+    assert rig.record()["login_refresh"] == "token"
+
+
 def test_a_retry_after_another_transient_error_does_not_refresh_again(tmp_path: Path, home: Path) -> None:
     rig = Rig(tmp_path)
     scoutctl = rig.scoutctl()
