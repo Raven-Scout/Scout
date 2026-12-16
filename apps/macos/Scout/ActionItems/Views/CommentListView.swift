@@ -51,7 +51,7 @@ struct CommentListView: View {
     }
 }
 
-private struct CommentRow: View {
+struct CommentRow: View {
     let index: Int
     let comment: TaskComment
     let onEdit: ((Int, String) async -> Bool)?
@@ -66,6 +66,20 @@ private struct CommentRow: View {
     @Environment(\.cardClickFocus) private var clickFocus
     /// Save and Delete are off; opening the editor and typing are not.
     @Environment(\.actionItemsSaving) private var saving
+
+    /// `hovering` and `draft` start the row under the pointer or being edited,
+    /// for tests: both states otherwise need the pointer in a key window.
+    init(index: Int, comment: TaskComment,
+         onEdit: ((Int, String) async -> Bool)?, onDelete: ((Int) async -> Void)?,
+         hovering: Bool = false, draft: String? = nil) {
+        self.index = index
+        self.comment = comment
+        self.onEdit = onEdit
+        self.onDelete = onDelete
+        _hovering = State(initialValue: hovering)
+        _editing = State(initialValue: draft != nil)
+        _draft = State(initialValue: draft ?? "")
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {

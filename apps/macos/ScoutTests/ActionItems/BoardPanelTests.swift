@@ -337,6 +337,22 @@ struct BoardPanelTests {
         #expect(await enabled() == ["Done": true, "Snooze": true, "Add comment": true])
     }
 
+    @Test("saving an edited comment and deleting one are off while the panel saves")
+    func commentButtonsOffWhileSaving() async throws {
+        let comment = TaskComment(author: "alex", timestamp: "", text: "Agreed.", engineIndex: 1)
+        for saving in [true, false] {
+            func nodes(_ row: CommentRow) async -> [AccessibilityTree.Node] {
+                await AccessibilityTree.nodes(of: row.environment(\.actionItemsSaving, saving), size: CGSize(width: 500, height: 160))
+            }
+            let hovered = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in true }, onDelete: { _ in }, hovering: true))
+            #expect(hovered.first { $0.label == "Delete comment" }?.isEnabled == !saving, "\(hovered)")
+            #expect(hovered.first { $0.label == "Edit comment" }?.isEnabled == true, "opening the editor is no write")
+            let edited = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in true }, onDelete: { _ in }, draft: "Agreed, Monday."))
+            #expect(edited.first { $0.label == "Save" }?.isEnabled == !saving, "\(edited)")
+            #expect(edited.first { $0.label == "Cancel" }?.isEnabled == true)
+        }
+    }
+
     @Test("a write that hangs lets the panel close after a while, and one that returns does not count as slow")
     func slowWrite() async throws {
         let panel = BoardPanel(slowAfter: .milliseconds(100)), write = HeldWrite()
@@ -553,6 +569,53 @@ struct BoardItemSheetKeyTests {
                 try? press(Self.commit, in: window)
                 return seen.done > 0
             })
+        }
+    }
+
+    @Test("dates in a Snooze popover that was open when a save began are off until it returns")
+    func openSnoozePopoverWhileSaving() async throws {
+        final class Saving: ObservableObject { @Published var on = false }
+        final class Seen { var ops: [WriteOp] = [] }
+        struct Actions: View {
+            @ObservedObject var saving: Saving
+            let seen: Seen
+            var body: some View {
+                TaskActionsView(task: F.task("Reply to Priya"), kind: .urgent, displayedDate: SmokeFixtures.day,
+                                scoutDirectory: URL(fileURLWithPath: "/tmp/scout")) { seen.ops.append($0) }
+                    .environment(\.actionItemsSaving, saving.on)
+                    .frame(width: 700, height: 120, alignment: .topLeading)
+            }
+        }
+        // Snooze's middle, from the sizes of the buttons before it: a click
+        // too far right would open Claude.
+        func size(_ label: String, _ image: String, _ style: EditorialActionButton.Style) -> CGSize {
+            NSHostingView(rootView: EditorialActionButton(label, systemImage: image, style: style) {}).fittingSize
+        }
+        let before = size("Done", "checkmark", .primary), snooze = size("Snooze", "moon.zzz", .plain)
+        try await KeyWindowGate.run {
+            let saving = Saving(), seen = Seen()
+            let window = try await window(Actions(saving: saving, seen: seen), size: CGSize(width: 700, height: 120))
+            defer { window.close() }
+            WindowEvents.click(atTop: snooze.height / 2, x: before.width + 4 + snooze.width / 2, in: window)
+            try #require(try await WindowEvents.wait { window.childWindows?.isEmpty == false }, "Snooze opened no popover")
+            let popover = try #require(window.childWindows?.first)
+            try await Task.sleep(for: .milliseconds(500))
+            // The middle of the popover is one of its dates.
+            @MainActor func pick() throws {
+                let content = try #require(popover.contentView).bounds
+                WindowEvents.click(atTop: content.midY, x: content.midX, in: popover)
+            }
+            saving.on = true
+            try await Task.sleep(for: .milliseconds(300))
+            try pick()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(seen.ops.isEmpty)
+            #expect(popover.isVisible, "and the popover stays, to pick again")
+            saving.on = false
+            try await Task.sleep(for: .milliseconds(300))
+            try pick()
+            #expect(try await WindowEvents.wait { !seen.ops.isEmpty })
+            #expect(seen.ops.map(\.verb) == ["snooze"])
         }
     }
 
