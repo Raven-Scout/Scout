@@ -449,7 +449,7 @@ def test_telemetry_env_import_error_and_reader_slots(monkeypatch: pytest.MonkeyP
     assert os.environ["DO_NOT_TRACK"] == "1"
 
     assert reader_slot("owner") == "full"
-    assert reader_slot("autonomous") == "full"
+    assert reader_slot("autonomous") == "autonomous"
     assert reader_slot("elsewhere") == "elsewhere"
     assert reader_slot("delegate:phone-app").startswith("delegate_phone-app_")
     with pytest.raises(PermissionError):

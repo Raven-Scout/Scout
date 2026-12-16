@@ -149,7 +149,8 @@ TMP_NAME = ".tmp"
 LEDGER_DIR = "lab-meter"
 TAIL_BYTES = 4000
 # The labels are read as a full reader (one of FULL_READERS), the way pre_session_data reads them: the runner
-# must see every private file to deny it.
+# must see every private file to deny it. An agent's note the owner hasn't accepted has no label here, and a file
+# without one is denied too.
 READER = "autonomous"
 # Where a vault keeps private bytes outside knowledge-base/: every note's history (the git objects), the
 # phone-notification inbox (privacy.DELEGATE_NEVER) and the engine's caches (the privacy index holds private

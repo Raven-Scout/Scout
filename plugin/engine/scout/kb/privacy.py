@@ -1194,6 +1194,8 @@ class NoteFacts:
     ``promoted_from: delegate:<id>`` key. ``delegate_scope``: the ``delegate_scope``
     ids (None when the key is absent; empty when it isn't a list of delegate ids).
     ``delegate_author``: the id a ``delegate:<id>`` source or ``promoted_from`` names.
+    ``accepted``: the owner accepted the note (a date in ``accepted_at``, or
+    ``promoted``); it only matters under :data:`FROM_AGENTS` (:func:`holds_unaccepted`).
     """
 
     state: Literal["ok", "unparseable", "unreadable"] = "ok"
@@ -1582,7 +1584,8 @@ def reads_any(reader: str) -> bool:
 def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     """Whether ``reader`` may see the labelled file at all (spec §4.1; #550 §4.1).
 
-    ``owner`` and ``autonomous`` see every file (labelled); every
+    ``owner`` sees every file (labelled), and ``autonomous`` every file but an
+    agent's note the owner hasn't accepted (``Label.unaccepted``); every
     ``agent:<principal>`` reader sees nothing. A ``delegate:<id>`` listed in
     ``policy`` sees a file that isn't local-only, and a private one only with
     ``include_private``; never a path in :data:`DELEGATE_NEVER` (the phone

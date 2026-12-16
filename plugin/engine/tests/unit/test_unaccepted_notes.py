@@ -1,0 +1,507 @@
+"""A scheduled run never learns of an agent's note the owner hasn't accepted: not its text, title, path or a link to it.
+
+Each surface is asked twice: the owner's answer shows the note, the run's holds no trace of it. A name or path the
+caller typed is echoed back by some commands, so those are compared with the answer for a note that doesn't exist.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner, Result
+
+import scout
+from scout.cli import app
+from scout.kb import agent_query, note_index, relate_backend
+from scout.kb import read as kb_read
+from scout.kb.ontology import clear_frontmatter_cache
+from scout.kb.unaccepted import names_one, unaccepted_keys, unaccepted_paths
+
+from . import unaccepted_vault_helpers as uv
+from .privacy_vault_helpers import build_privacy_vault, commit_files, git
+from .unaccepted_vault_helpers import BROKEN, FOLDER, LINKED, NAMED, NOTE, STEM, TITLE, pre_session, traces
+
+SCOUT = Path(scout.__file__).parent
+runner = CliRunner()
+
+
+@pytest.fixture
+def unaccepted_vault(tmp_path: Path) -> Path:
+    clear_frontmatter_cache()
+    return uv.build_unaccepted_vault(tmp_path)
+
+
+@pytest.fixture
+def named_vault(tmp_path: Path) -> Path:
+    clear_frontmatter_cache()
+    return uv.build_unaccepted_vault(tmp_path, named=True)
+
+
+def ask(vault: Path, *args: str, owner: bool = False) -> Result:
+    env = uv.owner_env(vault) if owner else uv.run_env(vault)
+    return runner.invoke(app, [*args, "--repo", str(vault)] if args[0] == "kb" else [*args], env=env)
+
+
+# ----- the kb commands ---------------------------------------------------------------
+
+# Every `scoutctl kb` command that prints note text, titles, paths or links, with the owner seeing the note in each.
+LISTING: list[list[str]] = [
+    ["kb", "search", uv.PHRASE],
+    ["kb", "search", "quokka", "-i"],
+    ["kb", "files"],
+    ["kb", "files", "--glob", "knowledge-base/from-agents/**"],
+    ["kb", "delta", "--since", "2d"],
+    ["kb", "export", "--format", "jsonl", "--no-body"],  # a normal note's own text is the owner's, links included
+    ["kb", "backlinks", LINKED],
+    ["kb", "lint", "--report"],
+]
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("command", LISTING, ids=" ".join)
+def test_no_kb_command_shows_a_run_the_note(unaccepted_vault: Path, command: list[str], as_json: bool) -> None:
+    if as_json and command[1] in ("lint", "export"):
+        pytest.skip("prints one form only")
+    command = [*command, "--json"] if as_json else command
+    owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
+    assert (owner.exit_code, run.exit_code) == (0, 0), run.output
+    assert traces(owner.output)
+    assert traces(run.output) == []
+
+
+@pytest.mark.parametrize("command", [["read"], ["stat"], ["classify"], ["backlinks"]], ids=" ".join)
+def test_a_path_the_run_already_has_gives_it_nothing(unaccepted_vault: Path, command: list[str]) -> None:
+    """It is refused, in the words a caller gets for any file it may not see, and nothing but the path comes back."""
+    run = ask(unaccepted_vault, "kb", *command, NOTE)
+    assert traces(run.output.replace(NOTE, "")) == []
+    if command != ["backlinks"]:
+        assert "denied" in run.output or "not visible to autonomous" in run.output
+
+
+def test_validate_quotes_the_broken_note_to_the_owner_only(unaccepted_vault: Path) -> None:
+    owner, run = ask(unaccepted_vault, "kb", "validate", owner=True), ask(unaccepted_vault, "kb", "validate")
+    assert BROKEN in owner.output
+    assert traces(run.output) == []
+    assert "topics/misc/broken.md" in run.output  # any other note's parse error is still reported
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["related", "{}"],
+        ["traverse", "{}"],
+        ["neighbors", "{}"],
+        ["path", "gadget", "{}"],
+        ["paths", "gadget", "{}"],
+        ["entity", "{}"],
+        ["name-lookup", "{}"],
+        ["resolve", "{}"],
+    ],
+    ids=" ".join,
+)
+def test_the_title_answers_like_one_nobody_uses(named_vault: Path, command: list[str]) -> None:
+    def answer(name: str) -> tuple[int, str]:
+        run = ask(named_vault, "kb", *(a.format(name) for a in command))
+        return run.exit_code, run.output.replace(name, "NAME")
+
+    assert answer(TITLE) == answer("Wombat title")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["related", "gadget"], ["traverse", "gadget"], ["neighbors", "gadget"], ["export"], ["validate"]],
+    ids=" ".join,
+)
+def test_a_link_by_title_is_not_passed_on(named_vault: Path, command: list[str]) -> None:
+    """An owner's note may link to the research note by title. What the graph makes of that link names the note, so a
+    run doesn't get it; a link to nothing at all stays, as in any vault."""
+    owner, run = ask(named_vault, "kb", *command, owner=True), ask(named_vault, "kb", *command)
+    assert owner.exit_code == run.exit_code
+    assert TITLE in owner.output
+    assert traces(run.output) == []
+    assert "Nobody wrote this" in run.output
+
+
+def test_the_export_drops_a_link_by_title_and_keeps_the_rest(named_vault: Path) -> None:
+    def targets(owner: bool) -> set[str]:
+        out = ask(named_vault, "kb", "export", "--format", "jsonl", owner=owner)
+        assert out.exit_code == 0, out.output
+        rows = [json.loads(line) for line in out.output.splitlines()]
+        return {r["dst"] for r in rows if r["kind"] == "edge" and r["src"] == NAMED} | {
+            r["key"] for r in rows if r["kind"] == "node"
+        }
+
+    owner, run = targets(True), targets(False)
+    assert NOTE in owner and f"unresolved:{TITLE}" in owner
+    assert owner - run == {NOTE, BROKEN, f"unresolved:{TITLE}"}
+    assert {"unresolved:Nobody wrote this", "unresolved:Nobody linked this"} <= run
+
+
+def test_the_owner_still_finds_it(unaccepted_vault: Path) -> None:
+    for command in (
+        ["search", uv.PHRASE],
+        ["files"],
+        ["read", NOTE],
+        ["delta", "--since", "2d"],
+        ["backlinks", LINKED],
+    ):
+        out = ask(unaccepted_vault, "kb", *command, owner=True).output
+        assert "[from-agent" in out and traces(out), command
+
+
+def test_the_owner_is_told_whether_the_note_is_accepted(unaccepted_vault: Path) -> None:
+    from scout.hooks.kb_read_label import label_context
+
+    def told() -> list[str]:
+        read = ask(unaccepted_vault, "kb", "read", NOTE, owner=True).output
+        diff = ask(unaccepted_vault, "kb", "delta", "--since", "HEAD~1", "--diff", owner=True).output
+        call = {"tool_name": "Read", "tool_input": {"file_path": str(unaccepted_vault / NOTE)}}
+        hook = label_context({**call, "cwd": str(unaccepted_vault)}, reader="owner") or ""
+        return [read, diff, hook]
+
+    for text, words in zip(told(), ["not accepted by"] * 2 + ["hasn't accepted"], strict=True):
+        assert words in text and "wrote and the owner accepted" not in text
+    uv.accept(unaccepted_vault)
+    git(unaccepted_vault, "rm", "-q", BROKEN)
+    commit_files(unaccepted_vault, "inbox: reviewed", NOTE)
+    read, _diff, hook = told()
+    assert "wrote and the owner accepted" in read and "wrote and the owner accepted" in hook
+
+
+def test_a_run_sees_the_note_once_accepted(unaccepted_vault: Path) -> None:
+    uv.accept(unaccepted_vault)
+    commit_files(unaccepted_vault, "inbox: accepted", NOTE)
+    for command in (["search", uv.PHRASE], ["read", NOTE], ["backlinks", LINKED], ["export", "--format", "jsonl"]):
+        run = ask(unaccepted_vault, "kb", *command)
+        assert run.exit_code == 0 and uv.HEX in run.output, command
+        assert uv.BROKEN_HEX not in run.output, command
+
+
+def test_a_run_cannot_edit_the_note(unaccepted_vault: Path) -> None:
+    before = (unaccepted_vault / NOTE).read_bytes()
+    ops = json.dumps([{"op": "replace", "old": uv.PHRASE, "new": "x"}])
+    run = runner.invoke(
+        app,
+        ["kb", "edit", NOTE, "--ops", "-", "--repo", str(unaccepted_vault)],
+        input=ops,
+        env=uv.run_env(unaccepted_vault),
+    )
+    assert run.exit_code == 3, run.output
+    assert "not visible to autonomous" in run.output
+    assert (unaccepted_vault / NOTE).read_bytes() == before
+
+
+def test_a_run_cannot_list_the_notes_words_with_the_lossless_check(unaccepted_vault: Path) -> None:
+    git(unaccepted_vault, "rm", "-q", NOTE)
+    command = ("kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", f"./{NOTE}")
+    owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
+    assert (owner.exit_code, run.exit_code) == (1, 2), run.output
+    assert "missing: [[linked]]" in owner.output
+    assert run.output == "--lossless-path: a run never rewrites an agent's note\n"
+
+
+# ----- the vault's history -----------------------------------------------------------
+
+
+def _paths_of(vault: Path, *, owner: bool = False) -> list[list[str]]:
+    out = ask(vault, "kb", "delta", "--since", "2d", "--json", owner=owner)
+    assert out.exit_code == 0, out.output
+    return [[p["path"] for p in c["paths"]] for c in json.loads(out.stdout)]
+
+
+def test_delta_hides_a_declined_note_and_an_accepted_one_before_its_acceptance(unaccepted_vault: Path) -> None:
+    git(unaccepted_vault, "rm", "-q", BROKEN)
+    uv.accept(unaccepted_vault)
+    commit_files(unaccepted_vault, "inbox: reviewed", NOTE)
+    assert [NOTE, BROKEN] in _paths_of(unaccepted_vault, owner=True)  # the owner sees both commits whole
+    assert [p for paths in _paths_of(unaccepted_vault) for p in paths if FOLDER in p] == [NOTE]  # its acceptance only
+
+
+def test_a_private_note_does_not_mask_an_unaccepted_version(unaccepted_vault: Path) -> None:
+    """The label listed is the private one of then and now, whichever of the two is the unaccepted one."""
+    path = unaccepted_vault / NOTE
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("title: ", "visibility: private\ntitle: "), encoding="utf-8")
+    uv.accept(unaccepted_vault)
+    commit_files(unaccepted_vault, "inbox: accepted", NOTE)
+    path.write_text(text, encoding="utf-8")  # not accepted any more
+    assert not any(NOTE in paths for paths in _paths_of(unaccepted_vault))
+    assert any(NOTE in paths for paths in _paths_of(unaccepted_vault, owner=True))
+
+
+# ----- pre-built run inputs ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["research", "dreaming", "briefing"])
+def test_pre_session_data_holds_neither_text_nor_title(
+    named_vault: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    with (named_vault / "scout-config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("\nkb:\n  precompute_graph_context: true\n")
+    assert traces(pre_session(named_vault, monkeypatch, owner=True, kind=kind))
+    run = pre_session(named_vault, monkeypatch, kind=kind)
+    assert traces(run) == []
+    assert "knowledge-base/projects/widget/widget.md" in run
+
+
+def test_pre_session_data_fails_closed_without_labels(unaccepted_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no labels a run still gets its other notes, marked private; the folder's never."""
+    other = unaccepted_vault / "knowledge-base" / "From-Agents-2"  # a folder of the owner's own, near in name
+    other.mkdir()
+    (other / "mine.md").write_text("Last updated: May 1, 2026\n", encoding="utf-8")
+
+    def fail(*_: Any, **__: Any) -> None:
+        raise OSError("no labels")
+
+    monkeypatch.setattr(kb_read, "all_labels", fail)
+    run = pre_session(unaccepted_vault, monkeypatch)
+    assert traces(run) == []
+    assert "knowledge-base/From-Agents-2/mine.md" in run
+
+
+@pytest.mark.parametrize("folder", ["from-agents", "From-Agents"])
+def test_no_run_input_lists_the_folder_however_it_is_spelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    from scout.hooks import kb_pre_filter
+
+    vault = build_privacy_vault(tmp_path)
+    note = vault / "knowledge-base" / folder / "agnes" / f"{STEM}.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(uv.NOTE_TEXT, encoding="utf-8")
+    assert traces(pre_session(vault, monkeypatch)) == []
+    for key, value in uv.run_env(vault).items():
+        monkeypatch.setenv(key, value)
+    assert kb_pre_filter.run(session_type="research") is not None
+    ranked = (vault / ".scout-cache" / "kb-filter.md").read_text(encoding="utf-8")
+    assert "widget.md" in ranked
+    assert traces(ranked) == []
+
+
+def test_a_path_under_the_folder_needs_a_label_to_be_listed() -> None:
+    from scout.scripts.session_context_kb import _visibility
+
+    assert _visibility(NOTE, {}, True) is None
+    assert _visibility(NOTE, {NOTE: "private"}, True) == "private"
+    assert _visibility(LINKED, {}, True) == "private"
+    assert _visibility(LINKED, {}, False) is None
+
+
+def test_the_lab_list_does_not_name_the_note(named_vault: Path) -> None:
+    for command in (["lab", "list", "--json"], ["lab", "migration", "sources", "--json"]):
+        out = ask(named_vault, *command)
+        assert out.exit_code == 0, out.output
+        assert traces(out.output) == []
+
+
+def test_a_lab_experiment_cannot_open_the_note(unaccepted_vault: Path) -> None:
+    from scout.lab import runner as lab_runner
+
+    uv.accept(unaccepted_vault)
+    text = (unaccepted_vault / NOTE).read_text(encoding="utf-8")
+    (unaccepted_vault / NOTE).write_text(text.replace("title: ", "visibility: normal\ntitle: "), encoding="utf-8")
+
+    def denied() -> list[str]:
+        files, folders = lab_runner._deny_reads(unaccepted_vault, str(unaccepted_vault / "nowhere"))
+        return [p.relative_to(unaccepted_vault).as_posix() for p in [*files, *folders]]
+
+    def covers(rel: str) -> bool:
+        return any(rel == d or rel.startswith(f"{d}/") for d in denied())
+
+    assert not covers(NOTE) and covers(BROKEN)
+    (unaccepted_vault / NOTE).write_text(text.replace("accepted_at: 2026", "was: 2026"), encoding="utf-8")
+    assert covers(NOTE)
+
+
+# ----- the agent verbs, and reports that name notes ---------------------------------------
+
+
+def test_the_query_verbs(named_vault: Path) -> None:
+    def said(reader: str) -> dict[str, str]:
+        answers = {
+            "links from": agent_query.links(named_vault, reader, NAMED, 50),
+            "links to": agent_query.links(named_vault, reader, LINKED, 50),
+        }
+        return {
+            k: json.dumps({key: v for key, v in (a.results or {}).items() if key != "note"}) for k, a in answers.items()
+        }
+
+    owner, run = said("owner"), said("autonomous")
+    assert all(traces(text) for text in owner.values())
+    assert {k: traces(text) for k, text in run.items()} == {"links from": [], "links to": []}
+    assert "Nobody linked this" in run["links from"]
+
+
+def test_kb_shares_does_not_list_the_note(unaccepted_vault: Path) -> None:
+    config = unaccepted_vault / "scout-config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + "  federation:\n    enabled: true\n  federation_defaults:\n"
+        + "    - {glob: 'knowledge-base/**', scope: org}\n",
+        encoding="utf-8",
+    )
+    owner, run = ask(unaccepted_vault, "kb", "shares", owner=True), ask(unaccepted_vault, "kb", "shares")
+    assert (owner.exit_code, run.exit_code) == (0, 0), run.output
+    assert traces(owner.output)
+    assert traces(run.output) == []
+    assert LINKED in json.dumps(json.loads(ask(unaccepted_vault, "kb", "shares", "--json").stdout))
+
+
+def test_the_privacy_report_does_not_name_the_note(unaccepted_vault: Path) -> None:
+    text = (unaccepted_vault / NOTE).read_text(encoding="utf-8")
+    (unaccepted_vault / NOTE).write_text(text.replace("title: ", "visibility: secret\ntitle: "), encoding="utf-8")
+    command = ("bootstrap", "privacy-migrate", "--json")
+    owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
+    assert (owner.exit_code, run.exit_code) == (0, 0), run.output
+    assert NOTE in json.loads(owner.stdout)["visibility_values"]
+    assert traces(run.output) == []
+    assert json.loads(owner.stdout)["accepted"] == json.loads(run.stdout)["accepted"]
+
+
+# ----- caches --------------------------------------------------------------------------
+
+
+def test_owner_and_run_never_share_a_cached_graph() -> None:
+    assert relate_backend.reader_slot("owner") != relate_backend.reader_slot("autonomous")
+
+
+@pytest.mark.parametrize("first", ["owner", "autonomous"])
+def test_a_stored_graph_is_only_the_owners(named_vault: Path, monkeypatch: pytest.MonkeyPatch, first: str) -> None:
+    """Asked outside a run, where the owner's note index answers, `--reader autonomous` gets its own graph."""
+    from .test_cli_kb_read import _settle
+
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+    monkeypatch.delenv("SCOUT_READER", raising=False)
+    monkeypatch.setattr(note_index, "in_a_run", lambda env=None: False)
+    _settle(named_vault)
+
+    def related(reader: str) -> str:
+        clear_frontmatter_cache()
+        graph = kb_read.load_graph(named_vault, reader)
+        return json.dumps([graph.relationships, graph.parse_errors], default=str)
+
+    order = [first, "autonomous" if first == "owner" else "owner"]
+    for _ in range(3):  # the third load is the one a stored graph answers
+        for reader in order:
+            assert bool(traces(related(reader))) == (reader == "owner"), reader
+
+
+def test_the_privacy_index_keeps_no_title(unaccepted_vault: Path) -> None:
+    from .test_cli_kb_read import _settle
+
+    _settle(unaccepted_vault)
+    assert ask(unaccepted_vault, "kb", "related", "widget", owner=True).exit_code == 0
+    index = (unaccepted_vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8")
+    assert NOTE in index
+    assert "quokka" not in index.lower()
+
+
+# ----- the helper, and a vault without such notes --------------------------------------------
+
+
+def test_what_the_helper_hides(named_vault: Path) -> None:
+    assert unaccepted_paths(named_vault, "autonomous") == {NOTE, BROKEN}
+    assert unaccepted_paths(named_vault, "owner") == frozenset()
+    keys = unaccepted_keys(named_vault, "autonomous")
+    assert all(names_one(t, keys) for t in (TITLE, "quokka TITLE", "Quokka alias", STEM, f"agnes/{STEM}", NOTE))
+    assert not any(names_one(t, keys) for t in ("", "linked", "widget", "Nobody wrote this"))
+    assert unaccepted_keys(named_vault, "owner") == frozenset()
+
+
+PLAIN: list[list[str]] = [
+    ["files"],
+    ["search", "widget"],
+    ["read", "knowledge-base/projects/widget/widget.md"],
+    ["classify", "knowledge-base/topics/misc/broken.md"],
+    ["delta", "--since", "2d", "--diff"],
+    ["related", "priya"],
+    ["neighbors", "priya"],
+    ["resolve", "Sammy"],
+    ["query"],
+    ["validate"],
+    ["export"],
+    ["export", "--format", "jsonl"],
+    ["backlinks", "knowledge-base/projects/widget/widget.md"],
+    ["link-gaps"],
+    ["structure"],
+    ["shares"],
+    ["lint", "--report"],
+]
+
+
+@pytest.mark.parametrize("command", PLAIN, ids=" ".join)
+def test_a_vault_without_such_notes_reads_the_same_for_both(tmp_path: Path, command: list[str]) -> None:
+    """The owner is never filtered, so a run that reads what the owner reads has lost nothing."""
+    clear_frontmatter_cache()
+    vault = build_privacy_vault(tmp_path)
+    gadget = vault / NAMED
+    gadget.parent.mkdir(parents=True)
+    gadget.write_text(
+        '---\nname: gadget\ntype: project\nrelationships:\n  - {type: depends_on, target: "[[Nobody]]"}\n---\n'
+        "See [[widget]] and [[Nobody else]].\n",
+        encoding="utf-8",
+    )
+    commit_files(vault, "a normal note", NAMED)
+    owner, run = ask(vault, "kb", *command, owner=True), ask(vault, "kb", *command)
+    assert owner.exit_code == run.exit_code
+    assert run.output.strip()
+    assert run.output.replace('"reader": "autonomous"', '"reader": "owner"') == owner.output
+
+
+# ----- every use of the full-reader set ---------------------------------------------------
+
+REVIEWED = {
+    "kb/privacy.py::FULL_READERS": "the set itself",
+    "kb/privacy.py::reads_any": "whether a reader sees anything at all; visible_to then decides per file",
+    "kb/privacy.py::visible_to": "the rule: an unaccepted note is refused to a run before the set is asked",
+    "kb/read.py::read_file": "only words the refusal (missing or denied); the label is checked after it",
+    "kb/read.py::cmd_backlinks": "only words the refusal of a path in .git",
+    "kb/edit.py::_plan": "who may edit at all; read_file then refuses a note the reader can't see",
+    "kb/structure.py::cmd_structure": "who gets the report; its rows are project folders, never an agent's note",
+    "kb/outbound.py::_refuse_agents": "who may run the outbound checks; they never name the note they matched",
+    "kb/ontology.py::KnowledgeGraph._keeps_dangling": "a link to nothing; one that names a hidden note is dropped",
+    "kb/delta.py::iter_delta": "which --since forms are taken, not what is listed",
+    "kb/delta.py::_labelled": "a commit whose changes are unknown, and inbox subjects, which name no note",
+    "kb/delta.py::_SubjectCheck.__init__": "subjects: every commit that brings a research note says the same words",
+    "cli.py::kb_classify.body": "only words the answer for a missing file or one in .git; visible_to is asked first",
+    "cli.py::kb_shares.body": "who gets the list; list_shares leaves out what the reader can't see",
+    "cli.py::_register_bootstrap.cli_bootstrap_privacy_migrate": "who gets the report; hidden notes are dropped",
+    "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",
+    "hooks/kb_read_gate.py::decide": "whether a reader may open notes with Read at all",
+    "hooks/kb_pre_filter.py::run": "who gets a ranking; an agent's folder is never ranked",
+    "lab/cli.py::_labels": "lab threads and project study notes only, never an agent's folder",
+    "scripts/pre_session_data.py::gather": "who gets the daily file, Linear, Telegram; agents' notes are never dated",
+    "scripts/pre_session_data.py::get_kb_sections": "passes `full` on: a path in the agents' folder needs a label",
+    "scripts/pre_session_data.py::get_lab_section": "as lab/cli.py",
+    "scripts/pre_session_data.py::get_graph_context_section": "as get_kb_sections",
+}
+
+
+def full_reader_uses(root: Path) -> Iterator[tuple[Path, str]]:
+    """``(file, enclosing function)`` of each use of ``FULL_READERS`` under ``root``, imports aside."""
+
+    def walk(node: ast.AST, names: tuple[str, ...], path: Path) -> Iterator[tuple[Path, str]]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                yield from walk(child, (*names, child.name), path)
+            elif (isinstance(child, ast.Name) and child.id == "FULL_READERS") or (
+                isinstance(child, ast.Attribute) and child.attr == "FULL_READERS"
+            ):
+                yield path, ".".join(names) or "FULL_READERS"
+            else:
+                yield from walk(child, names, path)
+
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "FULL_READERS" in text:
+            yield from walk(ast.parse(text), (), path)
+
+
+def test_every_use_of_the_full_reader_set_is_reviewed() -> None:
+    found = {f"{p.relative_to(SCOUT).as_posix()}::{name}" for p, name in full_reader_uses(SCOUT)}
+    assert found == set(REVIEWED), "ask visible_to instead, or add the function here with a reason"

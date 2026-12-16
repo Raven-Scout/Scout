@@ -22,8 +22,8 @@ Discovery exclusions are layered to match the bash:
 
 Privacy labels (#453, spec §6.3): the scan is made as the reader the
 environment names (``resolve_reader(None, os.environ)``): ``owner`` in an
-interactive session, ``autonomous`` in a scheduled run. Both see every file,
-and each listed file carries its engine label: a private one is written as
+interactive session, ``autonomous`` in a scheduled run. Both get the same list
+(agents' notes are never ranked), and each listed file carries its engine label: a private one is written as
 ``- [private] <path>``. A reader that sees nothing (``agent:*``) gets empty
 lists. A file the classifier didn't label is marked private (fail closed).
 
@@ -46,7 +46,7 @@ from scout.config import resolve_timezone
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
 from scout.kb.frontmatter import frontmatter_block
-from scout.kb.privacy import FULL_READERS
+from scout.kb.privacy import FULL_READERS, under_from_agents
 from scout.kb.read import visibility_map
 from scout.kb.reader import resolve_reader
 
@@ -398,7 +398,11 @@ def _ranked(rel_posix: str) -> bool:
     if "/people/" in rel_posix:
         return False
     # Per-item record folders directly under knowledge-base/.
-    if parts[0] == "knowledge-base" and len(parts) > 2 and parts[1] in SKIP_KB_SUBDIRS:
+    if (
+        parts[0] == "knowledge-base"
+        and len(parts) > 2
+        and (parts[1] in SKIP_KB_SUBDIRS or under_from_agents(rel_posix))
+    ):
         return False
     # A meeting's dated session files; a home file named for a dated slug still ranks.
     is_home = len(parts) > 2 and name == f"{parts[-2]}.md"

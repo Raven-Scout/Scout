@@ -16,7 +16,7 @@ notes that changed since the last one.
   They are resolved when queried, against the notes the reader sees, by
   :func:`~scout.kb.wikilinks.resolve_target`: the resolver the property-graph export uses, so the two
   always agree.
-- ``graphs``: the ontology a full reader (``owner``, ``autonomous``) loads, entities and resolved
+- ``graphs``: the ontology the owner loads, entities and resolved
   relationships, under a fingerprint of every input the load reads: each KB note's path and stat key,
   the schema's bytes, the privacy policy, and the engine's version. It is stored by the second load
   in a row that sees the same inputs, so a vault edited between every call never pays to store one.
@@ -25,8 +25,8 @@ notes that changed since the last one.
 :func:`~scout.kb.read.all_labels` (the privacy index), exactly as the uncached path does, and filters
 sources, targets and candidate notes by what the reader sees. A stored graph does keep each entity's
 ``_label`` as its load computed it; the fingerprint covers what that label is derived from (the
-notes' stat keys, the policy, the classifier's version), and only a full reader, who sees every
-label, is ever given one. A narrowed reader's graph is never stored.
+notes' stat keys, the policy, the classifier's version), and only the owner, who sees every
+label, is ever given one. Any other reader's graph, ``autonomous`` included, is never stored.
 
 **Where it is.** The file holds private notes' link targets and frontmatter, and the owner's engine
 writes it, so it is never in the vault, where a run could link, swap or plant the files it opens.
@@ -62,7 +62,7 @@ from typing import TYPE_CHECKING, Any
 
 from scout import __version__
 from scout.kb import owner_folder, timing
-from scout.kb.privacy import CLASSIFIER_VERSION, FULL_READERS, Label, Policy, visible_to
+from scout.kb.privacy import CLASSIFIER_VERSION, Label, Policy, visible_to
 from scout.kb.wikilinks import (
     LinkAggregate,
     body_links,
@@ -390,11 +390,9 @@ def _backlinks(
     reader: str,
     policy: Policy,
 ) -> list[dict[str, Any]]:
-    full = reader in FULL_READERS
-
     def sees(path: str) -> bool:
         label = labels.get(path)
-        return label is not None and (full or visible_to(label, reader, policy))
+        return label is not None and visible_to(label, reader, policy)
 
     row = con.execute("SELECT ok FROM notes WHERE path = ?", (rel,)).fetchone()
     if row is None or not row[0] or not sees(rel):
@@ -516,17 +514,17 @@ def _settled(notes: Sequence[tuple[str, StatKey]], schema_mtime_ns: int) -> bool
 def load_graph_snapshot(
     vault: Path, reader: str, given: Path, kb: str, schema: str, policy: Policy
 ) -> tuple[Any, Any, list[str] | None]:
-    """``(graph or None, store, listing)`` for a full reader: the stored graph when nothing it was built from changed.
+    """``(graph or None, store, listing)`` for the owner: the stored graph when nothing it was built from changed.
 
     ``vault`` is resolved; ``given`` is the vault as the caller spelled it (the graph keeps it), and
     ``kb`` the KB root as the load is given it (entities' ``_source_path`` start with it).
 
     ``store`` is what :func:`save_graph_snapshot` needs to store the graph the caller then loads; None
-    when it shouldn't be stored (a narrowed reader, a note still being written, an unusable index).
+    when it shouldn't be stored (another reader, a note still being written, an unusable index).
     ``listing`` is the KB's notes as this check walked them, for the load to use instead of walking
     again (``KnowledgeGraph(listing=...)``); None when it made no walk.
     """
-    if reader not in FULL_READERS or in_a_run():
+    if reader != "owner" or in_a_run():
         return None, None, None
     notes = _kb_notes(vault, kb, policy)
     try:

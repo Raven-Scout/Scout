@@ -40,7 +40,7 @@ from typing import Any
 
 from scout import config as scout_config
 from scout import paths, safe_write
-from scout.kb.privacy import FULL_READERS, reads_any
+from scout.kb.privacy import FULL_READERS, reads_any, under_from_agents
 from scout.kb.read import visibility_map
 from scout.kb.reader import resolve_reader
 from scout.linear_activity import OwnActivity, fetch_own_activity
@@ -159,7 +159,7 @@ class _KbEntry:
 
 
 def _kb_path_excluded(rel_posix: str) -> bool:
-    return any(frag in rel_posix for frag in _SKIP_PATH_FRAGMENTS)
+    return under_from_agents(rel_posix) or any(frag in rel_posix for frag in _SKIP_PATH_FRAGMENTS)
 
 
 def extract_last_updated(path: Path) -> str:

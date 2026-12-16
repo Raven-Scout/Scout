@@ -29,6 +29,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from scout.kb.privacy import under_from_agents
+
 # ----- size budget ---------------------------------------------------------------
 
 # The written file (indent=2). Before these sections a mature vault's file was ~150 KB,
@@ -129,10 +131,11 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _visibility(rel: str, labels: Mapping[str, str], full: bool) -> str | None:
-    """The path's label; None when a delegate may not see it. A full reader's unlabelled path is private."""
+    """The path's label; None when the reader may not see it. A full reader's unlabelled path is private, except an
+    agent's note: the labels leave out one the owner hasn't accepted."""
     if rel in labels:
         return "normal" if labels[rel] == "normal" else "private"
-    return "private" if full else None
+    return "private" if full and not under_from_agents(rel) else None
 
 
 # ----- project knowledge ---------------------------------------------------------

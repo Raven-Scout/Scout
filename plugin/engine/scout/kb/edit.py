@@ -662,7 +662,7 @@ def _plan(vault: Path, reader: str, path: str, ops: Sequence[Mapping[str, Any]],
         return plan
     try:
         label, data = read_file(vault, reader, path)
-    except Denied:  # pragma: no cover - owner and autonomous see every file; kept so a change there fails closed
+    except Denied:  # an agent's note the owner hasn't accepted, for a run
         plan.denied = f"not visible to {reader}"
         return plan
     plan.rel, plan.label, plan.data = label.path, label, data
