@@ -353,14 +353,71 @@ struct CommentDraftStoreTests {
         #expect(other.unsavedTaskNames.isEmpty)
     }
 
-    @Test("two namesakes tagged in one write: nothing says which the draft was for, so it is on neither")
-    func twoNewTagsAreNotGuessedBetween() {
+    /// Two untagged tasks with one subject, which share a draft, and the file
+    /// after one write gave each its tag; a third had its tag all along.
+    static let twins = [task("Follow up"), task("Follow up"), task("Follow up", tag: "TAG3")]
+    static let taggedTwins = [task("Follow up", tag: "TAG1"), task("Follow up", tag: "TAG2"), twins[2]]
+
+    @Test("two namesakes tagged in one write: the text is on both cards, and each is its own draft from then on",
+          arguments: [false, true])
+    func twoNewTagsBothGetTheText(open: Bool) {
         let store = CommentDraftStore()
-        let before = Self.task("Follow up")
-        store.update("typed", for: Self.key(before), task: before)
-        let after = [Self.task("Follow up", tag: "TAG1"), Self.task("Follow up", tag: "TAG2")]
-        store.reconcile(day: Self.day, sections: [Self.section(after)])
-        #expect(after.allSatisfy { store.text(for: Self.key($0)) == nil })
+        let old = Self.key(Self.twins[0]), keys = Self.taggedTwins.map { Self.key($0) }
+        store.reconcile(day: Self.day, sections: [Self.section(Self.twins)])
+        if open { store.editorOpened(old) }
+        store.update("typed", for: old, task: Self.twins[0])
+        #expect(store.reconcile(day: Self.day, sections: [Self.section(Self.taggedTwins)]).isEmpty)
+        if open { store.editorMoved(from: old, to: keys[0]) }
+        #expect(keys.map { store.text(for: $0) } == ["typed", "typed", nil], "or the one tagged before got it")
+        #expect(keys.map { store.mark(for: $0.task).isDrafted } == [true, true, false])
+        #expect(store.text(for: old) == nil)
+
+        store.update("typed on", for: keys[0], task: Self.taggedTwins[0])
+        #expect(store.text(for: keys[1]) == "typed")
+        store.discard(keys[0])
+        if open { store.editorClosed(keys[0]) }
+        store.reconcile(day: Self.day, sections: [Self.section(Self.taggedTwins)])
+        #expect(keys.map { store.text(for: $0) } == [nil, "typed", nil])
+        #expect(store.unsavedTaskNames == ["Follow up"])
+    }
+
+    @Test("a write under way when two namesakes get their tags: neither card offers Send; both copies go if it lands, stay if it fails",
+          arguments: [true, false])
+    func twoNewTagsDuringASend(lands: Bool) async {
+        let store = CommentDraftStore()
+        let old = Self.key(Self.twins[0]), keys = Self.taggedTwins.prefix(2).map { Self.key($0) }
+        store.update("Ping Sam", for: old, task: Self.twins[0])
+        let write = HeldWrite()
+        let first = Task { @MainActor in await store.send(for: old) { _ = await write.run(); return lands } }
+        while !write.isHeld { await Task.yield() }
+        store.reconcile(day: Self.day, sections: [Self.section(Self.taggedTwins)])
+        let seen = keys.map { store.sendState(for: $0) }
+        for (key, state) in zip(keys, seen) {
+            #expect(store.text(for: key) == "Ping Sam")
+            #expect(state.inFlight)
+            #expect(await store.send(for: key) { true } == false)
+        }
+
+        write.release()
+        #expect(await first.value == lands)
+        for (key, state) in zip(keys, seen) {
+            #expect(!state.inFlight)
+            #expect(state.landed == (lands ? 1 : 0))
+            // A card drawn again as the write ends still sees that it landed.
+            #expect(store.sendState(for: key).landed == state.landed)
+            #expect(store.text(for: key) == (lands ? nil : "Ping Sam"))
+        }
+        guard !lands else { return }
+
+        // Sent again from one card: the other's copy, and its Send, are its own.
+        var otherInFlight = true
+        let resent = await store.send(for: keys[0]) {
+            otherInFlight = store.sendState(for: keys[1]).inFlight
+            return true
+        }
+        #expect(resent && !otherInFlight)
+        #expect(keys.map { store.text(for: $0) } == [nil, "Ping Sam"])
+        #expect(store.sendState(for: keys[1]).landed == 0 && seen[1].landed == 0)
     }
 
     @Test("tagged and finished under an open editor: the draft stays, also when the card is built anew instead of redrawn",

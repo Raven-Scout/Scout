@@ -79,6 +79,12 @@ final class CommentSendState {
     fileprivate(set) var landed = 0
     /// The draft as it was when the write began.
     fileprivate(set) var sent: String?
+
+    /// `other`, now finished, for one of the drafts that shared it.
+    fileprivate convenience init(after other: CommentSendState) {
+        self.init()
+        (landed, sent) = (other.landed, other.sent)
+    }
 }
 
 /// Unsent Action Items comments, new and edited, kept for the app's lifetime
@@ -106,7 +112,8 @@ final class CommentSendState {
 ///   copy from; the Draft marker, which points to a box to open, leaves it out.
 ///
 /// A task that gets its `[#TAG]` takes its drafts along, with its card open or
-/// closed (`keyAfterTagging`).
+/// closed. Two with one subject tagged in one write each get a copy, since
+/// nothing says which the draft was for (`keysAfterTagging`).
 ///
 /// `reconcile` applies the rules about the file each time a day's file parses.
 ///
@@ -225,19 +232,22 @@ final class CommentDraftStore {
     func editorMoved(from old: CommentDraftID, to new: CommentDraftID) {
         guard old != new else { return }
         editorOpened(new)
-        moveDraft(from: old, to: new)
+        moveDraft(from: old, to: [new])
         if let file = file(of: new.task), !file.canOpen(new) { stranded.insert(new) }
         editorClosed(old)
         syncMark(new.task)
     }
 
-    /// Puts the draft under `new`, with the write it may be in: an editor on
-    /// `new` sees that write, and `send` finds the draft when it lands.
-    private func moveDraft(from old: CommentDraftID, to new: CommentDraftID) {
-        if let entry = entries.removeValue(forKey: old) { entries[new] = entry }
-        if let state = sends[old], state.inFlight { sends[new] = state }
+    /// Puts the draft under each of `new`, with the write it may be in: an
+    /// editor there sees that write, and `send` finds the draft when it lands.
+    private func moveDraft(from old: CommentDraftID, to new: [CommentDraftID]) {
+        let entry = entries.removeValue(forKey: old)
+        for key in new {
+            if let entry { entries[key] = entry }
+            if let state = sends[old], state.inFlight { sends[key] = state }
+            syncMark(key.task)
+        }
         syncMark(old.task)
-        syncMark(new.task)
     }
 
     // MARK: Writing
@@ -267,11 +277,13 @@ final class CommentDraftStore {
         state.sent = entries[key]?.text
         let landed = await write()
         state.inFlight = false
+        let keys = Set(sends.filter { $0.value === state }.keys).union([key])
         if landed {
-            let keys = [key] + sends.filter { $0.value === state }.keys
             for key in keys where key.target != .new || entries[key]?.text == state.sent { discard(key) }
             state.landed += 1
         }
+        // Drafts that shared this write each have their own from here on.
+        if keys.count > 1 { keys.forEach { sends[$0] = CommentSendState(after: state) } }
         return landed
     }
 
@@ -311,11 +323,12 @@ final class CommentDraftStore {
         // until the card redraws.
         var openElsewhere: Set<CommentDraftID> = []
         for (old, entry) in entries where old.task.day == day {
-            guard let new = Self.keyAfterTagging(old, entry, in: file), entries[new] == nil else { continue }
+            let new = Self.keysAfterTagging(old, entry, in: file).filter { entries[$0] == nil }
+            guard !new.isEmpty else { continue }
             let open = onScreen[old] != nil
             // Open with nothing to open again: it stays with its editor.
-            if open, !file.canOpen(new) { continue }
-            if open { openElsewhere.insert(new) }
+            if open, !new.allSatisfy(file.canOpen) { continue }
+            if open { openElsewhere.formUnion(new) }
             moveDraft(from: old, to: new)
         }
 
@@ -351,15 +364,15 @@ final class CommentDraftStore {
         return dropped
     }
 
-    /// The key of a draft whose untagged task is gone from the file while one
-    /// with the same subject is newly tagged: the same task, given its tag. A
-    /// run's end tags the items that lack one. Nil with more than one: nothing
-    /// says which of them the draft was for.
-    private static func keyAfterTagging(_ key: CommentDraftID, _ entry: Entry, in file: ParsedDay) -> CommentDraftID? {
-        guard file.tasks(key.task.task).isEmpty else { return nil }
-        let tagged = file.tagged[key.task.task, default: []].subtracting(entry.namesakes)
-        guard tagged.count == 1, let identity = tagged.first else { return nil }
-        return CommentDraftID(task: CommentDraftTaskKey(day: key.task.day, identity: identity), target: key.target)
+    /// The new key of a draft whose untagged task is gone from the file while
+    /// one with the same subject is newly tagged: the same task, given its tag.
+    /// A run's end tags the items that lack one. Several when it tagged
+    /// namesakes, which shared the draft.
+    private static func keysAfterTagging(_ key: CommentDraftID, _ entry: Entry, in file: ParsedDay) -> [CommentDraftID] {
+        guard file.tasks(key.task.task).isEmpty else { return [] }
+        return file.tagged[key.task.task, default: []].subtracting(entry.namesakes).map {
+            CommentDraftID(task: CommentDraftTaskKey(day: key.task.day, identity: $0), target: key.target)
+        }
     }
 
     /// Whether `task`'s card, opened now, offers the box a draft for `target`
