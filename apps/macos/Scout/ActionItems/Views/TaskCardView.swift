@@ -552,30 +552,25 @@ struct TaskCardView: View {
 
     // Typed properties rather than inline `cond ? nil : { … }` ternaries:
     // Xcode 26.3 (CI) can't type-check those inside the detail VStack.
-    private var editCommentHandler: ((Int, String) async -> Bool)? {
+    private var editCommentHandler: CommentListView.Edit? {
         guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index, newText in
             // The row hides Edit for a comment without a selector; this is
             // the backstop, so a guessed index is never sent.
-            guard let selector = task.commentSelector(at: index) else { return false }
-            return await runOp(.editComment(
-                subject: task.matchableSubject,
-                shortPrefix: task.shortPrefix,
-                selector: selector,
-                newText: newText
-            ))
+            guard let selector = task.commentSelector(at: index) else { return nil }
+            let op = WriteOp.editComment(
+                subject: task.matchableSubject, shortPrefix: task.shortPrefix, selector: selector, newText: newText)
+            return { await runOp(op) }
         }
     }
 
-    private var deleteCommentHandler: ((Int) async -> Void)? {
+    private var deleteCommentHandler: CommentListView.Delete? {
         guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index in
-            guard let selector = task.commentSelector(at: index) else { return }
-            await runOp(.deleteComment(
-                subject: task.matchableSubject,
-                shortPrefix: task.shortPrefix,
-                selector: selector
-            ))
+            guard let selector = task.commentSelector(at: index) else { return nil }
+            let op = WriteOp.deleteComment(
+                subject: task.matchableSubject, shortPrefix: task.shortPrefix, selector: selector)
+            return { await runOp(op) }
         }
     }
 
@@ -593,15 +588,14 @@ struct TaskCardView: View {
             TaskContextNoteSection(tag: task.shortPrefix, scoutDirectory: scoutDirectory)
                 .id(task.shortPrefix)
 
-            if !task.comments.isEmpty {
-                // Editing and deleting reach the task the same way adding does,
-                // so they follow the same rule.
-                CommentListView(
-                    comments: task.comments,
-                    onEdit: editCommentHandler,
-                    onDelete: deleteCommentHandler
-                )
-            }
+            // Editing and deleting reach the task the same way adding does, so
+            // they follow the same rule. Built for a task without comments
+            // too: an open editor outlives the last one (it shows nothing else).
+            CommentListView(
+                comments: task.comments,
+                onEdit: editCommentHandler,
+                onDelete: deleteCommentHandler
+            )
 
             if !task.deepLinks.isEmpty {
                 // The header's ref chips are these links' Tab stops while they show.

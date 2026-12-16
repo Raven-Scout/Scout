@@ -284,6 +284,39 @@ struct BoardPanelTests {
         #expect(panel.item == nil)
     }
 
+    @Test("a comment's edit, which names the comment, is refused for a gone item, and the same one twice is sent once")
+    func editNamingItsComment() async throws {
+        let agreed = TaskComment(author: "alex", timestamp: "", text: "Agreed.", engineIndex: 1)
+        func edit(_ shown: TaskComment) -> WriteOp {
+            .editComment(subject: "Reply to Priya", shortPrefix: "IOTA", selector: .index(1, shown: shown), newText: "Agreed, Monday.")
+        }
+        let panel = BoardPanel(), write = HeldWrite()
+        let open = try item(first)
+        panel.item = open
+        panel.hasDraft = true
+        var written = 0
+
+        let without = ActionBoardColumn.columns(from: [F.section(.urgent, [second])])
+        await #expect(throws: BoardPanel.gone) {
+            try await panel.perform(edit(agreed), from: open, board: { without }, write: { written += 1 }, report: { _ in })
+        }
+        #expect(panel.isGone, "kept for the typed text")
+        panel.follow(in: columns)
+        #expect(!panel.isGone)
+
+        let running = await start(edit(agreed), from: open, on: panel, write: write)
+        await #expect(throws: CancellationError.self) {
+            try await panel.perform(edit(agreed), from: open, board: { columns }, write: { written += 1 }, report: { _ in })
+        }
+        let other = TaskComment(author: "sam", timestamp: "", text: "No.", engineIndex: 1)
+        await #expect(throws: StillSavingError.self) {
+            try await panel.perform(edit(other), from: open, board: { columns }, write: { written += 1 }, report: { _ in })
+        }
+        #expect(written == 0)
+        write.finish()
+        #expect(await running.value == false)
+    }
+
     @Test("a different change while a save is under way is refused out loud, never lost without a word")
     func secondChange() async throws {
         let snooze = WriteOp.snooze(subject: "Reply to Priya", shortPrefix: "IOTA", until: SmokeFixtures.day, fromKind: "urgent")
@@ -344,10 +377,10 @@ struct BoardPanelTests {
             func nodes(_ row: CommentRow) async -> [AccessibilityTree.Node] {
                 await AccessibilityTree.nodes(of: row.environment(\.actionItemsSaving, saving), size: CGSize(width: 500, height: 160))
             }
-            let hovered = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in true }, onDelete: { _ in }, hovering: true))
+            let hovered = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in { true } }, onDelete: { _ in { true } }, hovering: true))
             #expect(hovered.first { $0.label == "Delete comment" }?.isEnabled == !saving, "\(hovered)")
             #expect(hovered.first { $0.label == "Edit comment" }?.isEnabled == true, "opening the editor is no write")
-            let edited = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in true }, onDelete: { _ in }, draft: "Agreed, Monday."))
+            let edited = await nodes(CommentRow(index: 1, comment: comment, onEdit: { _, _ in { true } }, onDelete: { _ in { true } }, draft: "Agreed, Monday."))
             #expect(edited.first { $0.label == "Save" }?.isEnabled == !saving, "\(edited)")
             #expect(edited.first { $0.label == "Cancel" }?.isEnabled == true)
         }

@@ -34,20 +34,22 @@ enum WindowEvents {
         return editor.isEditable && !editor.isFieldEditor
     }
 
-    /// Clicks the button in `frame` (top-down, from the content's top-left)
+    /// Clicks the button in `frames` (top-down, from the content's top-left)
     /// that opens an editor, and returns once the editor has the keys. It
-    /// clicks again only while no editor is open, and gives the keys to one
+    /// clicks again only while no editor is open, taking the frames in turn
+    /// when there are more places to try, and gives the keys to one
     /// that opened without: in a window that isn't key, because someone is
     /// using the Mac, SwiftUI sometimes drops the focus an editor asks for as
     /// it opens. For tests about what is typed; one about who gets the keys
     /// clicks once and waits for `editorHasTheKeys`.
-    static func openEditor(from frame: CGRect, in window: NSWindow) async throws -> Bool {
+    static func openEditor(from frames: CGRect..., in window: NSWindow) async throws -> Bool {
         func editor(in view: NSView) -> NSTextView? {
             if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
             return view.subviews.lazy.compactMap(editor).first
         }
         var opened: NSTextView?
-        for _ in 0..<5 where opened == nil {
+        for attempt in 0..<5 where opened == nil {
+            let frame = frames[attempt % frames.count]
             click(atTop: frame.midY, x: frame.midX, in: window)
             try await wait(upTo: 2000) {
                 opened = window.contentView.flatMap(editor)
@@ -63,6 +65,16 @@ enum WindowEvents {
     /// Types `text` into the window, one key event pair per character.
     static func type(_ text: String, in window: NSWindow) {
         for character in text { press((String(character), 0), in: window) }
+    }
+
+    /// ⌘↵, the key equivalent of a comment editor's Save. Says whether an
+    /// enabled button took it.
+    static func commit(in window: NSWindow) -> Bool {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36) else { return false }
+        return window.performKeyEquivalent(with: event)
     }
 
     static func press(_ key: (String, UInt16), in window: NSWindow) {
