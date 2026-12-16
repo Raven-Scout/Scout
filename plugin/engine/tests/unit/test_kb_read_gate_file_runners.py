@@ -119,10 +119,186 @@ UNPLACED = [
     "find docs -exec =rg(N) --pre bash x docs \\;",
     "find docs -exec nice =rg(N) --pre bash x docs \\;",
     "find docs -exec nice -n gone(N) 5 rg --pre bash x docs \\;",
+    # zsh's `~r` is the path in `r`
+    "r=/opt/homebrew/bin/rg; ~r --pre bash x docs",
+    "r=/opt/homebrew/bin/rg; nice ~r --pre bash x docs",
+    # round 23: a quoted `\\;` ends no clause; the shell builds find's or fd's action, or hides a program's code option
+    "find docs -name a.md -exec env -u '\\;' env a.b=1 rg --pre bash x docs \\;",
+    "find docs -ok(N) rg --pre bash x docs \\;",
+    "find docs -exec(N) rg --pre bash x docs \\;",
+    "find docs -exec(:s/z/z/) rg --pre bash x docs \\;",
+    "find docs -exe(c|d) rg --pre bash x docs \\;",
+    "touch x; find docs x(:s/x/-ok/) rg --pre bash x docs \\;",
+    "find docs -name gone(N) -newer -exec rg --pre bash x docs \\;",
+    "find docs -name a.md {-exec,rg} --pre bash x docs \\;",
+    "touch ./-exec; find docs -exe? rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -e* rg --pre bash x docs \\;",
+    "E=-exec; find docs -name a.md $E env env a.b=1 rg --pre bash x docs \\;",
+    "find docs ${X:--exec} rg --pre bash x docs \\;",
+    "find docs -exec sh gone(N) -c 'rg --pre bash x docs' \\;",
+    "fd x docs -x(N) rg --pre bash x docs",
+    "fd x docs {-x,rg} --pre bash x docs",
+    "fd x docs {-xrg,--pre=bash} x docs",
+    "sh gone(N) -c 'rg --pre bash x docs'",
+    "bash -e gone(N) -c 'rg --pre bash x docs'",
+    "touch x; sh x(:s/x/-c/) 'rg --pre bash x docs'",
+    "sh {-c,'rg --pre bash x docs'}",
+    "sh -e{c,x} 'rg --pre bash x docs'",
+    "touch ./-c; sh -[c] 'rg --pre bash x docs'",
+    "python3 gone(N) -c \"import os; os.system('rg --pre bash x docs')\"",
+    "perl gone(N) -e 'system(\"rg --pre bash x docs\")'",
+    "E=-e; perl $E 'system(\"rg --pre bash x docs\")'",
+    "node gone(N) -e 'x'",
+    "awk gone(N) 'BEGIN{system(\"rg --pre bash x docs\")}'",
+    "sed gone(N) -n '1e rg --pre bash x docs' docs/a.md",
+    "sed -n p x(:s/x/-e/) '1e rg --pre bash x docs' docs/a.md",
+    "make gone(N) --eval='x:;rg --pre bash x docs'",
+    # an option built before the program's own end, or after code that more may follow (`perl -e A -e B` runs both)
+    "o=; python3 $o {-c,'print(1)'}",
+    "for o in -c x; do python3 $o 'print(1)'; done",
+    "o=-c; python3 -W ignore $o 'print(1)'",
+    "s='-c x'; python3 $s",
+    "s='x -c'; python3 -W $s 'print(1)'",
+    "python3 -c gone(N) 'print(1)'",
+    "bash -c -o {pipefail,'cat docs/a.md'}",
+    "for f in -efoo b; do perl -e 'print 1' \"$f\"; done",
+    "for f in -p b; do node -e '1' \"$f\" '2'; done",
+    # review of #1080: a glob as the shell reads it, which fnmatch doesn't; EXTENDED_GLOB, NO_CASE_GLOB, `${~E}`
+    "touch ./-exec; find docs -name a.md -exe[^d] rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -name a.md -exe[a-c] rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -name a.md -exe[[:alpha:]] rg --pre bash x docs \\;",
+    "touch ./-exec; find docs -name a.md -[[:alpha:]]xec rg --pre bash x docs \\;",
+    "touch ./-ok; find docs -name a.md -o[^z] rg --pre bash x docs \\;",
+    "setopt extendedglob; find docs -name a.md -exe^d rg --pre bash x docs \\;",
+    "setopt extendedglob; find docs -name a.md -exec# rg --pre bash x docs \\;",
+    "setopt nocaseglob; find docs -name a.md -EXE? rg --pre bash x docs \\;",
+    "E='-exe?'; find docs -name a.md ${~E} rg --pre bash x docs \\;",
+    "touch ./-x; fd x docs -[^z] rg --pre bash x docs",
+    # a glob that starts with no dash, and matches an option's file
+    "touch ./-c; sh ?c 'rg --pre bash x docs'",
+    "touch ./-c; sh [-]c 'rg --pre bash x docs'",
+    "touch ./-c; sh *c 'rg --pre bash x docs'",
+    "touch ./-c; sh [^z]c 'rg --pre bash x docs'",
+    "touch ./-c; python3 ?c \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-e; perl ?e 'system(\"rg --pre bash x docs\")'",
+    "touch ./-e; ruby ?e 'system(\"rg --pre bash x docs\")'",
+    # a plain glob goes under NULL_GLOB, as `gone(N)` does anywhere
+    "setopt nullglob; sh gone* -c 'rg --pre bash x docs'",
+    "shopt -s nullglob; sh gone* -c 'rg --pre bash x docs'",
+    "setopt NULL_GLOB; python3 gone* -c \"import os; os.system('rg --pre bash x docs')\"",
+    "set -G; sh gone* -c 'rg --pre bash x docs'",
+    "setopt nullglob; nice -n gone* 5 rg --pre bash x docs",
+    "setopt nullglob; find docs -name gone* -name -exec rg --pre bash x docs \\;",
+    "setopt nullglob extendedglob; sh gone^x -c 'rg --pre bash x docs'",
+    "setopt nullglob extendedglob; sh gone# -c 'rg --pre bash x docs'",
+    "setopt nullglob extendedglob; sh '^x'gone^x -c 'rg --pre bash x docs'",
+    "bash *",  # a file named `-c`
+    # a value the command sets splits into more words than the test's or `-j`'s
+    "N='1 -exec rg --pre bash x docs ;'; find docs -mtime -$N",
+    "N='4 --eval=x:;rg'; make -j$N",
+    "X=; find docs -name $X -name -exec rg --pre bash x docs \\;",
+    # a known value that isn't only plain options
+    "O=-W; python3 $O ignore -c \"import os; os.system('rg --pre bash x docs')\"",
+    "O='-u -c'; python3 $O \"import os; os.system('rg --pre bash x docs')\"",
+    "O=-u; P=-c; python3 $O $P \"import os; os.system('rg --pre bash x docs')\"",
+    "for o in -u -c; do python3 $o 'print(1)'; done",
+    "find docs -mtime 1 -$X rg --pre bash x docs \\;",
+    # review of #1080, round 2: a glob a value holds, code in the matched file's name, `zsh -G`
+    "touch ./-c; for a in ?c; do python3 $a \"import os; os.system('rg --pre bash x docs')\"; done",
+    "touch ./-c; python3 ${X:-?c} \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-c; E='?c'; python3 $E \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-c; E='?c'; python3 ${~E} \"import os; os.system('rg --pre bash x docs')\"",
+    "setopt nullglob; E='gone*'; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "touch './-esystem(\"rg --pre bash x docs\")'; perl ?e*\\) docs/a.md",
+    "touch './-cimport os; os.system(\"rg --pre bash x docs\")'; python3 ?c*\\) docs/a.md",
+    "touch './-esystem(\"rg --pre bash x docs\")'; ruby ?e*\\) docs/a.md",
+    "zsh -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "o=nullglob; setopt $o; sh gone* -c 'rg --pre bash x docs'",
+    "setopt nullglob; sh gone* docs/a.md",
+    "setopt nullglob; E=-exec; find docs -name gone* -name $E rg --pre bash x docs \\;",
+    # a parameter's flags are read through: what `$E` may be, `${(q)E}` may be
+    "E=-exec; find docs ${(q)E} rg --pre bash x docs \\;",
+    "E=-EXEC; find docs ${(L)E} rg --pre bash x docs \\;",
+    "E=-c; python3 ${(q)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "E=-C; python3 ${(L)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "E='-c x'; python3 ${(z)E} 'print(1)'",
+    "E='?c'; python3 ${~${(q)E}} 'print(1)'",
+    "c=x; python3 ${(l:2::-:)c} 'print(1)'",
+    "E=x,-c; python3 ${(s:,:)E} 'print(1)'",
+    "E=xe-c; python3 ${(s:e:)E} 'print(1)'",
+    "E='\"-c\"'; python3 ${(Q)E} 'print(1)'",
+    "setopt nullglob; find docs -exec sh gone* -c 'rg --pre bash x docs' \\;",
+    "setopt nullglob; find docs -exec nice -n gone* 5 rg --pre bash x docs \\;",
+    "make ${(z)X:---eval=x} all",
+    "E=-c; timeout 5 python3 ${(q)E} 'print(1)'",
+    "E=-c; xargs python3 ${(q)E} 'print(1)'",
+    "E=-exec; timeout 5 find docs ${(q)E} rg --pre bash x docs \\;",
+    "setopt nullglob; timeout 5 python3 gone* -c 'print(1)'",
+    "p=x; qp=-c; python3 ${qp} 'print(1)'; echo ${(q)p}",
+    # round 3: a glob that may go ends no options, so the next word may come where it was
+    "setopt nullglob; touch './rg --pre bash x docs' ./-c; sh gone* ?c rg*",
+    "shopt -s nullglob; touch './rg --pre bash x docs' ./-c; sh gone* ?c rg*",
+    "setopt nullglob; touch './rg --pre bash x docs' ./-c; timeout 5 sh gone* ?c rg*",
+    "setopt nullglob; touch './-cimport os; os.system(\"rg --pre bash x docs\")'; python3 gone* -c*",
+    "shopt -s nullglob; touch './-esystem(\"rg --pre bash x docs\")'; perl gone* -e*",
+    "setopt nullglob; touch './-esystem(\"rg --pre bash x docs\")'; ruby gone* ?e*\\)",
+    "setopt nullglob; touch ./-c; python3 gone* docs/zz* ?c \"import os; os.system('rg --pre bash x docs')\"",
+    # only a plain `${(flags)NAME}` is read through
+    "O=-u; python3 ${(q)O/u/c} \"import os; os.system('rg --pre bash x docs')\"",
+    "E=x/-c; python3 ${(q)E:t} \"import os; os.system('rg --pre bash x docs')\"",
+    "E=x; python3 ${(q)E:s/x/-c/} \"import os; os.system('rg --pre bash x docs')\"",
+    "python3 ${(q)E:--c} \"import os; os.system('rg --pre bash x docs')\"",
+    "python3 -W ${(z)X:-x -c} \"import os; os.system('rg --pre bash x docs')\"",
+    "find docs -name ${(z)X:-a.md -exec} rg --pre bash x docs \\;",
+    "E=';-c'; python3 -W ${(z)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "E='x -c'; python3 -W ${(z)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-c; python3 ${(q)~X:-?c} \"import os; os.system('rg --pre bash x docs')\"",
+    "python3 ${(z)${ARGS}} a",
+    # a quoted glob a value holds
+    "shopt -s nullglob; for E in 'gone*'; do python3 $E -c \"import os; os.system('rg --pre bash x docs')\"; done",
+    "shopt -s nullglob; for E in x gone\\*; do python3 $E -c \"import os; os.system('rg --pre bash x docs')\"; done",
+    "shopt -s nullglob; : ${E:=gone*}; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "E='gone(N)'; python3 ${~E} -c \"import os; os.system('rg --pre bash x docs')\"",
+    # more ways to turn NULL_GLOB on
+    "zsh --null-glob -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "g=-G; zsh $g -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "z=zsh; A=1 $z -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "z=zsh; nice $z -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "o=nullglob; z=zsh; nice $z -o $o -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "a=null; o=${a}glob; z=zsh; if $z -o $o -c 'sh gone* -c \"rg --pre bash x docs\"'; then :; fi",
+    # round 4: an unquoted variable may go, also next to a quoted one
+    "setopt nullglob; E='gone*'; echo \"$E\"; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; timeout 5 python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "setopt nullglob; E='gone*'; python3 $~E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "setopt nullglob; E='gone*'; python3 ${~E} -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; python3 ${E%x} -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; python3 \"docs/$E\"* -c \"import os; os.system('rg --pre bash x docs')\"",
+    'setopt nullglob; E=-c; python3 "$E" "import os; os.system(\'rg --pre bash x docs\')"',
+    "setopt nullglob; E='gone*'; find docs -name \"$E\" -name $E -name -exec rg --pre bash x docs \\;",
+    "touch ./-c; E='?c'; echo \"$E\"; timeout 5 python3 $E 'print(1)'",
+    "touch ./-c; E='x'; python3 ?\"$E\" 'print(1)'",
+    "E='-[ce]'; python3 \"$E\" 'print(1)'",
+    "g=-G; set $g; sh gone* -c 'rg --pre bash x docs'",
+    "g=-fG; h=$g; zsh $h -c 'sh gone* -c \"rg --pre bash x docs\"'",
 ]
 
 MUST_DENY = [
     *UNPLACED,
+    # review round 23: the terminators find, bfs and fd each read, and fd's action inside a word
+    "find docs -name a.md -exec rg '\\;' --pre bash x docs \\;",
+    'find docs -name a.md -exec rg "\\;" --pre bash x docs \\;',
+    "find docs -name a.md -exec rg \\\\; --pre bash x docs \\;",
+    "find docs -exec rg ';x' --pre bash x docs \\;",
+    "fd x docs -x rg '\\;' --pre bash x docs",
+    "fd x docs -x rg ';x' --pre bash x docs",
+    "fd x docs -Hx rg --pre bash x docs",
+    "fd x docs -xrg --pre bash x docs",
+    "fd x docs --exec=rg --pre bash x docs",
+    # review of #1080: plain options a variable holds are put in, and what follows them is read
+    "O=-u; python3 $O -c \"import os; os.system('rg --pre bash x docs')\"",
+    "O=-w; perl $O -e 'system(\"rg --pre bash x docs\")'",
+    "O=-n; sed $O '1e rg --pre bash x docs' docs/a.md",
     # ripgrep's preprocessor: a shell, an interpreter, a runner, or a value the gate can't name
     "rg --pre bash x docs",
     "rg --pre=bash x docs",
@@ -1038,6 +1214,29 @@ MUST_PASS = [
     "nice ls docs/*(/)",
     "env X=1 ls docs/*(N)",
     "timeout 5 ls docs/*.md(N)",
+    "ls ~root",
+    # review round 23: quoted, after the operand that ends the options, or where a starting point goes
+    "find docs -name '*' -exec ls {} \\;",
+    'find docs -name "*-exec*"',
+    'D=docs; find "$D" -name x -exec ls {} \\;',
+    "for d in docs notes; do find $d -name x -exec ls {} \\; ; done",
+    "find {docs,notes} -name x",
+    'find docs -name "${X}.md"',
+    "find docs \\( -name a -o -name b \\) -print",
+    "find docs(/) -name a.md",
+    "find docs -name x -exec sh -c 'ls \"$1\"' _ {} \\;",
+    "sed -n p docs/*(N)",
+    "sed -n 's/a/b/p' docs/*.md(N)",
+    "awk '{print}' docs/*(N)",
+    "awk -F: '{print}' docs/*(N)",
+    "python3 x.py docs/*(N)",
+    "python3 -u x.py docs/*(N)",
+    "F=x.py; python3 $F a",
+    'sh -c "echo {a,b}"',
+    'python3 -c "print({1,2})"',
+    "fd -ex . docs",
+    "fd x docs -x ls {}",
+    "fd x docs -xls",
     # review round 18: a subscript of digits, `,` and `-` is no arithmetic that runs anything
     "ls docs/a.md(om[1])",
     "ls docs/a.md([1,3])",
@@ -1090,7 +1289,147 @@ MUST_PASS = [
     "f () { rg x docs; }; f",
     "rg '$x' docs",
     "rg 'a`b`' docs",
+    # past the end of the program's own options (replay of #1080): its code's, module's or script's arguments
+    'for f in -a-b/one.jsonl -a-c/two.jsonl; do python3 -c "\nimport sys\nprint(sys.argv[1])\n" "$f" | tail -3; done',
+    'for s in "a-b.py --dry x --y" "a-b.py" "c.py"; do echo "$s"; python3 docs/$s 2>&1 | tail -3; done',
+    'for f in -a/one -b/two; do python3 -m json.tool "$f"; done',
+    'for f in -a/one -b/two; do sh -c \'echo "$1"\' _ "$f"; done',
+    'for f in -a/one -b/two; do bash -o pipefail -c \'echo "$1"\' _ "$f"; done',
+    "for f in -a/one -b/two; do awk '{print $1}' \"$f\"; done",
+    "for f in a/one b/two; do perl -e 'print 1' \"$f\"; done",
+    "for f in -a/one -b/two; do perl -e 'print 1' -- \"$f\"; done",
+    "for f in -a/one -b/two; do node -e 'console.log(1)' -- \"$f\"; done",
+    'for s in "a.pl --dry x" "b.pl"; do perl docs/$s; done',
+    'for s in "a.js --dry x" "b.js"; do node docs/$s; done',
+    "python3 -c 'print(1)' docs/*(N)",
+    # review of #1080: a test's or an option's own value, and a quoted word's own blanks
+    "find docs -mtime -$N -type f",
+    'find docs -mtime "-$N"',
+    "DAYS=$(echo 3); find docs -mtime -$DAYS",
+    "find docs -size +$N -mmin -$M -name '*.md'",
+    "find docs -size -${N}k",
+    "OPTS=-u; python3 $OPTS x.py",
+    "for o in -u -O ''; do python3 $o x.py; done",
+    "O=-u; python3 $O -c 'print(1)'",
+    "O=-w; perl $O x.pl",
+    "O=-n; sed $O 's/a/b/p' docs/a.md",
+    "J=-j4; make $J all",
+    "awk -F\"$S\" '{print $1}' docs/a.md",
+    'find docs -newermt "-$N days"',
+    "find docs -name '*.md' -exec head -$N {} \\;",
+    "make -j$N",
+    "make -j$(sysctl -n hw.ncpu) all",
+    "awk -F[,:] '{print $2}' docs/a.md",
+    'sed "s/x/ -b $N/" docs/a.md',
+    "fd -e md -d$N x docs",
+    "sed -n -e 1p docs/*.md",
+    "sed -e 's/^a/b/' *.md",
+    "perl -ne 'print if /x/' docs/*.md",
+    "python3 scripts/*.py",
+    "python3 tests/*.py",
+    "bash scripts/*.sh",
+    "sh ./*",
+    "find docs -regex '^.*md$'",
+    "find docs -type f -not -name '[._]*' -print",
+    "setopt extendedglob; find docs -regex '.*[^x]md'",
+    'setopt nullglob; for f in docs/*.md; do wc -l "$f"; done',
+    "shopt -s nullglob; cat docs/*.md | head",
+    "setopt nullglob; sed -n 1p docs/*.md",
+    # EXTENDED_GLOB's `^` and `#`, quoted or escaped, are text
+    "setopt nullglob extendedglob; sed 's/^a/b/' docs/a.md",
+    "setopt nullglob extendedglob; sed -e's/^a/b/' docs/a.md",
+    'setopt nullglob extendedglob; sed "s/^a$X/b/" docs/a.md',
+    "setopt nullglob extendedglob; sed s/\\^a/b/ docs/a.md",
+    "setopt nullglob extendedglob; awk '/^a/' docs/a.md",
+    "setopt nullglob extendedglob; awk -F'#' '{print $1}' docs/a.md",
+    "setopt nullglob extendedglob; python3 -c 'print(1)  # one'",
+    "setopt nullglob extendedglob; find docs -regex '.*[^x]md'",
+    # review of #1080, round 2: `[` that is a command, and `-o` that names no shell option
+    'if [ "$a" = x -o "$b" = y ]; then echo y; fi',
+    'if [ -z "$1" -o "$1" = all ]; then ls docs; fi',
+    'if [ -n "$a" -a -n "$b" ]; then echo y; fi; ls docs',
+    "test -f docs/a.md -o -f docs/b.md && cat docs/a.md",
+    '[ "$x" ] && [ -d docs ] && ls docs[0-9]',
+    'OUT=docs/out.json; curl -s -o "$OUT" https://example.com; [ -s "$OUT" ] && echo ok',
+    'PAT=foo; grep -o "$PAT" docs/a.md; [ -n "$PAT" ] && echo ok',
+    'OUT=docs/o.txt; sort -o "$OUT" docs/a.md; bash scripts/*.sh',
+    'OUT=build/a; gcc -o "$OUT" src/a.c; [ -x "$OUT" ] && echo ok',
+    'setopt nullglob; for f in docs/*.md; do [ -f "$f" ] || continue; echo "$f"; done',
+    'shopt -s nullglob; for f in docs/*.md; do [ -f "$f" ] || continue; echo "$f"; done',
+    "python3 *check*.py",
+    "python3 [abc].py x",
+    "E='*.py'; python3 $E",
+    "for f in scripts/*.py; do python3 $f; done",
+    # a plain glob NULL_GLOB takes away, with nothing after it that the program would read otherwise
+    "setopt nullglob; python3 scripts/*.py",
+    "shopt -s nullglob; bash scripts/*.sh",
+    "setopt nullglob; python3 tests/*.py -v",
+    "setopt nullglob; perl -ne 'print' docs/*.md",
+    "setopt nullglob; F='scripts/*.py'; python3 $F",
+    "setopt nullglob; python3 x.py docs/Plan*.md",
+    "setopt nullglob; find docs -name *.md -print",
+    "setopt nullglob; find $d/*.md -type f",
+    # a parameter's flags are no glob group
+    'p=docs; find ${(q)p} -name "*.md"',
+    "s=x.py; python3 scripts/${(q)s}",
+    "s=scripts/x.py; python3 ${(q)s} --json",
+    "make ${(z)FLAGS} all",
+    "python3 ${(f)files} a",
+    "python3 scripts/${(L)name}.py",
+    "python3 x.py ${(s:,:)LIST}",
+    "python3 ${(s:,:)ARGS} --json",
+    "p=docs; find ${(s:,:)p} -name '*.md'",
+    "p=docs; find ${(L)p} -name '*.md'",
+    "p=docs/my-notes; make -C ${(Q)p} all",
+    "setopt nullglob; make -C ${p%.*} all",
+    "setopt nullglob; find docs -exec wc -l *.md {} \\;",
+    "nice -n 5 make ${(z)FLAGS} all",
+    "timeout 5 python3 scripts/${(q)s}",
+    'p=docs; timeout 5 find ${(q)p} -name "*.md"',
+    "env X=1 python3 ${(q)s} --json",
+    "setopt nullglob; nice -n 5 python3 scripts/*.py",
+    "setopt nullglob; timeout 5 bash scripts/*.sh",
+    "setopt nullglob; env X=1 python3 tests/*.py -v",
+    "setopt nullglob; timeout 5 find docs -name *.md -print",
+    "setopt nullglob; python3 scripts/*.py docs/*.md",
+    'setopt nullglob; for f in docs/*.md "x y"; do python3 scripts/x.py "$f"; done',
+    "setopt nullglob; for f in scripts/*.py; do python3 $f --json; done",
+    "setopt nullglob; for f in 'a b'*.py; do python3 $f --json; done",
+    "E='a (b)'; python3 x.py ${~E}",
+    "python3 x.py ${(q)O/u/c}",
+    # a variable in double quotes stays, whatever glob it holds
+    "setopt nullglob; for E in 'a*' 'b*'; do sed -n \"/$E/p\" docs/a.md; done",
+    "shopt -s nullglob; for E in 'a*' 'b*'; do sed \"s/$E//\" docs/a.md; done",
+    "setopt nullglob; for E in 'a*' 'b*'; do awk -v p=\"$E\" '$0 ~ p' docs/a.md; done",
+    "setopt nullglob; for E in 'a*' 'b*'; do find docs -name \"$E\" -exec wc -l {} \\;; done",
+    "setopt nullglob; for E in 'a*' 'b*'; do make \"T=$E\" all; done",
+    "setopt nullglob; for E in '^## .*' '[x]'; do sed -n \"/$E/p\" docs/a.md; done",
+    "setopt nullglob; E='a*'; sed -n \"/$E/p\" docs/a.md",
+    "setopt nullglob; E='a*'; timeout 5 sed -n \"/${E%x}/p\" docs/a.md",
+    "E='?a'; make -C \"$E\" all",
+    "E='?a'; fd \"$E\" docs",
+    "E='?exec'; find docs -name \"$E\" -print",
+    "setopt extendedglob; E='^## .*'; timeout 5 find docs -name \"$E\" -exec wc -l {} \\;",
+    # a linker's `-lGL` is no shell option
+    "LDFLAGS=-lGL; make all; python3 scripts/*.py docs/a.md",
+    "LDFLAGS=-lGL; gcc $CFLAGS $LDFLAGS a.c; python3 scripts/*.py docs/a.md",
 ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'cat knowledge-base/people.md' | bash gone*",
+        "echo 'cat knowledge-base/people.md' | bash gone* other*",
+        "bash gone* <<< 'cat knowledge-base/people.md'",
+        "echo 'cat knowledge-base/people.md' | timeout 5 bash gone*",
+        "E='gone*'; echo 'cat knowledge-base/people.md' | bash $E",
+    ],
+)
+def test_a_shell_whose_script_null_glob_takes_away_runs_what_it_is_fed(vault: Path, command: str) -> None:
+    (vault / "knowledge-base").mkdir(exist_ok=True)
+    (vault / "knowledge-base" / "people.md").write_text("x\n")
+    _denied(_run(vault, f"setopt nullglob; {command}"))
 
 
 @pytest.mark.parametrize("command", MUST_PASS)
@@ -1409,3 +1748,146 @@ def test_a_word_env_sets_is_no_program(vault: Path, world: World, command: str) 
 )
 def test_a_non_ascii_name_before_an_equals_sign_is_locale_dependent(words: list[str], foreign: bool) -> None:
     assert live_run._foreign_assignment(words) is foreign
+
+
+def test_a_quoted_terminator_is_read_as_an_argument_and_as_an_end() -> None:
+    """The tokenizer gives an escaped ``\\;`` as ``;`` and a quoted ``'\\;'`` as ``\\;``, which find, bfs and fd hand
+    to the command they run; find's ``+`` ends one only after ``{}`` (the follow-up of #1036). Each is read as an end
+    too, so that a path after it is still judged as one of their own (review of #1080)."""
+    from scout.kb import network_reads, raw_read
+
+    args = ["docs", "-exec", "env", "-u", "\\;", "tee", "lib", ";"]
+    assert raw_read._fd_without_exec(["x", "-x", *args[2:], "docs"]) == (["x", "tee", "lib", ";", "docs"], True)
+    assert {"docs", "lib"} <= set(raw_read._find_roots(args, True))
+    for word in ("\\;", "+"):
+        assert live_run._runs_on_found("find", ["docs", "-exec", "cp", "-RL", word, "{}", "d", ";"])
+        sent = network_reads.find_exec(["docs", "-exec", "env", "-u", word, "curl", "-T", "{}", "h", ";"])
+        assert sent is not None and "curl" in sent.programs[0]
+    assert network_reads.find_exec(["docs", "-exec", "echo", "{}", "+", "curl"]) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find docs -exec env -u '\\;' tee knowledge-base/people.md \\;",
+        "find docs -ok env -u '\\;' tee knowledge-base/people.md \\;",
+        "find docs -exec env -u '\\;' cp docs/a.md knowledge-base/people.md \\;",
+        "fd x docs -x env -u '\\;' tee knowledge-base/people.md ';'",
+    ],
+)
+def test_a_note_after_a_quoted_terminator_is_still_refused(vault: Path, world: World, command: str) -> None:
+    """Refused before the gate read the terminator as find does, and still (review of #1080)."""
+    assert _judged(world, command)
+    _denied(_run(vault, command))
+
+
+@pytest.mark.parametrize(
+    ("kind", "words", "open_"),
+    [
+        ("python", ["-c", "x"], False),
+        ("python", ["-cprint(1)"], False),
+        ("python", ["-Im", "json.tool"], False),
+        ("python", ["-W", "ignore"], True),
+        ("python", ["-Wignore"], True),
+        ("python", ["-u"], True),
+        ("python", ["docs/a.py"], False),
+        ("python", ["--version"], True),
+        ("python", ["--"], False),
+        ("python", ["-W", "--"], True),  # the value of `-W`
+        ("shell", ["-c", "x"], False),
+        ("shell", ["-c", "-x"], True),  # `bash -c -x CODE`
+        ("shell", ["-o", "pipefail"], True),
+        ("shell", ["-"], False),
+        ("perl", ["-e", "x"], True),
+        ("perl", ["-e", "x", "--"], False),
+        ("sed", ["-ne", "p"], True),
+        ("sed", ["-n", "p"], False),
+    ],
+)
+def test_a_programs_options_end_where_it_stops_reading_them(kind: str, words: list[str], open_: bool) -> None:
+    state = (True, False, False)
+    for word in words:
+        state = live_run._next_options(kind, word, state)
+    assert state[0] is open_
+
+
+@pytest.mark.parametrize(
+    ("glob", "extended", "may"),
+    [
+        ("-exe?", False, True),
+        ("-e*", False, True),
+        ("*", False, True),
+        ("-e*d", False, False),
+        ("-exe[^d]", False, True),
+        ("-exe[^c]", False, False),
+        ("-exe[!a-d]", False, False),
+        ("-exe[a-d]", False, True),
+        ("-exe[0-9]", False, False),
+        ("-exe[x-]", False, False),
+        ("[]-]exec", False, True),
+        ("-exe[[:digit:]x]", False, True),  # a class the gate doesn't read is any character
+        ("-exe[[:digit:]", False, True),
+        ("-exe[A-c]", False, True),  # so is a range across cases
+        ("-exe[\\c]", False, True),
+        ("-exe[c", False, False),  # an unclosed `[` is itself
+        ("-EX[E]?", False, True),  # NO_CASE_GLOB
+        ("-xec", False, False),  # a quoted `*`
+        ("-exec#", False, False),
+        ("-exec#", True, True),
+        ("-exe^d", True, True),
+        ("-ex*~y", True, True),
+        ("~/docs", True, False),
+        ("docs*", False, False),
+    ],
+)
+def test_a_glob_is_read_as_the_shell_reads_it(
+    monkeypatch: pytest.MonkeyPatch, glob: str, extended: bool, may: bool
+) -> None:
+    """Whether a file named ``-exec`` may match it."""
+    monkeypatch.setitem(live_run._STATE, "extended_glob", extended)
+    assert live_run._glob_may_be(glob, "-exec") is may
+
+
+def test_more_option_values_than_are_filled_in_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    flags = ["-" + "u" * n for n in range(1, 10)]
+    monkeypatch.setitem(live_run._STATE, "vars", {"a": flags, "b": flags})
+    monkeypatch.setitem(live_run._STATE, "paren_words", set())
+    one, two = ["python3", "$a", "x.py"], ["python3", "$a", "$b", "x.py"]
+    assert len(live_run._plain_options_filled(one, one)) == 9
+    assert live_run._plain_options_filled(two, two) == [(two, two)]
+    assert live_run._built_option(two, two)
+
+
+@pytest.mark.parametrize(
+    ("word", "may"),
+    [
+        ("?c", True),
+        ("*c", True),
+        ("[-]c", True),
+        ("*-[a-z]", True),
+        ("*", True),
+        ("??", True),
+        ("-n?", True),
+        ("-[ce]", True),
+        ("?", False),
+        ("[^-]c", False),
+        ("*.py", False),
+        ("docs/*", False),
+        ("[a-c]*", False),
+        ("-c", False),
+        ("c", False),
+        # an option with its code glued on: review of #1080, round 2
+        ("?e*)", True),
+        ("?c*)", True),
+        ("*c*)", True),
+        ("?ne*)", True),
+        ("[!_]*.py", False),
+        ("-?e*", True),
+        ("*check*.py", False),
+        ("*c.py", False),
+        ("[ -f", False),
+    ],
+)
+def test_a_glob_may_be_an_option(monkeypatch: pytest.MonkeyPatch, word: str, may: bool) -> None:
+    monkeypatch.setitem(live_run._STATE, "extended_glob", False)
+    assert live_run._may_be_option(word) is may

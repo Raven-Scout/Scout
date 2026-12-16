@@ -569,6 +569,11 @@ _FILES0 = "-files0-from"  # bfs: the paths to search, NUL-separated, in a file (
 
 
 def _find_roots(args: list[str], bfs: bool) -> list[str]:
+    """:func:`_roots_read` with each end an ``-exec`` command may have: at a ``;``, and at a quoted ``'\\;'`` too."""
+    return list(dict.fromkeys([*_roots_read(args, bfs, quoted=False), *_roots_read(args, bfs, quoted=True)]))
+
+
+def _roots_read(args: list[str], bfs: bool, *, quoted: bool) -> list[str]:
     """The paths ``find args`` searches, as written (none: bfs searches ``.``, BSD find stops). BSD find takes them
     after its flags (``-L``, ``-s``, ``-f PATH``) and before the expression. bfs takes them anywhere: ``find docs
     -name '*.md' .`` searches ``.`` too (words its expression takes are not paths: ``-name x``, ``-exec … ;``)."""
@@ -596,7 +601,8 @@ def _find_roots(args: list[str], bfs: bool) -> list[str]:
         if a in _FIND_EXEC:  # the command runs up to `;`, or a `+` right after `{}`
             while (
                 i < len(args)
-                and args[i].strip("\"'\\") != ";"
+                and args[i] != ";"  # a quoted `'\\;'` is the command's own argument, or ends it (``quoted``)
+                and not (quoted and args[i].strip("\"'\\") == ";")
                 and not (args[i].strip("\"'") == "+" and args[i - 1].strip("\"'") == "{}")
             ):
                 i += 1
@@ -985,17 +991,20 @@ def _recursive_read(name: str, args: list[str], word: str | None = None) -> _Rec
 
 def _fd_without_exec(args: list[str]) -> tuple[list[str], bool]:
     """fd's own words, and whether it runs a command: ``-x``/``-X`` take the words after them up to a
-    ``;``, and fd reads options and paths again after it (``fd x scripts -X cat ';' .``)."""
-    out: list[str] = []
-    runs = skipping = False
-    for a in args:
-        if skipping:
-            skipping = a not in (";", "\\;")
-        elif _fd_exec_starts(a):
-            runs = skipping = True
-        else:
-            out.append(a)
-    return out, runs
+    ``;``, and fd reads options and paths again after it (``fd x scripts -X cat ';' .``). A word is fd's own where
+    it is one whether a quoted ``'\\;'`` ends a command or is its argument."""
+    own: set[int] = set()
+    runs = False
+    for ends in ((";",), (";", "\\;")):
+        skipping = False
+        for k, a in enumerate(args):
+            if skipping:
+                skipping = a not in ends
+            elif _fd_exec_starts(a):
+                runs = skipping = True
+            else:
+                own.add(k)
+    return [a for k, a in enumerate(args) if k in own], runs
 
 
 def _fd_exec_starts(word: str) -> bool:
