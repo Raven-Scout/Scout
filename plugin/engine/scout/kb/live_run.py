@@ -13042,6 +13042,22 @@ def _cdpath_set(command: str) -> bool:
     return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
+def _joined_lines(text: str) -> str:
+    """``text`` with each line end a backslash continues taken out, so a word goes on (``[\\<NL>[`` is ``[[``). A
+    blank stands between other backslashes and what comes next, which the readers below would take as escaped:
+    ``echo a\\\\\\<NL>; y`` runs y, and after an even run (outside quotes) the line does end."""
+    if "\\\n" not in text:
+        return text
+    masked = _mask_quoted(text)
+
+    def joined(m: re.Match[str]) -> str:
+        if len(m[1]) % 2:
+            return m[1][1:] + " " * (len(m[1]) > 1)
+        return m[0] if masked[m.start()] == "\0" else f"{m[1]} \n"
+
+    return re.sub(r"(\\+)\n", joined, text)
+
+
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     # This walk's only, not its nested ones'.
@@ -13058,8 +13074,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
-    # cat), then the line continuations, as zsh's lexer reads them: taken out, so a word goes on (`[\<NL>[` is `[[`).
-    command = _CONTINUED.sub(r"\1", _strip_comments(_ansi_c(command)))
+    # cat), then the line continuations, as zsh's lexer reads them (_joined_lines).
+    command = _joined_lines(_strip_comments(_ansi_c(command)))
     # A separator after each `[[ … ]]` a command follows with none (`if [[ -n x ]] cat f`), and zsh's glued brace
     # groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).

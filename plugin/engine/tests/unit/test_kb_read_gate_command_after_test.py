@@ -254,6 +254,16 @@ MUST_DENY = [
     f"if [\\\n[ -n x ]\\\n] {_CAT}",
     f"eval 'ca\\\nt {_NOTE}'",
     "eval 'cat knowledge-base/pro\\\njects/n.md'",
+    # ... and after a backslash, which escapes nothing past the line it continues
+    f"echo a\\\\\\\n; {_CAT}",
+    f"echo a\\\\\\\n| {_CAT}",
+    f"echo a\\\\\\\n\n{_CAT}",
+    f"echo a\\\\\\\\\\\n; {_CAT}",
+    f"eval 'echo a\\\\\\\n; {_CAT}'",
+    f"zsh -fc 'echo a\\\\\\\n; {_CAT}'",
+    f"eval 'if [[ -n a\\\\\\\n\n]] {_CAT}; echo ]]'",
+    f"true;\\\\\n {_CAT}",
+    f"(echo a) |\\\\\n {_CAT}",
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -294,6 +304,10 @@ WRITES_DENIED = [
     "trap 'if [\\\n[ -n x ]] rm .git/hooks/pre-commit' EXIT",
     "trap '- rm .git/hooks/pre-commit' EXIT",
     "trap -- '- rm .git/hooks/pre-commit' EXIT",
+    "echo a\\\\\\\n; rm .git/hooks/pre-commit",
+    "echo a\\\\\\\n| rm .git/hooks/pre-commit",
+    "echo a\\\\\\\n\nrm .git/hooks/pre-commit",
+    "eval 'echo a\\\\\\\n; rm .git/hooks/pre-commit'",
 ]
 
 MUST_PASS = [
@@ -494,6 +508,21 @@ def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: 
 )
 def test_a_test_is_followed_by_a_separator(command: str, written: str, in_doubt: bool) -> None:
     assert live_run.zsh_ended_tests(command) == (written, in_doubt)
+
+
+@pytest.mark.parametrize(
+    ("command", "joined"),
+    [
+        ("[\\\n[ a ]]", "[[ a ]]"),
+        ("ca\\\nt x", "cat x"),
+        ("a\\\\\\\n; b", "a\\\\ ; b"),
+        ("a;\\\\\n b", "a;\\\\ \n b"),
+        ("e 'a\\\\\nb'", "e 'a\\\\\nb'"),
+        ("a\nb", "a\nb"),
+    ],
+)
+def test_a_continued_line_is_joined(command: str, joined: str) -> None:
+    assert live_run._joined_lines(command) == joined
 
 
 def test_finding_the_tests_is_linear() -> None:
