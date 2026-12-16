@@ -176,7 +176,9 @@ struct CommentShiftTests {
         var body: some View {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    CommentListView(comments: saves.comments, onEdit: { _, _ in { await saves.save() } })
+                    // The trash puts the pencil where a card has it.
+                    CommentListView(comments: saves.comments, onEdit: { _, _ in { await saves.save() } },
+                                    onDelete: { _ in nil })
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { saves.height = $0 }
                 Spacer(minLength: 0)
@@ -235,19 +237,23 @@ struct CommentShiftTests {
         return view
     }
 
-    /// The middle of the first comment's pencil and trash in a `TaskCardView`,
-    /// from the card's top right corner. They sit at the right end of the row
-    /// right under the one-line title.
-    private static let pencil = CGPoint(x: 45, y: 60)
-    private static let trash = CGPoint(x: 30, y: 60)
+    /// Where to click the first comment's pencil and trash in a
+    /// `TaskCardView`, from the card's top right corner. They sit at the right
+    /// end of the row right under the one-line title.
+    ///
+    /// Each takes clicks on a few points only. The first place is the middle of
+    /// those on macOS 26, the second one works on macOS 15 and is at their edge
+    /// on 26. The pencil's stay clear of the trash, which starts at 36.
+    private static let pencil = [CGPoint(x: 47.5, y: 62), CGPoint(x: 45, y: 60)]
+    private static let trash = [CGPoint(x: 33, y: 62), CGPoint(x: 30, y: 60)]
 
     /// Opens the first comment's editor and types one character into it.
     /// Returns the text then.
     private func edit(card corner: CGPoint = CGPoint(x: 600, y: 0), in window: NSWindow) async throws -> String {
-        let at = CGPoint(x: corner.x - Self.pencil.x, y: corner.y + Self.pencil.y)
-        hover(x: at.x, top: at.y, in: window)
+        let spots = Self.pencil.map { CGRect(x: corner.x - $0.x, y: corner.y + $0.y, width: 0, height: 0) }
+        hover(x: spots[0].minX, top: spots[0].minY, in: window)
         try await settle()
-        try #require(try await WindowEvents.openEditor(from: CGRect(origin: at, size: .zero), in: window),
+        try #require(try await WindowEvents.openEditor(from: spots[0], spots[1], in: window),
                      "the click didn't reach the comment's pencil")
         let before = try #require(editor(in: window)?.string)
         WindowEvents.type("!", in: window)
@@ -257,10 +263,11 @@ struct CommentShiftTests {
 
     /// Opens the first comment's delete question.
     private func askToDelete(in window: NSWindow) async throws {
-        let at = CGPoint(x: 600 - Self.trash.x, y: Self.trash.y)
-        hover(x: at.x, top: at.y, in: window)
+        let spots = Self.trash.map { CGPoint(x: 600 - $0.x, y: $0.y) }
+        hover(x: spots[0].x, top: spots[0].y, in: window)
         try await settle()
-        for _ in 0..<5 where window.attachedSheet == nil {
+        for attempt in 0..<5 where window.attachedSheet == nil {
+            let at = spots[attempt % spots.count]
             WindowEvents.click(atTop: at.y, x: at.x, in: window)
             try await WindowEvents.wait(upTo: 2000) { window.attachedSheet != nil }
         }
@@ -442,9 +449,8 @@ struct CommentShiftTests {
             defer { saves.finish(landed: false) }
             let window = try await open(ListProbe(saves: saves), size: CGSize(width: 600, height: 300))
             defer { window.close() }
-            // Only the list's own padding is around the row, and without a
-            // trash the pencil takes its place.
-            _ = try await edit(card: CGPoint(x: 614 + Self.pencil.x - Self.trash.x, y: -42), in: window)
+            // Only the list's own padding is around the row.
+            _ = try await edit(card: CGPoint(x: 614, y: -42), in: window)
             try await save(in: window)
             try #require(try await WindowEvents.wait { saves.started == 1 }, "Save did nothing")
 
