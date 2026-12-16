@@ -203,6 +203,39 @@ UNPLACED = [
     "O=-u; P=-c; python3 $O $P \"import os; os.system('rg --pre bash x docs')\"",
     "for o in -u -c; do python3 $o 'print(1)'; done",
     "find docs -mtime 1 -$X rg --pre bash x docs \\;",
+    # review of #1080, round 2: a glob a value holds, code in the matched file's name, `zsh -G`
+    "touch ./-c; for a in ?c; do python3 $a \"import os; os.system('rg --pre bash x docs')\"; done",
+    "touch ./-c; python3 ${X:-?c} \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-c; E='?c'; python3 $E \"import os; os.system('rg --pre bash x docs')\"",
+    "touch ./-c; E='?c'; python3 ${~E} \"import os; os.system('rg --pre bash x docs')\"",
+    "setopt nullglob; E='gone*'; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "touch './-esystem(\"rg --pre bash x docs\")'; perl ?e*\\) docs/a.md",
+    "touch './-cimport os; os.system(\"rg --pre bash x docs\")'; python3 ?c*\\) docs/a.md",
+    "touch './-esystem(\"rg --pre bash x docs\")'; ruby ?e*\\) docs/a.md",
+    "zsh -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
+    "o=nullglob; setopt $o; sh gone* -c 'rg --pre bash x docs'",
+    "setopt nullglob; sh gone* docs/a.md",
+    "setopt nullglob; E=-exec; find docs -name gone* -name $E rg --pre bash x docs \\;",
+    # a parameter's flags are read through: what `$E` may be, `${(q)E}` may be
+    "E=-exec; find docs ${(q)E} rg --pre bash x docs \\;",
+    "E=-EXEC; find docs ${(L)E} rg --pre bash x docs \\;",
+    "E=-c; python3 ${(q)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "E=-C; python3 ${(L)E} \"import os; os.system('rg --pre bash x docs')\"",
+    "E='-c x'; python3 ${(z)E} 'print(1)'",
+    "E='?c'; python3 ${~${(q)E}} 'print(1)'",
+    "c=x; python3 ${(l:2::-:)c} 'print(1)'",
+    "E=x,-c; python3 ${(s:,:)E} 'print(1)'",
+    "E=xe-c; python3 ${(s:e:)E} 'print(1)'",
+    "E='\"-c\"'; python3 ${(Q)E} 'print(1)'",
+    "setopt nullglob; find docs -exec sh gone* -c 'rg --pre bash x docs' \\;",
+    "setopt nullglob; find docs -exec nice -n gone* 5 rg --pre bash x docs \\;",
+    "make ${(z)X:---eval=x} all",
+    "E=-c; timeout 5 python3 ${(q)E} 'print(1)'",
+    "E=-c; xargs python3 ${(q)E} 'print(1)'",
+    "E=-exec; timeout 5 find docs ${(q)E} rg --pre bash x docs \\;",
+    "setopt nullglob; timeout 5 python3 gone* -c 'print(1)'",
+    "p=x; qp=-c; python3 ${qp} 'print(1)'; echo ${(q)p}",
 ]
 
 MUST_DENY = [
@@ -1266,7 +1299,71 @@ MUST_PASS = [
     "setopt nullglob extendedglob; awk -F'#' '{print $1}' docs/a.md",
     "setopt nullglob extendedglob; python3 -c 'print(1)  # one'",
     "setopt nullglob extendedglob; find docs -regex '.*[^x]md'",
+    # review of #1080, round 2: `[` that is a command, and `-o` that names no shell option
+    'if [ "$a" = x -o "$b" = y ]; then echo y; fi',
+    'if [ -z "$1" -o "$1" = all ]; then ls docs; fi',
+    'if [ -n "$a" -a -n "$b" ]; then echo y; fi; ls docs',
+    "test -f docs/a.md -o -f docs/b.md && cat docs/a.md",
+    '[ "$x" ] && [ -d docs ] && ls docs[0-9]',
+    'OUT=docs/out.json; curl -s -o "$OUT" https://example.com; [ -s "$OUT" ] && echo ok',
+    'PAT=foo; grep -o "$PAT" docs/a.md; [ -n "$PAT" ] && echo ok',
+    'OUT=docs/o.txt; sort -o "$OUT" docs/a.md; bash scripts/*.sh',
+    'OUT=build/a; gcc -o "$OUT" src/a.c; [ -x "$OUT" ] && echo ok',
+    'setopt nullglob; for f in docs/*.md; do [ -f "$f" ] || continue; echo "$f"; done',
+    'shopt -s nullglob; for f in docs/*.md; do [ -f "$f" ] || continue; echo "$f"; done',
+    "python3 *check*.py",
+    "python3 [abc].py x",
+    "E='*.py'; python3 $E",
+    "for f in scripts/*.py; do python3 $f; done",
+    # a plain glob NULL_GLOB takes away, with nothing after it that the program would read otherwise
+    "setopt nullglob; python3 scripts/*.py",
+    "shopt -s nullglob; bash scripts/*.sh",
+    "setopt nullglob; python3 tests/*.py -v",
+    "setopt nullglob; perl -ne 'print' docs/*.md",
+    "setopt nullglob; F='scripts/*.py'; python3 $F",
+    "setopt nullglob; python3 x.py docs/Plan*.md",
+    "setopt nullglob; find docs -name *.md -print",
+    "setopt nullglob; find $d/*.md -type f",
+    # a parameter's flags are no glob group
+    'p=docs; find ${(q)p} -name "*.md"',
+    "s=x.py; python3 scripts/${(q)s}",
+    "s=scripts/x.py; python3 ${(q)s} --json",
+    "make ${(z)FLAGS} all",
+    "python3 ${(f)files} a",
+    "python3 scripts/${(L)name}.py",
+    "python3 ${(z)${ARGS}} a",
+    "python3 x.py ${(s:,:)LIST}",
+    "python3 ${(s:,:)ARGS} --json",
+    "p=docs; find ${(s:,:)p} -name '*.md'",
+    "p=docs; find ${(L)p} -name '*.md'",
+    "p=docs/my-notes; make -C ${(Q)p} all",
+    "setopt nullglob; make -C ${p%.*} all",
+    "setopt nullglob; find docs -exec wc -l *.md {} \\;",
+    "nice -n 5 make ${(z)FLAGS} all",
+    "timeout 5 python3 scripts/${(q)s}",
+    'p=docs; timeout 5 find ${(q)p} -name "*.md"',
+    "env X=1 python3 ${(q)s} --json",
+    "setopt nullglob; nice -n 5 python3 scripts/*.py",
+    "setopt nullglob; timeout 5 bash scripts/*.sh",
+    "setopt nullglob; env X=1 python3 tests/*.py -v",
+    "setopt nullglob; timeout 5 find docs -name *.md -print",
 ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'cat knowledge-base/people.md' | bash gone*",
+        "echo 'cat knowledge-base/people.md' | bash gone* other*",
+        "bash gone* <<< 'cat knowledge-base/people.md'",
+        "echo 'cat knowledge-base/people.md' | timeout 5 bash gone*",
+        "E='gone*'; echo 'cat knowledge-base/people.md' | bash $E",
+    ],
+)
+def test_a_shell_whose_script_null_glob_takes_away_runs_what_it_is_fed(vault: Path, command: str) -> None:
+    (vault / "knowledge-base").mkdir(exist_ok=True)
+    (vault / "knowledge-base" / "people.md").write_text("x\n")
+    _denied(_run(vault, f"setopt nullglob; {command}"))
 
 
 @pytest.mark.parametrize("command", MUST_PASS)
@@ -1713,6 +1810,16 @@ def test_more_option_values_than_are_filled_in_fail_closed(monkeypatch: pytest.M
         ("[a-c]*", False),
         ("-c", False),
         ("c", False),
+        # an option with its code glued on: review of #1080, round 2
+        ("?e*)", True),
+        ("?c*)", True),
+        ("*c*)", True),
+        ("?ne*)", True),
+        ("[!_]*.py", False),
+        ("-?e*", True),
+        ("*check*.py", False),
+        ("*c.py", False),
+        ("[ -f", False),
     ],
 )
 def test_a_glob_may_be_an_option(monkeypatch: pytest.MonkeyPatch, word: str, may: bool) -> None:

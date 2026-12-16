@@ -1880,6 +1880,11 @@ _CODE_VALUES = {"sed": "efils", "awk": "fFveilE"}
 _REWRITES_TEXT = re.compile(r"[:P]")
 
 
+def _rewrites_text(word: str) -> bool:
+    """Whether ``word`` held a glob group whose qualifier may rewrite it (not only a parameter's flags)."""
+    return word in _STATE["group_words"] and _REWRITES_TEXT.search(word) is not None
+
+
 # Where a program's own options stand: whether its next word may be one, whether that word may be the value of the
 # option before it, and whether that value ends them (`python3 -c CODE`, `-m MODULE`: what follows is `sys.argv`).
 _OptionsState = tuple[bool, bool, bool]
@@ -1958,6 +1963,42 @@ def _plain_options_filled(words: list[str], literal: list[str]) -> list[tuple[li
 _MAX_OPTION_FILLS = 64
 
 
+def _may_go(word: str, literal: str) -> bool:
+    """Whether NULL_GLOB may take ``word`` away: a glob, or a variable the command sets to one. One that only a
+    ``for`` gives is a name by then."""
+    if not _STATE["null_glob"] or word in _STATE["paren_words"]:
+        return False
+    if _globs(_EDITED.sub("$_", literal)) or word in _STATE["gone_words"]:  # or quoted, as in _without_flags
+        return True
+    names = re.findall(r"\$\{?[~=^]*(\w+)", literal)
+    assigned = any(re.search(rf"(?<![\w$]){re.escape(name)}=", _STATE["command"]) for name in names)
+    return assigned and any(_globs(part) for value in _filled_parts(literal) for part in value)
+
+
+def _goes_quietly(args: list[tuple[str, str]], kind: str) -> bool:
+    """Whether the first of ``args`` may go (:func:`_may_go`) with nothing after it that the program would then read
+    otherwise: only plain options, and other words that may go."""
+    plain = _PLAIN_OPTIONS.get(kind)
+    return _may_go(*args[0]) and all(
+        _may_go(word, lit) or (plain is not None and plain.fullmatch(lit) is not None) for word, lit in args[1:]
+    )
+
+
+def _without_gone(words: list[str], literal: list[str]) -> list[tuple[list[str], list[str]]]:
+    """``words`` and their ``literal`` twins, and what is left where a program that runs code loses its last words to
+    NULL_GLOB (:func:`_goes_quietly`): ``echo CODE | bash gone*`` is ``echo CODE | bash``."""
+    out = [(words, literal)]
+    for i in _command_word_indexes(words):
+        kind = _code_kind(_runner_name(words[i]))
+        args = list(zip(words, literal, strict=True))
+        for j in range(i + 1, len(words)) if kind is not None else ():
+            if _goes_quietly(args[j:], kind or ""):
+                left = [*args[:j], *(arg for arg in args[j:] if not _may_go(*arg))]
+                out.append(([word for word, _ in left], [lit for _, lit in left]))
+                break
+    return out
+
+
 def _built_option(words: list[str], literal: list[str]) -> bool:
     """Whether the shell may build, or a glob group or qualifier move, an option that gives a command's program
     another one to run, which the gate's readers then don't see (review of #1036, round 23): an action of ``find``
@@ -1970,7 +2011,12 @@ def _built_option(words: list[str], literal: list[str]) -> bool:
     for i in _command_word_indexes(words):
         name = _runner_name(words[i])
         args = list(zip(words[i + 1 :], literal[i + 1 :], strict=True))
-        if name in _FIND_NAMES or name in _FD_NAMES:
+        finds = name in _FIND_NAMES or name in _FD_NAMES
+        for k, (word, lit) in enumerate(args):
+            unflagged = _without_flags(word, lit, finds)
+            if unflagged is not None:
+                args[k] = (_unshield(unflagged), unflagged)
+        if finds:
             if _built_action(args, rewritten, name in _FD_NAMES):
                 return True
             continue
@@ -1978,12 +2024,17 @@ def _built_option(words: list[str], literal: list[str]) -> bool:
         if kind is None:
             continue
         state: _OptionsState = (True, False, False)
-        for word, lit in args:
+        for j, (word, lit) in enumerate(args):
             options = state[0]
-            if word in rewritten and (options or _REWRITES_TEXT.search(word)):
+            goes = options and _may_go(word, lit)
+            if goes and not _goes_quietly(args[j:], kind):
+                return True
+            if word in rewritten and not goes and (options or _rewrites_text(word)):
                 return True
             valued = lit[:1] == "-" and lit[1:2] in _GLUED_VALUES.get(kind, "") and lit[1:2] != ""  # `-F[,:]`, `-j$N`
-            if options and (_BRACE_LIST.search(lit) or (not valued and _may_be_option(lit))):
+            if options and (_BRACE_LIST.search(lit) or (not valued and _may_be_option(lit, kind))):
+                return True
+            if options and not valued and "$" in lit and _holds_option_glob(lit, kind):
                 return True
             if options and "$" in lit and kind != "shell":  # `E=-e; perl $E '…'`; a shell's are filled in
                 ends = []
@@ -2000,6 +2051,17 @@ def _built_option(words: list[str], literal: list[str]) -> bool:
     return False
 
 
+# `${X:-word}`, `${X=word}`, `${X:+word}`: the word it may be.
+_OTHER_WORD = re.compile(r"\$\{\w+:?[-=+]([^{}]*)\}")
+
+
+def _holds_option_glob(literal: str, kind: str) -> bool:
+    """Whether a variable in ``literal`` may put in a glob a file's name matches that may be an option of ``kind``
+    (``E='?c'; python3 $E CODE``, ``for a in ?c``, ``${X:-?c}``)."""
+    parts = [part for value in _filled_parts(literal) for part in value]
+    return any(_may_be_option(part, kind) for part in (_OTHER_WORD.sub(r"\1", literal), *parts))
+
+
 def _built_action(args: list[tuple[str, str]], rewritten: set[str], fd: bool) -> bool:
     """Whether the shell may build an action among ``find``'s (or ``fd``'s) ``args`` (:func:`_built_option`): each
     word, and the word with what quotes keep literal shielded. Which word is a test's value, or one of a command's
@@ -2007,9 +2069,12 @@ def _built_action(args: list[tuple[str, str]], rewritten: set[str], fd: bool) ->
     (``find docs -mtime -$N``, ``-exec head -$N {} \\;``)."""
     start = True  # among the starting points
     valued = running = False  # the value of the test before it; a word of the command an action runs
-    for word, lit in args:
-        if word in rewritten:
-            if not start or _REWRITES_TEXT.search(word) or not re.match(r"[\w./~]", word):
+    for j, (word, lit) in enumerate(args):
+        if not start and _may_go(word, lit):  # `-name gone* -name -exec rg …`: the words after it move up
+            if any(w in (_FD_EXEC if fd else _FIND_EXEC) or _may_be_action(w, one, fd) for w, one in args[j + 1 :]):
+                return True
+        if word in rewritten and not _may_go(word, lit):
+            if not start or _rewrites_text(word) or not re.match(r"[\w./~]", word):
                 return True
         elif _may_be_action(word, lit, fd, valued=valued, running=running):
             return True
@@ -2061,7 +2126,7 @@ def _may_be_action(word: str, literal: str, fd: bool, *, valued: bool = False, r
             for one in raw_read.brace_expand(text) or [text]:
                 if one in actions or (fd and raw_read._fd_exec_starts(one)):
                     return True
-                if _globs(one) and (_may_be_option(one) if fd else any(_glob_may_be(one, a) for a in actions)):
+                if _globs(one) and (_may_be_option(one, "fd") if fd else any(_glob_may_be(one, a) for a in actions)):
                     return True
     return False
 
@@ -2071,13 +2136,19 @@ def _may_be_action(word: str, literal: str, fd: bool, *, valued: bool = False, r
 _GLUED_VALUES = {"awk": "Fv", "make": "jlC", "sed": "i"}
 _FIND_LIMITS = {"-maxdepth", "-mindepth", "-regex", "-iregex", "-fprint", "-fprint0", "-fls", "-files0-from"}
 _QUOTED_BLANK = "\ue018"  # a blank that quotes kept in its word (:func:`_filled_parts`)
+# `set`, a shell's name or a command word the shell fills in, and the options before another of its own.
+_SETS_OPTIONS = (
+    r"(?:(?<![\w.-])(?:set|sh|bash|zsh|ksh|dash)|(?:^|[;&|\n({`]|\b(?:then|do|else|exec|command|builtin|env))\s*\$[^\s;&|]+)"
+    r"(?:\s+[-+][^\s;&|]*(?:\s+\w+)?)*\s+"
+)
 # What may turn on NULL_GLOB or CSH_NULL_GLOB, where a glob that matches nothing goes: by name (zsh, and bash's
-# `shopt -s`), zsh's `set -G`, `emulate csh`, and an option named as the command runs. Read without quotes,
-# backslashes and underscores, as _EXTENDED_GLOB is.
+# `shopt -s`), zsh's `set -G` and `zsh -G`, `emulate csh`, and an option named as the command runs (`set -o $o`, not
+# the `-o` of `[ "$a" -o "$b" ]` or `curl -o "$f"`). Read without quotes, backslashes and underscores, as
+# _EXTENDED_GLOB is.
 _NULL_GLOB = re.compile(
-    r"nullglob|emulate\b[^;&|\n]*\bcsh|(?<![\w-])set\s[^;&|\n]*(?<=\s)-\w*G"
+    rf"nullglob|emulate\b[^;&|\n]*\bcsh|{_SETS_OPTIONS}-\w*(?-i:G)"
     r"|(?<![\w-])(?:setopt|shopt)(?![\w-])[^;&|\n]*(?:[$`*?\[]|\s[-+]\w*m)"
-    r"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|(?<![\w-])[-+][oO]\s*[^\s;&|]*[$`]",
+    rf"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|{_SETS_OPTIONS}[-+]\w*o\s*[^\s;&|]*[$`]",
     re.I,
 )
 # One place of a glob: any run of characters (None), or one character: (whether it is any but these, these).
@@ -2085,8 +2156,9 @@ _GlobPlace = tuple[bool, frozenset[str]] | None
 
 
 def _globs(literal: str) -> bool:
-    """Whether a word (what quotes keep literal shielded) is a glob: with EXTENDED_GLOB, ``^``, ``#`` and ``~`` too."""
-    return re.search(r"[*?\[]", literal) is not None or (
+    """Whether a word (what quotes keep literal shielded) is a glob: with EXTENDED_GLOB, ``^``, ``#`` and ``~`` too. A
+    ``[`` is one only where a ``]`` closes it, or an expansion may (``[ -f x ]`` is a command)."""
+    return re.search(r"[*?]|\[.*[\]$`]", literal, re.DOTALL) is not None or (
         _STATE["extended_glob"] and re.search(r"[#^]|.~", literal) is not None
     )
 
@@ -2164,10 +2236,15 @@ def _glob_may_be(glob: str, text: str) -> bool:
     return len(text) in reached
 
 
-def _may_be_option(literal: str) -> bool:
+# The letters of the options that give a program code in the same word (``-cCODE``, ``-eCODE``), where they aren't
+# these.
+_CODE_LETTERS = {"shell": "c", "python": "cm", "node": "ep", "sed": "ef", "awk": "ef", "fd": "xX"}
+
+
+def _may_be_option(literal: str, kind: str = "") -> bool:
     """Whether a file's name that ``literal`` matches may be an option of letters (``-c``, ``-ne``, ``--eval``):
-    ``?c``, ``[-]c``, ``*c``, ``-[ce]``, not ``*.py`` or ``docs/*``. One that starts with a ``-`` may be whatever
-    follows."""
+    ``?c``, ``[-]c``, ``*c``, ``-[ce]``, not ``*.py`` or ``docs/*``, or an option of ``kind`` with its code glued to
+    it: ``?e*)``, ``*c*)``. One that starts with a ``-`` may be whatever follows."""
     if not _globs(literal):
         return False
     places = _glob_places(literal)
@@ -2178,9 +2255,27 @@ def _may_be_option(literal: str) -> bool:
         if _admits(places[0], "-") and all(_admits(place, _LOWER + _UPPER + "-") for place in rest):
             if rest or places[0] is None:
                 return True
+        if _admits(places[0], "-") and _glued_code(rest, _CODE_LETTERS.get(kind, "ceErp"), places[0] is None):
+            return True
         if places[0] is not None:
             return False
         places = rest  # a `*` may be nothing
+    return False
+
+
+def _glued_code(places: list[_GlobPlace], letters: str, after_any: bool) -> bool:
+    """Whether the ``places`` after a ``-`` may be option letters, one of ``letters`` and then code: text the glob
+    leaves open. After a ``*`` (``after_any``) only where that text comes at once (``*c*)``), as ``*check*.py`` names a
+    script."""
+    for k, place in enumerate(places):
+        if place is None:
+            return False
+        if _admits(place, letters):
+            code = places[k + 1 : k + 2] if after_any else places[k + 1 :]
+            if any(one is None or one[0] for one in code):
+                return True
+        if after_any or not _admits(place, _LOWER + _UPPER):
+            return False
     return False
 
 
@@ -2451,6 +2546,7 @@ def _zsh_groups(command: str) -> str:
     out: list[str] = []
     at = 0
     rewritten: list[int] = []  # where each group's rewrite ends in the result
+    flagged: dict[int, str] = {}  # the parameter's flags that ended there
     for m in re.finditer(r"\(", masked):
         i = m.start()
         if i < at:
@@ -2519,22 +2615,60 @@ def _zsh_groups(command: str) -> str:
             out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
         at = close + 1
         rewritten.append(sum(map(len, out)))
+        if flags:
+            flagged[rewritten[-1]] = inner
     result = "".join([*out, command[at:]])
-    _mark_paren_words(result, rewritten)
+    _mark_paren_words(result, rewritten, flagged)
     return result
 
 
-def _mark_paren_words(text: str, ends: list[int]) -> None:
+# A parameter's flags that quote, split, sort or change the case of its value (`${(q)p}`, `${(z)FLAGS}`, `${(f)x}`),
+# so each word it gives is one that `$p`, split at its blanks, may give.
+_PLAIN_FLAGS = re.compile(r"(?:q[-+]?|[zf@oOnuiaLUC])+")
+# And those that also take quotes out, split or join at a character that no name holds (`${(Q)p}`, `${(s:,:)p}`): so
+# does each word they give, unless a `-` in the value may come to start one.
+_SPLIT_FLAGS = re.compile(r"(?:q[-+]?|[zf@oOnuiaLUCQ]|[js]([^\w\s./-])[^\w\s./-]+\1)+")
+_MAY_START_OPTION = re.compile(r"(?<![\w./])-")
+# An expansion that cuts or replaces text by a pattern, whose glob is none of the word's (`${p%.*}`).
+_EDITED = re.compile(r"\$\{\w+[%#/][^{}]*\}")
+
+
+def _without_flags(word: str, literal: str, finds: bool) -> str | None:
+    """``literal`` with the flags the rewrite left in it taken out (``${(q)p}``, rewritten to ``${qp}``, is ``${p}``),
+    where that is all the rewrite did in ``word`` and they are :data:`_PLAIN_FLAGS` (or :data:`_SPLIT_FLAGS`, where no
+    known value may give an option), else None. None too for what the gate can't fill in then: a word that may start
+    as an option does in its place, and a nested expansion. ``finds``: for ``find`` or ``fd``, whose options' case
+    counts (``E=-EXEC; find … ${(L)E}``)."""
+    if word in _STATE["group_words"] or word not in _STATE["flag_words"]:
+        return None
+    if "$" not in literal:
+        literal = word  # a runner's command, judged again with each of its words quoted (`timeout 5 make ${(z)F}`)
+    plain = True
+    for flags, name in _STATE["flag_words"][word]:
+        if not _SPLIT_FLAGS.fullmatch(flags) or "${" + flags + name in _STATE["command"]:  # `${qp}` itself
+            return None
+        plain = plain and _PLAIN_FLAGS.fullmatch(flags) is not None and not (finds and re.search("[LUC]", flags))
+        literal = literal.replace("${" + flags + name, "${" + name)
+    literal = re.sub(r"\$\{([~=^]*)\$\{([~=^]*\w+)\}\}", r"${\1\2}", literal)  # `${~${E}}` is `${~E}`
+    other = _OTHER_WORD.search(literal)
+    if re.search(r"\$\{[~=^]*\$\{", literal) or (other is not None and not re.match(r"[\w./]", other[1])):
+        return None
+    if not plain and any(_MAY_START_OPTION.search(" ".join(parts)) for parts in _filled_parts(literal)):
+        return None
+    return literal
+
+
+def _mark_paren_words(text: str, ends: list[int], flagged: dict[int, str]) -> None:
     """Note each word of ``text`` that a glob group or qualifier was rewritten in (the group ending at each of
     ``ends``), as the walk's words spell it (quotes taken out) and each word its brace list makes, so the checks of
     a search's or pager's arguments refuse it (:func:`_unfollowed_word`): a zsh qualifier adds or rewrites words
     (``docs/a.md(P:--pre=bash:)``, ``(:t:s/a.md/--pre=bash/)``, ``(+f)``), and the rewrite drops its parentheses
-    (review of #1036, round 14)."""
+    (review of #1036, round 14). ``flagged``: the ends of a parameter's flags (:func:`_without_flags`)."""
     from scout.kb import raw_read
 
     masked = _mask_quoted(text)
-    for end in ends:
-        start = end
+    for at in ends:
+        start = end = at
         while start > 0 and masked[start - 1] not in _WORD_ENDS:
             start -= 1
         while end < len(masked) and masked[end] not in _WORD_ENDS:
@@ -2544,7 +2678,14 @@ def _mark_paren_words(text: str, ends: list[int]) -> None:
             _STATE["unparsed"] = True
             return
         word = raw_read._unquoted(text[start:end])
-        _STATE["paren_words"].update([word, *(raw_read.brace_expand(word) or [])])
+        marked = [word, *(raw_read.brace_expand(word) or [])]
+        _STATE["paren_words"].update(marked)
+        if at in flagged:
+            named = re.match(r"\w*", text[at:])
+            for one in marked:
+                _STATE["flag_words"].setdefault(one, set()).add((flagged[at], named[0] if named else ""))
+        else:
+            _STATE["group_words"].update(marked)
 
 
 def _reserved_before(word: str) -> bool:
@@ -3806,6 +3947,7 @@ _STATE: dict[str, Any] = {
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
     "walk_folders": [], "walk_stack": [], "cdpath_set": False,
     "carries_oldpwd": False, "named_dirs": False, "sets_functions": False, "paren_words": set(),
+    "group_words": set(), "flag_words": {},
     "gone_words": set(), "null_glob": False, "extended_glob": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
@@ -13712,6 +13854,8 @@ def run_escape(
         bare = re.sub(r"[\\'\"_]", "", command)  # as zsh reads an option's name
         _STATE.update(
             paren_words=set(),
+            group_words=set(),
+            flag_words={},
             gone_words=set(),
             null_glob=_NULL_GLOB.search(bare) is not None,
             extended_glob=_EXTENDED_GLOB.search(bare) is not None,
@@ -14302,7 +14446,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         marked = _mark_operators(escaped) if _STATE["extended_glob"] else escaped
         globbed = word_literals if marked == escaped else _tokens(_redirects(marked)[0])
         if _STATE["null_glob"] and len(globbed) == len(words):  # a glob that matches nothing goes, as `x(N)`
-            _STATE["gone_words"].update(w for w, lit in zip(words, globbed, strict=True) if _globs(lit))
+            _STATE["gone_words"].update(
+                w for w, lit in zip(words, globbed, strict=True) if _globs(_EDITED.sub("$_", lit))
+            )
         # `case`, `esac` and `[[` count only as the keyword itself, bare in the text (`"case"` is a program's name).
         head = _raw_head(segment)
         pattern = roles.pattern[k] or roles.brace_close[k] or head == "esac"
@@ -14318,6 +14464,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         # on a rewrite, or on env, or the shell builds an option that names one (rounds 20 to 23 of #1036).
         if not skip and not isinstance(variants, str):
             filled = [pair for w, lit in variants for pair in _plain_options_filled(w, lit)]
+            if _STATE["null_glob"]:
+                filled = [pair for w, lit in filled for pair in _without_gone(w, lit)]
             if any(_foreign_assignment(w) or _unplaced_program(w) for w, _lit in variants) or any(
                 _built_option(w, lit) for w, lit in filled
             ):
