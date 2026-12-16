@@ -18,16 +18,18 @@ struct CommentListView: View {
     /// receives the 1-based index of the comment.
     var onDelete: ((Int) async -> Void)? = nil
 
-    /// The open editors, in the order they opened.
+    /// The open editors and delete questions, in the order they opened.
     @State private var editors: [Editor] = []
 
-    /// What a row reports about its editor.
+    /// What a row reports about its editor or delete question.
     enum EditorState: Equatable {
         case open, saving(String), closed
     }
 
-    /// An open editor, with what its row needs to stay in place once its
-    /// comment is gone from the file.
+    /// An open editor or delete question, with what its row needs to stay in
+    /// place once its comment is gone from the file. Were the question's row to
+    /// go, SwiftUI would close its sheet in the middle of a layout pass, which
+    /// can crash in AppKit.
     struct Editor: Equatable {
         let row: Row
         /// The row above when the editor opened, and the number of rows above
@@ -57,8 +59,9 @@ struct CommentListView: View {
         let index: Int?
     }
 
-    /// A row per comment, and one for each open editor whose comment is no
-    /// longer there, where it was, so what was typed stays on screen.
+    /// A row per comment, and one for each open editor or delete question whose
+    /// comment is no longer there, where it was, so what was typed stays on
+    /// screen.
     static func rows(for comments: [TaskComment], editors: [Editor] = []) -> [Row] {
         var copies: [TaskComment: Int] = [:]
         var rows = comments.enumerated().map { offset, comment in
@@ -208,7 +211,7 @@ struct CommentRow: View {
             }
         }
         .onKeyWindowHover { hovering = $0 }
-        .onChange(of: editing) { _, open in onEditing(open ? .open : .closed) }
+        .onChange(of: editing || confirmingDelete) { _, open in onEditing(open ? .open : .closed) }
         .alert("Delete this comment?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) { performDelete() }
             Button("Cancel", role: .cancel) {}

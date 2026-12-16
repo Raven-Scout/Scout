@@ -10,14 +10,14 @@ import Testing
 ///
 /// Every fixture is invented.
 @MainActor
-@Suite("Comments that move under an open editor", .serialized)
+@Suite("Comments that move under an open editor", .serialized, .timeLimit(.minutes(5)))
 struct CommentShiftTests {
     private static let day = ActionItemsDay.date(fromStem: "2026-04-20")!
     private static let fileName = "action-items-2026-04-20.md"
 
     nonisolated private static func dayText(tag: String?, _ comments: [String]) -> String {
         let marker = tag.map { "[#\($0)] " } ?? ""
-        return "# Action items\n\n## 🔥 Urgent\n\n- [ ] \(marker)**Draft the demo outline**\n"
+        return "# Action items\n\n## 🔴 Urgent\n\n- [ ] \(marker)**Draft the demo outline**\n"
             + comments.map { "  - \($0)\n" }.joined()
     }
 
@@ -212,6 +212,12 @@ struct CommentShiftTests {
         try #require(window.attachedSheet != nil, "the click didn't reach the comment's trash")
     }
 
+    /// Presses ⌘↵ until an enabled Save takes it: Save turns on a moment
+    /// after the text is in the editor.
+    private func save(in window: NSWindow) async throws {
+        try #require(try await WindowEvents.wait { WindowEvents.commit(in: window) }, "⌘↵ reached no Save")
+    }
+
     /// The editor's frame in the window.
     private func place(in window: NSWindow) -> CGRect? {
         editor(in: window).map { $0.convert($0.bounds, to: nil) }
@@ -236,7 +242,7 @@ struct CommentShiftTests {
                 try? Self.dayText(tag: tag, ["scout: added by a run", "alex: \(typed)"])
                     .write(to: url, atomically: true, encoding: .utf8)
             }
-            #expect(WindowEvents.commit(in: window), "⌘↵ reached no Save")
+            try await save(in: window)
             try await WindowEvents.wait { editor(in: window) == nil }
 
             #expect(await fixture.runner.calls.count == 1)
@@ -255,12 +261,13 @@ struct CommentShiftTests {
             let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
             let panel = BoardPanel()
             let task = try #require(fixture.task)
-            panel.item = OpenBoardItem(taskID: task.id, in: fixture.board)
+            panel.item = try #require(OpenBoardItem(taskID: task.id, in: fixture.board), "the Board doesn't hold the task")
             let window = try await open(PanelProbe(fixture: fixture, panel: panel),
                                         size: CGSize(width: BoardItemSheet.width, height: 600))
             defer { window.close() }
-            // The card starts under the panel's own title row, inside its margins.
-            let typed = try await edit(card: CGPoint(x: BoardItemSheet.width - 20, y: 58), in: window)
+            // The card starts 56 points down, under the panel's own title row.
+            // Its title is 7 points less tall than in the List: it doesn't fold.
+            let typed = try await edit(card: CGPoint(x: BoardItemSheet.width - 20, y: 49), in: window)
             #expect(try await WindowEvents.wait { panel.hasDraft })
             let place = place(in: window)
 
@@ -274,7 +281,7 @@ struct CommentShiftTests {
                 try? Self.dayText(tag: tag, ["scout: added by a run", "alex: \(typed)"])
                     .write(to: url, atomically: true, encoding: .utf8)
             }
-            #expect(WindowEvents.commit(in: window), "⌘↵ reached no Save")
+            try await save(in: window)
             #expect(try await WindowEvents.wait { editor(in: window) == nil }, "the saved comment's editor stayed open")
 
             #expect(await fixture.runner.calls.count == 1)
@@ -340,8 +347,11 @@ struct CommentShiftTests {
             try fixture.rewrite(after)
             await fixture.docs.reparseCurrent()
             try await settle()
-            // The question goes with its row. One still up has nothing to delete.
-            Self.button("Delete", in: window.attachedSheet?.contentView)?.performClick(nil)
+            // The question stays until it is answered: its row going away under
+            // it closed the sheet during layout, and that crashed AppKit.
+            let sheet = try #require(window.attachedSheet, "the question closed with its row")
+            try #require(Self.button("Delete", in: sheet.contentView)).performClick(nil)
+            #expect(try await WindowEvents.wait { window.attachedSheet == nil })
             try await settle(400)
             #expect(await fixture.runner.calls.isEmpty)
         }
@@ -358,12 +368,12 @@ struct CommentShiftTests {
             defer { window.close() }
             let typed = try await edit(in: window)
 
-            #expect(WindowEvents.commit(in: window))
+            try await save(in: window)
             try await wait(forCall: 1, of: fixture)
             try await settle()
             #expect(editor(in: window)?.string == typed, "the failed save took the text")
 
-            #expect(WindowEvents.commit(in: window), "Save stayed off after the failure")
+            try await save(in: window)
             try await wait(forCall: 2, of: fixture)
             #expect(await fixture.runner.calls.count == 2)
         }
@@ -384,7 +394,7 @@ struct CommentShiftTests {
                     .write(to: url, atomically: true, encoding: .utf8)
             }
 
-            #expect(WindowEvents.commit(in: window))
+            try await save(in: window)
             await git.started()
             await fixture.docs.reparseCurrent()
             try await settle()
@@ -444,7 +454,7 @@ struct CommentShiftTests {
     func theTaskIsGone(now: String) async throws {
         let fixture = try await Fixture(tag: "QZX7", comments: ["alex: first"])
         let selector = try #require(fixture.task?.commentSelector(at: 1))
-        try "# Action items\n\n## 🔥 Urgent\n\n\(now)".write(to: fixture.dayFile, atomically: true, encoding: .utf8)
+        try "# Action items\n\n## 🔴 Urgent\n\n\(now)".write(to: fixture.dayFile, atomically: true, encoding: .utf8)
         await #expect(throws: ActionItemsWriterError.stale(file: Self.fileName)) {
             try await fixture.writer.submit(
                 .deleteComment(subject: "x", shortPrefix: "QZX7", selector: selector),
@@ -460,7 +470,7 @@ struct CommentShiftTests {
         try """
         # Action items
 
-        ## 🔥 Urgent
+        ## 🔴 Urgent
 
         - [ ] [#QZX7] **Draft the demo outline** — with a body
           - block: 2026-04-20 10:00-10:45 (event: abc123)
