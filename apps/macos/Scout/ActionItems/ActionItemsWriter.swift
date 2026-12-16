@@ -329,8 +329,9 @@ actor ActionItemsWriter {
         let dateISO = ActionItemsDay.stem(for: displayedDate)
         let dailyFile = actionItemsDirectory.appendingPathComponent("action-items-\(dateISO).md")
 
-        // Stale check and undo baseline. A file we can't read here is left to
-        // scoutctl to report; the write just won't be undoable.
+        // Stale check and undo baseline. Unless the op names a comment, a file
+        // we can't read here is left to scoutctl to report; the write just
+        // won't be undoable.
         let before = try await Self.baseline(for: op, of: dailyFile, shownDigest: shownDigest) {
             try? FileSnapshot.capture(dailyFile)
         }
@@ -373,7 +374,8 @@ actor ActionItemsWriter {
 
     /// The file as it is right before scoutctl runs, checked: throws `.stale`
     /// when `op` could now reach another line than the one it was meant for.
-    /// nil when the file can't be read.
+    /// nil when the file can't be read, which refuses a comment's edit or
+    /// delete and leaves any other op to scoutctl.
     ///
     /// Finding a comment parses the day, which can take hundreds of
     /// milliseconds, so the file is read again after it and checked again if
@@ -383,22 +385,19 @@ actor ActionItemsWriter {
     ) async throws -> FileSnapshot? {
         let stale = ActionItemsWriterError.stale(file: file.lastPathComponent)
         var before = read()
-        CommentTrace.note("baseline op=\(op) bytes=\(before?.data?.count as Any)")
         for _ in 0..<3 {
-            if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest {
-                CommentTrace.note("refused: the file's digest isn't the shown one")
-                throw stale
-            }
+            if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest { throw stale }
             // Even when the digest matches: the page may have reloaded since
             // the selector was made.
-            guard let shown = op.shownComment, let data = before?.data else { return before }
+            guard let shown = op.shownComment else { return before }
+            // Unchecked, the write could reach any comment.
+            guard let data = before?.data else { throw stale }
             let (tag, subject) = (op.shortPrefix, op.subject)
             let moved = await Task.detached(priority: .userInitiated) {
                 Self.hasMoved(shown, tag: tag, subject: subject, in: data, of: file)
             }.value
             if moved { throw stale }
             let now = read()
-            CommentTrace.note("checked; unchanged since=\(now == before)")
             if now == before { return before }
             before = now
         }
@@ -414,19 +413,10 @@ actor ActionItemsWriter {
     ) -> Bool {
         guard let text = String(data: data, encoding: .utf8),
               let day = try? ActionItemsParser.parse(text: text, sourceURL: file, sourceBytes: data.count)
-        else {
-            CommentTrace.note("refused: the file doesn't parse; cancelled=\(Task.isCancelled)")
-            return true
-        }
-        let found = day.sections.flatMap(ActionItemsPage.allTasks).contains {
+        else { return true }
+        return !day.sections.flatMap(ActionItemsPage.allTasks).contains {
             (tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag) && $0.comments.contains(shown)
         }
-        if !found {
-            let tasks = day.sections.flatMap(ActionItemsPage.allTasks)
-                .map { "[\($0.shortPrefix ?? "-")] \($0.matchableSubject): \($0.comments)" }
-            CommentTrace.note("refused: \(shown) isn't in \(tasks)")
-        }
-        return !found
     }
 
     /// The byte-undoable change for `op`, or why there is none. (nil, nil)

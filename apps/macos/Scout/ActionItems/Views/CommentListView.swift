@@ -36,6 +36,9 @@ struct CommentListView: View {
         /// it, for when that one is gone too.
         let above: Row.ID?
         let offset: Int
+        /// How many comments read the same when the editor opened, this one
+        /// included.
+        let copies: Int
         /// The text being saved.
         var saving: String?
     }
@@ -61,7 +64,8 @@ struct CommentListView: View {
 
     /// A row per comment, and one for each open editor or delete question whose
     /// comment is no longer there, where it was, so what was typed stays on
-    /// screen.
+    /// screen. With comments that read the same, one more or one less of them
+    /// counts as gone too: nothing says which one the editor was opened on.
     static func rows(for comments: [TaskComment], editors: [Editor] = []) -> [Row] {
         var copies: [TaskComment: Int] = [:]
         var rows = comments.enumerated().map { offset, comment in
@@ -72,18 +76,26 @@ struct CommentListView: View {
                        index: comment.engineIndex == nil ? nil : offset + 1)
         }
         let held = Set(editors.map(\.row.id))
-        for editor in editors where !rows.contains(where: { $0.id == editor.row.id }) {
+        for editor in editors {
             let id = editor.row.id
             let above = editor.above.flatMap { above in rows.firstIndex { $0.id == above } }
             let place = above.map { $0 + 1 } ?? min(editor.offset, rows.count)
-            // The same comment under another name: a copy that reads the same,
-            // or the new text of this editor's own save, which the page can
-            // show before the save is done.
-            let saved = place < rows.count && rows[place].comment.text == editor.saving
-                && rows[place].comment.author == id.content.author && !held.contains(rows[place].id)
-            if let same = rows.firstIndex(where: { $0.id.content == id.content && !held.contains($0.id) })
-                ?? (saved ? place : nil) {
-                rows[same] = Row(id: id, comment: rows[same].comment, index: rows[same].index)
+            let shown = rows.firstIndex { $0.id == id }
+            // The new text of this editor's own save, which the page can show
+            // before the save is done.
+            if place < rows.count, rows[place].comment.text == editor.saving,
+               rows[place].comment.author == id.content.author, !held.contains(rows[place].id) {
+                if let shown {
+                    // A copy below that now counts as the editor's number.
+                    let free = rows.count { $0.id.content == id.content } + 1
+                    rows[shown] = Row(id: .init(content: id.content, copy: free),
+                                      comment: rows[shown].comment, index: rows[shown].index)
+                }
+                rows[place] = Row(id: id, comment: rows[place].comment, index: rows[place].index)
+            } else if let shown {
+                if copies[id.content] != editor.copies {
+                    rows[shown] = Row(id: id, comment: rows[shown].comment, index: nil)
+                }
             } else {
                 rows.insert(Row(id: id, comment: editor.row.comment, index: nil), at: place)
             }
@@ -98,7 +110,8 @@ struct CommentListView: View {
             if let known {
                 editors[known].saving = nil
             } else if let offset = rows.firstIndex(of: row) {
-                editors.append(Editor(row: row, above: offset > 0 ? rows[offset - 1].id : nil, offset: offset))
+                editors.append(Editor(row: row, above: offset > 0 ? rows[offset - 1].id : nil, offset: offset,
+                                      copies: rows.count { $0.id.content == row.id.content }))
             }
         case .saving(let text):
             if let known { editors[known].saving = text }
@@ -289,28 +302,29 @@ struct CommentRow: View {
 
     private func performSave() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        CommentTrace.note("performSave index=\(index as Any) engineIndex=\(comment.engineIndex as Any) onEdit=\(onEdit != nil) submitting=\(submitting) saving=\(saving) editing=\(editing) empty=\(trimmed.isEmpty) unchanged=\(trimmed == comment.text) draft=\(trimmed)")
         guard !trimmed.isEmpty, !submitting, trimmed != comment.text, let index, let onEdit else { return }
         submitting = true
         onEditing(.saving(trimmed))
         Task { @MainActor in
             // A failed write keeps the editor open with the text intact.
             let landed = await onEdit(index, trimmed)
-            CommentTrace.note("performSave landed=\(landed)")
             submitting = false
-            guard landed else { return onEditing(.open) }
+            guard landed else {
+                // Cancel may have closed the editor meanwhile: told it is open
+                // again, the list would keep its row for good.
+                if editing { onEditing(.open) }
+                return
+            }
             editing = false
             draft = ""
         }
     }
 
     private func performDelete() {
-        CommentTrace.note("performDelete index=\(index as Any) engineIndex=\(comment.engineIndex as Any) onDelete=\(onDelete != nil) submitting=\(submitting) saving=\(saving)")
         guard !submitting, let index, let onDelete else { return }
         submitting = true
         Task { @MainActor in
             await onDelete(index)
-            CommentTrace.note("performDelete returned")
             submitting = false
         }
     }
@@ -327,16 +341,5 @@ struct CommentRow: View {
         let a = author.lowercased()
         if a == "scout" || a.contains("briefing") || a.contains("dreaming") { return DS.Accent.ink }
         return DS.Ink.p2
-    }
-}
-
-/// Temporary, for #1084's CI failure on macOS 15: the steps from a click to
-/// the writer. Removed in the next push. Only `CommentShiftTests` sets `sink`.
-nonisolated enum CommentTrace {
-    nonisolated(unsafe) static var sink: (@Sendable (String) -> Void)?
-    static func note(_ text: @autoclosure () -> String) {
-        #if DEBUG
-        if let sink { sink(text()) }
-        #endif
     }
 }

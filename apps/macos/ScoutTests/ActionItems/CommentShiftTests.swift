@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import os
 import SwiftUI
 import Testing
 @testable import Scout
@@ -30,12 +32,15 @@ struct CommentShiftTests {
         let runner = RecordingRunner()
         let docs: ActionItemsDocumentService
         let writer: ActionItemsWriter
+        /// Every write the card asked for, and how it ended: says in a failure
+        /// whether the click reached the writer and whether that refused it.
+        private(set) var writes: [String] = []
+        /// The card's height, which tells whether a row came or went.
+        var cardHeight: CGFloat = 0
         private let tag: String?
 
         init(tag: String?, comments: [String], git: (any GitServiceProtocol)? = nil) async throws {
             self.tag = tag
-            CommentTrace.sink = { print("COMMENT-TRACE \($0)") }
-            CommentTrace.note("--- new fixture, tag=\(tag ?? "none") comments=\(comments)")
             let dir = root.appendingPathComponent("action-items")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             docs = ActionItemsDocumentService(directory: dir, fileEvents: NoopFS())
@@ -67,13 +72,14 @@ struct CommentShiftTests {
 
         /// What `ActionItemsView.handleOp` does with a card's write.
         func write(_ op: WriteOp) async throws {
-            CommentTrace.note("fixture.write")
+            let write = writes.count
+            writes.append("\(op): under way")
             do {
                 _ = try await writer.submit(op, displayedDate: CommentShiftTests.day, shownDigest: docs.shownDigest)
-                CommentTrace.note("fixture.write done")
+                writes[write] = "\(op): done"
                 await docs.reparseCurrent()
             } catch {
-                CommentTrace.note("fixture.write failed: \(error)")
+                writes[write] = "\(op): \(error)"
                 await docs.reparseCurrent()
                 throw error
             }
@@ -83,14 +89,14 @@ struct CommentShiftTests {
     /// A commit that takes until `finish()`.
     private final class SlowGit: GitServiceProtocol, @unchecked Sendable {
         private let gate = AsyncStream<Void>.makeStream()
-        private let begun = AsyncStream<Void>.makeStream()
+        private let begun = OSAllocatedUnfairLock(initialState: false)
 
         func commitPaths(_ relPaths: [String], message: String) async throws {
-            begun.continuation.finish()
+            begun.withLock { $0 = true }
             for await _ in gate.stream {}
         }
 
-        func started() async { for await _ in begun.stream {} }
+        var hasStarted: Bool { begun.withLock { $0 } }
         func finish() { gate.continuation.finish() }
     }
 
@@ -105,6 +111,7 @@ struct CommentShiftTests {
                     TaskCardView(task: task, kind: .urgent, displayedDate: CommentShiftTests.day,
                                  scoutDirectory: fixture.root, startsExpanded: true,
                                  onOp: { op, _ in try await fixture.write(op) })
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fixture.cardHeight = $0 }
                 }
                 Spacer(minLength: 0)
             }
@@ -138,6 +145,43 @@ struct CommentShiftTests {
                 Spacer(minLength: 0)
             }
             .frame(width: BoardItemSheet.width, height: 600)
+            .environment(\.controlActiveState, .key)
+        }
+    }
+
+    /// Comments on their own, with saves that end when the test says so.
+    @MainActor
+    private final class HeldSaves: ObservableObject {
+        @Published var comments: [TaskComment]
+        var height: CGFloat = 0
+        private(set) var started = 0
+        private var held: CheckedContinuation<Bool, Never>?
+
+        init(_ comments: [TaskComment]) { self.comments = comments }
+
+        func save() async -> Bool {
+            started += 1
+            return await withCheckedContinuation { held = $0 }
+        }
+
+        func finish(landed: Bool) {
+            held?.resume(returning: landed)
+            held = nil
+        }
+    }
+
+    private struct ListProbe: View {
+        @ObservedObject var saves: HeldSaves
+
+        var body: some View {
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    CommentListView(comments: saves.comments, onEdit: { _, _ in await saves.save() })
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { saves.height = $0 }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 600, height: 300)
             .environment(\.controlActiveState, .key)
         }
     }
@@ -251,7 +295,7 @@ struct CommentShiftTests {
             try await WindowEvents.wait { editor(in: window) == nil }
 
             #expect(await fixture.runner.calls.count == 1)
-            let call = try #require(await fixture.runner.calls.first, "Save sent nothing")
+            let call = try #require(await fixture.runner.calls.first, "Save sent nothing: \(fixture.writes)")
             let index = try #require(call.arguments.firstIndex(of: "--index"))
             #expect(call.arguments[index + 1] == "2", "Save went to the run's comment")
             #expect(call.arguments.last == typed)
@@ -290,7 +334,7 @@ struct CommentShiftTests {
             #expect(try await WindowEvents.wait { editor(in: window) == nil }, "the saved comment's editor stayed open")
 
             #expect(await fixture.runner.calls.count == 1)
-            let call = try #require(await fixture.runner.calls.first, "Save sent nothing")
+            let call = try #require(await fixture.runner.calls.first, "Save sent nothing: \(fixture.writes)")
             let index = try #require(call.arguments.firstIndex(of: "--index"))
             #expect(call.arguments[index + 1] == "2", "Save went to the run's comment")
             #expect(panel.item?.task.comments.map(\.text) == ["added by a run", typed])
@@ -334,7 +378,7 @@ struct CommentShiftTests {
             try await wait(forCall: 1, of: fixture)
 
             #expect(await fixture.runner.calls.count == 1)
-            let call = try #require(await fixture.runner.calls.first, "Delete sent nothing")
+            let call = try #require(await fixture.runner.calls.first, "Delete sent nothing: \(fixture.writes)")
             let index = try #require(call.arguments.firstIndex(of: "--index"))
             #expect(call.arguments[index + 1] == "2", "Delete took the run's comment")
         }
@@ -375,12 +419,40 @@ struct CommentShiftTests {
 
             try await save(in: window)
             try await wait(forCall: 1, of: fixture)
+            try #require(await fixture.runner.calls.count == 1, "Save sent nothing: \(fixture.writes)")
             try await settle()
             #expect(editor(in: window)?.string == typed, "the failed save took the text")
 
             try await save(in: window)
             try await wait(forCall: 2, of: fixture)
-            #expect(await fixture.runner.calls.count == 2)
+            #expect(await fixture.runner.calls.count == 2, "\(fixture.writes)")
+        }
+    }
+
+    @Test("Cancel during a save that then fails leaves no row behind")
+    func cancelDuringAFailingSave() async throws {
+        try await KeyWindowGate.run {
+            let saves = HeldSaves([TaskComment(author: "alex", timestamp: "", text: "first", engineIndex: 1)])
+            defer { saves.finish(landed: false) }
+            let window = try await open(ListProbe(saves: saves), size: CGSize(width: 600, height: 300))
+            defer { window.close() }
+            // Only the list's own padding is around the row, and without a
+            // trash the pencil takes its place.
+            _ = try await edit(card: CGPoint(x: 614 + Self.pencil.x - Self.trash.x, y: -42), in: window)
+            try await save(in: window)
+            try #require(try await WindowEvents.wait { saves.started == 1 }, "Save did nothing")
+
+            // Cancel is left of Save, which is off now: a click there does nothing.
+            for x in stride(from: CGFloat(580), to: 380, by: -15) where editor(in: window) != nil {
+                WindowEvents.click(atTop: saves.height - 22, x: x, in: window)
+                try await settle(150)
+            }
+            try #require(editor(in: window) == nil, "no click reached Cancel")
+            saves.finish(landed: false)
+            try await settle()
+
+            saves.comments = []
+            #expect(try await WindowEvents.wait { saves.height == 0 }, "the comment's row stayed on screen")
         }
     }
 
@@ -394,18 +466,20 @@ struct CommentShiftTests {
             defer { window.close() }
             let typed = try await edit(in: window)
             let place = place(in: window)
+            let height = fixture.cardHeight
             fixture.runner.onCall = { [url = fixture.dayFile] _ in
                 try? Self.dayText(tag: "QZX7", ["alex: \(typed)", "sam: second"])
                     .write(to: url, atomically: true, encoding: .utf8)
             }
 
             try await save(in: window)
-            await git.started()
+            try #require(try await WindowEvents.wait { git.hasStarted }, "nothing was committed: \(fixture.writes)")
             await fixture.docs.reparseCurrent()
             try await settle()
             #expect(fixture.task?.comments.map(\.text) == [typed, "second"])
             #expect(editor(in: window) != nil, "the editor closed before the save was done")
             #expect(self.place(in: window) == place, "the editor moved")
+            #expect(fixture.cardHeight == height, "the old comment got a row of its own")
 
             git.finish()
             #expect(try await WindowEvents.wait { editor(in: window) == nil })
@@ -542,6 +616,15 @@ struct CommentShiftTests {
         #expect(try await baseline([shown, below]) == below, "undo needs the bytes that were checked last")
         await #expect(throws: stale) { try await baseline([shown, above]) }
         await #expect(throws: stale) { try await baseline([shown, below, shown, below, shown]) }
+
+        // A file that can't be read, or is gone, can't be checked.
+        let gone = FileSnapshot.text(fixture.dayFile, nil)
+        await #expect(throws: stale) { try await baseline([]) }
+        await #expect(throws: stale) { try await baseline([gone]) }
+        await #expect(throws: stale) { try await baseline([shown, gone]) }
+        let done = WriteOp.markDone(subject: task.matchableSubject, shortPrefix: tag)
+        #expect(try await ActionItemsWriter.baseline(
+            for: done, of: fixture.dayFile, shownDigest: nil, read: { nil }) == nil, "scoutctl reports it")
     }
 
     // MARK: - Rows
@@ -555,8 +638,8 @@ struct CommentShiftTests {
         #expect(Set(before.map(\.id)).count == 3, "two comments that read the same are two rows")
 
         // A run put one above and took "a" out, whose editor is open.
-        let first = CommentListView.Editor(row: before[0], above: nil, offset: 0)
-        let second = CommentListView.Editor(row: before[1], above: before[0].id, offset: 1)
+        let first = CommentListView.Editor(row: before[0], above: nil, offset: 0, copies: 1)
+        let second = CommentListView.Editor(row: before[1], above: before[0].id, offset: 1, copies: 2)
         let after = CommentListView.rows(
             for: [comment("new", at: 1), comment("ok", at: 2), comment("ok", at: 3)], editors: [first, second])
         #expect(after.map(\.comment.text) == ["a", "new", "ok", "ok"])
@@ -572,7 +655,7 @@ struct CommentShiftTests {
             TaskComment(author: "alex", timestamp: "", text: text, engineIndex: index)
         }
         let before = CommentListView.rows(for: [comment("a", at: 1), comment("b", at: 2), comment("c", at: 3)])
-        var editor = CommentListView.Editor(row: before[1], above: before[0].id, offset: 1)
+        var editor = CommentListView.Editor(row: before[1], above: before[0].id, offset: 1, copies: 1)
 
         // Under the comment it was under, also when a run put one on top.
         #expect(CommentListView.rows(
@@ -588,17 +671,38 @@ struct CommentShiftTests {
         #expect(saved[1].id == before[1].id)
     }
 
-    @Test func aCopyThatIsLeftKeepsTheEditor() {
-        func ok(_ index: Int) -> TaskComment { TaskComment(author: "alex", timestamp: "", text: "ok", engineIndex: index) }
-        let before = CommentListView.rows(for: [ok(1), ok(2)])
-        let editors = [
-            CommentListView.Editor(row: before[1], above: before[0].id, offset: 1),
-            CommentListView.Editor(row: before[0], above: nil, offset: 0),
-        ]
-        let left = CommentListView.rows(for: [ok(1)], editors: [editors[0]])
-        #expect(left.map(\.id) == [before[1].id])
-        #expect(left.map(\.index) == [1])
-        // Both are being edited: the one left can't belong to both.
-        #expect(CommentListView.rows(for: [ok(1)], editors: editors).map(\.index) == [1, nil])
+    /// Nothing says which of them a run took out, so none is written to.
+    @Test func aCopyThatIsLeftIsNotTheEditors() {
+        func comment(_ text: String, at index: Int) -> TaskComment {
+            TaskComment(author: "alex", timestamp: "", text: text, engineIndex: index)
+        }
+        let all = [comment("ok", at: 1), comment("mid", at: 2), comment("ok", at: 3)]
+        let before = CommentListView.rows(for: all)
+        var top = CommentListView.Editor(row: before[0], above: nil, offset: 0, copies: 2)
+        let bottom = CommentListView.Editor(row: before[2], above: before[1].id, offset: 2, copies: 2)
+        func index(of editor: CommentListView.Editor, in comments: [TaskComment]) -> Int? {
+            CommentListView.rows(for: comments, editors: [editor]).first { $0.id == editor.row.id }?.index
+        }
+        #expect(index(of: top, in: all) == 1)
+        #expect(index(of: bottom, in: all) == 3)
+
+        for left in [[comment("ok", at: 1), comment("mid", at: 2)], [comment("mid", at: 1), comment("ok", at: 2)]] {
+            #expect(index(of: top, in: left) == nil)
+            #expect(index(of: bottom, in: left) == nil)
+            let both = CommentListView.rows(for: left, editors: [top, bottom])
+            #expect(Set(both.map(\.id)).count == both.count, "two rows with one name")
+            #expect(both.filter { $0.comment.text == "ok" }.allSatisfy { $0.index == nil })
+        }
+        // One more of them says as little.
+        #expect(index(of: top, in: [comment("ok", at: 1)] + [comment("ok", at: 2), comment("mid", at: 3), comment("ok", at: 4)]) == nil)
+
+        // The top one's own save: its editor stays, and the other is as it was.
+        top.saving = "ok then"
+        let saved = CommentListView.rows(
+            for: [comment("ok then", at: 1), comment("mid", at: 2), comment("ok", at: 3)], editors: [top])
+        #expect(saved.map(\.comment.text) == ["ok then", "mid", "ok"])
+        #expect(saved.map(\.index) == [1, 2, 3])
+        #expect(saved[0].id == before[0].id)
+        #expect(Set(saved.map(\.id)).count == 3)
     }
 }

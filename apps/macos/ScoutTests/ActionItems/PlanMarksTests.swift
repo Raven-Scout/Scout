@@ -224,25 +224,34 @@ struct PlanMarksTests {
     @Test func aCommentWriteSendsTheEngineIndexWithoutAskingTheEngine() async throws {
         // set-estimate puts the markers right under the task line, so every
         // comment on a planned task is shifted.
-        let task = try parseTask([
+        let lines = [
             "- [ ] [#PROJ1] **Draft the rollout note**",
             "  - estimate: 45m",
             "  - block: 2026-09-30 10:00-10:45",
             "  - actual: 1h",
             "  - alex: first",
-        ])
+        ]
+        let task = try parseTask(lines)
+        // The writer looks for the comment in the day file first.
+        let today = Date()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("plan-marks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try (["# Action items", "", "## 🔴 Urgent", ""] + lines).joined(separator: "\n").write(
+            to: dir.appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+            atomically: true, encoding: .utf8)
         let runner = RecordingRunner()
         let writer = ActionItemsWriter(
             scoutctl: URL(fileURLWithPath: "/usr/local/bin/scoutctl"),
-            actionItemsDirectory: URL(fileURLWithPath: "/tmp/ai"),
-            scoutDirectory: URL(fileURLWithPath: "/tmp"),
+            actionItemsDirectory: dir,
+            scoutDirectory: dir,
             runner: runner,
             gitService: nil
         )
         let selector = try #require(task.commentSelector(at: 1))
         _ = try await writer.submit(
             .editComment(subject: "X", shortPrefix: "PROJ1", selector: selector, newText: "later"),
-            displayedDate: Date()
+            displayedDate: today
         )
         let calls = await runner.calls
         #expect(calls.count == 1)
