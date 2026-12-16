@@ -3468,7 +3468,7 @@ _STATE: dict[str, Any] = {
     "hashed": {}, "found": [],
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
-    "walk_folders": [], "walk_stack": [], "cdpath_set": False,
+    "walk_folders": [], "walk_stack": [], "cdpath_set": False, "text_reads": {},
     "carries_oldpwd": False, "named_dirs": False, "sets_functions": False, "paren_words": set(),
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
@@ -6653,9 +6653,33 @@ _RENAMES_PROGRAMS = re.compile(
 )
 
 
+def _once(read: Callable[..., Any], *given: Any, also: Any = None) -> Any:
+    """``read(*given)``, kept for the command (``also``: what it depends on besides). These reads are asked about every
+    text the walk has read at each command word, which a script judged many ways made most of the gate's time. One
+    that marks the command unparsed (a ``$'…'`` the gate can't read) marks it each time it is asked."""
+    key = (read, given, also)
+    if key not in _STATE["text_reads"]:
+        before, _STATE["unparsed"] = _STATE["unparsed"], False
+        try:
+            _STATE["text_reads"][key] = (read(*given), _STATE["unparsed"])
+        finally:
+            _STATE["unparsed"] = before or _STATE["unparsed"]
+    found, unparsed = _STATE["text_reads"][key]
+    _STATE["unparsed"] = _STATE["unparsed"] or unparsed
+    return found
+
+
+def _names_grep(text: str) -> bool:
+    return "GREP_OPTIONS" in re.sub(r"[\\'\"]", "", _ansi_c(text))
+
+
+def _renames_programs(text: str) -> bool:
+    return _RENAMES_PROGRAMS.search(text) is not None
+
+
 def _names_grep_options(texts: list[str]) -> bool:
     """Whether a text names ``GREP_OPTIONS``, quotes and ``$'…'`` taken off (:func:`_redefined_producers`)."""
-    return any("GREP_OPTIONS" in re.sub(r"[\\'\"]", "", _ansi_c(text)) for text in texts)
+    return any(_once(_names_grep, text) for text in texts)
 
 
 def _redefined_producers(texts: list[str], producers: frozenset[str] = _PRODUCERS) -> frozenset[str]:
@@ -6664,16 +6688,23 @@ def _redefined_producers(texts: list[str], producers: frozenset[str] = _PRODUCER
     ``cut() { printf 'PATH=1'; }`` prints what it likes. So is grep once the command names ``GREP_OPTIONS`` (quotes
     and ``$'…'`` taken off), which BSD grep reads its options from: ``--label=…`` and ``-H`` put words before the
     count (round 1 of #1017). The other producers take nothing from the environment that adds words."""
-    if _STATE.get("sourced") or any(_RENAMES_PROGRAMS.search(text) for text in texts):
+    if _STATE.get("sourced") or any(_once(_renames_programs, text) for text in texts):
         return producers
     named = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
     if _names_grep_options(texts):
         named.add("grep")
     for text in texts:
-        for name in producers:
-            if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text):
-                named.add(name)
+        named |= _once(_defined_names, text, producers)
     return frozenset(named & producers)
+
+
+def _defined_names(text: str, names: frozenset[str]) -> set[str]:
+    """Which of ``names`` ``text`` defines as a function."""
+    return {
+        name
+        for name in names
+        if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text)
+    }
 
 
 def _number_body(body: str) -> bool:
@@ -6889,6 +6920,12 @@ def _live_shell(shell: str) -> str:
 
 
 def _arith_facts(text: str) -> _Facts:
+    """:func:`_read_arith_facts` of ``text``, read once per command (:func:`_once`). What it reads besides the text is
+    which producers the command redefines, so that is kept apart."""
+    return _once(_read_arith_facts, text, also=_STATE.get("redefined", frozenset()))
+
+
+def _read_arith_facts(text: str) -> _Facts:
     """What ``text`` tells about setting PATH through a value read as arithmetic (``x=PA''TH=1; (( x ))``,
     round 3 of #879): whether it reads a value as arithmetic; whether a value it gives could spell a PATH
     assignment (:func:`_forms_path`); the variables it sets to a value the gate can't read (``$'…'``, a command's
@@ -11854,6 +11891,13 @@ def _shift_places(masked: str, given: int) -> list[list[tuple[int, int]]]:
     return [[(end, int(count) if count.isdigit() else n) for end, count in found] for n in unknown]
 
 
+def _shifts_in_loop(body: str, masked: str) -> bool:
+    """Whether a ``shift`` :func:`_shift_places` finds in ``masked`` may run more than once, so what it drops may
+    already have been dropped before: a loop's word stands before it (quoted ones count) in ``body``."""
+    ends = [m.end() for m in _SHIFT_COUNT.finditer(masked)]
+    return bool(ends) and _LOOPS.search(body[: ends[-1]]) is not None
+
+
 def _splits_args(body: str, args: list[str]) -> bool:
     """Whether ``body`` gives a runner or a command word an argument of its own that bash may split where zsh
     doesn't, so it is judged both ways (:func:`_put_args`)."""
@@ -11892,7 +11936,8 @@ def _call_escape(name: str, args: list[str], depth: int, cwd: str = "") -> str |
                     splits = _splits_args(body, args[k:])
                     texts += [_put_args(body, name, args[k:], split=True)] if splits else []
                     # `cd $1; shift; cat $1`: each argument where it stands when the body reads it.
-                    for at in _shift_places(_mask_quoted(body), len(args)) if k == 0 or _LOOPS.search(body) else []:
+                    blank = _mask_quoted(body)
+                    for at in _shift_places(blank, len(args)) if k == 0 or _shifts_in_loop(body, blank) else []:
                         texts += [_put_args(body, name, args[k:], split=s, shifts=at) for s in {False, splits}]
                 for text in dict.fromkeys(texts):
                     results.append(_run_escape(text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack))
@@ -12024,7 +12069,7 @@ def _bind_script(script: str, rest: list[str]) -> list[str]:
     for start, end in bodies:  # a function's own `shift` drops its call's arguments
         blank = blank[:start] + " " * (end - start) + blank[end:]
     every = range(len(args) + 1)
-    starts_at = every if _LOOPS.search(outside) else range(1)
+    starts_at = every if _shifts_in_loop(script, blank) else range(1)
     texts = [put(args[k:], split) for split in splits for k in every]
     for at in _shift_places(blank, len(args)):
         texts += [put(args[k:], split, at) for split in splits for k in starts_at]
@@ -13406,6 +13451,7 @@ def run_escape(
             secrets=0,
             reads=0,
             literal=0,
+            text_reads={},
             vars={},
             bodies=[],
             unparsed=False,

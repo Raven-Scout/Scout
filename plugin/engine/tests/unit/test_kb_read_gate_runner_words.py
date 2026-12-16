@@ -433,7 +433,7 @@ MOVED_IN = [
     "sh -c '{}' _ {}",
     "bash -c '{}' _ {}",
     "timeout 5 sh -c '{}' _ {}",
-    "find docs -exec sh -c '{}' _ {} \\;",
+    "find {root} -exec sh -c '{}' _ {} \\;",
     "printf '{}' | sh -s {}",
     "f(){{ {}; }}; f {}",
 ]
@@ -448,7 +448,9 @@ def _moved(folder: str, note: str, start: str = "") -> list[str]:
         for k, where in enumerate(MOVED_IN):
             cd = ("cd $1", 'cd "$1"', "pushd $1", "cd -- $1")[(n + k) % 4]
             read = ('wc -l "$1"', "head -3 $1")[k % 2]
-            out.append(start + where.format(moves.format(cd=cd, read=read), args.get(n, f"{folder} {note}")))
+            script, given = moves.format(cd=cd, read=read), args.get(n, f"{folder} {note}")
+            # find has to start in a folder that is there, or it runs nothing: from docs/sub, that one
+            out.append(start + where.format(script, given, root="." if start else "docs"))
     return out
 
 
@@ -471,6 +473,42 @@ def test_a_shift_past_the_arguments_moves_none(vault: Path) -> None:  # noqa: F8
         ("shift; shift 5; cd $1; cat $2", "x action-items"),
     ):
         _denied(_decision(vault, "Bash", {"command": f"sh -c '{script}' _ {args} context/a.md"}))
+
+
+def test_a_shift_in_a_loop_may_drop_any_number_of_arguments(vault: Path) -> None:  # noqa: F811
+    loops = ("for i in 1 2; do shift; done", "while [ $1 = x ]; do shift; done", "repeat 2 shift")
+    for script in (f"{loop}; cd $1; shift; wc -l $1" for loop in loops):
+        for host in ("zsh -c '{}' _ {}", "f(){{ {}; }}; f {}"):
+            command = host.format(script, "x x action-items context/a.md")
+            _denied(_decision(vault, "Bash", {"command": command}))
+
+
+def test_a_long_shift_loop_reads_each_text_once(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Each reading of a script is a text of its own, and every command word asks about all of them: read again each
+    time, a loop over 30 files took longer than the gate has."""
+    read: list[str] = []
+    real = live_run._read_arith_facts
+    monkeypatch.setattr(live_run, "_read_arith_facts", lambda text: (read.append(text), real(text))[1])
+    files = " ".join(f"docs/{n}.md" for n in range(12))
+    script = 't=$1; shift; while [ $# -gt 0 ]; do timeout $t wc -l "$1"; shift; done'
+    assert _decision(vault, "Bash", {"command": f"sh -c '{script}' _ 5 {files}"}) is None
+    assert len(read) > 12 and len(read) == len(set(read))
+
+
+def test_a_text_the_gate_cant_read_marks_the_command_each_time_it_is_asked(monkeypatch) -> None:
+    monkeypatch.setitem(live_run._STATE, "text_reads", {})
+    monkeypatch.setitem(live_run._STATE, "unparsed", False)
+
+    def read(text: str) -> str:
+        live_run._STATE["unparsed"] = "odd" in text
+        return text
+
+    for text, marked in (("odd", True), ("plain", False), ("odd", True)):
+        live_run._STATE["unparsed"] = False
+        assert live_run._once(read, text) == text
+        assert live_run._STATE["unparsed"] is marked
+    live_run._once(read, "plain")
+    assert live_run._STATE["unparsed"] is True  # what the command was marked before stays
 
 
 def test_the_controls_are_refused_as_they_were(vault: Path) -> None:  # noqa: F811
