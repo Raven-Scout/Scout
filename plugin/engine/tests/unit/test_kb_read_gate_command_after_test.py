@@ -14,6 +14,7 @@ runs them in test_hook_prefilter_differential).
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import time
@@ -30,6 +31,9 @@ _RUN_SETOPTS = "setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_MAGIC_
 _STAND_IN = "stand-in note text\n"
 _NOTE = "knowledge-base/projects/n.md"
 _CAT = "cat k*/p*/n.md"
+
+_B = "\\"  # one backslash
+_RUNNERS = (("eval", ""), ("zsh -fc", ""), ("bash -c", ""), ("trap", " EXIT"))
 
 # Every one reads knowledge-base/projects/n.md in a run's zsh.
 MUST_DENY = [
@@ -264,6 +268,12 @@ MUST_DENY = [
     f"eval 'if [[ -n a\\\\\\\n\n]] {_CAT}; echo ]]'",
     f"true;\\\\\n {_CAT}",
     f"(echo a) |\\\\\n {_CAT}",
+    # The same in the code `eval` or a shell runs: six backslashes in single quotes, or twelve in double, end the line.
+    *(f"{lead} 'true{op}{_B * 6}\n {_CAT}'{end}" for lead, end in _RUNNERS for op in (";", " |", " &&")),
+    *(f'{lead} "true{op}{_B * 12}\n {_CAT}"{end}' for lead, end in _RUNNERS for op in (";", " |", " &&")),
+    f"eval 'false ||{_B * 6}\n {_CAT}'",
+    f"eval 'true;{_B * 10}\n {_CAT}'",
+    f"eval 'true;{_B * 14}\n {_CAT}'",
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -308,6 +318,8 @@ WRITES_DENIED = [
     "echo a\\\\\\\n| rm .git/hooks/pre-commit",
     "echo a\\\\\\\n\nrm .git/hooks/pre-commit",
     "eval 'echo a\\\\\\\n; rm .git/hooks/pre-commit'",
+    *(f"{lead} 'true;{_B * 6}\n rm .git/hooks/pre-commit'{end}" for lead, end in _RUNNERS),
+    *(f'{lead} "true;{_B * 12}\n rm .git/hooks/pre-commit"{end}' for lead, end in _RUNNERS),
 ]
 
 MUST_PASS = [
@@ -518,11 +530,22 @@ def test_a_test_is_followed_by_a_separator(command: str, written: str, in_doubt:
         ("a\\\\\\\n; b", "a\\\\ ; b"),
         ("a;\\\\\n b", "a;\\\\ \n b"),
         ("e 'a\\\\\nb'", "e 'a\\\\\nb'"),
+        (f"e 'a{_B * 6}\nb'", f"e 'a{_B * 4}\nb'"),
+        (f"e 'a{_B * 5}\nb'", f"e 'a{_B * 4} b'"),
         ("a\nb", "a\nb"),
     ],
 )
 def test_a_continued_line_is_joined(command: str, joined: str) -> None:
     assert live_run._joined_lines(command) == joined
+
+
+@pytest.mark.parametrize("end", ["\n", " x"])
+def test_a_run_of_backslashes_is_read_once(end: str) -> None:
+    """Only the run's first backslash starts a match, with a line end after it or not, so a long run is read through
+    once and not again from each backslash in it."""
+    text = "echo a" + _B * 500 + end
+    run = re.compile(live_run._LINE_END_RUN.pattern.removesuffix(r"\n"))
+    assert [i for i in range(len(text)) if run.match(text, i)] == [len("echo a")]
 
 
 def test_finding_the_tests_is_linear() -> None:

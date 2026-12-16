@@ -14444,10 +14444,16 @@ def _cdpath_set(command: str) -> bool:
     return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
+_LINE_END_RUN = re.compile(r"(?<!\\)(\\+)\n")  # a whole run of backslashes: a search never starts inside one
+
+
 def _joined_lines(text: str) -> str:
     """``text`` with each line end a backslash continues taken out, so a word goes on (``[\\<NL>[`` is ``[[``). A
     blank stands between other backslashes and what comes next, which the readers below would take as escaped:
-    ``echo a\\\\\\<NL>; y`` runs y, and after an even run (outside quotes) the line does end."""
+    ``echo a\\\\\\<NL>; y`` runs y, and after an even run the line does end.
+    An even run in quotes is cut to a power of two: each nested reading halves it (_dq_unescape), and six would
+    become three, a continued line.
+    """
     if "\\\n" not in text:
         return text
     masked = _mask_quoted(text)
@@ -14455,9 +14461,11 @@ def _joined_lines(text: str) -> str:
     def joined(m: re.Match[str]) -> str:
         if len(m[1]) % 2:
             return m[1][1:] + " " * (len(m[1]) > 1)
-        return m[0] if masked[m.start()] == "\0" else f"{m[1]} \n"
+        if masked[m.start()] == "\0":
+            return "\\" * (1 << len(m[1]).bit_length() - 1) + "\n"
+        return f"{m[1]} \n"
 
-    return re.sub(r"(\\+)\n", joined, text)
+    return _LINE_END_RUN.sub(joined, text)
 
 
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
