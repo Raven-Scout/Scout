@@ -557,6 +557,7 @@ struct TaskCardView: View {
         return { index, newText in
             // The row hides Edit for a comment without a selector; this is
             // the backstop, so a guessed index is never sent.
+            CommentTrace.note("edit handler index=\(index) selector=\(task.commentSelector(at: index) as Any)")
             guard let selector = task.commentSelector(at: index) else { return false }
             return await runOp(.editComment(
                 subject: task.matchableSubject,
@@ -570,6 +571,7 @@ struct TaskCardView: View {
     private var deleteCommentHandler: ((Int) async -> Void)? {
         guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index in
+            CommentTrace.note("delete handler index=\(index) selector=\(task.commentSelector(at: index) as Any)")
             guard let selector = task.commentSelector(at: index) else { return }
             await runOp(.deleteComment(
                 subject: task.matchableSubject,
@@ -762,6 +764,7 @@ struct TaskCardView: View {
             await MainActor.run { inlineError = nil }
             return true
         } catch {
+            CommentTrace.note("runOp failed: \(error)")
             if let text = Self.inlineError(for: error) { await MainActor.run { inlineError = text } }
         }
         return false

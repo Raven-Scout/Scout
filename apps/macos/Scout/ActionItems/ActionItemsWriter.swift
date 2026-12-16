@@ -383,8 +383,12 @@ actor ActionItemsWriter {
     ) async throws -> FileSnapshot? {
         let stale = ActionItemsWriterError.stale(file: file.lastPathComponent)
         var before = read()
+        CommentTrace.note("baseline op=\(op) bytes=\(before?.data?.count as Any)")
         for _ in 0..<3 {
-            if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest { throw stale }
+            if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest {
+                CommentTrace.note("refused: the file's digest isn't the shown one")
+                throw stale
+            }
             // Even when the digest matches: the page may have reloaded since
             // the selector was made.
             guard let shown = op.shownComment, let data = before?.data else { return before }
@@ -394,6 +398,7 @@ actor ActionItemsWriter {
             }.value
             if moved { throw stale }
             let now = read()
+            CommentTrace.note("checked; unchanged since=\(now == before)")
             if now == before { return before }
             before = now
         }
@@ -409,10 +414,19 @@ actor ActionItemsWriter {
     ) -> Bool {
         guard let text = String(data: data, encoding: .utf8),
               let day = try? ActionItemsParser.parse(text: text, sourceURL: file, sourceBytes: data.count)
-        else { return true }
-        return !day.sections.flatMap(ActionItemsPage.allTasks).contains {
+        else {
+            CommentTrace.note("refused: the file doesn't parse; cancelled=\(Task.isCancelled)")
+            return true
+        }
+        let found = day.sections.flatMap(ActionItemsPage.allTasks).contains {
             (tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag) && $0.comments.contains(shown)
         }
+        if !found {
+            let tasks = day.sections.flatMap(ActionItemsPage.allTasks)
+                .map { "[\($0.shortPrefix ?? "-")] \($0.matchableSubject): \($0.comments)" }
+            CommentTrace.note("refused: \(shown) isn't in \(tasks)")
+        }
+        return !found
     }
 
     /// The byte-undoable change for `op`, or why there is none. (nil, nil)

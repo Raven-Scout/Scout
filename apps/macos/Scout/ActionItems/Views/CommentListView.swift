@@ -289,12 +289,14 @@ struct CommentRow: View {
 
     private func performSave() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        CommentTrace.note("performSave index=\(index as Any) engineIndex=\(comment.engineIndex as Any) onEdit=\(onEdit != nil) submitting=\(submitting) saving=\(saving) editing=\(editing) empty=\(trimmed.isEmpty) unchanged=\(trimmed == comment.text) draft=\(trimmed)")
         guard !trimmed.isEmpty, !submitting, trimmed != comment.text, let index, let onEdit else { return }
         submitting = true
         onEditing(.saving(trimmed))
         Task { @MainActor in
             // A failed write keeps the editor open with the text intact.
             let landed = await onEdit(index, trimmed)
+            CommentTrace.note("performSave landed=\(landed)")
             submitting = false
             guard landed else { return onEditing(.open) }
             editing = false
@@ -303,10 +305,12 @@ struct CommentRow: View {
     }
 
     private func performDelete() {
+        CommentTrace.note("performDelete index=\(index as Any) engineIndex=\(comment.engineIndex as Any) onDelete=\(onDelete != nil) submitting=\(submitting) saving=\(saving)")
         guard !submitting, let index, let onDelete else { return }
         submitting = true
         Task { @MainActor in
             await onDelete(index)
+            CommentTrace.note("performDelete returned")
             submitting = false
         }
     }
@@ -323,5 +327,16 @@ struct CommentRow: View {
         let a = author.lowercased()
         if a == "scout" || a.contains("briefing") || a.contains("dreaming") { return DS.Accent.ink }
         return DS.Ink.p2
+    }
+}
+
+/// Temporary, for #1084's CI failure on macOS 15: the steps from a click to
+/// the writer. Removed in the next push. Only `CommentShiftTests` sets `sink`.
+nonisolated enum CommentTrace {
+    nonisolated(unsafe) static var sink: (@Sendable (String) -> Void)?
+    static func note(_ text: @autoclosure () -> String) {
+        #if DEBUG
+        if let sink { sink(text()) }
+        #endif
     }
 }

@@ -34,6 +34,8 @@ struct CommentShiftTests {
 
         init(tag: String?, comments: [String], git: (any GitServiceProtocol)? = nil) async throws {
             self.tag = tag
+            CommentTrace.sink = { print("COMMENT-TRACE \($0)") }
+            CommentTrace.note("--- new fixture, tag=\(tag ?? "none") comments=\(comments)")
             let dir = root.appendingPathComponent("action-items")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             docs = ActionItemsDocumentService(directory: dir, fileEvents: NoopFS())
@@ -65,10 +67,13 @@ struct CommentShiftTests {
 
         /// What `ActionItemsView.handleOp` does with a card's write.
         func write(_ op: WriteOp) async throws {
+            CommentTrace.note("fixture.write")
             do {
                 _ = try await writer.submit(op, displayedDate: CommentShiftTests.day, shownDigest: docs.shownDigest)
+                CommentTrace.note("fixture.write done")
                 await docs.reparseCurrent()
             } catch {
+                CommentTrace.note("fixture.write failed: \(error)")
                 await docs.reparseCurrent()
                 throw error
             }
