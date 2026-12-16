@@ -557,6 +557,8 @@ def test_run_models() -> None:
         (["-O3", "-j4", "-S", "dfs", "docs"], [], ["docs"]),
         (["docs", "-exec", "grep", "x", "{}", ";", "."], ["docs"], ["docs", "."]),
         (["docs", "-exec", "cat", "{}", "+", "lib"], ["docs"], ["docs", "lib"]),
+        # a quoted `'\\;'` is the command's own word: `;` ends it, so -fprintf is no option here (#1036's follow-up)
+        (["docs", "-exec", "true", "\\;", "-fprintf", ";", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-fprintf", "out", "%p", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-depth", "3", "-exit", "1", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-newermt", "2026-01-01", "lib"], ["docs"], ["docs", "lib"]),
