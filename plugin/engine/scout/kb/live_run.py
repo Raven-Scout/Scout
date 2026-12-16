@@ -3462,7 +3462,7 @@ _STATE: dict[str, Any] = {
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
-    "words": {}, "sure": {}, "args": [], "shifts": 0, "functions": {}, "calls": 0, "literals": 0,
+    "words": {}, "sure": {}, "args": [], "printed": [], "shifts": 0, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "env_reader": None, "late_source": None, "locals": [],
     "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
@@ -11796,12 +11796,17 @@ def _arg_text(arg: str) -> str:
     return shlex.quote(arg)
 
 
-def _put_args(body: str, name: str, args: list[str], *, split: bool = False) -> str:
+def _put_args(
+    body: str, name: str, args: list[str], *, split: bool = False, shifts: list[tuple[int, int]] | None = None
+) -> str:
     """``body`` with its positional parameters replaced by ``args`` as text (``"$@"`` by every one of them).
-    ``split``: the unquoted ones as bash leaves them, an argument that holds blanks several words."""
+    ``split``: the unquoted ones as bash leaves them, an argument that holds blanks several words, and one inside a
+    longer double-quoted text bare in it, as an ``eval`` or a ``sh -c`` given that text reads it. ``shifts``: where
+    each ``shift`` in it ends and how many arguments it drops (:func:`_shift_places`), for what comes after it."""
     from scout.kb import runner_words
 
     spans = _quoted_spans(body) if split else []
+    every = args
 
     def spread(arg: str) -> str:
         """``arg`` unquoted: its expansions bare, so how their values split is judged as any other's, and each word of
@@ -11812,13 +11817,18 @@ def _put_args(body: str, name: str, args: list[str], *, split: bool = False) -> 
         )
 
     def one(m: re.Match[str]) -> str:
-        if split and not any(a <= m.start() < b for a, b in spans):
-            key = m[3] or m[4]
-            if key in ("@", "*"):
-                return " ".join(spread(a) for a in args)
-            if key not in ("#", "0") and int(key) <= len(args):
-                return spread(args[int(key) - 1])
+        args = every
+        for end, count in shifts or []:
+            if end <= m.start() and count <= len(args):  # more than there are: it drops none
+                args = args[count:]
         key = m[1] or m[2] or m[3] or m[4]
+        if split and m[0][0] != '"' and key != "#":
+            held = args if key in ("@", "*") else [name] if key == "0" else args[int(key) - 1 : int(key)]
+            around = next((body[a] for a, b in spans if a <= m.start() < b), None)
+            if held and around is None:
+                return " ".join(spread(a) for a in held)
+            if held and around == '"':
+                return re.sub(r'(["\\])', r"\\\1", " ".join(held))
         if key == "#":
             return str(len(args))
         if key == "0":
@@ -11831,6 +11841,17 @@ def _put_args(body: str, name: str, args: list[str], *, split: bool = False) -> 
         return _arg_text(args[n - 1]) if n <= len(args) else "''"
 
     return _POSITIONAL_REF.sub(one, body)
+
+
+def _shift_places(masked: str, given: int) -> list[list[tuple[int, int]]]:
+    """Where each ``shift`` in ``masked`` (a script or a function's body, its quotes masked) ends and how many
+    arguments it drops, for :func:`_put_args`: once as written, and, where the text doesn't show one's number
+    (``shift $n``), once for each of the ``given`` it may be."""
+    found = [(m.end(), m[1] or "1") for m in _SHIFT_COUNT.finditer(masked)]
+    if not found:
+        return []
+    unknown = range(1, given + 1) if not all(count.isdigit() for _, count in found) else range(1, 2)
+    return [[(end, int(count) if count.isdigit() else n) for end, count in found] for n in unknown]
 
 
 def _splits_args(body: str, args: list[str]) -> bool:
@@ -11867,8 +11888,12 @@ def _call_escape(name: str, args: list[str], depth: int, cwd: str = "") -> str |
             _STATE["args"] = [(args, bool(_SHIFTS.search(body)))]
             try:
                 texts = [_put_args(body, name, args[k:])] if filled and not own else [body]
-                if filled and not own and _splits_args(body, args[k:]):
-                    texts.append(_put_args(body, name, args[k:], split=True))
+                if filled and not own:
+                    splits = _splits_args(body, args[k:])
+                    texts += [_put_args(body, name, args[k:], split=True)] if splits else []
+                    # `cd $1; shift; cat $1`: each argument where it stands when the body reads it.
+                    for at in _shift_places(_mask_quoted(body), len(args)) if k == 0 or _LOOPS.search(body) else []:
+                        texts += [_put_args(body, name, args[k:], split=s, shifts=at) for s in {False, splits}]
                 for text in dict.fromkeys(texts):
                     results.append(_run_escape(text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack))
             finally:
@@ -11941,16 +11966,22 @@ def _bound_script(args: list[str], shell: str = "sh") -> list[str] | None:
 
 # A script's `shift` (`shift`, `shift 2`): it moves its arguments, so each may become `$1`.
 _SHIFT_WORD = re.compile(r"(?<![\w$-])shift(?![\w-])")
+# The same, and the number it is given: digits, or what the text doesn't show (`$n`, `"$n"`).
+_SHIFT_COUNT = re.compile(r"(?<![\w$-])shift(?![\w-])(?:[ \t]+(\d+(?![\w>])|[^\s;&|<>(){}#\d][^\s;&|<>]*))?")
+# A loop, whose later passes start with the arguments its `shift`s left.
+_LOOPS = re.compile(r"(?<![\w$-])(?:while|until|for|foreach|repeat)(?![\w-])")
 # A positional parameter in any form, with the `\$`s before it an `eval` would expand (`\$$#` is `$2` there).
 _ANY_POSITIONAL = re.compile(r"(?:\\\$)*\$(?:\{[0-9@*#][^}]*\}|[0-9@*#](?:\[[^\]]*\])?)")
 
 
 def _bind_script(script: str, rest: list[str]) -> list[str]:
-    """A shell script given ``rest`` as its ``$0``, ``$1``…: put in where :func:`_put_args` can, once for each
-    number of arguments a ``shift`` may drop. The texts are one script read several ways, so the caller judges each
-    from the folder the shell starts in: joined, one's ``cd`` would move the next. Where the script sets its own (``set
-    --``, ``argv=``), uses forms _put_args can't fill (``$@[1]``, ``${1:-x}``), or counts them in an ``eval``
-    (``eval "cp x \\$$#"``), its positional parameters are input the gate can't see. ``set -e``, ``set -o
+    """A shell script given ``rest`` as its ``$0``, ``$1``…: put in where :func:`_put_args` can. The texts are one
+    script read several ways, so the caller judges each from the folder the shell starts in: joined, one's ``cd``
+    would move the next. A ``shift`` drops arguments, so the script is read with each number of them gone from the
+    start, with each ``shift`` applied where it stands (``cd $1; shift; cat $1`` reads its second argument in its
+    first), and with the first kind one after another, for what a branch or a loop makes of them. Where the script sets
+    its own (``set --``, ``argv=``), uses forms _put_args can't fill (``$@[1]``, ``${1:-x}``), or counts them in an
+    ``eval`` (``eval "cp x \\$$#"``), its positional parameters are input the gate can't see. ``set -e``, ``set -o
     pipefail`` and the like set options, not arguments."""
     if not rest:
         return [script]
@@ -11978,17 +12009,26 @@ def _bind_script(script: str, rest: list[str]) -> list[str]:
     name, args = rest[0], rest[1:]
     moves = _SHIFT_WORD.search(outside) or _SHIFT_WORD.search(_unquoted(outside))  # `sh""ift` is shift too
 
-    def put(given: list[str], split: bool = False) -> str:
+    def put(given: list[str], split: bool = False, at: list[tuple[int, int]] | None = None) -> str:
         pieces, last = [], 0
-        for start, end in bodies:
-            pieces += [_put_args(script[last:start], name, given, split=split), script[start:end]]
+        for start, end in [*bodies, (len(script), len(script))]:
+            here = [(e - last, n) for e, n in at or []]
+            pieces += [_put_args(script[last:start], name, given, split=split, shifts=here), script[start:end]]
             last = end
-        return "".join([*pieces, _put_args(script[last:], name, given, split=split)])
+        return "".join(pieces)
 
-    shifts = range(len(args) + 1) if moves else range(1)
-    texts = [put(args[k:]) for k in shifts]
-    if _splits_args(outside, args):
-        texts += [put(args[k:], split=True) for k in shifts]
+    splits = sorted({False, _splits_args(outside, rest)})
+    if not moves:
+        return list(dict.fromkeys(put(args, split) for split in splits))
+    blank = masked
+    for start, end in bodies:  # a function's own `shift` drops its call's arguments
+        blank = blank[:start] + " " * (end - start) + blank[end:]
+    every = range(len(args) + 1)
+    starts_at = every if _LOOPS.search(outside) else range(1)
+    texts = [put(args[k:], split) for split in splits for k in every]
+    for at in _shift_places(blank, len(args)):
+        texts += [put(args[k:], split, at) for split in splits for k in starts_at]
+    texts.append("\n".join(put(args[k:]) for k in every))
     return list(dict.fromkeys(texts))
 
 
@@ -13436,6 +13476,7 @@ def run_escape(
             words={},
             sure={},
             args=[],
+            printed=[],
             shifts=0,
             functions={},
             calls=0,
@@ -13794,6 +13835,8 @@ def _cdpath_set(command: str) -> bool:
 
 
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
+    from scout.kb import runner_words
+
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     # This walk's only, not its nested ones'.
     walk_stdin, _STATE["walk_stdin"] = _STATE["walk_stdin"], None
@@ -13852,6 +13895,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
                     _STATE["unparsed"] = True
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
+            if known is None:  # `nice -n $(echo 5 cat) n`: the words SUBST may be (scout.kb.runner_words)
+                _STATE["printed"] += [text for text in runner_words.printed(body) if len(text.split()) > 1]
         rebuilt += [command[at:start], known or SUBST]
         # `$(( … ))` is arithmetic; `>( … )` reads what the command writes there, not the shell's stdin.
         pending.append((start - shift, body, command.startswith("$((", start), command[start] == ">"))
@@ -14061,6 +14106,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             and compound == 0
             and brace_depth == 0
             and inside is None
+            and not re.search("[<>]", _mask_quoted(segment))  # `X=5 </nosuch`: a redirect that fails sets nothing
         ):  # `X=5` as a command that surely runs, in this shell: $X is no missing word after it (_shifted_variants)
             _STATE["sure"].update((name, _STATE["words"].get(name)) for name in _assigned_names(words))
         found = variants if isinstance(variants, str) else None
@@ -14146,8 +14192,6 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         if resolved is not words:  # for the gate's text check too (raw_read), in the folder it runs in
             RESOLVED.append(f"cd {shlex.quote(cwd)} && {previous}" if cwd else previous)
         if shifted:
-            from scout.kb import runner_words
-
             for text in dict.fromkeys(runner_words.as_text(w, lit) for w, lit in shifted):
                 for where_ in dict.fromkeys([cwd, *(c for c, _o in others)]):
                     RESOLVED.append(f"cd {shlex.quote(where_)} && {text}" if where_ else text)

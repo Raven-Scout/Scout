@@ -94,6 +94,8 @@ _ARGUMENT_RUN = re.compile(
     r"(?:^|[;&|\n(){}`]|(?<![\w-])(?:then|do|else|elif|if|while|until|!|builtin|command|exec|eval|time)\s)\s*"
     r"(?:[A-Za-z_]\w*=\S*\s+)*[\"']?\$\{?[~^=]*[0-9@*]"
 )
+# An argument kept in a variable, which may be run by its name (`b=$2; $b x`).
+_ARGUMENT_KEPT = re.compile(r"=[\"']?\$\{?[~^=]*[0-9@*]")
 # The builtins that put words of their own command into a variable (`printf -v x '5 cat'`, `for x in '5 cat'`).
 _FILLS = r"\b(?:printf\s+-v\s*|(?:for|foreach|select)\s+|(?:read|mapfile|readarray)\b[^;&|\n]*?[\s]){name}(?!\w)"
 
@@ -164,10 +166,10 @@ def _runners(words: list[str]) -> tuple[list[_Runner], int]:
                 todo.append((start + j, end, number))
                 break
             past = live_run._runner_end(here, i) if name in live_run._RUNS_NEXT else None
+            at = _arguments_at(here, i)  # a function may have a runner's name
+            if at is not None:
+                out.append(_Runner(number, start + at, end, name, [], end))
             if past is None:
-                at = _arguments_at(here, i)
-                if at is not None:
-                    out.append(_Runner(number, start + at, end, name, [], end))
                 break
             program = heads[k + 1] if k + 1 < len(heads) else len(here)
             out.append(_Runner(number, start + i, start + program, name, past[1], start + past[0]))
@@ -186,7 +188,7 @@ def runs_its_arguments(body: str) -> bool:
 
     if not live_run._ANY_POSITIONAL.search(body):
         return False
-    if _ARGUMENT_RUN.search(body):
+    if _ARGUMENT_RUN.search(body) or (_ARGUMENT_KEPT.search(body) and live_run._COMPUTED_WORD.search(body)):
         return True
     names = {live_run._runner_name(w) for w in re.findall(r"[\w./+-]+", body)}
     others = live_run._FIND_NAMES | live_run._FD_NAMES | set(raw_read._RUNNERS) | set(live_run._STATE["functions"])
@@ -212,12 +214,14 @@ def _arguments_at(words: list[str], i: int) -> int | None:
 def _runs_nothing(words: list[str], changed: frozenset[int], parts: int) -> bool:
     """Whether a runner in a part of ``words`` whose words were ``changed`` is given something else where it reads a
     number, so that part stops there: what the others run is judged with this part as written. Never when the
-    command no longer has the ``parts`` it had, so which one changed is unsure."""
+    command no longer has the ``parts`` it had, so which one changed is unsure, nor for a function named like one."""
+    from scout.kb import live_run
+
     found, now = _runners(words)
     if now != parts:
         return False
     for runner in found:
-        if runner.part not in changed:
+        if runner.part not in changed or words[runner.at] in live_run._STATE["functions"]:
             continue
         numbers = _NUMBERS.get(runner.name, set())
         options = runner.options[-1:] if runner.name in _LAST_NUMBER else runner.options
@@ -297,13 +301,37 @@ def _named_once(name: str) -> bool:
     return not any(len(named.findall(text)) > 1 or _SOURCES.search(text) for text in texts)
 
 
-def _shown(text: str) -> str:
-    """``text`` without its command substitutions and arithmetic."""
+def printed(body: str) -> list[str]:
+    """What a substitution's ``body`` prints where the text shows it: the words its ``echo``s and ``printf``s print,
+    those of commands that run one after the other together, but none piped on (``echo "6 * 2" | bc``) or only one
+    of which runs (``[ -t 1 ] && echo 5 || echo 9``). Nothing for arithmetic."""
     from scout.kb import live_run
 
-    text, at = re.sub(r"`[^`]*`", "", text), 0
+    if body.startswith("("):
+        return []
+    out: list[str] = []
+    runs = live_run._segments_with_ops(body)
+    joined = False
+    for (segment, op), (_next, after) in zip(runs, [*runs[1:], ("", "")], strict=True):
+        texts = [] if after in ("|", "|&") else [text.strip() for text in live_run._fed_texts(segment)]
+        if texts and joined and op in (";", "\n", "&&") and segment.split()[0] not in live_run._KEYWORDS:
+            texts = [f"{out.pop()} {text}" for text in texts]
+        out += texts
+        joined = bool(texts)
+    return out
+
+
+def _shown(text: str) -> str:
+    """``text`` with its command substitutions as what they show they print (:func:`printed`), else gone, and
+    without its arithmetic."""
+    from scout.kb import live_run
+
+    text = re.sub(r"`([^`]*)`", lambda m: " ".join(printed(m[1])[:1]), text)
+    at = 0
     while (at := text.find("$(", at)) >= 0:
-        text = text[:at] + text[live_run._closing(text, at + 1) :]
+        end = live_run._closing(text, at + 1)
+        shown = [_shown(one) for one in printed(text[at + 2 : end - 1])]
+        text = text[:at] + max(shown, key=len, default="") + text[end:]
     return text
 
 
@@ -349,6 +377,7 @@ def _spreads(text: str) -> bool:
         for name in names - seen:  # each once: a value may name itself (`X="$X$Y"`, `g "$1"` in g's own body)
             seen.add(name)
             todo += _given(texts, name) if re.match(r"[A-Za-z_]", name) else _arguments(name)
+            todo += _arguments("@") if name == "argv" else []
     return False
 
 
@@ -383,8 +412,10 @@ def _piece_texts(piece: _Piece, sure: Mapping[str, Any]) -> list[str]:
     if name in live_run._PLACES and name not in noted:
         return [written]
     entry = noted.get(name) if name is not None else None
-    if name is not None and not (name[0].isalpha() or name[0] == "_"):
-        known: list[str] | None = _arguments(name) or None
+    if name is not None and (name == "argv" or not (name[0].isalpha() or name[0] == "_")):
+        known: list[str] | None = _arguments("@" if name == "argv" else name) or None  # zsh's `$argv` is `$@`
+    elif name == live_run._SUBST_NAME:
+        known = [written, *live_run._STATE["printed"]]
     else:
         known = entry[1] if entry is not None and entry[0] in ("literal", "sourced") else None
     options = list(known) if known is not None else [written]

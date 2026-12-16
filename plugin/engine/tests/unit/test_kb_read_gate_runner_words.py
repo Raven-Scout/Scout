@@ -8,8 +8,9 @@ nice takes ``5`` as its value and runs ``cat``, while the gate counted ``$X`` as
 may read it, and the command is refused when any of them is (scout.kb.runner_words).
 
 The refused forms were run in macOS's bash and zsh with a harmless stand-in as the program: each ran it in one or
-both, but for those whose runner wasn't there to try (GNU's ``nice --adjustment`` under that name, ``fd``, ``flock``)
-and ``sudo``, which weren't run.
+both, but for those whose runner wasn't there to try (GNU's ``nice --adjustment`` under that name, ``fd``, ``flock``),
+``sudo``, and MAYBE_SET, PRINTED, ARGUMENTS_ELSEWHERE, SET_BESIDE_A_REDIRECT and MOVES, which weren't run for this file.
+The gate refused 16 of MUST_DENY before this too (a program it doesn't know, say); they hold it to that.
 """
 
 from __future__ import annotations
@@ -248,6 +249,42 @@ MAYBE_SET = [
     f"while false; do X=5; done; env -u $X FOO {SQL}",
 ]
 
+# A value the command shows a substitution prints.
+PRINTED = [
+    f"nice -n $(echo 5 sqlite3) {OPTS}",
+    f"nice -n `echo 5 sqlite3` {OPTS}",
+    f"nice -n $(printf '%s ' 5 sqlite3) {OPTS}",
+    f"timeout $(echo 5 sqlite3) {OPTS}",
+    f"X=$(echo 5 sqlite3); nice -n $X {OPTS}",
+    f"X=$(printf '5 sqlite3'); nice -n $X {OPTS}",
+    f"X=`echo 5 sqlite3`; nice -n $X {OPTS}",
+    f"X=\"$(echo '5 sqlite3')\"; nice -n $X {OPTS}",
+    f"X=$(true; echo 5 sqlite3); nice -n $X {OPTS}",
+    f"X=$(echo 5; echo sqlite3); nice -n $X {OPTS}",
+    f"X=$([ -d docs ] && echo 5 sqlite3 || echo 5); nice -n $X {OPTS}",
+]
+# An argument by another name (`$0`, zsh's `$argv`), in text a shell parses again, or run through a variable; and a
+# function that has a runner's name.
+ARGUMENTS_ELSEWHERE = [
+    f"sh -c 'nice -n $0 {OPTS}' '5 sqlite3'",
+    f"bash -c 'timeout ${{0}} {OPTS}' '5 sqlite3'",
+    f"set -- 5 sqlite3; nice -n $argv {OPTS}",
+    f"set -- 5 sqlite3; nice -n ${{argv[@]}} {OPTS}",
+    f"f(){{ nice -n $argv {OPTS}; }}; f 5 sqlite3",
+    f"f(){{ eval \"nice -n $1 {OPTS}\"; }}; f '5 sqlite3'",
+    f"f(){{ sh -c \"nice -n ${{1}} {OPTS}\"; }}; f '5 sqlite3'",
+    f'f(){{ eval "nice -n $@ {OPTS}"; }}; f 5 sqlite3',
+    f"sh -c 'eval \"nice -n $1 {OPTS}\"' _ '5 sqlite3'",
+    f"f(){{ local b=$2; $b {OPTS}; }}; X=; f $X 5 sqlite3",
+    f'f(){{ b="$2"; "$b" {OPTS}; }}; X=; f $X 5 sqlite3',
+    f"timeout(){{ $2 {OPTS}; }}; X=; timeout $X a sqlite3",
+    f'xargs(){{ "$2" {OPTS}; }}; X=; xargs $X a sqlite3',
+]
+# A variable set beside a redirect: one that fails sets nothing.
+SET_BESIDE_A_REDIRECT = [
+    f"X=5 </nosuch; nice -n $X 5 {SQL}",
+    f"X=5 2>/nosuch/x; nice -n $X 5 {SQL}",
+]
 MUST_DENY = [
     *MAYBE_SET,
     *GONE_WORDS,
@@ -258,6 +295,9 @@ MUST_DENY = [
     *SPLIT_VALUES,
     *ARGUMENTS,
     *SHELLS_OWN,
+    *PRINTED,
+    *ARGUMENTS_ELSEWHERE,
+    *SET_BESIDE_A_REDIRECT,
 ]
 
 # An ordinary command whose runner is given a variable: the shifted reading is one the runner refuses to start
@@ -323,6 +363,21 @@ MUST_PASS = [
     "set -euo pipefail; timeout ${T:-30} scripts/scoutctl kb read knowledge-base/people.md",
     "sudo -u $U cat docs/a.md",  # sudo would be given docs/a.md to run: no program
     "stdbuf -o $M cat docs/a.md",
+    "nice -n $(echo 5) ls docs",
+    "timeout $(echo 60) ls docs",
+    'timeout $(echo "60 * 2" | bc) ls docs',
+    'T=$(echo "$(date +%s) - 5" | bc); timeout $T ls docs',
+    "T=$(echo $((60 * 2))); timeout $T ls docs",
+    'T=$([ -n "$CI" ] && echo 60 || echo 30); timeout $T ls docs',
+    "T=$(if [ -d docs ]; then echo 60; else echo 30; fi); timeout $T ls docs",
+    "M=$(echo 'hello there'); timeout $(nproc) ls docs; echo \"$M\"",
+    "T=5 2>/dev/null; timeout $T ls docs",
+    "sh -c 'timeout $1 ls docs' 'a b' 5",
+    'f(){ eval "timeout $1 ls docs"; }; f 5',
+    "f(){ echo \"took $1\"; timeout 5 ls docs; }; f 'a b'",
+    "f(){ local t=$1; timeout $t ls docs; }; f 5",
+    'timeout(){ shift; "$@"; }; timeout 5 ls docs',
+    'run(){ local c=$1; shift; $c "$@"; }; run ls docs',
 ]
 
 
@@ -361,6 +416,61 @@ def test_a_childs_program_outside_the_kb_still_runs(vault: Path) -> None:  # noq
     for script, args in (('shift && wc -l "$1"', "x a.md"), ("nice -n $1 a.md", "'5 cat'")):
         command = f"cd docs/sub; sh -c 'cd ../../docs && {script}' _ {args}"
         assert _decision(vault, "Bash", {"command": command}) is None
+
+
+# Scripts whose `$1` is one argument before a `shift` and another after it: {cd} and {read} are what uses it.
+MOVES = [
+    "{cd}; shift; {read}",
+    "{cd} && shift && {read}",
+    "{cd}; shift 1; {read}",
+    "shift; {cd}; shift; {read}",
+    "{cd}; shift; shift; {read}",
+    "{cd} && shift 2 && {read}",
+    "n=2; {cd}; shift $n; {read}",
+    "{cd}; [ $# -gt 1 ] && shift; {read}",
+]
+MOVED_IN = [
+    "sh -c '{}' _ {}",
+    "bash -c '{}' _ {}",
+    "timeout 5 sh -c '{}' _ {}",
+    "find docs -exec sh -c '{}' _ {} \\;",
+    "printf '{}' | sh -s {}",
+    "f(){{ {}; }}; f {}",
+]
+
+
+def _moved(folder: str, note: str, start: str = "") -> list[str]:
+    """Each script of :data:`MOVES` in each place of :data:`MOVED_IN`, given ``folder`` and ``note`` where it uses
+    them."""
+    out = []
+    for n, moves in enumerate(MOVES):
+        args = {3: f"x {folder} {note}", 4: f"{folder} x {note}", 5: f"{folder} x {note}", 6: f"{folder} x {note}"}
+        for k, where in enumerate(MOVED_IN):
+            cd = ("cd $1", 'cd "$1"', "pushd $1", "cd -- $1")[(n + k) % 4]
+            read = ('wc -l "$1"', "head -3 $1")[k % 2]
+            out.append(start + where.format(moves.format(cd=cd, read=read), args.get(n, f"{folder} {note}")))
+    return out
+
+
+@pytest.mark.parametrize("start", ["", "cd docs/sub; "])
+def test_an_argument_is_read_where_it_stands_around_a_shift(vault: Path, start: str) -> None:  # noqa: F811
+    """``cd $1; shift; cat $1`` reads its second argument in its first: no one number of arguments dropped from the
+    start says so (second review of #1081)."""
+    (vault / "docs/sub").mkdir(parents=True)
+    up = "../../" if start else ""
+    kept = "sh -c 'd=$1; shift; cd $d; cat $1' _ " + f"{up}action-items context/a.md"
+    for command in [*_moved(f"{up}action-items", "context/a.md", start), start + kept]:
+        assert _decision(vault, "Bash", {"command": command}) is not None, command
+    for command in _moved(f"{up}docs", "a.md", start):
+        assert _decision(vault, "Bash", {"command": command}) is None, command
+
+
+def test_a_shift_past_the_arguments_moves_none(vault: Path) -> None:  # noqa: F811
+    for script, args in (
+        ("cd $1; shift 5; cat $2", "action-items"),
+        ("shift; shift 5; cd $1; cat $2", "x action-items"),
+    ):
+        _denied(_decision(vault, "Bash", {"command": f"sh -c '{script}' _ {args} context/a.md"}))
 
 
 def test_the_controls_are_refused_as_they_were(vault: Path) -> None:  # noqa: F811
