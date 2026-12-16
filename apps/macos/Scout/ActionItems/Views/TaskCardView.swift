@@ -644,13 +644,13 @@ struct TaskCardView: View {
 
             if Self.canComment(task) {
                 CommentComposerView(task: task, displayedDate: displayedDate, drafts: drafts) { text in
-                    let author = CommentAuthor.configuredName()
-                    return await runOp(.addComment(
+                    let op = WriteOp.addComment(
                         subject: task.matchableSubject,
                         shortPrefix: task.shortPrefix,
                         text: text,
-                        author: author
-                    ))
+                        author: CommentAuthor.configuredName()
+                    )
+                    return { await runOp(op) }
                 }
                 .disabled(!writesEnabled)
                 .id(draftTaskKey.day)

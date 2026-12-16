@@ -11,9 +11,12 @@ import SwiftUI
 struct CommentComposerView: View {
     let task: ActionTask
     let displayedDate: Date
-    /// Writes the comment; returns whether it landed. On false the composer
-    /// keeps the text so a failed write never eats what the user typed.
-    let onSubmit: (String) async -> Bool
+    /// The write for a new comment with this text. When it doesn't land, the
+    /// composer keeps the text so a failed write never eats what the user typed.
+    ///
+    /// Not async, on purpose, like `CommentListView.Edit`: built with Xcode
+    /// 26.3, an async handler given the text received an empty one.
+    let onSubmit: Submit
     private let drafts: CommentDraftStore
     /// The kept draft's write, from the store: a composer built again while
     /// one is on its way doesn't offer Send twice.
@@ -28,8 +31,10 @@ struct CommentComposerView: View {
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
+    typealias Submit = @MainActor (String) -> CommentListView.Write
+
     init(task: ActionTask, displayedDate: Date, drafts: CommentDraftStore = .shared,
-         onSubmit: @escaping (String) async -> Bool) {
+         onSubmit: @escaping Submit) {
         self.task = task
         self.displayedDate = displayedDate
         self.drafts = drafts
@@ -103,9 +108,9 @@ struct CommentComposerView: View {
         guard !sending.inFlight, let text = state.beginSubmit() else { return }
         // Captured, so a write that lands after the card collapsed still
         // clears the kept draft: this view's state is gone by then.
-        let drafts = drafts, key = draftKey, onSubmit = onSubmit, sent = state.text
+        let send = Self.send(text, drafts: drafts, key: draftKey, onSubmit: onSubmit), sent = state.text
         Task { @MainActor in
-            let landed = await Self.send(text, drafts: drafts, key: key, onSubmit: onSubmit)
+            let landed = await send()
             // Other text by now was not sent: it stays, in an open box.
             state.finishSubmit(succeeded: landed && state.text == sent)
         }
@@ -117,12 +122,15 @@ struct CommentComposerView: View {
         drafts.discard(key)
     }
 
-    /// Send: writes `text` and, once it lands, drops the kept draft. A failed
-    /// write keeps it, to retry or copy. While one is on its way a second is
-    /// refused (`CommentDraftStore.send`).
+    /// Send: a write of `text` that, once it lands, drops the kept draft. A
+    /// failed write keeps it, to retry or copy. While one is on its way a
+    /// second is refused (`CommentDraftStore.send`).
+    ///
+    /// Call it outside the Task that runs the write: `onSubmit` says why.
     static func send(_ text: String, drafts: CommentDraftStore, key: CommentDraftID,
-                     onSubmit: @MainActor (String) async -> Bool) async -> Bool {
-        await drafts.send(for: key) { await onSubmit(text) }
+                     onSubmit: Submit) -> CommentListView.Write {
+        let write = onSubmit(text)
+        return { await drafts.send(for: key, through: write) }
     }
 }
 

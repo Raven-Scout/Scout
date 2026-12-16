@@ -553,9 +553,11 @@ struct BoardItemSheetKeyTests {
             @ObservedObject var saving: Saving
             let seen: Seen
             var body: some View {
-                CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day, drafts: seen.drafts) {
-                    seen.sent.append($0)
-                    return false
+                CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day, drafts: seen.drafts) { text in
+                    return {
+                        seen.sent.append(text)
+                        return false
+                    }
                 }
                 .environment(\.actionItemsSaving, saving.on)
                 .onPreferenceChange(CommentDraftKey.self) { seen.draft = $0 }
@@ -660,7 +662,7 @@ struct BoardItemSheetKeyTests {
         final class Seen { var button: CGRect?, focused = false, draft = false }
         try await KeyWindowGate.run {
             let seen = Seen()
-            let composer = CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day, drafts: CommentDraftStore()) { _ in false }
+            let composer = CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day, drafts: CommentDraftStore()) { _ in { false } }
                 .onPreferenceChange(CommentEditorFocusedKey.self) { seen.focused = $0 }
                 .onPreferenceChange(CommentDraftKey.self) { seen.draft = $0 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composer")) } action: { frame in

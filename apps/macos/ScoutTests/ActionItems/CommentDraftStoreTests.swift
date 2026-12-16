@@ -143,10 +143,12 @@ struct CommentDraftStoreTests {
         let key = Self.key(task)
         store.update("Ping Sam", for: key, task: task)
         var written: [String] = []
-        let landed = await CommentComposerView.send("Ping Sam", drafts: store, key: key) {
-            written.append($0)
-            return true
-        }
+        let landed = await CommentComposerView.send("Ping Sam", drafts: store, key: key) { text in
+            return {
+                written.append(text)
+                return true
+            }
+        }()
         #expect(landed)
         #expect(written == ["Ping Sam"])
         #expect(store.text(for: key) == nil)
@@ -158,7 +160,7 @@ struct CommentDraftStoreTests {
         let task = Self.task("A")
         let key = Self.key(task)
         store.update("Ping Sam", for: key, task: task)
-        let landed = await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in false }
+        let landed = await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in { false } }()
         #expect(!landed)
         #expect(store.text(for: key) == "Ping Sam")
     }
@@ -591,13 +593,13 @@ struct CommentDraftStoreTests {
         let state = store.sendState(for: key)
         let write = HeldWrite()
         let first = Task { @MainActor in
-            await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in await write.run() }
+            await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in { await write.run() } }()
         }
         while !write.isHeld { await Task.yield() }
         // Collapse and reopen: the composer built again reads the same state.
         #expect(store.sendState(for: key) === state)
         #expect(state.inFlight)
-        let second = await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in await write.run() }
+        let second = await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in { await write.run() } }()
         #expect(!second)
         write.release()
         #expect(await first.value)
@@ -615,7 +617,7 @@ struct CommentDraftStoreTests {
         store.update("Ping Sam", for: key, task: task)
         let write = HeldWrite()
         let first = Task { @MainActor in
-            await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in await write.run() }
+            await CommentComposerView.send("Ping Sam", drafts: store, key: key) { _ in { await write.run() } }()
         }
         while !write.isHeld { await Task.yield() }
         store.discard(key)
