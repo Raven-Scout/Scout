@@ -58,6 +58,11 @@ struct CommentShiftTests {
             return doc.sections.first?.tasks.first
         }
 
+        var board: [ActionBoardColumn] {
+            guard case .loaded(let doc) = docs.state else { return [] }
+            return ActionBoardColumn.board(from: doc.sections)
+        }
+
         /// What `ActionItemsView.handleOp` does with a card's write.
         func write(_ op: WriteOp) async throws {
             do {
@@ -105,26 +110,55 @@ struct CommentShiftTests {
         }
     }
 
+    /// The Board's details panel over the same file, wired as
+    /// `ActionItemsView` wires it.
+    private struct PanelProbe: View {
+        let fixture: Fixture
+        @ObservedObject var panel: BoardPanel
+
+        var body: some View {
+            VStack(spacing: 0) {
+                if let item = panel.item {
+                    BoardItemSheet(
+                        item: item, displayedDate: CommentShiftTests.day, scoutDirectory: fixture.root, fields: .init(),
+                        isSaving: panel.isSaving, isGone: panel.isGone, hasDraft: panel.hasDraft,
+                        onDraft: { panel.hasDraft = $0 }, onClose: {},
+                        onOp: { op, _ in
+                            try await panel.perform(op, from: item, board: { fixture.board }) {
+                                try await fixture.write(op)
+                            } report: { _ in }
+                        })
+                        .id(item.id)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: BoardItemSheet.width, height: 600)
+            .environment(\.controlActiveState, .key)
+        }
+    }
+
     // MARK: - Driving the card
 
     private func open(_ fixture: Fixture) async throws -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+        try await open(CardProbe(fixture: fixture, docs: fixture.docs), size: CGSize(width: 600, height: 500))
+    }
+
+    private func open<V: View>(_ view: V, size: CGSize) async throws -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: CardProbe(fixture: fixture, docs: fixture.docs))
+        window.contentView = NSHostingView(rootView: view)
         window.makeKeyAndOrderFront(nil)
         try await settle(400)
         return window
     }
 
-    /// Waits until `condition` holds, for up to 5 s.
-    private func wait(until condition: () async -> Bool) async throws {
-        for _ in 0..<100 {
-            if await condition() { return }
-            try await settle(50)
-        }
+    /// Waits for scoutctl's `count`th call, for up to 5 s.
+    private func wait(forCall count: Int, of fixture: Fixture) async throws {
+        for _ in 0..<100 where await fixture.runner.calls.count < count { try await settle(50) }
     }
 
+    /// For a check that nothing happened, which has no moment to wait for.
     private func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
     /// Puts the pointer over the content, as far as the window can tell: a
@@ -146,20 +180,42 @@ struct CommentShiftTests {
         return view
     }
 
-    /// Clicks the first comment's button at `x`. Its row starts right under
-    /// the card's one-line title.
-    private func clickFirstRow(x: CGFloat, in window: NSWindow, until hit: () -> Bool) async throws {
-        let top: CGFloat = 60
-        hover(x: x, top: top, in: window)
+    /// The middle of the first comment's pencil and trash in a `TaskCardView`,
+    /// from the card's top right corner. They sit at the right end of the row
+    /// right under the one-line title.
+    private static let pencil = CGPoint(x: 45, y: 60)
+    private static let trash = CGPoint(x: 30, y: 60)
+
+    /// Opens the first comment's editor and types one character into it.
+    /// Returns the text then.
+    private func edit(card corner: CGPoint = CGPoint(x: 600, y: 0), in window: NSWindow) async throws -> String {
+        let at = CGPoint(x: corner.x - Self.pencil.x, y: corner.y + Self.pencil.y)
+        hover(x: at.x, top: at.y, in: window)
         try await settle()
-        WindowEvents.click(atTop: top, x: x, in: window)
-        for _ in 0..<20 where !hit() { try await settle(100) }
-        try #require(hit(), "the click didn't reach the comment's button")
+        try #require(try await WindowEvents.openEditor(from: CGRect(origin: at, size: .zero), in: window),
+                     "the click didn't reach the comment's pencil")
+        let before = try #require(editor(in: window)?.string)
+        WindowEvents.type("!", in: window)
+        try #require(try await WindowEvents.wait { editor(in: window)?.string != before }, "nothing was typed")
+        return try #require(editor(in: window)?.string)
     }
 
+    /// Opens the first comment's delete question.
+    private func askToDelete(in window: NSWindow) async throws {
+        let at = CGPoint(x: 600 - Self.trash.x, y: Self.trash.y)
+        hover(x: at.x, top: at.y, in: window)
+        try await settle()
+        for _ in 0..<5 where window.attachedSheet == nil {
+            WindowEvents.click(atTop: at.y, x: at.x, in: window)
+            try await WindowEvents.wait(upTo: 2000) { window.attachedSheet != nil }
+        }
+        try #require(window.attachedSheet != nil, "the click didn't reach the comment's trash")
+    }
 
-    private static let pencilX: CGFloat = 555
-    private static let trashX: CGFloat = 570
+    /// The editor's frame in the window.
+    private func place(in window: NSWindow) -> CGRect? {
+        editor(in: window).map { $0.convert($0.bounds, to: nil) }
+    }
 
     // MARK: - After the page reloaded
 
@@ -169,22 +225,19 @@ struct CommentShiftTests {
             let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
             let window = try await open(fixture)
             defer { window.close() }
-            try await clickFirstRow(x: Self.pencilX, in: window) { editor(in: window)?.string == "first" }
-            WindowEvents.type("!", in: window)
-            try await settle()
-            let typed = try #require(editor(in: window)?.string)
-            try #require(typed != "first")
+            let typed = try await edit(in: window)
+            let place = place(in: window)
 
             try fixture.rewrite(["scout: added by a run", "alex: first"])
             await fixture.docs.reparseCurrent()
-            try await settle()
+            #expect(try await WindowEvents.wait { self.place(in: window) != place }, "the new comment never showed")
             #expect(editor(in: window)?.string == typed, "the reload dropped the typed text")
             fixture.runner.onCall = { [url = fixture.dayFile] _ in
                 try? Self.dayText(tag: tag, ["scout: added by a run", "alex: \(typed)"])
                     .write(to: url, atomically: true, encoding: .utf8)
             }
             #expect(WindowEvents.commit(in: window), "⌘↵ reached no Save")
-            try await wait { editor(in: window) == nil }
+            try await WindowEvents.wait { editor(in: window) == nil }
 
             #expect(await fixture.runner.calls.count == 1)
             let call = try #require(await fixture.runner.calls.first, "Save sent nothing")
@@ -196,6 +249,43 @@ struct CommentShiftTests {
         }
     }
 
+    @Test("in the Board's details panel, Save reaches the comment that was opened", arguments: ["QZX7", nil])
+    func saveInTheBoardsPanel(tag: String?) async throws {
+        try await KeyWindowGate.run {
+            let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
+            let panel = BoardPanel()
+            let task = try #require(fixture.task)
+            panel.item = OpenBoardItem(taskID: task.id, in: fixture.board)
+            let window = try await open(PanelProbe(fixture: fixture, panel: panel),
+                                        size: CGSize(width: BoardItemSheet.width, height: 600))
+            defer { window.close() }
+            // The card starts under the panel's own title row, inside its margins.
+            let typed = try await edit(card: CGPoint(x: BoardItemSheet.width - 20, y: 58), in: window)
+            #expect(try await WindowEvents.wait { panel.hasDraft })
+            let place = place(in: window)
+
+            try fixture.rewrite(["scout: added by a run", "alex: first"])
+            await fixture.docs.reparseCurrent()
+            panel.follow(in: fixture.board)
+            #expect(!panel.isGone)
+            #expect(try await WindowEvents.wait { self.place(in: window) != place }, "the new comment never showed")
+            #expect(editor(in: window)?.string == typed, "the reload dropped the typed text")
+            fixture.runner.onCall = { [url = fixture.dayFile] _ in
+                try? Self.dayText(tag: tag, ["scout: added by a run", "alex: \(typed)"])
+                    .write(to: url, atomically: true, encoding: .utf8)
+            }
+            #expect(WindowEvents.commit(in: window), "⌘↵ reached no Save")
+            #expect(try await WindowEvents.wait { editor(in: window) == nil }, "the saved comment's editor stayed open")
+
+            #expect(await fixture.runner.calls.count == 1)
+            let call = try #require(await fixture.runner.calls.first, "Save sent nothing")
+            let index = try #require(call.arguments.firstIndex(of: "--index"))
+            #expect(call.arguments[index + 1] == "2", "Save went to the run's comment")
+            #expect(panel.item?.task.comments.map(\.text) == ["added by a run", typed])
+            #expect(try await WindowEvents.wait { !panel.hasDraft && !panel.isSaving })
+        }
+    }
+
     @Test("a comment that was removed or reworded keeps its editor and the typed text, and saves nothing",
           arguments: ["QZX7", nil], [[], ["alex: first, reworded"]])
     func theCommentIsGone(tag: String?, after: [String]) async throws {
@@ -203,10 +293,7 @@ struct CommentShiftTests {
             let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
             let window = try await open(fixture)
             defer { window.close() }
-            try await clickFirstRow(x: Self.pencilX, in: window) { editor(in: window)?.string == "first" }
-            WindowEvents.type("!", in: window)
-            try await settle()
-            let typed = try #require(editor(in: window)?.string)
+            let typed = try await edit(in: window)
 
             try fixture.rewrite(after)
             await fixture.docs.reparseCurrent()
@@ -224,7 +311,7 @@ struct CommentShiftTests {
             let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
             let window = try await open(fixture)
             defer { window.close() }
-            try await clickFirstRow(x: Self.trashX, in: window) { window.attachedSheet != nil }
+            try await askToDelete(in: window)
 
             try fixture.rewrite(["scout: added by a run", "alex: first"])
             await fixture.docs.reparseCurrent()
@@ -232,7 +319,7 @@ struct CommentShiftTests {
             let sheet = try #require(window.attachedSheet, "the question closed")
             let delete = try #require(Self.button("Delete", in: sheet.contentView))
             delete.performClick(nil)
-            try await wait { await !fixture.runner.calls.isEmpty }
+            try await wait(forCall: 1, of: fixture)
 
             #expect(await fixture.runner.calls.count == 1)
             let call = try #require(await fixture.runner.calls.first, "Delete sent nothing")
@@ -248,7 +335,7 @@ struct CommentShiftTests {
             let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
             let window = try await open(fixture)
             defer { window.close() }
-            try await clickFirstRow(x: Self.trashX, in: window) { window.attachedSheet != nil }
+            try await askToDelete(in: window)
 
             try fixture.rewrite(after)
             await fixture.docs.reparseCurrent()
@@ -269,18 +356,15 @@ struct CommentShiftTests {
             fixture.runner.scripted = [ProcessResult(exitCode: 1, stdout: Data(), stderr: Data("no".utf8))]
             let window = try await open(fixture)
             defer { window.close() }
-            try await clickFirstRow(x: Self.pencilX, in: window) { editor(in: window)?.string == "first" }
-            WindowEvents.type("!", in: window)
-            try await settle()
-            let typed = try #require(editor(in: window)?.string)
+            let typed = try await edit(in: window)
 
             #expect(WindowEvents.commit(in: window))
-            try await wait { await fixture.runner.calls.count == 1 }
+            try await wait(forCall: 1, of: fixture)
             try await settle()
             #expect(editor(in: window)?.string == typed, "the failed save took the text")
 
             #expect(WindowEvents.commit(in: window), "Save stayed off after the failure")
-            try await wait { await fixture.runner.calls.count == 2 }
+            try await wait(forCall: 2, of: fixture)
             #expect(await fixture.runner.calls.count == 2)
         }
     }
@@ -293,11 +377,8 @@ struct CommentShiftTests {
             let fixture = try await Fixture(tag: "QZX7", comments: ["alex: first", "sam: second"], git: git)
             let window = try await open(fixture)
             defer { window.close() }
-            try await clickFirstRow(x: Self.pencilX, in: window) { editor(in: window)?.string == "first" }
-            WindowEvents.type("!", in: window)
-            try await settle()
-            let open = try #require(editor(in: window))
-            let (typed, place) = (open.string, open.convert(open.bounds, to: nil))
+            let typed = try await edit(in: window)
+            let place = place(in: window)
             fixture.runner.onCall = { [url = fixture.dayFile] _ in
                 try? Self.dayText(tag: "QZX7", ["alex: \(typed)", "sam: second"])
                     .write(to: url, atomically: true, encoding: .utf8)
@@ -308,12 +389,11 @@ struct CommentShiftTests {
             await fixture.docs.reparseCurrent()
             try await settle()
             #expect(fixture.task?.comments.map(\.text) == [typed, "second"])
-            let during = try #require(editor(in: window), "the editor closed before the save was done")
-            #expect(during.convert(during.bounds, to: nil) == place, "the editor moved")
+            #expect(editor(in: window) != nil, "the editor closed before the save was done")
+            #expect(self.place(in: window) == place, "the editor moved")
 
             git.finish()
-            try await wait { editor(in: window) == nil }
-            #expect(editor(in: window) == nil)
+            #expect(try await WindowEvents.wait { editor(in: window) == nil })
         }
     }
 
