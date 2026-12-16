@@ -3357,7 +3357,7 @@ def _trap_code(args: list[str]) -> str:
     from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
 
     args = args[1:] if args[:1] == ["--"] else args
-    return zsh_ended_tests(args[0])[0] if len(args) > 1 and args[0][:1] != "-" else ""
+    return zsh_ended_tests(args[0])[0] if len(args) > 1 and args[0] not in ("-", "-l", "-p") else ""
 
 
 def _judge_recursive(

@@ -52,6 +52,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2091,6 +2092,7 @@ _TEST_REDIRECTS = re.compile(
     rf"|\"(?:\\.|{_PLAIN_BRACED}|\$(?![({{])|[^\"$\\`])*\"|\$(?![({{'\"])|[^\s;&|()<>`\"'\\$])+)*[ \t]*",
     re.S,
 )
+_CONTINUED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # a line's end that a backslash takes out
 
 
 def zsh_ended_tests(command: str) -> tuple[str, bool]:
@@ -2102,8 +2104,11 @@ def zsh_ended_tests(command: str) -> tuple[str, bool]:
     ``"]]"``, one glued to its word (``[[:alpha:]]``, ``${x}]]``, a pattern's ``(a)]]`` but not a group's ``(-n x)]]``)
     and one no test is open for (``echo ]] b``) end no test. In doubt: a ``]]`` with a command after it inside
     parentheses the test opened (zsh reads ``(a ]] b)`` as one pattern) or where a command would start, a redirect
-    after it that can't be read, backquotes nested in backquotes, and any ``[[`` left without its ``]]``."""
-    if "[[" not in command:
+    after it that can't be read, backquotes nested in backquotes, and any ``[[`` left without its ``]]``.
+
+    A line continued at a test's edge is read as the shell reads it, without the backslash and the newline; the text
+    that comes back keeps them, and the separator goes after one that follows the test."""
+    if "[[" not in command.replace("\\\n", ""):
         return command, False
     outer, bodies = command, []
     docs = _heredocs(command, even_dollars_escape=False) if "<<" in command else []
@@ -2140,6 +2145,10 @@ def _opens_group(text: str, outer: tuple[str, int], at: int) -> bool:
 
 def _test_ends(text: str) -> tuple[list[int], bool]:
     """Where :func:`zsh_ended_tests` puts a separator in ``text`` (which holds no here-document), and its doubt."""
+    # Read without its continued line ends: where each was taken out, to place a test's end in ``text`` as written.
+    cuts = [m.end() - 2 * i for i, m in enumerate(_CONTINUED.finditer(text), 1)]
+    text = _CONTINUED.sub(r"\1", text) if cuts else text
+    restored = 0  # how many characters went back in, all before what is still to be read
     ends: list[int] = []
     doubt = False
     nest: list[tuple[str, int]] = []  # what is open, innermost last, and where it opened ("[[(": a test's group)
@@ -2152,6 +2161,14 @@ def _test_ends(text: str) -> tuple[list[int], bool]:
         top = nest[-1][0] if nest else ""
         if ticks and (token == "\\`" or (quoted_ticks and token == "\\\\" and text[at : at + 1] in ("\\", '"', "'"))):
             doubt = True  # backquotes in backquotes, or a quote escaped twice
+        if token[0] == "#" and m.start() != glued:
+            i = bisect_right(cuts, m.start() - restored)
+            if i < len(cuts) and cuts[i] + restored <= at:
+                # A comment ends at its line's end, a backslash before it or not: that one goes back in.
+                at = cuts.pop(i) + restored
+                text = f"{text[:at]}\\\n{text[at:]}"
+                at += 1
+                restored += 2
         if quoted_ticks and token == '\\"':
             token = '"'
         if m.start() == glued and token[0] in "]#":
@@ -2190,7 +2207,7 @@ def _test_ends(text: str) -> tuple[list[int], bool]:
                 continue  # a separator (or the end) after it already
             cut = bool(text[at:end].strip()) and text[end - 1] not in " \t"  # a target that goes on (`>$(…)`)
             doubt = doubt or unread or cut or top != "[["
-            ends.append(end)
+            ends.append(end + 2 * bisect_right(cuts, end - restored))
         elif token == "]]":  # no test is open: where a command would start, the last one may have ended too early
             before = _back(text, m.start(), " \t")
             doubt = doubt or m.start() == ended or before == 0 or text[before - 1] in ";&|\n("

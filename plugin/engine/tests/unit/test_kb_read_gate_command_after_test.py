@@ -218,6 +218,29 @@ MUST_DENY = [
     "cd docs; trap 'grep -r stand .' DEBUG; cd ..; true",
     "cd docs; trap 'grep -r stand .' USR1; cd ..; kill -USR1 $$",
     "trap 'grep -r stand .' DEBUG; cd docs; cd ..",
+    # ... which may start with the `-` a command may have before it
+    "trap '- grep -r stand .' EXIT",
+    "trap -- '- grep -r stand .' EXIT",
+    f"trap '- xargs cat <<< {_NOTE}' EXIT",
+    "trap '- find . -name n.md -exec cat {} +' EXIT",
+    # a line continued at the test's edge, where the shell takes the backslash and the newline out
+    "eval 'if [[ -n x \\\n]] grep -r stand .'",
+    "eval 'if [[ -n x ]]\\\n grep -r stand .'",
+    "eval 'if [[ \\\n(-n x)]] grep -r stand .'",
+    "eval 'if [[ -n x ]\\\n] grep -r stand .'",
+    "eval 'if [\\\n[ -n x ]] grep -r stand .'",
+    "eval 'if [[\\\n -n x ]] grep -r stand .'",
+    "eval 'if [[ -n x ]] 2>\\\n /dev/null grep -r stand .'",
+    "eval 'echo a # [[ \\\nif [[ -n x \\\n]] grep -r stand .'",
+    f"eval 'if [[ -n x \\\n]] xargs cat <<< {_NOTE}'",
+    f"eval 'if [[ -n x ]]\\\n xargs cat <<< {_NOTE}'",
+    "zsh -c 'if [[ -n x \\\n]] grep -r stand .'",
+    "trap 'if [[ -n x \\\n]] grep -r stand .' EXIT",
+    "trap 'if [[ -n x ]]\\\n grep -r stand .' EXIT",
+    'if [[ -n "$(echo "it\'s")" \\\n]] grep -r stand .',
+    'echo "$(echo "it\'s")"; if [[ -n x \\\n]] grep -r stand .',
+    f"if [[ -n x \\\n]] {_CAT}",
+    f"if [[ -n x ]]\\\n {_CAT}",
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -294,6 +317,15 @@ MUST_PASS = [
     "trap 'grep -r x docs' EXIT; ls docs",
     "c='echo done'; trap \"$c\" EXIT; echo ok",
     "f() { trap 'rm -f docs/o' EXIT }; f",
+    "trap '- rm -f docs/o' EXIT; ls docs",
+    "trap -- - EXIT; trap -l; trap -p EXIT",
+    # lines continued around a test
+    "if [[ -n x &&\\\n -n y ]]; then echo ok; fi",
+    "[[ -n x ]] \\\n  && echo ok \\\n  || echo no",
+    "[[ -n x ]] \\\n  2>/dev/null \\\n  && echo ok",
+    "eval 'if [[ -n x \\\n]]; then echo ok; fi'",
+    "eval 'if [[ -n x ]] \\\n; then echo ok; fi'",
+    "ls docs \\\n  | head -2 # the first [[ \\\necho ok",
     # brackets that are no test
     "[[ (-n x)]] && echo ok",
     "[[ a ]] 2> >(cat) && echo ok",
@@ -402,6 +434,21 @@ def test_each_denied_read_really_reads_the_note_in_zsh(tmp_path: Path, command: 
         ("[[ a ]](b) ]] c", "[[ a ]](b) ]] ;c", False),
         ("[[ (a)]] b", "[[ (a)]] ;b", False),
         ("[[ a && ! (b)]] c", "[[ a && ! (b)]] ;c", False),
+        # a line continued at the test's edge: the text keeps it, and the separator goes after one that follows
+        ("[[ a \\\n]] b", "[[ a \\\n]] ;b", False),
+        ("[[ a ]]\\\n b", "[[ a ]]\\\n ;b", False),
+        ("[[ a ]] \\\n\\\nb \\\nc", "[[ a ]] \\\n\\\n;b \\\nc", False),
+        ("[\\\n[ a ]\\\n] b", "[\\\n[ a ]\\\n] ;b", False),
+        ("[[ \\\n(a)]] b", "[[ \\\n(a)]] ;b", False),
+        ("[[ a ]] 2>\\\n x \\\nb", "[[ a ]] 2>\\\n x \\\n;b", False),
+        ("[[ a ]] \\\n&& b", "[[ a ]] \\\n&& b", False),
+        ("[[ a \\\\\n]] b", "[[ a \\\\\n]] ;b", False),  # an escaped backslash continues nothing
+        ("[[ '\\\n' ]] b", "[[ '\\\n' ]] ;b", False),
+        # ... but not in a comment, which ends with its line
+        ("# a \\\n[[ b ]] c", "# a \\\n[[ b ]] ;c", False),
+        ("a \\\nb # [[ \\\n# \\\\\\\n[[ c \\\n]] d", "a \\\nb # [[ \\\n# \\\\\\\n[[ c \\\n]] ;d", False),
+        ("a\\\n#b; \\\n[[ c ]] d", "a\\\n#b; \\\n[[ c ]] ;d", False),
+        ("a\\ #b \\\n; [[ c ]] d", "a\\ #b \\\n; [[ c ]] ;d", False),
         # words that are no test's
         ("echo ]] b", "echo ]] b", False),
         ("[[ a ]] && echo ]] b", "[[ a ]] && echo ]] b", False),
@@ -446,6 +493,8 @@ def test_finding_the_tests_is_linear() -> None:
         lambda n: "case x in " * n + "[[ a ]] b",
         lambda n: "[[ " + "(" * n + "a" + ")" * n + "]] b",
         lambda n: "echo ]] " * n + "[[ a ]] b",
+        lambda n: "[[ a \\\n]] \\\nb; " * n,
+        lambda n: "[[ a ]]" + "\\\n" * n + " b",
     ]
     for shape in shapes:
         small, large = seconds(shape(2000)), seconds(shape(8000))
