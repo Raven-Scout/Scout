@@ -15,6 +15,8 @@ struct CommentComposerView: View {
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
     @Environment(\.cardClickFocus) private var clickFocus
+    /// Only Send is off: typing goes on.
+    @Environment(\.actionItemsSaving) private var saving
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
@@ -55,7 +57,7 @@ struct CommentComposerView: View {
                     "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
-                    .disabled(!state.canSubmit)
+                    .disabled(!state.canSubmit || saving)
             }
         }
         .preference(key: CommentDraftKey.self, value: state.holdsText)

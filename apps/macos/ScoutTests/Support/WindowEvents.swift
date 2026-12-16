@@ -34,6 +34,32 @@ enum WindowEvents {
         return editor.isEditable && !editor.isFieldEditor
     }
 
+    /// Clicks the button in `frame` (top-down, from the content's top-left)
+    /// that opens an editor, and returns once the editor has the keys. It
+    /// clicks again only while no editor is open, and gives the keys to one
+    /// that opened without: in a window that isn't key, because someone is
+    /// using the Mac, SwiftUI sometimes drops the focus an editor asks for as
+    /// it opens. For tests about what is typed; one about who gets the keys
+    /// clicks once and waits for `editorHasTheKeys`.
+    static func openEditor(from frame: CGRect, in window: NSWindow) async throws -> Bool {
+        func editor(in view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+            return view.subviews.lazy.compactMap(editor).first
+        }
+        var opened: NSTextView?
+        for _ in 0..<5 where opened == nil {
+            click(atTop: frame.midY, x: frame.midX, in: window)
+            try await wait(upTo: 2000) {
+                opened = window.contentView.flatMap(editor)
+                return opened != nil
+            }
+        }
+        guard let opened else { return false }
+        if try await wait(upTo: 1000, until: { editorHasTheKeys(in: window) }) { return true }
+        window.makeFirstResponder(opened)
+        return try await wait { editorHasTheKeys(in: window) }
+    }
+
     /// Types `text` into the window, one key event pair per character.
     static func type(_ text: String, in window: NSWindow) {
         for character in text { press((String(character), 0), in: window) }

@@ -84,6 +84,7 @@ struct BoardItemSheet: View {
                     ForEach(item.subtasks) { card($0) }
                 }
             }
+            .environment(\.actionItemsSaving, isSaving)
             .onPreferenceChange(CommentEditorFocusedKey.self) { editingComment = $0 }
             .onPreferenceChange(CommentDraftKey.self) { onDraft($0) }
         }

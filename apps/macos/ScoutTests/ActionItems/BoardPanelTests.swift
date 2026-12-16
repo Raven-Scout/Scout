@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import Scout
@@ -246,7 +247,7 @@ struct BoardPanelTests {
             #expect(panel.hasDraft)
         }
         // Its comment box goes with Done, so the comment comes first.
-        let (panel, open, _) = try followUps()
+        let (panel, open, other) = try followUps()
         var written = false
         await #expect(throws: UnsentCommentError.self) {
             try await panel.perform(.markDone(subject: "Follow up", shortPrefix: nil), from: open,
@@ -254,6 +255,16 @@ struct BoardPanelTests {
         }
         #expect(!written)
         #expect(panel.item?.id == open.id)
+        // Once the item is gone there is nothing to send the comment to.
+        let error = await #expect(throws: ActionItemsWriterError.self) {
+            try await panel.perform(
+                .markDone(subject: "Follow up", shortPrefix: nil), from: open,
+                board: { ActionBoardColumn.columns(from: [F.section(.todo, [other])]) },
+                write: { written = true }, report: { _ in })
+        }
+        #expect(WriteProblem.from(try #require(error), action: "save").kind == .notFound)
+        #expect(!written)
+        #expect(panel.hasDraft)
     }
 
     @Test("a second write while the first is under way is dropped without a word")
@@ -271,6 +282,59 @@ struct BoardPanelTests {
         write.finish()
         #expect(await running.value == false)
         #expect(panel.item == nil)
+    }
+
+    @Test("a different change while a save is under way is refused out loud, never lost without a word")
+    func secondChange() async throws {
+        let snooze = WriteOp.snooze(subject: "Reply to Priya", shortPrefix: "IOTA", until: SmokeFixtures.day, fromKind: "urgent")
+        let another = WriteOp.addComment(subject: "Reply to Priya", shortPrefix: "IOTA", text: "u", author: "alex")
+        for op in [done, snooze, another] {
+            let panel = BoardPanel(), write = HeldWrite()
+            let open = try item(first)
+            panel.item = open
+            let running = await start(comment, from: open, on: panel, write: write)
+            var written = false, reported = false
+            let error = await #expect(throws: StillSavingError.self) {
+                try await panel.perform(op, from: open, board: { columns }, write: { written = true }, report: { _ in reported = true })
+            }
+            #expect(TaskCardView.inlineError(for: try #require(error)) == "Still saving. Try again in a moment.")
+            #expect(!written)
+            #expect(!reported, "its own card says it")
+            #expect(panel.item?.id == open.id)
+            write.finish()
+            #expect(await running.value == false)
+            // Trying again works.
+            try await panel.perform(op, from: open, board: { columns }, write: { written = true }, report: { _ in })
+            #expect(written)
+        }
+        #expect(TaskCardView.inlineError(for: CancellationError()) == nil)
+    }
+
+    private struct Host: View {
+        @ObservedObject var panel: BoardPanel
+        var body: some View {
+            if let item = panel.item {
+                BoardItemSheet(item: item, displayedDate: SmokeFixtures.day, scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
+                               fields: .init(), isSaving: panel.isSaving, onClose: {}, onOp: { _, _ in })
+            }
+        }
+    }
+
+    @Test("Done and Snooze are off while a comment is being saved, and on again after")
+    func controlsOffWhileSaving() async throws {
+        let panel = BoardPanel(), write = HeldWrite()
+        let open = try item(first)
+        panel.item = open
+        func enabled() async -> [String: Bool] {
+            let nodes = await AccessibilityTree.nodes(of: Host(panel: panel), size: CGSize(width: BoardItemSheet.width, height: 640))
+            return Dictionary(nodes.filter { ["Done", "Snooze", "Add comment"].contains($0.label) }.map { ($0.label, $0.isEnabled) },
+                              uniquingKeysWith: { $0 && $1 })
+        }
+        let running = await start(comment, from: open, on: panel, write: write)
+        #expect(await enabled() == ["Done": false, "Snooze": false, "Add comment": true])
+        write.finish()
+        #expect(await running.value == false)
+        #expect(await enabled() == ["Done": true, "Snooze": true, "Add comment": true])
     }
 
     @Test("a write that hangs lets the panel close after a while, and one that returns does not count as slow")
@@ -427,6 +491,71 @@ struct BoardItemSheetKeyTests {
         #expect(BoardItemSheet.escCloses(editing: false, hasDraft: false, isSaving: false))
     }
 
+    private static let commit = (text: "\r", code: UInt16(36), flags: NSEvent.ModifierFlags.command)
+
+    @Test("while the panel saves, ⌘↵ neither marks done nor sends, and typing in the comment box still works")
+    func savingKeepsTheCommentBox() async throws {
+        final class Saving: ObservableObject { @Published var on = true }
+        final class Seen { var button: CGRect?, draft = false, sent: [String] = [], done = 0 }
+        struct Composer: View {
+            @ObservedObject var saving: Saving
+            let seen: Seen
+            var body: some View {
+                CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day) {
+                    seen.sent.append($0)
+                    return false
+                }
+                .environment(\.actionItemsSaving, saving.on)
+                .onPreferenceChange(CommentDraftKey.self) { seen.draft = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composer")) } action: { frame in
+                    if seen.button == nil { seen.button = frame }
+                }
+                .frame(width: 400, height: 200, alignment: .topLeading)
+                .coordinateSpace(.named("composer"))
+            }
+        }
+        struct Actions: View {
+            @ObservedObject var saving: Saving
+            let seen: Seen
+            var body: some View {
+                TaskActionsView(task: F.task("Reply to Priya"), kind: .urgent, displayedDate: SmokeFixtures.day,
+                                scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), doneShortcut: AppShortcut.commit) { _ in seen.done += 1 }
+                    .environment(\.actionItemsSaving, saving.on)
+            }
+        }
+        try await KeyWindowGate.run {
+            let saving = Saving(), seen = Seen()
+            let window = try await window(Composer(saving: saving, seen: seen), size: CGSize(width: 400, height: 200))
+            defer { window.close() }
+            let button = try #require(seen.button, "Add comment never laid out")
+            try #require(try await WindowEvents.openEditor(from: button, in: window), "the comment box never opened")
+            WindowEvents.type("hello", in: window)
+            #expect(try await WindowEvents.wait { seen.draft }, "typing goes on during a save")
+            try press(Self.commit, in: window)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(seen.sent.isEmpty)
+            saving.on = false
+            #expect(try await WindowEvents.wait {
+                try? press(Self.commit, in: window)
+                return !seen.sent.isEmpty
+            })
+            #expect(seen.sent.first == "hello", "nothing typed was lost")
+        }
+        try await KeyWindowGate.run {
+            let saving = Saving(), seen = Seen()
+            let window = try await window(Actions(saving: saving, seen: seen), size: CGSize(width: 700, height: 120))
+            defer { window.close() }
+            try press(Self.commit, in: window)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(seen.done == 0)
+            saving.on = false
+            #expect(try await WindowEvents.wait {
+                try? press(Self.commit, in: window)
+                return seen.done > 0
+            })
+        }
+    }
+
     @Test("a typed comment still counts as unsaved once the focus has left its box")
     func draftOutlivesTheFocus() async throws {
         final class Seen { var button: CGRect?, focused = false, draft = false }
@@ -442,12 +571,10 @@ struct BoardItemSheetKeyTests {
                 .coordinateSpace(.named("composer"))
             let window = try await window(composer, size: CGSize(width: 400, height: 200))
             defer { window.close() }
-            // One click: a second one could land on the open editor's Cancel.
             let button = try #require(seen.button, "Add comment never laid out")
-            WindowEvents.click(atTop: button.midY, x: button.midX, in: window)
+            try #require(try await WindowEvents.openEditor(from: button, in: window), "the comment box never opened")
             try #require(try await WindowEvents.wait { seen.focused }, "the comment box never took the focus")
             #expect(!seen.draft)
-            try #require(try await WindowEvents.wait { WindowEvents.editorHasTheKeys(in: window) })
             WindowEvents.type("hello", in: window)
             #expect(try await WindowEvents.wait { seen.draft })
             window.makeFirstResponder(nil)

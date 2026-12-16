@@ -23,9 +23,9 @@ final class BoardPanel: ObservableObject {
     /// The open item left the file, or can't take its comment any more. The
     /// panel shows it as it was, only to keep what it would lose.
     @Published private(set) var isGone = false
-    /// The panels with a write under way, one write each, and the timer that
-    /// says it is slow.
-    @Published private var writing: [UUID: Task<Void, Never>] = [:]
+    /// The panels with a write under way, one each, and the timer that says it
+    /// is slow.
+    @Published private var writing: [UUID: (op: WriteOp, timer: Task<Void, Never>)] = [:]
     /// Those whose write has taken longer than `slowAfter`.
     @Published private var slow: Set<UUID> = []
 
@@ -44,7 +44,7 @@ final class BoardPanel: ObservableObject {
 
     /// Why the panel can't go to something else now, or nil when it can.
     var staysBecause: String? {
-        if isSaving { return "Still saving. Try again in a moment." }
+        if isSaving { return StillSavingError.text }
         if hasDraft { return "Send or cancel your comment first." }
         return nil
     }
@@ -82,14 +82,18 @@ final class BoardPanel: ObservableObject {
         report: (Error) -> Void
     ) async throws {
         let id = open.id
-        // A second click while the first is saving: nothing to do or to say.
-        guard writing[id] == nil else { throw CancellationError() }
-        if item?.id == id, hasDraft, case .markDone = op, op.shortPrefix == nil, open.task.isTarget(of: op) {
-            throw UnsentCommentError()
+        if let under = writing[id] {
+            // The same click again: nothing to do or to say. Anything else
+            // must not be lost without a word. The controls are off by then
+            // (`actionItemsSaving`); this is for a click that beat them.
+            throw under.op == op ? CancellationError() : StillSavingError()
         }
         do {
             guard let now = open.followed(in: board()), now.holdsTarget(of: op) else { throw Self.gone }
-            begin(id)
+            if item?.id == id, hasDraft, case .markDone = op, op.shortPrefix == nil, open.task.isTarget(of: op) {
+                throw UnsentCommentError()
+            }
+            begin(id, op)
             defer { finish(id) }
             try await write()
         } catch {
@@ -106,18 +110,25 @@ final class BoardPanel: ObservableObject {
     static let gone = ActionItemsWriterError.cliNonZeroExit(
         exitCode: 1, stderr: "Not sent: the item is no longer in the file.", classification: .noMatch)
 
-    private func begin(_ id: UUID) {
-        writing[id] = Task { [weak self, slowAfter] in
+    private func begin(_ id: UUID, _ op: WriteOp) {
+        writing[id] = (op, Task { [weak self, slowAfter] in
             try? await Task.sleep(for: slowAfter)
             guard !Task.isCancelled else { return }
             self?.slow.insert(id)
-        }
+        })
     }
 
     private func finish(_ id: UUID) {
-        writing.removeValue(forKey: id)?.cancel()
+        writing.removeValue(forKey: id)?.timer.cancel()
         slow.remove(id)
     }
+}
+
+/// A write refused because another from the same panel is under way. The card
+/// shows it, and keeps any typed text.
+struct StillSavingError: LocalizedError {
+    static let text = "Still saving. Try again in a moment."
+    var errorDescription: String? { Self.text }
 }
 
 /// Done on an untagged item takes its comment box away, and a typed comment

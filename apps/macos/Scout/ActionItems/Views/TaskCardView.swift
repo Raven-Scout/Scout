@@ -48,6 +48,8 @@ struct TaskCardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Off while the engine check fails: the page's banner says so.
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
+    /// The details panel around this card is saving.
+    @Environment(\.actionItemsSaving) private var saving
     /// The List's keyboard model: which card is current, and its ⌘↵ (#50).
     @Environment(\.actionItemsKeyboard) private var keyboard
     /// The row a cross-ref chip just jumped to; that card opens.
@@ -420,8 +422,8 @@ struct TaskCardView: View {
             }
         }
         // Every quick action saves; the page's banner says why they're off.
-        .disabled(!writesEnabled)
-        .opacity(writesEnabled ? 1 : 0.45)
+        .disabled(!writesEnabled || saving)
+        .opacity(writesEnabled && !saving ? 1 : 0.45)
     }
 
     private func iconButton(_ systemImage: String, help: String, shortcut: KeyboardShortcut? = nil,
@@ -685,18 +687,18 @@ struct TaskCardView: View {
             Button("Reopen") {
                 Task { await runOp(.reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
             }
-            .disabled(!writesEnabled)
+            .disabled(!writesEnabled || saving)
         } else {
             Button("Mark Done") {
                 Task { await runOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
             }
-            .disabled(!writesEnabled)
+            .disabled(!writesEnabled || saving)
             Menu("Snooze") {
                 ForEach(SnoozePopoverView.presets, id: \.label) { preset in
                     Button(preset.label) { snooze(days: preset.days) }
                 }
             }
-            .disabled(!writesEnabled)
+            .disabled(!writesEnabled || saving)
         }
         if collapses {
             Divider()
@@ -760,14 +762,21 @@ struct TaskCardView: View {
             try await onOp(op, task.lineNumber)
             await MainActor.run { inlineError = nil }
             return true
-        } catch let err as ActionItemsWriterError {
-            await MainActor.run { inlineError = describe(err) }
-        } catch is CancellationError {
-            // Never sent (a second click while the first saves): nothing to say.
         } catch {
-            await MainActor.run { inlineError = error.localizedDescription }
+            if let text = Self.inlineError(for: error) { await MainActor.run { inlineError = text } }
         }
         return false
+    }
+
+    /// What the card says about a write that failed; nil for one that was
+    /// never sent because it repeats the one under way (`BoardPanel`).
+    static func inlineError(for error: Error) -> String? {
+        if error is CancellationError { return nil }
+        guard let err = error as? ActionItemsWriterError else { return error.localizedDescription }
+        // The shared write-problem wording (C10): what happened and what to
+        // do. Raw engine output stays behind the problem's details.
+        let problem = WriteProblem.from(err, action: "save that change")
+        return "\(problem.title). \(problem.message)"
     }
 
     /// The error shown under a collapsed card's header. Quick actions (Done,
@@ -783,13 +792,6 @@ struct TaskCardView: View {
             .foregroundStyle(DS.Status.err)
             .padding(.top, 2)
             .textSelection(.enabled)
-    }
-
-    /// The shared write-problem wording (C10): what happened and what to do.
-    /// Raw engine output stays behind the problem's details.
-    private func describe(_ err: ActionItemsWriterError) -> String {
-        let problem = WriteProblem.from(err, action: "save that change")
-        return "\(problem.title). \(problem.message)"
     }
 
     /// Shared "MMM d" formatter — DateFormatter init is expensive, and this

@@ -64,6 +64,8 @@ private struct CommentRow: View {
     @State private var confirmingDelete = false
     @FocusState private var editorFocused: Bool
     @Environment(\.cardClickFocus) private var clickFocus
+    /// Save and Delete are off; opening the editor and typing are not.
+    @Environment(\.actionItemsSaving) private var saving
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -135,6 +137,7 @@ private struct CommentRow: View {
                 }
                 .buttonStyle(.plainHit)
                 .foregroundStyle(DS.Ink.p3)
+                .disabled(saving)
                 .help("Delete comment")
                 .accessibilityLabel("Delete comment")
             }
@@ -156,7 +159,7 @@ private struct CommentRow: View {
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { performSave() }
                     .disabled(
-                        submitting ||
+                        submitting || saving ||
                         draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         draft == comment.text
                     )

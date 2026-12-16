@@ -1080,6 +1080,10 @@ private struct ActionItemsWritesEnabledKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+private struct ActionItemsSavingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// Whether Done, Snooze, Reopen and comments can be saved. Every one of
     /// them runs `scoutctl action-items`, the command the environment check
@@ -1088,5 +1092,14 @@ extension EnvironmentValues {
     var actionItemsWritesEnabled: Bool {
         get { self[ActionItemsWritesEnabledKey.self] }
         set { self[ActionItemsWritesEnabledKey.self] = newValue }
+    }
+
+    /// Whether the Board's details panel around this card is saving. Send,
+    /// Done, Snooze and the like are off until it returns; unlike
+    /// `actionItemsWritesEnabled`, an open comment box still takes typing.
+    /// Always false in the List, whose writes queue.
+    var actionItemsSaving: Bool {
+        get { self[ActionItemsSavingKey.self] }
+        set { self[ActionItemsSavingKey.self] = newValue }
     }
 }

@@ -11,7 +11,7 @@ enum CommentSelector: Sendable, Equatable {
     case text(String)
 }
 
-enum WriteOp: Sendable {
+enum WriteOp: Sendable, Equatable {
     case addComment(subject: String, shortPrefix: String?, text: String, author: String)
     case deleteComment(subject: String, shortPrefix: String?, selector: CommentSelector)
     case editComment(subject: String, shortPrefix: String?, selector: CommentSelector, newText: String)
