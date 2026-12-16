@@ -120,6 +120,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from functools import lru_cache
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -140,7 +141,9 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
-CLASSIFIER_VERSION = 6  # 6: a shared: source caps federation at none; 5: delegate_source/delegate_scope (V4b2)
+# 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
+# 5: delegate_source/delegate_scope (V4b2)
+CLASSIFIER_VERSION = 7
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -417,6 +420,8 @@ class Label:
     limit; empty: none, as a malformed value reads). ``delegate_author``: the
     agent whose text it is (``source: delegate:<id>`` or ``promoted_from``),
     for the ``[from-agent: …]`` mark ``kb`` prints, promoted or not.
+    ``unaccepted`` is internal too: a note under :data:`FROM_AGENTS` the owner hasn't accepted
+    (:func:`holds_unaccepted`); :func:`visible_to` hides it from ``autonomous``.
     """
 
     path: str
@@ -433,6 +438,7 @@ class Label:
     delegate_source: bool = field(default=False, compare=False)
     delegate_scope: tuple[str, ...] | None = field(default=None, compare=False)
     delegate_author: str | None = field(default=None, compare=False)
+    unaccepted: bool = field(default=False, compare=False)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -1201,6 +1207,7 @@ class NoteFacts:
     promoted: bool = False
     delegate_scope: tuple[str, ...] | None = None
     delegate_author: str | None = None
+    accepted: bool = False
 
 
 def note_facts(text: str | None, *, unreadable: bool = False) -> NoteFacts:
@@ -1250,7 +1257,16 @@ def facts_from_frontmatter(fm: Mapping[str, Any]) -> NoteFacts:
         promoted=promoted,
         delegate_scope=_parse_delegate_scope(fm["delegate_scope"]) if "delegate_scope" in fm else None,
         delegate_author=author,
+        accepted=_accepted(fm),
     )
+
+
+def _accepted(fm: Mapping[str, Any]) -> bool:
+    """A real ``accepted_at`` (a non-blank string or a date) or a non-blank ``promoted_from`` string."""
+    at, promoted_from = fm.get("accepted_at"), fm.get("promoted_from")
+    if isinstance(promoted_from, str) and promoted_from.strip():
+        return True
+    return isinstance(at, date) or (isinstance(at, str) and bool(at.strip()))
 
 
 def _parse_delegate_scope(value: Any) -> tuple[str, ...]:
@@ -1282,6 +1298,14 @@ def holds_delegate(rel_path: str, facts: NoteFacts) -> bool:
     """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note not promoted, or unreadable
     frontmatter (fail closed)."""
     return facts.state != "ok" or facts.delegate_source or (rel_path.startswith(FROM_AGENTS) and not facts.promoted)
+
+
+def holds_unaccepted(rel_path: str, facts: NoteFacts) -> bool:
+    """``Label.unaccepted``: a note under :data:`FROM_AGENTS` that isn't accepted, or whose frontmatter can't be
+    read (fail closed). Anything but a stored ``accepted`` of exactly True counts as not accepted."""
+    if not rel_path.casefold().startswith(FROM_AGENTS):
+        return False
+    return facts.state != "ok" or facts.accepted is not True
 
 
 def _level(level: CeilingLevel) -> int:
@@ -1359,6 +1383,7 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
             warnings=("file-unreadable",) if facts.state == "unreadable" else ("frontmatter-unparseable",),
             shared_source=True,
             delegate_source=True,
+            unaccepted=holds_unaccepted(rel, facts),
         )
 
     visibility: Visibility
@@ -1408,6 +1433,7 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
         delegate_source=by_delegate,
         delegate_scope=facts.delegate_scope,
         delegate_author=facts.delegate_author,
+        unaccepted=holds_unaccepted(rel, facts),
     )
 
 
@@ -1570,6 +1596,8 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     (``local_only.always``), the phone inbox, a shared-in note or an agent's
     unpromoted text: everything the owner sees, less those.
     """
+    if label.unaccepted and reader == "autonomous":
+        return False
     if reader in FULL_READERS:
         return True
     if label.delegate_source:

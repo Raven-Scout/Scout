@@ -114,6 +114,7 @@ from scout.kb.privacy import (
     from_agent,
     holds_delegate,
     holds_shared,
+    holds_unaccepted,
     label_from_facts,
     load_policy,
     normalize_rel,
@@ -128,9 +129,10 @@ from scout.kb.search_prefilter import may_match, required_literals
 from scout.plural import count
 
 INDEX_FILENAME = "privacy-index.json"
-# 5: facts carry delegate_source/promoted/delegate_scope/delegate_author (#550 V4b2); 4: shared_source (#550);
+# 6: facts carry accepted; 5: facts carry delegate_source/promoted/delegate_scope/delegate_author (#550 V4b2);
+# 4: shared_source (#550);
 # 3: entries may carry the graph's parsed frontmatter ("fm")
-INDEX_VERSION = 5
+INDEX_VERSION = 6
 SEARCH_BATCH = 500
 # What one `kb search` prints unless the caller asks for more (0 lifts a cap): a
 # reader with a context window gets a result it can hold, and is told the rest.
@@ -193,6 +195,7 @@ def _facts_json(facts: NoteFacts) -> dict[str, Any]:
         "promoted": facts.promoted,
         "delegate_scope": None if facts.delegate_scope is None else list(facts.delegate_scope),
         "delegate_author": facts.delegate_author,
+        "accepted": facts.accepted,
     }
 
 
@@ -216,7 +219,7 @@ def _facts_from_json(data: Any) -> NoteFacts | None:
     scope, author = None if raw_scope is None else _str_tuple(raw_scope), data["delegate_author"]
     if not isinstance(by_delegate, bool) or not isinstance(promoted, bool) or (raw_scope is not None and scope is None):
         return None
-    if not (author is None or isinstance(author, str)):
+    if not (author is None or isinstance(author, str)) or not isinstance(data["accepted"], bool):
         return None
     declared = _scope_from_json(declared)
     if declared is None:
@@ -233,6 +236,7 @@ def _facts_from_json(data: Any) -> NoteFacts | None:
         promoted=promoted,
         delegate_scope=scope,
         delegate_author=author,
+        accepted=data["accepted"],
     )
 
 
@@ -249,6 +253,7 @@ _FACT_KEYS = frozenset(
         "promoted",
         "delegate_scope",
         "delegate_author",
+        "accepted",
     }
 )
 
@@ -393,6 +398,7 @@ def _all_labels(
                         delegate_source=holds_delegate(rel, facts),
                         delegate_scope=facts.delegate_scope,
                         delegate_author=facts.delegate_author,
+                        unaccepted=holds_unaccepted(rel, facts),
                     )
         if label is None:
             kept: dict[str, Any] = {}

@@ -448,6 +448,70 @@ def test_index_skips_fresh_files(own_vault: Path) -> None:
     assert SAM in data["files"]
 
 
+_AGENT_NOTE = "knowledge-base/from-agents/agnes/2026-12-15-" + "b" * 32 + ".md"
+
+
+def _agent_note(vault: Path, front: str) -> Path:
+    path = vault / _AGENT_NOTE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\n{front}---\nBody\n", encoding="utf-8")
+    return path
+
+
+def _seen_by(vault: Path, reader: str) -> bool:
+    return _AGENT_NOTE in dict(kb_read.visible_files(vault, reader))
+
+
+def _edit_stored_facts(vault: Path, change: Any) -> None:
+    index = vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    change(data["files"][_AGENT_NOTE]["facts"])
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_cached_unaccepted_note_stays_hidden_from_a_run(own_vault: Path) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous") and _seen_by(own_vault, "owner")
+    assert not _seen_by(own_vault, "autonomous")
+
+
+@pytest.mark.parametrize("edit", ["drop", "string", "null"])
+def test_stored_facts_missing_or_mistyped_do_not_make_an_agent_note_visible(own_vault: Path, edit: str) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous")
+    if edit == "drop":
+        _edit_stored_facts(own_vault, lambda f: f.pop("accepted"))
+    else:
+        _edit_stored_facts(own_vault, lambda f: f.update(accepted="true" if edit == "string" else None))
+    assert not _seen_by(own_vault, "autonomous")
+
+
+def test_a_note_changed_since_it_was_cached_is_labelled_again(own_vault: Path) -> None:
+    note = _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous")
+    note.write_text("---\nsource: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n---\nBody\n", encoding="utf-8")
+    _settle(own_vault)
+    assert _seen_by(own_vault, "autonomous")
+    note.write_text("---\nsource: delegate:agnes\n---\nChanged\n", encoding="utf-8")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous")
+
+
+def test_an_index_from_an_older_classifier_is_not_trusted_for_an_agent_note(own_vault: Path) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    kb_read.visible_files(own_vault, "autonomous")
+    index = own_vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["classifier"] = kb_read.CLASSIFIER_VERSION - 1
+    data["files"][_AGENT_NOTE]["facts"]["accepted"] = True
+    index.write_text(json.dumps(data), encoding="utf-8")
+    assert not _seen_by(own_vault, "autonomous")
+
+
 @pytest.mark.parametrize("junk", ["{torn", '{"version": 999, "files": {}}', '{"version": 1, "files": []}', "[]"])
 def test_torn_or_foreign_index_is_rebuilt(own_vault: Path, junk: str) -> None:
     _settle(own_vault)
@@ -606,6 +670,7 @@ def test_index_rebuilds_after_a_classifier_or_engine_change(own_vault: Path, mon
         "promoted": False,
         "delegate_scope": None,
         "delegate_author": None,
+        "accepted": False,
     }
     stale["label"] = {**stale["label"], "visibility": "normal", "visibility_source": "frontmatter"}
     for header, value in (("classifier", kb_read.CLASSIFIER_VERSION - 1), ("engine", "0.0.1")):
@@ -919,6 +984,7 @@ _GOOD_FACTS: dict[str, object] = {
     "promoted": True,
     "delegate_scope": ["helper"],
     "delegate_author": "helper",
+    "accepted": True,
 }
 
 
@@ -943,6 +1009,8 @@ def test_facts_round_trip_through_the_index() -> None:
         {"delegate_scope": "helper"},
         {"delegate_scope": [3]},
         {"delegate_author": 3},
+        {"accepted": "yes"},
+        {"accepted": 1},
         {"declared": 3},
         {"declared": [3]},
     ],
@@ -953,8 +1021,13 @@ def test_malformed_facts_in_the_index_are_not_trusted(bad: dict[str, object]) ->
 
 @pytest.mark.parametrize(
     "stored",
-    [None, [], {"state": "ok", "visibility": None, "declared": "none", "warnings": []}],
-    ids=["null", "a-list", "facts-from-before-stage-2"],
+    [
+        None,
+        [],
+        {"state": "ok", "visibility": None, "declared": "none", "warnings": []},
+        {k: v for k, v in _GOOD_FACTS.items() if k != "accepted"},
+    ],
+    ids=["null", "a-list", "facts-from-before-stage-2", "facts-without-accepted"],
 )
 def test_facts_of_the_wrong_shape_in_the_index_are_not_trusted(stored: object) -> None:
     assert kb_read._facts_from_json(stored) is None
