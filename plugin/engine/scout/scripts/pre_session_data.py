@@ -14,7 +14,8 @@ run are reused without reopening (closes #76).
 
 **Privacy labels (#453, spec §6.3).** The cache is read as the reader the
 environment names (``resolve_reader(None, os.environ)``: ``autonomous`` in a
-scheduled run). Every KB path and every task in it carries its
+scheduled run), and as ``autonomous`` when that is the ``owner``: the file is
+the next run's input whoever writes it. Every KB path and every task in it carries its
 ``visibility`` from the engine classifier, the same label ``scoutctl kb``
 gives. Tasks come from the engine's labelled ``KnowledgeGraph`` in process,
 not the vault ``parser.py`` shim, so nothing depends on PATH. A reader that
@@ -482,6 +483,8 @@ def gather(
     generated_at = now_dt.astimezone(tz).strftime("%Y-%m-%dT%H:%M:%S")
 
     reader = resolve_reader(None, os.environ)
+    if reader == "owner":
+        reader = "autonomous"  # the file is the next run's input, so it holds what a run may see
     full = reader in FULL_READERS
     kb_dates: dict[str, dict[str, str]] = {}
     labels: dict[str, str] = {}

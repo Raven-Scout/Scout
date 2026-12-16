@@ -8277,12 +8277,14 @@ def _register_repo() -> None:
         after, and follows privacy.sync_only.
         """
         import json as _json
+        import os as _os
 
         from scout import paths as _paths
+        from scout.kb.reader import resolve_reader
         from scout.repo_sync import RepoSyncError, preview
 
         try:
-            result = preview(_paths.data_dir(), depth=depth)
+            result = preview(_paths.data_dir(), depth=depth, reader=resolve_reader(None, _os.environ))
         except RepoSyncError as e:
             _fail(e, as_json)
         if as_json:

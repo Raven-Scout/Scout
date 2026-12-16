@@ -13,7 +13,17 @@ import os
 from collections.abc import Collection
 from pathlib import Path
 
-from scout.kb.privacy import FROM_AGENTS, Policy, label_file, load_policy, visible_to
+import yaml
+
+from scout.kb.privacy import (
+    FROM_AGENTS,
+    Policy,
+    classifier_block,
+    label_file,
+    load_frontmatter_yaml,
+    load_policy,
+    visible_to,
+)
 from scout.kb.wikilinks import frontmatter_head_info, norm_target, path_keys_for_md, split_target
 
 _KB, _FOLDER = FROM_AGENTS.strip("/").split("/")
@@ -52,8 +62,24 @@ def unaccepted_keys(vault: Path, reader: str, policy: Policy | None = None) -> f
         except OSError:
             text = ""
         props, names = frontmatter_head_info(text)
-        keys |= path_keys_for_md(rel, [*names, props["title"]] if "title" in props else names)
+        heading = [props["title"]] if "title" in props else []
+        keys |= path_keys_for_md(rel, [*names, *heading, *_declared_names(text)])
     return frozenset(keys)
+
+
+def _declared_names(text: str) -> list[str]:
+    """The names a note's frontmatter declares, as YAML reads them: a wrapped or escaped title comes out whole, which
+    :func:`~scout.kb.wikilinks.frontmatter_head_info`, reading line by line, can't do. Empty when it doesn't parse."""
+    block = classifier_block(text)
+    try:
+        fm = load_frontmatter_yaml("\n".join(block)) if block else None
+    except yaml.YAMLError:
+        return []
+    if not isinstance(fm, dict):
+        return []
+    values = [fm.get(key) for key in ("name", "title", "aka", "aliases")]
+    flat = [v for value in values for v in (value if isinstance(value, list) else [value])]
+    return [str(v) for v in flat if v is not None]
 
 
 def names_one(target: str, keys: Collection[str]) -> bool:

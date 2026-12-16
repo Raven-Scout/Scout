@@ -107,7 +107,7 @@ def owner_env(vault: Path) -> dict[str, str]:
 
 
 def pre_session(vault: Path, monkeypatch: pytest.MonkeyPatch, *, owner: bool = False, kind: str = "research") -> str:
-    """The text of the ``session-context.json`` a scheduled run (or, with ``owner``, the owner) gets for ``vault``."""
+    """The text of the ``session-context.json`` that a scheduled run (or, with ``owner``, the owner) writes."""
     from scout.scripts import pre_session_data
 
     with monkeypatch.context() as patch:

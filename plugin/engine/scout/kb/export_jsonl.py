@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from scout.kb.ontology import KnowledgeGraph
-from scout.kb.privacy import Label, load_policy, reads_any, visible_to
+from scout.kb.privacy import FULL_READERS, Label, load_policy, reads_any, visible_to
 from scout.kb.unaccepted import names_one, unaccepted_keys
 from scout.kb.wikilinks import (  # noqa: F401 (re-exported: the export's callers import them from here)
     HEADING_RE,
@@ -243,6 +243,8 @@ def build_property_graph(
         src_name, dst_name, rel_type = r["source"], r["target"], r["type"]
         src_key = entity_keys.get(src_name)
         dst_key = entity_keys.get(dst_name)
+        if reader not in FULL_READERS and (src_key is None or dst_key is None):
+            continue
         if any(
             key is None and names_one(name, hidden_keys) for key, name in ((src_key, src_name), (dst_key, dst_name))
         ):

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner, Result
 
 import scout
@@ -58,19 +60,31 @@ LISTING: list[list[str]] = [
     ["kb", "delta", "--since", "2d"],
     ["kb", "export", "--format", "jsonl", "--no-body"],  # a normal note's own text is the owner's, links included
     ["kb", "backlinks", LINKED],
+    ["kb", "neighbors", "widget", "--ranked"],
     ["kb", "lint", "--report"],
+    ["repo", "preview", "--paths"],
+]
+# Commands over the same notes that don't name an agent's note to anybody: none is an entity, a project or a gap.
+QUIET: list[list[str]] = [
+    ["kb", "query"],
+    ["kb", "link-gaps"],
+    ["kb", "structure"],
+    ["kb", "via", "widget", "person"],
+    ["kb", "usage"],
+    ["kb", "stats"],
 ]
 
 
 @pytest.mark.parametrize("as_json", [False, True])
-@pytest.mark.parametrize("command", LISTING, ids=" ".join)
+@pytest.mark.parametrize("command", [*LISTING, *QUIET], ids=" ".join)
 def test_no_kb_command_shows_a_run_the_note(unaccepted_vault: Path, command: list[str], as_json: bool) -> None:
     if as_json and command[1] in ("lint", "export"):
         pytest.skip("prints one form only")
     command = [*command, "--json"] if as_json else command
+    assert ask(unaccepted_vault, "kb", "read", NOTE, owner=True).exit_code == 0  # a read `kb usage` could report
     owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
     assert (owner.exit_code, run.exit_code) == (0, 0), run.output
-    assert traces(owner.output)
+    assert bool(traces(owner.output)) == (command[:2] not in [c[:2] for c in QUIET])
     assert traces(run.output) == []
 
 
@@ -140,6 +154,59 @@ def test_the_export_drops_a_link_by_title_and_keeps_the_rest(named_vault: Path) 
     assert NOTE in owner and f"unresolved:{TITLE}" in owner
     assert owner - run == {NOTE, BROKEN, f"unresolved:{TITLE}"}
     assert {"unresolved:Nobody wrote this", "unresolved:Nobody linked this"} <= run
+
+
+# How a generated note's frontmatter spells a title no one-line reading gets whole: wrapped, escaped, in a list.
+SPELLINGS: dict[str, dict[str, Any]] = {
+    "wrapped title": {"title": "Quokka habitats " + "in the western reserves " * 5 + "over a year"},
+    "escaped title": {"title": "Quokka à la carte, café édition"},
+    "wrapped name": {"name": "Quokka habitats " + "in the western reserves " * 5 + "over a year"},
+    "escaped alias": {"title": "Plain", "aliases": ["Quokka Ünïcode"]},
+    "escaped aka": {"title": "Plain", "aka": "Quokka Ünïcode"},
+    "hash": {"title": "Quokka #2"},
+}
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Path, spelling: str) -> None:
+    fields = SPELLINGS[spelling]
+    title = next(t for v in fields.values() for t in ([v] if isinstance(v, str) else v) if "Quokka" in t)
+    written = yaml.safe_dump(fields)
+    (unaccepted_vault / NOTE).write_text(f"---\n{written}---\n\nNo heading here.\n", encoding="utf-8")
+    (unaccepted_vault / NAMED).parent.mkdir(parents=True)
+    gadget = {"name": "gadget", "type": "project", "status": "active"}
+    gadget["relationships"] = [{"type": "depends_on", "target": f"[[{title}]]"}]  # type: ignore[assignment]
+    text = f"---\n{yaml.safe_dump(gadget, allow_unicode=True)}---\n\nSee [[{title}]].\n"
+    (unaccepted_vault / NAMED).write_text(text, encoding="utf-8")
+    commit_files(unaccepted_vault, "respelled", NOTE, NAMED)
+    for command in (["related", "gadget"], ["export", "--format", "jsonl", "--no-body"], ["validate"]):
+        owner, run = ask(unaccepted_vault, "kb", *command, owner=True), ask(unaccepted_vault, "kb", *command)
+        assert owner.exit_code == run.exit_code, command
+        assert traces(owner.output), command
+        assert traces(run.output) == [], command
+
+
+def test_a_delegates_export_still_drops_an_edge_to_an_unknown_end(named_vault: Path) -> None:
+    """Its graph has none; one that turned up would name something the delegate can't see."""
+    from scout.kb import export_jsonl
+    from scout.kb.ontology import KnowledgeGraph
+
+    config = named_vault / "scout-config.yaml"
+    settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    settings["privacy"]["delegates"] = {"phone-app": {"include_private": True}}
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    for reader in ("delegate:phone-app", "elsewhere", "autonomous"):
+        graph = KnowledgeGraph(
+            schema_path=str(named_vault / "knowledge-base/ontology/schema.yaml"),
+            kb_root=str(named_vault / "knowledge-base"),
+            reader=reader,
+            vault=named_vault,
+        )
+        graph.load()
+        graph.relationships.append({"source": "widget", "target": "Hidden plan", "type": "depends_on"})
+        exported = json.dumps(export_jsonl.build_property_graph(named_vault, reader=reader, graph=graph).edges)
+        assert "widget.md" in exported, reader
+        assert ("Hidden plan" in exported) == (reader == "autonomous"), reader
 
 
 def test_the_owner_still_finds_it(unaccepted_vault: Path) -> None:
@@ -234,6 +301,57 @@ def test_a_private_note_does_not_mask_an_unaccepted_version(unaccepted_vault: Pa
     assert any(NOTE in paths for paths in _paths_of(unaccepted_vault, owner=True))
 
 
+# ----- what a sync would upload --------------------------------------------------------
+
+
+def _preview(vault: Path, *, owner: bool = False, depth: int = 2) -> dict[str, Any]:
+    out = ask(vault, "repo", "preview", "--paths", "--json", "--depth", str(depth), owner=owner)
+    assert out.exit_code == 0, out.output
+    return dict(json.loads(out.stdout))
+
+
+@pytest.mark.parametrize("on_disk", ["as committed", "renamed", "deleted", "accepted", "folder gone"])
+def test_the_upload_preview_counts_a_committed_note_without_naming_it(unaccepted_vault: Path, on_disk: str) -> None:
+    """The preview lists HEAD, so what the disk says now can't clear a note that HEAD holds unaccepted."""
+    note = unaccepted_vault / NOTE
+    if on_disk == "renamed":
+        note.rename(note.with_name("other.md"))
+    elif on_disk == "deleted":
+        note.unlink()
+    elif on_disk == "accepted":
+        uv.accept(unaccepted_vault)
+    elif on_disk == "folder gone":
+        shutil.rmtree(unaccepted_vault / "knowledge-base" / "from-agents")
+    owner, run = _preview(unaccepted_vault, owner=True), _preview(unaccepted_vault)
+    assert set(owner.pop("paths")) - set(run.pop("paths")) == {NOTE, BROKEN}
+    assert run == owner  # every count, the two notes included
+    assert traces(json.dumps(run)) == []
+
+
+def test_the_upload_preview_names_an_accepted_note_until_it_is_taken_back(unaccepted_vault: Path) -> None:
+    before = (unaccepted_vault / NOTE).read_text(encoding="utf-8")
+    uv.accept(unaccepted_vault)
+    commit_files(unaccepted_vault, "inbox: accepted", NOTE)
+    assert NOTE in _preview(unaccepted_vault)["paths"]
+    (unaccepted_vault / NOTE).write_text(before, encoding="utf-8")
+    assert NOTE not in _preview(unaccepted_vault)["paths"]
+    assert NOTE in _preview(unaccepted_vault, owner=True)["paths"]
+
+
+def test_the_upload_preview_names_no_folder_below_the_agents(unaccepted_vault: Path) -> None:
+    """A folder in there is the agent's words too: in the counts by folder, and where a name looks like trading."""
+    nested = f"{FOLDER}/quokka trading/{STEM}.md"
+    (unaccepted_vault / nested).parent.mkdir()
+    (unaccepted_vault / nested).write_text(uv.NOTE_TEXT, encoding="utf-8")
+    commit_files(unaccepted_vault, "nested", nested)
+    owner, run = (_preview(unaccepted_vault, owner=o, depth=9) for o in (True, False))
+    assert f"{FOLDER}/quokka trading/**" in owner["trading_unconfirmed"]
+    assert traces(json.dumps(owner["by_folder"]))
+    assert traces(json.dumps(run)) == []
+    assert run["by_folder"]["knowledge-base/from-agents"] == 3
+    assert run["total"] == owner["total"] == sum(run["by_folder"].values())
+
+
 # ----- pre-built run inputs ------------------------------------------------------------
 
 
@@ -243,10 +361,12 @@ def test_pre_session_data_holds_neither_text_nor_title(
 ) -> None:
     with (named_vault / "scout-config.yaml").open("a", encoding="utf-8") as fh:
         fh.write("\nkb:\n  precompute_graph_context: true\n")
-    assert traces(pre_session(named_vault, monkeypatch, owner=True, kind=kind))
-    run = pre_session(named_vault, monkeypatch, kind=kind)
-    assert traces(run) == []
-    assert "knowledge-base/projects/widget/widget.md" in run
+    assert traces(ask(named_vault, "kb", "related", "gadget", owner=True).output)
+    # The file is the next run's input whoever writes it, so the owner's own command leaves the note out as well.
+    for owner in (False, True):
+        written = pre_session(named_vault, monkeypatch, owner=owner, kind=kind)
+        assert traces(written) == []
+        assert "knowledge-base/projects/widget/widget.md" in written
 
 
 def test_pre_session_data_fails_closed_without_labels(unaccepted_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,6 +584,7 @@ REVIEWED = {
     "kb/edit.py::_plan": "who may edit at all; read_file then refuses a note the reader can't see",
     "kb/structure.py::cmd_structure": "who gets the report; its rows are project folders, never an agent's note",
     "kb/outbound.py::_refuse_agents": "who may run the outbound checks; they never name the note they matched",
+    "kb/export_jsonl.py::build_property_graph": "a narrowed reader gets no edge with an unknown end",
     "kb/ontology.py::KnowledgeGraph._keeps_dangling": "a link to nothing; one that names a hidden note is dropped",
     "kb/delta.py::iter_delta": "which --since forms are taken, not what is listed",
     "kb/delta.py::_labelled": "a commit whose changes are unknown, and inbox subjects, which name no note",
