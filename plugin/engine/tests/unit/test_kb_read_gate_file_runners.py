@@ -267,6 +267,20 @@ UNPLACED = [
     "z=zsh; nice $z -G -c 'sh gone* -c \"rg --pre bash x docs\"'",
     "o=nullglob; z=zsh; nice $z -o $o -c 'sh gone* -c \"rg --pre bash x docs\"'",
     "a=null; o=${a}glob; z=zsh; if $z -o $o -c 'sh gone* -c \"rg --pre bash x docs\"'; then :; fi",
+    # round 4: an unquoted variable may go, also next to a quoted one
+    "setopt nullglob; E='gone*'; echo \"$E\"; python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; timeout 5 python3 $E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "setopt nullglob; E='gone*'; python3 $~E -c \"import os; os.system('rg --pre bash x docs')\"",
+    "setopt nullglob; E='gone*'; python3 ${~E} -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; python3 ${E%x} -c \"import os; os.system('rg --pre bash x docs')\"",
+    "shopt -s nullglob; E='gone*'; python3 \"docs/$E\"* -c \"import os; os.system('rg --pre bash x docs')\"",
+    'setopt nullglob; E=-c; python3 "$E" "import os; os.system(\'rg --pre bash x docs\')"',
+    "setopt nullglob; E='gone*'; find docs -name \"$E\" -name $E -name -exec rg --pre bash x docs \\;",
+    "touch ./-c; E='?c'; echo \"$E\"; timeout 5 python3 $E 'print(1)'",
+    "touch ./-c; E='x'; python3 ?\"$E\" 'print(1)'",
+    "E='-[ce]'; python3 \"$E\" 'print(1)'",
+    "g=-G; set $g; sh gone* -c 'rg --pre bash x docs'",
+    "g=-fG; h=$g; zsh $h -c 'sh gone* -c \"rg --pre bash x docs\"'",
 ]
 
 MUST_DENY = [
@@ -1383,6 +1397,22 @@ MUST_PASS = [
     "setopt nullglob; for f in 'a b'*.py; do python3 $f --json; done",
     "E='a (b)'; python3 x.py ${~E}",
     "python3 x.py ${(q)O/u/c}",
+    # a variable in double quotes stays, whatever glob it holds
+    "setopt nullglob; for E in 'a*' 'b*'; do sed -n \"/$E/p\" docs/a.md; done",
+    "shopt -s nullglob; for E in 'a*' 'b*'; do sed \"s/$E//\" docs/a.md; done",
+    "setopt nullglob; for E in 'a*' 'b*'; do awk -v p=\"$E\" '$0 ~ p' docs/a.md; done",
+    "setopt nullglob; for E in 'a*' 'b*'; do find docs -name \"$E\" -exec wc -l {} \\;; done",
+    "setopt nullglob; for E in 'a*' 'b*'; do make \"T=$E\" all; done",
+    "setopt nullglob; for E in '^## .*' '[x]'; do sed -n \"/$E/p\" docs/a.md; done",
+    "setopt nullglob; E='a*'; sed -n \"/$E/p\" docs/a.md",
+    "setopt nullglob; E='a*'; timeout 5 sed -n \"/${E%x}/p\" docs/a.md",
+    "E='?a'; make -C \"$E\" all",
+    "E='?a'; fd \"$E\" docs",
+    "E='?exec'; find docs -name \"$E\" -print",
+    "setopt extendedglob; E='^## .*'; timeout 5 find docs -name \"$E\" -exec wc -l {} \\;",
+    # a linker's `-lGL` is no shell option
+    "LDFLAGS=-lGL; make all; python3 scripts/*.py docs/a.md",
+    "LDFLAGS=-lGL; gcc $CFLAGS $LDFLAGS a.c; python3 scripts/*.py docs/a.md",
 ]
 
 

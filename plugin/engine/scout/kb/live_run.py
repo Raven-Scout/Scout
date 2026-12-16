@@ -1965,11 +1965,14 @@ _MAX_OPTION_FILLS = 64
 
 def _may_go(word: str, literal: str) -> bool:
     """Whether NULL_GLOB may take ``word`` away: a glob, or a variable the command sets to one. One that only a
-    ``for`` gives is a name by then, unless its list quotes it (``for E in 'gone*'``)."""
+    ``for`` gives is a name by then, unless its list quotes it (``for E in 'gone*'``). One in double quotes
+    (``sed -n "/$E/p"``) stays, whatever it holds."""
     if not _STATE["null_glob"] or word in _STATE["paren_words"]:
         return False
     if _globs(_EDITED.sub("$_", literal)) or word in _STATE["gone_words"]:  # or quoted, as in _without_flags
         return True
+    if word in _STATE["quoted_words"]:
+        return False
     names = re.findall(r"\$\{?[~=^]*(\w+)", literal)
     if any(re.search(rf"\$\{{{name}:{{0,2}}=[^{{}}]*[*?\[]", _STATE["command"]) for name in names):
         return True  # `: ${E:=gone*}`, whose value isn't filled in
@@ -2045,7 +2048,7 @@ def _built_option(words: list[str], literal: list[str]) -> bool:
             valued = lit[:1] == "-" and lit[1:2] in _GLUED_VALUES.get(kind, "") and lit[1:2] != ""  # `-F[,:]`, `-j$N`
             if options and (_BRACE_LIST.search(lit) or (not valued and _may_be_option(lit, kind))):
                 return True
-            if options and not valued and "$" in lit and _holds_option_glob(lit, kind):
+            if options and not valued and "$" in lit and _holds_option_glob(lit, kind, _globs_no_value(word, lit)):
                 return True
             if goes:
                 continue  # the next word may come where this one was (`sh gone* ?c rg*`)
@@ -2068,11 +2071,20 @@ def _built_option(words: list[str], literal: list[str]) -> bool:
 _OTHER_WORD = re.compile(r"\$\{\w+:?[-=+]([^{}]*)\}")
 
 
-def _holds_option_glob(literal: str, kind: str) -> bool:
+def _globs_no_value(word: str, literal: str) -> bool:
+    """Whether the shell takes the values in ``word`` as they are: its expansions are in double quotes, and no glob is
+    outside them."""
+    return word in _STATE["quoted_words"] and not _globs(_EDITED.sub("$_", literal))
+
+
+def _holds_option_glob(literal: str, kind: str, quoted: bool) -> bool:
     """Whether a variable in ``literal`` may put in a glob a file's name matches that may be an option of ``kind``
     (``E='?c'; python3 $E CODE``, ``for a in ?c``, ``${X:-?c}``), or one with a qualifier, where zsh reads the value as
-    a glob (``E='gone(N)'; python3 ${~E} …``)."""
+    a glob (``E='gone(N)'; python3 ${~E} …``). A value that is ``quoted`` is no glob: only one that starts as an
+    option does counts."""
     parts = [part for value in _filled_parts(literal) for part in value]
+    if quoted:
+        return any(part.startswith("-") and _may_be_option(part, kind) for part in parts)
     if re.search(r"\$\{?[=^]*~", literal) and any("(" in part for part in parts):
         return True
     return any(_may_be_option(part, kind) for part in (_OTHER_WORD.sub(r"\1", literal), *parts))
@@ -2142,6 +2154,8 @@ def _may_be_action(word: str, literal: str, fd: bool, *, valued: bool = False, r
             for one in raw_read.brace_expand(text) or [text]:
                 if one in actions or (fd and raw_read._fd_exec_starts(one)):
                     return True
+                if _globs_no_value(word, literal) and not one.startswith("-"):
+                    continue  # `-name "$E"`
                 if _globs(one) and (_may_be_option(one, "fd") if fd else any(_glob_may_be(one, a) for a in actions)):
                     return True
     return False
@@ -2153,23 +2167,40 @@ _GLUED_VALUES = {"awk": "Fv", "make": "jlC", "sed": "i"}
 _FIND_LIMITS = {"-maxdepth", "-mindepth", "-regex", "-iregex", "-fprint", "-fprint0", "-fls", "-files0-from"}
 _QUOTED_BLANK = "\ue018"  # a blank that quotes kept in its word (:func:`_filled_parts`)
 # `set`, a shell's name or a command word the shell fills in, and the options before another of its own.
-_SETS_OPTIONS = (
+_TAKES_OPTIONS = (
     r"(?:(?<![\w.-])(?:set|sh|bash|zsh|ksh|dash)"
     r"|(?:^|[;&|\n({`!]|\b(?:if|elif|while|until|then|do|else|exec|eval|noglob|command|builtin|env|nice|nohup|time|timeout"
     r"|sudo|xargs|stdbuf|setsid)"
     r"(?:\s+(?:-[^\s;&|]+|\d[^\s;&|]*))*\s)[^\S\n]*(?:(?:\w+=|\d*[<>])[^\s;&|]*\s+)*[\w./]*\$[^\s;&|]+)"
-    r"(?:\s+[-+][^\s;&|]*(?:\s+\w+)?)*\s+"
 )
+_SETS_OPTIONS = rf"{_TAKES_OPTIONS}(?:\s+[-+][^\s;&|]*(?:\s+\w+)?)*\s+"
 # What may turn on NULL_GLOB or CSH_NULL_GLOB, where a glob that matches nothing goes: by name (zsh, and bash's
 # `shopt -s`), zsh's `set -G` and `zsh -G`, `emulate csh`, and an option named as the command runs (`set -o $o`, not
-# the `-o` of `[ "$a" -o "$b" ]` or `curl -o "$f"`), or a value that is an option with a `G` (`g=-G; zsh $g`). Read
-# without quotes, backslashes and underscores, as _EXTENDED_GLOB is.
+# the `-o` of `[ "$a" -o "$b" ]` or `curl -o "$f"`). Read without quotes, backslashes and underscores, as
+# _EXTENDED_GLOB is.
 _NULL_GLOB = re.compile(
-    rf"null-?glob|emulate\b[^;&|\n]*\bcsh|(?:{_SETS_OPTIONS}|(?<![\w-])\w+=)-\w*(?-i:G)"
+    rf"null-?glob|emulate\b[^;&|\n]*\bcsh|{_SETS_OPTIONS}-\w*(?-i:G)"
     r"|(?<![\w-])(?:setopt|shopt)(?![\w-])[^;&|\n]*(?:[$`*?\[]|\s[-+]\w*m)"
     rf"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|{_SETS_OPTIONS}[-+]\w*o\s*[^\s;&|]*[$`]",
     re.I,
 )
+# The words given to a shell, `set` or `setopt`, or to a command word the shell fills in.
+_GIVEN_OPTIONS = re.compile(rf"(?:{_TAKES_OPTIONS}|(?<![\w.-])setopt)(?![\w-])([^;&|\n]*)")
+
+
+def _gives_null_glob(bare: str) -> bool:
+    """Whether ``bare`` (a command as :data:`_NULL_GLOB` reads it) puts an option with a ``G`` in a variable and gives
+    that to a shell, ``set`` or ``setopt`` (``g=-G; zsh $g``; not ``LDFLAGS=-lGL; make``)."""
+    names = set(re.findall(r"(?<![\w-])(\w+)=-\w*G", bare))
+    if not names:
+        return False
+    given = {name for m in _GIVEN_OPTIONS.finditer(bare) for name in re.findall(r"\$\{?[~=^]*(\w+)", m[1])}
+    copies = re.findall(r"(?<![\w-])(\w+)=[^\s;&|]*?\$\{?(\w+)", bare)
+    while more := {one for one, other in copies if other in names} - names:  # `h=$g; zsh $h`
+        names |= more
+    return bool(names & given)
+
+
 # One place of a glob: any run of characters (None), or one character: (whether it is any but these, these).
 _GlobPlace = tuple[bool, frozenset[str]] | None
 
@@ -3965,7 +3996,7 @@ _STATE: dict[str, Any] = {
     "walk_folders": [], "walk_stack": [], "cdpath_set": False,
     "carries_oldpwd": False, "named_dirs": False, "sets_functions": False, "paren_words": set(),
     "group_words": set(), "flag_words": {},
-    "gone_words": set(), "null_glob": False, "extended_glob": False,
+    "gone_words": set(), "split_words": set(), "quoted_words": set(), "null_glob": False, "extended_glob": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
@@ -5743,6 +5774,22 @@ def _skeletons(segment: str) -> dict[str, str]:
     for one, other in zip(plain, skeleton, strict=True):
         seen.setdefault(raw_read._unquoted(one), set()).add(other)
     return {one: next(iter(others)) for one, others in seen.items() if len(others) == 1}
+
+
+def _note_quoting(segment: str, words: list[str]) -> None:
+    """Note which of ``segment``'s ``words`` hold an expansion the shell may split or glob (``$E``, for the whole
+    command), and which hold only others (``"$E"``, for this segment). A word that is both somewhere counts as the
+    first: a runner's command is judged again with each of its words quoted (``timeout 5 python3 $E``)."""
+    _STATE["quoted_words"] = set()
+    if "$" not in segment and "`" not in segment:
+        return
+    plain = re.sub(r"\$\{(\w+)[:%#/=+-][^][{}()$`'\"@]*\}", r"${\1}", segment)  # `"${E%x}"` is one word, as `"$E"` is
+    skeleton = _tokens(_redirects(_skeleton_text(plain))[0])
+    if len(skeleton) != len(words):
+        return
+    split = {word for word, one in zip(words, skeleton, strict=True) if re.search(r"[$`]", one)}
+    _STATE["split_words"] |= split
+    _STATE["quoted_words"] = set(words) - _STATE["split_words"]
 
 
 def _starts_plain(skeleton: str) -> bool:
@@ -13874,7 +13921,9 @@ def run_escape(
             group_words=set(),
             flag_words={},
             gone_words=set(),
-            null_glob=_NULL_GLOB.search(bare) is not None,
+            split_words=set(),
+            quoted_words=set(),
+            null_glob=_NULL_GLOB.search(bare) is not None or _gives_null_glob(bare),
             extended_glob=_EXTENDED_GLOB.search(bare) is not None,
             words={},
             functions={},
@@ -14466,6 +14515,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _STATE["gone_words"].update(
                 w for w, lit in zip(words, globbed, strict=True) if _globs(_EDITED.sub("$_", lit))
             )
+        _note_quoting(segment, words)
         # `case`, `esac` and `[[` count only as the keyword itself, bare in the text (`"case"` is a program's name).
         head = _raw_head(segment)
         pattern = roles.pattern[k] or roles.brace_close[k] or head == "esac"
