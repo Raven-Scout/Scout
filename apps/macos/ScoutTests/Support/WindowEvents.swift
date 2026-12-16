@@ -16,6 +16,24 @@ enum WindowEvents {
         return ((global?["AppleKeyboardUIMode"] as? Int) ?? 0) & 2 != 0
     }
 
+    /// Waits until `condition` holds, for up to `ms`, and says whether it did:
+    /// on a slow runner a fixed wait can end before the window has caught up.
+    @discardableResult
+    static func wait(upTo ms: Int = 5000, until condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(ms)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return true
+    }
+
+    /// Whether a text view of the page's own (not a field's editor) has the keys.
+    static func editorHasTheKeys(in window: NSWindow) -> Bool {
+        guard let editor = window.firstResponder as? NSTextView else { return false }
+        return editor.isEditable && !editor.isFieldEditor
+    }
+
     /// Types `text` into the window, one key event pair per character.
     static func type(_ text: String, in window: NSWindow) {
         for character in text { press((String(character), 0), in: window) }

@@ -180,6 +180,7 @@ struct BoardItemSheetKeyTests {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(300))
         return window
     }
@@ -226,25 +227,29 @@ struct BoardItemSheetKeyTests {
 
     @Test("a typed comment still counts as unsaved once the focus has left its box")
     func draftOutlivesTheFocus() async throws {
-        final class Seen { var focused = false, draft = false }
+        final class Seen { var button: CGRect?, focused = false, draft = false }
         try await KeyWindowGate.run {
             let seen = Seen()
             let composer = CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day) { _ in false }
                 .onPreferenceChange(CommentEditorFocusedKey.self) { seen.focused = $0 }
                 .onPreferenceChange(CommentDraftKey.self) { seen.draft = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composer")) } action: { frame in
+                    if seen.button == nil { seen.button = frame }
+                }
                 .frame(width: 400, height: 200, alignment: .topLeading)
+                .coordinateSpace(.named("composer"))
             let window = try await window(composer, size: CGSize(width: 400, height: 200))
             defer { window.close() }
-            // "Add comment" is the only thing in the window.
-            try await WindowEvents.clickDown(x: 30, fromTop: 4, in: window) { seen.focused }
-            try #require(seen.focused, "the comment box never took the focus")
+            // One click: a second one could land on the open editor's Cancel.
+            let button = try #require(seen.button, "Add comment never laid out")
+            WindowEvents.click(atTop: button.midY, x: button.midX, in: window)
+            try #require(try await WindowEvents.wait { seen.focused }, "the comment box never took the focus")
             #expect(!seen.draft)
+            try #require(try await WindowEvents.wait { WindowEvents.editorHasTheKeys(in: window) })
             WindowEvents.type("hello", in: window)
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(seen.draft)
+            #expect(try await WindowEvents.wait { seen.draft })
             window.makeFirstResponder(nil)
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(!seen.focused)
+            #expect(try await WindowEvents.wait { !seen.focused })
             #expect(seen.draft)
         }
     }
