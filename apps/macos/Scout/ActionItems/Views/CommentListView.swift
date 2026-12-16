@@ -19,9 +19,7 @@ struct CommentListView: View {
 
     /// Runs a write; says whether it landed.
     ///
-    /// The index is used up before anything async starts. Built with Xcode
-    /// 26.3, an `async` handler that took the index itself got 0 for it
-    /// (#1084), and Save and Delete did nothing.
+    /// It takes no arguments: `performSave` and `performDelete` say why.
     typealias Write = @MainActor () async -> Bool
     typealias Edit = @MainActor (Int, String) -> Write?
     typealias Delete = @MainActor (Int) -> Write?
@@ -309,6 +307,8 @@ struct CommentRow: View {
     }
 
     private func performSave() {
+        // `onEdit` is called here, outside the Task, on purpose: built with
+        // Xcode 26.3, an async handler given the index received 0 (#1084).
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !submitting, trimmed != comment.text,
               let index, let write = onEdit?(index, trimmed) else { return }
@@ -330,6 +330,7 @@ struct CommentRow: View {
     }
 
     private func performDelete() {
+        // Called outside the Task on purpose, like `onEdit` in `performSave`.
         guard !submitting, let index, let write = onDelete?(index) else { return }
         submitting = true
         Task { @MainActor in
