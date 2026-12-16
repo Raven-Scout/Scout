@@ -13,17 +13,20 @@ struct BoardView: View {
     let fields: ActionItemsDisplay.Fields
     /// Opens a card's details. `nil`: the cards do not open.
     var openItem: ((ActionTask) -> Void)?
+    /// A search is on: Done opens, so its matches are never folded away.
+    let isSearching: Bool
+    /// Rows built per column — the board lays cards out eagerly too, so a
+    /// column holding the whole backlog froze it the same way (see `TaskWindow`).
+    /// The page's, so it can grow one to a reopened item's row.
+    @Binding var windows: [ActionSection.Kind: TaskWindow]
 
     /// What the board leaves out, said under the columns.
-    static let listOnlyHint = "Focus, meetings, Inbox, items set aside and other sections are in the List."
+    static let listOnlyHint = "The run's notes, Focus, meetings, Inbox, items set aside, archived blocks and other sections are in the List."
     /// Width of the Done strip.
     static let stripWidth: CGFloat = 44
 
-    /// Done starts collapsed; toggled per session.
+    /// Done starts folded every time the Board is opened.
     @State private var doneCollapsed: Bool
-    /// Rows built per column — the board lays cards out eagerly too, so a
-    /// column holding the whole backlog froze it the same way (see `TaskWindow`).
-    @State private var windows: [ActionSection.Kind: TaskWindow] = [:]
 
     /// Columns already arranged by the caller. `ActionItemsView` sorts and
     /// caches them, so the board does no per-body work.
@@ -32,12 +35,16 @@ struct BoardView: View {
         density: ActionItemsDisplay.Density = .comfortable,
         fields: ActionItemsDisplay.Fields = .init(),
         doneCollapsed: Bool = true,
+        isSearching: Bool = false,
+        windows: Binding<[ActionSection.Kind: TaskWindow]>,
         openItem: ((ActionTask) -> Void)? = nil
     ) {
         self.columns = columns
         self.density = density
         self.fields = fields
         self.openItem = openItem
+        self.isSearching = isSearching
+        _windows = windows
         _doneCollapsed = State(initialValue: doneCollapsed)
     }
 
@@ -45,7 +52,7 @@ struct BoardView: View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(columns) { column in
-                    if column.kind == .done, doneCollapsed {
+                    if column.kind == .done, doneCollapsed, !isSearching {
                         doneStrip(column)
                     } else {
                         columnView(column)
@@ -87,7 +94,7 @@ struct BoardView: View {
     /// The List's section header, in a column's width.
     @ViewBuilder
     private func header(_ column: ActionBoardColumn) -> some View {
-        if column.kind == .done {
+        if column.kind == .done, !isSearching {
             Button { withMotion(.easeInOut(duration: 0.15)) { doneCollapsed = true } } label: {
                 headerLine(column, folds: true)
             }

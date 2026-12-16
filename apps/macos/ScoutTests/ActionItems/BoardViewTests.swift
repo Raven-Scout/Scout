@@ -62,7 +62,7 @@ struct BoardViewTests {
         let vault = try await PageLayoutTests.loadedVault(); defer { vault.tearDown() }
         let columns = try Self.fullBoard(in: vault)
         for doneCollapsed in [true, false] {
-            let board = BoardView(columns: columns, doneCollapsed: doneCollapsed, openItem: { _ in })
+            let board = BoardView(columns: columns, doneCollapsed: doneCollapsed, windows: .constant([:]), openItem: { _ in })
             let needed = LayoutHarness.minimumWidth(of: board, height: 4000)
             for window in LayoutSize.windowWidths {
                 let available = LayoutSize.pageWidth(window: window) - 2 * 28
@@ -92,7 +92,7 @@ struct BoardViewTests {
             LayoutHarness.snapshot(PageLayoutTests.window(.actionItems, in: vault), size: size, name: "window-board")
         }
         // Held at the top: the board is taller than the shot.
-        let open = BoardView(columns: try Self.fullBoard(in: vault), doneCollapsed: false, openItem: { _ in })
+        let open = BoardView(columns: try Self.fullBoard(in: vault), doneCollapsed: false, windows: .constant([:]), openItem: { _ in })
             .padding(28).frame(height: 900, alignment: .top).background(DS.Paper.base)
         for width in LayoutSize.windowWidths {
             LayoutHarness.snapshot(open, size: CGSize(width: LayoutSize.pageWidth(window: width), height: 900), name: "board-done-open")
@@ -106,12 +106,23 @@ struct BoardViewTests {
         func height(_ count: Int) -> CGFloat {
             let tasks = (0..<count).map { _ in F.task("Follow up with Priya") }
             let columns = ActionBoardColumn.columns(from: [F.section(.todo, tasks)])
-            return LayoutHarness.height(of: BoardView(columns: columns), width: 1000)
+            return LayoutHarness.height(of: BoardView(columns: columns, windows: .constant([:])), width: 1000)
         }
         let page = height(TaskWindow.pageSize)
         // The same cards, plus the "Show more" line under them.
         #expect(height(1000) > page)
         #expect(height(1000) < page + 60)
+    }
+
+    @Test("a search opens the Done column, so its matches are not folded away")
+    func searchOpensDone() {
+        let columns = ActionBoardColumn.columns(from: [F.section(.done, (0..<12).map { F.task("Shipped \($0)", done: true) })])
+        func height(searching: Bool, collapsed: Bool) -> CGFloat {
+            LayoutHarness.height(of: BoardView(columns: columns, doneCollapsed: collapsed, isSearching: searching,
+                                               windows: .constant([:])), width: 1000)
+        }
+        #expect(height(searching: true, collapsed: true) == height(searching: false, collapsed: false))
+        #expect(height(searching: true, collapsed: true) > height(searching: false, collapsed: true))
     }
 
     // MARK: - The page

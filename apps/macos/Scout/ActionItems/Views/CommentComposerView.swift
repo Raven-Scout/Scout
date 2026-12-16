@@ -58,6 +58,7 @@ struct CommentComposerView: View {
                     .disabled(!state.canSubmit)
             }
         }
+        .preference(key: CommentDraftKey.self, value: state.holdsText)
     }
 
     private func cancel() {
@@ -87,6 +88,11 @@ struct CommentDraftState: Equatable {
 
     var canSubmit: Bool {
         !submitting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Something typed that isn't saved yet, also while it is being sent.
+    var holdsText: Bool {
+        expanded && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Marks the draft as sending and returns the text to write, or nil when
@@ -135,6 +141,16 @@ struct CommentTextEditor: View {
 /// reads it so ⌘↵ goes to that editor's Send or Save, not to Done on the
 /// keyboard-current card: two buttons bound to one key would fire either.
 struct CommentEditorFocusedKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+/// True while a comment editor on the page holds text that isn't saved,
+/// focused or not. The Board's details panel reads it so Esc doesn't drop the
+/// text once the focus has moved elsewhere in the panel.
+struct CommentDraftKey: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()

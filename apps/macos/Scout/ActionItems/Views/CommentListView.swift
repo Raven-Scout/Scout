@@ -162,6 +162,7 @@ private struct CommentRow: View {
                     )
             }
         }
+        .preference(key: CommentDraftKey.self, value: draft != comment.text)
     }
 
     private func performSave() {

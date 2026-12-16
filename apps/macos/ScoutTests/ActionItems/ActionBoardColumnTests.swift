@@ -93,6 +93,33 @@ struct ActionBoardColumnTests {
         #expect(cols.map(\.count) == [1, 0, 0, 3])
     }
 
+    @Test("a sub-task goes where its parent goes: ticked under an open one, unmarked under a snoozed one")
+    func subtasksStayWithTheirParent() {
+        let sub = { (title: String, done: Bool) in BoardFixture.task(title, done: done, indent: 1) }
+        let cols = ActionBoardColumn.columns(from: [
+            section(.todo, [task("Open"), sub("ticked", true), sub("not yet", false)]),
+            section(.neutral, [task("Snoozed", snoozedFrom: .urgent), sub("unmarked", false)]),
+            section(.done, [task("Shipped", done: true), sub("left over", false)]),
+        ])
+        #expect(cols.map { $0.tasks.map(\.subject) } == [
+            ["Snoozed", "unmarked"], ["Open", "ticked", "not yet"], [], ["Shipped", "left over"],
+        ])
+    }
+
+    @Test("a reopened item is found by its tag, else its title, in its own column")
+    func findsAReopenedItem() throws {
+        let many = (0..<30).map { task("Row \($0)") }
+        let cols = ActionBoardColumn.columns(from: [
+            section(.todo, many + [BoardFixture.task("Ship it", tag: "IOTA")]),
+            section(.done, [task("Gone", done: true)]),
+        ])
+        let tagged = try #require(ActionBoardColumn.reopened(in: cols, subject: "x", shortPrefix: "IOTA"))
+        #expect(tagged.kind == .todo)
+        #expect(tagged.index == 30)
+        #expect(ActionBoardColumn.reopened(in: cols, subject: "Row 25", shortPrefix: nil)?.index == 25)
+        #expect(ActionBoardColumn.reopened(in: cols, subject: "Gone", shortPrefix: nil) == nil)
+    }
+
     // MARK: - The board for a day's file
 
     @Test("Focus's picks stay in their status column; items set aside are left to the List")
@@ -120,6 +147,18 @@ struct ActionBoardColumnTests {
         #expect(ActionBoardColumn.board(from: source, search: "  PLAN ").map(\.count) == [1, 0, 0, 1])
         #expect(ActionBoardColumn.board(from: source, search: "nothing like it").allSatisfy { $0.tasks.isEmpty })
         #expect(ActionBoardColumn.board(from: source, search: "  ").map(\.count) == [2, 0, 0, 1])
+    }
+
+    @Test("a search that matches a sub-task keeps its parent, and the parent's other sub-tasks")
+    func searchKeepsFamilies() {
+        let source = [section(.todo, [
+            task("Plan the launch"), BoardFixture.task("Book the room", indent: 1), BoardFixture.task("Call Sam", indent: 1),
+            task("Something else"),
+        ])]
+        for needle in ["room", "launch"] {
+            #expect(ActionBoardColumn.board(from: source, search: needle)[1].tasks.map(\.subject)
+                    == ["Plan the launch", "Book the room", "Call Sam"])
+        }
     }
 
     @Test("the profile's sort orders each column and keeps sub-tasks with their parent")

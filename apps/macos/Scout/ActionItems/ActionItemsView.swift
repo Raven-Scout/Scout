@@ -18,8 +18,10 @@ struct ActionItemsView: View {
     @State private var page = ActionItemsPage()
     /// The Board's columns for the same file, search and sort.
     @State private var columns: [ActionBoardColumn] = []
-    /// The item whose details are open over the Board.
-    @State private var openItem: OpenBoardItem?
+    /// The details panel over the Board.
+    @StateObject private var panel = BoardPanel()
+    /// How many rows each of the Board's columns builds. Reset per day.
+    @State private var boardWindows: [ActionSection.Kind: TaskWindow] = [:]
     /// Inbox and Loose ends entries the reader closed (the engine's own list).
     @State private var dismissed: Set<String> = []
     /// Whether this engine can close an Inbox or Loose ends entry at all.
@@ -115,7 +117,7 @@ struct ActionItemsView: View {
         }
         .overlay(alignment: .top) {
             if let t = toast {
-                toastView(t)
+                ActionItemsToast(text: t)
                     .padding(.top, 12)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -141,6 +143,7 @@ struct ActionItemsView: View {
         .onChange(of: displayedDate) { _, _ in
             endSelectionMode()
             windows = [:]
+            boardWindows = [:]
             folding = ListFolding()
             load()
         }
@@ -159,7 +162,7 @@ struct ActionItemsView: View {
         .onChange(of: dismissed) { _, _ in rebuild() }
         .onChange(of: displayProfile.currentView) { _, _ in
             if isSelecting { endSelectionMode() }
-            openItem = nil
+            panel.item = nil
             // An editor open in the List leaves with it.
             commentEditorFocused = false
         }
@@ -186,12 +189,13 @@ struct ActionItemsView: View {
             documentState { _ in
                 dateline
                 if ask.isSearching, columns.allSatisfy(\.tasks.isEmpty) {
-                    noMatches
+                    noBoardMatches
                 } else {
-                    BoardView(columns: columns, density: display.density, fields: display.fields) { task in
-                        if let column = columns.first(where: { $0.tasks.contains { $0.id == task.id } }) {
-                            openItem = OpenBoardItem(task: task, column: column)
-                        }
+                    BoardView(
+                        columns: columns, density: display.density, fields: display.fields,
+                        isSearching: ask.isSearching, windows: $boardWindows
+                    ) { task in
+                        panel.item = OpenBoardItem(taskID: task.id, in: wholeBoard)
                     }
                 }
             }
@@ -201,10 +205,15 @@ struct ActionItemsView: View {
         }
         .scrollIndicators(.visible)
         .environment(\.revealTaggedTask, StableAction { openTagged($0) })
-        .sheet(item: $openItem) { item in
+        .sheet(item: $panel.item) { item in
             BoardItemSheet(
                 item: item, displayedDate: displayedDate, scoutDirectory: scoutDirectory, fields: display.fields,
-                onClose: { openItem = nil }, onOp: handleBoardOp
+                isSaving: panel.isSaving, hasDraft: panel.hasDraft, notice: toast,
+                onDraft: { panel.hasDraft = $0 },
+                onUndo: { if let undoManager, undoManager.canUndo { undoManager.undo() } },
+                onRedo: { if let undoManager, undoManager.canRedo { undoManager.redo() } },
+                onClose: { panel.item = nil },
+                onOp: { op, line in try await handleBoardOp(op, lineNumber: line, from: item) }
             )
             // Another item's details start afresh; the same item's keep their draft.
             .id(item.id)
@@ -212,27 +221,45 @@ struct ActionItemsView: View {
             .environment(\.revealTaggedTask, StableAction { openTagged($0) })
             // A note opens in the Knowledge Base page, behind this panel.
             .environment(\.openKBNote, openKBNote.map { open in
-                StableAction { openItem = nil; open($0) }
+                StableAction { note in
+                    if let why = panel.staysBecause { return setToast(why) }
+                    panel.item = nil
+                    open(note)
+                }
             })
         }
     }
 
-    /// A cross-ref chip on the Board opens the tagged item's details. One the
-    /// board doesn't show gets a toast, as in the List.
-    private func openTagged(_ tag: String) {
-        if let item = OpenBoardItem(tag: tag, in: columns) {
-            openItem = item
-        } else {
-            openItem = nil
-            setToast("#\(tag) isn't on the board. It may be in the List, archived, or hidden by the search.")
-        }
+    /// The Board's columns without the search: what the panel follows its item
+    /// through, so a search never closes it.
+    private var wholeBoard: [ActionBoardColumn] {
+        guard case .loaded(let doc) = docService.state else { return [] }
+        return ActionBoardColumn.board(from: doc.sections, sort: display.sort)
     }
 
-    /// A write from the details panel: the List's own path, then the panel
-    /// closes when the write finished with the item.
-    private func handleBoardOp(_ op: WriteOp, lineNumber: Int?) async throws {
-        try await handleOp(op, lineNumber: lineNumber)
-        if OpenBoardItem.closes(after: op) { openItem = nil }
+    /// A cross-ref chip on the Board opens the tagged item's details, one the
+    /// search hides too. One the board doesn't hold gets a toast, as in the
+    /// List, and an open panel stays.
+    private func openTagged(_ tag: String) {
+        guard let item = OpenBoardItem(tag: tag, in: wholeBoard) else {
+            setToast("#\(tag) isn't on the Board. It may be in the List or archived.")
+            return
+        }
+        if let why = panel.staysBecause { return setToast(why) }
+        panel.item = item
+    }
+
+    /// A write from `item`'s details panel, on the List's own path.
+    private func handleBoardOp(_ op: WriteOp, lineNumber: Int?, from item: OpenBoardItem) async throws {
+        try await panel.perform(op, from: item.id) {
+            try await handleOp(op, lineNumber: lineNumber)
+        } settle: {
+            // The file was read again, but `onChange` may not have rebuilt yet.
+            rebuild()
+        } report: { error in
+            let problem = WriteProblem.from(error, action: "save your change to “\(item.task.plainSubject)”")
+            setToast("\(problem.title). \(problem.message)", seconds: 10)
+        }
     }
 
     // MARK: - Content
@@ -370,7 +397,7 @@ struct ActionItemsView: View {
             page = ActionItemsPage()
             columns = []
         }
-        if let open = openItem { openItem = open.followed(in: columns) }
+        if panel.item != nil { panel.follow(in: ask.isSearching ? wholeBoard : columns) }
         // "Also urgent" folds; Urgent on a day without picks does not.
         if folding.alsoUrgent != page.alsoUrgent { folding.alsoUrgent = page.alsoUrgent }
         reconcileSelection()
@@ -424,6 +451,18 @@ struct ActionItemsView: View {
             .dsFont(.body, .serif)
             .foregroundStyle(DS.Ink.p3)
             .padding(.top, 20)
+    }
+
+    /// The Board holds less than the List, so nothing here isn't nothing there.
+    private var noBoardMatches: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("No action items on the Board match “\(ask.search)”.")
+                .dsFont(.body, .serif)
+                .foregroundStyle(DS.Ink.p3)
+            Button("Look in the List") { displayProfile.currentView = .list }
+                .buttonStyle(.ds(.link, size: .small))
+        }
+        .padding(.top, 20)
     }
 
     /// The List: dateline → the run's notes → the page's sections
@@ -538,6 +577,9 @@ struct ActionItemsView: View {
         // The reparse has landed but `onChange` has not rebuilt the page yet,
         // and the task's row depends on it.
         rebuild()
+        if let target = ActionBoardColumn.reopened(in: columns, subject: subject, shortPrefix: shortPrefix) {
+            boardWindows[target.kind, default: TaskWindow()].reveal(target.index)
+        }
         guard isLoaded,
               let target = ActionItemsLayout.revealTarget(
                   in: page.sections, subject: subject, shortPrefix: shortPrefix)
@@ -750,15 +792,6 @@ struct ActionItemsView: View {
         .padding(.top, 80)
     }
 
-    private func toastView(_ text: String) -> some View {
-        Text(text)
-            .font(DS.font(.label))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
-            .shadow(radius: 4)
-    }
-
     // MARK: - Date formatting
 
     private func longDate(_ d: Date) -> String {
@@ -833,7 +866,7 @@ struct ActionItemsView: View {
         return .restoring(change) { change, direction in try await writer.restore(change, direction) }
     }
 
-    private func setToast(_ text: String) {
+    private func setToast(_ text: String, seconds: Double = 4) {
         if reduceMotion {
             toast = text
         } else {
@@ -843,7 +876,7 @@ struct ActionItemsView: View {
         // an earlier identical toast's sleeper dismiss this one early.
         toastTask?.cancel()
         toastTask = Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 if reduceMotion {

@@ -23,7 +23,8 @@ nonisolated struct ActionBoardColumn: Identifiable, Equatable, Sendable {
 
     /// The board for one day's file: its own sections, not the List's page,
     /// which moves Focus's picks and the snoozed items out of them. Items set
-    /// aside stay in the List. A search leaves only its matches.
+    /// aside stay in the List. A search leaves only its matches, each with the
+    /// rest of its family: a sub-task is nothing without the item it is under.
     static func board(
         from source: [ActionSection],
         search: String = "",
@@ -32,29 +33,36 @@ nonisolated struct ActionBoardColumn: Identifiable, Equatable, Sendable {
         let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
         var sections = source.filter { !BoardState.isParked($0) }
         if !needle.isEmpty {
-            sections = sections.map { $0.with(tasks: $0.tasks.filter { $0.matchesSearch(needle) }) }
+            sections = sections.map { section in
+                section.with(tasks: ActionItemsPage.families(section.tasks)
+                    .filter { $0.contains { $0.matchesSearch(needle) } }
+                    .flatMap { $0 })
+            }
         }
-        return columns(from: sections, sort: sort, parents: ActionItemsArrangement.parents(in: source))
+        return columns(from: sections, sort: sort)
     }
 
     /// Build columns from the sections. Tasks are bucketed by `effectiveKind`
     /// so a task snoozed forward from an urgent section still lands in Urgent,
-    /// and a finished one always lands in Done. Urgent/To Do/Watching/Done
+    /// and a finished one always lands in Done. Sub-tasks go where their
+    /// parent goes, ticked or not: a column draws a sub-task under the card
+    /// above it, so on its own it would look like another item's.
+    /// Urgent/To Do/Watching/Done
     /// always appear (even when empty) to keep the board's structure stable;
     /// Personal appears only when it has tasks. `sort` orders each column,
     /// keeping sub-tasks with their parent (see `ActionItemsArrangement.sorted`).
     static func columns(
         from sections: [ActionSection],
-        sort: ActionItemsDisplay.Sort = .fileOrder,
-        parents: [UUID: UUID] = [:]
+        sort: ActionItemsDisplay.Sort = .fileOrder
     ) -> [ActionBoardColumn] {
+        let parents = sort == .fileOrder ? [:] : ActionItemsArrangement.parents(in: sections)
         var byKind: [ActionSection.Kind: [ActionTask]] = [:]
         for section in sections {
-            for task in section.tasks {
-                let kind = task.snoozedFromKind ?? section.kind
+            for family in ActionItemsPage.families(section.tasks) {
+                let kind = family[0].snoozedFromKind ?? section.kind
                 guard order.contains(where: { $0.kind == kind }) else { continue }
-                let finished = task.done || section.kind == .done
-                byKind[finished ? .done : kind, default: []].append(task)
+                let finished = family[0].done || section.kind == .done
+                byKind[finished ? .done : kind, default: []] += family
             }
         }
 
@@ -66,6 +74,19 @@ nonisolated struct ActionBoardColumn: Identifiable, Equatable, Sendable {
                 tasks: ActionItemsArrangement.sorted(tasks, by: sort, parents: parents)
             )
         }
+    }
+
+    /// Where a reopened task lands on the board: its column and row, so the
+    /// caller can grow that column's window to the row.
+    static func reopened(
+        in columns: [ActionBoardColumn], subject: String, shortPrefix: String?
+    ) -> (kind: ActionSection.Kind, index: Int)? {
+        for column in columns where column.kind != .done {
+            if let index = ActionItemsLayout.reopenedRow(in: column.tasks, subject: subject, shortPrefix: shortPrefix) {
+                return (column.kind, index)
+            }
+        }
+        return nil
     }
 }
 
@@ -82,6 +103,18 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
     init(task: ActionTask, column: ActionBoardColumn) {
         self.task = task
         self.column = column
+    }
+
+    /// The item a card shows, in `columns`: pass the board without its search,
+    /// so the panel follows the item whatever the search is.
+    init?(taskID: UUID, in columns: [ActionBoardColumn]) {
+        for column in columns {
+            if let task = column.tasks.first(where: { $0.id == taskID }) {
+                self.init(task: task, column: column)
+                return
+            }
+        }
+        return nil
     }
 
     /// The item tagged `[#tag]`, for a reference to it.
