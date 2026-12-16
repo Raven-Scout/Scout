@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Settings > Action Items: how the page's rows are ordered and what a closed
-/// row shows, all kept in `scout-display.json` in the vault root (#52). The
-/// page has one view, so the file's view, grouping and Done-range values are
-/// read and kept but no longer offered here.
+/// Settings > Action Items: which view the page opens with, how its rows are
+/// ordered and what a closed row shows, all kept in `scout-display.json` in the
+/// vault root (#52). The file's grouping and Done-range values belonged to
+/// views that are gone: they are read and kept but not offered here.
 struct ActionItemsDisplaySection: View {
     @EnvironmentObject var service: DisplayProfileService
 
@@ -11,8 +11,21 @@ struct ActionItemsDisplaySection: View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsCard {
                 SettingsRow(
+                    title: "Default view",
+                    help: "What Action Items opens with. The List / Board switch on the page changes it until you quit."
+                ) {
+                    // A file that says "topics" opens the List, so it reads as List here.
+                    Picker("", selection: defaultView) {
+                        ForEach(ActionItemsViewMode.offeredCases) { Text($0.displayName).tag($0) }
+                    }
+                    .labelsHidden()
+                    .labelledBySettingsRow()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                SettingsRow(
                     title: "Sort",
-                    help: "The order of items in each section. Focus keeps Scout's order."
+                    help: "The order of items in each section or column. Focus keeps Scout's order."
                 ) {
                     picker(\.sort, ActionItemsDisplay.Sort.allCases) { $0.displayName }
                 }
@@ -59,6 +72,11 @@ struct ActionItemsDisplaySection: View {
         .labelledBySettingsRow()
         .pickerStyle(.menu)
         .fixedSize()
+    }
+
+    private var defaultView: Binding<ActionItemsViewMode> {
+        let stored = service.binding(\.defaultView)
+        return Binding(get: { stored.wrappedValue.offered }, set: { stored.wrappedValue = $0 })
     }
 
     private var path: String {

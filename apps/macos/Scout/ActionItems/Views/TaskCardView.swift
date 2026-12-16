@@ -23,6 +23,9 @@ struct TaskCardView: View {
     /// Called when the user collapses the card. Recently Completed uses it to
     /// turn an opened done task back into its one-line row.
     let onCollapse: (() -> Void)?
+    /// False where the opened card is all there is (the Board's details
+    /// panel): no arrow, and a click on the title does nothing.
+    let collapses: Bool
     /// Display options from the profile (#52). Defaults draw today's card.
     let density: ActionItemsDisplay.Density
     let fields: ActionItemsDisplay.Fields
@@ -43,8 +46,6 @@ struct TaskCardView: View {
     @State private var asking = false
     @Environment(\.cardClickFocus) private var clickFocus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openKBNote) private var openKBNote
-    @Environment(\.revealTaggedTask) private var revealTaggedTask
     /// Off while the engine check fails: the page's banner says so.
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     /// The List's keyboard model: which card is current, and its ⌘↵ (#50).
@@ -60,6 +61,7 @@ struct TaskCardView: View {
         selection: Binding<Set<UUID>>? = nil,
         startsExpanded: Bool? = nil,
         onCollapse: (() -> Void)? = nil,
+        collapses: Bool = true,
         density: ActionItemsDisplay.Density = .comfortable,
         fields: ActionItemsDisplay.Fields = .init(),
         state: BoardState? = nil,
@@ -73,6 +75,7 @@ struct TaskCardView: View {
         self.selection = selection
         self.onOp = onOp
         self.onCollapse = onCollapse
+        self.collapses = collapses
         self.density = density
         self.fields = fields
         self.state = state
@@ -199,7 +202,7 @@ struct TaskCardView: View {
                     .accessibilityAddTraits(isCursor ? .isSelected : [])
                 if !expanded { quickActions }
                 trailingStatus
-                chevron
+                if collapses { chevron }
             }
             // Closed, the row is two lines at most: the title, then where the
             // item stands with its links at the end of that same line.
@@ -338,6 +341,7 @@ struct TaskCardView: View {
     }
 
     private func toggle() {
+        guard collapses else { return }
         withMotion(.easeInOut(duration: 0.15)) { expanded.toggle() }
         if !expanded { onCollapse?() }
     }
@@ -372,91 +376,8 @@ struct TaskCardView: View {
     private func chipRow(_ chips: [TaskChip]) -> some View {
         HStack(spacing: 6) {
             ForEach(chips) { chip in
-                chipView(for: chip)
+                TaskChipView(chip: chip)
             }
-        }
-    }
-
-    /// Renders a chip per its targets: an in-app action when the chip has one
-    /// and this surface handles it, else static text (0 links), a button that
-    /// opens directly (1 link), or a dropdown listing each target (>1 links).
-    @ViewBuilder
-    private func chipView(for chip: TaskChip) -> some View {
-        if let inApp = inAppAction(for: chip) {
-            Button(action: inApp.action) {
-                chipBody(for: chip)
-            }
-            .buttonStyle(.plainHit)
-            .help(inApp.help)
-            // The system pointer style, not NSCursor push/pop: opening a note
-            // switches tabs under the pointer, so a hover-exit never comes.
-            .pointerStyle(.link)
-        } else {
-            linkChipView(for: chip)
-        }
-    }
-
-    private func inAppAction(for chip: TaskChip) -> (action: () -> Void, help: String)? {
-        switch chip.inApp {
-        case .note(let target)?:
-            guard let openKBNote else { return nil }
-            return ({ openKBNote(target) }, "Open \(chip.label) in the Knowledge Base")
-        case .task(let tag)?:
-            guard let revealTaggedTask else { return nil }
-            return ({ revealTaggedTask(tag) }, "Show #\(tag) in the list")
-        case nil:
-            return nil
-        }
-    }
-
-    @ViewBuilder
-    private func linkChipView(for chip: TaskChip) -> some View {
-        switch chip.links.count {
-        case 0:
-            chipBody(for: chip)
-        case 1:
-            Button {
-                NSWorkspace.shared.open(chip.links[0].url)
-            } label: {
-                chipBody(for: chip)
-            }
-            .buttonStyle(.plainHit)
-            .help(chip.links[0].url.absoluteString)
-            .keyWindowPointingHand()
-        default:
-            Menu {
-                ForEach(chip.links) { link in
-                    Button(link.label) { NSWorkspace.shared.open(link.url) }
-                }
-            } label: {
-                chipBody(for: chip)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .keyWindowPointingHand()
-        }
-    }
-
-    private func chipBody(for chip: TaskChip) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: chipGlyph(chip.glyph))
-                .font(DS.font(.micro))
-            Text(chip.label)
-        }
-        .dsTag(.mono)
-    }
-
-    private func chipGlyph(_ glyph: TaskChip.Glyph) -> String {
-        switch glyph {
-        case .github:   return "arrow.triangle.pull"
-        case .linear:   return "circle.grid.2x2"
-        case .slack:    return "bubble.left.and.bubble.right"
-        case .carry:    return "calendar"
-        case .entity:   return "doc.text"
-        case .crossRef: return "number.square"
-        case .comments: return "text.bubble"
-        case .plain:    return "tag"
         }
     }
 
@@ -777,8 +698,10 @@ struct TaskCardView: View {
             }
             .disabled(!writesEnabled)
         }
-        Divider()
-        Button(expanded ? "Collapse" : "Expand") { toggle() }
+        if collapses {
+            Divider()
+            Button(expanded ? "Collapse" : "Expand") { toggle() }
+        }
         Divider()
         Button("Copy") {
             TaskActionsView.copy(task, format: .fullContext, scoutDirectory: scoutDirectory)
@@ -877,7 +800,7 @@ struct TaskCardView: View {
         return fmt
     }()
 
-    private func dateShort(_ d: Date) -> String {
-        Self.shortDateFormatter.string(from: d)
-    }
+    private func dateShort(_ d: Date) -> String { Self.dateShort(d) }
+
+    static func dateShort(_ d: Date) -> String { shortDateFormatter.string(from: d) }
 }
