@@ -106,6 +106,21 @@ struct ActionBoardColumnTests {
         ])
     }
 
+    @Test("an open sub-task of a finished item stays in Done but isn't counted as done")
+    func openSubtasksOfFinishedItems() throws {
+        let cols = ActionBoardColumn.columns(from: [
+            section(.todo, [task("Open"), BoardFixture.task("later", indent: 1)]),
+            section(.done, [
+                task("Shipped", done: true), BoardFixture.task("left over", indent: 1),
+                BoardFixture.task("ticked", done: true, indent: 1), task("Also shipped", done: true),
+            ]),
+        ])
+        #expect(cols.map(\.count) == [0, 2, 0, 3])
+        #expect(cols.map(\.openSubtasks) == [0, 0, 0, 1])
+        #expect(BoardView.doneLabel(cols[3]) == "Done, 3, 1 sub-task still open")
+        #expect(BoardView.doneLabel(ActionBoardColumn(kind: .done, title: "Done", tasks: [])) == "Done, 0")
+    }
+
     @Test("a reopened item is found by its tag, else its title, in its own column")
     func findsAReopenedItem() throws {
         let many = (0..<30).map { task("Row \($0)") }

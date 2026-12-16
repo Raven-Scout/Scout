@@ -10,15 +10,37 @@ import Foundation
 @MainActor
 final class BoardPanel: ObservableObject {
     @Published var item: OpenBoardItem? {
-        didSet { if item?.id != oldValue?.id { hasDraft = false } }
+        didSet {
+            guard item?.id != oldValue?.id else { return }
+            isGone = false
+            hasDraft = false
+        }
     }
     /// A comment in the panel is typed but not saved.
-    @Published var hasDraft = false
-    /// Writes under way, by the panel they came from.
-    @Published private var writes: [UUID: Int] = [:]
+    @Published var hasDraft = false {
+        didSet { if oldValue, !hasDraft, isGone, !isSaving { item = nil } }
+    }
+    /// The open item left the file, or can't take its comment any more. The
+    /// panel shows it as it was, only to keep what it would lose.
+    @Published private(set) var isGone = false
+    /// The panels with a write under way, one write each, and the timer that
+    /// says it is slow.
+    @Published private var writing: [UUID: Task<Void, Never>] = [:]
+    /// Those whose write has taken longer than `slowAfter`.
+    @Published private var slow: Set<UUID> = []
+
+    /// A save normally takes under a second. After this long something is
+    /// holding it (a git hook, a signing prompt), and the panel can be closed.
+    private let slowAfter: Duration
+
+    init(slowAfter: Duration = .seconds(5)) {
+        self.slowAfter = slowAfter
+    }
 
     /// A write from the open panel is under way.
-    var isSaving: Bool { item.map { writes[$0.id] != nil } ?? false }
+    var isSaving: Bool { item.map { writing[$0.id] != nil } ?? false }
+    /// That write is taking long enough to let the reader leave.
+    var isSavingSlowly: Bool { item.map { slow.contains($0.id) } ?? false }
 
     /// Why the panel can't go to something else now, or nil when it can.
     var staysBecause: String? {
@@ -29,41 +51,77 @@ final class BoardPanel: ObservableObject {
 
     /// Follows the open item through a changed file. One that is gone closes
     /// the panel, but not over a comment that isn't saved, or a write whose
-    /// outcome the panel still has to show.
+    /// outcome the panel still has to show. An item finished elsewhere whose
+    /// card no longer has a comment box counts as gone while one is typed.
     func follow(in columns: [ActionBoardColumn]) {
         guard let open = item else { return }
-        if let next = open.followed(in: columns) {
+        if let next = open.followed(in: columns), !hasDraft || TaskCardView.canComment(next.task) {
             item = next
+            isGone = false
         } else if staysBecause == nil {
             item = nil
+        } else {
+            isGone = true
         }
     }
 
-    /// Runs a write from the panel `id`, then closes that panel when the write
-    /// finished with its item. `settle` brings the panel in line with the file
-    /// as it is after a failure. The card shows a failure itself, so `report`
-    /// gets it only when that panel is no longer open.
+    /// Runs a write from `open`'s panel, then closes that panel when the write
+    /// finished with its item. The card shows a failure itself, so `report`
+    /// gets it only when that panel is no longer open. `board` is the whole
+    /// board as the page's file has it at that moment.
+    ///
+    /// The engine finds an untagged item by part of its title, so a write for
+    /// one that left the file could land on another ("Follow up" on "Follow up
+    /// with Sam"), and the page's own check can't tell: the page has already
+    /// read the new file. So nothing is written unless `board` still holds the
+    /// row the write is for.
     func perform(
-        _ op: WriteOp, from id: UUID,
+        _ op: WriteOp, from open: OpenBoardItem,
+        board: () -> [ActionBoardColumn],
         write: @MainActor () async throws -> Void,
-        settle: () -> Void,
         report: (Error) -> Void
     ) async throws {
-        writes[id, default: 0] += 1
+        let id = open.id
+        // A second click while the first is saving: nothing to do or to say.
+        guard writing[id] == nil else { throw CancellationError() }
+        if item?.id == id, hasDraft, case .markDone = op, op.shortPrefix == nil, open.task.isTarget(of: op) {
+            throw UnsentCommentError()
+        }
         do {
+            guard let now = open.followed(in: board()), now.holdsTarget(of: op) else { throw Self.gone }
+            begin(id)
+            defer { finish(id) }
             try await write()
         } catch {
-            finished(id)
-            settle()
+            follow(in: board())
             if item?.id != id { report(error) }
             throw error
         }
-        finished(id)
-        if OpenBoardItem.closes(after: op), item?.id == id { item = nil }
+        follow(in: board())
+        if OpenBoardItem.closes(after: op), open.task.isTarget(of: op), item?.id == id, !hasDraft { item = nil }
     }
 
-    private func finished(_ id: UUID) {
-        let left = (writes[id] ?? 1) - 1
-        writes[id] = left > 0 ? left : nil
+    /// What the writer throws when the engine finds no such task, so the
+    /// reader gets the same words.
+    static let gone = ActionItemsWriterError.cliNonZeroExit(
+        exitCode: 1, stderr: "Not sent: the item is no longer in the file.", classification: .noMatch)
+
+    private func begin(_ id: UUID) {
+        writing[id] = Task { [weak self, slowAfter] in
+            try? await Task.sleep(for: slowAfter)
+            guard !Task.isCancelled else { return }
+            self?.slow.insert(id)
+        }
     }
+
+    private func finish(_ id: UUID) {
+        writing.removeValue(forKey: id)?.cancel()
+        slow.remove(id)
+    }
+}
+
+/// Done on an untagged item takes its comment box away, and a typed comment
+/// with it.
+struct UnsentCommentError: LocalizedError {
+    var errorDescription: String? { "Send or cancel your comment first, then mark this done." }
 }

@@ -160,6 +160,8 @@ struct ActionItemsView: View {
         .onChange(of: search) { _, _ in rebuild() }
         .onChange(of: display.sort) { _, _ in rebuild() }
         .onChange(of: dismissed) { _, _ in rebuild() }
+        // Another page: a write still under way has no panel to report to.
+        .onDisappear { panel.item = nil }
         .onChange(of: displayProfile.currentView) { _, _ in
             if isSelecting { endSelectionMode() }
             panel.item = nil
@@ -208,7 +210,8 @@ struct ActionItemsView: View {
         .sheet(item: $panel.item) { item in
             BoardItemSheet(
                 item: item, displayedDate: displayedDate, scoutDirectory: scoutDirectory, fields: display.fields,
-                isSaving: panel.isSaving, hasDraft: panel.hasDraft, notice: toast,
+                isSaving: panel.isSaving, isSavingSlowly: panel.isSavingSlowly, isGone: panel.isGone,
+                hasDraft: panel.hasDraft, notice: toast,
                 onDraft: { panel.hasDraft = $0 },
                 onUndo: { if let undoManager, undoManager.canUndo { undoManager.undo() } },
                 onRedo: { if let undoManager, undoManager.canRedo { undoManager.redo() } },
@@ -251,14 +254,15 @@ struct ActionItemsView: View {
 
     /// A write from `item`'s details panel, on the List's own path.
     private func handleBoardOp(_ op: WriteOp, lineNumber: Int?, from item: OpenBoardItem) async throws {
-        try await panel.perform(op, from: item.id) {
+        try await panel.perform(op, from: item, board: { wholeBoard }) {
             try await handleOp(op, lineNumber: lineNumber)
-        } settle: {
-            // The file was read again, but `onChange` may not have rebuilt yet.
-            rebuild()
         } report: { error in
+            // The window's own problem card: it is there on every page, so a
+            // save that fails after the reader went elsewhere still says so.
+            // An open panel covers it, so that one gets a toast as well.
             let problem = WriteProblem.from(error, action: "save your change to “\(item.task.plainSubject)”")
-            setToast("\(problem.title). \(problem.message)", seconds: 10)
+            vaultUndo.problem = problem
+            if panel.item != nil { setToast("\(problem.title). \(problem.message)", seconds: 10) }
         }
     }
 

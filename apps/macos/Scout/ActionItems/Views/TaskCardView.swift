@@ -762,6 +762,8 @@ struct TaskCardView: View {
             return true
         } catch let err as ActionItemsWriterError {
             await MainActor.run { inlineError = describe(err) }
+        } catch is CancellationError {
+            // Never sent (a second click while the first saves): nothing to say.
         } catch {
             await MainActor.run { inlineError = error.localizedDescription }
         }

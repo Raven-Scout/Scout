@@ -97,6 +97,17 @@ struct BoardViewTests {
         for width in LayoutSize.windowWidths {
             LayoutHarness.snapshot(open, size: CGSize(width: LayoutSize.pageWidth(window: width), height: 900), name: "board-done-open")
         }
+        // Done with open sub-tasks, folded and open.
+        let some = ActionBoardColumn.columns(from: [
+            F.section(.todo, [F.task("Draft the rollout note")]),
+            F.section(.done, [F.task("Shipped the demo", done: true), F.task("Tell Priya", indent: 1), F.task("Book the room", indent: 1)]),
+        ])
+        for folded in [true, false] {
+            LayoutHarness.snapshot(
+                BoardView(columns: some, doneCollapsed: folded, windows: .constant([:]), openItem: { _ in })
+                    .padding(28).frame(height: 400, alignment: .top).background(DS.Paper.base),
+                size: CGSize(width: 900, height: 400), name: "board-done-subtasks-\(folded ? "folded" : "open")")
+        }
     }
 
     // MARK: - A long backlog

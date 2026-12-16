@@ -121,6 +121,14 @@ struct BoardView: View {
                 .foregroundStyle(DS.Ink.p4)
                 .lineLimit(1)
                 .layoutPriority(1)
+            if column.openSubtasks > 0 {
+                Text("\(column.openSubtasks) open")
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+                    .lineLimit(1)
+                    .help(Self.openSubtasksLine(column.openSubtasks))
+                    .accessibilityLabel(Self.openSubtasksLine(column.openSubtasks))
+            }
             Spacer(minLength: 0)
             if folds {
                 Image(systemName: "chevron.right")
@@ -162,6 +170,15 @@ struct BoardView: View {
 
     // MARK: - Done, folded
 
+    static func openSubtasksLine(_ count: Int) -> String {
+        count == 1 ? "1 sub-task still open" : "\(count) sub-tasks still open"
+    }
+
+    static func doneLabel(_ column: ActionBoardColumn) -> String {
+        let done = "Done, \(column.count)"
+        return column.openSubtasks > 0 ? "\(done), \(openSubtasksLine(column.openSubtasks))" : done
+    }
+
     private func doneStrip(_ column: ActionBoardColumn) -> some View {
         Button { withMotion(.easeInOut(duration: 0.15)) { doneCollapsed = false } } label: {
             VStack(spacing: 10) {
@@ -179,6 +196,14 @@ struct BoardView: View {
                     .foregroundStyle(DS.Ink.p4)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                if column.openSubtasks > 0 {
+                    Text("\(column.openSubtasks)\nopen")
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                }
                 Image(systemName: "chevron.left")
                     .font(DS.font(.caption, weight: .medium))
                     .foregroundStyle(DS.Ink.p4)
@@ -189,8 +214,9 @@ struct BoardView: View {
         }
         .buttonStyle(.dsCard())
         .frame(width: Self.stripWidth)
-        .help("Show what is done")
-        .accessibilityLabel("Done, \(column.count)")
+        .help(column.openSubtasks > 0
+              ? "Show what is done, with \(Self.openSubtasksLine(column.openSubtasks))" : "Show what is done")
+        .accessibilityLabel(Self.doneLabel(column))
         .accessibilityValue("Collapsed")
     }
 }

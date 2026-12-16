@@ -13,6 +13,10 @@ struct BoardItemSheet: View {
     /// A write from this panel is under way. The panel stays until it returns,
     /// so the card can say how it went.
     var isSaving = false
+    /// That write is taking long (`BoardPanel.slowAfter`), so Close works again.
+    var isSavingSlowly = false
+    /// The item left the file; the panel only keeps a typed comment.
+    var isGone = false
     /// A typed comment isn't saved (`BoardPanel.hasDraft`).
     var hasDraft = false
     /// The page's toast, which this panel covers.
@@ -36,6 +40,20 @@ struct BoardItemSheet: View {
         !editing && !hasDraft && !isSaving
     }
 
+    /// The line beside Close.
+    static func status(isSaving: Bool, isSavingSlowly: Bool, isGone: Bool) -> String? {
+        if isSavingSlowly { return "Still saving. You can close this; the save goes on." }
+        if isSaving { return "Saving…" }
+        if isGone { return "This item was finished or left the file. Copy your comment to keep it." }
+        return nil
+    }
+
+    /// Whether ⌘Q is refused: only while quitting would lose a typed comment
+    /// or cut a save short. A sheet refuses it always unless told otherwise.
+    static func blocksQuit(hasDraft: Bool, isSaving: Bool, isSavingSlowly: Bool) -> Bool {
+        hasDraft || (isSaving && !isSavingSlowly)
+    }
+
     private var escCloses: Bool {
         Self.escCloses(editing: editingComment, hasDraft: hasDraft, isSaving: isSaving)
     }
@@ -48,15 +66,15 @@ struct BoardItemSheet: View {
                     .font(DS.font(.label, weight: .medium))
                     .foregroundStyle(DS.Ink.p2)
                 Spacer(minLength: 0)
-                if isSaving {
-                    Text("Saving…")
+                if let status = Self.status(isSaving: isSaving, isSavingSlowly: isSavingSlowly, isGone: isGone) {
+                    Text(status)
                         .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p3)
                 }
                 Button("Close", action: onClose)
                     .buttonStyle(.ds(.secondary, size: .small))
                     .keyboardShortcut(escCloses ? .cancelAction : nil)
-                    .disabled(isSaving)
+                    .disabled(isSaving && !isSavingSlowly)
             }
             FittedScrollView(maxHeight: Self.maxContentHeight, estimate: 260) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -72,8 +90,12 @@ struct BoardItemSheet: View {
         .padding(20)
         .frame(width: Self.width)
         .background(DS.Paper.base)
-        // In a comment box the keys are the text's own.
-        .background { PageUndoKeys(isOn: !editingComment && !isSaving, undo: onUndo, redo: onRedo) }
+        .background {
+            PanelWindow(
+                // In a comment box the keys are the text's own.
+                bindsUndo: !editingComment && !isSaving, undo: onUndo, redo: onRedo,
+                blocksQuit: Self.blocksQuit(hasDraft: hasDraft, isSaving: isSaving, isSavingSlowly: isSavingSlowly))
+        }
         .overlay(alignment: .top) {
             if let notice { ActionItemsToast(text: notice).padding(.top, 12) }
         }
@@ -87,21 +109,31 @@ struct BoardItemSheet: View {
     }
 }
 
-/// ⌘Z and ⇧⌘Z in the panel's window, for the page's changes. A view that
-/// reads the keys itself: with two hidden buttons bound to them, SwiftUI ran
-/// either one for either key, so ⌘Z could redo.
-private struct PageUndoKeys: NSViewRepresentable {
-    let isOn: Bool
+/// What the panel needs of its own window: ⌘Z and ⇧⌘Z for the page's changes,
+/// and whether ⌘Q is refused. It reads the keys itself: with two hidden
+/// buttons bound to them, SwiftUI ran either one for either key, so ⌘Z could
+/// redo.
+private struct PanelWindow: NSViewRepresentable {
+    let bindsUndo: Bool
     let undo: () -> Void
     let redo: () -> Void
+    let blocksQuit: Bool
 
     final class KeyView: NSView {
-        var isOn = false
+        var bindsUndo = false
         var undo: () -> Void = {}
         var redo: () -> Void = {}
+        var blocksQuit = true {
+            didSet { window?.preventsApplicationTerminationWhenModal = blocksQuit }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.preventsApplicationTerminationWhenModal = blocksQuit
+        }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            guard isOn, event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "z" else {
+            guard bindsUndo, event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "z" else {
                 return super.performKeyEquivalent(with: event)
             }
             switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
@@ -116,7 +148,8 @@ private struct PageUndoKeys: NSViewRepresentable {
     func makeNSView(context: Context) -> KeyView { KeyView() }
 
     func updateNSView(_ view: KeyView, context: Context) {
-        view.isOn = isOn
+        view.bindsUndo = bindsUndo
+        view.blocksQuit = blocksQuit
         view.undo = undo
         view.redo = redo
     }

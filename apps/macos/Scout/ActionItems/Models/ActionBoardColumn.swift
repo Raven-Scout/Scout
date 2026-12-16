@@ -8,7 +8,11 @@ nonisolated struct ActionBoardColumn: Identifiable, Equatable, Sendable {
     let tasks: [ActionTask]
 
     var id: String { kind.rawValue }
-    var count: Int { tasks.count }
+    /// Open sub-tasks of finished items. They stay in Done with their parent,
+    /// but they aren't done.
+    var openSubtasks: Int { kind == .done ? tasks.filter { $0.indentLevel > 0 && !$0.done }.count : 0 }
+    /// What the column's header counts.
+    var count: Int { tasks.count - openSubtasks }
 
     /// Status kinds that map onto board columns, in display order. The board is
     /// a status view, so the non-status sections (focus/meetings/digest/neutral)
@@ -155,6 +159,19 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
         return Array(column.tasks[(start + 1)...].prefix { $0.indentLevel > task.indentLevel })
     }
 
+    /// Whether the item or one of its sub-tasks is the row `op` is for, in a
+    /// state the engine would look for. A tag finds exactly its own row. A
+    /// title is matched by part of it among the open rows (the finished ones
+    /// to reopen), so a row in the other state would leave only others to hit.
+    func holdsTarget(of op: WriteOp) -> Bool {
+        ([task] + subtasks).contains { row in
+            guard row.isTarget(of: op) else { return false }
+            if row.shortPrefix != nil { return true }
+            if case .reopen = op { return row.done }
+            return !row.done
+        }
+    }
+
     /// Done and Snooze finish with the item, so the panel closes; after a
     /// comment or a reopen there is more to do here.
     static func closes(after op: WriteOp) -> Bool {
@@ -162,5 +179,13 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
         case .markDone, .snooze: true
         case .addComment, .deleteComment, .editComment, .reopen: false
         }
+    }
+}
+
+nonisolated extension ActionTask {
+    /// Whether `op`, built from a card, is for this row.
+    func isTarget(of op: WriteOp) -> Bool {
+        if let tag = op.shortPrefix { return shortPrefix == tag }
+        return shortPrefix == nil && matchableSubject == op.subject
     }
 }

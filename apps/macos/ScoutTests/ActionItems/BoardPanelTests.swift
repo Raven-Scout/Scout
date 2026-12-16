@@ -48,11 +48,14 @@ struct BoardPanelTests {
     /// The task returns whether the card was told of a failure.
     private func start(
         _ op: WriteOp, from item: OpenBoardItem, on panel: BoardPanel, write: HeldWrite,
-        settle: @escaping () -> Void = {}, report: @escaping (Error) -> Void = { _ in }
+        board: [ActionBoardColumn]? = nil, report: @escaping (Error) -> Void = { _ in }
     ) async -> Task<Bool, Never> {
+        let columns = board ?? self.columns
         let task = Task { @MainActor in
             do {
-                try await panel.perform(op, from: item.id, write: { try await write.run() }, settle: settle, report: report)
+                // The file as it was before the write, then as it is after.
+                try await panel.perform(op, from: item, board: { write.started ? columns : self.columns },
+                                        write: { try await write.run() }, report: report)
                 return false
             } catch {
                 return true
@@ -117,7 +120,7 @@ struct BoardPanelTests {
             var reported = 0
             let left = gone ? [] : columns
             let running = await start(done, from: a, on: panel, write: write,
-                                      settle: { panel.follow(in: left) }, report: { _ in reported += 1 })
+                                      board: left, report: { _ in reported += 1 })
             // The page reads the file again while the write is still out.
             panel.follow(in: left)
             #expect(panel.item?.id == a.id, "the panel waits for the outcome")
@@ -136,10 +139,169 @@ struct BoardPanelTests {
         panel.follow(in: [])
         #expect(panel.item?.task.subject == "Reply to Priya")
         #expect(panel.staysBecause != nil)
+        #expect(panel.isGone)
         panel.hasDraft = false
-        #expect(panel.staysBecause == nil)
-        panel.follow(in: [])
+        #expect(panel.item == nil, "nothing left to keep it open for")
+    }
+
+    /// An untagged item with a typed comment, beside one whose title holds
+    /// the first one's: the engine would match "Follow up" to it.
+    private func followUps() throws -> (panel: BoardPanel, open: OpenBoardItem, other: ActionTask) {
+        let item = F.task("Follow up"), other = F.task("Follow up with Sam")
+        let panel = BoardPanel()
+        let open = try #require(OpenBoardItem(
+            taskID: item.id, in: ActionBoardColumn.columns(from: [F.section(.todo, [item, other])])))
+        panel.item = open
+        panel.hasDraft = true
+        return (panel, open, other)
+    }
+
+    @Test("an untagged item that left the file, or was finished in it, is never written to: the engine would take its namesake")
+    func vanishedItemIsNeverWritten() async throws {
+        let ops: [WriteOp] = [
+            .addComment(subject: "Follow up", shortPrefix: nil, text: "t", author: "alex"),
+            .markDone(subject: "Follow up", shortPrefix: nil),
+            .snooze(subject: "Follow up", shortPrefix: nil, until: SmokeFixtures.day, fromKind: "todo"),
+            .editComment(subject: "Follow up", shortPrefix: nil, selector: .index(1), newText: "u"),
+        ]
+        for finished in [false, true] {
+            for op in ops {
+                let (panel, open, other) = try followUps()
+                let runner = RecordingRunner()
+                let writer = ActionItemsWriter(
+                    scoutctl: URL(fileURLWithPath: "/usr/local/bin/scoutctl"),
+                    actionItemsDirectory: URL(fileURLWithPath: "/tmp/Scout/action-items"),
+                    scoutDirectory: URL(fileURLWithPath: "/tmp/Scout"), runner: runner, gitService: nil)
+                let left = ActionBoardColumn.columns(from: [
+                    F.section(.todo, [other]), F.section(.done, finished ? [F.task("Follow up", done: true)] : []),
+                ])
+                panel.follow(in: left)
+                #expect(panel.isGone)
+                await #expect(throws: (any Error).self) {
+                    try await panel.perform(op, from: open, board: { left }, write: {
+                        _ = try await writer.submit(op, displayedDate: SmokeFixtures.day)
+                    }, report: { _ in })
+                }
+                #expect(await runner.calls.isEmpty, "\(op.verb) reached the engine")
+                #expect(panel.item?.id == open.id)
+                #expect(panel.hasDraft, "the comment is still there to copy")
+            }
+        }
+    }
+
+    @Test("a write whose item left the file before the panel heard of it is refused in the engine's own words, and reported")
+    func vanishedUnderTheClick() async throws {
+        let (panel, open, other) = try followUps()
+        panel.hasDraft = false
+        var written = false
+        var reported: [WriteProblem] = []
+        await #expect(throws: ActionItemsWriterError.self) {
+            try await panel.perform(
+                .markDone(subject: "Follow up", shortPrefix: nil), from: open,
+                board: { ActionBoardColumn.columns(from: [F.section(.todo, [other])]) },
+                write: { written = true }, report: { reported.append(.from($0, action: "save")) })
+        }
+        #expect(!written)
         #expect(panel.item == nil)
+        #expect(reported.map(\.kind) == [.notFound])
+    }
+
+    @Test("a tagged item is written to wherever it went, and a finished item can be reopened")
+    func writesThatStillHaveTheirRow() async throws {
+        let tagged = F.task("Reply to Priya", done: true, tag: "IOTA"), plain = F.task("Follow up", done: true)
+        let board = ActionBoardColumn.columns(from: [F.section(.done, [tagged, plain])])
+        for op in [comment, .reopen(subject: "Follow up", shortPrefix: nil)] {
+            let panel = BoardPanel()
+            let open = try #require(OpenBoardItem(taskID: op.shortPrefix == nil ? plain.id : tagged.id, in: board))
+            panel.item = open
+            var written = false
+            try await panel.perform(op, from: open, board: { board }, write: { written = true }, report: { _ in })
+            #expect(written)
+        }
+    }
+
+    @Test("an item that leaves the file during its own write closes the panel once the write lands")
+    func vanishedDuringAWrite() async throws {
+        let panel = BoardPanel(), write = HeldWrite()
+        let open = try item(first)
+        panel.item = open
+        let running = await start(comment, from: open, on: panel, write: write, board: [])
+        panel.follow(in: [])
+        #expect(panel.item != nil, "the panel waits for the outcome")
+        write.finish()
+        #expect(await running.value == false)
+        #expect(panel.item == nil)
+    }
+
+    @Test("Done and Snooze leave the panel open over an unsaved comment; Done on an untagged item waits for it")
+    func finishingKeepsADraft() async throws {
+        let snooze = WriteOp.snooze(subject: "Reply to Priya", shortPrefix: "IOTA", until: SmokeFixtures.day, fromKind: nil)
+        for op in [done, snooze] {
+            let panel = BoardPanel()
+            let open = try item(first)
+            panel.item = open
+            panel.hasDraft = true
+            try await panel.perform(op, from: open, board: { columns }, write: {}, report: { _ in })
+            #expect(panel.item?.id == open.id)
+            #expect(panel.hasDraft)
+        }
+        // Its comment box goes with Done, so the comment comes first.
+        let (panel, open, _) = try followUps()
+        var written = false
+        await #expect(throws: UnsentCommentError.self) {
+            try await panel.perform(.markDone(subject: "Follow up", shortPrefix: nil), from: open,
+                                    board: { [open.column] }, write: { written = true }, report: { _ in })
+        }
+        #expect(!written)
+        #expect(panel.item?.id == open.id)
+    }
+
+    @Test("a second write while the first is under way is dropped without a word")
+    func doubleClick() async throws {
+        let panel = BoardPanel(), write = HeldWrite()
+        let open = try item(first)
+        panel.item = open
+        let running = await start(done, from: open, on: panel, write: write)
+        var second = 0
+        await #expect(throws: CancellationError.self) {
+            try await panel.perform(done, from: open, board: { columns }, write: { second += 1 }, report: { _ in second += 1 })
+        }
+        #expect(second == 0)
+        #expect(panel.isSaving, "the first one still is")
+        write.finish()
+        #expect(await running.value == false)
+        #expect(panel.item == nil)
+    }
+
+    @Test("a write that hangs lets the panel close after a while, and one that returns does not count as slow")
+    func slowWrite() async throws {
+        let panel = BoardPanel(slowAfter: .milliseconds(100)), write = HeldWrite()
+        let open = try item(first)
+        panel.item = open
+        let running = await start(comment, from: open, on: panel, write: write)
+        #expect(try await WindowEvents.wait { panel.isSavingSlowly })
+        #expect(panel.isSaving)
+        write.finish()
+        _ = await running.value
+        #expect(!panel.isSavingSlowly)
+
+        let quick = BoardPanel(slowAfter: .milliseconds(100))
+        quick.item = open
+        try await quick.perform(comment, from: open, board: { columns }, write: {}, report: { _ in })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!quick.isSavingSlowly)
+    }
+
+    @Test("Done on a sub-task leaves its parent's panel open")
+    func subtaskDoneKeepsThePanel() async throws {
+        let parent = F.task("Plan the launch"), sub = F.task("Book the room", indent: 1)
+        let board = ActionBoardColumn.columns(from: [F.section(.todo, [parent, sub])])
+        let panel = BoardPanel()
+        let open = try #require(OpenBoardItem(taskID: parent.id, in: board))
+        panel.item = open
+        try await panel.perform(.markDone(subject: "Book the room", shortPrefix: nil), from: open,
+                                board: { board }, write: {}, report: { _ in })
+        #expect(panel.item?.id == open.id)
     }
 
     @Test("another item's panel starts without a draft")
@@ -165,8 +327,9 @@ struct BoardPanelTests {
 }
 
 /// Real key events into one in-process window; nothing reaches other apps.
+/// The time limit counts the wait for `KeyWindowGate`, which a full run shares.
 @MainActor
-@Suite("Keys in the Board's details panel", .serialized, .timeLimit(.minutes(1)))
+@Suite("Keys in the Board's details panel", .serialized, .timeLimit(.minutes(5)))
 struct BoardItemSheetKeyTests {
     private typealias F = BoardFixture
 
@@ -217,6 +380,45 @@ struct BoardItemSheetKeyTests {
                 #expect(redone == (isSaving ? 0 : 1), "draft \(hasDraft), saving \(isSaving)")
             }
         }
+    }
+
+    private struct Page: View {
+        let sheet: BoardItemSheet
+        var body: some View { Color.clear.sheet(isPresented: .constant(true)) { sheet } }
+    }
+
+    @Test("the panel refuses ⌘Q only over a typed comment or a save that isn't slow")
+    func quitting() async throws {
+        let task = F.task("Reply to Priya", tag: "IOTA")
+        let item = OpenBoardItem(task: task, column: try #require(
+            ActionBoardColumn.columns(from: [F.section(.urgent, [task])]).first))
+        // What a sheet does unless told otherwise: the reason for all this.
+        #expect(NSWindow().preventsApplicationTerminationWhenModal)
+        try await KeyWindowGate.run {
+            for (hasDraft, isSaving, slow) in [(false, false, false), (true, false, false), (false, true, false), (false, true, true)] {
+                let sheet = BoardItemSheet(
+                    item: item, displayedDate: SmokeFixtures.day, scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
+                    fields: .init(), isSaving: isSaving, isSavingSlowly: slow, hasDraft: hasDraft, onClose: {}, onOp: { _, _ in })
+                let window = try await window(Page(sheet: sheet), size: CGSize(width: 800, height: 700))
+                defer { window.attachedSheet.map(window.endSheet); window.close() }
+                #expect(try await WindowEvents.wait { window.attachedSheet != nil })
+                let attached = try #require(window.attachedSheet)
+                let blocks = hasDraft || (isSaving && !slow)
+                #expect(try await WindowEvents.wait { attached.preventsApplicationTerminationWhenModal == blocks },
+                        "draft \(hasDraft), saving \(isSaving), slow \(slow)")
+            }
+        }
+    }
+
+    @Test("the line beside Close says what the panel is waiting for")
+    func statusLine() {
+        func line(_ saving: Bool, _ slow: Bool, _ gone: Bool) -> String {
+            BoardItemSheet.status(isSaving: saving, isSavingSlowly: slow, isGone: gone) ?? ""
+        }
+        #expect(line(false, false, false).isEmpty)
+        #expect(line(true, false, false) == "Saving…")
+        #expect(line(true, true, false).contains("You can close this"))
+        #expect(line(false, false, true).contains("left the file"))
     }
 
     @Test("while a comment is being typed, Esc does not close the panel")
