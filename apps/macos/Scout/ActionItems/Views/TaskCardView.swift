@@ -670,15 +670,14 @@ struct TaskCardView: View {
             TaskContextNoteSection(tag: task.shortPrefix, scoutDirectory: scoutDirectory)
                 .id(task.shortPrefix)
 
-            if !task.comments.isEmpty {
-                // Editing and deleting reach the task the same way adding does,
-                // so they follow the same rule.
-                CommentListView(
-                    comments: task.comments,
-                    onEdit: editCommentHandler,
-                    onDelete: deleteCommentHandler
-                )
-            }
+            // Editing and deleting reach the task the same way adding does, so
+            // they follow the same rule. Built for a task without comments
+            // too: an open editor outlives the last one (it shows nothing else).
+            CommentListView(
+                comments: task.comments,
+                onEdit: editCommentHandler,
+                onDelete: deleteCommentHandler
+            )
 
             if !task.deepLinks.isEmpty {
                 // The header's ref chips are these links' Tab stops while they show.

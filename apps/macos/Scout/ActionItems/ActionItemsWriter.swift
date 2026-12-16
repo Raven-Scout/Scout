@@ -5,8 +5,10 @@ enum CommentSelector: Sendable, Equatable {
     /// 1-based index as `scoutctl --index` counts: user-authored sub-bullets
     /// and the `/scout-plan` markers (the `snoozed-until` marker is filtered).
     /// A card builds it with `ActionTask.commentSelector(at:)`, which has
-    /// none for a comment the engine can't reach.
-    case index(Int)
+    /// none for a comment the engine can't reach. `shown` is the comment
+    /// the user acted on: the write is refused when another one is at that
+    /// index by now.
+    case index(Int, shown: TaskComment? = nil)
     /// Case-insensitive substring of the comment body.
     case text(String)
 }
@@ -115,6 +117,15 @@ enum WriteOp: Sendable {
         }
     }
 
+    /// The comment an edit or delete was meant for, when its selector is a
+    /// place that another comment can move into.
+    var shownComment: TaskComment? {
+        switch self {
+        case .deleteComment(_, _, .index(_, let shown)), .editComment(_, _, .index(_, let shown), _): return shown
+        default: return nil
+        }
+    }
+
     var shortPrefix: String? {
         switch self {
         case .addComment(_, let p, _, _),
@@ -186,8 +197,8 @@ enum WriteOp: Sendable {
 
     private static func selectorArguments(_ s: CommentSelector) -> [String] {
         switch s {
-        case .index(let n):   return ["--index", String(n)]
-        case .text(let body): return ["--text", body]
+        case .index(let n, _): return ["--index", String(n)]
+        case .text(let body):  return ["--text", body]
         }
     }
 }
@@ -196,9 +207,9 @@ enum ActionItemsWriterError: Error, Equatable {
     enum Classification: Equatable { case noMatch, ambiguous, environment, other }
     case cliNonZeroExit(exitCode: Int32, stderr: String, classification: Classification)
     case processFailed(Error)
-    /// A task with no `[#TAG]` is found by its text, so a day file that
-    /// changed since the list was shown could hand the write a different
-    /// line. Refused instead (C10).
+    /// A task with no `[#TAG]` is found by its text, and a comment by its
+    /// place, so a day file that changed since the list was shown could hand
+    /// the write a different line. Refused instead (C10).
     case stale(file: String)
 
     static func == (lhs: ActionItemsWriterError, rhs: ActionItemsWriterError) -> Bool {
@@ -269,7 +280,8 @@ actor ActionItemsWriter {
     /// `shownDigest` is the SHA-256 of the day file the list was parsed from.
     /// An op without a `[#TAG]` is refused with `.stale` when the file no
     /// longer hashes to it; a tagged op is resolved by scoutctl on the current
-    /// bytes, so it needs no such check.
+    /// bytes, so it needs no such check. A comment edit or delete, tagged or
+    /// not, is refused too when its comment is no longer at its index.
     @discardableResult
     func submit(_ op: WriteOp, displayedDate: Date, shownDigest: Data? = nil) async throws -> WriteResult {
         let previous = tail
@@ -323,6 +335,14 @@ actor ActionItemsWriter {
         if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest {
             throw ActionItemsWriterError.stale(file: dailyFile.lastPathComponent)
         }
+        if let shown = op.shownComment, let data = before?.data {
+            let (tag, subject) = (op.shortPrefix, op.subject)
+            // Off the main actor: it parses the day.
+            let moved = await Task.detached(priority: .userInitiated) {
+                Self.hasMoved(shown, tag: tag, subject: subject, in: data, of: dailyFile)
+            }.value
+            if moved { throw ActionItemsWriterError.stale(file: dailyFile.lastPathComponent) }
+        }
 
         let result: ProcessResult
         do {
@@ -358,6 +378,21 @@ actor ActionItemsWriter {
         try? await gitService?.commitPaths([rel], message: "action-items: \(op.verb) \(slug)")
 
         return WriteResult(stderr: stderr, change: change, undoUnavailable: unavailable)
+    }
+
+    /// Whether the task is in the file but `shown`, its `engineIndex`
+    /// included, isn't one of its comments any more. A task or file that
+    /// can't be read is left to scoutctl to report.
+    nonisolated private static func hasMoved(
+        _ shown: TaskComment, tag: String?, subject: String, in data: Data, of file: URL
+    ) -> Bool {
+        guard let text = String(data: data, encoding: .utf8),
+              let day = try? ActionItemsParser.parse(text: text, sourceURL: file, sourceBytes: data.count)
+        else { return false }
+        let tasks = day.sections.flatMap(ActionItemsPage.allTasks).filter {
+            tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag
+        }
+        return !tasks.isEmpty && !tasks.contains { $0.comments.contains(shown) }
     }
 
     /// The byte-undoable change for `op`, or why there is none. (nil, nil)

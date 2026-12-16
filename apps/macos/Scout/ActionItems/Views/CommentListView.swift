@@ -18,6 +18,44 @@ struct CommentListView: View {
     /// receives the 1-based index of the comment.
     var onDelete: ((Int) async -> Void)? = nil
 
+    /// Rows whose editor is open, as their comments read when it opened.
+    @State private var editing: [Row] = []
+
+    /// One row, known by what its comment says. Not by its place: a run that
+    /// adds or removes a comment above would leave an open editor, or the
+    /// delete question, on the comment that moved into that place.
+    struct Row: Identifiable, Equatable {
+        struct ID: Hashable {
+            /// The comment without its `engineIndex`, which is a place.
+            let content: TaskComment
+            /// Tells comments that read the same apart: 1 for the first.
+            let copy: Int
+        }
+
+        let id: ID
+        let comment: TaskComment
+        /// 1-based place among the comments shown. Nil when there is nothing
+        /// to write to: the comment is gone from the file or reads
+        /// differently now, or `scoutctl` can't reach it.
+        let index: Int?
+    }
+
+    /// A row per comment, then one for each open editor whose comment is no
+    /// longer there, so what was typed stays on screen.
+    static func rows(for comments: [TaskComment], editing: [Row] = []) -> [Row] {
+        var copies: [TaskComment: Int] = [:]
+        let rows = comments.enumerated().map { offset, comment in
+            let content = TaskComment(author: comment.author, timestamp: comment.timestamp, text: comment.text)
+            let copy = copies[content, default: 0] + 1
+            copies[content] = copy
+            return Row(id: .init(content: content, copy: copy), comment: comment,
+                       index: comment.engineIndex == nil ? nil : offset + 1)
+        }
+        let shown = Set(rows.map(\.id))
+        return rows + editing.filter { !shown.contains($0.id) }
+            .map { Row(id: $0.id, comment: $0.comment, index: nil) }
+    }
+
     /// Edit and delete show only for a comment `scoutctl` can reach by
     /// `--index`. For any other form (an inline `//==<< … >>==//` note, a
     /// quote line, a comment after a blank line) the index would be a guess,
@@ -27,16 +65,21 @@ struct CommentListView: View {
     }
 
     var body: some View {
-        if comments.isEmpty {
+        let rows = Self.rows(for: comments, editing: editing)
+        if rows.isEmpty {
             EmptyView()
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(comments.enumerated()), id: \.offset) { index, c in
+                ForEach(rows) { row in
                     CommentRow(
-                        index: index + 1,
-                        comment: c,
+                        index: row.index,
+                        comment: row.comment,
                         onEdit: onEdit,
-                        onDelete: onDelete
+                        onDelete: onDelete,
+                        onEditing: { open in
+                            editing.removeAll { $0.id == row.id }
+                            if open { editing.append(row) }
+                        }
                     )
                 }
             }
@@ -52,10 +95,13 @@ struct CommentListView: View {
 }
 
 private struct CommentRow: View {
-    let index: Int
+    /// See `CommentListView.Row.index`.
+    let index: Int?
     let comment: TaskComment
     let onEdit: ((Int, String) async -> Bool)?
     let onDelete: ((Int) async -> Void)?
+    /// The editor opened or closed.
+    let onEditing: (Bool) -> Void
 
     @State private var hovering = false
     @State private var editing = false
@@ -100,6 +146,7 @@ private struct CommentRow: View {
             }
         }
         .onKeyWindowHover { hovering = $0 }
+        .onChange(of: editing) { _, open in onEditing(open) }
         .alert("Delete this comment?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) { performDelete() }
             Button("Cancel", role: .cancel) {}
@@ -144,6 +191,12 @@ private struct CommentRow: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 6) {
             CommentTextEditor(text: $draft, focus: $editorFocused, minHeight: 28)
+            if index == nil && !submitting {
+                Text("This comment changed in the file, so your edit can't be saved. Copy your text to keep it.")
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Status.err)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 4) {
                 Spacer()
                 EditorialActionButton("Cancel") {
@@ -156,17 +209,20 @@ private struct CommentRow: View {
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { performSave() }
                     .disabled(
-                        submitting ||
+                        submitting || index == nil ||
                         draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         draft == comment.text
                     )
+                    // A new button when the comment's place changes: ⌘↵ keeps
+                    // running the action it was bound with, for the old place.
+                    .id([index, comment.engineIndex])
             }
         }
     }
 
     private func performSave() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !submitting, trimmed != comment.text, let onEdit else { return }
+        guard !trimmed.isEmpty, !submitting, trimmed != comment.text, let index, let onEdit else { return }
         submitting = true
         Task { @MainActor in
             // A failed write keeps the editor open with the text intact.
@@ -179,7 +235,7 @@ private struct CommentRow: View {
     }
 
     private func performDelete() {
-        guard !submitting, let onDelete else { return }
+        guard !submitting, let index, let onDelete else { return }
         submitting = true
         Task { @MainActor in
             await onDelete(index)

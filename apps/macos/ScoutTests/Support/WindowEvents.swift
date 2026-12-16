@@ -21,6 +21,16 @@ enum WindowEvents {
         for character in text { press((String(character), 0), in: window) }
     }
 
+    /// ⌘↵, the key equivalent of a comment editor's Save. Says whether an
+    /// enabled button took it.
+    static func commit(in window: NSWindow) -> Bool {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36) else { return false }
+        return window.performKeyEquivalent(with: event)
+    }
+
     static func press(_ key: (String, UInt16), in window: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(
