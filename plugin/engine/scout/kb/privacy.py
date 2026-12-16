@@ -120,7 +120,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -1257,16 +1257,24 @@ def facts_from_frontmatter(fm: Mapping[str, Any]) -> NoteFacts:
         promoted=promoted,
         delegate_scope=_parse_delegate_scope(fm["delegate_scope"]) if "delegate_scope" in fm else None,
         delegate_author=author,
-        accepted=_accepted(fm),
+        accepted=_accepted(fm, promoted),
     )
 
 
-def _accepted(fm: Mapping[str, Any]) -> bool:
-    """A real ``accepted_at`` (a non-blank string or a date) or a non-blank ``promoted_from`` string."""
-    at, promoted_from = fm.get("accepted_at"), fm.get("promoted_from")
-    if isinstance(promoted_from, str) and promoted_from.strip():
+def _accepted(fm: Mapping[str, Any], promoted: bool) -> bool:
+    """A promoted note, or an ``accepted_at`` that is a YAML date or timestamp, or a string that is an ISO 8601
+    date or timestamp (``Z`` or an offset allowed, surrounding spaces ignored). Placeholders, booleans, numbers
+    and lists are not an acceptance."""
+    at = fm.get("accepted_at")
+    if promoted or isinstance(at, date):
         return True
-    return isinstance(at, date) or (isinstance(at, str) and bool(at.strip()))
+    if not isinstance(at, str):
+        return False
+    try:
+        datetime.fromisoformat(at.strip())
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_delegate_scope(value: Any) -> tuple[str, ...]:

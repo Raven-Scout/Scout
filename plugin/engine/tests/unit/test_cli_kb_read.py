@@ -535,6 +535,76 @@ def test_an_accepted_agent_note_is_seen_by_a_run_with_or_without_a_stored_entry(
     assert _AGENT_NOTE in kb(own_vault, "files", reader="autonomous").output
 
 
+_NAMED_AGENT_NOTE = "name: Agent Thing\ntype: person\nsource: delegate:agnes\n"
+
+
+def _graph_store(vault: Path) -> kb_read.IndexStore:
+    root = vault.resolve()
+    return kb_read.IndexStore(root, kb_read.load_policy(root))
+
+
+def _graph_entities(vault: Path, reader: str = "autonomous") -> set[str]:
+    own = vault / "knowledge-base" / "ontology" / "schema.yaml"
+    store = _graph_store(vault)
+    graph = KnowledgeGraph(
+        str(own if own.is_file() else kb_read.ENGINE_SCHEMA),
+        str(vault / "knowledge-base"),
+        reader=reader,
+        vault=vault,
+        store=store,
+    ).load()
+    store.flush()
+    return set(graph.entities)
+
+
+def _plant_promoted(vault: Path) -> None:
+    index = vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    entry = data["files"][_AGENT_NOTE]
+    entry["facts"].update(delegate_source=False, promoted=True, accepted=True)
+    entry["key"] = kb_read._stat_key((vault / _AGENT_NOTE).stat())
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _warm_agent_note(vault: Path) -> None:
+    _agent_note(vault, _NAMED_AGENT_NOTE)
+    _settle(vault)
+    assert "Agent Thing" not in _graph_entities(vault)
+    assert (
+        _AGENT_NOTE
+        in json.loads((vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8"))["files"]
+    )
+
+
+def test_the_graph_never_makes_an_unaccepted_agent_note_an_entity_from_the_stored_index(own_vault: Path) -> None:
+    _warm_agent_note(own_vault)
+    _plant_promoted(own_vault)
+    clear_frontmatter_cache()
+    assert "Agent Thing" not in _graph_entities(own_vault)
+
+
+def test_a_policy_change_does_not_relabel_a_stored_agent_note(own_vault: Path) -> None:
+    _warm_agent_note(own_vault)
+    _plant_promoted(own_vault)
+    config = own_vault / "scout-config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + "  visibility_defaults:\n    - {glob: 'knowledge-base/**', visibility: private}\n",
+        encoding="utf-8",
+    )
+    assert _AGENT_NOTE not in _graph_store(own_vault).files
+
+
+def test_storing_an_agent_note_reads_its_facts_from_the_note(own_vault: Path) -> None:
+    _warm_agent_note(own_vault)
+    _plant_promoted(own_vault)
+    store = _graph_store(own_vault)
+    path = own_vault / _AGENT_NOTE
+    store.put(_AGENT_NOTE, tuple(kb_read._stat_key(path.stat())), path, None, None)
+    stored = store.files[_AGENT_NOTE]["facts"]
+    assert stored["accepted"] is False and stored["promoted"] is False and stored["delegate_source"] is True
+
+
 def test_an_index_from_an_older_classifier_is_not_trusted_for_an_agent_note(own_vault: Path) -> None:
     _agent_note(own_vault, "source: delegate:agnes\n")
     _settle(own_vault)
