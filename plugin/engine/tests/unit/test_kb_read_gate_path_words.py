@@ -291,9 +291,8 @@ ALLOWED = [
     "PATH=tmp:$PATH; for f in a b; do echo $f; done",
     "PATH=tmp:$PATH /bin/ls",
     "PATH=tmp:$PATH; f() { echo hi; }; f",
-    # the table, pointed at a system program or only cleared
+    # the table only cleared (a name bound even to a system program is refused: test_kb_read_gate_hash_bindings)
     "hash -r; ls",
-    "hash c=/bin/cat; c docs/a.md",
     "rehash; ls",
     # emulate with code that does nothing a run may not
     "emulate sh -c 'echo hi'",
@@ -301,7 +300,6 @@ ALLOWED = [
     "(( PATH == 1 )) && ls",
     "env -P /usr/bin /bin/ls docs",
     "env -P /bin ls docs",
-    "hash -p /bin/cat -- c; c docs/a.md",
     # round 3 of #879: the twins of its findings
     "echo PATH = x; ls",
     "x=abc; echo ${x:1}; ls",

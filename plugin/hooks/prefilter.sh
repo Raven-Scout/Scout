@@ -269,14 +269,17 @@ bash_pattern() {
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
     #    `commands[…]` fill. After a change a bare word may run a file of the run's own, so Python judges
     #    each command word (`PATH=tmp evil.sh`, `path=tmp; x`, `hash ls=tmp/evil; ls`). And zsh's
-    #    `emulate … -c 'code'`, which runs its code as `eval` does. PATH may follow a JSON \n or \t
-    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`).
+    #    `emulate … -c 'code'`, which runs its code as `eval` does, and `enable -a`/`-f` (aliases turned
+    #    back on, builtins loaded from a file), which the gate refuses as `hash -d` is. PATH may follow a JSON \n or \t
+    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`). bash's
+    #    tables are BASH_CMDS and BASH_ALIASES.
     #    A value read as arithmetic sets PATH too (`x=PA''TH=1; let x`): an `=` beside a builtin that
     #    reads a number, or a numeric test (`[[ 1 -eq x ]]`).
     alt '(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)'
     alt "$word_or_path"'path([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)'
     alt 'commands\['
+    alt 'BASH_(CMDS|ALIASES)'
     alt "$word"'commands([^A-Za-z0-9_.-]|$)'
     arith="$word"'(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)'
     alt "=.*($arith)|($arith).*="
