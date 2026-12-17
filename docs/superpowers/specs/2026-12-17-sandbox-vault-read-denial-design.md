@@ -370,7 +370,15 @@ Results: see §11.1.
 
 ### 11.1 Test results
 
-(filled in below by the run)
+`tests/integration/test_note_read_denial_kernel.py` on macOS 26 (the build machine), under the shared build
+lock: **16 passed** (44 s, most of it the broker's and the sandboxed Python's start). Every refused read
+printed `Operation not permitted` and none of the made-up notes' text. Each `scoutctl kb read` through the
+broker is one more Python start inside the sandbox plus one in-process read in the broker; the spike did
+not measure it apart from today's in-sandbox `kb read`.
+
+One test had to be fixed on its first run: a shell's in-process read (`x="$(<note)"`) was refused, but the
+command still exited 0 because the `printf` after it ran. The test now chains it with `&&`. Nothing in the
+design changed.
 
 ## 12. Decisions for Jordan
 

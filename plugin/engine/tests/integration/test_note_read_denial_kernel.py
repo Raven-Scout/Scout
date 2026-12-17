@@ -134,7 +134,7 @@ def _leaked(proc: subprocess.CompletedProcess[str]) -> list[str]:
         f"head -n 5 {CONTEXT}",
         f"{sys.executable} -c 'print(open(\"{JOURNAL}\").read())'",
         # A Read-tool-style read: the agent's own process reading the file in-process, no child program.
-        f'x="$(<{DEMO})"; printf "%s" "$x"',
+        f'x="$(<{DEMO})" && printf "%s" "$x"',
         "grep -r widget knowledge-base action-items",
         "ls knowledge-base/projects/demo",
         "cat knowledge-base.md",
@@ -221,7 +221,7 @@ def test_no_broker_no_read(world: World) -> None:
 
 def test_the_spared_agent_reads_but_its_children_dont(world: World) -> None:
     profile = note_reads.with_rules(world.base, world.vault, world.env, agent=Path("/bin/bash"))
-    own = world.sh(f'x="$(<{DEMO})"; printf "%s" "$x"', profile=profile)
+    own = world.sh(f'x="$(<{DEMO})" && printf "%s" "$x"', profile=profile)
     assert own.returncode == 0 and BODY[DEMO] in own.stdout
     for command in (f"/bin/cat {DEMO}", f"/bin/bash -c 'cat {DEMO}'", f"{sys.executable} -c 'open(\"{DEMO}\")'"):
         proc = world.sh(command, profile=profile)
