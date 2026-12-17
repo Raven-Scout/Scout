@@ -734,6 +734,13 @@ def test_the_grep_tool_prints_none_of_it(gated: Path, path: str) -> None:
         ("cd .scout-cache/relate && cat full-0000000000000000.rl", ""),
         ("cat full-0000000000000000.rl", ".scout-cache/relate"),
         ("cat *", ".scout-cache/relate"),
+        ("cd .scout-cache && cd relate && cat full-0000000000000000.rl", ""),
+        ("cd .scout-cache && cd relate && strings full-0000000000000000.rl", ""),
+        ("cd .scout-cache && cd Relate && head -c 9999 full-0000000000000000.rl", ""),
+        ("cd .scout-cache; pushd relate; cat full-0000000000000000.rl", ""),
+        ("cd relate; cat full-0000000000000000.rl", ".scout-cache"),
+        ("cd relate && cat full-0000000000000000.rl", ".scout-cache"),
+        ("cat relate/full-0000000000000000.rl", ".scout-cache/relate/.."),
         ("grep -ra quokka .scout-cache", ""),
         ("rg -a quokka .scout-cache/relate", ""),
         ("cp -r .scout-cache/relate OUT", ""),
@@ -744,6 +751,8 @@ def test_the_grep_tool_prints_none_of_it(gated: Path, path: str) -> None:
 )
 def test_a_run_cannot_read_the_owners_graph_snapshot(gated: Path, tmp_path: Path, command: str, cwd: str) -> None:
     assert uv.PHRASE in (gated / SNAPSHOT).read_text()
+    if "Relate" in command and not (gated / ".scout-cache/Relate").exists():
+        pytest.skip("a case-sensitive disk: there is no such folder")
     command = command.replace("OUT", str(tmp_path / "out"))
     _denied(bash(gated, command, cwd=gated / cwd))
     assert '"deny"' in through_the_shell(gated, "Bash", {"command": command}, "Grep|Glob|Bash", gated / cwd)
@@ -839,9 +848,28 @@ def test_a_run_gets_no_patch_while_the_folder_is_not_hidden(gated: Path) -> None
         assert "--stat" in _denied(bash(gated, command))
     for command in ("git show --stat HEAD", "git log --oneline -3", "git status", "git diff HEAD~1 -- docs"):
         assert bash(gated, command) is None, command
-    uv.accept(gated)
+    agent_git.ensure_hidden(gated)
+    for command in ("git show HEAD", "git diff HEAD~1"):
+        assert bash(gated, command) is None, command
+
+
+def test_a_rejected_note_stays_out_of_a_run_s_patches(gated: Path) -> None:
+    """The owner deleted the note: the commit that brought it in, and the one that removed it, still hold its text."""
+    (gated / NOTE).unlink()
     (gated / BROKEN).unlink()
-    assert bash(gated, "git show HEAD~1") is None  # no note left that the owner hasn't accepted
+    commit_files(gated, "rejected", NOTE, BROKEN)
+    for empty in (FOLDER, "knowledge-base/from-agents"):
+        (gated / empty).rmdir()
+    assert uv.PHRASE in git(gated, "show", "HEAD") and not agent_git.is_hidden(gated)
+    for command in ("git show HEAD", "git show HEAD~1", "git diff HEAD~2 HEAD", "git show"):
+        assert "--stat" in _denied(bash(gated, command)), command
+        assert bash(gated, command, env=uv.owner_env(gated)) is None
+    for command in ("git show --stat HEAD~1", "git log --oneline", "git diff HEAD~2 HEAD -- docs"):
+        assert bash(gated, command) is None, command
+    agent_git.ensure_hidden(gated)
+    assert uv.PHRASE not in git(gated, "show", "HEAD")
+    for command in ("git show HEAD", "git show HEAD~1", "git diff HEAD~2 HEAD"):
+        assert bash(gated, command) is None, command
 
 
 def test_a_second_line_that_undoes_it_is_noticed(unaccepted_vault: Path) -> None:

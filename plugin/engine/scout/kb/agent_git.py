@@ -9,7 +9,7 @@ things keep its text back:
   (:func:`hide_before_replay`). It holds for the owner's git too: ``git diff --text`` shows the notes.
 - **The read gate** (:mod:`scout.hooks.kb_read_gate`): what the attribute doesn't cover. A blob named by its id prints
   whatever the attributes say (:func:`prints_unaccepted`), and a repository without the line hides nothing
-  (:func:`is_hidden`).
+  (:func:`is_hidden`), not even a note the owner deleted (:func:`in_history`).
 """
 
 from __future__ import annotations
@@ -46,6 +46,18 @@ def is_hidden(vault: Path) -> bool:
     common, place = repo
     answer = git_read.git_out(common, ["check-attr", "diff", "--", f"{place}{FOLDER}note.md"])
     return answer is not None and answer.endswith(": diff: unset")
+
+
+def in_history(vault: Path) -> bool:
+    """Whether any commit touched the folder, under any letter case: its notes, rejected ones included, are in the
+    repository's history. True when git can't say."""
+    repo = _repo(vault)
+    if repo is None:
+        return False
+    common, place = repo
+    folder = f":(top,icase){place}{FOLDER.rstrip('/')}"
+    answer = git_read.git_out(common, ["rev-list", "-1", "--all", "--", folder])
+    return answer is None or bool(answer)
 
 
 def ensure_hidden(vault: Path) -> None:

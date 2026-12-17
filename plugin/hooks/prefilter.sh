@@ -296,6 +296,7 @@ case_pattern() {
     # -- The note graph snapshots: the owner's holds the text of notes a run may not read.
     alt 'scout-cache[^;&|]*(relate|[*?[])'
     alt '(^|[^a-z])relate/'
+    alt '(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)'
     # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
     #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
     alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
@@ -775,7 +776,8 @@ kb-read-gate)
     *[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/[Cc][Oo][Nn][Tt][Ee][Xx][Tt]*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]'"'*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/*) ;;
-    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]/[Rr][Ee][Ll][Aa][Tt][Ee]'"'*) ;; # the note graph snapshots
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]'"'*) ;; # the cache, which holds the note graph snapshots
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]/*) ;;
     *) bash_needs_python || verdict 0 ;;
     esac
     printf '%s' "$p" | "$@" && verdict 0

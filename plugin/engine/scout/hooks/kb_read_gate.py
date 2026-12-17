@@ -1486,7 +1486,7 @@ def _decide_bash(
     def git_read(read: GitRead, where: str) -> str | None:
         """A git call's reads (:func:`_git_reads_kb`), from the folder ``where`` it runs in."""
         found = _git_reads_kb(read, where, vault, env, resolve, text_of, names_vault)
-        if agents and _git_prints_unaccepted(read, found, vault, reader, text_of):
+        if _git_prints_unaccepted(read, found, vault, reader, text_of, agents=agents):
             return hook_paths.UNACCEPTED_GIT
         if found == "outside":
             return f"{GIT_FORM} (git {read.sub} outside the vault's repository)"
@@ -1705,22 +1705,31 @@ def _reads_unaccepted(vault: Path, target: Path, reader: str, *, below: bool = F
 
 
 def _git_prints_unaccepted(
-    read: GitRead, found: str | None, vault: Path, reader: str, text_of: Callable[[str], str | None]
+    read: GitRead,
+    found: str | None,
+    vault: Path,
+    reader: str,
+    text_of: Callable[[str], str | None],
+    *,
+    agents: bool,
 ) -> bool:
     """Whether a git call :func:`_git_reads_kb` judged ``found`` may print an agent's note ``reader`` can't see: it
     names the note's blob, or it prints whole commits where git isn't told to hide the folder
-    (:mod:`scout.kb.agent_git`)."""
+    (:mod:`scout.kb.agent_git`). ``agents``: the vault has the folder; without it only history can hold such a note."""
     from scout.kb import agent_git
 
-    if not read.reads or read.strict:
+    if not read.reads or read.strict or reader == "owner":
         return False  # `log -S` prints no file's text
+    if not agents and not agent_git.in_history(vault):
+        return False
     words = [text for word in [*read.maybe_paths, *read.objects] if (text := text_of(word)) is not None]
     if agent_git.prints_unaccepted(vault, words, reader):
         return True
     by_message = any(word.startswith(":/") for word in read.pathspecs)  # `git show :/text`: a commit, not a path
     if not (by_message or found in ("whole", "unresolved")) or agent_git.is_hidden(vault):
         return False
-    return any(path.casefold().startswith(agent_git.FOLDER) for path in unaccepted_paths(vault, reader))
+    on_disk = any(path.casefold().startswith(agent_git.FOLDER) for path in unaccepted_paths(vault, reader))
+    return on_disk or agent_git.in_history(vault)
 
 
 def _git_reads_kb(

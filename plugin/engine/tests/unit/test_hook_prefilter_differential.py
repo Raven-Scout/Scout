@@ -138,6 +138,7 @@ CASE_RULES = (
     r"(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items",
     r"scout-cache[^;&|]*(relate|[*?[])",  # the note graph snapshots: the owner's holds notes a run may not read
     r"(^|[^a-z])relate/",
+    r"(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)",
     _W + r"(cd|chdir|pushd|popd)( |\\[nt])+[-+]",  # the directory stack and $OLDPWD: `cd -`, `pushd +1`
     _W + r"scoutctl kb .*(xargs|while |mapfile|readarray)",
     r"(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb ",
