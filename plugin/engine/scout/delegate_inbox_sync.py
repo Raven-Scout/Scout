@@ -163,7 +163,9 @@ def agnes_lease(vault: Path, what: str = "inbox-sync", *, host: Host | None = No
         return
     agnes: Host = host or AgnesHost(state.agnes_url, load_token(vault))
     run_id = f"{what}-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
-    lease, notes = repo_lease.acquire_for_run(vault, agnes, run_id=run_id, what=what, pid=os.getpid(), wait_s=0)
+    lease, notes = repo_lease.acquire_for_run(
+        vault, agnes, run_id=run_id, what=what, pid=os.getpid(), wait_s=0, owner=repo_lease.STEP_OWNER
+    )
 
     def renew() -> None:
         repo_lease.renew(vault, agnes, run_id)

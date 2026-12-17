@@ -108,6 +108,28 @@ def test_a_crash_after_the_replay_adds_nothing_twice(pulling: SimpleNamespace, m
     assert git(pulling.vault, "log", "--format=%s").splitlines().count(SUBJECT) == 1
 
 
+def test_a_sync_during_the_replay_is_refused_and_the_pull_completes(
+    pulling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    real = rs.replay_commits
+    refused: list[str | None] = []
+
+    def replay_commits(*a: Any, **k: Any) -> None:
+        if not refused:
+            refused.append(None)
+            try:
+                rs.sync(pulling.vault, pulling.host)
+            except rs.RepoSyncError as e:
+                refused[0] = e.code
+        real(*a, **k)
+
+    monkeypatch.setattr(rs, "replay_commits", replay_commits)
+    result = pull(pulling.vault, pulling.host)
+    assert refused == ["repository_lease_held"] and len(result.pulled) == 1 and result.waiting == 0
+    assert pulling.host.lease is None and (pulling.vault / NAME("a")).exists()
+
+
 def test_a_full_sync_after_a_pull_keeps_the_note_and_uploads_local_work(pulling: SimpleNamespace) -> None:
     _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
     pull(pulling.vault, pulling.host)
