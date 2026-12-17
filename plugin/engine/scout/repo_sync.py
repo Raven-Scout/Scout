@@ -1678,6 +1678,43 @@ def replay_one(
     return new
 
 
+def replay_commits(
+    vault: Path,
+    rules: LocalOnlyRules,
+    state: LinkState,
+    revs: Sequence[str],
+    result: Result,
+    progress: Callable[[str], None] | None = None,
+) -> None:
+    """Bring mirror commits ``revs``, the first on ``state.last_mirror``, home in order, saving the state after each.
+
+    A commit a replay or a landed push already holds is recorded, not replayed again (:func:`_holds_replay`,
+    :func:`_holds_push`); the rest go through :func:`replay_one`, into ``result.replayed``.
+    """
+    parent = state.last_mirror
+    unrecorded = _unrecorded_replays(vault, state)
+    noted = load_pending_pushes(vault)
+    for rev in revs:
+        if rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev):
+            state.pairs.append({"laptop": unrecorded[rev], "mirror": rev, "kind": RECOVERED_KIND})
+            result.replay_skipped.extend(_outside_sync_only(vault, rules, parent, rev))
+        elif rev in noted and _holds_push(vault, rules, noted[rev], parent, rev):
+            state.pairs.append({"laptop": noted[rev], "mirror": rev, "kind": RECOVERED_PUSH_KIND})
+            result.replay_skipped.extend(
+                skip
+                for skip in _outside_sync_only(vault, rules, parent, rev)
+                if _blob_at(vault, noted[rev], skip["path"]) != _blob_at(vault, rev, skip["path"])
+            )
+        elif (new := replay_one(vault, rules, parent, rev, result.replay_skipped)) is not None:
+            result.replayed.append(new)
+            state.pairs.append({"laptop": new, "mirror": rev, "kind": "replay"})
+            if progress:
+                progress(f"replayed {rev[:12]} from Agnes as {new[:12]}")
+        state.last_mirror = rev
+        parent = rev
+        save_state(vault, state)
+
+
 # ----- sync ------------------------------------------------------------------------------------------
 
 
@@ -1762,29 +1799,8 @@ def _sync_under_lease(
                 "again with --replace-remote",
             )
         revs = git(vault, "rev-list", "--reverse", "--first-parent", f"{state.last_mirror}..{remote}").stdout.split()
-        parent = state.last_mirror
-        unrecorded = _unrecorded_replays(vault, state)
-        noted = load_pending_pushes(vault)
-        agent_git.hide_before_replay(vault, parent, remote)
-        for rev in revs:
-            if rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev):
-                state.pairs.append({"laptop": unrecorded[rev], "mirror": rev, "kind": RECOVERED_KIND})
-                result.replay_skipped.extend(_outside_sync_only(vault, rules, parent, rev))
-            elif rev in noted and _holds_push(vault, rules, noted[rev], parent, rev):
-                state.pairs.append({"laptop": noted[rev], "mirror": rev, "kind": RECOVERED_PUSH_KIND})
-                result.replay_skipped.extend(
-                    skip
-                    for skip in _outside_sync_only(vault, rules, parent, rev)
-                    if _blob_at(vault, noted[rev], skip["path"]) != _blob_at(vault, rev, skip["path"])
-                )
-            elif (new := replay_one(vault, rules, parent, rev, result.replay_skipped)) is not None:
-                result.replayed.append(new)
-                state.pairs.append({"laptop": new, "mirror": rev, "kind": "replay"})
-                if progress:
-                    progress(f"replayed {rev[:12]} from Agnes as {new[:12]}")
-            state.last_mirror = rev
-            parent = rev
-            save_state(vault, state)
+        agent_git.hide_before_replay(vault, state.last_mirror, remote)
+        replay_commits(vault, rules, state, revs, result, progress)
     if status.pending_server_commits > 0:
         result.notes.append(
             f"Agnes reported {count(status.pending_server_commits, 'commit')} on top of the last push, so this sync "

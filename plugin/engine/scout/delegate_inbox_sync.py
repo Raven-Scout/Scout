@@ -50,7 +50,7 @@ from typing import Any
 
 from scout import delegate_apply as da
 from scout import delegate_inbox as di
-from scout.repo_sync import RepoSyncError, git, headless_gate
+from scout.repo_sync import Host, RepoSyncError, git, headless_gate
 
 APPLY_BUDGET_S = 60.0  # seconds the apply phase may start new work in
 SYNC_INTERVAL = dt.timedelta(minutes=15)  # the tick starts a sync at most this often
@@ -143,11 +143,12 @@ Lease = Callable[[Path], AbstractContextManager[HeldLease]]
 
 
 @contextmanager
-def agnes_lease(vault: Path) -> Iterator[HeldLease]:
+def agnes_lease(vault: Path, what: str = "inbox-sync", *, host: Host | None = None) -> Iterator[HeldLease]:
     """Hold the Agnes Repository Writer Lease for the commit-and-apply phase, when the vault is linked.
 
-    Raises ``repository_lease_held`` or another :class:`RepoSyncError` (``lease_unavailable``) when it can't. The
-    lease is renewed once, between the ledger commit and apply. The phase starts no new work after
+    ``what`` names the holder (its run id starts with it) and ``host`` is the Agnes to ask (by default the one the
+    link names). Raises ``repository_lease_held`` or another :class:`RepoSyncError` (``lease_unavailable``) when it
+    can't. The lease is renewed once, between the ledger commit and apply. The phase starts no new work after
     :data:`APPLY_BUDGET_S`, so it ends at most one commit's timeout (``retitle.COMMIT_TIMEOUT_S``, 5 minutes)
     past that; a TTL shorter than that could expire under a hung commit, which writes nothing to Agnes (this
     phase never pushes). On the way out the lease file here is forgotten first, then Agnes is asked to release
@@ -160,19 +161,19 @@ def agnes_lease(vault: Path) -> Iterator[HeldLease]:
     if state is None:
         yield HeldLease()
         return
-    host = AgnesHost(state.agnes_url, load_token(vault))
-    run_id = f"inbox-sync-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
-    lease, notes = repo_lease.acquire_for_run(vault, host, run_id=run_id, what="inbox-sync", pid=os.getpid(), wait_s=0)
+    agnes: Host = host or AgnesHost(state.agnes_url, load_token(vault))
+    run_id = f"{what}-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
+    lease, notes = repo_lease.acquire_for_run(vault, agnes, run_id=run_id, what=what, pid=os.getpid(), wait_s=0)
 
     def renew() -> None:
-        repo_lease.renew(vault, host, run_id)
+        repo_lease.renew(vault, agnes, run_id)
 
     try:
         yield HeldLease(notes=notes, renew=renew)
     finally:
         repo_lease.forget(vault, lease.token)
         try:
-            host.lease_release(lease.token)
+            agnes.lease_release(lease.token)
         except RepoSyncError:  # Agnes ends it at its TTL
             pass
 
