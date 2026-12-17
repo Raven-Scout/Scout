@@ -67,7 +67,7 @@ ENV_SOCKET = "SCOUT_RUN_BROKER"
 SOCKET_NAME = "b.sock"
 QUEUE_DIR = Path(".scout-state") / "broker-queue"
 FAILED_DIR = "failed"
-VERBS = ("commit", "telegram", "experiment", "experiment-status", "engine_push", "engine_clone")
+VERBS = ("commit", "telegram", "experiment", "experiment-status", "engine_push", "engine_clone", "kb_read")
 # Verbs `serve` answers in a worker thread, one at a time per run: a clone may take engine_clone.CLONE_TIMEOUT_S and
 # a push engine_push.PUSH_TIMEOUT_S per git call, and the run's commits and Telegram sends mustn't queue behind them.
 ENGINE_VERBS = ("engine_push", "engine_clone")
@@ -84,6 +84,10 @@ CLIENT_MARKER = ENV_SOCKET
 MAX_REQUEST_BYTES = 1 << 20
 MAX_REPLY_BYTES = 128 << 10  # what a client reads at most: two outputs of MAX_OUTPUT_CHARS, 4 bytes a character
 MAX_OUTPUT_CHARS = 12_000  # each of stderr and stdout in a reply, the tail kept
+# PROTOTYPE (spec 2026-12-17): a kb_read reply carries the whole note, so it isn't cut to MAX_OUTPUT_CHARS; the
+# client reads up to this much. A note over it is refused by the broker (exit 2), never cut.
+MAX_KB_REPLY_BYTES = 8 << 20
+KB_READ_TIMEOUT_S = 60.0
 CONNECT_TIMEOUT_S = 5.0
 COMMIT_TIMEOUT_S = 300.0
 TELEGRAM_TIMEOUT_S = 120.0
@@ -178,13 +182,15 @@ class Reply:
     # status line says `[final]`; anything else, an unknown or older broker's reply included, `[transient]`
     # (:func:`_emit_collect`). The socket carries it when true.
     final: bool = False
+    whole: bool = False  # PROTOTYPE: a kb_read reply, sent uncut (MAX_KB_REPLY_BYTES)
 
     def to_dict(self) -> dict[str, Any]:
+        cut = (lambda t: t) if self.whole else _tail
         d: dict[str, Any] = {
             "v": PROTOCOL,
             "exit": self.exit,
-            "stderr": _tail(self.stderr),
-            "stdout": _tail(self.stdout),
+            "stderr": cut(self.stderr),
+            "stdout": cut(self.stdout),
         }
         if self.ran:
             d["ran"] = True
@@ -1267,7 +1273,50 @@ class Broker:
             return self.engine_push(req)
         if verb == "engine_clone":
             return self.engine_clone(req)
+        if verb == "kb_read":
+            return self.kb_read(req)
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
+
+    def kb_read(self, req: Mapping[str, Any]) -> Reply:
+        """PROTOTYPE (spec 2026-12-17): ``scoutctl kb read`` for a run whose sandbox denies note reads.
+
+        The broker reads outside the sandbox, as ``scoutctl kb read`` would: the reader is the broker's own (the
+        run's ``SCOUT_READER``/``SCOUT_MODE``, set by the wrapper), which the request's ``reader`` may only narrow;
+        the vault is the broker's; the note's privacy label heads the text; the call is audited like any kb call.
+        """
+        import typer
+
+        from scout.kb.read import UsageError, audit, cmd_read
+        from scout.kb.reader import resolve_reader
+
+        path, lines, reader, as_json = req.get("path"), req.get("lines"), req.get("reader"), req.get("json") is True
+        if not isinstance(path, str) or not path or len(path) > MAX_PATH_CHARS or _control(path):
+            return Reply(EXIT_REFUSED, "kb read refused: bad path\n", kind=REFUSED)
+        if lines is not None and (not isinstance(lines, str) or len(lines) > 64 or _control(lines)):
+            return Reply(EXIT_REFUSED, "kb read refused: bad --lines\n", kind=REFUSED)
+        if reader is not None and (not isinstance(reader, str) or len(reader) > 256 or _control(reader)):
+            return Reply(EXIT_REFUSED, "kb read refused: bad --reader\n", kind=REFUSED)
+        args = ["read", path, *(["--lines", lines] if lines is not None else [])]
+        try:
+            who = resolve_reader(reader, self.env)
+        except typer.BadParameter as e:
+            audit(self.vault, resolve_reader(None, self.env), "read", args, _no_output())
+            return Reply(EXIT_REFUSED, f"error: {e}\n", kind=REFUSED)
+        try:
+            out = cmd_read(self.vault, who, path, lines)
+        except UsageError as e:
+            audit(self.vault, who, "read", args, _no_output())
+            return Reply(EXIT_REFUSED, f"error: {e}\n")
+        audit(self.vault, who, "read", args, out)
+        if as_json:
+            text = json.dumps(out.data, indent=2, default=str) + "\n"
+        elif out.raw is not None:
+            text = out.raw
+        else:
+            text = "".join(line + "\n" for line in out.lines)
+        if len(text.encode()) > MAX_KB_REPLY_BYTES - (64 << 10):
+            return Reply(EXIT_REFUSED, "kb read refused: the note is too big to pass through the broker\n")
+        return Reply(out.code, "", text, whole=True)
 
     def experiment_status(self, req: Mapping[str, Any]) -> Reply:
         """Where a detached run stands (:func:`experiment_status`). Read-only but for the one sweep of a supervisor
@@ -1714,7 +1763,13 @@ def _reply(conn: socket.socket, req: Any, reply: Reply) -> None:
 # -- the client ----------------------------------------------------------------------------------------------------
 
 
-def call(sock_path: str, req: Mapping[str, Any], *, timeout: float) -> Reply:
+def _no_output() -> Any:
+    from scout.kb.read import Output
+
+    return Output(data=None)
+
+
+def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = MAX_REPLY_BYTES) -> Reply:
     """Send ``req``, return the broker's reply. :class:`Unreachable` when there is no answer."""
     if not sock_path:
         raise Unreachable("no broker")
@@ -1728,7 +1783,7 @@ def call(sock_path: str, req: Mapping[str, Any], *, timeout: float) -> Reply:
         s.settimeout(timeout)
         try:
             s.sendall((json.dumps(req) + "\n").encode())
-            line = _read_line(s, MAX_REPLY_BYTES)
+            line = _read_line(s, cap)
         except (OSError, ValueError) as e:
             raise Unreachable(str(e)) from None
     finally:
@@ -1783,6 +1838,33 @@ def client_commit(message: str, paths: Sequence[str], env: Mapping[str, str] | N
         file=sys.stderr,
     )
     return EXIT_QUEUED
+
+
+def client_kb_read(
+    path: str, lines: str | None, reader: str | None, as_json: bool, env: Mapping[str, str] | None = None
+) -> int:
+    """PROTOTYPE: in-session ``scoutctl kb read`` in a run whose sandbox denies note reads: the broker reads it.
+
+    Never queued and never read here instead: with no broker to answer, the read fails (exit 1)."""
+    env = os.environ if env is None else env
+    req = {"v": PROTOCOL, "verb": "kb_read", "path": path, "lines": lines, "reader": reader, "json": as_json}
+    try:
+        reply = call(env.get(ENV_SOCKET, ""), req, timeout=KB_READ_TIMEOUT_S, cap=MAX_KB_REPLY_BYTES)
+    except Unreachable as e:
+        print(f"kb read: this run's broker didn't answer ({e}); the note can't be read in this run", file=sys.stderr)
+        return 1
+    if reply.stdout:
+        sys.stdout.write(reply.stdout)
+        sys.stdout.flush()
+    if reply.stderr:
+        sys.stderr.write(reply.stderr if reply.stderr.endswith("\n") else reply.stderr + "\n")
+    return reply.exit
+
+
+def kb_via_broker(env: Mapping[str, str] | None = None) -> bool:
+    """PROTOTYPE: whether this ``scoutctl kb`` call is a sandboxed run's, with a broker to ask."""
+    env = os.environ if env is None else env
+    return bool(env.get(ENV_SOCKET)) and _sandboxed()
 
 
 def client_telegram(fields: Mapping[str, Any], env: Mapping[str, str] | None = None) -> int:
