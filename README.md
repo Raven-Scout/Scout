@@ -4,11 +4,13 @@
 
 # Scout
 
-**Start every day knowing what actually needs you.**
+**A cited, permissioned knowledge graph your agents can query.**
 
-An open-source background agent for [Claude Code](https://docs.claude.com/claude-code). Scout reads your work tools on a schedule,
-cross-checks them, and leaves you a short, sourced list of what needs you, plus a knowledge base of plain Markdown you own.
-In the **Lab**, it also keeps a few research threads going for weeks: you pick what it studies and steer it with a comment.
+Scout is an open-source knowledge layer above your agents' memory. On a schedule, it reads your work tools with your own
+[Claude Code](https://docs.claude.com/claude-code) sign-in, cross-checks them, and keeps a knowledge base of plain Markdown
+you own, where every note cites its sources and carries a privacy label. Your agents and chats search it and follow its
+links to the sources behind each note, through a CLI or an MCP server you host, each seeing only its own view.
+Each morning you also get a short, sourced list of what needs you, and in the **Lab**, Scout keeps a few research threads going for weeks.
 
 [![Latest release](https://img.shields.io/github/v/release/Raven-Scout/Scout?label=release&color=2f6f4f)](https://github.com/Raven-Scout/Scout/releases/latest)
 [![plugin-test](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml/badge.svg?branch=main)](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml)
@@ -18,6 +20,7 @@ In the **Lab**, it also keeps a few research threads going for weeks: you pick w
 [**Download for Mac**](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg) ·
 [Website](https://raven-scout.github.io/Scout/) ·
 [Quick start](#quick-start) ·
+[Query it from your agents](#one-vault-across-your-agents-and-devices) ·
 [The Lab](#the-lab-research-you-steer) ·
 [How it works](#how-it-works) ·
 [Docs](#documentation) ·
@@ -47,8 +50,8 @@ instructions, with every such change listed in the app for you to check or undo.
 
 > [!TIP]
 > **Preview: one vault, across your agents and devices.** Claude Duet, an always-on agent on the web and your phone, now
-> reads your Scout vault and proposes changes to it over MCP, with its own privacy view. It works on the maintainer's
-> setup and isn't in a release yet. [See how it works](#one-vault-across-your-agents-and-devices).
+> reads your Scout vault and proposes changes to it over MCP, with its own privacy view. The server is in releases since
+> v0.18.28; you host it yourself. [See how it works](#one-vault-across-your-agents-and-devices).
 
 ## The Lab: research you steer
 
@@ -258,12 +261,9 @@ versioned JSON and stable exit codes. `scoutctl mcp serve` offers the same verbs
 yourself, added to Claude as a custom connector, with one token per agent. There's still no Scout server: you host it.
 
 > [!IMPORTANT]
-> **Status: working, not released.** This runs today on the maintainer's own vault, with Duet reading through a server
-> on their Mac. The query CLI ([#845](https://github.com/Raven-Scout/Scout/pull/845)) and the MCP server
-> ([#853](https://github.com/Raven-Scout/Scout/pull/853)) are merged into main; browsing and proposals
-> ([#884](https://github.com/Raven-Scout/Scout/pull/884)) and a fix for slow calls
-> ([#885](https://github.com/Raven-Scout/Scout/pull/885)) are in review. No release includes it yet, and the setup
-> guide lands with those last two pull requests.
+> **Status: released, self-hosted.** The query CLI and the MCP server are in releases since v0.18.28. Set them up with
+> [docs/query-cli.md](docs/query-cli.md) and [docs/mcp-server.md](docs/mcp-server.md). There is no hosted Scout yet:
+> you run the server yourself, somewhere your agents can reach.
 
 ## How it works
 
