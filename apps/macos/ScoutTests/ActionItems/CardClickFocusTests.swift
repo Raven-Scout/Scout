@@ -10,9 +10,9 @@ private final class SelectedTextView: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { role }
 }
 
-/// A click on an Action Items card takes the list's keys unless the click
+/// A click on an Action Items row takes the list's keys unless the click
 /// itself left them with text (UI audit T4; review of #767).
-@Suite("A click on a card and the keys")
+@Suite("A click on a row and the keys")
 @MainActor
 struct CardClickFocusTests {
     private typealias Holder = ActionItemsKeyboardContext.KeyHolder
@@ -124,7 +124,7 @@ struct CardClickFocusTests {
         #expect(!takes(Holder(responder: nil), Holder(responder: nil), claimed: true))
     }
 
-    @Test("CardClickFocus decides in the card's tap: a focus set a turn later is dropped out of the sidebar")
+    @Test("CardClickFocus decides in the row's tap: a focus set a turn later is dropped out of the sidebar")
     func decidesInTheTap() {
         let id = UUID()
         let focus = CardClickFocus()
@@ -133,10 +133,10 @@ struct CardClickFocusTests {
         // No claim: the list has the keys before the tap returns.
         focus.mouseDown(in: nil, at: .zero)
         focus.clicked(id, setCursor: { cursor = $0 }, focusList: { listFocused = true })
-        #expect(cursor == id, "the card isn't current at once")
+        #expect(cursor == id, "the row isn't current at once")
         #expect(listFocused, "the list didn't get the keys in the tap")
 
-        // Add comment's action ran first: the editor's control has the keys.
+        // A claimer's action ran first (a comment's Edit, a row's agent prompt): its field has the keys.
         listFocused = false
         focus.mouseDown(in: nil, at: .zero)
         focus.claimKeys()

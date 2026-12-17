@@ -64,6 +64,7 @@ from typing import Any
 from scout import paths, safe_write
 from scout.action_items import stale
 from scout.action_items.budget import ActionItemsSettings, count_open, sub_bullet_groups
+from scout.action_items.context_notes import creation_spaces
 from scout.action_items.past_due import History, body_of, parse_due
 from scout.errors import ActionItemError
 
@@ -591,7 +592,9 @@ def _dedent(moved: list[str]) -> list[str]:
     return [ln[indent:] if ln.strip() else "" for ln in moved]
 
 
-def note_with_moved(existing: str | None, *, tag: str, title: str, day: str, moved: list[str]) -> str | None:
+def note_with_moved(
+    existing: str | None, *, tag: str, title: str, day: str, moved: list[str], space: str | None = None
+) -> str | None:
     """A context note with ``moved`` appended under a dated heading (a new note when
     ``existing`` is None), or None when the note already holds every moved line."""
     body = _dedent(moved)
@@ -605,6 +608,7 @@ def note_with_moved(existing: str | None, *, tag: str, title: str, day: str, mov
             "---",
             f"tag: {tag}",
             f"title: {json.dumps(title, ensure_ascii=False)}",
+            *([f"space: {space}"] if space is not None else []),
             f"created: {day}",
             f"updated: {day}",
             "---",
@@ -704,9 +708,10 @@ class _Writes:
     backlog: tuple[Path, str | None, list[str], list[str]]
 
 
-def _prepare(vault: Path, result: FitResult, *, day: _dt.date, raw_backlog: str | None) -> _Writes:
+def _prepare(vault: Path, result: FitResult, *, day: _dt.date, raw_backlog: str | None, raw_daily: str = "") -> _Writes:
     """Read everything the writes depend on. Any read error but a missing note raises, before a write."""
     notes: list[tuple[Path, str]] = []
+    spaces = creation_spaces(vault, [raw_daily, raw_backlog or ""])
     folder = paths.action_items_dir(vault) / "context"
     for tag, moved in result.to_notes.items():
         path = folder / f"{tag}.md"
@@ -714,7 +719,14 @@ def _prepare(vault: Path, result: FitResult, *, day: _dt.date, raw_backlog: str 
             existing: str | None = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             existing = None
-        text = note_with_moved(existing, tag=tag, title=result.titles.get(tag, tag), day=day.isoformat(), moved=moved)
+        text = note_with_moved(
+            existing,
+            tag=tag,
+            title=result.titles.get(tag, tag),
+            day=day.isoformat(),
+            moved=moved,
+            space=spaces.get(tag),
+        )
         if text is not None:
             notes.append((path, text))
     records = "".join(r.to_json() + "\n" for r in result.rewrites)
@@ -872,7 +884,7 @@ def fit(
     # The backlog line's count can change with nothing moved (the stale archive took backlog items).
     writes = result.changed or result.daily != raw.splitlines()
     if do_apply and writes:
-        planned = _prepare(vault, result, day=date, raw_backlog=raw_backlog)
+        planned = _prepare(vault, result, day=date, raw_backlog=raw_backlog, raw_daily=raw)
         _write(vault, planned, daily=target, raw_daily=raw, daily_lines=result.daily)
         result.applied = True
     write_report(vault, result, day=date, mode=settings.fit, applied=result.applied)

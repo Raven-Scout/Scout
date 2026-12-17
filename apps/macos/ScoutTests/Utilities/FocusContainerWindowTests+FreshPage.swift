@@ -30,8 +30,8 @@ private final class FreshLog {
     var listFocused = false
     var selection: String?
     var cursor: UUID?
-    /// A card's tap as `ActionItemsView` wires it, called directly.
-    var clickCard: (UUID) -> Void = { _ in }
+    /// A row's tap as `ActionItemsView` wires it, called directly.
+    var clickRow: (UUID) -> Void = { _ in }
 }
 
 /// The app's shell: a `NavigationSplitView` whose sidebar `List` picks the
@@ -56,11 +56,11 @@ private struct FreshPage<Content: View>: View {
     }
 }
 
-/// The Action Items List as `ActionItemsView` wires it (see `CardsProbe`),
+/// The Action Items List as `ActionItemsView` wires it (see `RowsProbe`),
 /// with a search field above it.
-private struct FreshCards: View {
+private struct FreshRows: View {
     static let tasks: [ActionTask] = (1...3).map { i in
-        SmokeFixtures.task(subject: "Card \(i)", body: "Walk Sam through the rollout checklist before Thursday.")
+        SmokeFixtures.task(subject: "Row \(i)", body: "Walk Sam through the rollout checklist before Thursday.")
     }
 
     let log: FreshLog
@@ -76,8 +76,7 @@ private struct FreshCards: View {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(Self.tasks) { task in
-                        TaskCardView(task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
-                                     scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), onOp: { _, _ in })
+                        SmokeFixtures.row(task)
                     }
                 }
                 .padding(16)
@@ -93,7 +92,7 @@ private struct FreshCards: View {
         .onAppear {
             clickFocus.start()
             log.focusField = { fieldFocused = true }
-            log.clickCard = { click($0) }
+            log.clickRow = { click($0) }
         }
         .onDisappear { clickFocus.stop() }
         .onChange(of: cursor) { _, id in log.cursor = id }
@@ -167,7 +166,7 @@ extension FocusContainerWindowTests {
 
     @Test("a freshly shown Schedules list, the sidebar holding the keys: a click on an item gives the list the keys")
     func freshScheduleClickTakesTheKeys() async throws {
-        try await KeyWindowGate.run {
+        try await KeyWindowGate.run(waitingAtMost: .seconds(45)) {
             let log = FreshLog()
             let selection = Binding<String?>(get: { log.selection }, set: { log.selection = $0 })
             let now = Date(timeIntervalSince1970: 0)
@@ -187,24 +186,24 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("a freshly shown Action Items list, the sidebar holding the keys: a card's tap gives the list the keys")
-    func freshCardTapTakesTheKeys() async throws {
-        // A card's tap through the real CardClickFocus, called directly: the
-        // harness's clicks don't reach a card (see cardClickFocusesTheList).
+    @Test("a freshly shown Action Items list, the sidebar holding the keys: a row's tap gives the list the keys")
+    func freshRowTapTakesTheKeys() async throws {
+        // A row's tap through the real CardClickFocus, called directly: the
+        // harness's clicks don't reach a row's tap gesture (see rowClickFocusesTheList).
         try await KeyWindowGate.run {
             let log = FreshLog()
-            let window = try await openFresh(FreshPage(log: log) { FreshCards(log: log) },
+            let window = try await openFresh(FreshPage(log: log) { FreshRows(log: log) },
                                              width: FreshPage<EmptyView>.sidebarWidth + 560, height: 640)
             defer { window.close() }
             try await arriveFromTheSidebar(log, in: window)
-            log.clickCard(FreshCards.tasks[0].id)
+            log.clickRow(FreshRows.tasks[0].id)
             try await wait(300)
-            #expect(log.cursor == FreshCards.tasks[0].id, "the tap didn't make the card current")
+            #expect(log.cursor == FreshRows.tasks[0].id, "the tap didn't make the row current")
             #expect(log.listFocused && window.firstResponder is DSFocusSinkView,
                     "the keys are on \(holder(window)), not the list")
             WindowEvents.press(WindowEvents.down, in: window)
             try await wait()
-            #expect(log.cursor == FreshCards.tasks[1].id, "↓ after the tap did nothing")
+            #expect(log.cursor == FreshRows.tasks[1].id, "↓ after the tap did nothing")
         }
     }
 
@@ -226,12 +225,12 @@ extension FocusContainerWindowTests {
     }
 
     @Test("Tab from the search field reaches the Action Items list's own stop, with no stop between")
-    func tabReachesTheCardsList() async throws {
+    func tabReachesTheRowsList() async throws {
         // Hand check of #767: Tab and shift-Tab never reached the list's stop;
-        // Tab went from the field onto the first card's controls.
+        // Tab went from the field onto the first row's controls.
         try await KeyWindowGate.run {
             let log = FreshLog()
-            let window = try await openFresh(FreshPage(log: log) { FreshCards(log: log) },
+            let window = try await openFresh(FreshPage(log: log) { FreshRows(log: log) },
                                              width: FreshPage<EmptyView>.sidebarWidth + 560, height: 640)
             defer { window.close() }
             log.showList()
@@ -247,7 +246,7 @@ extension FocusContainerWindowTests {
             }
             #expect(log.listFocused, "Tab never reached the list; it stopped on \(holder(window))")
             // With Keyboard navigation off, only the list takes Tab after the
-            // field; with it on, nothing in the cards comes before the list.
+            // field; with it on, nothing in the rows comes before the list.
             #expect(stops == 1, "Tab stopped \(stops - 1) time(s) between the field and the list")
             WindowEvents.press(WindowEvents.down, in: window)
             try await wait()

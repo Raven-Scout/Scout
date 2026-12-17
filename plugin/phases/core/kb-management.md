@@ -150,6 +150,7 @@ When writing KB content, use these markers:
 - **[stale]** = known to be outdated but kept as historical context until replacement info is found
 - **[contradicted]** = two sources disagree; both claims noted with sources cited — always add to review queue
 - **[speculative]** = an inferred causal/contributory link that no single source actually states; allowed only with this marker (see Causal-Claim Gate)
+- **[assumed]** = a {{INSTANCE_NAME}} guess {{USER_NAME}} asked it to make (Let Scout decide on a question); kept until {{USER_NAME}} confirms it
 
 ### Never Guess a Name or Acronym Expansion
 

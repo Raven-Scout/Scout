@@ -29,4 +29,15 @@ struct MarkdownBodyAccessibilityTests {
         #expect(node != nil, "\(all)")
         #expect(node?.hasPrefix("Quote: ") == true, "\(all)")
     }
+
+    @Test("a list item reads its text, a wikilink's name in it, and no raw marker")
+    func aListItemReadsItsText() async {
+        let all = await labels([.list([
+            MarkdownListItem(marker: nil, text: "Ask [[people/priya|Priya]] for the numbers"),
+            MarkdownListItem(marker: "2.", text: "Ship it", depth: 1),
+        ])])
+        #expect(all.contains { $0.contains("Ask") && $0.contains("Priya") && $0.contains("for the numbers") }, "\(all)")
+        #expect(!all.contains { $0.contains("- Ask") || $0.contains("[[") }, "\(all)")
+        #expect(all.contains { $0.contains("2.") && $0.contains("Ship it") }, "\(all)")
+    }
 }

@@ -37,6 +37,27 @@ The vault is a folder tree of **small, linked documents**, not a journal. A git 
 3. **Split before you exceed.** If an edit would push a file over its budget, first move content into the correct layer (a new topic or source note) and link it, then make your edit.
 4. **Never rename or move existing files**, except to archive a project (kb-management), re-tag a context note (action-items) or file a project's loose files into its subfolders (kb-deep-work), each with `mv`, naming both paths when you commit with `scout/scripts/git-safe-commit.sh`. Splitting content *out* into linked notes is expected; the original path stays as the current-state page or index.
 
+### Questions: mark what only {{USER_NAME}} can answer
+
+When a fact is missing that only {{USER_NAME}} can supply, or a choice is theirs, write a question marker at the end of the sentence, bullet or table cell it is about: `[needs:<reason>: <question>]`. Add a date, `[needs:<reason> by <YYYY-MM-DD>: <question>]`, only when the question stops mattering on a known date (a payment due, a meeting); after that date, drop the marker or rewrite the question. One marker per question. The question is one line of 8 to 300 characters ending in `?`, reads on its own (the app shows it away from the note), and holds no `[`, `]` or `|` besides `[[wikilinks]]` and `[#TAG]`.
+
+| Reason | Kind | Label | Use it when |
+|---|---|---|---|
+| `in-person` | gap | Said in person | It was said in a room or on a call Scout has no record of. |
+| `head-only` | gap | Only you know | It exists only in {{USER_NAME}}'s head: an intention, a preference, a reason. |
+| `private-channel` | gap | Outside Scout's reach | It is in a tool or account Scout is not connected to. |
+| `pre-scout` | gap | Before Scout | It happened before Scout's records begin. |
+| `ambiguous-record` | gap | Records disagree | Two sources contradict each other and only {{USER_NAME}} can settle it. |
+| `go-ahead` | decision | Needs your go-ahead | You would do one specific thing and need a yes or no. |
+| `pick-one` | decision | Your choice | There are options you cannot rank. |
+| `keep-or-drop` | decision | Keep or drop | Whether an action item, a recurring task or a watch is still wanted. |
+| `standing-rule` | decision | Your rule | How to treat a kind of case from now on. |
+
+- A marker goes next to its fact in a knowledge-base note, a context note or `scout/records/`, never in the daily action-items file (rewritten daily, never collected).
+- Before asking, run `scout/scripts/scoutctl questions list`: it lists every open, snoozed, waiting and dismissed question. Never ask what is open, snoozed or on the stoplist, in any wording. A `reasked` line is a dismissed question asked again: delete that marker. A `malformed:` line is a marker that does not parse: rewrite it to the syntax above, in this run.
+- A marker asks; the review queue proposes. A consequential claim you are unsure of goes to the review queue, and a connector failure is neither. A contradiction another source could settle goes to the review queue; one only {{USER_NAME}} can settle gets an `ambiguous-record` marker instead, never both.
+- The edit that writes the answer deletes the marker.
+
 ### When the hook blocks your commit
 
 The hook output names the file, the check and the fix. Fix it and commit again. **Only after two failed fix attempts**, commit with `scout/scripts/git-safe-commit.sh --lint-override "<why>" "<message>" <paths…>`. The override is logged to `.scout-logs/lint-overrides.log` and the next dreaming run must clean it up. It never lifts a privacy block: fix those. Never pass `--no-verify`.

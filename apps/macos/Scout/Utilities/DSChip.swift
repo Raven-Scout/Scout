@@ -255,19 +255,22 @@ struct DSChipCount: View {
 private struct DSTagModifier: ViewModifier {
     var voice: DS.Voice
     var link: Bool
+    var accentWash: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: DS.tagCornerRadius)
         content
-            .font(DS.font(.caption2, voice, weight: voice == .mono ? .regular : .medium))
+            .font(DS.font(.caption2, voice, weight: voice == .mono && !accentWash ? .regular : .medium))
             .lineLimit(1)
-            .foregroundStyle(DS.tagTextColor(link: link, enabled: isEnabled).color)
-            .padding(.horizontal, 7)
+            .foregroundStyle(accentWash && isEnabled ? DS.Accent.ink : DS.tagTextColor(link: link, enabled: isEnabled).color)
+            .padding(.horizontal, accentWash ? 8 : 7)
             .padding(.vertical, 2)
             .background {
-                shape.fill(DS.Paper.raised)
-                    .overlay(shape.strokeBorder(DS.Rule.hard, lineWidth: 0.5))
+                shape.fill(accentWash ? DS.Accent.wash : DS.Paper.raised)
+                    .overlay {
+                        if !accentWash { shape.strokeBorder(DS.Rule.hard, lineWidth: 0.5) }
+                    }
             }
             .contentShape(shape)
     }
@@ -277,9 +280,9 @@ extension View {
     /// The small boxed tag: a source or deep-link chip on a card, a data
     /// label. `.mono` for identifiers and times; `link: true` when clicking
     /// it opens something. Disabled draws the faintest ink (an unresolved
-    /// link).
-    func dsTag(_ voice: DS.Voice = .sans, link: Bool = false) -> some View {
-        modifier(DSTagModifier(voice: voice, link: link))
+    /// link). `accentWash: true` gives an agent context tag its accent tint.
+    func dsTag(_ voice: DS.Voice = .sans, link: Bool = false, accentWash: Bool = false) -> some View {
+        modifier(DSTagModifier(voice: voice, link: link, accentWash: accentWash))
     }
 }
 

@@ -18,7 +18,7 @@ struct TabViewSmokeTests {
         await vault.state.actionItemsDocumentService.load(date: Self.fixtureDay)
         // Without this the test silently renders the missing-day chrome —
         // the same render as `actionItemsRendersMissingDay` — and the
-        // populated card pipeline is never evaluated.
+        // populated list is never evaluated.
         guard case .loaded = vault.state.actionItemsDocumentService.state else {
             Issue.record("fixture day did not load: \(vault.state.actionItemsDocumentService.state)")
             return
@@ -43,7 +43,98 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.actionItemsWriterBox)
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo))
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService))
+    }
+
+    /// Reads the rendered page: an earlier day shows the banner and its rows' Done is off while their agent
+    /// session stays on; today shows neither, and a row's "Mark done" is disabled only on the earlier day.
+    @Test("an earlier day shows the banner and no writable Done; today shows neither")
+    func earlierDayShowsBannerAndNoWriteControls() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let today = ActionItemsDay.today()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n\n"
+            + "## ✅ Recently Completed\n- [x] [#IOTA] Book the room\n"
+        for day in [today, yesterday] {
+            try body.write(to: vault.state.actionItemsDirectory
+                .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: day)).md"),
+                           atomically: true, encoding: .utf8)
+        }
+
+        for (day, isEarlier) in [(yesterday, true), (today, false)] {
+            await vault.state.actionItemsDocumentService.load(date: day)
+            let nodes = await AccessibilityTree.nodes(
+                of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                    actionItemsDirectory: vault.state.actionItemsDirectory,
+                                    startingOn: day)
+                    .environmentObject(vault.state.actionItemsDocumentService)
+                    .environmentObject(vault.state.actionItemsWriterBox)
+                    .environmentObject(vault.state.actionItemsEnvState)
+                    .environmentObject(vault.state.displayProfileService)
+                    .environmentObject(vault.state.vaultUndo)
+                    .environmentObject(vault.state.knowledgeBaseService),
+                size: CGSize(width: 1280, height: 860))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.contains { $0.value.contains("Review the tracing job") }, "row missing:\n\(dump)")
+            let banner = nodes.contains { $0.label.contains(EarlierDayBanner.body)
+                || $0.value.contains(EarlierDayBanner.body) }
+            let goToToday = nodes.contains { $0.label == "Go to today" }
+            #expect(banner == isEarlier, "banner (earlier=\(isEarlier)):\n\(dump)")
+            #expect(goToToday == isEarlier, "Go to today (earlier=\(isEarlier)):\n\(dump)")
+            // VoiceOver hears which action item a row's button acts on.
+            let markDone = nodes.first { $0.label == "Mark done: Review the tracing job for Priya" }
+            #expect(markDone != nil, "Mark done missing:\n\(dump)")
+            #expect(markDone?.isEnabled == !isEarlier, "Mark done (earlier=\(isEarlier)):\n\(dump)")
+            // The agent writes nothing to the day file: it stays on on an earlier day. A done action item
+            // has none.
+            let agent = nodes.filter { $0.label == "Start an agent session" }
+            #expect(agent.count == 1, "only the open action item has one:\n\(dump)")
+            #expect(agent.first?.isEnabled == true, "the agent button stays on (earlier=\(isEarlier)):\n\(dump)")
+            #expect(nodes.contains { $0.label == "Open action item: Review the tracing job for Priya" }, "the row's Open is missing:\n\(dump)")
+            #expect(ActionItemsView.writesEnabled(.okResult, displayed: day, today: today) == !isEarlier)
+        }
+    }
+
+    /// A heading the contract does not define, holding only bullets, is not dropped: it sits in one folded
+    /// block at the end of the page. So does a standard section holding only notes (Run notes). On an
+    /// earlier day the block names "this day's" file.
+    @Test("a section outside the contract shows in the folded block")
+    func extraSectionShowsInTheFoldedBlock() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let today = ActionItemsDay.today()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n\n"
+            + "## 📎 Vendor follow-ups\n- Ask Alex about the PROJ-1234 quote\n\n"
+            + "## 🪵 Run notes & connector availability\n- Mail answered slowly this morning\n"
+        for day in [today, yesterday] {
+            try body.write(to: vault.state.actionItemsDirectory
+                .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: day)).md"),
+                           atomically: true, encoding: .utf8)
+        }
+        for (day, title) in [(today, "Also in today's file"), (yesterday, "Also in this day's file")] {
+            await vault.state.actionItemsDocumentService.load(date: day)
+            let nodes = await AccessibilityTree.nodes(
+                of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                    actionItemsDirectory: vault.state.actionItemsDirectory,
+                                    startingOn: day)
+                    .environmentObject(vault.state.actionItemsDocumentService)
+                    .environmentObject(vault.state.actionItemsWriterBox)
+                    .environmentObject(vault.state.actionItemsEnvState)
+                    .environmentObject(vault.state.displayProfileService)
+                    .environmentObject(vault.state.vaultUndo)
+                    .environmentObject(vault.state.knowledgeBaseService),
+                size: CGSize(width: 1280, height: 860))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            func has(_ text: String) -> Bool {
+                nodes.contains { $0.label.contains(text) || $0.value.contains(text) }
+            }
+            #expect(has(title), "block title missing:\n\(dump)")
+            #expect(has("2 sections"), "count missing:\n\(dump)")
+            #expect(has("sections without action items"), "caption missing:\n\(dump)")
+            #expect(!has("Ask Alex about the PROJ-1234 quote"), "block should start folded:\n\(dump)")
+            #expect(!has("Mail answered slowly"), "block should start folded:\n\(dump)")
+        }
     }
 
     @Test("the action items tab renders its missing-day state")
@@ -61,7 +152,8 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.actionItemsWriterBox)
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo))
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService))
     }
 
     // MARK: - Changes
@@ -81,6 +173,21 @@ struct TabViewSmokeTests {
                 .environmentObject(service)
                 .environmentObject(LoadedChangesService.decisions())
                 .environmentObject(vault.state.vaultUndo))
+    }
+
+    // MARK: - Meetings
+
+    @Test("the meetings page renders on an empty vault with the heading Meetings")
+    func meetingsRenders() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let nodes = await AccessibilityTree.nodes(
+            of: MeetingsView(scoutDirectory: vault.state.scoutDirectory, homeRequest: 0)
+                .environmentObject(vault.state.knowledgeBaseService)
+                .environmentObject(vault.state.knowledgeBaseWriterBox)
+                .environmentObject(vault.state.vaultUndo),
+            size: CGSize(width: 1280, height: 860))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.contains { $0.label == "Meetings" || $0.value == "Meetings" }, "heading missing:\n\(dump)")
     }
 
     // MARK: - Lab

@@ -1,0 +1,275 @@
+{
+  "schema_version": 1,
+  "kinds": [
+    {
+      "key": "gap",
+      "label": "Knowledge gap",
+      "reasons": [
+        {
+          "key": "in-person",
+          "label": "Said in person"
+        },
+        {
+          "key": "head-only",
+          "label": "Only you know"
+        },
+        {
+          "key": "private-channel",
+          "label": "Outside Scout's reach"
+        },
+        {
+          "key": "pre-scout",
+          "label": "Before Scout"
+        },
+        {
+          "key": "ambiguous-record",
+          "label": "Records disagree"
+        }
+      ]
+    },
+    {
+      "key": "decision",
+      "label": "Your decision",
+      "reasons": [
+        {
+          "key": "go-ahead",
+          "label": "Needs your go-ahead"
+        },
+        {
+          "key": "pick-one",
+          "label": "Your choice"
+        },
+        {
+          "key": "keep-or-drop",
+          "label": "Keep or drop"
+        },
+        {
+          "key": "standing-rule",
+          "label": "Your rule"
+        }
+      ]
+    },
+    {
+      "key": "unsorted",
+      "label": "Unsorted",
+      "reasons": [
+        {
+          "key": "digest",
+          "label": "From the digest"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "open": 5,
+    "snoozed": 1,
+    "waiting": 3
+  },
+  "questions": [
+    {
+      "id": "q-6ca748e18769",
+      "source": "marker",
+      "kind": "decision",
+      "reason": "go-ahead",
+      "question": "Should Scout reply to PROJ-1234 before the audit on Friday?",
+      "file": "knowledge-base/work/projects/client-renewals.md",
+      "line": 9,
+      "heading": "Open threads",
+      "passage": "The audit of PROJ-1234 lands on Friday.",
+      "space": "work",
+      "about": null,
+      "due": "2026-12-18",
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "open",
+      "snoozed_until": null,
+      "answer": null
+    },
+    {
+      "id": "q-8a9c4992a411",
+      "source": "marker",
+      "kind": "gap",
+      "reason": "ambiguous-record",
+      "question": "Who owns the renewal thread now: Priya or Sam?",
+      "file": "knowledge-base/work/projects/client-renewals.md",
+      "line": 5,
+      "heading": "People",
+      "passage": "Slack says Priya took the thread over on 1 Dec; the issue is still assigned to Sam.",
+      "space": "work",
+      "about": null,
+      "due": null,
+      "asked_at": "2026-12-01T08:00:00+01:00",
+      "asked_by": "morning-consolidation",
+      "stale": true,
+      "state": "open",
+      "snoozed_until": null,
+      "answer": null
+    },
+    {
+      "id": "q-bcc10157958b",
+      "source": "marker",
+      "kind": "gap",
+      "reason": "private-channel",
+      "question": "Does the renewal for [[Priya]] still need a quote?",
+      "file": "action-items/context/RENEW.md",
+      "line": 7,
+      "heading": "RENEW",
+      "passage": "Quote requested for Priya.",
+      "space": "work",
+      "about": "RENEW",
+      "due": null,
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "open",
+      "snoozed_until": null,
+      "answer": null
+    },
+    {
+      "id": "q-eb0173b57335",
+      "source": "marker",
+      "kind": "decision",
+      "reason": "standing-rule",
+      "question": "Do you want Scout to keep the physio reminders?",
+      "file": "knowledge-base/personal/health-plan.md",
+      "line": 3,
+      "heading": "Health plan",
+      "passage": "The physio visits end in January.",
+      "space": "personal",
+      "about": null,
+      "due": null,
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "open",
+      "snoozed_until": null,
+      "answer": null
+    },
+    {
+      "id": "q-905a114107a0",
+      "source": "digest",
+      "kind": "unsorted",
+      "reason": "digest",
+      "question": "Which template should the renewal letter use?",
+      "file": "action-items/action-items-2026-12-14.md",
+      "line": 7,
+      "heading": "Your Input Needed",
+      "passage": "Renewal letter for [#RENEW]",
+      "space": null,
+      "about": "RENEW",
+      "due": null,
+      "asked_at": null,
+      "asked_by": null,
+      "stale": false,
+      "state": "open",
+      "snoozed_until": null,
+      "answer": null
+    },
+    {
+      "id": "q-03a5c0c22d59",
+      "source": "marker",
+      "kind": "gap",
+      "reason": "head-only",
+      "question": "Which vendor did Sam pick for the renewal workshop?",
+      "file": "knowledge-base/work/projects/client-renewals.md",
+      "line": 10,
+      "heading": "Open threads",
+      "passage": "Sam chose a vendor for the workshop.",
+      "space": "work",
+      "about": null,
+      "due": null,
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "snoozed",
+      "snoozed_until": "2026-12-16",
+      "answer": null
+    },
+    {
+      "id": "q-fa89c7af0d6f",
+      "source": "marker",
+      "kind": "gap",
+      "reason": "pre-scout",
+      "question": "Did you already pay the older balance of [#TAXDUE]?",
+      "file": "action-items/context/TAXDUE.md",
+      "line": 7,
+      "heading": "TAXDUE",
+      "passage": "Older balance.",
+      "space": "personal",
+      "about": "TAXDUE",
+      "due": null,
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "dismissed",
+      "snoozed_until": null,
+      "answer": {
+        "text": null,
+        "at": "2026-12-14 10:21"
+      }
+    },
+    {
+      "id": "q-4d7303e57005",
+      "source": "marker",
+      "kind": "gap",
+      "reason": "in-person",
+      "question": "Is Priya still the escalation contact for [#RENEW]?",
+      "file": "knowledge-base/work/projects/client-renewals.md",
+      "line": 11,
+      "heading": "Open threads",
+      "passage": "Priya is the escalation contact.",
+      "space": "work",
+      "about": "RENEW",
+      "due": null,
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "answered",
+      "snoozed_until": null,
+      "answer": {
+        "text": "Priya, until the end of January.",
+        "at": "2026-12-14 10:07"
+      }
+    },
+    {
+      "id": "q-b9bdfa54d7e2",
+      "source": "marker",
+      "kind": "decision",
+      "reason": "pick-one",
+      "question": "Which bank should hold the new reserve account?",
+      "file": "knowledge-base/work/projects/client-renewals.md",
+      "line": 15,
+      "heading": "Open threads",
+      "passage": "Reserve account | Two banks quoted.",
+      "space": "work",
+      "about": null,
+      "due": null,
+      "asked_at": "2026-12-13T11:00:00+01:00",
+      "asked_by": "consolidation",
+      "stale": false,
+      "state": "deciding",
+      "snoozed_until": null,
+      "answer": {
+        "text": null,
+        "at": "2026-12-14 10:14"
+      }
+    }
+  ],
+  "malformed": [
+    {
+      "file": "knowledge-base/work/projects/vendor-contracts.md",
+      "line": 4,
+      "text": "[needs:unsure: who knows]"
+    }
+  ],
+  "reasked": [
+    {
+      "id": "q-6654401bcad0",
+      "file": "knowledge-base/work/projects/vendor-contracts.md",
+      "line": 3,
+      "question": "Who signs the vendor contract for Sam?",
+      "dismissed": "2026-12-14"
+    }
+  ]
+}

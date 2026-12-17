@@ -6,7 +6,7 @@ import Foundation
 /// Reparse cost and ordering.
 ///
 /// A single checkbox click used to cost two full parses of a 1.8 MB file and
-/// two whole-tree SwiftUI rebuilds, all on the main actor: `handleOp` calls
+/// two whole-tree SwiftUI rebuilds, all on the main actor: `ActionItemWrites.submit` calls
 /// `reparseCurrent()` for responsiveness, scoutctl's own write independently
 /// trips FSEvents, and `@Published` republished the byte-identical second
 /// document because nothing compared it to the current one.

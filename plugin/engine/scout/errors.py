@@ -82,6 +82,13 @@ class LabError(ScoutError):
     exit_code = 2
 
 
+class QuestionError(ScoutError):
+    """Questions failure: an unreadable state file, an answers inbox the engine will not write (layout v1),
+    or an unknown question id. The message says what to fix; nothing is overwritten."""
+
+    exit_code = 2
+
+
 class ExternalProcessError(ScoutError):
     """Subprocess (git, claude, launchctl) failed."""
 

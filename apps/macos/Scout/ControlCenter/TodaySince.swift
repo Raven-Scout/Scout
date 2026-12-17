@@ -1,6 +1,6 @@
 import Foundation
 
-/// "Since you last looked" on the Today page: the runs that changed the
+/// "Since you last looked" on the Control Center page: the runs that changed the
 /// notes since the owner last had this page in front of them, newest first.
 /// A run that changed nothing is left out: the run ledger counts the changes
 /// each run saved. Pure: the ledger, the time and the clock are arguments.
@@ -92,7 +92,7 @@ struct TodaySince: Equatable {
     }
 }
 
-/// When the owner last had the Today page in front of them, kept across
+/// When the owner last had the Control Center page in front of them, kept across
 /// launches. A visit reads the time once, when it begins, and reports on
 /// everything after it; the time moves forward only while the page is
 /// actually on screen with its content read, so a page that was built but

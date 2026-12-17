@@ -114,7 +114,19 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-12-07, merging main into de-scout-next: every kind re-pinned to the merged measure. Layout v2's longer paths
 # (above) now apply to main's Lab, Changes tab and kb-edit text too (scout/scripts/scoutctl, scout/brain/...,
 # scout/records/...), on top of each side's own growth: SKILL 49,371, DREAMING 25,133, RESEARCH 11,834, RESPOND 6,763.
-PINS = {"SKILL": 49_371, "DREAMING": 25_133, "RESEARCH": 11_834, "RESPOND": 6_763}
+# 2026-12-14, Questions: every pin raised by this change's added text only (measured before and after on the same
+# tree). write-protocol.md's question markers, the only place a run learns to ask (the syntax, the nine reasons
+# with when to use each, where markers go, checking `scoutctl questions list` first), reach every mode (+545).
+# inbox-processing.md's Process Answers (+~330), kb-management.md's `[assumed]` level and "Your Input Needed" taking
+# one row per open question add the rest: SKILL +912, DREAMING +911, RESEARCH +545, RESPOND +545.
+# 2026-12-15, Questions review: +58 in every mode for write-protocol.md's review-queue ruling on `ambiguous-record`
+# and the note that `questions list` names every question not to ask again; SKILL and DREAMING +79 more for the
+# 10-row cap on "Your Input Needed", the `Decided for you:` line and Process Answers replacing an `[assumed]` fact.
+# 2026-12-15, Questions final review: +25 in every mode for write-protocol.md's `malformed:` line (a marker that
+# does not parse is rewritten in this run, or its question reaches nobody); SKILL and DREAMING +29 more for Process
+# Answers removing an entry with `scoutctl questions done <id>` in place of a hand edit (an answer sent meanwhile
+# was lost) and for `+N more in Questions` being a line under the table, never a row (it was collected as a question).
+PINS = {"SKILL": 50_474, "DREAMING": 26_235, "RESEARCH": 12_462, "RESPOND": 7_391}
 GROWTH = 0.05
 SHRINK = 0.10
 

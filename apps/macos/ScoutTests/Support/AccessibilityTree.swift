@@ -20,9 +20,15 @@ enum AccessibilityTree {
         let value: String
         let identifier: String
         let isSelected: Bool
+        /// False for a disabled control (`.disabled(true)`); true when the element does not say.
+        var isEnabled: Bool = true
+        /// Where the element is, in screen coordinates; `.zero` when it does not say. Compare frames of one
+        /// read with each other, never with a fixed point.
+        var frame: CGRect = .zero
 
         var description: String {
             "\(role) label=\"\(label)\" value=\"\(value)\" id=\"\(identifier)\" selected=\(isSelected)"
+                + (isEnabled ? "" : " disabled")
         }
     }
 
@@ -101,6 +107,55 @@ enum AccessibilityTree {
         return out
     }
 
+    /// Every element under `host`, a view a window test already shows: read in place, so what the test
+    /// did to that window (clicks, keys) is what the read sees.
+    static func nodes(in host: NSView) async -> [Node] {
+        await acquireGate()
+        defer { releaseGate() }
+        switchOn()
+        defer { switchOff() }
+        try? await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        var out: [Node] = []
+        collect(host, into: &out, depth: 0)
+        return out
+    }
+
+    /// Presses the element with `identifier` under `host`, a view a window test already shows, as VoiceOver's
+    /// press does (no pointer event). False when no such element offers a press.
+    static func press(_ identifier: String, in host: NSView) async -> Bool {
+        await acquireGate()
+        defer { releaseGate() }
+        switchOn()
+        defer { switchOff() }
+        try? await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        func attribute(_ object: NSObject, _ method: String, _ legacy: NSAccessibility.Attribute) -> Any? {
+            if object.responds(to: NSSelectorFromString(method)), let v = object.value(forKey: method),
+               !((v as? String)?.isEmpty ?? false) {
+                return v
+            }
+            guard object.responds(to: #selector(NSObject.accessibilityAttributeValue(_:))) else { return nil }
+            return object.accessibilityAttributeValue(legacy)
+        }
+        func find(_ element: Any, depth: Int) -> NSObject? {
+            guard depth < 40, let object = element as? NSObject else { return nil }
+            if (attribute(object, "accessibilityIdentifier", .identifier) as? String) == identifier { return object }
+            let children = (attribute(object, "accessibilityChildren", .children) as? [Any]) ?? []
+            return children.lazy.compactMap { find($0, depth: depth + 1) }.first
+        }
+        guard let element = find(host, depth: 0) else { return false }
+        // SwiftUI's elements answer `accessibilityPerformPress` without declaring the protocol: call it by
+        // its selector.
+        let press = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
+        guard element.responds(to: press) else { return false }
+        // `- (BOOL)accessibilityPerformPress`: an Objective-C BOOL comes back.
+        typealias Press = @convention(c) (AnyObject, Selector) -> ObjCBool
+        return unsafeBitCast(element.method(for: press), to: Press.self)(element, press).boolValue
+    }
+
     fileprivate static func collect(_ element: Any, into out: inout [Node], depth: Int) {
         guard depth < 40, let object = element as? NSObject else { return }
         // Modern elements answer the `accessibility…` methods; AppKit's table
@@ -132,7 +187,10 @@ enum AccessibilityTree {
         out.append(Node(role: text(value("accessibilityRole", .role)), label: label,
                         value: text(value("accessibilityValue", .value)),
                         identifier: text(value("accessibilityIdentifier", .identifier)),
-                        isSelected: selected))
+                        isSelected: selected,
+                        isEnabled: (value("isAccessibilityEnabled", .enabled) as? Bool)
+                            ?? (value("isAccessibilityEnabled", .enabled) as? NSNumber)?.boolValue ?? true,
+                        frame: (value("accessibilityFrame", NSAccessibility.Attribute(rawValue: "AXFrame")) as? NSValue)?.rectValue ?? .zero))
         let children = (value("accessibilityChildren", .children) as? [Any]) ?? []
         for child in children {
             collect(child, into: &out, depth: depth + 1)

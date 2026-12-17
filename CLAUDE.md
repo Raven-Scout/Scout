@@ -173,6 +173,16 @@ first.** The two have different languages, test runners, and release flows.
   `apps/macos/ScoutTests/Fixtures/delegate-status.json` and update the pins in
   `apps/macos/ScoutTests/Engine/DelegateStatusTests.swift` — all in one commit.
   It never carries a key, token, vault path or note name.
+- **The questions document has one canonical copy too:**
+  `plugin/engine/tests/fixtures/contract/questions.json`, the output of
+  `scoutctl questions list --json` (`scout/questions/report.py`, versioned by
+  `schema_version`), which the app's Questions page reads (`QuestionsDocument.parse`).
+  Generate it from `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_questions_contract.py`,
+  then from the repo root `cp` it to
+  `apps/macos/ScoutTests/Fixtures/questions.json` and update the pins in
+  `apps/macos/ScoutTests/Questions/QuestionsContractTests.swift`, all in one commit.
+  A new case goes into the test's vault builder, never the JSON.
 - **The vault layout has one canonical copy too:**
   `plugin/engine/tests/fixtures/contract/vault-layout.json`, the output of
   `scoutctl vault layout --json` (`scout/layout.py`, layout v2, ADR 0011,
@@ -216,6 +226,18 @@ first.** The two have different languages, test runners, and release flows.
   then from the repo root `cp` it to
   `apps/macos/ScoutTests/Fixtures/run-progress.alive` and update the pins in
   `apps/macos/ScoutTests/Services/RunProgressTests.swift` — all in one commit.
+- **The context note has one canonical copy too:**
+  `plugin/engine/tests/fixtures/contract/context-note.json`, generated from the
+  synthetic cases in `plugin/engine/tests/unit/test_context_note_contract.py`.
+  It pins Key facts, Timeline, retained prose and Carried detail, including
+  legacy formats read by the app's `ContextNoteContent`. Generate it from
+  `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_context_note_contract.py`,
+  then from the repo root `cp` it to
+  `apps/macos/ScoutTests/Fixtures/context-note.json` and check
+  `apps/macos/ScoutTests/ActionItems/ContextNoteContractTests.swift`, all in one
+  commit. `contract.yml` byte-compares the two copies. Change the synthetic
+  cases, never the generated JSON.
 - **Never edit a `*.snapshot.json` by hand.** That is what broke the shipped
   connector roster for four months.
 - **Plugin history was absorbed with `git subtree`, SHAs preserved.** `git blame

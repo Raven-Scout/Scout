@@ -70,6 +70,7 @@ struct DisplayProfileRenderTests {
                 .environmentObject(vault.state.actionItemsEnvState)
                 .environmentObject(vault.state.displayProfileService)
                 .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService)
                 .environment(\.colorScheme, c.dark ? .dark : .light))
     }
 }

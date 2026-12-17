@@ -77,10 +77,15 @@ struct WriteProblem: Equatable, Identifiable {
                 kind: .failed, title: "Saved, but the page didn't update",
                 message: "Your change is saved. Scout couldn't read the schedules back afterwards, so this page may be out of date. Reload to see them.",
                 details: e.reason, retryable: false)
+        case let e as ActionItemsWritesOffError where e.reason == .earlierDay:
+            return WriteProblem(
+                kind: .stale, title: title,
+                message: "This day is read only. Go to today to change action items.",
+                retryable: false)
         case is ActionItemsWritesOffError:
             return WriteProblem(
                 kind: .environment, title: title,
-                message: "Action Items can't save changes until Scout's engine check passes. Choose Try again on the Action Items banner, or open Settings ▸ Engine.",
+                message: "The Daily Briefing can't save changes until Scout's engine check passes. Choose Try again on its banner, or open Settings ▸ Engine.",
                 retryable: true)
         case let e as ScheduleValidationError:
             return WriteProblem(

@@ -117,9 +117,10 @@ struct MarkdownBodyBlockTests {
         ])
     }
 
-    @Test func aPlainBulletOrALinkIsNotATask() {
+    @Test func aPlainBulletOrALinkIsAListItemNotATask() {
         #expect(MarkdownBodyBlock.blocks(from: "- plain bullet\n- [a link](https://example.com)")
-                == [.prose("- plain bullet\n- [a link](https://example.com)")])
+                == [.list([MarkdownListItem(marker: nil, text: "plain bullet"),
+                           MarkdownListItem(marker: nil, text: "[a link](https://example.com)")])])
     }
 
     @Test func aTaskKeepsAnAliasedWikilinkForTheInlineRenderer() {
@@ -256,5 +257,317 @@ struct MarkdownBodyBlockQuoteTests {
         #expect(MarkdownBodyView.calloutLabel(nil) == "Callout")
         #expect(MarkdownBodyView.accessibilityPrefix(kind: "warning") == "Warning: ")
         #expect(MarkdownBodyView.accessibilityPrefix(kind: nil) == "Quote: ")
+    }
+}
+
+@Suite("MarkdownBodyBlock lists")
+struct MarkdownBodyBlockListTests {
+    private func bullet(_ text: String, _ depth: Int = 0) -> MarkdownListItem {
+        MarkdownListItem(marker: nil, text: text, depth: depth)
+    }
+
+    @Test func aFlatListIsOneBlockOfItems() {
+        #expect(MarkdownBodyBlock.blocks(from: "Waiting on:\n- Sam's numbers\n* Priya's review\n+ The demo") == [
+            .prose("Waiting on:"),
+            .list([bullet("Sam's numbers"), bullet("Priya's review"), bullet("The demo")]),
+        ])
+    }
+
+    @Test func anOrderedListKeepsItsNumbers() {
+        #expect(MarkdownBodyBlock.blocks(from: "1. Draft the RFC\n2) Send it to Priya\n10. Ship") == [
+            .list([MarkdownListItem(marker: "1.", text: "Draft the RFC"),
+                   MarkdownListItem(marker: "2)", text: "Send it to Priya"),
+                   MarkdownListItem(marker: "10.", text: "Ship")]),
+        ])
+    }
+
+    @Test func aNestedListNestsByIndent() {
+        let body = "- Rollout\n  - Staging\n    - Smoke test\n  - Production\n- Follow-up"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .list([bullet("Rollout"), bullet("Staging", 1), bullet("Smoke test", 2), bullet("Production", 1),
+                   bullet("Follow-up")]),
+        ])
+        // Tabs nest too, one level per step.
+        #expect(MarkdownBodyBlock.blocks(from: "- Top\n\t1. Under it") == [
+            .list([bullet("Top"), MarkdownListItem(marker: "1.", text: "Under it", depth: 1)]),
+        ])
+    }
+
+    @Test func anItemKeepsItsInlineMarkupForTheRenderer() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Ask [[people/priya|Priya]] about **PROJ-1234** in `#ops`") == [
+            .list([bullet("Ask [[people/priya|Priya]] about **PROJ-1234** in `#ops`")]),
+        ])
+    }
+
+    @Test func anIndentedLineContinuesTheItemAboveAndABlankLineKeepsTheListTogether() {
+        let body = "- Sam sends the numbers\n  by Thursday\n\n- Priya reviews\n\nAfter the list."
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .list([bullet("Sam sends the numbers by Thursday"), bullet("Priya reviews")]),
+            .prose("After the list."),
+        ])
+    }
+
+    @Test func textThatOnlyLooksLikeAListStaysProse() {
+        #expect(MarkdownBodyBlock.blocks(from: "Waiting on Sam - he said Friday.\nIt was -1 degrees, 1.5 hours.")
+                == [.prose("Waiting on Sam - he said Friday.\nIt was -1 degrees, 1.5 hours.")])
+        #expect(MarkdownBodyBlock.blocks(from: "Before.\n\n---\n\nAfter.")
+                == [.prose("Before."), .prose("---"), .prose("After.")])
+        #expect(MarkdownBodyBlock.blocks(from: "- - -") == [.prose("- - -")])
+        #expect(MarkdownBodyBlock.blocks(from: "* * *") == [.prose("* * *")])
+    }
+
+    @Test func aTaskListAndAListAreApartBlocks() {
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n- Bring the slides") == [
+            .tasks([MarkdownTask(checked: false, text: "Book the room")]),
+            .list([bullet("Bring the slides")]),
+        ])
+    }
+
+    /// A hard-wrapped paragraph whose next line starts with a year and a full stop stays prose: only `1.`,
+    /// `1)` or a bullet starts a list inside a running paragraph. Any number starts one after a blank line.
+    @Test func onlyAOneOrABulletInterruptsAParagraph() {
+        #expect(MarkdownBodyBlock.blocks(from: "Priya moved the launch to the end of\n2026. We wait for Sam.")
+                == [.prose("Priya moved the launch to the end of\n2026. We wait for Sam.")])
+        #expect(MarkdownBodyBlock.blocks(from: "Steps:\n1. Draft\n2. Send") == [
+            .prose("Steps:"),
+            .list([MarkdownListItem(marker: "1.", text: "Draft"), MarkdownListItem(marker: "2.", text: "Send")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: "Waiting on:\n- Sam") == [.prose("Waiting on:"), .list([bullet("Sam")])])
+        #expect(MarkdownBodyBlock.blocks(from: "Before.\n\n3. Third") == [
+            .prose("Before."), .list([MarkdownListItem(marker: "3.", text: "Third")]),
+        ])
+    }
+
+    /// An unindented line right under an item is more of that item's text (a lazy continuation); a heading
+    /// there still starts its own block.
+    @Test func anUnindentedLineUnderAnItemContinuesIt() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\nby Thursday\n- Priya reviews") == [
+            .list([bullet("Sam sends the numbers by Thursday"), bullet("Priya reviews")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam\n## Notes") == [
+            .list([bullet("Sam")]), .heading(level: 2, text: "Notes"),
+        ])
+    }
+
+    /// A task indented under a bullet is one level under it, and a bullet after it under the same parent too.
+    @Test func aTaskUnderABulletKeepsItsNesting() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Rollout\n  - [ ] Book the room\n  - Staging\n- Follow-up") == [
+            .list([bullet("Rollout")]),
+            .tasks([MarkdownTask(checked: false, text: "Book the room", depth: 1)]),
+            .list([bullet("Staging", 1), bullet("Follow-up")]),
+        ])
+    }
+
+    /// An indented thematic break under an item is not the item's text.
+    /// CommonMark would make "Sam sends the numbers" a heading over the indented `---`; the least surprising
+    /// reading here is the item, then a rule, then the paragraph after it.
+    @Test func anIndentedRuleIsNotAnItemsText() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\n  ---\nAfter.")
+                == [.list([bullet("Sam sends the numbers")]), .prose("---"), .prose("After.")])
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\n---\nAfter.")
+                == [.list([bullet("Sam sends the numbers")]), .prose("---"), .prose("After.")])
+    }
+
+    /// A numbered line right under an item interrupts it only as the item's own list goes on, or as a new list
+    /// starting at 1: "2026. We wait" under a bullet is more of the bullet's text, as CommonMark reads it.
+    @Test func aYearUnderABulletIsMoreOfItsText() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Priya moved the launch to the end of\n2026. We wait for Sam.")
+                == [.list([bullet("Priya moved the launch to the end of 2026. We wait for Sam.")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- Priya moved the launch to\n  2026. We wait.")
+                == [.list([bullet("Priya moved the launch to 2026. We wait.")])])
+        // A list's own next number, a new list at 1, and any number after a blank line still start items.
+        #expect(MarkdownBodyBlock.blocks(from: "1. Book the room\n2. Send the invite")
+                == [.list([MarkdownListItem(marker: "1.", text: "Book the room"),
+                           MarkdownListItem(marker: "2.", text: "Send the invite")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- Book the room\n1. Send the invite")
+                == [.list([bullet("Book the room"), MarkdownListItem(marker: "1.", text: "Send the invite")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- Book the room\n\n3. Send the invite")
+                == [.list([bullet("Book the room"), MarkdownListItem(marker: "3.", text: "Send the invite")])])
+    }
+
+    /// "2026. We wait" right under a task is more of the task's text, as under a bullet: a number not at 1
+    /// starts no list there. A list at 1, and a number after a blank line, still do.
+    @Test func aYearUnderATaskIsMoreOfItsText() {
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n2026. We wait")
+                == [.tasks([MarkdownTask(checked: false, text: "Book the room 2026. We wait")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] One\n\n- [ ] Two\n2026. We wait")
+                == [.tasks([MarkdownTask(checked: false, text: "One"),
+                            MarkdownTask(checked: false, text: "Two 2026. We wait")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n1. Send the invite")
+                == [.tasks([MarkdownTask(checked: false, text: "Book the room")]),
+                    .list([MarkdownListItem(marker: "1.", text: "Send the invite")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n\n3. Send the invite")
+                == [.tasks([MarkdownTask(checked: false, text: "Book the room")]),
+                    .list([MarkdownListItem(marker: "3.", text: "Send the invite")])])
+    }
+
+    /// Numbered markers line up: the column is as wide as the widest marker of the list.
+    @Test func theMarkerColumnFitsTheWidestNumber() {
+        let items = (1...10).map { MarkdownListItem(marker: "\($0).", text: "Step \($0)") }
+        #expect(MarkdownBodyView.widestMarker(in: items) == "10.")
+        #expect(MarkdownBodyView.widestMarker(in: [bullet("Sam")]) == nil)
+        #expect(MarkdownBodyView.widestMarker(in: [MarkdownListItem(marker: "2)", text: "Two"), bullet("Sam")]) == "2)")
+    }
+
+    @Test func aListIsCutWithinItsBudget() {
+        let shown = MarkdownBodyBlock.prefix([.list([bullet("abc"), bullet("def")])], characters: 4)
+        #expect(shown.blocks == [.list([bullet("abc")])])
+        #expect(shown.truncated)
+    }
+}
+
+@Suite("MarkdownBodyBlock tables")
+struct MarkdownBodyBlockTableTests {
+    @Test func aPipeTableIsATable() {
+        let body = "| Decision | Owner |\n|---|---|\n| Keep the current supplier | Alex |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["Decision", "Owner"], rows: [["Keep the current supplier", "Alex"]]),
+        ])
+    }
+
+    @Test func aPipeLineWithoutADelimiterIsProse() {
+        #expect(MarkdownBodyBlock.blocks(from: "| not a table |") == [.prose("| not a table |")])
+        #expect(MarkdownBodyBlock.blocks(from: "| a | b |\n| c | d |") == [.prose("| a | b |\n| c | d |")])
+    }
+
+    @Test func anEscapedPipeStaysInItsCell() {
+        let body = "| H | I |\n|---|---|\n| a \\| b | c |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["H", "I"], rows: [["a | b", "c"]])])
+    }
+
+    @Test func aWikilinkAliasPipeIsNotAColumnSeparator() {
+        let body = "| Who | Note |\n|---|---|\n| [[people/priya|Priya]] | ok |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["Who", "Note"], rows: [["[[people/priya|Priya]]", "ok"]]),
+        ])
+    }
+
+    @Test func aTableEndsAtTheFirstOtherLine() {
+        let body = "| A | B |\n|---|---|\n| 1 | 2 |\n- next"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A", "B"], rows: [["1", "2"]]),
+            .list([MarkdownListItem(marker: nil, text: "next")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: "| A |\n|---|\n| 1 |\n\n| 2 |") == [
+            .table(headers: ["A"], rows: [["1"]]),
+            .prose("| 2 |"),
+        ])
+    }
+
+    @Test func aHeaderWithNoBodyRowsIsATable() {
+        #expect(MarkdownBodyBlock.blocks(from: "| A | B |\n|---|---|") == [.table(headers: ["A", "B"], rows: [])])
+    }
+
+    @Test func aRowIsPaddedOrCutToTheHeaderWidth() {
+        let body = "| A | B |\n|---|---|\n| 1 |\n| 1 | 2 | 3 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A", "B"], rows: [["1", ""], ["1", "2"]]),
+        ])
+    }
+
+    @Test func alignmentColonsInTheDelimiterRowAreAccepted() {
+        let body = "| A | B | C |\n|:---|:---:|---:|\n| 1 | 2 | 3 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A", "B", "C"], rows: [["1", "2", "3"]]),
+        ])
+    }
+
+    @Test func aDelimiterRowOfAnotherWidthIsNotATable() {
+        #expect(MarkdownBodyBlock.blocks(from: "| A | B |\n|---|\n| 1 | 2 |")
+            == [.prose("| A | B |\n|---|\n| 1 | 2 |")])
+    }
+
+    @Test func aTableRightAfterAParagraphNeedsNoBlankLine() {
+        let body = "Decisions so far:\n| A |\n|---|\n| 1 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .prose("Decisions so far:"),
+            .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
+
+    @Test func aTableLineRightUnderAListItemStaysThatItemsText() {
+        // Out of scope: a table inside a list item parses as it did before tables (a continuation line).
+        let body = "- item\n| A |\n|---|\n| 1 |"
+        let blocks = MarkdownBodyBlock.blocks(from: body)
+        #expect(!blocks.contains { if case .table = $0 { true } else { false } }, "\(blocks)")
+    }
+
+    @Test func aTableAfterABlankLineUnderAListIsATable() {
+        let body = "- item\n\n| A |\n|---|\n| 1 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .list([MarkdownListItem(marker: nil, text: "item")]),
+            .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
+
+    @Test func aTableInCRLFTextIsATable() {
+        let body = "| A | B |\r\n|---|---|\r\n| 1 | 2 |\r\n"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["A", "B"], rows: [["1", "2"]])])
+    }
+
+    @Test func aTableWithoutOuterPipesIsATable() {
+        let body = "a | b\n--- | ---\n1 | 2\n3 | 4"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["a", "b"], rows: [["1", "2"], ["3", "4"]])])
+    }
+
+    @Test func aPipeLineWithoutADelimiterRowStaysProseWithoutOuterPipes() {
+        #expect(MarkdownBodyBlock.blocks(from: "Use a | b here\nand then more") == [.prose("Use a | b here\nand then more")])
+    }
+
+    @Test func aRuleUnderALineWithAPipeIsStillARule() {
+        // Not a table: the delimiter row needs the header's cell count, and two cells without outer pipes.
+        #expect(MarkdownBodyBlock.blocks(from: "a | b\n---") == [.prose("a | b\n---")])
+        #expect(MarkdownBodyBlock.blocks(from: "| a |\n---") == [.prose("| a |\n---")])
+    }
+
+    @Test func aPipeLineInACodeFenceOrAQuoteIsNotATable() {
+        let fenced = MarkdownBodyBlock.blocks(from: "```\n| A |\n|---|\n| 1 |\n```")
+        #expect(fenced == [.code(language: nil, code: "| A |\n|---|\n| 1 |")])
+        let quoted = MarkdownBodyBlock.blocks(from: "> | A |\n> |---|\n> | 1 |")
+        #expect(!quoted.contains { if case .table = $0 { true } else { false } }, "\(quoted)")
+    }
+
+    @Test func aTaskLineDirectlyAboveATableLeavesTheTableATable() {
+        let body = "- [ ] check the numbers\n| A |\n|---|\n| 1 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .tasks([MarkdownTask(checked: false, text: "check the numbers")]),
+            .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
+
+    @Test func aPipeInsideInlineCodeStillSplitsTheCell() {
+        // As GitHub reads it: only `\|` keeps a pipe in a cell, backticks or not.
+        let body = "| A | B |\n|---|---|\n| `a | b` | c |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["A", "B"], rows: [["`a", "b`"]])])
+        let escaped = "| A | B |\n|---|---|\n| `a \\| b` | c |"
+        #expect(MarkdownBodyBlock.blocks(from: escaped) == [.table(headers: ["A", "B"], rows: [["`a | b`", "c"]])])
+    }
+
+    @Test func twoTablesWithABlankLineBetweenAreTwoTables() {
+        let body = "| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A"], rows: [["1"]]),
+            .table(headers: ["B"], rows: [["2"]]),
+        ])
+    }
+
+    @Test func aRowEndsAtAHeadingAQuoteAListAFenceOrARule() {
+        let head = "| A |\n|---|\n| 1 |\n"
+        #expect(MarkdownBodyBlock.blocks(from: head + "## A | B") == [
+            .table(headers: ["A"], rows: [["1"]]), .heading(level: 2, text: "A | B"),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "> a | b") == [
+            .table(headers: ["A"], rows: [["1"]]), .quote(kind: nil, title: nil, text: "a | b"),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "- x | y") == [
+            .table(headers: ["A"], rows: [["1"]]), .list([MarkdownListItem(marker: nil, text: "x | y")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "- [ ] x | y") == [
+            .table(headers: ["A"], rows: [["1"]]), .tasks([MarkdownTask(checked: false, text: "x | y")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "```sh | x\nls\n```") == [
+            .table(headers: ["A"], rows: [["1"]]), .code(language: "sh | x", code: "ls"),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: head + "---") == [.table(headers: ["A"], rows: [["1"]]), .prose("---")])
     }
 }

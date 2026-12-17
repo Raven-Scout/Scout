@@ -35,7 +35,15 @@ struct PageLayoutTests {
                 .environmentObject(state.actionItemsDocumentService)
                 .environmentObject(state.actionItemsWriterBox)
                 .environmentObject(state.actionItemsEnvState)
-                .environmentObject(state.displayProfileService))
+                .environmentObject(state.displayProfileService)
+                .environmentObject(state.knowledgeBaseService))
+        case .questions:
+            view = AnyView(QuestionsView(scoutDirectory: state.scoutDirectory, write: { _, _ in .success(QuestionWrite(change: nil, commitFailed: nil)) })
+                .environmentObject(state.questionsService))
+        case .meetings:
+            view = AnyView(MeetingsView(scoutDirectory: state.scoutDirectory, homeRequest: 0)
+                .environmentObject(state.knowledgeBaseService)
+                .environmentObject(state.knowledgeBaseWriterBox))
         case .schedules:
             view = AnyView(SchedulesView()
                 .environmentObject(state.scheduleEditService)
@@ -106,6 +114,274 @@ struct PageLayoutTests {
         for width in LayoutSize.windowWidths {
             ViewHost.render(page, size: CGSize(width: width, height: LayoutSize.minimumWindowHeight))
         }
+    }
+
+    // MARK: - Action Items filter row
+
+    @Test("the Action Items filter row fits beside its controls at every width")
+    func actionItemsFilterRowFits() {
+        var filter = ActionItemsFilter(kinds: [.urgent, .watching, .personal], status: .snoozed, searchText: "")
+        let binding = Binding(get: { filter }, set: { filter = $0 })
+        let minimum = LayoutHarness.minimumWidth(of: FilterChipsView(filter: binding), height: 40)
+        // The view switch, View menu and Select beside it, plus the row's
+        // padding: what the filters can never have.
+        let besideIt: CGFloat = 400
+        for window in LayoutSize.windowWidths {
+            let available = LayoutSize.pageWidth(window: window) - besideIt
+            #expect(minimum <= available, "filters need \(minimum) pt; \(available) pt left at a \(window) pt window")
+        }
+    }
+
+    @Test("the compact menus name what is chosen")
+    func filterMenuTitles() {
+        #expect(FilterChipsView.kindMenuTitle(for: []) == "Sections: All")
+        #expect(FilterChipsView.kindMenuTitle(for: [.watching]) == "Sections: Watching")
+        // Listed in chip order, not set order.
+        #expect(FilterChipsView.kindMenuTitle(for: [.personal, .urgent, .todo]) == "Sections: Urgent + 2")
+        #expect(FilterChipsView.statusTitle(.snoozed) == "Snoozed")
+    }
+
+    /// UI audit T4: "Done" was both a status filter and a section chip. The status owns the word.
+    @Test("Done names one control: the status filter, not a section chip too")
+    func doneIsOnlyAStatus() {
+        #expect(ActionItemsFilter.Status.allCases.map(FilterChipsView.statusTitle).contains("Done"))
+        #expect(!FilterChipsView.kindOptions.map(\.label).contains("Done"))
+        #expect(!FilterChipsView.kindOptions.map(\.kind).contains(.done))
+    }
+
+    // MARK: - Daily Briefing rail
+
+    /// A day with meetings and a digest, as the page reads it.
+    static let briefingDay = """
+        # Action Items — Wednesday, December 9, 2026
+
+        ## 🟡 To Do
+        - [ ] [#XI7391] Review the tracing job for Priya
+
+        ## 📅 Meetings
+        | Time | Meeting | Prep | Status |
+        |------|---------|------|--------|
+        | 09:00 | Planning with Alex | [[platform-standup/2026-12-09]] | confirmed |
+        | 14:00 | Review with Sam |  | tentative |
+
+        ## 📋 Scout Digest — Dec 9 (14:05)
+
+        **Scout ran 2 sessions today** (briefing, consolidation). Here is what needs your attention:
+
+        ### Files to Review
+        - **[[projects/the-demo]]** — Alex moved the PROJ-1234 launch
+
+        """
+
+    /// The Daily Briefing hosted at `width`, on a temp vault holding `day` as today's file.
+    static func briefingNodes(width: CGFloat, day: String = briefingDay) async throws -> [AccessibilityTree.Node] {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let today = ActionItemsDay.today()
+        try day.write(to: vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                              atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: today)
+        return await AccessibilityTree.nodes(
+            of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                actionItemsDirectory: vault.state.actionItemsDirectory,
+                                startingOn: today)
+                .environmentObject(vault.state.actionItemsDocumentService)
+                .environmentObject(vault.state.actionItemsWriterBox)
+                .environmentObject(vault.state.actionItemsEnvState)
+                .environmentObject(vault.state.displayProfileService)
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService)
+                .environment(\.locale, Locale(identifier: "en_US")),
+            size: CGSize(width: width, height: 860))
+    }
+
+    /// Wide enough for both: the meetings and digest cards sit in their own column beside the list.
+    @Test func railBesideTheListAtFullWidth() async throws {
+        let nodes = try await Self.briefingNodes(width: 1280)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.element("briefing-rail-beside") != nil, "rail not beside the list:\n\(dump)")
+        #expect(nodes.element("briefing-rail-below") == nil, "rail also below the list:\n\(dump)")
+        #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
+        #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
+        #expect(nodes.shows("Needs your attention"), "files missing:\n\(dump)")
+        #expect(nodes.contains { $0.label == "Planning with Alex, 09:00, open the meeting" }, "meeting row missing:\n\(dump)")
+        #expect(nodes.shows("No prep file"), "row without prep missing:\n\(dump)")
+        // Only in the cards: the list draws no Meetings or Scout Digest section, not even a folded header
+        // line (`SectionView` draws a section's title in capitals; the card titles are not).
+        #expect(!nodes.shows("MEETINGS"), "meetings still a list section:\n\(dump)")
+        #expect(!nodes.shows("SCOUT DIGEST"), "digest still a list section:\n\(dump)")
+        // To Do never folds: its card is on the page without a click.
+        #expect(nodes.shows("Review the tracing job"), "To Do folded:\n\(dump)")
+    }
+
+    /// A Meetings section whose only content is yesterday's as-run table under a `<details>`, and a digest
+    /// holding only KB Growth lines: both cards are drawn, the archive as one closed line with its summary,
+    /// the growth lines directly.
+    @Test func archivedMeetingsAndGrowthOnlyDigestKeepTheirCards() async throws {
+        let day = """
+            # Action Items — Wednesday, December 9, 2026
+
+            ## 🟡 To Do
+            - [ ] [#XI7391] Review the tracing job for Priya
+
+            ## 📅 Meetings
+
+            <details><summary>Yesterday, the as-run table</summary>
+
+            | Time | Meeting | Prep | Status |
+            |------|---------|------|--------|
+            | 08:00 | Retro with Sam |  | done |
+
+            </details>
+
+            ## 📋 Scout Digest — Dec 9 (14:05)
+
+            ### KB Growth Today
+            - Two new people notes, one for Priya
+
+            """
+        let nodes = try await Self.briefingNodes(width: 1280, day: day)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
+        #expect(nodes.shows("Yesterday, the as-run table"), "archive line missing:\n\(dump)")
+        #expect(!nodes.shows("Retro with Sam"), "archive should start folded:\n\(dump)")
+        #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
+        #expect(nodes.shows("Two new people notes"), "growth lines not shown directly:\n\(dump)")
+        #expect(!nodes.shows("Show all"), "growth lines behind a link:\n\(dump)")
+    }
+
+    /// The page's own header: the title and the day once, the status line, the search field and the day
+    /// controls, where the window toolbar and the big date line used to be.
+    @Test func headerShowsTitleDayStatusSearchAndDayNavigation() async throws {
+        for width: CGFloat in [1280, LayoutSize.pageWidth(window: LayoutSize.windowWidths[0])] {
+            let nodes = try await Self.briefingNodes(width: width)
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            let day = BriefingHeaderModel.dayTitle(ActionItemsDay.today(), calendar: .current,
+                                                   locale: Locale(identifier: "en_US"))
+            #expect(nodes.shows("Daily Briefing"), "title missing at \(width):\n\(dump)")
+            let dayNodes = nodes.filter { $0.label.contains(day) || $0.value.contains(day) }
+            #expect(dayNodes.count == 1, "the day should show once, in the header, at \(width):\n\(dump)")
+            #expect(nodes.shows("Today · Week "), "status line missing at \(width):\n\(dump)")
+            #expect(nodes.shows(" · updated "), "file time missing at \(width):\n\(dump)")
+            #expect(nodes.contains { $0.label == BriefingHeader.searchPrompt }, "search missing at \(width):\n\(dump)")
+            for control in ["Previous day", "Pick a day", "Next day", "More"] {
+                #expect(nodes.contains { $0.label == control && $0.isEnabled }, "\(control) missing at \(width):\n\(dump)")
+            }
+            // The filter row is under the header while it is open.
+            #expect(nodes.contains { $0.label == "Status" }, "filters missing at \(width):\n\(dump)")
+        }
+    }
+
+    /// Collapsed: one row, no status line, and a chip naming the filters that are not at their default.
+    @Test func collapsedHeaderNamesTheActiveFilters() async throws {
+        @FocusState var focused: Bool
+        func header(collapsed: Bool) -> some View {
+            BriefingHeader(collapsed: collapsed, dayTitle: "Tuesday, December 8",
+                           statusLine: "Today · Week 50 · Q4 · updated 07:30",
+                           search: .constant(""), searchFocused: $focused,
+                           date: .constant(Date()), today: Date(),
+                           activeFilters: ["Snoozed", "Board"], showFilters: {},
+                           selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInObsidian: nil)
+        }
+        let collapsed = await AccessibilityTree.nodes(of: header(collapsed: true), size: CGSize(width: 900, height: 80))
+        let dump = collapsed.map(\.description).joined(separator: "\n")
+        #expect(collapsed.shows("Daily Briefing"), "title missing:\n\(dump)")
+        #expect(collapsed.shows("Snoozed · Board"), "filter chip missing:\n\(dump)")
+        #expect(!collapsed.shows("Week 50"), "status line still shown:\n\(dump)")
+        #expect(collapsed.contains { $0.label == "Previous day" }, "day controls missing:\n\(dump)")
+        let open = await AccessibilityTree.nodes(of: header(collapsed: false), size: CGSize(width: 900, height: 160))
+        #expect(open.shows("Week 50"), "status line missing:\n\(open.map(\.description).joined(separator: "\n"))")
+        #expect(!open.shows("Snoozed · Board"), "the chip is for the collapsed header only")
+    }
+
+    /// Folded at the narrowest page the window allows, on an earlier day with three or four filters named in
+    /// the chip: the title block (title, day and chip) never runs under the search field, and the controls are
+    /// never pushed off the page's right edge; the search field and the day text give way instead. Before, the
+    /// tools always took their ideal width and the header grew past the page.
+    @Test func foldedHeaderKeepsTheTitleClearOfItsControlsAtTheMinimumWindow() async throws {
+        // The size change spans async tree reads. Keep it out of window tests comparing row frames.
+        await KeyWindowGate.acquire()
+        defer { KeyWindowGate.release() }
+        @FocusState var focused: Bool
+        let width = LayoutSize.pageWidth(window: LayoutSize.windowWidths[0])
+        let previous = TextScale.shared.size
+        defer { TextScale.shared.size = previous }
+        for names in [["Snoozed", "Urgent", "Watching"], ["Snoozed", "Urgent", "To Do", "Watching"]] {
+            let header = BriefingHeader(collapsed: true, dayTitle: "Wednesday, September 30",
+                                        statusLine: "Earlier day · Week 40 · Q3 · updated 07:30",
+                                        search: .constant(""), searchFocused: $focused,
+                                        date: .constant(Date()), today: Date(),
+                                        activeFilters: names, showFilters: {},
+                                        selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInObsidian: nil)
+            let chip = names.joined(separator: " · ")
+            for scale in [TextScale.Size.standard, .largest] {
+                TextScale.shared.size = scale
+                let nodes = await AccessibilityTree.nodes(of: header, size: CGSize(width: width, height: 80))
+                let dump = nodes.map { "\($0) frame=\($0.frame)" }.joined(separator: "\n")
+                let title = try #require(nodes.first { $0.label.hasPrefix("Daily Briefing") && $0.frame != .zero },
+                                         "\(dump)")
+                let filters = try #require(nodes.first { $0.label == chip && $0.frame != .zero }, "\(dump)")
+                let search = try #require(
+                    nodes.first { $0.label == BriefingHeader.searchPrompt && $0.frame != .zero }, "\(dump)")
+                let at = "\(names.count) names, \(scale), \(width) pt"
+                #expect(!title.frame.intersects(search.frame), "title under the search field (\(at)):\n\(dump)")
+                #expect(!filters.frame.intersects(search.frame), "chip under the search field (\(at)):\n\(dump)")
+                #expect(filters.frame.maxX <= search.frame.minX,
+                        "chip past the search field (\(at)): chip \(filters.frame), search \(search.frame)")
+                // Nothing is pushed past the page's right edge either: the controls stay on the page. Not
+                // checked for four names at the Largest text size, where the title, the chip and the narrowest
+                // controls together are wider than the page (the chip does not shorten).
+                guard names.count == 3 || scale == .standard else { continue }
+                let more = try #require(nodes.first { $0.label == "More" && $0.frame != .zero }, "\(dump)")
+                #expect(more.frame.maxX <= title.frame.minX - 22 + width + 0.5,
+                        "More pushed off the page (\(at)):\n\(dump)")
+            }
+        }
+    }
+
+    /// `BriefingHeaderModel.headerGivesBack` bounds what collapsing gives the list: the open header and the
+    /// filter row, less the collapsed header. Measured at the standard and the largest text size, on the
+    /// narrowest and a wide page.
+    @Test func collapsingGivesBackNoMoreThanTheBound() throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        @FocusState var focused: Bool
+        var filter = ActionItemsFilter.default
+        var view = ActionItemsViewMode.list
+        func header(collapsed: Bool) -> some View {
+            BriefingHeader(collapsed: collapsed, dayTitle: "Wednesday, September 30",
+                           statusLine: "Earlier day · Week 40 · Q3 · updated 07:30",
+                           search: .constant(""), searchFocused: $focused,
+                           date: .constant(Date()), today: Date(),
+                           activeFilters: ["Snoozed", "Urgent", "Board"], showFilters: {},
+                           selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInObsidian: nil)
+        }
+        let strip = BriefingFilterStrip(filter: Binding(get: { filter }, set: { filter = $0 }),
+                                        view: Binding(get: { view }, set: { view = $0 }))
+            .environmentObject(vault.state.displayProfileService)
+        let previous = TextScale.shared.size
+        defer { TextScale.shared.size = previous }
+        for scale in [TextScale.Size.standard, .largest] {
+            TextScale.shared.size = scale
+            for width in [LayoutSize.pageWidth(window: LayoutSize.windowWidths[0]), 1059] {
+                let proposal = CGSize(width: width, height: 2000)
+                let open = LayoutHarness.size(of: header(collapsed: false), proposing: proposal).height
+                    + LayoutHarness.size(of: strip, proposing: proposal).height
+                let folded = LayoutHarness.size(of: header(collapsed: true), proposing: proposal).height
+                #expect(open - folded <= BriefingHeaderModel.headerGivesBack,
+                        "collapsing gives \(open - folded) pt at \(scale), \(width) pt")
+                #expect(open - folded > 0)
+            }
+        }
+    }
+
+    /// Too narrow for the rail: its cards follow the list's last section, inside the list's scroll view.
+    @Test func railBelowTheListWhenNarrow() async throws {
+        let nodes = try await Self.briefingNodes(width: 800)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.element("briefing-rail-below") != nil, "rail not below the list:\n\(dump)")
+        #expect(nodes.element("briefing-rail-beside") == nil, "rail still beside the list:\n\(dump)")
+        #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
+        #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
     }
 
     // MARK: - Sessions header and detail pane
