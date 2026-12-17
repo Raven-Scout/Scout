@@ -82,38 +82,24 @@ struct QuestionRow: View {
 
     @ViewBuilder
     private var openBody: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            // A real button, as the Daily Briefing's rows (`AskingBlock.row`): a tap gesture with hand-made
-            // button traits could not be pressed by VoiceOver or the keyboard. No text selection here: the
-            // page offers it.
-            Button { onOpen(question.id) } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .top, spacing: 10) {
-                        questionText
-                        if let space = question.space { SpaceChip(space: space) }
-                    }
-                    if let passage = QuestionsListModel.passageText(question) {
-                        Text(passage)
-                            .font(DS.font(.label))
-                            .foregroundStyle(DS.Ink.p2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+        Group {
+            if hasMeta {
+                VStack(alignment: .leading, spacing: 7) {
+                    openButton
+                    HStack(alignment: .center, spacing: 12) {
+                        meta
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            // The button above reads the line out (`bodySummary`).
+                            .accessibilityHidden(true)
+                        quickActions
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plainHit) // ds-guard: hit area: the row's own text opens the question
-            .accessibilityLabel(QuestionsListModel.questionText(question))
-            .accessibilityValue(bodySummary)
-            .accessibilityIdentifier(QuestionsListModel.openID(question.id))
-            .help("Open the question")
-            HStack(alignment: .center, spacing: 12) {
-                meta
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // The button above reads the line out (`bodySummary`).
-                    .accessibilityHidden(true)
-                quickActions
+            } else {
+                // A digest row has no meta line: the actions sit beside the text, not on a line of their own.
+                HStack(alignment: .bottom, spacing: 12) {
+                    openButton
+                    quickActions
+                }
             }
         }
         // The way in, drawn as an action item's chevron; the click is the row's.
@@ -122,6 +108,41 @@ struct QuestionRow: View {
             .foregroundStyle(DS.Ink.p3)
             .frame(width: 18, height: 22)
             .accessibilityHidden(true)
+    }
+
+    /// The question and its passage: a click opens the question's page.
+    private var openButton: some View {
+        // A real button, as the Daily Briefing's rows (`AskingBlock.row`): a tap gesture with hand-made
+        // button traits could not be pressed by VoiceOver or the keyboard. No text selection here: the
+        // page offers it.
+        Button { onOpen(question.id) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .top, spacing: 10) {
+                    questionText
+                    if let space = question.space { SpaceChip(space: space) }
+                }
+                if let passage = QuestionsListModel.passageText(question) {
+                    Text(passage)
+                        .font(DS.font(.label))
+                        .foregroundStyle(DS.Ink.p2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHit) // ds-guard: hit area: the row's own text opens the question
+        .accessibilityLabel(QuestionsListModel.questionText(question))
+        .accessibilityValue(bodySummary)
+        .accessibilityIdentifier(QuestionsListModel.openID(question.id))
+        .help("Open the question")
+    }
+
+    /// Whether the row has a meta line (a digest row has none).
+    private var hasMeta: Bool {
+        !metaTags.isEmpty || QuestionsListModel.staleLine(for: question) != nil
+            || QuestionsListModel.dueLabel(for: question, today: today, calendar: calendar, locale: locale) != nil
     }
 
     /// The four quick actions, live on every row.
