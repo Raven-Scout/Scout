@@ -165,6 +165,11 @@ struct TaskCardView: View {
         .onChange(of: keyboard.toggleRequest) { _, request in
             if request?.id == task.id { toggle() }
         }
+        // Done's "send or cancel first" says nothing once there is nothing
+        // left to send or cancel.
+        .onChange(of: drafts.mark(for: draftTaskKey).isDrafted) { _, drafted in
+            inlineError = Self.errorAfterDraftChange(inlineError, drafted: drafted)
+        }
         // `initial`: a row built by the jump itself (its section was folded,
         // or the row was past the window) opens as it appears.
         .onChange(of: highlightedTaskID, initial: true) { _, highlighted in
@@ -803,6 +808,12 @@ struct TaskCardView: View {
     static func finishingLosesADraft(_ op: WriteOp, task: ActionTask, hasDraft: Bool) -> Bool {
         guard case .markDone = op, task.shortPrefix == nil else { return false }
         return hasDraft
+    }
+
+    /// The card's error line once the task's draft comes or goes: Done's
+    /// refusal goes with the draft it was about; anything else stays.
+    static func errorAfterDraftChange(_ error: String?, drafted: Bool) -> String? {
+        !drafted && error == UnsentCommentError().errorDescription ? nil : error
     }
 
     /// What the card says about a write that failed; nil for one that was

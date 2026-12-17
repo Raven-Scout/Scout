@@ -695,7 +695,7 @@ struct CommentDraftStoreTests {
     /// editor's key changes. Before, the draft moved onto that task, over any
     /// draft of its own, and a Send would have posted it there.
     @Test("a card that shows another task now never puts its draft on that one",
-          arguments: ["a namesake tagged before", "one with a draft of its own", "while the task is still in the file"])
+          arguments: ["a namesake tagged before", "one with a draft of its own", "a namesake tagged now, the task still in the file"])
     func reusedCardKeepsTheDraftApart(how: String) {
         let store = CommentDraftStore()
         let mine = Self.task("Reply to Priya")
@@ -706,9 +706,13 @@ struct CommentDraftStoreTests {
         store.editorOpened(old)
         store.update("typed", for: old, task: mine)
         if how == "one with a draft of its own" { store.update("theirs", for: new, task: other) }
-        // The untagged row left the file, or moved down below the other.
-        let after = how == "while the task is still in the file" ? [other, Self.task("Reply to Priya")] : [other]
+        // The untagged row left the file, or moved down below a namesake
+        // tagged in the same write: `keysAfterTagging`'s guard that the task
+        // has left the file.
+        let after = how == "a namesake tagged now, the task still in the file" ? [other, Self.task("Reply to Priya")] : [other]
         store.reconcile(day: Self.day, sections: [Self.section(after)])
+        #expect(store.text(for: new) == (how == "one with a draft of its own" ? "theirs" : nil),
+                "the parse didn't move it either")
         store.editorMoved(from: old, to: new)
         #expect(store.text(for: new) == (how == "one with a draft of its own" ? "theirs" : nil),
                 "the editor reloads this, not the text from the other task")
@@ -716,6 +720,26 @@ struct CommentDraftStoreTests {
         #expect(store.unsavedTaskNames.contains("Reply to Priya"))
         store.editorClosed(new)
         #expect(store.text(for: old) == "typed", "not the closing editor's to drop")
+    }
+
+    /// A tagged task is never another one given a tag: its key has no
+    /// tagging to follow. Before, nothing about it refused the move.
+    @Test("a tagged item's card taken over by another item with its title keeps the draft apart",
+          arguments: ["tagged", "untagged"])
+    func taggedCardTakenOver(by kind: String) {
+        let store = CommentDraftStore()
+        let mine = Self.task("Follow up", tag: "TAG1")
+        let other = kind == "tagged" ? Self.task("Follow up", tag: "TAG2") : Self.task("Follow up")
+        let (old, new) = (Self.key(mine), Self.key(other))
+        store.reconcile(day: Self.day, sections: [Self.section([mine, other])])
+        store.editorOpened(old)
+        store.update("x", for: old, task: mine)
+        // A run deletes the TAG1 line; the other row slides into its card.
+        store.reconcile(day: Self.day, sections: [Self.section([other])])
+        store.editorMoved(from: old, to: new)
+        #expect(store.text(for: new) == nil, "a Send would post it there")
+        #expect(store.text(for: old) == "x")
+        #expect(!store.mark(for: new.task).isDrafted)
     }
 
     @Test("two namesakes tagged in one write as one is finished or archived: once the editor is on the open one, the closed one's copy goes",
@@ -763,7 +787,12 @@ struct CommentDraftStoreTests {
         store.discard(Self.key(plain))
         store.update("an edit", for: Self.key(plain, Self.edit("x")), task: plain)
         #expect(refused(plain), "an edit is lost with the box too")
-        #expect(UnsentCommentError().errorDescription == "Send or cancel your comment first, then mark this done.")
+        let refusal = UnsentCommentError().errorDescription
+        #expect(refusal == "Send or cancel your comment first, then mark this done.")
+        // Cancel takes the refusal away with the draft; another error stays.
+        #expect(TaskCardView.errorAfterDraftChange(refusal, drafted: false) == nil)
+        #expect(TaskCardView.errorAfterDraftChange(refusal, drafted: true) == refusal)
+        #expect(TaskCardView.errorAfterDraftChange("Couldn't save.", drafted: false) == "Couldn't save.")
     }
 
     // MARK: The Draft marker

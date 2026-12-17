@@ -259,8 +259,9 @@ struct CommentRow: View {
                     editor
                         .keepsDraft(keeper?.key, in: keeper?.store) { kept in
                             // Nothing kept for this comment of the task the
-                            // row is on now: no edit of it is open.
-                            if let kept { draft = kept } else { close() }
+                            // row is on now: no edit of it is open. A box
+                            // opened and not changed yet stays as it is.
+                            if let kept { draft = kept } else if draft != comment.text { close() }
                         }
                         .onChange(of: draft) { _, text in
                             guard let keeper else { return }

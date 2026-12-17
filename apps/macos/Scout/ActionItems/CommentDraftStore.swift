@@ -110,6 +110,9 @@ final class CommentSendState {
 /// - when the box can't be opened again, the draft lasts until the editor
 ///   closes. The quit prompt names it, since the open box is still there to
 ///   copy from; the Draft marker, which points to a box to open, leaves it out.
+///   A card taken over by another task is the exception (`editorMoved`): its
+///   editor shows that task's own draft, so this text leaves the screen. The
+///   quit prompt still names it until the next parse drops it.
 ///
 /// A task that gets its `[#TAG]` takes its drafts along, with its card open or
 /// closed. Two with one subject tagged in one write each get a copy, since
@@ -237,11 +240,12 @@ final class CommentDraftStore {
     ///
     /// Or the editor shows another task now: a card's id is its row's place,
     /// so when a row leaves the file the one below takes over its card. The
-    /// draft never goes onto that task: not when it is a namesake tagged
-    /// before, already holds a draft of its own, or the editor's task is still
-    /// in the file. It stays where it was (the quit prompt names it until the
-    /// next parse finds it can't be opened), and the editor shows the other
-    /// task's own draft (`keepsDraft`'s `reload`).
+    /// draft goes along only to a task that is this one given its tag, by the
+    /// rule `reconcile` moves drafts by (`keysAfterTagging`), and never over a
+    /// draft of its own. Otherwise it stays where it was, and the editor shows
+    /// the other task's own draft (`keepsDraft`'s `reload`): the text leaves
+    /// the screen, and the quit prompt names it until the next parse finds it
+    /// can't be opened and drops it.
     func editorMoved(from old: CommentDraftID, to new: CommentDraftID) {
         guard old != new else { return }
         editorOpened(new)
@@ -260,13 +264,14 @@ final class CommentDraftStore {
         syncMark(new.task)
     }
 
-    /// Whether the draft at `old` is the same task's, now known as `new`.
+    /// Whether the draft at `old` is the same task's, now known as `new`: the
+    /// same task with another target, or an untagged task that left the file
+    /// as `new`'s task was newly tagged. A tagged task never becomes another.
     private func carries(_ entry: Entry, from old: CommentDraftID, to new: CommentDraftID) -> Bool {
         if entries[new] != nil { return false }
         guard old.task != new.task else { return true }
-        if entry.namesakes.contains(new.task.task) { return false }
-        if let file = file(of: old.task), !file.tasks(old.task.task).isEmpty { return false }
-        return true
+        guard let file = file(of: old.task) else { return false }
+        return Self.keysAfterTagging(old, entry, in: file).contains { $0.task == new.task }
     }
 
     /// The editor at `old` is on `kept` now: the other copies `reconcile` made
