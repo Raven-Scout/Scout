@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the Questions page lists and the words on its cards, worked out from a `QuestionsDocument` without
+/// What the Questions page lists and the words on its rows, worked out from a `QuestionsDocument` without
 /// drawing anything (design D8). The page, the question page and the Daily Briefing's block read their
 /// labels here, so the tests pin them in one place.
 nonisolated enum QuestionsListModel {
@@ -28,7 +28,64 @@ nonisolated enum QuestionsListModel {
 
     static let malformedID = "questions-malformed"
 
-    static let writeAnswer = "Write an answer…"
+    /// The text an answer sends: trimmed, or nil while there is nothing to send.
+    static func sendable(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// An open row's quick actions, in the order of the question page's buttons. Each but Answer is one
+    /// write, sent at once.
+    nonisolated enum QuickAction: String, CaseIterable, Sendable {
+        case answer, snooze, decide, dismiss
+
+        var title: String {
+            switch self {
+            case .answer: "Answer"
+            case .snooze: "Ask me tomorrow"
+            case .decide: "Let Scout decide"
+            case .dismiss: "Don't ask again"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .answer: "arrowshape.turn.up.left"
+            case .snooze: "moon.zzz"
+            // Not `sparkles`: on an action item that starts an agent session.
+            case .decide: "wand.and.stars"
+            case .dismiss: "bell.slash"
+            }
+        }
+
+        /// The tooltip, the question page's own sentence for the same button.
+        var help: String {
+            switch self {
+            case .answer: "Write an answer here"
+            case .snooze: "Hide this question until tomorrow"
+            case .decide: "The next run picks the most likely answer and notes that it guessed"
+            case .dismiss: "Scout drops this question and does not ask it again"
+            }
+        }
+
+        /// The write the button sends; nil for Answer, which opens the answer bar.
+        func op(for id: String) -> QuestionOp? {
+            switch self {
+            case .answer: nil
+            case .snooze: .snooze(id: id)
+            case .decide: .decide(id: id)
+            case .dismiss: .dismiss(id: id)
+            }
+        }
+
+        /// The button's accessibility identifier on the row of question `id`.
+        func identifier(_ id: String) -> String { "question-\(rawValue)-\(id)" }
+    }
+
+    /// The line under the answer bar's field when a send failed (the comment bar's wording).
+    static func failureLine(_ problem: WriteProblem) -> String { "\(problem.title). \(problem.message)" }
+    /// A send asked for while another write on the question still runs.
+    static let stillWriting = "Another change to this question is still being saved. Try again in a moment."
     static let askNow = "Ask now"
     static let undo = "Undo"
 
@@ -127,16 +184,16 @@ nonisolated enum QuestionsListModel {
 
     private static let tagRe = try! NSRegularExpression(pattern: TopicsFileParser.tagPattern)
 
-    /// The question as a card shows it.
+    /// The question as a row shows it.
     static func questionText(_ q: Question) -> String { displayText(q.question) }
 
-    /// The passage as a card shows it; nil when there is none.
+    /// The passage as a row shows it; nil when there is none.
     static func passageText(_ q: Question) -> String? {
         guard let passage = q.passage, !passage.isEmpty else { return nil }
         return displayText(passage)
     }
 
-    // MARK: - Card words
+    // MARK: - Row words
 
     /// "Records disagree", from the engine's table; a reason it doesn't list reads as its key, humanized.
     static func reasonLabel(for q: Question, in document: QuestionsDocument?) -> String {
@@ -144,7 +201,7 @@ nonisolated enum QuestionsListModel {
         return reasons.first { $0.key == q.reason }?.label ?? DisplayName.humanize(q.reason)
     }
 
-    /// The open card's mono meta tags, in order: the reason (left out on a digest card, whose group heading
+    /// The open row's mono meta tags, in order: the reason (left out on a digest row, whose group heading
     /// already says "From the digest"), "about #TAG", the asked line.
     static func metaTags(for q: Question, in document: QuestionsDocument?, today: Date, calendar: Calendar) -> [String] {
         var tags: [String] = []
@@ -154,12 +211,12 @@ nonisolated enum QuestionsListModel {
         return tags
     }
 
-    /// Whether question `id` is still open in `document`: a box open on it closes when a re-read says no.
+    /// Whether question `id` is still open in `document`: its answer bar closes when a re-read says no.
     static func isOpen(_ id: String, in document: QuestionsDocument?) -> Bool {
         document?.questions.contains { $0.id == id && $0.state == .open } ?? false
     }
 
-    /// The waiting card's stamp; empty for a question still open or snoozed.
+    /// The waiting row's stamp; empty for a question still open or snoozed.
     static func stamp(for q: Question) -> String {
         switch q.state {
         case .answered:        return "ANSWERED"
@@ -222,7 +279,7 @@ nonisolated enum QuestionsListModel {
     }
 
     /// "by Fri" within the week, "by today", "by tomorrow", "by Wed 30 Dec" further out, "2 days late" past
-    /// it; with the action items' urgency, so the card colours it as their due label (`DueDate.label`).
+    /// it; with the action items' urgency, so the row colours it as their due label (`DueDate.label`).
     static func dueLabel(for q: Question, today: Date, calendar: Calendar, locale: Locale) -> DueDate.Label? {
         guard let due = q.due, let distance = days(from: ActionItemsDay.stem(for: today, timeZone: calendar.timeZone),
                                                   to: due) else { return nil }
@@ -267,11 +324,14 @@ nonisolated enum QuestionsListModel {
 
     // MARK: - Accessibility identifiers
 
+    /// A question's row. ("card" is the identifier's old name, kept so nothing that reads it breaks.)
     static func cardID(_ id: String) -> String { "question-card-\(id)" }
-    /// The open card's body, which opens the question's page.
+    /// The open row's text, which opens the question's page.
     static func openID(_ id: String) -> String { "question-open-\(id)" }
-    /// The open card's "Write an answer…" button.
-    static func answerID(_ id: String) -> String { "question-answer-\(id)" }
+    /// The open row's Answer button, which opens the answer bar.
+    static func answerID(_ id: String) -> String { QuickAction.answer.identifier(id) }
+    /// The answer bar of a question, on the Questions page and on the Daily Briefing.
+    static func answerBarID(_ id: String) -> String { "question-answer-bar-\(id)" }
     static func askNowID(_ id: String) -> String { "question-ask-now-\(id)" }
     static func undoID(_ id: String) -> String { "question-undo-\(id)" }
 }

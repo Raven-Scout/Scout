@@ -155,8 +155,9 @@ private func askingNodes(_ host: NSView, tries: Int = 20,
     return nodes
 }
 
-/// The block hosted and read through its accessibility tree: its rows, the Answer toggle, the one open box
-/// and which verb a send asks for.
+/// The block hosted and read through its accessibility tree: its rows, the Answer toggle, the one open
+/// answer bar and which verb a send asks for. The host draws the bar as the Daily Briefing's list does
+/// (`questionAnswerBar`).
 @MainActor
 @Suite("Scout is asking: the block", .serialized)
 struct AskingBlockTests {
@@ -182,6 +183,8 @@ struct AskingBlockTests {
     private static let first = "q-6ca748e18769"
     private static let second = "q-8a9c4992a411"
     private static let personal = "q-eb0173b57335"
+    private static let fieldID = RowComposerBar.Style.answer.fieldID
+    private static let sendID = RowComposerBar.Style.answer.sendID
 
     private func service(_ results: [ProcessResult]) async -> QuestionsService {
         let service = QuestionsService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
@@ -207,6 +210,7 @@ struct AskingBlockTests {
             .environment(\.calendar, calendar)
             .environment(\.locale, Locale(identifier: "en_US"))
             .frame(maxHeight: .infinity, alignment: .top)
+            .questionAnswerBar()
         let host = NSHostingView(rootView: block)
         host.frame = CGRect(x: 0, y: 0, width: 720, height: 900)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -240,7 +244,7 @@ struct AskingBlockTests {
         #expect(row?.value.contains("by Fri") == true, "\(dump)")
         // The snoozed and answered questions are not here.
         #expect(!read.shows("Which vendor did Sam pick for the renewal workshop?"))
-        #expect(read.element(AnswerBox.fieldID) == nil)
+        #expect(read.element(Self.fieldID) == nil)
         #expect(calls.ops.isEmpty)
     }
 
@@ -271,23 +275,33 @@ struct AskingBlockTests {
         #expect(read.element(AskingBlockModel.answerID(Self.first)) == nil)
     }
 
-    @Test func answerTogglesTheInlineBox() async throws {
+    @Test func answerTogglesTheAnswerBarAndMovesNothing() async throws {
         let calls = Calls()
         let (window, host) = host(try await fixtureService(), calls)
         defer { window.contentView = nil }
-        _ = await nodes(host) { $0.element(AskingBlockModel.answerID(Self.first)) != nil }
+        let shut = await nodes(host) { $0.element(AskingBlockModel.answerID(Self.first)) != nil }
         try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
-        let open = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
-        #expect(open.element(AskingBlockModel.boxID(Self.first)) != nil, "\(open.map(\.description).joined(separator: "\n"))")
-        #expect(open.element(AnswerBox.sendID)?.isEnabled == false)
+        let open = await nodes(host) { $0.element(Self.fieldID) != nil }
+        #expect(open.element(AskingBlockModel.barID(Self.first)) != nil, "\(open.map(\.description).joined(separator: "\n"))")
+        // The comment bar's composer, saying Answer: one field, one button, no Cancel.
+        #expect(open.element(Self.sendID)?.label == "Answer")
+        #expect(open.element(Self.sendID)?.isEnabled == false)
+        #expect(!open.contains { $0.role == "AXButton" && $0.label == "Cancel" })
+        // It floats: the block and every row in it are where they were.
+        let ids = [AskingBlockModel.blockID] + [Self.first, Self.second, Self.personal].map(AskingBlockModel.openID)
+        for id in ids {
+            let before = try #require(shut.element(id)).frame
+            #expect(before != .zero)
+            #expect(open.element(id)?.frame == before, "\(id) moved")
+        }
         // The open row's button reads as on, the others as off.
-        #expect(open.element(AskingBlockModel.answerID(Self.first))?.value == "answer box open")
+        #expect(open.element(AskingBlockModel.answerID(Self.first))?.value == "answer bar open")
         #expect(open.element(AskingBlockModel.answerID(Self.second))?.value == "")
         // The same button closes it again.
         try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
-        let closed = await nodes(host) { $0.element(AnswerBox.fieldID) == nil }
-        #expect(closed.element(AnswerBox.fieldID) == nil)
-        #expect(closed.element(AskingBlockModel.boxID(Self.first)) == nil)
+        let closed = await nodes(host) { $0.element(Self.fieldID) == nil }
+        #expect(closed.element(Self.fieldID) == nil)
+        #expect(closed.element(AskingBlockModel.barID(Self.first)) == nil)
         #expect(calls.ops.isEmpty)
     }
 
@@ -295,17 +309,17 @@ struct AskingBlockTests {
         let calls = Calls()
         let (window, host) = host(try await fixtureService(), calls, answering: Self.first, draft: "Yes, before Friday")
         defer { window.contentView = nil }
-        let before = await nodes(host) { $0.element(AskingBlockModel.boxID(Self.first)) != nil }
-        try #require(before.element(AskingBlockModel.boxID(Self.first)) != nil)
+        let before = await nodes(host) { $0.element(AskingBlockModel.barID(Self.first)) != nil }
+        try #require(before.element(AskingBlockModel.barID(Self.first)) != nil)
         try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.second), in: host))
-        let after = await nodes(host) { $0.element(AskingBlockModel.boxID(Self.second)) != nil }
+        let after = await nodes(host) { $0.element(AskingBlockModel.barID(Self.second)) != nil }
         let dump = after.map(\.description).joined(separator: "\n")
-        #expect(after.element(AskingBlockModel.boxID(Self.second)) != nil, "\(dump)")
-        #expect(after.element(AskingBlockModel.boxID(Self.first)) == nil, "\(dump)")
-        #expect(after.filter { $0.identifier == AnswerBox.fieldID }.count == 1, "\(dump)")
+        #expect(after.element(AskingBlockModel.barID(Self.second)) != nil, "\(dump)")
+        #expect(after.element(AskingBlockModel.barID(Self.first)) == nil, "\(dump)")
+        #expect(after.filter { $0.identifier == Self.fieldID }.count == 1, "\(dump)")
         // The other question's box starts empty: a draft never moves to another question.
         #expect(!after.contains { $0.value == "Yes, before Friday" }, "\(dump)")
-        #expect(after.element(AnswerBox.sendID)?.isEnabled == false)
+        #expect(after.element(Self.sendID)?.isEnabled == false)
         #expect(calls.ops.isEmpty)
     }
 
@@ -314,29 +328,51 @@ struct AskingBlockTests {
         let (window, host) = host(try await fixtureService(), calls, answering: Self.first,
                                   draft: "  Yes, before Friday.  ")
         defer { window.contentView = nil }
-        _ = await nodes(host) { $0.element(AnswerBox.sendID) != nil }
-        try #require(await AccessibilityTree.press(AnswerBox.sendID, in: host))
+        _ = await nodes(host) { $0.element(Self.sendID) != nil }
+        try #require(await AccessibilityTree.press(Self.sendID, in: host))
         for _ in 0..<40 where calls.ops.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         #expect(calls.ops == [.answer(id: Self.first, text: "Yes, before Friday.")])
-        let after = await nodes(host) { $0.element(AnswerBox.fieldID) == nil }
-        #expect(after.element(AnswerBox.fieldID) == nil)
+        let after = await nodes(host) { $0.element(Self.fieldID) == nil }
+        #expect(after.element(Self.fieldID) == nil)
     }
 
-    @Test func aFailedAnswerKeepsTheBoxAndShowsTheProblem() async throws {
+    @Test func aFailedAnswerKeepsTheBarAndShowsTheProblemUnderItsField() async throws {
         let calls = Calls()
         calls.answer = .failure(WriteProblem(kind: .notFound, title: "Couldn't answer question",
                                              message: "That question is no longer there.", retryable: false))
         let undo = VaultUndoController()
         let (window, host) = host(try await fixtureService(), calls, undo: undo, answering: Self.first, draft: "Sam")
         defer { window.contentView = nil }
-        _ = await nodes(host) { $0.element(AnswerBox.sendID) != nil }
-        try #require(await AccessibilityTree.press(AnswerBox.sendID, in: host))
-        for _ in 0..<40 where undo.problem == nil { try await Task.sleep(for: .milliseconds(50)) }
+        _ = await nodes(host) { $0.element(Self.sendID) != nil }
+        try #require(await AccessibilityTree.press(Self.sendID, in: host))
+        let line = "Couldn't answer question. That question is no longer there."
+        let after = await nodes(host) { $0.shows(line) }
         #expect(calls.ops == [.answer(id: Self.first, text: "Sam")])
-        #expect(undo.problem?.title == "Couldn't answer question")
-        let after = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
-        #expect(after.element(AskingBlockModel.boxID(Self.first)) != nil)
-        #expect(after.contains { $0.value == "Sam" })
+        #expect(after.shows(line), "\(after.map(\.description).joined(separator: "\n"))")
+        // Said once, in the bar: not in the window's toast as well.
+        #expect(undo.problem == nil)
+        #expect(after.element(AskingBlockModel.barID(Self.first)) != nil)
+        #expect(after.element(Self.fieldID)?.value == "Sam")
+        #expect(after.element(Self.sendID)?.isEnabled == true)
+    }
+
+    @Test func aDraftIsKeptForItsOwnQuestionWhenTheBarCloses() async throws {
+        let calls = Calls()
+        let (window, host) = host(try await fixtureService(), calls, answering: Self.first, draft: "Yes, before Friday")
+        defer { window.contentView = nil }
+        _ = await nodes(host) { $0.element(Self.fieldID) != nil }
+        // Closed by its own chip, then another question's bar, then back.
+        try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
+        let closed = await nodes(host) { $0.element(Self.fieldID) == nil }
+        #expect(closed.element(Self.fieldID) == nil)
+        try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.second), in: host))
+        let other = await nodes(host) { $0.element(AskingBlockModel.barID(Self.second)) != nil }
+        #expect(other.element(Self.fieldID)?.value != "Yes, before Friday")
+        try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
+        let back = await nodes(host) { $0.element(AskingBlockModel.barID(Self.first)) != nil }
+        #expect(back.element(Self.fieldID)?.value == "Yes, before Friday",
+                "\(back.map(\.description).joined(separator: "\n"))")
+        #expect(calls.ops.isEmpty)
     }
 
     @Test func aReReadWithoutTheQuestionClosesItsBoxAndDropsTheDraft() async throws {
@@ -350,20 +386,20 @@ struct AskingBlockTests {
         let calls = Calls()
         let (window, host) = host(service, calls, answering: Self.first, draft: "Priya")
         defer { window.contentView = nil }
-        let before = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
-        try #require(before.element(AskingBlockModel.boxID(Self.first)) != nil)
+        let before = await nodes(host) { $0.element(Self.fieldID) != nil }
+        try #require(before.element(AskingBlockModel.barID(Self.first)) != nil)
         await service.refresh()
-        let after = await nodes(host) { $0.element(AnswerBox.fieldID) == nil }
-        #expect(after.element(AnswerBox.fieldID) == nil, "\(after.map(\.description).joined(separator: "\n"))")
+        let after = await nodes(host) { $0.element(Self.fieldID) == nil }
+        #expect(after.element(Self.fieldID) == nil, "\(after.map(\.description).joined(separator: "\n"))")
         #expect(after.element(AskingBlockModel.answerID(Self.first)) == nil)
         #expect(after.shows("4 open"))
         // When a run writes the marker again, the box stays shut and the old draft is gone.
         await service.refresh()
         let back = await nodes(host) { $0.element(AskingBlockModel.answerID(Self.first)) != nil }
         #expect(back.element(AskingBlockModel.answerID(Self.first)) != nil)
-        #expect(back.element(AnswerBox.fieldID) == nil)
+        #expect(back.element(Self.fieldID) == nil)
         try #require(await AccessibilityTree.press(AskingBlockModel.answerID(Self.first), in: host))
-        let reopened = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
+        let reopened = await nodes(host) { $0.element(Self.fieldID) != nil }
         #expect(!reopened.contains { $0.value == "Priya" })
         #expect(calls.ops.isEmpty)
     }
@@ -374,8 +410,8 @@ struct AskingBlockTests {
         let calls = Calls()
         let (window, host) = host(service, calls, answering: Self.first, draft: "Priya")
         defer { window.contentView = nil }
-        let before = await nodes(host) { $0.element(AnswerBox.fieldID) != nil }
-        try #require(before.element(AskingBlockModel.boxID(Self.first)) != nil)
+        let before = await nodes(host) { $0.element(Self.fieldID) != nil }
+        try #require(before.element(AskingBlockModel.barID(Self.first)) != nil)
         await service.refresh()
         #expect(service.availability == .failed("Error: questions lock busy"))
         try await Task.sleep(for: .milliseconds(300))
@@ -383,7 +419,7 @@ struct AskingBlockTests {
         let dump = after.map(\.description).joined(separator: "\n")
         #expect(after.element(AskingBlockModel.blockID) != nil, "\(dump)")
         #expect(after.shows("5 open"), "\(dump)")
-        #expect(after.element(AskingBlockModel.boxID(Self.first)) != nil, "\(dump)")
+        #expect(after.element(AskingBlockModel.barID(Self.first)) != nil, "\(dump)")
         #expect(after.contains { $0.value == "Priya" }, "\(dump)")
         #expect(calls.ops.isEmpty)
     }
@@ -477,6 +513,39 @@ struct AskingBlockBriefingTests {
         #expect(min(above, below) < block.frame.minY && block.frame.maxY < max(above, below),
                 "focus \(focus.frame), block \(block.frame), urgent \(urgent.frame)")
         #expect(read.shows("5 open"), "\(dump)")
+    }
+
+    /// The answer bar floats over the day's list, as an action item's comment bar does: it is drawn by the
+    /// list, outside the block, and the rows under the block stay where they are.
+    @Test func answerOpensTheAnswerBarOverTheListAndMovesNothing() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let (window, host) = try await briefing(vault, pages: Pages())
+        defer { window.contentView = nil }
+        let id = "q-8a9c4992a411"
+        let fieldID = RowComposerBar.Style.answer.fieldID
+        let shut = await askingNodes(host, tries: 40) { $0.element(AskingBlockModel.answerID(id)) != nil }
+        func frames(_ nodes: [AccessibilityTree.Node]) throws -> [CGRect] {
+            let block = try #require(nodes.element(AskingBlockModel.blockID))
+            let urgent = try #require(nodes.first { [$0.label, $0.value].contains { $0.contains("Countersign the renewal for Sam") } })
+            return [block.frame, urgent.frame]
+        }
+        let before = try frames(shut)
+        try #require(await AccessibilityTree.press(AskingBlockModel.answerID(id), in: host))
+        let open = await askingNodes(host, tries: 40) { $0.element(fieldID) != nil }
+        let dump = open.map(\.description).joined(separator: "\n")
+        let bar = try #require(open.element(AskingBlockModel.barID(id)), "no answer bar:\n\(dump)")
+        #expect(open.element(RowComposerBar.Style.answer.sendID)?.label == "Answer", "\(dump)")
+        #expect(try frames(open) == before)
+        // Under its row's Answer chip, and as wide as the row.
+        let chip = try #require(open.element(AskingBlockModel.answerID(id)))
+        let row = try #require(open.element(AskingBlockModel.openID(id)))
+        #expect(bar.frame.width > row.frame.width, "bar \(bar.frame), row text \(row.frame)")
+        #expect(abs(bar.frame.midY - chip.frame.midY) < 80, "bar \(bar.frame), chip \(chip.frame)")
+        // The same chip closes it.
+        try #require(await AccessibilityTree.press(AskingBlockModel.answerID(id), in: host))
+        let closed = await askingNodes(host, tries: 40) { $0.element(fieldID) == nil }
+        #expect(closed.element(fieldID) == nil)
+        #expect(try frames(closed) == before)
     }
 
     @Test func anEarlierDayHasNoBlock() async throws {

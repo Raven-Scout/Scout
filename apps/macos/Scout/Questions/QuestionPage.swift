@@ -56,9 +56,9 @@ struct QuestionPage: View {
     static let placeholder = "Write your answer…"
     static let readsLine = "Scout reads your answer on the next run. The run writes it into the note and removes the question."
     static let send = "Send answer"
-    static let snooze = "Ask me tomorrow"
-    static let decide = "Let Scout decide"
-    static let dismiss = "Don't ask again"
+    static let snooze = QuestionsListModel.QuickAction.snooze.title
+    static let decide = QuestionsListModel.QuickAction.decide.title
+    static let dismiss = QuestionsListModel.QuickAction.dismiss.title
 
     static let fieldID = "question-page-answer"
     static let sendID = "question-page-send"
@@ -108,7 +108,7 @@ struct QuestionPage: View {
     }
 
     private var question: Question? { service.question(id) }
-    private var canSend: Bool { !busy && AnswerBox.sendable(text) != nil && takesAnswer }
+    private var canSend: Bool { !busy && QuestionsListModel.sendable(text) != nil && takesAnswer }
     /// The answer field shows: the question is open or snoozed.
     private var takesAnswer: Bool {
         guard let state = question?.state else { return false }
@@ -409,7 +409,7 @@ struct QuestionPage: View {
                 // Only while the answer field or the page itself has the keys (`LabCommentComposer`'s rule):
                 // ⌘↩ in the Ask bar, or anywhere else in the window, must not send the answer.
                 .keyboardShortcut(sendsOnCommit ? AppShortcut.commit : nil)
-                .disabled(AnswerBox.sendable(text) == nil)
+                .disabled(QuestionsListModel.sendable(text) == nil)
                 .accessibilityLabel(Self.send)
                 .accessibilityIdentifier(Self.sendID)
                 .help(ShortcutLabel.help(Self.send, AppShortcut.commit))
@@ -422,15 +422,15 @@ struct QuestionPage: View {
                 Button(Self.snooze) { run(.snooze(id: id)) }
                     .buttonStyle(.ds(.secondary))
                     .accessibilityIdentifier(Self.snoozeID)
-                    .help("Hide this question until tomorrow")
+                    .help(QuestionsListModel.QuickAction.snooze.help)
                 Button(Self.decide) { run(.decide(id: id)) }
                     .buttonStyle(.ds(.secondary))
                     .accessibilityIdentifier(Self.decideID)
-                    .help("The next run picks the most likely answer and notes that it guessed")
+                    .help(QuestionsListModel.QuickAction.decide.help)
                 Button(Self.dismiss) { run(.dismiss(id: id)) }
                     .buttonStyle(.ds(.secondary))
                     .accessibilityIdentifier(Self.dismissID)
-                    .help("Scout drops this question and does not ask it again")
+                    .help(QuestionsListModel.QuickAction.dismiss.help)
             }
         }
         .disabled(busy)
@@ -444,7 +444,7 @@ struct QuestionPage: View {
     // MARK: - Writes
 
     private func sendAnswer() {
-        guard takesAnswer, let answer = AnswerBox.sendable(text) else { return }
+        guard takesAnswer, let answer = QuestionsListModel.sendable(text) else { return }
         run(.answer(id: id, text: answer))
     }
 

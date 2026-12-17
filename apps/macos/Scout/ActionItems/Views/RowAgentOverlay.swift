@@ -64,52 +64,16 @@ struct RowAgentOverlay: View {
         // Only overlay content is conditional. There is no geometry reader, hit target, field or focus
         // handler when closed or under a page, and this view never contains the list itself.
         if isListVisible(), let bar = active, let row = anchors[bar.rowID] {
-            GeometryReader { geometry in
-                let actions: CGRect = geometry[row.bounds]
-                let viewport: CGSize = geometry.size
-                let rowFrame: CGRect? = row.row.map { geometry[$0] }
-                let visible = actions.intersects(CGRect(origin: .zero, size: viewport))
-                // Keep the draft mounted while scrolling. Escape still works without a focused field.
-                RowAgentBarLayout(actions: actions, row: rowFrame) {
-                    floatingBar(bar, row: row, actions: actions, rowFrame: rowFrame, viewport: viewport)
-                }
-                .opacity(visible ? 1 : 0)
-                .disabled(!visible)
-                .allowsHitTesting(visible)
-                .accessibilityHidden(!visible)
-                .background {
-                    if !visible {
-                        Button("") { if active == bar { active = nil } }
-                            .keyboardShortcut(.cancelAction)
-                            .frame(width: 0, height: 0)
-                            .opacity(0)
-                            .dsContainerItem()
-                            .accessibilityHidden(true)
-                    }
-                }
+            let open: Binding<Bool> = Binding(get: { active == bar }, set: { open in
+                if !open, active == bar { active = nil }
+            })
+            RowFloatingBar(actions: row.bounds, row: row.row, identifier: bar.accessibilityIdentifier,
+                           isActive: { active == bar && isListVisible() },
+                           dismiss: { _ in open.wrappedValue = false }) {
+                editor(bar, row: row, open: open)
+                    .id(bar)
             }
         }
-    }
-
-    private func floatingBar(_ bar: RowBar, row: RowAgentAnchor, actions: CGRect, rowFrame: CGRect?,
-                             viewport: CGSize) -> some View {
-        let open: Binding<Bool> = Binding(get: { active == bar }, set: { open in
-            if !open, active == bar { active = nil }
-        })
-        return editor(bar, row: row, open: open)
-            .id(bar)
-            .onKeyPress(.escape) {
-                open.wrappedValue = false
-                return .handled
-            }
-            .background {
-                RowAgentOutsideClick(actions: actions, row: rowFrame, viewport: viewport,
-                                     isActive: { active == bar && isListVisible() }) {
-                    open.wrappedValue = false
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(bar.accessibilityIdentifier)
     }
 
     @ViewBuilder
@@ -140,61 +104,70 @@ private struct RowCommentBar: View {
     @Binding var isOpen: Bool
     let addComment: @MainActor (String) async -> String?
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
-    @FocusState private var focused: Bool
-    @State private var failure: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "text.bubble")
-                    .font(DS.font(.headline))
-                    .foregroundStyle(DS.Accent.fill)
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
-                TextField("Add a comment", text: $draft.text)
-                    .dsField(focus: $focused, inline: true)
-                    .accessibilityIdentifier("briefing-row-comment-field")
-                    .onSubmit(send)
-                    .onKeyPress(.escape) {
-                        isOpen = false
-                        return .handled
-                    }
-                    .disabled(draft.submitting || !writesEnabled)
-                    .task {
-                        try? await Task.sleep(for: .milliseconds(50))
-                        if !Task.isCancelled, isOpen { focused = true }
-                    }
-                EditorialActionButton("Comment", style: .primary, keycap: .defaultAction, action: send)
-                    .fixedSize()
-                    .accessibilityIdentifier("briefing-row-comment-send")
-                    .disabled(!writesEnabled || !draft.canSubmit)
+        RowComposerBar(style: .comment, draft: $draft, isOpen: $isOpen, enabled: writesEnabled, submit: addComment)
+    }
+}
+
+/// How a floating row bar was sent away.
+nonisolated enum RowFloatingBarDismissal: Sendable { case escape, outsideClick }
+
+/// One floating bar under its row, drawn outside the scroll view the row sits in: the action items' agent
+/// and comment bars, and the answer bar of a question. `actions` is the launcher (the row's quick actions)
+/// and `row` the whole row, both resolved in this view's own space, which is the scroll view's viewport, so
+/// the bar follows scrolling without writing geometry into observed state.
+struct RowFloatingBar<Bar: View>: View {
+    let actions: Anchor<CGRect>
+    let row: Anchor<CGRect>?
+    let identifier: String
+    /// A click on the launcher is the launcher's to answer (a toggle closes its own bar), not an outside click.
+    var launcherKeepsBar = false
+    let isActive: () -> Bool
+    let dismiss: (RowFloatingBarDismissal) -> Void
+    @ViewBuilder let bar: () -> Bar
+
+    var body: some View {
+        GeometryReader { geometry in
+            let actions: CGRect = geometry[actions]
+            let viewport: CGSize = geometry.size
+            let rowFrame: CGRect? = row.map { geometry[$0] }
+            let visible = actions.intersects(CGRect(origin: .zero, size: viewport))
+            // Keep the draft mounted while scrolling. Escape still works without a focused field.
+            RowAgentBarLayout(actions: actions, row: rowFrame) {
+                floatingBar(actions: actions, rowFrame: rowFrame, viewport: viewport)
             }
-            if let failure {
-                Text(failure)
-                    .font(DS.font(.caption))
-                    .foregroundStyle(DS.Status.err)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+            .opacity(visible ? 1 : 0)
+            .disabled(!visible)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .background {
+                if !visible {
+                    Button("") { if isActive() { dismiss(.escape) } }
+                        .keyboardShortcut(.cancelAction)
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
+                        .dsContainerItem()
+                        .accessibilityHidden(true)
+                }
             }
         }
-        .modifier(DSAgentBar(active: true, focused: focused))
-        .contentShape(Rectangle())
-        .onTapGesture { if isOpen { focused = true } }
     }
 
-    private func send() {
-        guard isOpen, writesEnabled, let text = draft.beginSubmit() else { return }
-        Task { @MainActor in
-            let error = await addComment(text)
-            draft.finishSubmit(succeeded: error == nil)
-            guard isOpen else { return }
-            if let error {
-                failure = error
-                focused = true
-            } else {
-                isOpen = false
+    private func floatingBar(actions: CGRect, rowFrame: CGRect?, viewport: CGSize) -> some View {
+        bar()
+            .onKeyPress(.escape) {
+                dismiss(.escape)
+                return .handled
             }
-        }
+            .background {
+                RowAgentOutsideClick(actions: actions, row: rowFrame, viewport: viewport,
+                                     launcherKeepsBar: launcherKeepsBar, isActive: isActive) {
+                    dismiss(.outsideClick)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(identifier)
     }
 }
 
@@ -249,10 +222,12 @@ struct RowAgentBarLayout: Layout {
 /// The prototype's bscroll click handler does not prevent or stop the click: outside clicks dismiss
 /// and still reach their destination, including another row's agent button. A local monitor preserves
 /// that behavior without a hit-testing scrim over the list. Native picker menus have a different window.
-private struct RowAgentOutsideClick: NSViewRepresentable {
+struct RowAgentOutsideClick: NSViewRepresentable {
     let actions: CGRect
     let row: CGRect?
     let viewport: CGSize
+    /// A click on the launcher (`actions`) does not dismiss: the launcher closes its own bar.
+    var launcherKeepsBar = false
     let isActive: () -> Bool
     let dismiss: () -> Void
 
@@ -296,6 +271,7 @@ private struct RowAgentOutsideClick: NSViewRepresentable {
             // flipped like SwiftUI, so both coordinates run down from the viewport's top edge.
             guard CGRect(origin: .zero, size: configuration.viewport).contains(inViewport),
                   !bounds.contains(point) else { return }
+            if configuration.launcherKeepsBar, configuration.actions.contains(inViewport) { return }
             configuration.dismiss()
         }
 

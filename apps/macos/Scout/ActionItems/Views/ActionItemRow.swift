@@ -588,18 +588,8 @@ struct ActionItemRow: View {
     /// as it moves from row to row without reading each title.
     private func iconButton(_ systemImage: String, label: String, help: String? = nil, namesSubject: Bool = false,
                             shortcut: KeyboardShortcut? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(DS.font(.caption))
-                .foregroundStyle(DS.Ink.p2)
-                .frame(width: QuickActionsPicture.box.width, height: QuickActionsPicture.box.height)
-                .background(RoundedRectangle(cornerRadius: QuickActionsPicture.radius)
-                    .fill(DS.Paper.raised).stroke(DS.Rule.hard, lineWidth: 0.5))
-        }
-        .buttonStyle(.plainHit) // ds-guard: hit area, an icon button
-        .keyboardShortcut(shortcut)
-        .help(ShortcutLabel.help(help ?? label, shortcut))
-        .accessibilityLabel(namesSubject ? "\(label): \(task.plainSubject)" : label)
+        QuickIconButton(systemImage: systemImage, label: namesSubject ? "\(label): \(task.plainSubject)" : label,
+                        help: help ?? label, shortcut: shortcut, action: action)
     }
 
     /// The floating field takes the keys, so the click must not hand them to the list.
@@ -727,9 +717,9 @@ private extension View {
 /// An open row's quick actions (Done, Snooze, Copy, Comment, agent) drawn as one view, box for box where the
 /// buttons sit: what a row shows until it is hovered or the cursor row (`ActionItemRow.liveActions`).
 private struct QuickActionsPicture: View {
-    static let box = CGSize(width: 28, height: 26)
-    static let spacing: CGFloat = 4
-    static let radius: CGFloat = DS.buttonCornerRadius
+    static let box = QuickIconButton.box
+    static let spacing = QuickIconButton.spacing
+    static let radius = QuickIconButton.radius
     /// The row's icon actions (`ActionItemRow.quickActions(for:)`), in order.
     let actions: [ActionItemRow.QuickAction]
     let writesEnabled: Bool

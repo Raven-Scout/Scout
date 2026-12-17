@@ -53,17 +53,21 @@ nonisolated enum AskingBlockModel {
     static func openID(_ id: String) -> String { "asking-open-\(id)" }
     /// A row's Answer button.
     static func answerID(_ id: String) -> String { "asking-answer-\(id)" }
-    /// The answer box under a row.
-    static func boxID(_ id: String) -> String { "asking-box-\(id)" }
+    /// The answer bar of a row.
+    static func barID(_ id: String) -> String { QuestionsListModel.answerBarID(id) }
 }
 
 /// "Scout is asking" on the Daily Briefing, under Today's focus (design D8, the prototype's `.asks`): the
-/// open questions of the shown space, five at most, each with an Answer button that opens the `AnswerBox`
-/// under its row, and a link to the Questions page. Drawn only as `AskingBlockModel.content` says; hidden,
-/// it takes no room.
+/// open questions of the shown space, five at most, each with an Answer chip that opens the answer bar, and
+/// a link to the Questions page. Drawn only as `AskingBlockModel.content` says; hidden, it takes no room.
 ///
-/// It watches the questions itself, so a re-read redraws the block and not the day's list. One box is open
-/// at a time. A failed write lands in the window's `VaultUndoController.problem`, as on the Questions page.
+/// The answer bar is the one the Questions page opens, and floats the same way: the open row publishes where
+/// it goes and the scroll view the block sits in draws it (`questionAnswerBar`, which the Daily Briefing puts
+/// on its list), so the rows and sections under it stay where they are. One bar is open at a time, a comment
+/// or agent bar of an action item included (`rowBar`).
+///
+/// It watches the questions itself, so a re-read redraws the block and not the day's list. A failed answer
+/// shows under the bar's field, as on the Questions page.
 struct AskingBlock: View {
     @ObservedObject var service: QuestionsService
     /// The Daily Briefing shows today.
@@ -82,14 +86,16 @@ struct AskingBlock: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+    /// The Daily Briefing's one open row bar: a question's answer bar and an action item's bar never show
+    /// together.
+    @Environment(\.rowBar) private var rowBar
 
-    /// The question whose answer box is open.
-    @State private var answering: String?
-    @State private var draft: String
+    /// The open answer bar and the answers typed so far.
+    @State private var answers: QuestionAnswerDrafts
     /// Questions with a write running: their buttons are off.
     @State private var busy: Set<String> = []
 
-    /// - Parameter answering, draft: the box open at first, and its text (tests start with one open).
+    /// - Parameter answering, draft: the answer bar open at first, and its text (tests start with one open).
     init(service: QuestionsService, showsToday: Bool, space: String?, searching: Bool,
          write: @escaping QuestionsView.Write, today: Date, open: @escaping (String) -> Void,
          allQuestions: @escaping () -> Void, answering: String? = nil, draft: String = "") {
@@ -101,8 +107,7 @@ struct AskingBlock: View {
         self.today = today
         self.open = open
         self.allQuestions = allQuestions
-        _answering = State(initialValue: answering)
-        _draft = State(initialValue: draft)
+        _answers = State(initialValue: QuestionAnswerDrafts(answering: answering, draft: draft))
     }
 
     private var content: AskingBlockModel.Content? {
@@ -120,13 +125,12 @@ struct AskingBlock: View {
                     .padding(.top, 10)
             }
         }
-        // A re-read that no longer lists the question being answered (a run settled it, or it was answered
-        // elsewhere) closes its box and drops the draft.
-        .onChange(of: service.document) { _, document in
-            if let id = answering, !QuestionsListModel.isOpen(id, in: document) {
-                answering = nil
-                draft = ""
-            }
+        // A re-read that no longer lists a question as open (a run settled it, or it was answered elsewhere)
+        // closes its answer bar and drops its draft.
+        .onChange(of: service.document) { _, document in answers.keep(openIn: document) }
+        // An action item's comment or agent bar opened (by its key: a click already closed this one).
+        .onChange(of: rowBar?.wrappedValue) { _, bar in
+            if bar != nil { answers.close() }
         }
     }
 
@@ -139,19 +143,6 @@ struct AskingBlock: View {
                     EditorialRule(color: Self.rule)
                 }
                 row(question)
-                if answering == question.id {
-                    AnswerBox(text: $draft,
-                              onSend: { perform(.answer(id: question.id, text: $0)) },
-                              onCancel: { answering = nil })
-                        .disabled(busy.contains(question.id))
-                        // The prototype's `.ansbox { padding: 4px 4px 12px 22px }`: under the question's text.
-                        .padding(.top, 4)
-                        .padding(.bottom, 12)
-                        .padding(.leading, 22)
-                        .padding(.trailing, 4)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier(AskingBlockModel.boxID(question.id))
-                }
             }
         }
         // The prototype's `.asks { padding: 14px 16px 10px }`.
@@ -195,7 +186,8 @@ struct AskingBlock: View {
     private func row(_ question: Question) -> some View {
         let due = QuestionsListModel.dueLabel(for: question, today: today, calendar: calendar, locale: locale)
         let reason = AskingBlockModel.reasonLine(for: question, in: service.document)
-        let isAnswering = answering == question.id
+        let id = question.id
+        let isAnswering = answers.open == id
         return HStack(alignment: .center, spacing: 12) {
             Button { open(question.id) } label: {
                 HStack(alignment: .top, spacing: 12) {
@@ -228,25 +220,23 @@ struct AskingBlock: View {
             .accessibilityIdentifier(AskingBlockModel.openID(question.id))
             .help("Open the question")
             if let space = question.space { SpaceChip(space: space) }
-            // A toggle: the same button closes the box it opened.
+            // A toggle: the same button closes the bar it opened.
             Button(AskingBlockModel.answer) {
-                if isAnswering {
-                    answering = nil
-                } else {
-                    // A draft never moves to another question.
-                    draft = ""
-                    answering = question.id
-                }
+                if !isAnswering { rowBar?.wrappedValue = nil }
+                answers.toggle(id)
             }
-            // A chip, the app's toggle: inverted while its box is open, as a pressed filter chip.
+            // A chip, the app's toggle: inverted while its bar is open, as a pressed filter chip.
             .buttonStyle(.dsChip(selected: isAnswering))
-            .disabled(busy.contains(question.id))
-            .accessibilityValue(isAnswering ? "answer box open" : "")
-            .accessibilityIdentifier(AskingBlockModel.answerID(question.id))
+            .disabled(busy.contains(id))
+            .accessibilityValue(isAnswering ? "answer bar open" : "")
+            .accessibilityIdentifier(AskingBlockModel.answerID(id))
+            // The bar sits under the chip and spans the row.
+            .questionAnswerLauncher(id, source: isAnswering ? answerSource(id) : nil)
         }
         // The prototype's `.ask { padding: 9px 4px }`.
         .padding(.vertical, 9)
         .padding(.horizontal, 4)
+        .questionAnswerRow(id)
     }
 
     /// The prototype's `.tag`: mono, 11 pt, quiet ink.
@@ -258,23 +248,28 @@ struct AskingBlock: View {
 
     // MARK: - Writes
 
-    private func perform(_ op: QuestionOp) {
-        guard !busy.contains(op.id) else { return }
-        busy.insert(op.id)
-        Task {
-            let result = await write(op, undoManager)
-            busy.remove(op.id)
-            switch result {
-            case .failure(let problem):
-                // The draft stays, so the answer can be sent again.
-                undo.problem = problem
-            case .success(let done):
-                if answering == op.id {
-                    answering = nil
-                    draft = ""
-                }
-                if let failed = done.commitFailed { undo.problem = LabActions.commitProblem(failed) }
-            }
+    /// What the answer bar of question `id` needs while it is open.
+    private func answerSource(_ id: String) -> QuestionAnswerSource {
+        QuestionAnswerSource(
+            draft: Binding(get: { answers[id] }, set: { answers[id] = $0 }),
+            isOpen: Binding(get: { answers.open == id }, set: { if !$0 { answers.close(id) } }),
+            enabled: !busy.contains(id),
+            submit: { await answer(id, $0) },
+            clickedOutside: { answers.close(id) })
+    }
+
+    /// Sends the answer bar's text: nil when it landed, or the line the bar shows under its field (the
+    /// draft stays, so the answer can be sent again).
+    private func answer(_ id: String, _ text: String) async -> String? {
+        guard !busy.contains(id) else { return QuestionsListModel.stillWriting }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        switch await write(.answer(id: id, text: text), undoManager) {
+        case .failure(let problem):
+            return QuestionsListModel.failureLine(problem)
+        case .success(let done):
+            if let failed = done.commitFailed { undo.problem = LabActions.commitProblem(failed) }
+            return nil
         }
     }
 }

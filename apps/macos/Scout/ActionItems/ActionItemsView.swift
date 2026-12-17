@@ -486,6 +486,10 @@ struct ActionItemsView: View {
     private var listContent: some View {
         ScrollViewReader { proxy in
             scrollingList
+                // The answer bar of a question in "Scout is asking", floating over the list as the row bars
+                // below do. In here, under the list's own modifiers, so its field counts as a comment
+                // editor: the list's keys and the cursor row's ⌘↩ stay off while an answer is typed.
+                .questionAnswerBar(isListVisible: { stack.top == nil && viewMode == .list })
                 .environment(\.taskRowAppeared, StableAction { id in
                     guard id == pendingScrollID else { return }
                     pendingScrollID = nil
