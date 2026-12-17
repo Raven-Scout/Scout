@@ -85,6 +85,7 @@ import yaml
 
 import scout
 from scout import paths, safe_write
+from scout.kb import agent_git
 from scout.kb.lint_config import glob_match
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -1764,6 +1765,7 @@ def _sync_under_lease(
         parent = state.last_mirror
         unrecorded = _unrecorded_replays(vault, state)
         noted = load_pending_pushes(vault)
+        agent_git.hide_before_replay(vault, parent, remote)
         for rev in revs:
             if rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev):
                 state.pairs.append({"laptop": unrecorded[rev], "mirror": rev, "kind": RECOVERED_KIND})

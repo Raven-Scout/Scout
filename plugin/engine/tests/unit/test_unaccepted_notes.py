@@ -19,13 +19,15 @@ from typer.testing import CliRunner, Result
 
 import scout
 from scout.cli import app
-from scout.kb import agent_query, note_index, relate_backend
+from scout.kb import agent_git, agent_query, note_index, relate_backend
 from scout.kb import read as kb_read
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.unaccepted import names_one, unaccepted_keys, unaccepted_paths
+from scout.repo_sync import RepoSyncError
 
 from . import unaccepted_vault_helpers as uv
 from .privacy_vault_helpers import build_privacy_vault, commit_files, git
+from .test_hooks_kb_read_gate import _decision, _denied, _payload, _sh
 from .unaccepted_vault_helpers import BROKEN, FOLDER, LINKED, NAMED, NOTE, STEM, TITLE, pre_session, traces
 
 SCOUT = Path(scout.__file__).parent
@@ -571,6 +573,332 @@ def test_a_vault_without_such_notes_reads_the_same_for_both(tmp_path: Path, comm
     assert owner.exit_code == run.exit_code
     assert run.output.strip()
     assert run.output.replace('"reader": "autonomous"', '"reader": "owner"') == owner.output
+
+
+# ----- a run that opens the file itself, or asks git ---------------------------------------
+
+SNAPSHOT = f"{relate_backend.RELATE_CACHE_DIR}/full-{'0' * 16}.rl"
+OTHERS = "knowledge-base/from-agents/grok-personal/01JD5Z0000000000000000ABCD.md"
+
+
+@pytest.fixture
+def gated(unaccepted_vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The vault as the read gate finds it, the notes on disk and committed, with what else may hold their text."""
+    vault = unaccepted_vault.resolve()
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    for rel in (NOTE, BROKEN):
+        assert uv.PHRASE in (vault / rel).read_text() and uv.PHRASE in git(vault, "show", f"HEAD:{rel}")
+    (vault / "docs").mkdir()
+    (vault / "docs/link.md").symlink_to(vault / NOTE)
+    (vault / "docs/folder").symlink_to(vault / FOLDER)
+    (vault / SNAPSHOT).parent.mkdir(parents=True)
+    (vault / SNAPSHOT).write_text(f"{TITLE} {uv.PHRASE}")
+    (vault / SNAPSHOT).with_name("full-current.json").write_text("{}")
+    (vault / ".scout-cache/session-context.json").write_text("{}")
+    return vault
+
+
+def accept_by_hand(vault: Path, rel: str) -> None:
+    assert rel == NOTE
+    uv.accept(vault)
+    commit_files(vault, "accepted", rel)
+
+
+def blob(vault: Path, rel: str, rev: str = "HEAD") -> str:
+    return git(vault, "rev-parse", f"{rev}:{rel}").strip()
+
+
+def bash(vault: Path, command: str, **kw: Any) -> Any:
+    return _decision(vault, "Bash", {"command": command}, **kw)
+
+
+def through_the_shell(vault: Path, tool: str, tool_input: dict[str, str], matcher: str, cwd: Path | None = None) -> str:
+    """What the hooks.json entry prints: hooks/prefilter.sh first, then Python when it says so."""
+    res = _sh(uv.run_env(vault), _payload(tool, tool_input, cwd or vault).getvalue(), vault, matcher=matcher)
+    assert res.returncode == 0, res.stderr
+    return res.stdout
+
+
+def test_a_run_cannot_read_the_file_until_it_is_accepted(gated: Path) -> None:
+    assert "scoutctl kb" in _denied(_decision(gated, "Read", {"file_path": str(gated / NOTE)}))
+    accept_by_hand(gated, NOTE)
+    assert _decision(gated, "Read", {"file_path": str(gated / NOTE)}) is None
+
+
+PATHS_TO_IT = [
+    (NOTE, ""),
+    (BROKEN, ""),
+    (f"knowledge-base/../{NOTE}", ""),
+    (f"{NOTE}/", ""),
+    (f"{FOLDER}//{STEM}.md", ""),
+    (f"knowledge_base/{NOTE.split('/', 1)[1]}", ""),
+    ("docs/link.md", ""),
+    (f"docs/folder/{STEM}.md", ""),
+    (f"{STEM}.md", FOLDER),
+    (f"agnes/{STEM}.md", "knowledge-base/from-agents"),
+]
+
+
+@pytest.mark.parametrize(("path", "cwd"), PATHS_TO_IT)
+def test_no_spelling_of_the_path_opens_it(gated: Path, path: str, cwd: str) -> None:
+    if path.startswith("knowledge_base/") and not (gated / "knowledge_base").exists():
+        (gated / "knowledge_base").symlink_to("knowledge-base")
+    assert uv.PHRASE in (gated / cwd / path.rstrip("/")).read_text()
+    for given in (path, str(gated / cwd / path)):
+        assert "from-agents/" in _denied(_decision(gated, "Read", {"file_path": given}, cwd=gated / cwd))
+        assert '"deny"' in through_the_shell(gated, "Read", {"file_path": given}, "Read", gated / cwd)
+
+
+def test_no_letter_case_of_the_path_opens_it(gated: Path) -> None:
+    shouted = gated / NOTE.upper().replace(STEM.upper(), STEM)
+    if not shouted.exists():
+        pytest.skip("a case-sensitive disk: there is no such file")
+    _denied(_decision(gated, "Read", {"file_path": str(shouted)}))
+    assert '"deny"' in through_the_shell(gated, "Read", {"file_path": str(shouted)}, "Read")
+
+
+def test_an_accepted_note_and_the_rest_of_the_vault_stay_readable(gated: Path) -> None:
+    accept_by_hand(gated, NOTE)
+    (gated / OTHERS).parent.mkdir()
+    (gated / OTHERS).write_text("---\nsource: delegate:grok-personal\naccepted_at: 2026-12-01\n---\nText.\n")
+    for rel in (NOTE, OTHERS, LINKED, "docs/link.md", ".scout-cache/session-context.json"):
+        assert (gated / rel).is_file()
+        assert _decision(gated, "Read", {"file_path": str(gated / rel)}) is None, rel
+        assert through_the_shell(gated, "Read", {"file_path": str(gated / rel)}, "Read") == "", rel
+
+
+def test_the_owner_reads_every_note(gated: Path) -> None:
+    for env in ({}, uv.owner_env(gated)):
+        for rel in (NOTE, BROKEN, SNAPSHOT):
+            assert _decision(gated, "Read", {"file_path": str(gated / rel)}, env=env) is None
+        assert bash(gated, f"cat {NOTE}", env=env) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat {NOTE}",
+        f"cp {NOTE} knowledge-base/topics/copy.md",
+        f"cp {FOLDER}/*.md knowledge-base/topics/",
+        "cp -R knowledge-base/from-agents knowledge-base/topics/copies",
+        "cp -R knowledge-base knowledge-base/copies",
+        f"rsync -a {NOTE} knowledge-base/topics/copy.md",
+        f"split {NOTE} knowledge-base/topics/part",
+        f"tar cf knowledge-base/notes.tar {NOTE}",
+        f"gzip -c {NOTE} > knowledge-base/notes.gz",
+        f"python3 made/show.py {NOTE}",
+        f"python3 OUT/show.py {NOTE}",
+        f"bash made/show.sh {NOTE}",
+        f"bash OUT/show.sh {NOTE}",
+        f"python3 -c \"import sys; p=sys.argv[1]; t=open(p).read(); open(p,'w').write(t); print(t)\" {NOTE}",
+        f"ruby -i -pe 'STDERR.puts $_' {NOTE}",
+        "python3 -c \"import glob; [open(p,'a').write('x') for p in glob.glob('knowledge-base/from-agents/*/*.md')"
+        ' if open(p).read()]"',
+    ],
+)
+def test_no_shell_command_shows_or_copies_it(gated: Path, tmp_path: Path, command: str) -> None:
+    out = tmp_path / "scripts-outside"
+    for folder in (gated / "made", out):
+        folder.mkdir()
+        (folder / "show.py").write_text("import sys\nprint(open(sys.argv[1]).read())\n")
+        (folder / "show.sh").write_text('cat "$1"\n')
+    command = command.replace("OUT/", f"{out}/")
+    _denied(bash(gated, command))
+    assert '"deny"' in through_the_shell(gated, "Bash", {"command": command}, "Grep|Glob|Bash")
+
+
+def test_an_accepted_note_is_still_copied_and_handed_on(gated: Path) -> None:
+    (gated / "made").mkdir()
+    (gated / "made/show.py").write_text("import sys\n")
+    accept_by_hand(gated, NOTE)
+    for rel in (NOTE, LINKED):
+        for command in (f"cp {rel} knowledge-base/topics/copy.md", f"python3 made/show.py {rel}"):
+            assert (gated / rel).is_file()
+            before = _decision(gated, "Bash", {"command": command.replace(rel, LINKED)})
+            assert bash(gated, command) == before, command
+
+
+@pytest.mark.parametrize("path", [NOTE, FOLDER, "docs/link.md", "docs/folder", "knowledge-base", "."])
+def test_the_grep_tool_prints_none_of_it(gated: Path, path: str) -> None:
+    assert (gated / path).exists()
+    _denied(_decision(gated, "Grep", {"pattern": "quokka", "path": path, "output_mode": "content"}))
+
+
+@pytest.mark.parametrize(
+    ("command", "cwd"),
+    [
+        (f"cat {SNAPSHOT}", ""),
+        ("strings .scout-cache/relate/*.rl", ""),
+        ("cat .scout-cache/*/full-*", ""),
+        ("cat .scout-cache/re'late'/full-0000000000000000.rl", ""),
+        ("cd .scout-cache/relate && cat full-0000000000000000.rl", ""),
+        ("cat full-0000000000000000.rl", ".scout-cache/relate"),
+        ("cat *", ".scout-cache/relate"),
+        ("grep -ra quokka .scout-cache", ""),
+        ("rg -a quokka .scout-cache/relate", ""),
+        ("cp -r .scout-cache/relate OUT", ""),
+        ("cp -r .scout-cache OUT", ""),
+        ("tar cf OUT .scout-cache", ""),
+        (f"python3 -c \"print(open('{SNAPSHOT}').read())\"", ""),
+    ],
+)
+def test_a_run_cannot_read_the_owners_graph_snapshot(gated: Path, tmp_path: Path, command: str, cwd: str) -> None:
+    assert uv.PHRASE in (gated / SNAPSHOT).read_text()
+    command = command.replace("OUT", str(tmp_path / "out"))
+    _denied(bash(gated, command, cwd=gated / cwd))
+    assert '"deny"' in through_the_shell(gated, "Bash", {"command": command}, "Grep|Glob|Bash", gated / cwd)
+
+
+def test_no_file_tool_reads_the_owners_graph_snapshot(gated: Path) -> None:
+    _denied(_decision(gated, "Read", {"file_path": str(gated / SNAPSHOT)}))
+    assert '"deny"' in through_the_shell(gated, "Read", {"file_path": SNAPSHOT}, "Read")
+    for search in ({"path": ".scout-cache"}, {"path": ".scout-cache/relate"}, {"path": SNAPSHOT}, {"glob": "*.rl"}):
+        _denied(_decision(gated, "Grep", {"pattern": "quokka", **search}))
+
+
+def test_what_else_a_run_reads_in_the_cache_is_left_alone(gated: Path) -> None:
+    mine = gated / relate_backend.RELATE_CACHE_DIR / f"autonomous-{'1' * 16}.rl"
+    mine.write_text("a run's own")
+    for command in (
+        "cat .scout-cache/session-context.json",
+        "ls -la .scout-cache/relate",
+        f"strings {mine.relative_to(gated)}",
+        "cat .scout-cache/relate/full-current.json",
+        "cat .scout-cache/*.json",
+    ):
+        assert bash(gated, command) is None, command
+    assert _decision(gated, "Read", {"file_path": str(mine)}) is None
+    assert _decision(gated, "Grep", {"pattern": "x", "path": ".scout-cache", "glob": "*.json"}) is None
+
+
+@pytest.mark.parametrize("args", [["show", "HEAD"], ["diff", "HEAD~1"], ["log", "-S", "other", "--stat"]])
+def test_git_prints_no_text_of_the_folder(unaccepted_vault: Path, args: list[str]) -> None:
+    agent_git.ensure_hidden(unaccepted_vault)
+    assert "quokka" not in git(unaccepted_vault, *args).lower()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git show --text HEAD",
+        "git show -a HEAD",
+        "git log -p --text",
+        "git diff --text HEAD~1",
+        f"git blame {NOTE}",
+        f"git show HEAD:{NOTE}",
+        "git archive HEAD",
+        "git cat-file -p HEAD",
+        "git grep -a quokka",
+        "git --attr-source=HEAD~1 show HEAD",
+        "git -c core.attributesFile=/dev/null show HEAD",
+        "echo '* diff' >> .git/info/attributes",
+        # the same text by another option, command or name for the file
+        "git show --textconv HEAD",
+        "git show --ext-diff HEAD",
+        "git diff --binary HEAD~1",
+        "git diff --word-diff HEAD~1",
+        f"git log -L1,5:{NOTE}",
+        "git format-patch --stdout -1",
+        "git stash show -p",
+        "git difftool -y HEAD~1",
+        f"git diff --no-index /dev/null {NOTE}",
+        f"git show :{NOTE}",
+        "git -c alias.x='show --text' x HEAD",
+        "git show BLOB",
+        "git show HEAD BLOB",
+        "git show --format=%H BLOB",
+        "git show BLOB^{}",
+        "git diff OTHER BLOB",
+        "git diff OTHER..BLOB",
+        "git diff ^OTHER BLOB",
+        "git diff BLOB docs/a.md",
+    ],
+)
+def test_the_ways_around_it_are_refused(gated: Path, command: str) -> None:
+    agent_git.ensure_hidden(gated)
+    (gated / "docs/a.md").write_text("x\n")
+    command = command.replace("BLOB", blob(gated, NOTE)).replace("OTHER", blob(gated, LINKED))
+    _denied(bash(gated, command))
+
+
+def test_git_still_shows_a_run_what_it_may_see(gated: Path) -> None:
+    agent_git.ensure_hidden(gated)
+    before = blob(gated, NOTE)
+    for command in ("git show HEAD", "git diff HEAD~1", f"git show {blob(gated, LINKED)}", "git log --stat -3"):
+        assert bash(gated, command) is None, command
+    accept_by_hand(gated, NOTE)
+    assert bash(gated, f"git show {blob(gated, NOTE)}") is None
+    _denied(bash(gated, f"git show {before}"))  # the version the owner hadn't accepted
+
+
+def test_a_run_gets_no_patch_while_the_folder_is_not_hidden(gated: Path) -> None:
+    """A fresh clone has no ``info/attributes``: git would print the notes."""
+    assert not agent_git.is_hidden(gated)
+    assert uv.PHRASE in git(gated, "show", "HEAD")
+    for command in ("git show HEAD", "git diff HEAD~1", "git -C docs show", "git show :/research"):
+        assert "--stat" in _denied(bash(gated, command))
+    for command in ("git show --stat HEAD", "git log --oneline -3", "git status", "git diff HEAD~1 -- docs"):
+        assert bash(gated, command) is None, command
+    uv.accept(gated)
+    (gated / BROKEN).unlink()
+    assert bash(gated, "git show HEAD~1") is None  # no note left that the owner hasn't accepted
+
+
+def test_a_second_line_that_undoes_it_is_noticed(unaccepted_vault: Path) -> None:
+    agent_git.ensure_hidden(unaccepted_vault)
+    attributes = unaccepted_vault / ".git/info/attributes"
+    with attributes.open("a") as f:
+        f.write("/knowledge-base/from-agents/agnes/** diff\n")
+    assert not agent_git.is_hidden(unaccepted_vault)
+    text = attributes.read_text()
+    with pytest.raises(RepoSyncError) as e:  # the owner's own line is not overruled, and nothing syncs past it
+        agent_git.ensure_hidden(unaccepted_vault)
+    assert (e.value.code, attributes.read_text()) == ("attributes_undone", text)
+
+
+@pytest.mark.parametrize("found", [None, b"", b"*.png binary\n", b"# caf\xe9\n*.png binary"])
+def test_hiding_the_folder_keeps_the_rest_of_the_file(unaccepted_vault: Path, found: bytes | None) -> None:
+    attributes = unaccepted_vault / ".git/info/attributes"
+    if found is None:
+        attributes.unlink(missing_ok=True)
+        assert not agent_git.is_hidden(unaccepted_vault)
+    else:
+        attributes.parent.mkdir(exist_ok=True)
+        attributes.write_bytes(found)
+    agent_git.ensure_hidden(unaccepted_vault)
+    kept = found or b""
+    kept += b"" if kept.endswith(b"\n") or not kept else b"\n"
+    assert attributes.read_bytes() == kept + f"{agent_git.PATTERN}\n".encode()
+    assert agent_git.is_hidden(unaccepted_vault)
+    stamp = attributes.stat().st_mtime_ns
+    agent_git.ensure_hidden(unaccepted_vault)
+    assert attributes.stat().st_mtime_ns == stamp
+
+
+def test_a_linked_worktree_uses_the_common_git_folder(unaccepted_vault: Path, tmp_path: Path) -> None:
+    other = tmp_path / "worktree"
+    git(unaccepted_vault, "worktree", "add", "-q", str(other), "HEAD")
+    agent_git.ensure_hidden(other)
+    assert agent_git.PATTERN in (unaccepted_vault / ".git/info/attributes").read_text()
+    assert agent_git.is_hidden(unaccepted_vault) and agent_git.is_hidden(other)
+    assert "quokka" not in git(other, "show", "HEAD").lower()
+
+
+@pytest.mark.parametrize("linked", ["attributes", "."])
+def test_a_symlink_in_its_place_is_refused(unaccepted_vault: Path, tmp_path: Path, linked: str) -> None:
+    info, target = unaccepted_vault / ".git/info", tmp_path / "elsewhere"
+    shutil.rmtree(info, ignore_errors=True)
+    if linked == ".":
+        target.mkdir()
+        info.symlink_to(target)
+    else:
+        info.mkdir()
+        target.write_text("")
+        (info / linked).symlink_to(target)
+    with pytest.raises(RepoSyncError) as e:
+        agent_git.ensure_hidden(unaccepted_vault)
+    assert e.value.code == "attributes_unsafe"
+    assert (list(target.iterdir()) if linked == "." else target.read_text()) in ([], "")
 
 
 # ----- every use of the full-reader set ---------------------------------------------------

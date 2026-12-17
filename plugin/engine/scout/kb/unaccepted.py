@@ -29,17 +29,22 @@ from scout.kb.wikilinks import frontmatter_head_info, norm_target, path_keys_for
 _KB, _FOLDER = FROM_AGENTS.strip("/").split("/")
 
 
+def agent_folders(vault: Path) -> list[str]:
+    """The vault's :data:`~scout.kb.privacy.FROM_AGENTS` folder, in each letter case it is there in; usually none."""
+    try:
+        found = [e for e in os.scandir(vault / _KB) if e.name.casefold() == _FOLDER]
+    except OSError:
+        return []
+    return [e.path for e in found if not e.is_symlink()]
+
+
 def unaccepted_paths(vault: Path, reader: str, policy: Policy | None = None) -> frozenset[str]:
     """The vault-relative paths under :data:`~scout.kb.privacy.FROM_AGENTS` that ``reader`` can't see."""
     if reader == "owner":
         return frozenset()
     root = vault.resolve()
-    try:
-        tops = [e.path for e in os.scandir(root / _KB) if e.name.casefold() == _FOLDER and not e.is_symlink()]
-    except OSError:
-        return frozenset()
     out: set[str] = set()
-    for top in tops:
+    for top in agent_folders(root):
         for folder, _dirs, files in os.walk(top, followlinks=False):
             for name in files:
                 rel = (Path(folder) / name).relative_to(root).as_posix()
