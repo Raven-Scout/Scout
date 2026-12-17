@@ -359,7 +359,8 @@ def render_readme(spaces: Iterable[Space], *, engine_version: str) -> str:
         "## Where to put things",
         "",
         f"- `{p['inbox']}`: notes and requests for Scout, picked up on the next run.",
-        f"- `{p['answers_inbox']}`: your answers to Scout's questions, written by the app; a run reads them and removes each one.",
+        f"- `{p['answers_inbox']}`: your answers to Scout's questions, written by the app; "
+        "a run reads them and removes each one.",
         f"- `{p['drop_dir']}/`: files for Scout to read (they stay out of git).",
         "",
         "## What Scout makes for you",
