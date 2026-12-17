@@ -7522,18 +7522,19 @@ _TABLE_EXPANSION = re.compile(
 # for any variable, such as a table (`declare -n r=BASH_CMDS; r[x]=/bin/sh`, `declare -n r; r=BASH_CMDS`). A run
 # never needs one. `export -n` is none: it unexports.
 _NAMEREF_OPTION = re.compile(r"[-+][A-Za-z]*n")
-# A word the shell fills in or makes several words of: an expansion, a glob, a brace list (`{-n,y}`, `{a..c}`).
-_FILLED_IN = re.compile(r"[$`*?]|\[.|\{[^{}]*(?:,|\.\.)")
-# A segment's words as its text spells them, quotes and backslashes kept, and what opens or closes a `${…}` in one.
-_WRITTEN_WORD = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^ \t\n'"\\])+""", re.DOTALL)
-_WRITTEN_BRACE = re.compile(r"""\\.|\$\{|[{}"']""", re.DOTALL)
+# A word the shell fills in or makes several words of: an expansion, a glob, a brace list (`{-n,y}`, `{a..c}`). zsh's
+# `(a|b)` groups are globs even without EXTENDED_GLOB, and `^`, `~` and `#` with it: `export ali^z` names a file
+# `aliases[x]=sh` where there is one, and binds that alias.
+_FILLED_IN = re.compile(r"[$`*?(^~#]|\[.|\{[^{}]*(?:,|\.\.)")
 # A written word the shell reads as an assignment: an unquoted ASCII name before the `=`. Its value then stays one word
 # after a bare declaration, whatever fills it in (_unsplit_declaration). Not `h[k]=$v`: the HOME check refuses it.
 _WRITTEN_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
-# One double-quoted string whose only expansions are a plain `$NAME`, `${NAME}` or `$1`, which quotes keep whole:
-# `"FOO=$HOME/x"`, not `"y=$@"`, `"y=$a[@]"`, `"y=${a[@]}"` or `"y=${(f)v}"`.
+# One double-quoted string whose only expansions are a plain `$NAME`, `${NAME}`, `$1` or `${NAME:-text}` (`-`, `=`, `+`
+# or `?`, with or without the `:`) with plain text, which quotes keep whole: `"FOO=$HOME/x"`, `"FOO=${BAR:-x}"`, not
+# `"y=$@"`, `"y=$a[@]"`, `"y=${a[@]}"` or `"y=${(f)v}"`.
 _WRITTEN_STRING = re.compile(
-    r'"[A-Za-z_][A-Za-z0-9_]*=(?:\\.|[^"\\$`]|\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]|\{[A-Za-z_][A-Za-z0-9_]*\})(?![\w\[]))*"',
+    r'"[A-Za-z_][A-Za-z0-9_]*=(?:\\.|[^"\\$`]|\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]|'
+    r'\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=+?][^"\\$`{}]*)?\})(?![\w\[]))*"',
     re.DOTALL,
 )
 # What quotes or a backslash keep literal in a written word.
@@ -9019,22 +9020,36 @@ def _written_words(segment: str) -> list[str]:
     """A segment's command word and arguments as its text spells them, its redirects, keywords and leading
     assignments dropped: ``ty''peset``, ``\\local``, ``"y="$a`` stay as written, where the walk's words have them as
     ``typeset``, ``local``, ``y=$a``. The shell reads a reserved word or an assignment in the written text, before it
-    drops the quotes, so only these words tell whether it does. Empty where the text can't be split as the shell would:
-    an unclosed quote or ``${``, or a quote inside a ``${…}``, which nests quotes of its own."""
+    drops the quotes, so only these words tell whether it does. A ``${…}``, ``$(…)``, backtick or quoted string is
+    stepped over the way zsh does (:func:`_close_at`): a quote inside a ``${…}`` nests (``${1:-"a b"}`` is one word).
+    Empty where the text can't be split as the shell would: one never closed, or a form zsh may end elsewhere."""
     text = _redirects(segment)[0]
-    if _WRITTEN_WORD.sub("", text).strip(" \t\n"):
+    words: list[str] = []
+    start, i, n = -1, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\n":
+            if start >= 0:
+                words.append(text[start:i])
+            start, i = -1, i + 1
+            continue
+        start = i if start < 0 else start
+        inner = _opens(text, i, False)  # every `$` before a `{` opens one, `$${a b}` too, as zsh reads words
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            i = _after_single(text, i)
+        elif inner is None:
+            i += 1
+        else:
+            end, odd = _close_at(text, *inner)
+            if odd or end >= n:
+                return []
+            i = end + 1
+    if i > n:  # a quote never closed, or a backslash at the end
         return []
-    depth = 0
-    for m in _WRITTEN_BRACE.finditer(text):
-        if m[0] == "${" or (depth and m[0] == "{"):
-            depth += 1
-        elif depth and m[0] == "}":
-            depth -= 1
-        elif depth and m[0] in "\"'":
-            return []
-    if depth:
-        return []
-    words = _WRITTEN_WORD.findall(text)
+    if start >= 0:
+        words.append(text[start:])
     return list(itertools.dropwhile(lambda w: w in _KEYWORDS or _WRITTEN_ASSIGNMENT.match(w), words))
 
 

@@ -11,8 +11,10 @@
   declaration whose value the shell splits into more arguments (`builtin declare y=$v`, zsh's `typeset y=$=v`).
   A bare `local x=$1` or `export FOO=$HOME` stays allowed, but not a declaration spelled with quotes or a
   backslash (`ty''peset`, `ex''port`), nor one whose name or `=` is (`export "y="$v`), nor zsh's `disable -r` or
-  bash's `enable -n local`, after which the shell may split the bare one too. An argument that is one double-quoted
-  string with only plain variables (`export "FOO=$HOME"`) stays allowed.
+  bash's `enable -n local`, after which the shell may split the bare one too, nor one whose word a glob fills in
+  (`export ali^z`, `export ali(a|ases)\[x\]=sh`). An argument that is one double-quoted string with only plain
+  variables or a plain default (`export "FOO=$HOME"`, `export "FOO=${BAR:-x}"`) stays allowed, and so does a
+  `${…}` with quotes inside (`local x=${1:-"a b"}`), which stays one word.
   zsh builtins that fill a whole table are refused too (zsh/stat's `zstat -H commands`, `zselect -A commands`).
   It holds when
   `hash` or

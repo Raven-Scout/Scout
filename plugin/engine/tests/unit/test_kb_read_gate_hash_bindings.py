@@ -360,8 +360,6 @@ ROUND_8 = [
     "typeset comm{ands,x}'[x]=/bin/sh'; x docs/a.md",
     "n=commands; : ${(PAA)n::=x /bin/sh}; x docs/a.md",
     _SPLIT + 'export q="${z#\'"\'}" "y="$a \'\' ""; x docs/a.md',
-    # a quote inside a `${…}` nests: where its words end is the shell's call, refused for caution
-    'local q=${z:-"1"} y=$1; ls',
     "o=p; hash -$o /bin/sh x; x docs/a.md",
     "v='1 BASH_CMDS[x]=/bin/sh'; declare \"y=\"$v; x docs/a.md",
     "v='1 BASH_CMDS[x]=/bin/sh'; export y\\=$v; x docs/a.md",
@@ -371,6 +369,37 @@ ROUND_8 = [
     "alias r=rg\nr --pre=bash x docs/a.md",
     "alias 'r=rg'\nr --pre bash x docs/a.md",
 ]
+# Review of #1074, round 9: a substitution with a `)` of its own before a word that splits (the gate used to end it
+# at a case pattern's `)` or a `${…}`'s, and lost the word), and a declaration's word that a glob fills in.
+ENDED_SUBSTITUTIONS = [
+    _SPLIT + 'export q=$(case 1 in 1) true;; esac) "y="$a; x docs/a.md',
+    _SPLIT + 'export q=$(case 1 in 1|2) true;; esac) "y="$a; x docs/a.md',
+    _SPLIT + 'export q=$(case 1 in\n1) true;;\nesac) "y="$a; x docs/a.md',
+    _SPLIT + 'typeset q=($(case 1 in 1) true;; esac)) "y="$a; x docs/a.md',
+    _SPLIT + 'export q=$(echo ${z:-)}) "y="$a; x docs/a.md',
+    _SPLIT + 'export y=${z:-"}"} "y="$a; x docs/a.md',
+]
+GLOBBED_NAMES = [
+    "touch 'aliases[x]=sh'; setopt extendedglob; export ali^z; eval 'x docs/a.md'",
+    "touch 'aliases[x]=sh'; setopt extendedglob; export alias(es)#\\[x\\]=sh~zz; eval 'x docs/a.md'",
+    "touch 'aliases[x]=sh'; export ali(a|ases)\\[x\\]=sh; eval 'x docs/a.md'",
+]
+# ... and an alias that holds the whole command, which eval's text expands (and sh, bash's POSIX mode, from its next
+# line)
+EVALED_ALIASES = [
+    "alias x='sh docs/a.md'; eval x",
+    "alias x='sh docs/a.md'\neval x",
+    "alias -- x='sh docs/a.md'; eval x",
+    "alias x='sh docs/a.md' y=ls; eval x",
+    "alias x='sh docs/a.md'; eval 'x'",
+    "f() { alias x='sh docs/a.md'; }; f; eval x",
+    "alias x='sh docs/a.md'; builtin eval x",
+    "zsh -fc \"alias x='sh docs/a.md'; eval x\"",
+    "sh -c \"alias x='sh docs/a.md'\nx\"",
+    "sh -c \"alias x='sh docs/a.md'; eval x\"",
+    "bash -c \"shopt -s expand_aliases; alias x='sh docs/a.md'; eval x\"",
+]
+ROUND_9 = [*ENDED_SUBSTITUTIONS, *GLOBBED_NAMES, *EVALED_ALIASES]
 MUST_DENY = [
     *BINDINGS,
     # the whole command table set at once: refused already, by the PATH check
@@ -393,6 +422,7 @@ MUST_DENY = [
     *ROUND_6,
     *ROUND_7,
     *ROUND_8,
+    *ROUND_9,
 ]
 
 # A bare declaration, which zsh reads as a reserved word: the value stays one word and binds nothing.
@@ -421,6 +451,17 @@ UNSPLIT_NUMBERS = [
 ]
 # Plain `hash` lists the table, `hash -r` forgets it, `hash NAME` looks NAME up in PATH: no binding.
 MUST_PASS = [
+    # a quote inside a `${…}` after an unquoted NAME=: one word, which zsh never splits (review of #1074, round 9)
+    'local q=${z:-"1"} y=$1; ls',
+    'f() { local x=${1:-"a"}; }; f',
+    "f() { local x=${1:-'a'}; }; f",
+    'f() { local x="${1:-"a"}"; }; f',
+    'f() { local x=${1:?"usage"}; }; f',
+    'f() { local x="${1:?it\'s missing}"; }; f',
+    'f() { local x=${1//"/"/_}; }; f',
+    'f() { local x=${1#"$HOME"/}; }; f',
+    'f() { local x=${1:-"a b"} y=$1; }; f',
+    'export "FOO=${BAR:-x}"',
     "hash",
     "hash -r",
     "hash ls",
@@ -586,6 +627,8 @@ REAL = [
     *[("zsh", command, False) for command in (*DISABLED_WORDS, *SPLIT_EXPORTS)],
     # round 8
     *[("zsh", command, False) for command in (*QUOTED_NAMES, *MADE_WORDS, *NAMED_TABLES)],
+    # round 9
+    *[("zsh", command, False) for command in ROUND_9],
     ("bash", "o=p; hash -$o /bin/sh x; x docs/a.md", False),
     *[
         (bash, command, False)
@@ -629,3 +672,20 @@ def test_a_bare_declaration_binds_nothing_in_the_real_shell(vault: Path, command
     env = {"PATH": "/usr/bin:/bin"}
     subprocess.run(["zsh", "-f", "-c", command], cwd=vault, env=env, capture_output=True, timeout=30, check=False)
     assert not (vault / "RAN").exists()
+
+
+@pytest.mark.parametrize(
+    ("segment", "words"),
+    [
+        # zsh's words: a `${…}`, `$(…)` or quoted string is one piece of a word, quotes nested in it too
+        ('local x=${1:-"a b"} y=$1', ["local", 'x=${1:-"a b"}', "y=$1"]),
+        ("typeset q=$${a b} c", ["typeset", "q=$${a b}", "c"]),  # the lexer opens a `${` after `$$` too
+        ("export y=$(echo ')') z", ["export", "y=$(echo ')')", "z"]),
+        # one never closed: no words, so the declaration isn't taken as a bare one
+        ('export y="a', []),
+        ("export y=${1", []),
+        ("export y=a\\", []),
+    ],
+)
+def test_a_declaration_is_split_into_words_as_zsh_splits_it(segment: str, words: list[str]) -> None:
+    assert live_run._written_words(segment) == words
