@@ -53,6 +53,10 @@ nonisolated enum AskingBlockModel {
     static func openID(_ id: String) -> String { "asking-open-\(id)" }
     /// A row's Answer button.
     static func answerID(_ id: String) -> String { "asking-answer-\(id)" }
+    /// A row's quick action: `asking-snooze-<id>`, `asking-decide-<id>`, `asking-dismiss-<id>`.
+    static func actionID(_ action: QuestionsListModel.QuickAction, _ id: String) -> String {
+        "asking-\(action.rawValue)-\(id)"
+    }
     /// The answer bar of a row.
     static func barID(_ id: String) -> String { QuestionsListModel.answerBarID(id) }
 }
@@ -94,6 +98,9 @@ struct AskingBlock: View {
     @State private var answers: QuestionAnswerDrafts
     /// Questions with a write running: their buttons are off.
     @State private var busy: Set<String> = []
+    /// The row under the pointer: its quick actions are at full strength.
+    @State private var hovered: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// - Parameter answering, draft: the answer bar open at first, and its text (tests start with one open).
     init(service: QuestionsService, showsToday: Bool, space: String?, searching: Bool,
@@ -220,6 +227,7 @@ struct AskingBlock: View {
             .accessibilityIdentifier(AskingBlockModel.openID(question.id))
             .help("Open the question")
             if let space = question.space { SpaceChip(space: space) }
+            quickActions(question, live: hovered == id || isAnswering)
             // A toggle: the same button closes the bar it opened.
             Button(AskingBlockModel.answer) {
                 if !isAnswering { rowBar?.wrappedValue = nil }
@@ -236,7 +244,30 @@ struct AskingBlock: View {
         // The prototype's `.ask { padding: 9px 4px }`.
         .padding(.vertical, 9)
         .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { hovered = id } else if hovered == id { hovered = nil }
+        }
         .questionAnswerRow(id)
+    }
+
+    /// Ask me tomorrow, Let Scout decide and Don't ask again, as on the Questions page's rows; Answer stays the
+    /// titled chip after them. Faded at rest and full on the row's hover, by opacity alone, so nothing moves.
+    private func quickActions(_ question: Question, live: Bool) -> some View {
+        HStack(spacing: QuickIconButton.spacing) {
+            ForEach([QuestionsListModel.QuickAction.snooze, .decide, .dismiss], id: \.self) { action in
+                QuickIconButton(systemImage: action.systemImage,
+                                label: "\(action.title): \(QuestionsListModel.questionText(question))",
+                                help: action.help) {
+                    if let op = action.op(for: question.id) { perform(op) }
+                }
+                .accessibilityIdentifier(AskingBlockModel.actionID(action, question.id))
+            }
+        }
+        .disabled(busy.contains(question.id))
+        .fixedSize()
+        .opacity(live ? 1 : 0.55)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: live)
     }
 
     /// The prototype's `.tag`: mono, 11 pt, quiet ink.
@@ -270,6 +301,24 @@ struct AskingBlock: View {
         case .success(let done):
             if let failed = done.commitFailed { undo.problem = LabActions.commitProblem(failed) }
             return nil
+        }
+    }
+
+    /// A quick action: one write at a time on a question. A failure lands in the window's write overlay, as
+    /// the Questions page's do.
+    private func perform(_ op: QuestionOp) {
+        guard !busy.contains(op.id) else { return }
+        busy.insert(op.id)
+        if answers.open == op.id { answers.close(op.id) }
+        Task {
+            let result = await write(op, undoManager)
+            busy.remove(op.id)
+            switch result {
+            case .failure(let problem):
+                undo.problem = problem
+            case .success(let done):
+                if let failed = done.commitFailed { undo.problem = LabActions.commitProblem(failed) }
+            }
         }
     }
 }

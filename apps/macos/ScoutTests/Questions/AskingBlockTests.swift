@@ -323,6 +323,25 @@ struct AskingBlockTests {
         #expect(calls.ops.isEmpty)
     }
 
+    @Test func eachQuickActionSendsItsWriteForItsRow() async throws {
+        let cases: [(QuestionsListModel.QuickAction, String, QuestionOp)] = [
+            (.snooze, Self.first, .snooze(id: Self.first)),
+            (.decide, Self.second, .decide(id: Self.second)),
+            (.dismiss, Self.personal, .dismiss(id: Self.personal)),
+        ]
+        for (action, id, op) in cases {
+            let calls = Calls()
+            let (window, host) = host(try await fixtureService(), calls)
+            defer { window.contentView = nil }
+            let read = await nodes(host) { $0.element(AskingBlockModel.actionID(action, id)) != nil }
+            // VoiceOver hears which question the button acts on.
+            #expect(read.element(AskingBlockModel.actionID(action, id))?.label.hasPrefix("\(action.title): ") == true)
+            try #require(await AccessibilityTree.press(AskingBlockModel.actionID(action, id), in: host))
+            for _ in 0..<40 where calls.ops.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(calls.ops == [op])
+        }
+    }
+
     @Test func sendAnswersTheQuestionWithTheTrimmedText() async throws {
         let calls = Calls()
         let (window, host) = host(try await fixtureService(), calls, answering: Self.first,
