@@ -374,6 +374,8 @@ def cli_list(
 
     if with_plan and not json_out:
         raise typer.BadParameter("--with-plan needs --json", param_hint="--with-plan")
+    if path is not None and not path.exists():
+        raise ActionItemError(f"list: file not found: {path}")
     target = path or paths.action_items_daily_path()
     items = list_items(target, include_done=include_done, priority=priority, section=section)
     if json_out:
