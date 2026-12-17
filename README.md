@@ -78,8 +78,10 @@ The two sources disagree. The question is in the [[knowledge-base/review-queue|r
 ```
 
 Duet sees only what you allow: each agent has its own token and its own privacy view, and every read is logged with
-its name. It has been in releases since v0.18.28. You run the server yourself, on your Mac through Tailscale Funnel
-or on a small host, and add it to Claude as a custom connector: [the setup guide](docs/mcp-server.md).
+its name. Scout's side has been in releases since v0.18.28. Duet itself is Anthropic's research preview, with a
+waitlist for US Pro, Max and Ultra plans; any other client that takes a custom MCP connector works too. You run the
+server yourself, on your Mac through Tailscale Funnel or on a small host, and add it to Claude as a custom connector:
+[the setup guide](docs/mcp-server.md).
 [How it fits together](#one-vault-across-your-agents-and-devices).
 
 ## The Lab: research you steer
@@ -347,7 +349,7 @@ Scout's scheduled runs run on Claude Code. Other agents can read the vault today
 | Agent | Reads your vault | Runs Scout's scheduled runs |
 |---|---|---|
 | **Claude Code** | Yes | Yes |
-| **Claude Duet** | Yes, over MCP, and proposes changes | No: it reads the vault, it doesn't keep it |
+| **Claude Duet** (Anthropic's research preview) | Yes, over MCP, and proposes changes | No: it reads the vault, it doesn't keep it |
 | **Antigravity CLI** | Yes, with `scoutctl query` | Not yet. The adapter is in releases, but every run is refused until a run's own copy of agy can sign in ([#911](https://github.com/Raven-Scout/Scout/pull/911), draft). It will start with research runs only. |
 | **Codex CLI, Gemini CLI** | Yes, with `scoutctl query` | Not yet. Their adapters and Scout's gates for them are on `main`, unregistered; registering them as previews is [#889](https://github.com/Raven-Scout/Scout/pull/889), draft. |
 | **Any other agent that runs a command** | Yes, with `scoutctl query` | No |
