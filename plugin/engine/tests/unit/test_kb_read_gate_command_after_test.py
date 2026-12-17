@@ -274,6 +274,15 @@ MUST_DENY = [
     f"eval 'false ||{_B * 6}\n {_CAT}'",
     f"eval 'true;{_B * 10}\n {_CAT}'",
     f"eval 'true;{_B * 14}\n {_CAT}'",
+    # ... and one more reading of the line as joined, where the text is read again with half of them
+    *(
+        f"{lead} 'eval {_B * 6}\n'\\''{read}'\\''' | {sh}"
+        for lead, sh in (("printf", "sh"), ("printf", "zsh -f"), ("echo", "sh"), ("printf '%b'", "bash"))
+        for read in ("cat k*/p*/n.md", "echo k*/p*/n.md | xargs cat")
+    ),
+    *(f'{lead} "echo {_NOTE} | sort | xargs {_B * 2}\ncat"{end}' for lead, end in _RUNNERS),
+    f'echo "$(echo "true;{_B * 2}\ncd k*/projec{_B * 2}\nts; cat n.md" | sh)"',
+    *(f'{lead} "x=1{_B * n}\ny {_CAT}"{end}' for lead, end in _RUNNERS for n in (10, 18)),
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -320,6 +329,11 @@ WRITES_DENIED = [
     "eval 'echo a\\\\\\\n; rm .git/hooks/pre-commit'",
     *(f"{lead} 'true;{_B * 6}\n rm .git/hooks/pre-commit'{end}" for lead, end in _RUNNERS),
     *(f'{lead} "true;{_B * 12}\n rm .git/hooks/pre-commit"{end}' for lead, end in _RUNNERS),
+    *(
+        f'{lead} "x=1{_B * n}\ny rm .git/hooks/pre-commit"{end}'
+        for lead, end in (*_RUNNERS, ("sh -c", ""))
+        for n in (10, 18)
+    ),
 ]
 
 MUST_PASS = [
@@ -529,8 +543,8 @@ def test_a_test_is_followed_by_a_separator(command: str, written: str, in_doubt:
         ("ca\\\nt x", "cat x"),
         ("a\\\\\\\n; b", "a\\\\ ; b"),
         ("a;\\\\\n b", "a;\\\\ \n b"),
-        ("e 'a\\\\\nb'", "e 'a\\\\\nb'"),
-        (f"e 'a{_B * 6}\nb'", f"e 'a{_B * 4}\nb'"),
+        ("e 'a\\\\\nb'", "e 'a\\\\ \nb'"),
+        (f"e 'a{_B * 6}\nb'", f"e 'a{_B * 6} \nb'"),
         (f"e 'a{_B * 5}\nb'", f"e 'a{_B * 4} b'"),
         ("a\nb", "a\nb"),
     ],
@@ -544,8 +558,86 @@ def test_a_run_of_backslashes_is_read_once(end: str) -> None:
     """Only the run's first backslash starts a match, with a line end after it or not, so a long run is read through
     once and not again from each backslash in it."""
     text = "echo a" + _B * 500 + end
-    run = re.compile(live_run._LINE_END_RUN.pattern.removesuffix(r"\n"))
+    run = re.compile(live_run._EVEN_RUN.pattern.removesuffix(r"\n"))
     assert [i for i in range(len(text)) if run.match(text, i)] == [len("echo a")]
+
+
+def _even_runs() -> list[str]:
+    """Commands with an even run of backslashes before a line end: at a separator, in a word and between words, bare,
+    in each kind of quotes, and in text read once or twice more."""
+    acts = (_CAT, "rm .git/hooks/pre-commit", "echo ok")
+    out = []
+    for n in (2, 6, 10):
+        end = _B * n + "\n"
+        for act in acts:
+            first, rest = act.split(" ", 1)
+            for text in (f"true;{end} {act}", f"x=1{end}y {act}", f"echo a{end}; {act}", f"{first} {end}{rest}"):
+                out.append(text)
+                out += [f"{lead} {q}{text}{q}{tail}" for lead, tail in _RUNNERS for q in "'\""]
+                out += [f"printf '%b' '{text}' | sh", f"eval \"eval '{text}'\""]
+    return out
+
+
+def test_a_line_after_an_even_run_is_refused_if_either_reading_of_it_is(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule itself: nothing refused with every line a backslash ends joined, or with these lines ended, is
+    allowed."""
+    commands = _even_runs()
+    refused = [_run(home, c) is not None for c in commands]
+    both = live_run._joined_lines
+    readings = []
+    for joins in (True, False):
+
+        def one(text: str, joins: bool = joins) -> str:
+            text = text.replace("\\\n", " ") if joins else both(text)
+            live_run._STATE["even_runs"] = False
+            return text
+
+        monkeypatch.setattr(live_run, "_joined_lines", one)
+        readings.append([_run(home, c) is not None for c in commands])
+    either = [a or b for a, b in zip(*readings, strict=True)]
+    assert [c for c, was, now in zip(commands, either, refused, strict=True) if was and not now] == []
+    # Each reading refuses some the other allows, and ordinary ones stay allowed.
+    assert all(any(a and not b for a, b in zip(x, y, strict=True)) for x, y in (readings, readings[::-1]))
+    assert not all(refused)
+
+
+@pytest.mark.parametrize(
+    ("command", "again"),
+    [
+        ("echo a; echo b \\\n c", 0),
+        (f"echo a{_B * 3}\n b", 0),
+        (f"echo a{_B * 2}\necho b", 1),
+        (f"eval 'echo a{_B * 2}\necho b'; eval 'eval \"echo c{_B * 4}\necho d\"'; echo e{_B * 2}\necho f", 1),
+        (f"printf 'echo a{_B * 4}\\necho b' > >(sh)", 1),
+        (f"echo 'echo a{_B * 2}\necho b' > >(sh) 2> >(sh)", 1),
+    ],
+)
+def test_a_command_is_judged_again_at_most_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch, command: str, again: int
+) -> None:
+    """However many such runs it has, and however deep."""
+    whole = []
+    judge = live_run.run_escape
+
+    def counted(text: str, **how):
+        whole.append(text) if how.get("joins_even") and text == command else None
+        return judge(text, **how)
+
+    monkeypatch.setattr(live_run, "run_escape", counted)
+    assert _run(home, command) is None
+    assert len(whole) == again
+
+
+def test_the_second_reading_starts_afresh(home: Path) -> None:
+    """Nothing the first one found (a folder, a variable, a program's name) is left over, and the gate's text check
+    reads the programs both filled in."""
+    end = _B * 2 + "\n"
+    assert _run(home, f"cd docs; x=a.md; cat $x; echo a{end}echo b") is None
+    assert _run(home, f"cat $x docs/a.md; cd docs; x=../k*/p*/n.md; echo a{end}echo b") is None
+    assert _run(home, f"g=grep; $g -c x docs/a.md; echo a{end}echo b") is None
+    assert len([text for text in live_run.RESOLVED if text.split()[0] == "grep"]) == 2
 
 
 def test_finding_the_tests_is_linear() -> None:

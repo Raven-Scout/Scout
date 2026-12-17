@@ -42,6 +42,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 from __future__ import annotations
 
 import fnmatch
+import functools
 import itertools
 import os
 import posixpath
@@ -4132,6 +4133,7 @@ _STATE: dict[str, Any] = {
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
     "glob_options": None, "arith_facts": {}, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
+    "joins_even": False, "even_runs": False,
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
@@ -13967,6 +13969,7 @@ def run_escape(
     session_cwd: str | None = None,
     place: Callable[[str], str | None] | None = None,
     makes: Callable[[str, bool], bool | None] | None = None,
+    joins_even: bool | None = None,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -13998,6 +14001,10 @@ def run_escape(
     names is there (None: a path it can't work out): with it, what follows a ``cd`` the shell may refuse is judged
     from each folder the shell may be in (see :func:`_cd_folders`); ``makes`` (a path, and whether ``-p``) says
     whether ``mkdir`` would leave a folder there, so a ``cd`` into a folder the command made lands.
+
+    A command with a line end after an even run of backslashes, in any text it runs, is judged twice from the start,
+    and refused if either reading is: with those lines ended, then with them joined (:func:`_joined_lines`).
+    ``joins_even`` is that reading, and None for a caller's command, which gets both.
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
@@ -14064,6 +14071,8 @@ def run_escape(
             walk_stack=[],
             glob_options=None,
             arith_facts={},
+            joins_even=bool(joins_even),
+            even_runs=joins_even is not None and _STATE["even_runs"],  # in any part of the command
             home=home,
             session_cwd=session_cwd,
             run_path=run_path or "",
@@ -14197,29 +14206,34 @@ def run_escape(
             return EVAL_TEXT_FORM
         # What a command writes into a `>(…)` that runs code, judged as the same command piped into it: the walk
         # reads a piped shell's input as code, literal or printf-encoded (`printf '\143…' > >(sh)`). Each is walked
-        # anew, as a command of its own; nothing here reads _STATE after.
+        # anew, as a command of its own; nothing here reads _STATE after but ``even_runs``, which they add to.
         if outer and found is None:
+            judge = functools.partial(
+                run_escape,
+                protect=protect,
+                secret=secret,
+                kb_read=kb_read,
+                git_read=git_read,
+                embedded=embedded,
+                home=home,
+                command_word=command_word,
+                run_path=run_path,
+                folder=folder,
+                session_cwd=session_cwd,
+                place=place,
+                makes=makes,
+            )
             pipes = [pipe for text in (_STATE["texts"] or [command]) for pipe in _procsub_pipes(text)]
             for pipe in pipes:
                 if pipe is None:
                     return EVAL_TEXT_FORM
-                verdict = run_escape(
-                    pipe,
-                    protect=protect,
-                    secret=secret,
-                    kb_read=kb_read,
-                    git_read=git_read,
-                    embedded=embedded,
-                    home=home,
-                    command_word=command_word,
-                    run_path=run_path,
-                    folder=folder,
-                    session_cwd=session_cwd,
-                    place=place,
-                    makes=makes,
-                )
+                verdict = judge(pipe, joins_even=bool(joins_even))
                 if verdict is not None:
                     return verdict
+            if joins_even is None and _STATE["even_runs"]:
+                resolved = list(RESOLVED)
+                found = judge(command, joins_even=True)
+                RESOLVED[:0] = resolved  # the gate's text check reads what both filled in
         return found
     finally:
         if outer:
@@ -14444,28 +14458,23 @@ def _cdpath_set(command: str) -> bool:
     return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
-_LINE_END_RUN = re.compile(r"(?<!\\)(\\+)\n")  # a whole run of backslashes: a search never starts inside one
+_EVEN_RUN = re.compile(r"(?<!\\)((?:\\\\)+)\n")  # a line's end after an even run of backslashes
 
 
 def _joined_lines(text: str) -> str:
     """``text`` with each line end a backslash continues taken out, so a word goes on (``[\\<NL>[`` is ``[[``). A
     blank stands between other backslashes and what comes next, which the readers below would take as escaped:
-    ``echo a\\\\\\<NL>; y`` runs y, and after an even run the line does end.
-    An even run in quotes is cut to a power of two: each nested reading halves it (_dq_unescape), and six would
-    become three, a continued line.
-    """
+    ``echo a\\\\\\<NL>; y`` runs y.
+    After an even run the line ends, unless the text is read again (``eval``, ``sh -c``), each time with half the
+    run. How often is not known here, so it is read as ended at every level, and the command is judged once more
+    with every such line joined (_STATE's ``joins_even``: :func:`run_escape`)."""
     if "\\\n" not in text:
         return text
-    masked = _mask_quoted(text)
-
-    def joined(m: re.Match[str]) -> str:
-        if len(m[1]) % 2:
-            return m[1][1:] + " " * (len(m[1]) > 1)
-        if masked[m.start()] == "\0":
-            return "\\" * (1 << len(m[1]).bit_length() - 1) + "\n"
-        return f"{m[1]} \n"
-
-    return _LINE_END_RUN.sub(joined, text)
+    if _STATE["joins_even"]:
+        return text.replace("\\\n", " ")
+    text, runs = _EVEN_RUN.subn(r"\1 \n", text)
+    _STATE["even_runs"] = _STATE["even_runs"] or runs > 0
+    return text.replace("\\\\\\\n", "\\\\ ").replace("\\\n", "")
 
 
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:

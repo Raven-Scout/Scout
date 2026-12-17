@@ -1539,7 +1539,7 @@ def _decide_bash(
         return _deny_bash()
     # A command git runs (rebase -x, bisect run, --upload-pack, …) is judged as the same command run directly
     # would be, from git's folder: every check above, not a part of them (review of #817, round 3).
-    for program in embedded:
+    for program in dict.fromkeys(embedded):
         if depth >= EMBEDDED_DEPTH:
             _record_hook_skip(vault, hook_paths.TOO_MANY, mode)
             return _deny_skip_form(hook_paths.TOO_MANY)
