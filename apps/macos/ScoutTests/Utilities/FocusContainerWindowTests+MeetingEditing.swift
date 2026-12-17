@@ -418,6 +418,8 @@ extension FocusContainerWindowTests {
             try await settle(150)
             WindowEvents.press(("\r", 36), in: setup.window)
             try await settle(Int(NSEvent.doubleClickInterval * 1000) + 400)
+            // CI's runner can take longer than the double-click interval to hand the keys back: poll, up to 3 s more.
+            for _ in 0..<30 where keyedBox(setup)?.accessibilityLabel() == nil { try await settle(100) }
             #expect(keyedBox(setup)?.accessibilityLabel() == "Open Action Items from Last Session, editing",
                     "the box is \(String(describing: keyedBox(setup)?.accessibilityLabel()))")
         }
@@ -602,7 +604,8 @@ extension FocusContainerWindowTests {
             defer { setup.close() }
             let tree = try await nodes(setup)
             let part = try #require(tree.element(MeetingPage.partIdentifier(0)), "no element for the part:\n\(dump(tree))")
-            let link = tree.first { $0.role == "AXLink" && part.frame.insetBy(dx: -1, dy: -1).contains($0.frame) }
+            // By its centre: a link's frame can stand a few points taller than its line (CI's fonts make it 4 pt).
+            let link = tree.first { $0.role == "AXLink" && part.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
             #expect(link != nil, "the part's link is not an element:\n\(dump(tree))")
         }
     }

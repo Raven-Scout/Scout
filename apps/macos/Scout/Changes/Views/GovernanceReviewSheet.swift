@@ -163,6 +163,9 @@ final class GovernanceReviewModel: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Where the engine keeps changes waiting for an OK (`PENDING_DIR` in `scout/changes/governance.py`), at
+    /// the vault root on both layouts. It has no key in `scoutctl vault layout` yet (where it belongs under
+    /// layout v2 is undecided), so it is here, not in `VaultLayout`.
     nonisolated static let pendingFolder = "governance-pending"
 
     /// `<vault>/<path>` only when `path` is relative with no `..` component and the symlink-resolved file lies

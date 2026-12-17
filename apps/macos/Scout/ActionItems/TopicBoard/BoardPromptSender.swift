@@ -6,16 +6,26 @@ import AppKit
 /// prompt is always on the clipboard too, since only a new session can take
 /// it pre-filled.
 enum BoardPromptSender {
-    enum Route: Equatable {
+    nonisolated enum Route: Equatable, Sendable {
         case resume(id: String, folder: URL)
         case open(URL)
         case newSession
+
+        func usesReferences(in vault: URL) -> Bool {
+            switch self {
+            case .newSession: true
+            case .open: false
+            case .resume(_, let folder):
+                folder.standardizedFileURL.resolvingSymlinksInPath().path
+                    == vault.standardizedFileURL.resolvingSymlinksInPath().path
+            }
+        }
     }
 
     /// A local session resumes only when its transcript says which folder it
     /// ran in: `claude --resume` finds a session from that folder alone.
     /// Without it, the note starts a new session instead.
-    static func route(
+    nonisolated static func route(
         for session: String?,
         folderFor: (String) -> URL? = { ClaudeSessionFolder.folder(forSessionID: $0) }
     ) -> Route {
@@ -42,8 +52,7 @@ enum BoardPromptSender {
     }
 
     @MainActor
-    static func send(_ prompt: String, session: String?, scoutDirectory: URL, cli: CLIConfig) async throws -> String {
-        let route = route(for: session)
+    static func send(_ prompt: String, route: Route, scoutDirectory: URL, cli: CLIConfig) async throws -> String {
         switch route {
         case .resume(let id, let folder):
             copy(prompt)

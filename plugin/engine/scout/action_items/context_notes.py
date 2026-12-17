@@ -25,6 +25,20 @@ _TASK = re.compile(r"^(\s*)- \[([ xX])\] (.*)$")
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _RETAG = re.compile(r"re-tagged from `?\[#([A-Z0-9]{2,8})\]`?")
 _DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# Multi-word titles cannot be space keys. Reserve single-word section titles even without an emoji.
+_SECTION_NAMES = {
+    "urgent",
+    "watching",
+    "parked",
+    "done",
+    "meetings",
+    "digest",
+    "inbox",
+    "focus",
+    "backlog",
+    "carryover",
+    "snoozed",
+}
 
 
 def context_note_rel(tag: str) -> str:
@@ -108,6 +122,7 @@ def creation_spaces(vault: Path, sources: list[str]) -> dict[str, str]:
     default = config.default_space(registry).key
     out: dict[str, str] = {}
     for text in sources:
+        text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
         explicit = None
         if text.startswith("---\n") and "\n---" in text[4:]:
             try:
@@ -122,7 +137,10 @@ def creation_spaces(vault: Path, sources: list[str]) -> dict[str, str]:
                 heading = line[3:].strip()
                 # A registered key named by the source heading is explicit metadata.
                 words = heading.lower().split()
-                section_space = next((key for key in keys if words == [key] or words[1:] == [key]), None)
+                if len(words) == 2 and not any(ch.isalnum() for ch in words[0]):
+                    words = words[1:]
+                name = words[0] if len(words) == 1 else ""
+                section_space = name if name in keys and name not in _SECTION_NAMES else None
                 if section_space is None and ("🐾" in heading or heading.lower() == "personal"):
                     section_space = "personal" if "personal" in keys else None
             match = _TASK.match(line)

@@ -31,14 +31,14 @@ struct ActionItemSpacesTests {
     }
 
     @Test func noSpaceInPersonalStaysAbsent() throws {
-        #expect(ActionItemSpaces.resolve(noteSpace: nil, kind: .personal) == nil)
+        #expect(ActionItemSpaces.resolve(noteSpace: nil) == nil)
         #expect(try load(nil, sections: sections("## 🐾 Personal\n- [ ] [#XI7391] Reply to Priya\n")).isEmpty)
     }
 
     @Test func noSpaceInUrgentStaysAbsent() throws {
-        #expect(ActionItemSpaces.resolve(noteSpace: nil, kind: .urgent) == nil)
-        #expect(ActionItemSpaces.resolve(noteSpace: "two words", kind: .urgent) == nil)
-        #expect(ActionItemSpaces.resolve(noteSpace: "svj\n", kind: .urgent) == nil)
+        #expect(ActionItemSpaces.resolve(noteSpace: nil) == nil)
+        #expect(ActionItemSpaces.resolve(noteSpace: "two words") == nil)
+        #expect(ActionItemSpaces.resolve(noteSpace: "svj\n") == nil)
         #expect(try load(nil, sections: sections("## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n")).isEmpty)
     }
 
@@ -49,10 +49,41 @@ struct ActionItemSpacesTests {
         #expect(try load(unclosed, sections: sections()).isEmpty)
         #expect(try load("Body\nspace: personal\n", sections: sections()).isEmpty)
         #expect(try load("---\r\nspace: svj\r\n---\r\nBody", sections: sections()) == ["XI7391": "svj"])
+        let multibyte = "---\nspace: work\n---\nA" + String(repeating: "🙂", count: 1200)
+        #expect(try load(multibyte, sections: sections()) == ["XI7391": "work"])
+        #expect(try load("---\nspace: work\n---", sections: sections()) == ["XI7391": "work"])
+    }
+
+    @Test func skipsANamedPipeInPlaceOfANote() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = try #require(TaskContextNote.url(for: "XI7391", scoutDirectory: root))
+        try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try #require(mkfifo(note.path, 0o600) == 0)
+        let parsed = try sections()
+        #expect(ActionItemSpaces.load(parsed, scoutDirectory: root).isEmpty)
     }
 
     @Test func ordered() {
         #expect(ActionItemSpaces.ordered(["svj", "personal", "work"]) == ["work", "personal", "svj"])
+    }
+
+    @MainActor
+    @Test func filteredRowsSurviveAReparseUntilTheNewFactsArrive() throws {
+        let day = try #require(BriefingNoteWindow.calendar.date(from: DateComponents(year: 2026, month: 12, day: 8)))
+        var facts = BriefingRowFacts(changes: ["XI7391": .changed], day: day,
+                                     spaces: ["XI7391": "work"], spaceOptions: ["work"])
+        var filter = ActionItemsFilter.default
+        filter.space = "work"
+        for parsed in [try sections(), try sections("## 🟡 To Do\n- [ ] [#XI7391] Reply to Sam\n")] {
+            facts.beginLoading(for: day)
+            let rows = ActionItemsView.listSections(parsed, filter: filter, spaces: facts.spaces).flatMap(\.tasks)
+            #expect(rows.map(\.shortPrefix) == ["XI7391"])
+            #expect(facts.spaceOptions == ["work"])
+            #expect(facts.changes["XI7391"] == .changed)
+        }
+        facts.beginLoading(for: day.addingTimeInterval(86_400))
+        #expect(facts == .none)
     }
 
     @MainActor

@@ -35,7 +35,8 @@ private struct AskControls: View {
     @AppStorage("customLaunchCommand") private var customLaunchCommand = ""
     @Environment(\.promptSender) private var promptSender
     @Environment(\.askLauncher) private var askLauncher
-    @State private var draft = ""
+    @State private var drafts: [AskContext.DraftKey: String] = [:]
+    private var draft: String { drafts[context.draftKey] ?? "" }
     @State private var sending = false
     @State private var confirmation: String?
     @State private var failure: String?
@@ -53,7 +54,8 @@ private struct AskControls: View {
                     .help(chip)
             }
             VStack(alignment: .leading, spacing: 2) {
-                TextField(context.placeholder, text: $draft)
+                TextField(context.placeholder, text: Binding(
+                    get: { draft }, set: { drafts[context.draftKey] = $0.isEmpty ? nil : $0 }))
                     .dsField(focus: focus, inline: true)
                     .dsFocusRing(focus.wrappedValue, cornerRadius: DS.fieldCornerRadius)
                     .accessibilityLabel("Ask Claude")
@@ -69,6 +71,7 @@ private struct AskControls: View {
                         }
                         return .handled
                     }
+                    .id(context.draftKey)
                 if let failure {
                     Text(failure)
                         .font(DS.font(.caption))
@@ -132,28 +135,24 @@ private struct AskControls: View {
         let cli = CLIConfig(claudePathOverride: claudeCLIPath, terminal: CLITerminal(rawValue: cliTerminal) ?? .auto,
                             customCommand: customLaunchCommand)
         let choice = AgentLauncher.choice(launcher, offersSession: context.session != nil)
-        let destination = AgentLauncher(choice, directory: scoutDirectory, cli: cli)
+        let key = context.draftKey
         sending = true
         confirmation = nil
         failure = nil
         Task {
             defer { sending = false }
-            var note: (body: String?, exists: Bool) = (nil, false)
-            if case .actionItem(let task, _) = context {
-                note = await TaskContextNote.launchContext(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
-                                                           usesReferences: destination.usesReferences)
-            }
-            guard let prompt = context.prompt(text, usesReferences: destination.usesReferences,
-                                              contextNote: note.body, hasContextNote: note.exists) else { return }
+            let destination = await AgentLauncher(choice, directory: scoutDirectory, cli: cli, session: context.session)
+            guard let prompt = await context.launchPrompt(text, scoutDirectory: scoutDirectory,
+                                                          usesReferences: destination.usesReferences) else { return }
             do {
                 if let target = destination.target {
                     try await (askLauncher ?? ClaudeLauncher.launch)(target, prompt)
                     confirmation = "Sent to Claude"
                 } else {
                     confirmation = try await (promptSender ?? BoardPromptSender.send)(
-                        prompt, context.session, scoutDirectory, cli)
+                        prompt, destination.route, scoutDirectory, cli)
                 }
-                if draft == text { draft = "" }
+                if drafts[key] == text { drafts[key] = nil }
             } catch {
                 failure = "Couldn't send: \(error.localizedDescription)"
             }

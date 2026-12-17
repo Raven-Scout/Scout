@@ -14,6 +14,16 @@ def test_every_key_has_a_v1_value_and_v2_paths_live_in_five_categories() -> None
     assert tops <= known | {"inbox"}
 
 
+def test_the_folders_scout_writes_at_the_root_are_known() -> None:
+    from scout.changes import governance
+    from scout.lab import paths as lab_paths
+
+    # governance-pending/ is the engine's own: a v2 vault with a change waiting must not report an unknown root file.
+    assert governance.PENDING_DIR in layout.KNOWN_ROOT_ENTRIES
+    assert lab_paths.lab_dir(Path("/v")) == Path("/v") / layout.V2["lab_dir"] == Path("/v/knowledge-base/lab")
+    assert layout.V1["lab_dir"] == layout.V2["lab_dir"]
+
+
 def test_helpers() -> None:
     assert layout.brain_path("SKILL") == "scout/brain/SKILL.md"
     assert layout.runner_path("run-scout.sh") == "scout/runners/run-scout.sh"

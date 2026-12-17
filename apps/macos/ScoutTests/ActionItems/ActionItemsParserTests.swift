@@ -65,6 +65,13 @@ struct ActionItemsParserTests {
         }
     }
 
+    @Test func escapedFinalPipeBelongsToTheCell() throws {
+        let text = "# Day\n## 📅 Meetings\n| Time | Meeting |\n| --- | --- |\n| 10:00 | Demo \\|\n| 11:00 | Review |"
+        let doc = try ActionItemsParser.parse(text: text, sourceURL: Self.stableURL, sourceBytes: text.utf8.count)
+        let table = try #require(doc.sections.first?.tables.first)
+        #expect(table.rows == [["10:00", "Demo |"], ["11:00", "Review"]])
+    }
+
     @Test func meetingsTableParses() throws {
         let f = try loadFixture("action-items-2026-04-20")
         let doc = try ActionItemsParser.parse(text: f.text, sourceURL: f.url, sourceBytes: f.bytes)

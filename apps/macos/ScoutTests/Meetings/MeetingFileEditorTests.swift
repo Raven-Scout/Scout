@@ -205,6 +205,25 @@ struct MeetingFileEditorTests {
         #expect(await git.commits == [commit])
     }
 
+    @Test func quitDoesNotCountAnEarlierWriteAsKeepingANewerDraft() async throws {
+        let vault = try MeetingVault(), gate = IdleGate()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let editor = makeEditor(vault, git: MeetingCommitLog(), gate: gate)
+        try #require(editor.beginNotesEdit())
+        try #require(editor.type("Sam is out."))
+        gate.open()
+        await editor.settled()
+        #expect(editor.hasTextOnDiskUncommitted)
+        try #require(editor.type("Sam is out. Priya covers."))
+        #expect(editor.isDirty && editor.hasUncommittedWrite)
+        #expect(!editor.hasTextOnDiskUncommitted)
+        gate.open()
+        await editor.settled()
+        #expect(editor.hasTextOnDiskUncommitted)
+        editor.endEdit()
+        await editor.flush()
+    }
+
     @Test func typingAgainRestartsTheWait() async throws {
         let vault = try MeetingVault(), git = MeetingCommitLog(), gate = IdleGate()
         let editor = makeEditor(vault, git: git, gate: gate)

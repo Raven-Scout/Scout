@@ -299,6 +299,9 @@ struct PageLayoutTests {
     /// never pushed off the page's right edge; the search field and the day text give way instead. Before, the
     /// tools always took their ideal width and the header grew past the page.
     @Test func foldedHeaderKeepsTheTitleClearOfItsControlsAtTheMinimumWindow() async throws {
+        // The size change spans async tree reads. Keep it out of window tests comparing row frames.
+        await KeyWindowGate.acquire()
+        defer { KeyWindowGate.release() }
         @FocusState var focused: Bool
         let width = LayoutSize.pageWidth(window: LayoutSize.windowWidths[0])
         let previous = TextScale.shared.size

@@ -1,11 +1,32 @@
 import AppKit
 import SwiftUI
 
+/// Identity includes the launcher so switching bars on the same row replaces the editor and its focus.
+nonisolated enum RowBar: Hashable {
+    case agent(UUID)
+    case comment(UUID)
+
+    var rowID: UUID {
+        switch self {
+        case .agent(let id), .comment(let id): return id
+        }
+    }
+
+    var accessibilityIdentifier: String {
+        switch self {
+        case .agent: return "briefing-row-agent-bar"
+        case .comment: return "briefing-row-comment-bar"
+        }
+    }
+}
+
 extension EnvironmentValues {
     /// The list owns the single open row bar. Other PromptBox callers do not participate.
-    @Entry var rowAgentID: Binding<UUID?>? = nil
+    @Entry var rowBar: Binding<RowBar?>? = nil
     /// Reads the list's current page state again when a deferred focus return runs.
-    @Entry var rowAgentCanReturnFocus: () -> Bool = { true }
+    @Entry var rowBarCanReturnFocus: () -> Bool = { true }
+    /// After a pointer open, the list takes the keys with the clicked row current.
+    @Entry var rowBarFocusList: (UUID) -> Void = { _ in }
 }
 
 /// Only the open row publishes an anchor. Resolving it in the viewport follows scrolling without
@@ -17,7 +38,8 @@ struct RowAgentAnchor {
     let task: ActionTask
     let kind: ActionSection.Kind
     let scoutDirectory: URL
-    let onFailure: (String) -> Void
+    let onLaunchError: (String?) -> Void
+    let addComment: @MainActor (String) async -> String?
     var dayFile: String? = nil
 }
 
@@ -31,54 +53,148 @@ struct RowAgentAnchorKey: PreferenceKey {
 /// Attached outside the ScrollView, above all its rows and section headings. This stays in the same
 /// focus hierarchy as the list; no popover or separate key window competes with the prompt's field.
 struct RowAgentOverlay: View {
-    @Binding var activeID: UUID?
+    @Binding var active: RowBar?
     let anchors: [UUID: RowAgentAnchor]
     var isListVisible: () -> Bool = { true }
+
+    // Keep drafts across dismissals and row reordering, scoped to the daily action-items file like Ask.
+    @State private var drafts: [AskContext.DraftKey: CommentDraftState] = [:]
 
     var body: some View {
         // Only overlay content is conditional. There is no geometry reader, hit target, field or focus
         // handler when closed or under a page, and this view never contains the list itself.
-        if isListVisible(), let id = activeID, let row = anchors[id] {
+        if isListVisible(), let bar = active, let row = anchors[bar.rowID] {
             GeometryReader { geometry in
                 let actions: CGRect = geometry[row.bounds]
                 let viewport: CGSize = geometry.size
                 let rowFrame: CGRect? = row.row.map { geometry[$0] }
-                if actions.intersects(CGRect(origin: .zero, size: viewport)) {
-                    RowAgentBarLayout(actions: actions, row: rowFrame) {
-                        bar(id: id, row: row, actions: actions, rowFrame: rowFrame, viewport: viewport)
+                let visible = actions.intersects(CGRect(origin: .zero, size: viewport))
+                // Keep the draft mounted while scrolling. Escape still works without a focused field.
+                RowAgentBarLayout(actions: actions, row: rowFrame) {
+                    floatingBar(bar, row: row, actions: actions, rowFrame: rowFrame, viewport: viewport)
+                }
+                .opacity(visible ? 1 : 0)
+                .disabled(!visible)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+                .background {
+                    if !visible {
+                        Button("") { if active == bar { active = nil } }
+                            .keyboardShortcut(.cancelAction)
+                            .frame(width: 0, height: 0)
+                            .opacity(0)
+                            .dsContainerItem()
+                            .accessibilityHidden(true)
                     }
                 }
             }
         }
     }
 
-    private func bar(id: UUID, row: RowAgentAnchor, actions: CGRect, rowFrame: CGRect?,
-                     viewport: CGSize) -> some View {
-        let open: Binding<Bool> = Binding(get: { activeID == id }, set: { open in
-            if !open, activeID == id { activeID = nil }
+    private func floatingBar(_ bar: RowBar, row: RowAgentAnchor, actions: CGRect, rowFrame: CGRect?,
+                             viewport: CGSize) -> some View {
+        let open: Binding<Bool> = Binding(get: { active == bar }, set: { open in
+            if !open, active == bar { active = nil }
         })
-        return PromptBox(context: {
-            await TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory,
-                                               dayFile: row.dayFile)
-        }, session: row.task.fields.session, scoutDirectory: row.scoutDirectory,
-           isOpen: open, leadingInset: 0, tag: row.task.shortPrefix, onFailure: row.onFailure,
-           isFloatingRowBar: true, fullContext: {
-               await TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory,
-                                                  dayFile: row.dayFile, usesReferences: false)
-           })
-        .id(id)
-        .onKeyPress(.escape) {
-            if activeID == id { activeID = nil }
-            return .handled
+        return editor(bar, row: row, open: open)
+            .id(bar)
+            .onKeyPress(.escape) {
+                open.wrappedValue = false
+                return .handled
+            }
+            .background {
+                RowAgentOutsideClick(actions: actions, row: rowFrame, viewport: viewport,
+                                     isActive: { active == bar && isListVisible() }) {
+                    open.wrappedValue = false
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(bar.accessibilityIdentifier)
+    }
+
+    @ViewBuilder
+    private func editor(_ bar: RowBar, row: RowAgentAnchor, open: Binding<Bool>) -> some View {
+        switch bar {
+        case .agent:
+            PromptBox(context: {
+                await TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory,
+                                                   dayFile: row.dayFile)
+            }, session: row.task.fields.session, scoutDirectory: row.scoutDirectory,
+               isOpen: open, leadingInset: 0, tag: row.task.shortPrefix, onLaunchError: row.onLaunchError,
+               isFloatingRowBar: true, fullContext: {
+                   await TaskActionsView.agentContext(row.task, kind: row.kind, scoutDirectory: row.scoutDirectory,
+                                                      dayFile: row.dayFile, usesReferences: false)
+               })
+        case .comment:
+            let key = AskContext.actionItem(task: row.task, dayFile: row.dayFile).draftKey
+            RowCommentBar(draft: Binding(
+                get: { drafts[key] ?? CommentDraftState() },
+                set: { drafts[key] = $0.text.isEmpty ? nil : $0 }
+            ), isOpen: open, addComment: row.addComment)
         }
-        .background {
-            RowAgentOutsideClick(actions: actions, row: rowFrame, viewport: viewport,
-                                 isActive: { activeID == id && isListVisible() }) {
-                if activeID == id { activeID = nil }
+    }
+}
+
+private struct RowCommentBar: View {
+    @Binding var draft: CommentDraftState
+    @Binding var isOpen: Bool
+    let addComment: @MainActor (String) async -> String?
+    @Environment(\.actionItemsWritesEnabled) private var writesEnabled
+    @FocusState private var focused: Bool
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "text.bubble")
+                    .font(DS.font(.headline))
+                    .foregroundStyle(DS.Accent.fill)
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(true)
+                TextField("Add a comment", text: $draft.text)
+                    .dsField(focus: $focused, inline: true)
+                    .accessibilityIdentifier("briefing-row-comment-field")
+                    .onSubmit(send)
+                    .onKeyPress(.escape) {
+                        isOpen = false
+                        return .handled
+                    }
+                    .disabled(draft.submitting || !writesEnabled)
+                    .task {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        if !Task.isCancelled, isOpen { focused = true }
+                    }
+                EditorialActionButton("Comment", style: .primary, keycap: .defaultAction, action: send)
+                    .fixedSize()
+                    .accessibilityIdentifier("briefing-row-comment-send")
+                    .disabled(!writesEnabled || !draft.canSubmit)
+            }
+            if let failure {
+                Text(failure)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Status.err)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("briefing-row-agent-bar")
+        .modifier(DSAgentBar(active: true, focused: focused))
+        .contentShape(Rectangle())
+        .onTapGesture { if isOpen { focused = true } }
+    }
+
+    private func send() {
+        guard isOpen, writesEnabled, let text = draft.beginSubmit() else { return }
+        Task { @MainActor in
+            let error = await addComment(text)
+            draft.finishSubmit(succeeded: error == nil)
+            guard isOpen else { return }
+            if let error {
+                failure = error
+                focused = true
+            } else {
+                isOpen = false
+            }
+        }
     }
 }
 

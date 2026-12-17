@@ -278,7 +278,7 @@ struct ClaudeLauncherPromptTests {
         Ask Priya first.
         """
         for choice in ["chat", "cowork", "cli", "code", "session"] {
-            let launcher = AgentLauncher(choice, directory: vault.root, cli: .auto)
+            let launcher = await AgentLauncher(choice, directory: vault.root, cli: .auto, session: nil)
             let prompt = try await menu.prompt(launcher.usesReferences)
             if choice == "chat" {
                 #expect(prompt == full)
@@ -286,6 +286,21 @@ struct ClaudeLauncherPromptTests {
                 #expect(prompt == ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true))
             }
         }
+        let alias = vault.root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: vault.root)
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        let local = await AgentLauncher("session", directory: vault.root, cli: .auto, session: id,
+                                        folderFor: { _ in alias })
+        #expect(local.route == .resume(id: id, folder: alias))
+        #expect(try await menu.prompt(local.usesReferences)
+                == ClaudeLauncher.referencePrompt(for: task, dayFile: path, hasContextNote: true))
+        let other = await AgentLauncher("session", directory: vault.root, cli: .auto, session: id,
+                                        folderFor: { _ in folder })
+        #expect(other.route == .resume(id: id, folder: folder))
+        #expect(try await menu.prompt(other.usesReferences) == full)
+        let cloud = await AgentLauncher("session", directory: vault.root, cli: .auto,
+                                        session: "https://claude.ai/code/session_0123")
+        #expect(try await menu.prompt(cloud.usesReferences) == full)
         #expect(ClaudeLauncher.prompt(for: task, format: .fullContext, contextNote: "Ask Priya first.") == full)
         #expect(ClaudeLauncher.prompt(for: task, format: .concise, contextNote: "Ask Priya first.")
                 == "Reply to Sam\nSend the draft.")

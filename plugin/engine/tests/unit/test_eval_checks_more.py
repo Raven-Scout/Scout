@@ -254,6 +254,13 @@ def test_new_context_note_requires_known_registered_space() -> None:
     assert context_note(today, [], {"XI7391": note}).passed is True
 
 
+@pytest.mark.parametrize(("value", "passed"), [("personal", False), ("", False), ("[", False), ('"work"', True)])
+def test_context_note_checks_the_parsed_space(value: str, passed: bool) -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n")
+    note = NOTE.replace("space: work", f"space: {value}")
+    assert context_note(today, [], {"XI7391": note}, spaces={"XI7391": "work"}).passed is passed
+
+
 def test_scenario_scoring_threads_its_registered_space(tmp_path: Path) -> None:
     from tests.eval.harness.runner import _score
     from tests.eval.harness.scenario import load_scenario

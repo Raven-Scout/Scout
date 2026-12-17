@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from scout.action_items.cli import app
 from scout.action_items.context_notes import (
     backfill_context,
     context_note_rel,
+    creation_spaces,
     render_note,
     snapshot_blocks,
 )
@@ -298,6 +300,30 @@ def _space_backfill(
 
 def test_new_context_note_writes_known_space(tmp_path: Path) -> None:
     assert "\nspace: svj\n" in _space_backfill(tmp_path, config=SPACE_CONFIG)
+
+
+@pytest.mark.parametrize(("prefix", "newline"), [("\ufeff", "\n"), ("", "\r\n"), ("\ufeff", "\r\n")])
+def test_source_space_survives_bom_and_line_endings(tmp_path: Path, prefix: str, newline: str) -> None:
+    vault, _, _ = _vault(tmp_path, config=SPACE_CONFIG)
+    source = prefix + newline.join(["---", "space: work", "---", "## 🐾 Personal", "- [ ] [#IOTA] Reply"])
+    assert creation_spaces(vault, [source]) == {"IOTA": "work"}
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ("To Do", "svj"),
+        ("Watching", "svj"),
+        ("🟢 Watching", "svj"),
+        ("Review work", "svj"),
+        ("📁 Work", "work"),
+        ("* work", "work"),
+        ("Work", "work"),
+    ],
+)
+def test_only_space_headings_name_a_space(tmp_path: Path, heading: str, expected: str) -> None:
+    config = SPACE_CONFIG + "  - key: do\n  - key: watching\n"
+    assert f"\nspace: {expected}\n" in _space_backfill(tmp_path, config=config, heading=f"## {heading}")
 
 
 def test_new_context_note_omits_unknown_space(tmp_path: Path) -> None:

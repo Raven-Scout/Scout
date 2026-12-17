@@ -16,13 +16,17 @@ from scout.action_items.render import render
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "action-items-sample.md"
 
 TABLE_ROWS = [
-    ("| 09:30 | Platform standup | [[platform-standup/2026-12-08\\|prep]] | upcoming |",
-     ["09:30", "Platform standup", "[[platform-standup/2026-12-08|prep]]", "upcoming"]),
+    (
+        "| 09:30 | Platform standup | [[platform-standup/2026-12-08\\|prep]] | upcoming |",
+        ["09:30", "Platform standup", "[[platform-standup/2026-12-08|prep]]", "upcoming"],
+    ),
     ("| [[a|b]] | [[c/d|e]] | upcoming |", ["[[a|b]]", "[[c/d|e]]", "upcoming"]),
     ("| a \\| b | c |", ["a | b", "c"]),
     ("| 09:30 | Standup [[plat | upcoming |", ["09:30", "Standup [[plat", "upcoming"]),
-    ("| [[work/meetings/board-call/board-call\\|Board call]] | svj | board call |",
-     ["[[work/meetings/board-call/board-call|Board call]]", "svj", "board call"]),
+    (
+        "| [[work/meetings/board-call/board-call\\|Board call]] | svj | board call |",
+        ["[[work/meetings/board-call/board-call|Board call]]", "svj", "board call"],
+    ),
     ("| 09:30 |  | done |", ["09:30", "", "done"]),
 ]
 
@@ -50,8 +54,7 @@ def test_render_escaped_prep_link(tmp_path: Path) -> None:
     md.write_text(
         "# Action Items\n\n## 📅 Meetings\n\n"
         "| Time | Meeting | Prep | Status |\n"
-        "|------|---------|------|--------|\n"
-        + TABLE_ROWS[0][0] + "\n",
+        "|------|---------|------|--------|\n" + TABLE_ROWS[0][0] + "\n",
         encoding="utf-8",
     )
     _, _, sections = parse(md)

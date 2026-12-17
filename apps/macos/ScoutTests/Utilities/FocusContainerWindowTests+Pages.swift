@@ -804,6 +804,30 @@ extension FocusContainerWindowTests {
         }
     }
 
+    @Test("Escape after clicking either row bar gives the list the keys with the clicked row current")
+    func mouseOpenedRowBarsReturnFocusToTheList() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            let list = try #require(window.firstResponder as? DSFocusSinkView)
+            WindowEvents.press(WindowEvents.down, in: window)
+            try await settle(300)
+            for label in ["Start an agent session", "Comment"] {
+                try #require(try await clickButton(label, in: window))
+                try #require(window.firstResponder is NSTextView)
+                WindowEvents.press(Self.escape, in: window)
+                let closed = await AccessibilityTree.nodes(in: host)
+                #expect(window.firstResponder === list, "\(label) left focus on \(responder(window))")
+                #expect(closed.contains {
+                    $0.isSelected && ($0.label == "Reply to Priya" || $0.value == "Reply to Priya")
+                })
+            }
+        }
+    }
+
     @Test("Escape returns focus to the row's agent launcher, where Space opens it again",
           .enabled(if: WindowEvents.keyboardNavigationOn, "needs Keyboard navigation on"))
     func rowAgentReturnsFocusToItsLauncher() async throws {
@@ -847,6 +871,204 @@ extension FocusContainerWindowTests {
             #expect(shown.filter { $0.identifier == "briefing-row-agent-bar" }.count == 1)
             #expect(log.frames == before)
             #expect(window.firstResponder is NSTextView)
+        }
+    }
+
+    @Test("Comment and the agent replace each other on the same row and across rows")
+    func rowBarsReplaceEachOther() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            let before = log.frames
+            try #require(before.count == 2)
+            try #require(try await clickButton("Start an agent session", in: window))
+            var shown = await AccessibilityTree.nodes(in: host)
+            let agent = try #require(shown.element("briefing-row-agent-bar"))
+            let first = RowAgentTestProbe.tasks[0].id
+            try #require(await AccessibilityTree.press("briefing-row-comment-\(first)", in: host))
+            shown = await AccessibilityTree.nodes(in: host)
+            let comment = try #require(shown.element("briefing-row-comment-bar"))
+            #expect(comment.frame.width > 0 && comment.frame.width == agent.frame.width)
+            #expect(shown.element("briefing-row-agent-bar") == nil)
+            #expect(shown.filter { $0.role == "AXTextField" }.count == 1)
+            #expect(log.frames == before)
+            #expect(window.firstResponder is NSTextView)
+            let second = RowAgentTestProbe.tasks[1].id
+            try #require(await AccessibilityTree.press("briefing-row-agent-\(second)", in: host))
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.shows("#IOTA"))
+            #expect(shown.element("briefing-row-comment-bar") == nil)
+            #expect(shown.filter { $0.role == "AXTextField" }.count == 1)
+            #expect(log.frames == before)
+            #expect(log.openedPage == nil)
+            #expect(log.writes.isEmpty)
+        }
+    }
+
+    @Test("Opening a row bar preserves the space occupied by an earlier write error")
+    func rowBarsPreserveFramesAfterAWriteError() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let error = ActionItemsWriterError.stale(file: "action-items-2026-12-11.md")
+            log.writeError = error
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            try #require(try await clickButton("Mark done: Reply to Priya", in: window))
+            let failed = await AccessibilityTree.nodes(in: host)
+            let problem = WriteProblem.from(error, action: "save that change")
+            try #require(failed.shows("\(problem.title). \(problem.message)"))
+            let before = log.frames
+            try #require(before.count == 2)
+            for label in ["Comment", "Start an agent session"] {
+                try #require(try await clickButton(label, in: window))
+                try #require(window.firstResponder is NSTextView)
+                #expect(log.frames == before)
+                WindowEvents.press(Self.escape, in: window)
+                try await settle(300)
+                #expect(log.frames == before)
+            }
+        }
+    }
+
+    @Test("Escape keeps each action item's own comment draft")
+    func rowCommentDraftsSurviveEscape() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            for (index, note, firstVisit) in [(0, "Ask Sam", true), (1, "Ask Priya", true),
+                                             (0, "Ask Sam", false), (1, "Ask Priya", false)] {
+                let id = RowAgentTestProbe.tasks[index].id
+                try #require(await AccessibilityTree.press("briefing-row-comment-\(id)", in: host))
+                try await settle(300)
+                let editor = try #require(window.firstResponder as? NSTextView)
+                if firstVisit {
+                    #expect(editor.string.isEmpty)
+                    WindowEvents.type(note, in: window)
+                    try await settle()
+                }
+                #expect(editor.string == note)
+                WindowEvents.press(Self.escape, in: window)
+                let closed = await AccessibilityTree.nodes(in: host)
+                #expect(closed.element("briefing-row-comment-bar") == nil)
+            }
+            #expect(log.writes.isEmpty)
+            #expect(log.openedPage == nil)
+        }
+    }
+
+    /// A VoiceOver press makes a resting row's launcher live. With Keyboard navigation, reopen
+    /// from that button by key so the send tests exercise keyboard focus return after submission.
+    private func openRowBarForSend(_ identifier: String, key: (String, UInt16), in window: NSWindow) async throws {
+        let host = try #require(window.contentView)
+        try #require(await AccessibilityTree.press(identifier, in: host))
+        try await settle(300)
+        guard WindowEvents.keyboardNavigationOn else { return }
+        try #require(window.firstResponder is NSTextView)
+        WindowEvents.press(Self.escape, in: window)
+        try await settle(300)
+        WindowEvents.press(key, in: window)
+        try await settle(300)
+        try #require(window.firstResponder is NSTextView)
+    }
+
+    @Test("Return submits one signed comment and restores the launcher with a cleared draft")
+    func rowCommentSendsThroughTheRowWriter() async throws {
+        try await KeyWindowGate.run {
+            let defaults = UserDefaults.standard
+            let key = CommentAuthor.defaultsKey
+            let previous = defaults.object(forKey: key)
+            defaults.set("Alex", forKey: key)
+            defer {
+                if let previous { defaults.set(previous, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log, liveActions: false), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            let launcher = "briefing-row-comment-\(RowAgentTestProbe.tasks[0].id)"
+            try await openRowBarForSend(launcher, key: Self.returnKey, in: window)
+            try #require(window.firstResponder is NSTextView)
+            WindowEvents.type(" Ask Sam ", in: window)
+            try await settle()
+            WindowEvents.press(Self.returnKey, in: window)
+            var shown = await AccessibilityTree.nodes(in: host)
+            try #require(log.writes.count == 1)
+            guard case .addComment(let subject, let prefix, let text, let author) = log.writes[0] else {
+                Issue.record("Expected an addComment write")
+                return
+            }
+            #expect(subject == "Reply to Priya")
+            #expect(prefix == "XI7391")
+            #expect(text == "Ask Sam")
+            #expect(author == "Alex")
+            #expect(shown.element("briefing-row-comment-bar") == nil)
+            #expect(log.openedPage == nil)
+            if WindowEvents.keyboardNavigationOn {
+                WindowEvents.press((" ", UInt16(49)), in: window)
+            } else {
+                try #require(await AccessibilityTree.press(launcher, in: host))
+            }
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.element("briefing-row-comment-field") != nil)
+            #expect(shown.element("briefing-row-comment-send")?.isEnabled == false)
+            #expect((window.firstResponder as? NSTextView)?.string == "")
+        }
+    }
+
+    @Test("Blank comments cannot be sent by Return or the Comment button")
+    func blankRowCommentDoesNotWrite() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            try #require(try await clickButton("Comment", in: window))
+            var shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.element("briefing-row-comment-send")?.isEnabled == false)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            WindowEvents.type("   ", in: window)
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(editor.string == "   ")
+            #expect(shown.element("briefing-row-comment-send")?.isEnabled == false)
+            WindowEvents.press(Self.returnKey, in: window)
+            shown = await AccessibilityTree.nodes(in: host)
+            #expect(shown.element("briefing-row-comment-bar") != nil)
+            #expect(log.writes.isEmpty)
+            #expect(log.openedPage == nil)
+        }
+    }
+
+    @Test("A failed row comment keeps its draft and shows the page's error without moving rows")
+    func rowCommentFailureKeepsTheDraft() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let error = ActionItemsWriterError.stale(file: "action-items-2026-12-11.md")
+            log.writeError = error
+            let window = try await open(RowAgentTestProbe(log: log), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            let before = log.frames
+            try #require(try await clickButton("Comment", in: window))
+            WindowEvents.type("Ask Priya", in: window)
+            try #require(await AccessibilityTree.press("briefing-row-comment-send", in: host))
+            let shown = await AccessibilityTree.nodes(in: host)
+            let problem = WriteProblem.from(error, action: "save that change")
+            #expect(shown.shows("\(problem.title). \(problem.message)"))
+            #expect(shown.element("briefing-row-comment-field")?.value == "Ask Priya")
+            #expect(shown.element("briefing-row-comment-send")?.isEnabled == true)
+            #expect(log.frames == before)
+            #expect(log.writes.count == 1)
+            log.writeError = nil
+            try #require(await AccessibilityTree.press("briefing-row-comment-send", in: host))
+            let closed = await AccessibilityTree.nodes(in: host)
+            #expect(closed.element("briefing-row-comment-bar") == nil)
+            #expect(log.writes.count == 2)
         }
     }
 
@@ -896,13 +1118,14 @@ extension FocusContainerWindowTests {
             var sent: [String] = []
             var finish: CheckedContinuation<String, Never>?
             defer { finish?.resume(returning: "Sent to Claude") }
-            let window = try await open(RowAgentTestProbe(log: log, scoutDirectory: vault.root)
+            let window = try await open(RowAgentTestProbe(log: log, scoutDirectory: vault.root, liveActions: false)
                 .environment(\.promptSender, { prompt, _, _, _ in
                     sent.append(prompt)
                     return await withCheckedContinuation { finish = $0 }
                 }), width: 900, height: 420)
             defer { window.close() }
-            try #require(try await clickButton("Start an agent session", in: window))
+            let launcher = "briefing-row-agent-\(RowAgentTestProbe.tasks[0].id)"
+            try await openRowBarForSend(launcher, key: (" ", UInt16(49)), in: window)
             let host = try #require(window.contentView)
             try #require(await AccessibilityTree.press("briefing-agent-start", in: host))
             try await settle(200)
@@ -1012,6 +1235,35 @@ extension FocusContainerWindowTests {
             #expect(abs(bar.frame.minY - launcher.frame.maxY - 6) < 1)
             #expect(shown.contains { $0.role == "AXTextField" })
             #expect(shown.contains { $0.role == "AXButton" && $0.label == "Start" })
+        }
+    }
+
+    @Test func escapeClosesTheRowBarEvenAfterScrollingPastIt() async throws {
+        try await KeyWindowGate.run {
+            let log = RowAgentTestLog()
+            let window = try await open(RowAgentTestProbe(log: log, bottomInset: 800), width: 900, height: 420)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            let id = RowAgentTestProbe.tasks[0].id
+            log.open(id)
+            try await settle(300)
+            let shown = await AccessibilityTree.nodes(in: host)
+            try #require(shown.element("briefing-row-agent-bar") != nil)
+            log.scrollPastRows()
+            try await settle(300)
+            let frame = try #require(log.frames[id])
+            try #require(frame.maxY < 0)
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: Self.escape.0, charactersIgnoringModifiers: Self.escape.0, isARepeat: false, keyCode: Self.escape.1))
+            _ = window.performKeyEquivalent(with: event)
+            try await settle()
+            log.scrollToTop()
+            try await settle(300)
+            let returned = await AccessibilityTree.nodes(in: host)
+            #expect(returned.element("briefing-row-agent-bar") == nil)
+            let returnedFrame = try #require(log.frames[id])
+            #expect(returnedFrame.maxY > 0)
         }
     }
 
@@ -1910,6 +2162,39 @@ extension FocusContainerWindowTests {
                            in: popover)
         try await settle(200)
         return true
+    }
+
+    @Test func askDraftsFollowTheActionItemWhilePaging() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let suite = "scout.tests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("code", forKey: "briefingAgentLauncher")
+            let sent = SentPrompts()
+            let view = pageBriefing(vault, box, route: .item(Self.replyToPriya))
+                .modifier(AskBar(scoutDirectory: vault.root))
+                .defaultAppStorage(defaults)
+                .environment(\.askLauncher, { _, prompt in sent.prompts.append(prompt) })
+            let window = try await BriefingNoteWindow.open(view)
+            defer { window.close() }
+            let host = try #require(window.contentView)
+            try await focusAskBar(in: window)
+            WindowEvents.type("draft for priya", in: window)
+            try await settle()
+            try #require(try await clickButton("Next action item", in: window))
+            let second = await AccessibilityTree.nodes(in: host)
+            #expect(second.first { $0.label == "Ask Claude" }?.value == "")
+            try #require(await AccessibilityTree.press("ask-send", in: host))
+            for _ in 0..<20 where sent.prompts.isEmpty { try await settle(100) }
+            let prompt = try #require(sent.prompts.first)
+            #expect(prompt.contains("[#IOTA] Book the room"))
+            #expect(!prompt.contains("draft for priya"))
+            try #require(try await clickButton("Previous action item", in: window))
+            let first = await AccessibilityTree.nodes(in: host)
+            #expect(first.first { $0.label == "Ask Claude" }?.value == "draft for priya")
+        }
     }
 
     @Test("Ask sends the action item with the question and stays empty after Back from a note")

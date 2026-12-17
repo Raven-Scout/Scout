@@ -273,6 +273,21 @@ struct KBChangesTests {
         #expect(entry.notes.first?.name == "sam")
     }
 
+    // MARK: - Layout v2
+
+    @Test("on layout v2 a note in a space is one of the owner's notes, not one of Scout's own")
+    func notesInASpace() {
+        let demo = "knowledge-base/work/projects/the-demo/the-demo.md"
+        let minutes = "knowledge-base/svj/meetings/board/2031-03-04.md"
+        let queue = "knowledge-base/review-queue/2031-03.md"
+        let commits = [Self.save("a", "dreaming [19:1x]: wrote up the meeting", Self.at(19, 10), [demo, minutes, queue])]
+        let entry = KBChanges.entries(from: commits, spaces: ["work", "svj"])[0]
+        #expect(entry.notes.map(\.path) == [demo, minutes])
+        #expect(entry.records.map(\.path) == [queue])
+        // Read with the layout v1 rules, every one of them was hidden as Scout's own.
+        #expect(KBChanges.entries(from: commits)[0].notes.isEmpty)
+    }
+
     // MARK: - Scout's own records
 
     @Test("an entry that only touched Scout's records is hidden until asked for")
