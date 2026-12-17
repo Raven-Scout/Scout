@@ -3456,6 +3456,12 @@ def mcp_serve(
         "Default: $SCOUT_MCP_INBOXES (comma-separated).",
     ),
     repo: Path | None = _QREPO,
+    accounts: Path | None = typer.Option(
+        None,
+        "--accounts",
+        help="Serve many vaults, one per account, from this accounts file (re-read when it changes). "
+        "Default: $SCOUT_MCP_ACCOUNTS. Takes no --tokens, --inbox or --repo.",
+    ),
 ) -> None:
     """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
 
@@ -3463,59 +3469,82 @@ def mcp_serve(
     (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
     Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it. A delegate's
     agent with an inbox clone here (--inbox) can also propose changes, which the owner reviews.
+
+    With --accounts, one server serves one vault per account: each token belongs to one account and reads
+    only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md).
     """
     import os
 
+    from scout import mcp_accounts as ma
     from scout import mcp_server as ms
-    from scout.kb import agent_query as aq
 
-    try:
-        store = ms.TokenStore.load(tokens, os.environ)
-    except ms.TokenError as e:
-        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
-        raise typer.Exit(2) from e
-    vault = _query_vault(repo)
-    if vault is None:
-        print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
-        raise typer.Exit(2)
-    try:
-        inboxes = ms.inbox_clones(inbox, os.environ, store, vault)
-    except ms.TokenError as e:
-        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
-        raise typer.Exit(2) from e
-    for agent in store.agents:
+    accounts_file = ma.accounts_path(accounts, os.environ)
+    grants: ma.GrantStore
+    if accounts_file is not None:
+        mixed = [
+            name
+            for name, given in (
+                ("--tokens", tokens),
+                ("--inbox", inbox),
+                ("--repo", repo),
+                (ms.TOKENS_ENV, os.environ.get(ms.TOKENS_ENV)),
+                (ms.INBOXES_ENV, os.environ.get(ms.INBOXES_ENV)),
+            )
+            if given
+        ]
+        if mixed:
+            print(
+                f"scoutctl mcp serve: an accounts file names each account's vault, tokens and inboxes, so it takes "
+                f"no {', '.join(mixed)}",
+                file=sys.stderr,
+            )
+            raise typer.Exit(2)
         try:
-            who = aq.reader_for(agent, vault, os.environ, known_delegate=agent in inboxes)
-            view = aq.view_of(who, vault)
-            seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
-            if view.get("profile") == "owner":
-                seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
-            if view["kind"] == "none":
-                seen += ": sees nothing (not under privacy.delegates)"
-            elif agent in inboxes:
-                seen += f"; proposes to its inbox from {inboxes[agent]}"
-            if view.get("warning"):
-                seen += f" (warning: {view['warning']})"
-        except aq.QueryError as e:
-            seen = f"refused: {e}"
-        print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
-    server = ms.make_server(
-        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], inboxes=inboxes),
-        host,
-        port,
-    )
+            grants = ma.AccountsFile(accounts_file, os.environ, log=_mcp_log)
+        except ma.AccountsError as e:
+            print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+            raise typer.Exit(2) from e
+        vaults = sorted({(g.account, g.vault) for g in grants.grants()})
+        app_ = ms.ScoutMCP(None, None, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], grants=grants)
+    else:
+        try:
+            store = ms.TokenStore.load(tokens, os.environ)
+        except ms.TokenError as e:
+            print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+            raise typer.Exit(2) from e
+        vault = _query_vault(repo)
+        if vault is None:
+            print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
+            raise typer.Exit(2)
+        try:
+            inboxes = ms.inbox_clones(inbox, os.environ, store, vault)
+        except ms.TokenError as e:
+            print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+            raise typer.Exit(2) from e
+        app_ = ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], inboxes=inboxes)
+        grants, vaults = app_.grants, [("", vault)]
+    for grant in grants.grants():
+        print(f"scoutctl mcp serve: {grant.who} {_mcp_view_line(grant)}", file=sys.stderr)
+    server = ms.make_server(app_, host, port)
     bound_host, bound_port = server.server_address[:2]
+    where = str(vaults[0][1]) if accounts_file is None else f"{len(vaults)} account vaults"
     print(
-        f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
+        f"scoutctl mcp serve: {where} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
     from scout import mcp_handshake
 
-    # The engine-version handshake (#946): this server's engine against the vault's, in the log and for the doctor.
-    shake = mcp_handshake.handshake(vault)
-    print(f"scoutctl mcp serve: {shake.summary()}", file=sys.stderr, flush=True)
-    status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
-    if why:
-        print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
+    # The engine-version handshake (#946): this server's engine against each vault's, in the log; for the doctor
+    # only when it serves the one vault of this machine's owner.
+    shakes = [(account, vault, mcp_handshake.handshake(vault)) for account, vault in vaults]
+    for account, _vault, shake in shakes:
+        label = f"{account}: " if account else ""
+        print(f"scoutctl mcp serve: {label}{shake.summary()}", file=sys.stderr, flush=True)
+    status_file = None
+    if accounts_file is None:
+        _account, vault, shake = shakes[0]
+        status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
+        if why:
+            print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
     from scout.kb.read import find_rg
 
     if find_rg() is None:
@@ -3533,6 +3562,53 @@ def mcp_serve(
         server.server_close()
         if status_file is not None:
             mcp_handshake.remove_status(Path.home(), int(bound_port))
+
+
+def _mcp_log(line: str) -> None:
+    print(f"scoutctl mcp serve: {line}", file=sys.stderr, flush=True)
+
+
+def _mcp_view_line(grant: Any) -> str:
+    """What one grant's tokens read, for the startup report and ``mcp check-accounts``."""
+    from scout.kb import agent_query as aq
+
+    try:
+        who = aq.reader_for(grant.agent, grant.vault, grant.env, known_delegate=grant.inbox is not None)
+        view = aq.view_of(who, grant.vault)
+    except aq.QueryError as e:
+        return f"refused: {e}"
+    seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
+    if view.get("profile") == "owner":
+        seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
+    if view["kind"] == "none":
+        seen += ": sees nothing (not under privacy.delegates)"
+    elif grant.inbox is not None:
+        seen += f"; proposes to its inbox from {grant.inbox}"
+    if view.get("warning"):
+        seen += f" (warning: {view['warning']})"
+    return seen
+
+
+@mcp_app.command("check-accounts")
+def mcp_check_accounts(
+    file: Path = typer.Argument(..., help="The accounts file to check."),
+) -> None:
+    """Check an accounts file as `mcp serve --accounts` would load it, and say what each token reads. Exit 2 when it
+    doesn't load: a running server refuses every request until its file loads again, so check before you replace it.
+    """
+    import os
+
+    from scout import mcp_accounts as ma
+
+    try:
+        store = ma.AccountsFile(file, os.environ)
+    except ma.AccountsError as e:
+        print(f"scoutctl mcp check-accounts: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
+    grants = store.grants()
+    print(f"{file}: {len({g.account for g in grants})} accounts with tokens, {len(grants)} agents")
+    for grant in grants:
+        print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
 
 
 @mcp_app.command("token")
@@ -9580,6 +9656,7 @@ _DELEGATE_COMMANDS = frozenset(
         *(("query", name) for name in ("info", "search", "get", "related", "changes", "list", "links")),
         ("mcp", "serve"),  # reads the vault; appends only to the audit log, like `query`
         ("mcp", "token"),  # prints a new token, touches no file
+        ("mcp", "check-accounts"),  # reads an accounts file and says what each token reads
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
         ("inbox", "propose"),  # writes only the agent's inbox clone, never the vault or the mirror
     }

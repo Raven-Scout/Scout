@@ -456,6 +456,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/deploy/mcp/mac-setup.sh",),
     ),
     _v(
+        "SCOUT_MCP_ACCOUNTS",
+        (
+            "Path of the accounts file `scoutctl mcp serve` serves one vault per account from (each token reads only "
+            "its account's vault), used when no `--accounts` is given; re-read whenever it changes."
+        ),
+        default="unset (one vault: `--tokens` and `--repo`)",
+        set_by=("deploy",),
+        where=("engine/scout/mcp_accounts.py",),
+    ),
+    _v(
         "SCOUT_MCP_INBOXES",
         (
             "Comma-separated `<agent>=<clone>` pairs naming each agent's inbox clone for `scoutctl mcp serve`, used "
