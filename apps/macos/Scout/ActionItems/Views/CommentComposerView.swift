@@ -55,7 +55,9 @@ struct CommentComposerView: View {
     var body: some View {
         if expanded {
             expandedEditor
-                .keepsDraft(draftKey, in: drafts)
+                .keepsDraft(draftKey, in: drafts) { kept in
+                    if state.text != kept ?? "" { state.text = kept ?? "" }
+                }
                 .onChange(of: state.text) { _, text in drafts.update(text, for: draftKey, task: task) }
                 // A Send begun before the card collapsed landed: close as
                 // its own composer would have. Text typed since stays.

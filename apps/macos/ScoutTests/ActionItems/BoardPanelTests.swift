@@ -145,6 +145,56 @@ struct BoardPanelTests {
         #expect(panel.item == nil, "nothing left to keep it open for")
     }
 
+    /// A run's end tags the items that lack one. Before, the panel looked for
+    /// the untagged item only, found nothing, and kept its comment under the
+    /// old key while the store had moved it to the tag: a Send was refused as
+    /// gone, and Cancel left the moved copy behind.
+    @Test("an untagged item that gets its tag keeps its panel, and the comment goes with it to the tag")
+    func untaggedItemGetsItsTag() async throws {
+        let date = SmokeFixtures.day, day = ActionItemsDay.stem(for: date)
+        let plain = F.task("Ping Sam"), tagged = F.task("Ping Sam", tag: "TAG1", id: plain.id)
+        let before = ActionBoardColumn.columns(from: [F.section(.todo, [plain])])
+        let after = ActionBoardColumn.columns(from: [F.section(.todo, [tagged])])
+        let store = CommentDraftStore(), panel = BoardPanel()
+        store.reconcile(day: day, sections: [F.section(.todo, [plain])])
+        panel.item = try #require(OpenBoardItem(taskID: plain.id, in: before))
+        let old = CommentComposerView.draftKey(plain, date)
+        store.editorOpened(old)
+        store.update("typed", for: old, task: plain)
+        panel.hasDraft = true
+
+        // The page reconciles the drafts, then the panel follows its item.
+        store.reconcile(day: day, sections: [F.section(.todo, [tagged])])
+        panel.follow(in: after)
+        let open = try #require(panel.item)
+        #expect(!panel.isGone)
+        #expect(open.task.shortPrefix == "TAG1")
+        // The composer redraws under the item's new key.
+        let new = CommentComposerView.draftKey(open.task, date)
+        store.editorMoved(from: old, to: new)
+        #expect(store.text(for: new) == "typed")
+        #expect(store.text(for: old) == nil)
+
+        var written = false
+        let send = WriteOp.addComment(subject: "Ping Sam", shortPrefix: "TAG1", text: "typed", author: "alex")
+        try await panel.perform(send, from: open, board: { after }, write: { written = true }, report: { _ in })
+        #expect(written)
+    }
+
+    @Test("an untagged item that leaves the file is not followed to a namesake tagged before it")
+    func untaggedItemIsNotSwappedForATaggedNamesake() throws {
+        let plain = F.task("Ping Sam"), earlier = F.task("Ping Sam", tag: "TAG2")
+        let panel = BoardPanel()
+        panel.item = try #require(OpenBoardItem(
+            taskID: plain.id, in: ActionBoardColumn.columns(from: [F.section(.todo, [plain, earlier])])))
+        panel.hasDraft = true
+        // `earlier` takes over the row, and with it the id the card had.
+        let moved = F.task("Ping Sam", tag: "TAG2", id: plain.id)
+        panel.follow(in: ActionBoardColumn.columns(from: [F.section(.todo, [moved])]))
+        #expect(panel.isGone)
+        #expect(panel.item?.task.shortPrefix == nil)
+    }
+
     /// An untagged item with a typed comment, beside one whose title holds
     /// the first one's: the engine would match "Follow up" to it.
     private func followUps() throws -> (panel: BoardPanel, open: OpenBoardItem, other: ActionTask) {

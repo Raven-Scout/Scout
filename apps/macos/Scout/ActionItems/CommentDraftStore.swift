@@ -179,6 +179,11 @@ final class CommentDraftStore {
     private var stranded: Set<CommentDraftID> = []
     /// The day parsed last: where a draft begun now was typed.
     private var parsed: ParsedDay?
+    /// Drafts the last `reconcile` copied from an open editor's key to more
+    /// than one newly tagged namesake, with the draft as it was before: once
+    /// the editor redraws under one of them, a copy on another one finished or
+    /// archived in that write goes, as it would have had no editor been open.
+    private var movedTogether: [CommentDraftID: (keys: [CommentDraftID], before: Entry)] = [:]
 
     func text(for key: CommentDraftID) -> String? { entries[key]?.text }
 
@@ -229,13 +234,53 @@ final class CommentDraftStore {
 
     /// The open editor's task goes by another key now: a run gave it a
     /// `[#TAG]`, say. Its draft goes along, unless `reconcile` moved it.
+    ///
+    /// Or the editor shows another task now: a card's id is its row's place,
+    /// so when a row leaves the file the one below takes over its card. The
+    /// draft never goes onto that task: not when it is a namesake tagged
+    /// before, already holds a draft of its own, or the editor's task is still
+    /// in the file. It stays where it was (the quit prompt names it until the
+    /// next parse finds it can't be opened), and the editor shows the other
+    /// task's own draft (`keepsDraft`'s `reload`).
     func editorMoved(from old: CommentDraftID, to new: CommentDraftID) {
         guard old != new else { return }
         editorOpened(new)
-        moveDraft(from: old, to: [new])
+        if let entry = entries[old] {
+            if carries(entry, from: old, to: new) {
+                moveDraft(from: old, to: [new])
+            } else {
+                // Not the editor's draft to drop on the way out.
+                stranded.remove(old)
+            }
+        }
         if let file = file(of: new.task), !file.canOpen(new) { stranded.insert(new) }
+        settleCopies(of: old, keptBy: new)
         editorClosed(old)
+        if entries[old] == nil, onScreen[old] == nil, sends[old]?.inFlight != true { sends[old] = nil }
         syncMark(new.task)
+    }
+
+    /// Whether the draft at `old` is the same task's, now known as `new`.
+    private func carries(_ entry: Entry, from old: CommentDraftID, to new: CommentDraftID) -> Bool {
+        if entries[new] != nil { return false }
+        guard old.task != new.task else { return true }
+        if entry.namesakes.contains(new.task.task) { return false }
+        if let file = file(of: old.task), !file.tasks(old.task.task).isEmpty { return false }
+        return true
+    }
+
+    /// The editor at `old` is on `kept` now: the other copies `reconcile` made
+    /// are judged as drafts with no editor on screen.
+    private func settleCopies(of old: CommentDraftID, keptBy kept: CommentDraftID) {
+        guard let (keys, before) = movedTogether.removeValue(forKey: old), keys.contains(kept),
+              let file = file(of: kept.task) else { return }
+        for key in keys where key != kept && onScreen[key] == nil && entries[key] != nil {
+            let identity = key.task.task
+            let done = file.tasks(identity).allSatisfy(\.done)
+            if !file.canOpen(key) || (done && !before.wasDone) || (file.isArchived(identity) && !before.wasArchived) {
+                discard(key)
+            }
+        }
     }
 
     /// Puts the draft under each of `new`, with the write it may be in: an
@@ -247,6 +292,9 @@ final class CommentDraftStore {
             if let state = sends[old], state.inFlight { sends[key] = state }
             syncMark(key.task)
         }
+        // A write under way finds its keys by this state (`send`); one that
+        // isn't has nothing left at the old key.
+        if sends[old]?.inFlight != true, onScreen[old] == nil { sends[old] = nil }
         syncMark(old.task)
     }
 
@@ -318,17 +366,25 @@ final class CommentDraftStore {
     func reconcile(day: String, sections: [ActionSection]) -> [CommentDraftID] {
         let file = ParsedDay(day: day, sections: sections)
         parsed = file
+        movedTogether = [:]
 
         // Drafts moved to a new tag whose editor is on screen under the old key
         // until the card redraws.
         var openElsewhere: Set<CommentDraftID> = []
+        // Left with their editor, to move when it redraws (`editorMoved`):
+        // the newly tagged task is this one, not a namesake.
+        var movesLater: Set<CommentDraftID> = []
         for (old, entry) in entries where old.task.day == day {
             let new = Self.keysAfterTagging(old, entry, in: file).filter { entries[$0] == nil }
             guard !new.isEmpty else { continue }
             let open = onScreen[old] != nil
             // Open with nothing to open again: it stays with its editor.
-            if open, !new.allSatisfy(file.canOpen) { continue }
+            if open, !new.allSatisfy(file.canOpen) {
+                movesLater.insert(old)
+                continue
+            }
             if open { openElsewhere.formUnion(new) }
+            if open, new.count > 1 { movedTogether[old] = (new, entry) }
             moveDraft(from: old, to: new)
         }
 
@@ -351,7 +407,7 @@ final class CommentDraftStore {
             }
             entries[key]?.wasDone = done
             entries[key]?.wasArchived = archived
-            entries[key]?.namesakes = file.tagged[identity] ?? []
+            if !movesLater.contains(key) { entries[key]?.namesakes = file.tagged[identity] ?? [] }
         }
         touched.forEach(syncMark)
         // Marks and send states are made per card drawn; keep only those a
@@ -411,14 +467,21 @@ final class CommentDraftStore {
 extension View {
     /// Says that this comment editor, while it is on screen, is where the
     /// draft for `key` is. Nil keeps no draft.
-    func keepsDraft(_ key: CommentDraftID?, in store: CommentDraftStore?) -> some View {
-        modifier(DraftEditorOnScreen(key: key, store: store))
+    ///
+    /// When `key` changes, `reload` gets the store's text for the new key once
+    /// the store has moved the draft or kept it apart (`editorMoved`): the
+    /// editor shows what is kept for the task it is on now, never text left
+    /// from another one.
+    func keepsDraft(_ key: CommentDraftID?, in store: CommentDraftStore?,
+                    reload: @escaping (String?) -> Void = { _ in }) -> some View {
+        modifier(DraftEditorOnScreen(key: key, store: store, reload: reload))
     }
 }
 
 private struct DraftEditorOnScreen: ViewModifier {
     let key: CommentDraftID?
     let store: CommentDraftStore?
+    let reload: (String?) -> Void
     /// The key the store was told: what it has to hear again on the way out.
     @State private var told: CommentDraftID?
 
@@ -437,6 +500,7 @@ private struct DraftEditorOnScreen: ViewModifier {
                 guard let store, let old = told, let new else { return }
                 told = new
                 store.editorMoved(from: old, to: new)
+                reload(store.text(for: new))
             }
     }
 }

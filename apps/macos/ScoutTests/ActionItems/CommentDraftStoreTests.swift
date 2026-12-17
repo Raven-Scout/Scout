@@ -687,6 +687,85 @@ struct CommentDraftStoreTests {
         #expect(store.text(for: Self.key(completed, day: day)) == nil)
     }
 
+    // MARK: A card that shows another task now
+
+    /// An open editor's card taken over by another task: `ActionTask.id` is
+    /// the row's place and its title without the tag, so when the untagged
+    /// row leaves the file, a namesake below it takes over its card and the
+    /// editor's key changes. Before, the draft moved onto that task, over any
+    /// draft of its own, and a Send would have posted it there.
+    @Test("a card that shows another task now never puts its draft on that one",
+          arguments: ["a namesake tagged before", "one with a draft of its own", "while the task is still in the file"])
+    func reusedCardKeepsTheDraftApart(how: String) {
+        let store = CommentDraftStore()
+        let mine = Self.task("Reply to Priya")
+        let other = Self.task("Reply to Priya", tag: how == "a namesake tagged before" ? "TAG2" : "TAG3")
+        let (old, new) = (Self.key(mine), Self.key(other))
+        let before = how == "a namesake tagged before" ? [mine, other] : [mine]
+        store.reconcile(day: Self.day, sections: [Self.section(before)])
+        store.editorOpened(old)
+        store.update("typed", for: old, task: mine)
+        if how == "one with a draft of its own" { store.update("theirs", for: new, task: other) }
+        // The untagged row left the file, or moved down below the other.
+        let after = how == "while the task is still in the file" ? [other, Self.task("Reply to Priya")] : [other]
+        store.reconcile(day: Self.day, sections: [Self.section(after)])
+        store.editorMoved(from: old, to: new)
+        #expect(store.text(for: new) == (how == "one with a draft of its own" ? "theirs" : nil),
+                "the editor reloads this, not the text from the other task")
+        #expect(store.text(for: old) == "typed")
+        #expect(store.unsavedTaskNames.contains("Reply to Priya"))
+        store.editorClosed(new)
+        #expect(store.text(for: old) == "typed", "not the closing editor's to drop")
+    }
+
+    @Test("two namesakes tagged in one write as one is finished or archived: once the editor is on the open one, the closed one's copy goes",
+          arguments: ["finished", "archived"])
+    func twoNewTagsOneClosed(how: String) {
+        let store = CommentDraftStore()
+        let old = Self.key(Self.twins[0])
+        let closed = Self.task("Follow up", tag: "TAG2", done: how == "finished")
+        let open = Self.taggedTwins[0]
+        store.reconcile(day: Self.day, sections: [Self.section(Self.twins)])
+        store.editorOpened(old)
+        store.update("typed", for: old, task: Self.twins[0])
+        let after = how == "finished"
+            ? [Self.section([open, closed, Self.twins[2]])]
+            : [Self.section([open, Self.twins[2]], archived: [closed])]
+        store.reconcile(day: Self.day, sections: after)
+        store.editorMoved(from: old, to: Self.key(open))
+        #expect(store.text(for: Self.key(open)) == "typed")
+        #expect(store.text(for: Self.key(closed)) == nil, "no ghost Draft tag on the \(how) one")
+        store.editorClosed(Self.key(open))
+        store.reconcile(day: Self.day, sections: after)
+        #expect(store.text(for: Self.key(open)) == "typed")
+    }
+
+    // MARK: Done in the List
+
+    /// The Board refuses Done on an untagged item while a comment is typed
+    /// (`UnsentCommentError`); the List finished it, its card moved to Done
+    /// under a new id, and the draft went without a word.
+    @Test("Done on an untagged card with a kept comment is refused in the Board's words; a tagged one keeps its box")
+    func doneWaitsForTheComment() {
+        let store = CommentDraftStore()
+        let plain = Self.task("Ping Sam"), tagged = Self.task("Reply to Priya", tag: "TAG1")
+        func refused(_ task: ActionTask) -> Bool {
+            TaskCardView.finishingLosesADraft(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix),
+                                              task: task, hasDraft: store.hasDraft(Self.key(task).task))
+        }
+        #expect(!refused(plain))
+        store.update("typed", for: Self.key(plain), task: plain)
+        store.update("typed", for: Self.key(tagged), task: tagged)
+        #expect(refused(plain))
+        #expect(!refused(tagged))
+        #expect(!TaskCardView.finishingLosesADraft(.snooze(subject: "Ping Sam", shortPrefix: nil, until: Date(), fromKind: nil),
+                                                   task: plain, hasDraft: true))
+        store.discard(Self.key(plain))
+        store.update("an edit", for: Self.key(plain, Self.edit("x")), task: plain)
+        #expect(refused(plain), "an edit is lost with the box too")
+        #expect(UnsentCommentError().errorDescription == "Send or cancel your comment first, then mark this done.")
+    }
+
     // MARK: The Draft marker
 
     @Test("the Draft marker shows on a collapsed card only while a draft exists")

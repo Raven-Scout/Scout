@@ -783,6 +783,10 @@ struct TaskCardView: View {
     /// keep their text on failure.
     @discardableResult
     private func runOp(_ op: WriteOp) async -> Bool {
+        if Self.finishingLosesADraft(op, task: task, hasDraft: drafts.hasDraft(draftTaskKey)) {
+            inlineError = UnsentCommentError().errorDescription
+            return false
+        }
         do {
             try await onOp(op, task.lineNumber)
             await MainActor.run { inlineError = nil }
@@ -791,6 +795,14 @@ struct TaskCardView: View {
             if let text = Self.inlineError(for: error) { await MainActor.run { inlineError = text } }
         }
         return false
+    }
+
+    /// Done on an untagged item takes its comment box away, and the kept
+    /// draft with it: refused, in the Board panel's words, until the comment
+    /// is sent or cancelled. A tagged item keeps its box when done.
+    static func finishingLosesADraft(_ op: WriteOp, task: ActionTask, hasDraft: Bool) -> Bool {
+        guard case .markDone = op, task.shortPrefix == nil else { return false }
+        return hasDraft
     }
 
     /// What the card says about a write that failed; nil for one that was
