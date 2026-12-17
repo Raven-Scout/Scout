@@ -4,12 +4,13 @@
 
 # Scout
 
-**You said you'd send it by Tuesday. It's in a Slack thread you haven't opened since.**
+**A cited, permissioned knowledge graph your agents can query.**
 
-Scout is an open-source background agent for [Claude Code](https://docs.claude.com/claude-code). A few times a day it
-reads Slack, Gmail, your calendar, Linear, GitHub and your meeting notes, checks them against each other, and writes
-down what you owe, what's late and what changed, each item linked to its source. You read the list in the morning, and
-ask the same notes questions from your phone with [Claude Duet](#claude-duet-your-vault-on-your-phone).
+Scout is an open-source knowledge layer above your agents' memory. On a schedule, it reads your work tools with your own
+[Claude Code](https://docs.claude.com/claude-code) sign-in, cross-checks them, and keeps a knowledge base of plain Markdown
+you own, where every note cites its sources and carries a privacy label. Your agents and chats search it and follow its
+links to the sources behind each note, through a CLI or an MCP server you host, each seeing only its own view.
+Each morning you also get a short, sourced list of what needs you, and in the **Lab**, Scout keeps a few research threads going for weeks.
 
 [![Latest release](https://img.shields.io/github/v/release/Raven-Scout/Scout?label=release&color=2f6f4f)](https://github.com/Raven-Scout/Scout/releases/latest)
 [![plugin-test](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml/badge.svg?branch=main)](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml)
@@ -20,6 +21,7 @@ ask the same notes questions from your phone with [Claude Duet](#claude-duet-you
 [Website](https://raven-scout.github.io/Scout/) ·
 [Quick start](#quick-start) ·
 [Claude Duet](#claude-duet-your-vault-on-your-phone) ·
+[Query it from your agents](#one-vault-across-your-agents-and-devices) ·
 [The Lab](#the-lab-research-you-steer) ·
 [How it works](#how-it-works) ·
 [Docs](#documentation) ·

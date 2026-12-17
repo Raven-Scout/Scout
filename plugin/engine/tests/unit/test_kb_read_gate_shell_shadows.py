@@ -830,7 +830,7 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
         ("cat > s.sh <<'EOF'\nls\nEOF\nsh s.sh", "cat > s.sh <<'EOF'\nsh s.sh", ["ls"]),  # written, then run
         ("cat <<EOF", "cat <<EOF", []),  # no body at all
         ("cat <<'EOF'\nx\nno end", "cat <<'EOF'\nx\nno end", []),  # unterminated: walked whole
-        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nx\nEOF\nls', []),  # a delimiter joined to more: unsure
+        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nls', ["x"]),  # it ends at EOF, as in the shell, and is judged
         ("echo '<<EOF'\nls", "echo '<<EOF'\nls", []),  # quoted: no here-document
         ("# <<EOF\nls", "# <<EOF\nls", []),
     ],
