@@ -1,0 +1,1 @@
+- The README opens with what Scout catches and leads with Claude Duet, which has been in releases since v0.18.28 (it said "not released"). It shows real `scoutctl query` output from the demo vault, calls the briefing image an illustration, and lists which agents can read the vault and which run Scout, linked to `docs/runtimes.md`.
