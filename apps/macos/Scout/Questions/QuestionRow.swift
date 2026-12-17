@@ -148,20 +148,31 @@ struct QuestionRow: View {
     /// The four quick actions, live on every row.
     private var quickActions: some View {
         let live = hovered || focusedAction != nil || answerBar != nil
-        return HStack(spacing: QuickIconButton.spacing) {
-            ForEach(QuestionsListModel.QuickAction.allCases, id: \.self) { action in
-                QuickIconButton(systemImage: action.systemImage,
-                                label: "\(action.title): \(QuestionsListModel.questionText(question))",
-                                help: action.help) { onAction(action) }
-                    .focused($focusedAction, equals: action)
-                    .accessibilityValue(action == .answer && answerBar != nil ? "answer bar open" : "")
-                    .accessibilityIdentifier(action.identifier(question.id))
+        return HStack(spacing: 8) {
+            // Ask me tomorrow, Let Scout decide, Don't ask again: icons, faded at rest, as "Scout is asking" draws
+            // them. Opacity alone, so nothing moves on hover.
+            HStack(spacing: QuickIconButton.spacing) {
+                ForEach(QuestionsListModel.QuickAction.allCases.filter { $0 != .answer }, id: \.self) { action in
+                    QuickIconButton(systemImage: action.systemImage,
+                                    label: "\(action.title): \(QuestionsListModel.questionText(question))",
+                                    help: action.help) { onAction(action) }
+                        .focused($focusedAction, equals: action)
+                        .accessibilityIdentifier(action.identifier(question.id))
+                }
             }
+            .opacity(live ? 1 : Self.restingOpacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: live)
+            // Answer: the titled chip "Scout is asking" has, a toggle inverted while its bar is open.
+            Button(QuestionsListModel.QuickAction.answer.title) { onAction(.answer) }
+                .buttonStyle(.dsChip(selected: answerBar != nil))
+                .focused($focusedAction, equals: .answer)
+                .help(QuestionsListModel.QuickAction.answer.help)
+                .accessibilityLabel("\(QuestionsListModel.QuickAction.answer.title): \(QuestionsListModel.questionText(question))")
+                .accessibilityValue(answerBar != nil ? "answer bar open" : "")
+                .accessibilityIdentifier(QuestionsListModel.QuickAction.answer.identifier(question.id))
         }
         .disabled(busy)
         .fixedSize()
-        .opacity(live ? 1 : Self.restingOpacity)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: live)
         .questionAnswerLauncher(question.id, source: answerBar)
         .onChange(of: focusAnswer) { _, _ in
             // A turn later: the bar's field must leave the window first.

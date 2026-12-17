@@ -148,7 +148,7 @@ struct QuestionsViewTests {
         let read = await nodes(host) { $0.element(QuestionsListModel.answerID(Self.open)) != nil }
         let question = "Who owns the renewal thread now: Priya or Sam?"
         let expected: [(QuestionsListModel.QuickAction, String)] = [
-            (.answer, "Answer"), (.snooze, "Ask me tomorrow"), (.decide, "Let Scout decide"), (.dismiss, "Don't ask again"),
+            (.snooze, "Ask me tomorrow"), (.decide, "Let Scout decide"), (.dismiss, "Don't ask again"), (.answer, "Answer"),
         ]
         var frames: [CGRect] = []
         for (action, title) in expected {
@@ -158,9 +158,11 @@ struct QuestionsViewTests {
             #expect(button.label == "\(title): \(question)")
             frames.append(button.frame)
         }
-        // Left to right in the question page's order, each the action items' 28 x 26 box.
+        // Left to right as "Scout is asking" has them: three icons in the action items' 28 x 26 box, then the
+        // titled Answer chip.
         #expect(frames.map(\.minX) == frames.map(\.minX).sorted())
-        #expect(frames.allSatisfy { $0.size == QuickIconButton.box }, "\(frames)")
+        #expect(frames.dropLast().allSatisfy { $0.size == QuickIconButton.box }, "\(frames)")
+        #expect(try #require(frames.last).width > QuickIconButton.box.width, "\(frames)")
         // The old card's gold button is gone, and closed rows have no quick actions.
         #expect(!read.shows("Write an answer"))
         for id in [Self.snoozed, Self.answered] {
