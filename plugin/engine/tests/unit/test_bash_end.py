@@ -2,7 +2,8 @@
 
 ``live_run._bash_close`` follows that shell's own scan for the closing character. ENDS was recorded from the real one,
 so it holds the scan everywhere; where /bin/bash is 3.2, the list and random texts are put to it again. Parse only
-(``bash -n``): nothing here runs.
+(``bash -n``): nothing here runs. A ``$(…)`` in a string is the exception: bash looks for its end once more when it
+runs the command, and only then minds comments, so RUN_ENDS holds what it prints after that end.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from scout.kb import live_run
 # Each kind of :func:`live_run._close_at`: what opens it, and what finishes the line after its closing character.
 OPENED = {
     ")": ("x $(", ""),
-    ')"': ('x "$(', '"'),
     "}": ("x ${", ""),
     '}"': ('x "${', '"'),
     '"': ('x "', ""),
@@ -55,19 +55,6 @@ ENDS = [
     (')', '${#z}${#z}`\\ )', 14),
     (')', ');];)', 0),
     (')', '))${true))', 0),
-    (')"', 'case 1 in 1) " b " ;; esac)', 11),
-    (')"', 'a # )\n)', 4),
-    (')"', 'a "b)" )', 7),
-    (')"', '${z:-)} b)', 5),
-    (')"', '$(a)) b)', 4),
-    (')"', 'case x in x) $$;${z:-${#z}\n{)', 11),
-    (')"', '$( ($;;))', 9),
-    (')"', "];$'$()))", 9),
-    (')"', '$\n);\\)', 2),
-    (')"', ";$($'(${#z};\\ )", 15),
-    (')"', '|\\\n<<E\nx=(\n;;)', 14),
-    (')"', "($($'))(${#z};;})", 17),
-    (')"', '${z:-"\\\ncase x in x)  \\ )))', 27),
     ('}', 'z:-a}', 4),
     ('}', 'z:-{} }', 4),
     ('}', 'z:-${y}} }', 7),
@@ -143,6 +130,24 @@ ENDS = [
     (']', '\\;; # $#]', 8),
     (']', "${z:-${z:- # ${#z}';)\nE\n)]", 26),
 ]  # fmt: skip
+# What follows `"$(exit`, and what bash prints of it: the string's text after the substitution's end.
+RUN_ENDS = [
+    (' )x', 'x'),
+    (' a\\ #b )\n) x', ' x'),
+    (' ${z:- #b})\n) x', ' x'),
+    ('\n# )\n)x', 'x'),
+    (' a;# ) x\n)', ' x\n)'),
+    (' a # b )\n # c )\n) x', ' x'),
+    (' $(true a\\ #b )\n) ) x', ' x'),
+    (' case 1 in 1) x', ' x'),
+    (' ${z:-)} x', '} x'),
+    (" '(' ) x", ' x'),
+    (' \\( ) x', ' x'),
+    (' (a) (b) ) x', ' x'),
+    (' $(true # )\n) ) x', ' x'),
+    ('\ncat <<E\n)x', 'x'),
+    ('\n\\\n# )\n) x', ' x'),
+]  # fmt: skip
 PIECES = [
     "a", " ", " ", "\n", "#", " # ", "\\", "\\ ", "\\\n", "'", '"', "`", "(", ")", ")", "{", "}", "${z:-", "$(", "$((",
     "))", "$[", "]", "$'", "$", ";", "|", "<<E\n", "\nE\n", "case x in x) ", ";;", "esac", "x=(", "$#", "${#z}",
@@ -153,6 +158,32 @@ PIECES = [
 def test_the_recorded_end_is_found(kind: str, text: str, end: int) -> None:
     opened = OPENED[kind][0]
     assert live_run._bash_close(opened + text, len(opened), kind) == (len(opened) + end, False)
+
+
+@pytest.mark.parametrize(("text", "printed"), RUN_ENDS)
+def test_the_recorded_end_in_a_string_is_found(text: str, printed: str) -> None:
+    command = f'printf %s "$(exit{text}"'
+    end = live_run._bash_close(command, command.index("exit"), ')"')[0]
+    assert command[end + 1 : -1] == printed
+
+
+def test_the_real_bash_3_2_runs_it_to_there() -> None:
+    _needs_bash_3_2()
+    for text, printed in RUN_ENDS:
+        argv = ["/bin/bash", "--norc", "-c", f'printf %s "$(exit{text}"']  # nothing after `exit` runs
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=60, check=False, env={"PATH": "/nowhere"},
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+        assert done.stdout == printed, (text, done.stderr)
+
+
+def _needs_bash_3_2() -> None:
+    bash = Path("/bin/bash")
+    if not bash.exists() or "version 3.2" not in subprocess.run(
+        [bash, "--version"], capture_output=True, text=True, check=False
+    ).stdout:  # fmt: skip
+        pytest.skip("needs bash 3.2")
 
 
 def _real_end(kind: str, text: str) -> int:
@@ -170,11 +201,7 @@ def _real_end(kind: str, text: str) -> int:
 
 @pytest.mark.parametrize("kind", OPENED)
 def test_the_real_bash_3_2_ends_it_there(kind: str) -> None:
-    bash = Path("/bin/bash")
-    if not bash.exists() or "version 3.2" not in subprocess.run(
-        [bash, "--version"], capture_output=True, text=True, check=False
-    ).stdout:  # fmt: skip
-        pytest.skip("needs bash 3.2")
+    _needs_bash_3_2()
     recorded = {text: end for k, text, end in ENDS if k == kind}
     assert {text: _real_end(kind, text) for text in recorded} == recorded
     rng = random.Random(1082)

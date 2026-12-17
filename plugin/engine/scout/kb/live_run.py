@@ -1518,11 +1518,12 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
     disagree on ``$$'`` (see :func:`_quoted_spans`), so it is read both ways and a body is cut only where
     both readings find the same one: otherwise its lines stay in the text, still scanned as commands.
     """
-    docs = _heredocs(command, even_dollars_escape=False)
+    late: list[tuple[int, int]] = []
+    docs = _heredocs(command, even_dollars_escape=False, late=late)
     if "$" in command and "'" in command:
         agreed = set(_heredocs(command, even_dollars_escape=True))
         docs = [doc if doc in agreed else (doc[0], doc[1], doc[2], -1, -1, -1) for doc in docs]
-    edits: list[tuple[int, int, str]] = []
+    edits = [(at, end, "") for at, end in late]
     bodies: list[tuple[str, bool]] = []
     for number, (at, end, expands, body, body_end, after) in enumerate(docs):
         edits.append((at, end, f"<<__scout_hd_{start + number}__"))
@@ -1534,14 +1535,18 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
             edits.append((body, after, ""))
     text, kept = "", 0
     for at, end, put in sorted(edits):
+        if at < kept:  # in what a `$(…)` takes in
+            kept = max(kept, end)
+            continue
         text += command[kept:at] + put
-        if not put and command[end - 1] != "\n" and text.endswith("\n"):
+        cut_off = _STATE["bash"] and end < len(command)  # by its `$(…)`'s end: a comment on its operator's line is over
+        if not put and command[end - 1] != "\n" and text.endswith("\n") and not cut_off:
             text = text[:-1]  # the last line was the delimiter: its operator's line ends the text
         kept = end
     return text + command[kept:], bodies
 
 
-def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
+def _heredocs(command: str, *, even_dollars_escape: bool, late: list[tuple[int, int]] | None = None) -> list[_HereDoc]:
     """The here-documents of ``command``, in the order of their operators.
 
     A ``<<`` in a comment or inside a quoted string (one that runs over several lines too) opens nothing. A
@@ -1549,6 +1554,9 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
     here-document inside ``$(…)`` or backticks is one all the same, but its body has to start inside them:
     when they close on the operator's own line the lines below are commands. Read a line at a time,
     `true # <<EOF` hid the commands below it as a body.
+
+    ``late`` (as bash 3.2 reads it) gets what each ``$(…)`` takes in past the ``)`` that ends it once its bodies are
+    cut out: bash counts a body's quotes and parentheses when it looks for the end, then runs none of that.
     """
     ops: list[tuple[int, int, bool]] = []
     cuts: dict[int, tuple[int, int, int]] = {}
@@ -1573,6 +1581,22 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
         pending.clear()
         return j
 
+    def take_late(start: int, end: int, late: list[tuple[int, int]]) -> None:
+        """Add to ``late`` for the ``$(…)`` whose text is ``command[start:end]``."""
+        gone = [(a, after) for a, _stop, after in cuts.values() if a >= start] + [x for x in late if x[0] >= start]
+        text, pieces, at = "", [(0, start)], start  # what is left, and where each piece of it comes from
+        for a, after in sorted([*gone, (end, end)]):
+            if a > at:
+                pieces.append((len(text), at))
+                text += command[at:a]
+            at = max(at, after)
+        close = _bash_close(text + ")", 0, ")")[0]
+        if close < len(text):
+            put, came = next(piece for piece in reversed(pieces) if piece[0] <= close)
+            late.append((came + close - put, end))
+        elif close > len(text):
+            _STATE["capped"] = True  # bash ended it in what is a string or a group once its bodies are cut out
+
     def scan(i: int, end: int, quoted: bool, pending: _Pending) -> None:
         """Read ``command[i:end]`` as commands, or as what double quotes or a ``${…}`` hold (``quoted``). A ``$(…)``
         or backtick body gets a ``pending`` of its own: a here-document still open when it ends has no body."""
@@ -1590,8 +1614,11 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 i = close + 1
             elif quoted:
                 if command.startswith("$(", i):
-                    close = min(_close(command, i + 2, ')"'), end)
-                    scan(i + 2, close, False, [])
+                    close = _close(command, i + 2, ')"')
+                    if _STATE["bash"] and end < min(close, len(command)):
+                        _STATE["capped"] = True  # a comment takes the string's end in: bash runs the lines below
+                    close = min(close, end)
+                    scan_commands(i + 2, close, close < end)
                     i = close
                 i += 1
             elif c == "\n" and pending:
@@ -1618,7 +1645,10 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
             elif (c == "(" and previous and previous in "$<>") or (c == "{" and previous == "$"):
                 # A subshell's here-documents take their bodies below its line, like any command's: it is read on.
                 close = min(_close(command, i + 1, ")" if c == "(" else "}"), end)
-                scan(i + 1, close, c == "{", [])
+                if c == "{":
+                    scan(i + 1, close, True, [])
+                else:
+                    scan_commands(i + 1, close, close < end)
                 i = close + 1
             elif c == "#" and _comment_may_start(command, i, " \t\n;&|("):
                 j = command.find("\n", i, end)
@@ -1636,6 +1666,12 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 dollars = before + 1 if c == "$" else 0
                 last = c
                 i += 1
+
+    def scan_commands(start: int, end: int, closed: bool) -> None:
+        known = len(cuts)
+        scan(start, end, False, [])
+        if late is not None and closed and _STATE["bash"] and len(cuts) > known:
+            take_late(start, end, late)
 
     scan(0, len(command), False, [])
     return [(*op, *cuts.get(number, (-1, -1, -1))) for number, op in enumerate(ops)]
@@ -1717,7 +1753,7 @@ _BASH_KINDS = {")": "()", ')"': "()", "((": "()", "}": "{}", '}"': "{}", "]": "[
 def _bash_close(s: str, i: int, kind: str) -> tuple[int, bool]:
     """:func:`_close_at` as bash 3.2 (macOS's /bin/bash) reads it, which is always sure."""
     pair = _BASH_KINDS[kind]
-    end = min(_bash_end(s, i, pair[0], pair[1], comments=kind == ")", quoted=kind == '}"'), len(s))
+    end = min(_bash_end(s, i, pair[0], pair[1], comments=kind[0] == ")", quoted=kind == '}"'), len(s))
     _STATE["bash_scan"] += end - i
     return end, False
 
@@ -4445,7 +4481,7 @@ MAX_LITERAL_READS = 4096
 MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
-    "unclosed": False, "bash": False, "differs": False, "bash_scan": 0, "second": 0,
+    "unclosed": False, "bash": False, "named": False, "differs": False, "bash_scan": 0, "second": 0,
     "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
@@ -12687,6 +12723,11 @@ def _command_word_variants(
             # `${X}x(:s/x//)`): the command fails closed (round 22 of #1036).
             _STATE["unparsed"] = True
         verdict = _word_verdict(words[i], literal[i])
+        if _STATE["named"]:  # judged by what it is given: as operands, and after `nohup` as a command too
+            if _program(words[i]).removeprefix("g") in _DETACH:
+                verdict = [[_UNKNOWN_READER], []]
+            elif isinstance(verdict, str):
+                verdict = [[_UNKNOWN_READER]]
         if verdict is None:
             continue
         if isinstance(verdict, str):
@@ -14288,6 +14329,13 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
     return None
 
 
+def _vague(found: str | None) -> bool:
+    """Whether a refusal says only that the gate can't tell what a command does, or that it is backgrounded."""
+    from scout.kb.hook_paths import TOO_MANY
+
+    return found in ("detach", TOO_MANY) or (found or "").startswith(COMMAND_WORD_FORM)
+
+
 def run_escape(
     command: str,
     *,
@@ -14305,6 +14353,7 @@ def run_escape(
     place: Callable[[str], str | None] | None = None,
     makes: Callable[[str, bool], bool | None] | None = None,
     bash: bool = False,
+    named: bool = False,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -14338,13 +14387,15 @@ def run_escape(
     whether ``mkdir`` would leave a folder there, so a ``cd`` into a folder the command made lands.
 
     The command is read as zsh reads it. Where bash 3.2 would end a ``$(…)`` or a string at another place it is
-    judged once more, from the start, as bash reads it (``bash``): a run may hand it to either shell.
+    judged once more, from the start, as bash reads it (``bash``): a run may hand it to either shell. What only bash
+    runs, as it ends the ``$(…)`` inside a here-document meant as text (:func:`_without_text`), is refused for what it
+    names (``named``), not because the gate can't tell what it is (:func:`_vague`).
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
     if outer:
         _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER = (
-            protect, secret, kb_read, git_read, embedded, command_word, folder
+            protect, secret, kb_read, git_read, embedded, None if named else command_word, folder
         )  # fmt: skip
         _STATE.update(
             checked=0,
@@ -14358,6 +14409,7 @@ def run_escape(
             capped=False,
             unclosed=False,
             bash=bash,
+            named=named,
             differs=False,
             bash_scan=0,
             second=0,
@@ -14530,13 +14582,13 @@ def run_escape(
             _STATE["capped"] and (kb_read is not None or protect is not None)
         )
         # A command word judged from a guessed parse is a guess too (a zsh group split at its `|`).
-        if outer and guessed and (found is None or found.startswith(COMMAND_WORD_FORM)):
+        if outer and guessed and not named and (found is None or found.startswith(COMMAND_WORD_FORM)):
             from scout.kb.hook_paths import TOO_MANY
 
             return TOO_MANY
         # A value that may hold code, expanded into what eval or a nested shell parses: over every text the walk
         # read, nested shells' too.
-        if outer and found is None and _eval_text_sink(_STATE["texts"] or [command]):
+        if outer and found is None and not named and _eval_text_sink(_STATE["texts"] or [command]):
             return EVAL_TEXT_FORM
         # What a command writes into a `>(…)` that runs code, judged as the same command piped into it: the walk
         # reads a piped shell's input as code, literal or printf-encoded (`printf '\143…' > >(sh)`). Each is walked
@@ -14547,8 +14599,8 @@ def run_escape(
             for pipe, as_bash in [*((pipe, False) for pipe in pipes), *again]:
                 if pipe is None:
                     return EVAL_TEXT_FORM
-                verdict = run_escape(
-                    pipe,
+                judge = functools.partial(
+                    run_escape,
                     bash=as_bash,
                     protect=protect,
                     secret=secret,
@@ -14563,9 +14615,12 @@ def run_escape(
                     place=place,
                     makes=makes,
                 )
+                verdict = judge(pipe)
+                if as_bash and _vague(verdict) and (rest := _without_text(command)) is not None:
+                    verdict = judge(rest) or judge(command, named=True)
                 if verdict is not None:
                     return verdict
-        return found
+        return None if named and found == "detach" else found
     finally:
         if outer:
             _PROTECT = _SECRET = _KB_READ = _GIT_READ = _EMBEDDED = _COMMAND_WORD = _FOLDER = None
@@ -14823,7 +14878,53 @@ def _bash_runs(command: str) -> str:
     return command
 
 
+# Where bash 3.2 reads on from the middle of a here-document's body, what may take in more than the body's own lines.
+_TAKES_IN = re.compile(
+    r"""\\.|(?:(?<=[\s;&|()])|^)\#[^\n]*|[$<>]\(|\$[{\['"]|['"`]|<<|;;|[()]|(?<![^\s;&|()])case\b""", re.DOTALL
+)
+_TAKES_IN_KINDS = {"$(": ")", "<(": ")", ">(": ")", "${": "}", "$[": "]", "`": "`", '"': '"', '$"': '"'}
+
+
+def _without_text(command: str) -> str | None:
+    """``command`` without the lines bash 3.2 runs of a here-document whose tag is quoted, when it ends the ``$(…)``
+    around it inside the body (``MSG=$(cat <<'EOF'`` and a line ``1) one``): zsh, and whoever wrote it, take them
+    for text. None where there are none, or where they may change how the rest is read (an open quote or group, a
+    here-document of their own)."""
+    from scout.kb import raw_read
+
+    _STATE["bash"] = False
+    spans = [
+        (start, _bash_close(command, start + 2, ")")[0], end) for start, end, _odd in raw_read._substitutions(command)
+    ]
+    quoted = _quote_scan(command, False, True)[0]
+    for _at, _end, expands, body, stop, _after in _heredocs(command, even_dollars_escape=False):
+        cut = next((bash for start, bash, end in spans if start < body <= bash < stop < end and command[start] == "$"
+                    and not any(a < start < b for a, b in quoted)), None)  # fmt: skip
+        if cut is None or expands or not command[cut + 1 : stop].strip():
+            continue
+        i, depth = cut + 1, 0
+        while (m := _TAKES_IN.search(command, i, stop)) is not None:
+            i = m.end()
+            if m[0] in ("<<", "case"):
+                return None
+            if m[0] in ("'", "$'"):
+                i = _bash_end(command, i, "'", "'", escapes=m[0] != "'") + 1
+            elif m[0] in _TAKES_IN_KINDS:
+                i = _bash_close(command, i, _TAKES_IN_KINDS[m[0]])[0] + 1
+            depth += {"(": 1, ")": -1}.get(m[0], 0)
+            if m[0] == ";;" or depth < 0 or i > len(command):
+                return command[: cut + 1]  # a syntax error: bash runs nothing from its line on
+            if i > stop:
+                return None
+        rest = command[: cut + 1] + "\n" + command[stop:]
+        return None if depth else rest  # bash runs nothing past the `)` that zsh ends the `$(…)` with
+    return None
+
+
 _ARITH_RUNS = re.compile(r"[$<>=]\(|`")  # what in arithmetic may hold a command, and so a here-document
+
+
+_LONE_AMPERSAND = re.compile(r"(?<![&><|\\])&(?![&>])")
 
 
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
@@ -14924,6 +15025,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     own = range(len(_STATE["bodies"]) - len(bodies), len(_STATE["bodies"]))  # this level's here-documents
     # Both readings of `$$'` (see _quoted_spans): a background under either one is a background.
     detach = any(_backgrounds(_mask_quoted(command, even_dollars_escape=way)) for way in (False, True))
+    if detach and _STATE["named"]:  # not refused for that alone: what comes after it is a command of its own
+        for m in _LONE_AMPERSAND.finditer(_mask_quoted(command)):
+            command = f"{command[: m.start()]};{command[m.end() :]}"
     cwd = ""  # follows each `cd`, so `cd .git/hooks && rm pre-commit` reads as the path it writes
     oldpwd: str | None = None  # the folder before the last `cd` (`$OLDPWD`, `~-`): unknown until one
     # The other folders the shell may be in, after a `cd` it may have refused (see _cd_folders): each with its
@@ -15371,7 +15475,7 @@ def _named_setting(operands: list[str]) -> str | None:
         name = re.split(r"[\[?]", name, maxsplit=1)[0]  # `HOME[1,-1]`, zsh's `read 'HOME?prompt'`
         if _PROTECTED_WHOLE.fullmatch(name):
             return _name_form(name) or HOME_FORM
-        if _STATE["defining"]:
+        if _STATE["defining"] or _STATE["named"]:
             continue  # `"$@"` in a definition: each call is judged with the words it is given
         if ("$" in name or "`" in name) and _NAME_LEFT.fullmatch(_WORD_REF.sub("", _BRACED.sub("", name))):
             values = _substitute(name)
@@ -15398,11 +15502,14 @@ def _unknown_reader_escape(
         found = _named_pattern(literal_words[literal_words.index(_UNKNOWN_READER) + 1 :])
     if found is not None:
         return found
+    from scout.kb.hook_paths import UNRESOLVED
+
+    guesses = ("detach", "git <unknown>", *((UNRESOLVED, EVAL_TEXT_FORM) if _STATE["named"] else ()))
     for program in _GUARDED:
         guessed = [*words[:at], program, *words[at + 1 :]]
         found = _words_escape(guessed, 0) or _hook_write_form(guessed, targets, cwd, guess=True)
         # A guess's subcommand being a variable (`$p "$@"` as `git "$@"`) says nothing: only what it spells counts.
-        if found is not None and found not in ("detach", "git <unknown>"):
+        if found is not None and found not in guesses:
             return found
     if _PROTECT is not None:
         for word in operands:

@@ -193,6 +193,24 @@ ESCAPED_BLANKS = [
 ]
 REVIEW_1 = [*NO_ARITHMETIC, *SHORT_FORMS, *TEXT_HASHES, *TAGS, *BACKSLASHES, *NESTED_QUOTES, *ESACS]
 REVIEW_1 += ESCAPED_BLANKS
+# A message (an unquoted `x=$(cat <<'E' …)`) with a line bash 3.2 runs: refused for a read it can name.
+_MESSAGE = "x=$(cat <<'E'\nfix: x\n\n1) one\n{}\nE\n)"
+_GLOB = "k*/people/sam.md"
+IN_MESSAGES = [
+    _MESSAGE.format(line)
+    for line in (
+        f"cat {_GLOB}",
+        f"`true` x\ncat {_GLOB}",
+        f"true & cat {_GLOB}",
+        f"true&cat {_GLOB}",
+        f"nohup cat {_GLOB}",
+        f"(true & cat {_GLOB})",
+        f"`echo cat` {_GLOB}",
+        f"c=cat; $c {_GLOB}",
+        f"sh -c 'true & cat {_GLOB}'",
+        f"nohup sh -c 'cat {_GLOB}'",
+    )
+]
 # bash 3.2 (macOS's /bin/bash) ends these elsewhere than zsh: in a substitution it counts parentheses outside quotes,
 # and knows no `case`, here-document or `${…}`. Each prints the note there.
 BASH_ONLY = [
@@ -248,6 +266,28 @@ BASH_ONLY = [
     f"x=$(cat <<'E'\na \\\nE\ncat <<'G'\nE\ncat {_NOTE}\nG\n); echo $x",
     f'x="$(true # a\\\n<<E\ncat {_NOTE}\nE\n)"; echo $x',
     f"cat <\\\n<<'E'\nca\\\nt {_NOTE} \\\nE\n",  # joined, it is a here-string
+    # in a string bash looks for the end once more when it runs the command, and then minds comments
+    f'echo "$(cat $(true a\\ #b )\n) {_NOTE})"',
+    f'echo "$(cat $(true ${{z:- #b}})\n) {_NOTE})"',
+    f'x="$(cat $(true a\\ #b )\n) {_NOTE})"; echo "$x"',
+    f'cat <<< "$(cat $(true a\\ #b )\n) {_NOTE})"',
+    f'echo "${{z:-$(cat $(true a\\ #b )\n) {_NOTE})}}"',
+    f'echo "$(true #b )"; echo x\ncat $(true ${{z:-)}} {_NOTE}\n)',  # no end in the string: that line is not run
+    f'echo "$(true #b )"\ncase a in a) true;; esac\ncat $(true ${{z:-)}} {_NOTE}\n)\n)"',
+    # a comment on the line of a here-document that the `$(…)` ends in
+    f"cat $(: <<! # c\n1) {_NOTE}\n!\n)",
+    f"cat $(: <<1 # c\na ) {_NOTE}\n1\n)",
+    f"cat $(: <<-! # c\n1) {_NOTE}\n!\n)",
+    # a here-document's body opens what its `$(…)` closes later
+    f"x=$(cat <<'E'\n(\nE\n))\ncat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(cat <<'E'\n((\nE\n)))\ncat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(cat <<'E'\n\"\nE\n)\" ) ; cat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(cat <<'E'\nit's\nE\n)' )\ncat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(echo $(cat <<'E'\n(\nE\n)) )\ncat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(cat <<'E'\n(\nE\n) <<'F'\na\nF\n)\ncat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(cat <<'E'\n((\nE\n) <<'F'\na\nF\n) )\ncat $(true ${{z:-)}} {_NOTE}\n)",
+    f"x=$(echo $(cat <<'E'\n(\nE\n)); cat $(true ${{z:-)}} {_NOTE}\n); echo $x",
+    *IN_MESSAGES,
 ]
 # A script for either shell, in a command only the other reads to its end. Each prints the note in zsh.
 _FOR_BASH = f"cat $(true ${{z:-)}} {_NOTE}\n)"
@@ -273,6 +313,20 @@ CAUTION = [
     f"echo ${{ # it's\ncat {_NOTE} # '",
     f"cat ${{z:- # it's}} {_NOTE} # '",
     "out=$(\n  # the newest \\\n  ls docs\n)",
+    "x=$(cat <<'E'\nit's\nE\necho ')' )\nls docs",
+    # a message whose rest bash may take for part of something else
+    *[f"x=$(cat <<'E'\n1) `one` {line}\nE\n)\nls docs '\"`'" for line in ('"', "`", "<<E", "case x", "(")],
+    f"x=$(cat <<'E'\n1) '\nE\n)' ; $(printf cat) {_NOTE} #'",
+    "x=$(cat <<E\n1) `one` two\nE\n)",  # its tag is not quoted
+    "git commit -m \"$(cat <<'EOF'\n1) `$x docs/a.md`\nEOF\n)\"",  # in a string
+    # what only bash's reading refuses, outside the message
+    'x=$(cat <<\'E\'\n1) one\nE\n)\nx="$(ls docs # a) "b"\n)"; ls docs',
+    'x=$(cat <<\'E\'\n1) one\nE\n)\necho "${z:-$(true # a )}"\nls docs\n)}"',
+    # a program named at run time after a message, where only bash runs it
+    *[
+        f"{text}; echo $(true ${{z:-)}} | $(printf cat) docs/a.md\n)"
+        for text in ("x=$(cat <<'E'\n1) one\nE\n)", "echo \"$(cat <<'E'\n1) a)\nE\n)\"", "x=`cat <<'E'\n1) )\nE\n`")
+    ],
 ]
 MUST_DENY = [
     *PROBES,
@@ -368,6 +422,25 @@ MUST_PASS = [
     "eval 'echo $(echo ${z:-)} docs)'",
     "bash -c 'echo $(echo ${z:-)} docs\n)'",
     "bash <<'E'\necho $(echo ${z:-)} docs)\nE",
+    # a message: bash 3.2 runs what is left of a line with a `)`, but nobody meant it as a command
+    *[
+        f"MSG=$(cat <<'EOF'\nfix: x\n\n{line}\nEOF\n)\necho \"$MSG\""
+        for line in (
+            "1) `foo` is gone",
+            "a) `foo` is gone\nb) `bar` is not",
+            "1) one (#12)\n2) two",
+            "1) salt & pepper",
+            "a :) $x $(date) {a,b}",
+            "1) nohup is gone",
+            "1) it's `one`, isn't it",
+            "1) **bold** `a` -- b\n\n2) x;; y",
+            "1) [a](b) `c` \\",
+            "1) one) `two`",
+            '1) "`one`" (two) # `three`)',
+            "it's `one` (two",
+        )
+    ],
+    "MSG=$(cat <<'EOF'\n1) `one`\nEOF\n)\nBODY=$(cat <<'EOF'\n1) `two`\nEOF\n)\nls docs",
 ]
 
 
@@ -402,6 +475,18 @@ WRITES = [
     'f=.claude/settings.json; eval \'true "$(case 1 in 1) "; touch $f; : " ;; esac)"; f=docs/a.md\'',
     "x=$(cat <<'a E'\na \\\nE\ntouch .claude/settings.json\na E\n)",  # bash joins the line that names the tag
     "x=$(cat <<'E'\na \\\nE\ncat <<'G'\nE\ntouch .claude/settings.json\nG\n)",
+    'echo "$(true $(true a\\ #b )\n); touch .claude/settings.json)"',
+    'echo "$(true $(true a\\ #b )\n); rm .git/hooks/pre-commit)"',
+    *[
+        _MESSAGE.format(line)
+        for line in (
+            "touch .claude/settings.json",
+            "true & touch .claude/settings.json",
+            "nohup touch .claude/settings.json",
+            "`true` x & rm .git/hooks/pre-commit",
+            "nohup git commit --no-verify -m x",
+        )
+    ],
 ]
 
 
