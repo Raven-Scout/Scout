@@ -85,6 +85,7 @@ import yaml
 
 import scout
 from scout import paths, safe_write
+from scout.kb import agent_git
 from scout.kb.lint_config import glob_match
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -96,7 +97,10 @@ from scout.kb.privacy import (
     load_policy,
     load_yaml,
     policy_from_overlay,
+    under_from_agents,
+    visible_to,
 )
+from scout.kb.unaccepted import unaccepted_paths
 from scout.plural import agree, are, count
 
 SCHEMA_VERSION = 1
@@ -1761,6 +1765,7 @@ def _sync_under_lease(
         parent = state.last_mirror
         unrecorded = _unrecorded_replays(vault, state)
         noted = load_pending_pushes(vault)
+        agent_git.hide_before_replay(vault, parent, remote)
         for rev in revs:
             if rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev):
                 state.pairs.append({"laptop": unrecorded[rev], "mirror": rev, "kind": RECOVERED_KIND})
@@ -2274,7 +2279,7 @@ class Preview:
 
     @property
     def total(self) -> int:
-        return len(self.paths)
+        return sum(self.by_folder.values())  # `paths` may leave out what the reader can't see
 
     def to_json(self, *, with_paths: bool) -> dict[str, Any]:
         out = {**dataclasses.asdict(self), "total": self.total}
@@ -2319,8 +2324,12 @@ class Preview:
         return out
 
 
-def preview(vault: Path, *, depth: int = 2) -> Preview:
-    """Read-only: no network, no token, nothing written to the vault or its object store."""
+def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
+    """Read-only: no network, no token, nothing written to the vault or its object store.
+
+    An agent's note the owner hasn't accepted, in HEAD or on disk, is counted but not named for a ``reader`` who
+    can't see it, and neither is a folder it is in.
+    """
     vault = vault.resolve()
     state = load_state(vault)
     policy = load_policy(vault)
@@ -2338,21 +2347,28 @@ def preview(vault: Path, *, depth: int = 2) -> Preview:
     finally:
         builder.close()
     uploaded = sorted([*(e.path for e in plan.kept), POLICY_PATH])
+    hidden = {lb.path for lb in plan.labels if lb.unaccepted and not visible_to(lb, reader, policy)}
+    hidden |= unaccepted_paths(vault, reader, policy)
     by_folder: dict[str, int] = {}
     for rel in uploaded:
-        folder = "/".join(rel.split("/")[:-1][: max(depth, 1)]) or "."
+        levels = min(depth, 2) if rel in hidden else depth  # two: knowledge-base/from-agents
+        folder = "/".join(rel.split("/")[:-1][: max(levels, 1)]) or "."
         by_folder[folder] = by_folder.get(folder, 0) + 1
     confirmed = state.confirmed_sync if state is not None else ()
     return Preview(
         head=head,
         sync_only=None if pinned is None else list(pinned),
         config_sync_only=None if policy.sync_only is None else list(policy.sync_only),
-        paths=uploaded,
+        paths=[rel for rel in uploaded if rel not in hidden],
         by_folder=by_folder,
         kept=plan.stripped,
         private=sum(1 for label in plan.labels if label.visibility == "private"),
         host_local_only_paths=builder.host_entries,
-        trading_unconfirmed=[p for p in trading_candidates(vault, rules) if p not in set(confirmed)],
+        trading_unconfirmed=[
+            p
+            for p in trading_candidates(vault, rules)
+            if p not in set(confirmed) and (reader == "owner" or not under_from_agents(p))
+        ],
         uncommitted_sharing=uncommitted_sharing,
     )
 

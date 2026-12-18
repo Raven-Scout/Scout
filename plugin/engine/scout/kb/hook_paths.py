@@ -218,9 +218,18 @@ TELEGRAM_INBOUND_DIRNAME = "telegram-inbound"
 AGENT_TEXT = "the agents' inbox copies"
 AGENT_TEXT_DIR = (".scout-inbox", "agents")
 # Agents' observations the owner accepted (#550 V4b2): only `scoutctl inbox review` writes them, so what promote
-# publishes is what the owner accepted. A run reads them (marked [from-agent]) but never creates, edits or moves one.
+# publishes is what the owner accepted. A run reads the accepted ones (marked [from-agent]) but never creates, edits
+# or moves one. An agent's note the owner hasn't accepted is in the same folder, and a run doesn't read it
+# (UNACCEPTED_NOTES; UNACCEPTED_GIT is git printing one).
 AGENT_NOTES = "agents' accepted notes"
 AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
+UNACCEPTED_NOTES = "agents' notes the owner hasn't accepted"
+UNACCEPTED_GIT = "a git patch that may hold agents' notes the owner hasn't accepted"
+# The owner's snapshot of the note graph (scout.kb.relate_backend): the title and text of every note, unaccepted ones
+# included. A run has its own, without them. ``full-current.json`` beside it only names the current one.
+OWNER_SNAPSHOT = "the owner's note graph snapshot"
+RELATE_DIR = (".scout-cache", "relate")
+_OWNER_SNAPSHOT_FILE = re.compile(r"(?:\.tmp-)?full-(?!current\.json$).*", re.IGNORECASE)
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 # A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
@@ -2203,6 +2212,28 @@ def holds_agent_text(target: str | Path, vault: Path, env: Mapping[str, str] | N
     env = os.environ if env is None else env
     keys = {canon(target, env), spelled(target, env)}
     return any(_under(root, key) for root in _agent_text_roots(vault, env) for key in keys)
+
+
+def owner_snapshot_read(
+    target: str | Path, vault: Path, env: Mapping[str, str] | None = None, *, covers: bool = False
+) -> str | None:
+    """:data:`OWNER_SNAPSHOT` when reading ``target`` reads one: the file, or the folder while it holds one; with
+    ``covers`` (every file below ``target`` is read) a folder above that one too. Else None."""
+    env = os.environ if env is None else env
+    folder = vault.joinpath(*RELATE_DIR)
+    roots = {canon(folder, env), spelled(folder, env)}
+    for key in (canon(target, env), spelled(target, env)):
+        for root in roots:
+            if _under(key, root) and key != root:
+                if _OWNER_SNAPSHOT_FILE.fullmatch(key[len(root) + 1 :].split("/")[0]):
+                    return OWNER_SNAPSHOT
+            elif key == root or (covers and _under(root, key)):
+                try:
+                    if any(_OWNER_SNAPSHOT_FILE.fullmatch(name) for name in os.listdir(folder)):
+                        return OWNER_SNAPSHOT
+                except OSError:
+                    continue
+    return None
 
 
 def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:

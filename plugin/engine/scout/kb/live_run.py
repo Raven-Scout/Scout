@@ -842,6 +842,9 @@ SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run)
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
 # the command.
 SCRIPT_OPERAND = "script_operand"
+# What a copy that lands in the KB reads, and a note handed to one of the vault's own scripts: no KB read (the notes
+# stay in the KB), but an agent's note the owner hasn't accepted would be one under another name.
+KB_SOURCE = "kb_source"
 # A run's own script's text: the gate answers _SCRIPT_TEXT_MARK and the text, or None when it can't read it.
 SCRIPT_TEXT = "script_text"
 # A module a Python program imports, as a path in a folder Python looks in (the gate: KB_READ when one is there).
@@ -5995,7 +5998,9 @@ def _other_targets(
 
     dests = [*other.dests, *compressor_stdout_dests(name, args, writes or [])]  # `gzip -c a > knowledge-base/a.gz`
     into_kb = any(_judge_read(dest, where, "dest", oldpwd) == KB_READ for dest in dests)
-    if not (into_kb and into_kb_counts(other)):
+    if into_kb and into_kb_counts(other):
+        out += [(word, where, KB_SOURCE) for word, _how in other.reads]
+    else:
         # `ln -s T DIR` points DIR/T's name at DIR/T: that's only so when DIR is a folder (else the link is DIR)
         skip = {w for w, dest in other.in_dest if _judge_read(dest, where, IS_DIR, oldpwd) != IS_DIR}
         mover = raw_read.program_name(name) in _MOVERS
@@ -6479,7 +6484,9 @@ def _shell_script_run(script: str, operands: list[str], where: str, oldpwd: str 
         verdict = _judge_read(script, where, SCRIPT_PLAIN, oldpwd)
         if verdict == RUN_SCRIPT_RUN:
             out += [(o, where, SCRIPT_OPERAND) for o in kb]
-        elif verdict not in (None, VAULT_SCRIPT_RUN):
+        elif verdict == VAULT_SCRIPT_RUN:
+            out += [(o, where, KB_SOURCE) for o in kb]
+        elif verdict is not None:
             out.append((script, where, SCRIPT_PLAIN))  # denied (DENY_UNRESOLVED_READS)
     return out
 
@@ -7420,7 +7427,7 @@ def _other_programs(words: list[str], stdin: list[str] | None = None) -> list[st
 # read: it asks whether a copy's target is in the KB (KB_READ), and a path the gate can't work out is not.
 KB_READ_HOW = (
     "file", "folder", "covers", "dest", KB_EDIT, SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER, SCRIPT_OPERAND, BUILT_COMMAND,
-    TREE, ARCHIVE, IS_DIR, SCRIPT_TEXT, MODULE,
+    TREE, ARCHIVE, IS_DIR, SCRIPT_TEXT, MODULE, KB_SOURCE,
 )  # fmt: skip
 # _judge_read's own two, never handed to _KB_READ: "recursive" (``grep -r``, ``rg``, ``find -exec``: what the files
 # below a folder hold) is the KB's "folder"; "cwd" is the folder a recursive reader given no path searches, judged

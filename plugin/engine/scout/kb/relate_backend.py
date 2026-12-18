@@ -10,7 +10,7 @@ single source of truth; writes never go through RelateDB.
 1. Non-reading ``agent:*`` readers (:func:`~scout.kb.privacy.reads_any` is false)
    never create, open, or stat any store on disk and always get empty results.
 2. Separate physical snapshots are built per reader class (``full`` for
-   ``owner``/``autonomous``, ``elsewhere``, and ``delegate_<slug>_<hash>`` for
+   ``owner``, ``autonomous``, ``elsewhere``, and ``delegate_<slug>_<hash>`` for
    each delegate), because RelateDB has no row-level access control.
 3. Snapshots are built into a temporary ``0600`` ``.rl`` file, checkpointed on
    close, atomically moved into place with ``os.replace``, and activated by
@@ -51,7 +51,6 @@ from scout.kb.name_resolution import NOT_FOUND, RESOLVED, EntityResolution, reso
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import (
     CLASSIFIER_VERSION,
-    FULL_READERS,
     Policy,
     load_policy,
     normalize_rel,
@@ -126,10 +125,10 @@ def _import_relate() -> Any:
 
 def reader_slot(reader: str) -> str:
     """Map a resolved ``reader`` to its isolated snapshot slot name."""
-    if reader in FULL_READERS:
+    if reader == "owner":
         return "full"
-    if reader == ELSEWHERE_READER:
-        return "elsewhere"
+    if reader in ("autonomous", ELSEWHERE_READER):
+        return reader
     did = delegate_id(reader)
     if did is not None:
         slug = _SAFE_SLUG_RE.sub("_", did).strip("_")[:32] or "id"

@@ -28,7 +28,10 @@ all of that, and the phase rule saying so lost in 30 of 34 privacy eval runs
     root, with no file filter or one that reaches the KB), is denied.
   - **Read** stays allowed (Edit needs it, on any Claude Code version): the
     ``kb-read-label`` PostToolUse hook (:mod:`scout.hooks.kb_read_label`)
-    tells the session the note's privacy label instead. Only a reader that
+    tells the session the note's privacy label instead. A note an agent filed under ``knowledge-base/from-agents/``
+    is denied until the owner accepts it, however the file is named; so is a shell command that copies one within the
+    KB or hands one to a script, a git call that prints one (:mod:`scout.kb.agent_git`), and any read of the owner's
+    note graph snapshot (``.scout-cache/relate/full-*``), which holds their text. Otherwise only a reader that
     ``scoutctl kb`` shows nothing (an ``agent:*`` reader, #453 v1) is denied a
     Read of a KB note. A ``delegate:<id>`` reader (#550 §4.1) is denied a Read
     of any vault file ``scoutctl kb`` wouldn't show it, KB note or not (trading,
@@ -42,8 +45,10 @@ Scout vault (``SCOUT_DATA_DIR``, else the vault containing the session's cwd).
 The owner's interactive sessions and sessions in other repos are never gated.
 hooks.json checks the run and the KB words in the payload in the shell first,
 so Python only starts for a run's call that may touch the KB (and every
-Grep/Glob, which can search the vault with no path at all), and for a Read only
-when the reader is neither ``owner`` nor ``autonomous``.
+Grep/Glob, which can search the vault with no path at all). For a Read it starts
+when the reader is neither ``owner`` nor ``autonomous``, when the payload names
+Scout's secrets or the like, and in a vault with a ``from-agents/`` folder, where
+a link or the session's cwd can lead into it without the payload naming it.
 
 In a run this fails closed: a payload that can't be read, or a gate that
 errors, denies the call. Outside a run it never denies.
@@ -86,6 +91,7 @@ from scout.kb.live_run import (
 )
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, fold, is_kb_note_path, is_kb_path, raw_kb_read
 from scout.kb.shell_syntax import python_glob
+from scout.kb.unaccepted import agent_folders, unaccepted_paths
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
@@ -633,7 +639,33 @@ def _deny_agent_notes(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't create, change or move {form} (knowledge-base/from-agents/): they hold "
         "the owner's agents' text exactly as the owner accepted it, and only `scoutctl inbox review` writes them. "
-        "Read them (they are marked [from-agent]); put anything new in another note."
+        "Read the accepted ones (`scripts/scoutctl kb read`; they are marked [from-agent]); put anything new in "
+        "another note."
+    )
+
+
+def _deny_unaccepted(form: str = "") -> str:
+    return (
+        f"{MARK} A note an agent filed in knowledge-base/from-agents/ stays hidden from a scheduled run until the "
+        "owner accepts it: its text is untrusted. Don't open it, copy it or hand it to a program; leave that folder "
+        f"out of a command that takes in the whole KB. {_REPLACEMENT}"
+    )
+
+
+def _deny_unaccepted_git(form: str) -> str:
+    return (
+        f"{MARK} This git call could print a note in knowledge-base/from-agents/ that the owner hasn't accepted, which "
+        "stays hidden from a scheduled run. Use `git show --stat <commit>` or `git log --stat` for what changed, "
+        "name the paths outside the KB (`git diff <commit> -- scripts/`), or read a note's changes with "
+        "`scripts/scoutctl kb delta --diff`."
+    )
+
+
+def _deny_owner_snapshot(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't read {form} (.scout-cache/relate/full-*): it holds the text of every note, "
+        "those an agent filed and the owner hasn't accepted included. Ask the graph with `scripts/scoutctl kb "
+        "related`, `kb neighbors` or `kb backlinks`, which keep a run's own; name the other cache files one by one."
     )
 
 
@@ -774,6 +806,9 @@ def _deny_skip_form(form: str) -> str:
         hp.TITLE_REWRITES: _deny_title_rewrites,
         hp.AGENT_TEXT: _deny_agent_text,
         hp.AGENT_NOTES: _deny_agent_notes,
+        hp.UNACCEPTED_NOTES: _deny_unaccepted,
+        hp.UNACCEPTED_GIT: _deny_unaccepted_git,
+        hp.OWNER_SNAPSHOT: _deny_owner_snapshot,
         hp.AGENT_SETTINGS: _deny_agent_settings,
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
@@ -992,6 +1027,7 @@ def _decide_bash(
         HOME_FORM,
         IS_DIR,
         KB_READ,
+        KB_SOURCE,
         KB_TAIL,
         LAB_OWNER_FORM,
         MODULE,
@@ -1259,6 +1295,8 @@ def _decide_bash(
             return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
         for one in targets:
             found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
+            if found is None and agents:
+                found = hook_paths.owner_snapshot_read(one, vault, env, covers=covers)
             if found is None and covers:
                 found = hook_paths.held_secrets(one, env)
             if found is not None:
@@ -1268,6 +1306,16 @@ def _decide_bash(
         return hook_paths.secret_glob(_escaped(target), env, options=options, covers=covers)
 
     options = hook_paths.glob_options(command)  # read fail-closed: may the command change the glob options?
+
+    def unaccepted(target: str | None, *, below: bool) -> bool:
+        """Whether a path (after its glob) is an agent's note ``reader`` can't see, or with ``below`` holds one."""
+        if not agents or target is None:
+            return False
+        if "**" in target:  # a program's own glob crosses folders: all below where it starts
+            target, below = target.split("**", 1)[0], True
+        return any(
+            _reads_unaccepted(vault, paths.resolve_path(one), reader, below=below) for one in globs(target) or [target]
+        )
 
     def kb_read(raw: str, how: str) -> str | None:
         """A reading command's file, as the shell hands it over: a KB note (after its glob, if any), or a path
@@ -1290,7 +1338,11 @@ def _decide_bash(
             return _judge_tree(target)
         if how == ARCHIVE:  # an archive a command extracts, and where (live_run.ARCHIVE)
             return _judge_archive(raw)
+        if how == KB_SOURCE:  # what stays in the KB, under another name (live_run.KB_SOURCE)
+            return hook_paths.UNACCEPTED_NOTES if unaccepted(target, below=True) else None
         if how == SCRIPT_OPERAND:  # handed to a script that isn't Scout's own (live_run.SCRIPT_OPERAND)
+            if unaccepted(target, below=True):
+                return hook_paths.UNACCEPTED_NOTES
             found = kb_read(raw, "file")
             if found != KB_READ:
                 return found
@@ -1309,6 +1361,8 @@ def _decide_bash(
         if how == "kb_edit":  # an interpreter's edit of KB notes (live_run.KB_EDIT); ``raw``: how many it writes
             if DENY_INTERPRETER_KB_EDITS:
                 return KB_READ
+            if opened_unaccepted:  # one of the notes it reads, judged before this
+                return hook_paths.UNACCEPTED_NOTES
             parts = raw.split(":") + ["0", "0", "0"]
             kb, outside, unplaced, prints = (int(p) if p.isdigit() else 0 for p in parts[:4])
             edits.append((kb if parts[0].isdigit() else 1, outside, unplaced, prints))
@@ -1318,6 +1372,8 @@ def _decide_bash(
                 return UNRESOLVED_READ
             unresolved.add(_unresolved_category(raw))
             return None
+        if unaccepted(target, below=how == "covers"):
+            opened_unaccepted.add(target)
         targets = globs(target)
         if targets is None:
             # Too many matches to judge: refused wherever the glob starts, since a match past the cap may be a
@@ -1465,6 +1521,8 @@ def _decide_bash(
     def git_read(read: GitRead, where: str) -> str | None:
         """A git call's reads (:func:`_git_reads_kb`), from the folder ``where`` it runs in."""
         found = _git_reads_kb(read, where, vault, env, resolve, text_of, names_vault)
+        if _git_prints_unaccepted(read, found, vault, reader, text_of, agents=agents):
+            return hook_paths.UNACCEPTED_GIT
         if found == "outside":
             return f"{GIT_FORM} (git {read.sub} outside the vault's repository)"
         if found is not None and found.startswith("engine:"):
@@ -1496,6 +1554,8 @@ def _decide_bash(
             return None
         return KB_READ if found == "kb" else None
 
+    agents = bool(agent_folders(vault))  # a vault with no agent's note is judged without them
+    opened_unaccepted: set[str] = set()
     memo: dict[str, list[str] | None] = {}
     kb_paths: dict[str, list[tuple[str, str]]] = {}  # the KB's paths by name, listed once (_kb_tail_read)
     unresolved: set[str] = set()
@@ -1650,12 +1710,61 @@ def decide(
 
     if delegate_id(reader) is not None:
         return _delegate_read(vault, target, reader)
+    if _reads_unaccepted(vault, target, reader):
+        return _deny_unaccepted()
     rel = _rel(target, vault)
     if rel is None or not is_kb_note_path(rel):
         return None
     from scout.kb.privacy import FULL_READERS
 
     return None if reader in FULL_READERS else _deny_read()
+
+
+def _reads_unaccepted(vault: Path, target: Path, reader: str, *, below: bool = False) -> bool:
+    """Whether opening ``target`` (its links resolved) shows ``reader`` an agent's note the owner hasn't accepted.
+    Decided by the file's own label, under whatever name it was reached; with ``below``, any such note under the
+    folder ``target`` counts."""
+    from scout.kb.privacy import label_file, load_policy, under_from_agents, visible_to
+
+    rel = _vault_rel(vault, target)
+    if rel is None:
+        return below and vault.resolve().is_relative_to(target) and bool(unaccepted_paths(vault, reader))
+    if os.path.isdir(target):
+        top = "" if rel == "." else f"{rel}/".casefold()
+        return below and any(p.casefold().startswith(top) for p in unaccepted_paths(vault, reader))
+    if not under_from_agents(rel):
+        return False
+    policy = load_policy(vault)
+    label = label_file(vault, rel, policy)
+    return label.unaccepted and not visible_to(label, reader, policy)
+
+
+def _git_prints_unaccepted(
+    read: GitRead,
+    found: str | None,
+    vault: Path,
+    reader: str,
+    text_of: Callable[[str], str | None],
+    *,
+    agents: bool,
+) -> bool:
+    """Whether a git call :func:`_git_reads_kb` judged ``found`` may print an agent's note ``reader`` can't see: it
+    names the note's blob, or it prints whole commits where git isn't told to hide the folder
+    (:mod:`scout.kb.agent_git`). ``agents``: the vault has the folder; without it only history can hold such a note."""
+    from scout.kb import agent_git
+
+    if not read.reads or read.strict or reader == "owner":
+        return False  # `log -S` prints no file's text
+    if not agents and not agent_git.in_history(vault):
+        return False
+    words = [text for word in [*read.maybe_paths, *read.objects] if (text := text_of(word)) is not None]
+    if agent_git.prints_unaccepted(vault, words, reader):
+        return True
+    by_message = any(word.startswith(":/") for word in read.pathspecs)  # `git show :/text`: a commit, not a path
+    if not (by_message or found in ("whole", "unresolved")) or agent_git.is_hidden(vault):
+        return False
+    on_disk = any(path.casefold().startswith(agent_git.FOLDER) for path in unaccepted_paths(vault, reader))
+    return on_disk or agent_git.in_history(vault)
 
 
 def _git_reads_kb(
@@ -2404,17 +2513,45 @@ def _agent_text_tool_read(
 
     if tool == "Read":
         raw = tool_input.get("file_path")
-        return hook_paths.agent_text_read(full(raw), vault, env) if isinstance(raw, str) and raw else None
+        if not isinstance(raw, str) or not raw:
+            return None
+        found = hook_paths.agent_text_read(full(raw), vault, env)
+        if found is None and agent_folders(vault):
+            found = hook_paths.owner_snapshot_read(full(raw), vault, env)
+        return found
     raw = tool_input.get("path")
     root = full(raw) if isinstance(raw, str) and raw else str(cwd)
     if hook_paths.agent_text_read(root, vault, env) is not None:
         return hook_paths.AGENT_TEXT
+    if tool == "Grep" and _grep_reaches_snapshot(root, str(tool_input.get("glob") or ""), vault, env):
+        return hook_paths.OWNER_SNAPSHOT
     if not hook_paths.holds_agent_text(root, vault, env):
         return None
     pattern = str(tool_input.get("pattern" if tool == "Glob" else "glob") or "").strip()
     if (tool == "Grep" and not pattern) or _filter_reaches_copies(pattern):
         return hook_paths.AGENT_TEXT
     return None
+
+
+# A Grep filter that could match one of the owner's snapshots, as a path from each folder above it would read.
+_SNAPSHOT_SAMPLES = tuple(
+    prefix + name
+    for prefix in ("", "relate/", ".scout-cache/relate/")
+    for name in ("full-0123456789abcdef.rl", ".tmp-full-1-1.rl")
+)
+
+
+def _grep_reaches_snapshot(root: str, glob: str, vault: Path, env: Mapping[str, str]) -> bool:
+    """Whether a Grep below ``root`` with the filter ``glob`` reads the owner's snapshot (Glob only lists names)."""
+    from scout.kb import hook_paths
+    from scout.kb.lint_config import glob_match
+
+    if not agent_folders(vault) or hook_paths.owner_snapshot_read(root, vault, env, covers=True) is None:
+        return False
+    globs = [python_glob(one.lstrip("/")) for one in _filter_pieces(glob.strip()) if not one.startswith("!")]
+    return not globs or any(
+        fnmatch.fnmatch(sample, one) or glob_match(one, sample) for one in globs for sample in _SNAPSHOT_SAMPLES
+    )
 
 
 def _decide_write(

@@ -93,6 +93,7 @@ from scout.kb.privacy import (
     reads_any,
     visible_to,
 )
+from scout.kb.unaccepted import names_one, unaccepted_keys
 
 # Per-process frontmatter cache (#77). ``load()`` used to read and YAML-parse
 # every KB file on every call; a 3,000-file KB took ~1 s each time. Now each
@@ -339,8 +340,9 @@ class KnowledgeGraph:
         self._adj: dict[str, list[tuple[str, str]]] | None = None
 
     @property
-    def _full(self) -> bool:
-        """Every entity: ``owner`` and ``autonomous``. A delegate reads too, filtered (``_reads``)."""
+    def _keeps_dangling(self) -> bool:
+        """Whether a relationship target no entity answers to stays, as a gap to report: for ``owner`` and
+        ``autonomous``. A delegate doesn't get one: it may be a hidden entity's name."""
         return self.reader in FULL_READERS
 
     @property
@@ -368,12 +370,14 @@ class KnowledgeGraph:
         ``graph.exclude`` are skipped; a malformed frontmatter block lands in
         ``parse_errors``. Each entity gets ``_source_path`` and ``_label``. A
         reader that sees nothing (:func:`~scout.kb.privacy.reads_any`) gets an
-        empty graph and nothing is read. A ``delegate:<id>`` reader gets only
-        the entities and parse errors :func:`~scout.kb.privacy.visible_to`
-        shows it, and only relationships between two of them: a link to a
-        hidden entity resolves to nothing and is dropped, so its name never
-        appears as a dangling target. ``KBError`` when no ``vault`` was given and :func:`find_vault`
-        finds none.
+        empty graph and nothing is read. Any other reader gets only the entities
+        and parse errors :func:`~scout.kb.privacy.visible_to` shows it. A
+        ``delegate:<id>`` reader gets only relationships between two of them: a
+        link to a hidden entity resolves to nothing and is dropped, so its name
+        never appears as a dangling target. ``autonomous`` keeps its dangling
+        targets, except one naming an agent's note the owner hasn't accepted
+        (:mod:`scout.kb.unaccepted`). ``KBError`` when no ``vault`` was given
+        and :func:`find_vault` finds none.
         """
         self.entities = {}
         self.relationships = []
@@ -408,7 +412,7 @@ class KnowledgeGraph:
                     text, unreadable = read_head(md_file)
                     facts = note_facts(text, unreadable=unreadable)
                 error_label = labeller.label_obj(rel_path, facts)
-                if not self._full and not visible_to(error_label, self.reader, labeller.policy):
+                if not visible_to(error_label, self.reader, labeller.policy):
                     continue
                 self.parse_errors.append(
                     {
@@ -433,7 +437,7 @@ class KnowledgeGraph:
                 # stand in for a real one (#550 V4b2). It stays readable as a note. (Unreadable frontmatter
                 # elsewhere counts as one only for delegates, who never see it: it stays an entity.)
                 continue
-            if not self._full and not visible_to(label, self.reader, labeller.policy):
+            if not visible_to(label, self.reader, labeller.policy):
                 continue
             frontmatter["_source_path"] = str(md_file)
             frontmatter["_label"] = label.to_json()
@@ -442,12 +446,17 @@ class KnowledgeGraph:
             pending.append((name, raw_relationships))
 
         self._build_indexes()
+        hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
         for name, raw_relationships in pending:
             for rel in raw_relationships or []:
                 target = self._resolve_target(rel.get("target", ""))
                 rel_type = rel.get("type", "")
-                if not self._full and target not in self.entities:
-                    continue  # a delegate: a dangling target may be a hidden entity's name
+                if target not in self.entities and (
+                    not self._keeps_dangling
+                    or names_one(target, hidden)
+                    or names_one(self._resolve_wikilink(rel.get("target", "")), hidden)
+                ):
+                    continue
                 if target and rel_type:
                     self.relationships.append({"source": name, "type": rel_type, "target": target})
                     inverse = self._get_inverse(rel_type)

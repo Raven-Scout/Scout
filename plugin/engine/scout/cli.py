@@ -1586,12 +1586,21 @@ def kb_lint(
     repo: Path | None = typer.Option(None, "--repo", help="Vault repo (default: the git top level of the cwd)."),
 ) -> None:
     """Lint the vault's KB structure. Exit 1 = blocked (block-mode path, or privacy) or lossless tokens missing."""
+    import os
+
+    from scout.kb.reader import resolve_reader
+
     root = _kb_repo(repo)
+    reader = resolve_reader(None, os.environ)
     if lossless_rev or lossless_path:
         from scout.kb.lossless import lossless_check
+        from scout.kb.privacy import under_from_agents
 
         if not (lossless_rev and lossless_path):
             print("--lossless-rev and --lossless-path go together", file=sys.stderr)
+            raise typer.Exit(2)
+        if reader != "owner" and under_from_agents(os.path.normpath(lossless_path)):
+            print("--lossless-path: a run never rewrites an agent's note", file=sys.stderr)
             raise typer.Exit(2)
         missing = lossless_check(root, lossless_rev, lossless_path)
         for tok in missing:
@@ -1602,15 +1611,17 @@ def kb_lint(
         from scout.kb.lint import config_problems, over_budget
         from scout.kb.lint_config import load_lint_config
         from scout.kb.lint_privacy import format_report, privacy_report
+        from scout.kb.unaccepted import unaccepted_paths
 
+        hidden = unaccepted_paths(root, reader)
         cfg = load_lint_config(root)
         for problem in config_problems(root, cfg):
             print(f"config: {problem}")
-        rows = over_budget(root, cfg)
+        rows = [row for row in over_budget(root, cfg) if row[0] not in hidden]
         print(f"{count(len(rows), 'file')} over budget")
         for rel, size, budget in rows[:top]:
             print(f"{size / 1024:9.1f} KB  (budget {budget / 1024:.0f} KB, +{(size - budget) / 1024:.1f} KB)  {rel}")
-        for line in format_report(privacy_report(root)):
+        for line in format_report(privacy_report(root, hidden)):
             print(line)
         raise typer.Exit(0)
     from scout.kb.lint import run_hook
@@ -1991,7 +2002,7 @@ def kb_shares(
 
         if who not in FULL_READERS:
             return Output(data={"denied": True}, lines=["denied"], denied=1, code=3)
-        enabled, rows = list_shares(root)
+        enabled, rows = list_shares(root, reader=who)
         names = group_names(directory_for(root), rows)
         client, link_problem = share_stops.connect(root)
         view, why = share_stops.fetch_view(client) if client is not None else (None, None)
@@ -7075,16 +7086,19 @@ def _register_bootstrap() -> None:
         from scout import paths as _paths
         from scout.kb.privacy import FULL_READERS
         from scout.kb.reader import resolve_reader
+        from scout.kb.unaccepted import unaccepted_paths
         from scout.scripts import privacy_migrate as pm
 
         # The report names private notes' paths: an agent reader gets nothing at all.
-        if resolve_reader(None, _os.environ) not in FULL_READERS:
+        reader = resolve_reader(None, _os.environ)
+        if reader not in FULL_READERS:
             raise typer.Exit(2)
 
         vault = _paths.data_dir()
         if not set_private and not local_only and not accept:
             rep = pm.report(vault)
-            accepted = pm.acceptance(vault, rep)
+            accepted = pm.acceptance(vault, rep)  # of the whole report, before anything is left out of it
+            rep = rep.without(unaccepted_paths(vault, reader))
             if json_out:
                 typer.echo(_json.dumps({**rep.to_json(), "accepted": accepted}, indent=2, sort_keys=True))
             else:
@@ -8308,12 +8322,14 @@ def _register_repo() -> None:
         after, and follows privacy.sync_only.
         """
         import json as _json
+        import os as _os
 
         from scout import paths as _paths
+        from scout.kb.reader import resolve_reader
         from scout.repo_sync import RepoSyncError, preview
 
         try:
-            result = preview(_paths.data_dir(), depth=depth)
+            result = preview(_paths.data_dir(), depth=depth, reader=resolve_reader(None, _os.environ))
         except RepoSyncError as e:
             _fail(e, as_json)
         if as_json:

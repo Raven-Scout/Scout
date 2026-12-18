@@ -67,7 +67,7 @@ is_run() {
 
 # Sets $d to the vault: SCOUT_DATA_DIR, else the nearest directory at or above this process's cwd
 # that holds scout-config.yaml, else `/`. `${d%/*}` in place of dirname. Only for a payload that could
-# not be read: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
+# not be read, or has no cwd: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
 find_vault() {
     d="$SCOUT_DATA_DIR"
     if [ -z "$d" ]; then
@@ -298,6 +298,10 @@ case_pattern() {
     word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
     alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
     alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- The note graph snapshots: the owner's holds the text of notes a run may not read.
+    alt 'scout-cache[^;&|]*(relate|[*?[])'
+    alt '(^|[^a-z])relate/'
+    alt '(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)'
     # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
     #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
     alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
@@ -667,6 +671,41 @@ restricts() {
     return 0
 }
 
+# Whether vault $1 holds agents' notes, which a run may read only once the owner accepts them.
+has_agent_notes() { [ -d "$1/knowledge-base/from-agents" ]; }
+
+# has_agent_notes for the session of payload $p; with no cwd in it, for this process's own, as the gate goes by.
+# Where each_vault cannot tell which "cwd" is the top-level one, every cwd the payload names is checked: when
+# none of their vaults holds agents' notes, the session's does not either. Anything else unclear starts Python.
+agent_notes_here() {
+    case "$p" in
+    *'"cwd"'*) ;;
+    *)
+        find_vault && has_agent_notes "$d"
+        return
+        ;;
+    esac
+    if [ -n "$SCOUT_DATA_DIR" ] || claude_code_cwd; then
+        each_vault has_agent_notes
+        return
+    fi
+    tool grep
+    cws=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)') || return 0
+    while IFS= read -r cw; do
+        [ "${#cw}" -le 4096 ] || return 0
+        cw="${cw#\"cwd\"}"
+        cw="${cw#*:}"
+        cw="${cw#"${cw%%[![:space:]]*}"}"
+        case "$cw" in \"*\") ;; *) return 0 ;; esac
+        cw="${cw#\"}"
+        cw="${cw%\"}"
+        cwd_vault has_agent_notes && return 0
+    done <<EOF
+$cws
+EOF
+    return 1
+}
+
 # Runs the restrict_tools gate ($@) on payload $p and ends the filter. The gate always exits 0 (its
 # deny is JSON on stdout), so any other exit means it did not run: 126 for a shim naming a missing
 # interpreter, 127 for no scoutctl, 1 for a crash before the gate, 2 for a Python or typer usage
@@ -763,6 +802,8 @@ kb-read-gate)
     *[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/[Cc][Oo][Nn][Tt][Ee][Xx][Tt]*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]'"'*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/*) ;;
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]'"'*) ;; # the cache, which holds the note graph snapshots
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]/*) ;;
     *) bash_needs_python || verdict 0 ;;
     esac
     printf '%s' "$p" | "$@" && verdict 0
@@ -774,7 +815,8 @@ kb-read-gate)
 # delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
 # ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker, ~/.git-credentials,
 # ~/.config/git/credentials), the owner's keychains or the delegate inbox. Python starts for a run when $s; for a
-# delegate reader always (#550); for another $r reader when the payload names a KB path.
+# delegate reader always (#550); for another $r reader when the payload names a KB path; for a run also in a vault
+# that holds agents' notes (has_agent_notes), since a link or the cwd may lead to one the payload doesn't name.
 kb-read-gate-read)
     r=
     [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ] && [ "$SCOUT_READER" != autonomous ] && r=1
@@ -789,8 +831,9 @@ kb-read-gate-read)
     case "$p" in *[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
-    if [ -z "$s" ]; then
-        [ -n "$r" ] || verdict 0
+    if [ -z "$s" ] && [ -z "$r" ]; then
+        agent_notes_here || verdict 0
+    elif [ -z "$s" ]; then
         case "$SCOUT_READER" in
         [Dd][Ee][Ll][Ee][Gg][Aa][Tt][Ee]:*) ;;
         *) case "$p" in *knowledge-base* | *knowledge_base* | *action-items/context*) ;; *) verdict 0 ;; esac ;;

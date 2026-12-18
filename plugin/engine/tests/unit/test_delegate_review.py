@@ -80,7 +80,8 @@ def test_an_agents_text_not_promoted_is_seen_by_no_delegate_nor_elsewhere(rel: s
     assert label.delegate_source
     for reader in (f"delegate:{D}", f"delegate:{OTHER}", "elsewhere"):
         assert not visible_to(label, reader, POLICY), reader
-    assert visible_to(label, "owner", POLICY) and visible_to(label, "autonomous", POLICY)
+    assert visible_to(label, "owner", POLICY)
+    assert visible_to(label, "autonomous", POLICY) == (not label.unaccepted)
 
 
 def test_a_promoted_note_follows_the_normal_rules_and_its_scope() -> None:

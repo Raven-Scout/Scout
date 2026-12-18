@@ -50,6 +50,10 @@ symbolic link in the folder it runs from (``cat kk/top.md`` with ``kk -> knowled
 Python, which resolves links; the old command let it through. The world here has no link in any folder a case runs
 from, so the corpus decides as before; ``test_a_command_naming_a_link_in_its_folder_now_reaches_python`` adds one
 and pins the widening, and ``test_kb_read_gate_clobber_negation_links.py`` holds the spellings.
+
+A fourth: in a vault with a ``knowledge-base/from-agents/`` folder every Read of a run reaches Python
+(``has_agent_notes``), which refuses a note there the owner hasn't accepted. The world here has no such folder, so
+the corpus decides as before; ``test_unaccepted_notes.py`` holds that one.
 """
 
 from __future__ import annotations
@@ -132,6 +136,9 @@ _W = r"(^|[^A-Za-z0-9_.-]|\\[nt])"
 CASE_RULES = (
     _W + r"(xargs|parallel)([^A-Za-z0-9_.-]|$)",
     r"(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items",
+    r"scout-cache[^;&|]*(relate|[*?[])",  # the note graph snapshots: the owner's holds notes a run may not read
+    r"(^|[^a-z])relate/",
+    r"(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)",
     _W + r"(cd|chdir|pushd|popd)( |\\[nt])+[-+]",  # the directory stack and $OLDPWD: `cd -`, `pushd +1`
     _W + r"scoutctl kb .*(xargs|while |mapfile|readarray)",
     r"(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb ",

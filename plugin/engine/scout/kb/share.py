@@ -66,6 +66,7 @@ from scout.kb.privacy import (
     policy_from_overlay,
     read_head,
     scope_admits,
+    visible_to,
 )
 from scout.kb.share_stops import VAULT_NOTE, ClearPlan, StopOutcome
 from scout.plural import agree, count, noun
@@ -906,8 +907,9 @@ class ShareRow:
         }
 
 
-def list_shares(vault: Path, policy: Policy | None = None) -> tuple[bool, list[ShareRow]]:
-    """``(sharing on, rows)``: each ``federation_defaults`` entry and each self-sharing note, with its notes."""
+def list_shares(vault: Path, policy: Policy | None = None, *, reader: str = "owner") -> tuple[bool, list[ShareRow]]:
+    """``(sharing on, rows)``: each ``federation_defaults`` entry and each self-sharing note, with the notes of it
+    ``reader`` may see."""
     from scout.repo_sync import sync_scope
 
     vault = vault.resolve()
@@ -924,6 +926,8 @@ def list_shares(vault: Path, policy: Policy | None = None) -> tuple[bool, list[S
         if not rel.lower().endswith(".md"):
             continue
         label = labels[rel]
+        if not visible_to(label, reader, policy):
+            continue
         default = first_default(policy, rel)
         row = by_glob.get(default.glob) if default is not None else None
         if reach.outside_sync_only(rel):
