@@ -42,6 +42,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 from __future__ import annotations
 
 import fnmatch
+import functools
 import itertools
 import os
 import posixpath
@@ -458,15 +459,20 @@ _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=",
 _SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)(?:[ \t]|\\\n)*")  # its tag: _heredoc_tag
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 _DETACH = {
     "nohup", "setsid", "disown", "launchctl", "osascript", "open", "tmux", "screen", "script", "at", "batch",
     "daemonize", "start-stop-daemon", "systemd-run", "ssh", "mosh",
 }  # fmt: skip
 # The words that run the next one as written (scout.kb.shell_prefixes.MODIFIERS: zsh's `noglob`, `nocorrect`,
-# `-`, `builtin`, and sudo, nice, time, xargs). env, nohup and the shells are judged here on their own.
-_PREFIX = set(shell_prefixes.MODIFIERS)
+# `-`, `builtin`, and sudo, nice, time, xargs; their Homebrew `g` names; busybox and toybox before an applet).
+# env, nohup and the shells are judged here on their own.
+_PREFIX = (
+    set(shell_prefixes.MODIFIERS)
+    | {gnu for gnu, name in shell_prefixes.GNU.items() if name in shell_prefixes.MODIFIERS}  # gnice, gxargs, gtime
+    | shell_prefixes.MULTICALL  # `busybox sh -c …` runs sh
+)
 _SHELLS = set(shell_prefixes.SHELLS)
 _KEYWORDS = {"{", "!", "if", "then", "elif", "else", "do", "while", "until"}
 # An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one. The operators are
@@ -777,8 +783,8 @@ _IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
 # GNU coreutils as Homebrew names them (gcp, gmv, grm, gsed…): judged as the program they are. A copy or extract
 # program's own spellings are scout.kb.other_reads.COPY_PROGRAMS' rows.
 _GNU_NAMES = {
-    f"g{name}": name
-    for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed", "env", "nice", "nohup", "xargs", "time", "find")
+    **{f"g{name}": name for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed", "find")},
+    **shell_prefixes.GNU,  # genv, gnice, gnohup, gtimeout, gstdbuf, gxargs, gtime: the one shared table
 }
 _SED_IN_PLACE = re.compile(r"^(?:--in-place|-[A-Za-z]*i)")
 
@@ -1409,7 +1415,18 @@ def _one_name_output(body: str) -> str | None:
     return ANY_NAME if iso and not formats else None
 
 
-_HEREDOC_AT = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+_TAG_PART = re.compile(r"""'([^']*)'|"([^"\\$`]*)"|\\([^\n])|(\$(?!['"({])|[^\s;&|<>()'"\\$`])""")
+
+
+def _heredoc_tag(s: str, i: int) -> tuple[int, str, bool] | None:
+    """The word at ``i`` that names where a here-document ends: the index after it, the word without its quotes and
+    whether it had none (the body expands). None where it can't be read: there is none, or it is built."""
+    word, plain, at = "", True, i
+    while m := _TAG_PART.match(s, at):
+        word += m[m.lastindex or 0]
+        plain = plain and m.lastindex == 4
+        at = m.end()
+    return None if at == i or s[at : at + 1] in tuple("'\"\\$`(") else (at, word, plain)
 
 
 def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple[int, int]]:
@@ -1422,22 +1439,51 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
     Shells disagree on ``$$'``: bash reads the process id and then a plain single quote, zsh and sh read
     a ``$`` and then ``$'…'``. ``even_dollars_escape`` picks the second reading for an even run of ``$``.
     """
+    return list(_quote_scan(text, even_dollars_escape, _STATE["bash"])[0])
+
+
+@functools.lru_cache(maxsize=256)
+def _quote_scan(text: str, even_dollars_escape: bool, bash: bool) -> tuple[list[tuple[int, int]], list[int]]:
+    """:func:`_quoted_spans`, and where each comment starts: a ``#`` that starts a word outside quotes, except in a
+    ``${…}`` or ``((…))``, where it is text (``${x/ #a/b}``, ``$(( #c ))``). Callers must not change the lists.
+    ``bash``: as bash 3.2 reads it (:func:`_bash_close`), whose ``$(…)`` starts a comment only after a blank."""
+    close = _bash_close if bash else _zsh_close
     spans: list[tuple[int, int]] = []
+    comments: list[int] = []
     i, n = 0, len(text)
     dollars = 0  # how many unescaped "$" come directly before text[i]
+    text_until = 0  # the end of the `${…}` or `((…))` text[i] is in
+    failed = 0  # the `((` that were no arithmetic
+    first = inside = 0  # bash's `$(…)` text[i] is in: its first index and its end
     while i < n:
         c = text[i]
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+        if bash and i >= inside and text.startswith(("$(", "<(", ">("), i):
+            first, inside = i + 2, _bash_close(text, i + 2, ")")[0]
+        if i < inside:
+            if c == "#" and (i == first or text[i - 1] in " \t\n"):
+                if i == first or not _escaped(text, i - 1):  # else its own command reads no comment there
+                    comments.append(i)
+                i, dollars = _line_end(text, i), 0
+                continue
+        elif c == "#" and i >= text_until and _comment_may_start(text, i, " \t\n;&|("):
+            comments.append(i)
             end = text.find("\n", i)
             i, dollars = (n if end < 0 else end), 0
             continue
+        if i >= text_until and c == "{" and dollars:
+            end = close(text, i + 1, "}")[0]
+            text_until = end if end < n else text_until  # one never closed hides no comment
+        elif i >= text_until and text.startswith("((", i) and failed < _MAX_NO_ARITHMETIC:
+            arithmetic = _bash_arithmetic(text, i) if bash else _zsh_arithmetic(text, i)
+            text_until = arithmetic[0] if arithmetic else text_until
+            failed += arithmetic is None
         if c not in "'\"":
             dollars = dollars + 1 if c == "$" else 0
             i += 2 if c == "\\" else 1
             continue
-        escapes = c == '"' or dollars % 2 == 1 or (dollars > 0 and even_dollars_escape)
+        escapes = dollars % 2 == 1 or (dollars > 0 and even_dollars_escape)
         dollars = 0
-        j = i + 1
+        j = close(text, i + 1, '"')[0] if c == '"' else i + 1  # `"${a:-"it's"}"` is one string
         while j < n and text[j] != c:
             j += 2 if escapes and text[j] == "\\" else 1
         if j < n:
@@ -1445,7 +1491,7 @@ def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple
             i = j + 1
         else:
             i += 1
-    return spans
+    return spans, comments
 
 
 def _mask_quoted(text: str, *, even_dollars_escape: bool = False) -> str:
@@ -1472,11 +1518,12 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
     disagree on ``$$'`` (see :func:`_quoted_spans`), so it is read both ways and a body is cut only where
     both readings find the same one: otherwise its lines stay in the text, still scanned as commands.
     """
-    docs = _heredocs(command, even_dollars_escape=False)
+    late: list[tuple[int, int]] = []
+    docs = _heredocs(command, even_dollars_escape=False, late=late)
     if "$" in command and "'" in command:
         agreed = set(_heredocs(command, even_dollars_escape=True))
         docs = [doc if doc in agreed else (doc[0], doc[1], doc[2], -1, -1, -1) for doc in docs]
-    edits: list[tuple[int, int, str]] = []
+    edits = [(at, end, "") for at, end in late]
     bodies: list[tuple[str, bool]] = []
     for number, (at, end, expands, body, body_end, after) in enumerate(docs):
         edits.append((at, end, f"<<__scout_hd_{start + number}__"))
@@ -1488,14 +1535,18 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
             edits.append((body, after, ""))
     text, kept = "", 0
     for at, end, put in sorted(edits):
+        if at < kept:  # in what a `$(…)` takes in
+            kept = max(kept, end)
+            continue
         text += command[kept:at] + put
-        if not put and command[end - 1] != "\n" and text.endswith("\n"):
+        cut_off = _STATE["bash"] and end < len(command)  # by its `$(…)`'s end: a comment on its operator's line is over
+        if not put and command[end - 1] != "\n" and text.endswith("\n") and not cut_off:
             text = text[:-1]  # the last line was the delimiter: its operator's line ends the text
         kept = end
     return text + command[kept:], bodies
 
 
-def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
+def _heredocs(command: str, *, even_dollars_escape: bool, late: list[tuple[int, int]] | None = None) -> list[_HereDoc]:
     """The here-documents of ``command``, in the order of their operators.
 
     A ``<<`` in a comment or inside a quoted string (one that runs over several lines too) opens nothing. A
@@ -1503,25 +1554,52 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
     here-document inside ``$(…)`` or backticks is one all the same, but its body has to start inside them:
     when they close on the operator's own line the lines below are commands. Read a line at a time,
     `true # <<EOF` hid the commands below it as a body.
+
+    ``late`` (as bash 3.2 reads it) gets what each ``$(…)`` takes in past the ``)`` that ends it once its bodies are
+    cut out: bash counts a body's quotes and parentheses when it looks for the end, then runs none of that.
     """
     ops: list[tuple[int, int, bool]] = []
     cuts: dict[int, tuple[int, int, int]] = {}
+    failed = 0  # the `((` that were no arithmetic
+
+    def arithmetic_end(i: int) -> int:
+        nonlocal failed
+        found = _arithmetic(command, i) if failed < _MAX_NO_ARITHMETIC else None
+        failed += found is None
+        return -1 if found is None else found[0]
 
     def take_bodies(i: int, end: int, pending: _Pending) -> int:
         """At the line end ``command[i]``: find the pending bodies below it; where to read on."""
         j = i + 1
         for number, word, strip_tabs in pending:
             body = _heredoc_body(command, j, end, word, strip_tabs)
+            if body is None and _STATE["bash"] and end < len(command):
+                body = end, end  # bash 3.2 ended its `$(…)` inside it: what there is of it is its body
             if body is not None:  # else unterminated: the rest stays in the text, still scanned as commands
                 cuts[number] = (j, *body)
                 j = body[1]
         pending.clear()
         return j
 
-    def scan(i: int, end: int, kind: str, pending: _Pending) -> int:
-        """Read ``command[i:end]`` as commands (``kind`` "" or ")") or as a double-quoted string (``kind`` '"');
-        the index after what closes it, else ``end``. A ``$(…)`` or backtick body gets a ``pending`` of its
-        own: a here-document still open when it ends has no body."""
+    def take_late(start: int, end: int, late: list[tuple[int, int]]) -> None:
+        """Add to ``late`` for the ``$(…)`` whose text is ``command[start:end]``."""
+        gone = [(a, after) for a, _stop, after in cuts.values() if a >= start] + [x for x in late if x[0] >= start]
+        text, pieces, at = "", [(0, start)], start  # what is left, and where each piece of it comes from
+        for a, after in sorted([*gone, (end, end)]):
+            if a > at:
+                pieces.append((len(text), at))
+                text += command[at:a]
+            at = max(at, after)
+        close = _bash_close(text + ")", 0, ")")[0]
+        if close < len(text):
+            put, came = next(piece for piece in reversed(pieces) if piece[0] <= close)
+            late.append((came + close - put, end))
+        elif close > len(text):
+            _STATE["capped"] = True  # bash ended it in what is a string or a group once its bodies are cut out
+
+    def scan(i: int, end: int, quoted: bool, pending: _Pending) -> None:
+        """Read ``command[i:end]`` as commands, or as what double quotes or a ``${…}`` hold (``quoted``). A ``$(…)``
+        or backtick body gets a ``pending`` of its own: a here-document still open when it ends has no body."""
         dollars = 0  # how many unescaped "$" come directly before command[i]
         last = ""  # the plain character directly before command[i], if there is one
         while i < end:
@@ -1532,14 +1610,17 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
                 i += 2
             elif c == "`":
                 close = min(_close(command, i + 1, "`"), end)
-                scan(i + 1, close, "", [])
+                scan(i + 1, close, False, [])
                 i = close + 1
-            elif kind == '"':
-                if c == '"':
-                    return i + 1
-                i = scan(i + 2, end, ")", []) if command.startswith("$(", i) else i + 1
-            elif c == kind:
-                return i + 1
+            elif quoted:
+                if command.startswith("$(", i):
+                    close = _close(command, i + 2, ')"')
+                    if _STATE["bash"] and end < min(close, len(command)):
+                        _STATE["capped"] = True  # a comment takes the string's end in: bash runs the lines below
+                    close = min(close, end)
+                    scan_commands(i + 2, close, close < end)
+                    i = close
+                i += 1
             elif c == "\n" and pending:
                 i = take_bodies(i, end, pending)
             elif c == "'":
@@ -1551,28 +1632,71 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
             elif c == '"':
                 close = _close(command, i + 1, '"')
                 if close < end:
-                    scan(i + 1, close, '"', pending)
+                    scan(i + 1, close, True, pending)
                     i = close + 1
                 else:
                     i += 1  # never closed: no string
-            elif c == "(":
-                # A subshell's here-documents take their bodies below its line, like any command's.
-                i = scan(i + 1, end, ")", [] if previous and previous in "$<>" else pending)
-            elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            elif command.startswith("((", i) and (close := arithmetic_end(i)) >= 0:
+                scan(i + 2, min(close, end), True, [])  # `<<` in it is a shift
+                i = min(close + 2, end)
+            elif c == "[" and previous == "$" and (close := _close_at(command, i + 1, "]")[0]) < end:
+                scan(i + 1, close, True, [])  # `$[…]`: arithmetic too
+                i = close + 1
+            elif (c == "(" and previous and previous in "$<>") or (c == "{" and previous == "$"):
+                # A subshell's here-documents take their bodies below its line, like any command's: it is read on.
+                close = min(_close(command, i + 1, ")" if c == "(" else "}"), end)
+                if c == "{":
+                    scan(i + 1, close, True, [])
+                else:
+                    scan_commands(i + 1, close, close < end)
+                i = close + 1
+            elif c == "#" and _comment_may_start(command, i, " \t\n;&|("):
                 j = command.find("\n", i, end)
                 i = end if j < 0 else j
-            elif c == "<" and (m := _HEREDOC.match(command, i)) and m.end() <= end:
-                pending.append((len(ops), m[2] or m[3] or m[4], bool(m[1])))
-                ops.append((i, m.end(), m[4] is not None and "\\" + m[4] not in m[0]))
-                i = m.end()
+            elif c == "<" and (m := _HEREDOC.match(command, i)):
+                tag = _heredoc_tag(command[:end], m.end())
+                if tag is None:
+                    _STATE["capped"] = True  # no telling which lines are its body
+                    i = m.end()
+                    continue
+                pending.append((len(ops), tag[1], bool(m[1])))
+                ops.append((i, tag[0], tag[2]))
+                i = tag[0]
             else:
                 dollars = before + 1 if c == "$" else 0
                 last = c
                 i += 1
-        return end
 
-    scan(0, len(command), "", [])
+    def scan_commands(start: int, end: int, closed: bool) -> None:
+        known = len(cuts)
+        scan(start, end, False, [])
+        if late is not None and closed and _STATE["bash"] and len(cuts) > known:
+            take_late(start, end, late)
+
+    scan(0, len(command), False, [])
     return [(*op, *cuts.get(number, (-1, -1, -1))) for number, op in enumerate(ops)]
+
+
+def _joined(command: str) -> str:
+    """:func:`scout.kb.raw_read.join_continuations`, with the body of a here-document whose tag is quoted left as
+    written: a backslash is text there, so a last line that ends in one does not take the tag's line with it. Bash 3.2
+    does join such lines in a ``$(…)``, so its reading joins them, and is asked for where there are any."""
+    from scout.kb import raw_read
+
+    plain = raw_read.join_continuations(command)
+    if _STATE["bash"] or "\\\n" not in command:
+        return plain
+    kept = command
+    for _start, _end, expands, body, _stop, after in reversed(_heredocs(command, even_dollars_escape=False)):
+        if not expands and body >= 0:
+            kept = kept[:body] + kept[body:after].replace("\\\n", "\\\0\n") + kept[after:]
+    if kept != command and "\0" not in command:
+        joined = raw_read.join_continuations(kept)
+        bodies = [(d[3], d[5]) for d in _heredocs(joined, even_dollars_escape=False) if not d[2]]
+        if all(any(a <= m.start() < b for a, b in bodies) for m in re.finditer("\0", joined)):
+            _STATE["differs"] = True
+            return joined.replace("\0", "")
+    return plain  # joined, it may be no here-document after all
 
 
 def _heredoc_body(s: str, i: int, end: int, word: str, strip_tabs: bool) -> tuple[int, int] | None:
@@ -1590,56 +1714,419 @@ def _heredoc_body(s: str, i: int, end: int, word: str, strip_tabs: bool) -> tupl
 
 
 def _close(s: str, i: int, kind: str) -> int:
-    """The index of what closes a ``kind`` (``)``, a backtick or ``"``) opened just before ``i``, else ``len(s)``.
+    """The index of what closes a ``kind`` (``)``, a backtick, ``"`` or ``}``) opened just before ``i``, else
+    ``len(s)``: see :func:`_close_at`. A form it can't place fails the command closed, a read and a write alike."""
+    end, odd = _close_at(s, i, kind)
+    if odd:
+        _STATE["capped"] = True
+        if end == len(s) and s.count("((", i) >= _MAX_NO_ARITHMETIC:
+            _STATE["unclosed"] = True
+    return end
 
-    Quotes, nested substitutions, comments and here-documents inside it are skipped the way the shell does.
-    A backtick substitution is the exception: nothing inside it hides the backtick that ends it.
-    """
+
+# How far bash 3.2's ends may be looked for in one command, in characters: each `$(` is scanned to its own end.
+_MAX_BASH_SCAN = 2_000_000
+
+
+def _close_at(s: str, i: int, kind: str) -> tuple[int, bool]:
+    """Where what opened just before ``i`` closes in the shell whose reading is being judged (``_STATE["bash"]``:
+    bash 3.2's, else zsh's), else ``len(s)``, and whether that can't be told. Where the two shells end it at
+    different places the command is judged by both (``_STATE["differs"]``: :func:`run_escape`,
+    :func:`_run_escape`)."""
+    zsh = _zsh_close(s, i, kind)
+    if zsh[1] and not _STATE["bash"]:
+        return zsh  # refused, whatever bash makes of it
+    bash = _bash_close(s, i, kind)
+    if _STATE["bash_scan"] > _MAX_BASH_SCAN or (_STATE["bash"] and _COMMENT_GOES_ON.search(s, i, bash[0])):
+        return bash[0], True
+    _STATE["differs"] = _STATE["differs"] or bash[0] != zsh[0]
+    return bash if _STATE["bash"] else zsh
+
+
+# A comment in a substitution whose line ends in a backslash: bash 3.2 drops the line break before it reads the
+# comment, which then takes the next line in (a here-document's operator too). Refused in either reading.
+_COMMENT_GOES_ON = re.compile(r"(?:(?<=[\s;&|()])|^)#[^\n]*\\\n")
+_BASH_KINDS = {")": "()", ')"': "()", "((": "()", "}": "{}", '}"': "{}", "]": "[]", '"': '""', "`": "``"}
+
+
+@functools.lru_cache(maxsize=4096)
+def _bash_close(s: str, i: int, kind: str) -> tuple[int, bool]:
+    """:func:`_close_at` as bash 3.2 (macOS's /bin/bash) reads it, which is always sure."""
+    pair = _BASH_KINDS[kind]
+    end = min(_bash_end(s, i, pair[0], pair[1], comments=kind[0] == ")", quoted=kind == '}"'), len(s))
+    _STATE["bash_scan"] += end - i
+    return end, False
+
+
+def _bash_end(
+    s: str, i: int, opening: str, closing: str, *, comments: bool = False, quoted: bool = False, escapes: bool = False
+) -> int:
+    """bash 3.2's own scan for the ``closing`` character (its parser's ``parse_matched_pair``): it counts ``opening``
+    and ``closing``, skips quoted strings, and knows no ``case``, here-document or ``${…}`` inside a ``$(…)``.
+
+    ``comments``: a ``#`` after a blank, escaped or not, or first of all, starts one (only in an unquoted ``$(…)``).
+    ``quoted``: double quotes are around it. ``escapes``: a ``$'…'``. The index after ``s`` or beyond: never closed.
+    tests/unit/test_bash_end.py checks it against the real shell."""
+    n, first, count = len(s), i, 1
+    pair = opening != closing
+    before = ""  # the last character bash kept: an escaped line break is dropped
+    dollar = escaped = comment = False
+    while i < n:
+        c = s[i]
+        if c == "\\" and not escaped and s.startswith("\n", i + 1) and (opening != "'" or escapes):
+            first += 2 * (i == first)
+            i += 2
+            continue
+        i += 1
+        if comments and c == "#" and (i - 1 == first or before in " \t\n"):
+            comment = True
+        if comment or escaped:
+            comment, escaped, before = comment and c != "\n", False, c
+            continue
+        if c == closing:
+            count -= 1
+            if not count:
+                return i - 1
+        elif pair and c == opening and (c != "{" or dollar):
+            count += 1
+        before = c
+        if opening == "'":
+            escaped = escapes and c == "\\"
+            continue
+        escaped = c == "\\"
+        inner = quoted or opening == '"'
+        if (pair and c in "'\"`") or (opening == '"' and c == "`"):
+            i = _bash_end(s, i, c, c, quoted=inner, escapes=dollar and c == "'") + 1
+        elif not pair and opening != "`" and dollar and c in "({[":
+            i = _bash_end(s, i, c, ")}]"["({[".index(c)], quoted=inner and c != "(") + 1
+        dollar = c == "$"
+    return i
+
+
+@functools.lru_cache(maxsize=4096)
+def _zsh_close(s: str, i: int, kind: str) -> tuple[int, bool]:
+    """:func:`_close_at` as zsh reads it.
+
+    ``kind``: ``)`` for commands (``$(…)``, ``<(…)``), ``(`` for a group of words (an array, a glob), ``((`` and
+    ``]`` for arithmetic, ``}`` for a ``${…}``, ``)"`` and ``}"`` for one inside double quotes, ``"`` and a backtick.
+    Quotes, nested substitutions, comments, here-documents and a ``case``'s patterns are skipped the way zsh does. A
+    backtick substitution is the exception: nothing inside it hides the backtick that ends it."""
     n = len(s)
     if kind == "`":  # the shell ends it at the next backtick with no backslash before it, inside quotes or not
         while i < n and s[i] != "`":
             i += 2 if s[i] == "\\" else 1
-        return min(i, n)
-    pending: list[tuple[str, bool]] = []
+        return min(i, n), False
+    if kind[0] == ")":
+        arithmetic = _zsh_arithmetic(s, i - 1) if s.startswith("((", i - 1) else None
+        if arithmetic:  # `$((…))`, which the shell tries first
+            return arithmetic[0] + 1, arithmetic[1]
+        return _close_commands(s, i)
+    closing = ")" if kind[0] == "(" else kind[0]
+    opening = {"(": "(", "((": "(", "}": "{", "]": "["}.get(kind)  # plain ones nest, but not inside double quotes
+    quoted = kind in ('"', '}"', "((", "]")  # a `'` is text there
+    depth, odd = 0, False
     while i < n:
         c = s[i]
-        if c == "\\":
+        if c == closing and not depth:
+            return i, odd
+        inner = _opens(s, i, quoted)
+        if inner is not None:
+            end, inner_odd = _zsh_close(s, *inner)
+            odd = odd or inner_odd
+            i = end + 1
+        elif c == "\\":
             i += 2
-            continue
-        if kind == '"':
-            if c == '"':
-                return i
-            if s.startswith("$(", i):
-                i = _close(s, i + 2, ")") + 1
-            elif c == "`":
-                i = _close(s, i + 1, "`") + 1
-            else:
-                i += 1
-            continue
-        if c == kind:
-            return i
-        if c == "'":
-            j = s.find("'", i + 1)
-            i = n if j < 0 else j + 1
-        elif c == '"':
-            i = _close(s, i + 1, '"') + 1
-        elif c == "`":
-            i = _close(s, i + 1, "`") + 1
-        elif c == "(":
-            i = _close(s, i + 1, ")") + 1
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|("):
-            j = s.find("\n", i)
-            i = n if j < 0 else j
-        elif s.startswith("<<", i) and not s.startswith("<<<", i) and (m := _HEREDOC_AT.match(s, i)):
-            if not _HD_MARK.fullmatch(m[4] or ""):  # a marker's body is cut out already: no lines to skip
-                pending.append((m[2] or m[3] or m[4], bool(m[1])))
-            i = m.end()
-        elif c == "\n" and pending:
-            i = _skip_bodies(s, i + 1, pending)
-            pending = []
+        elif c == "'" and not quoted:
+            i = _after_single(s, i)
+        elif c == "#" and kind == "(" and (_comment_may_start(s, i, " \t\n") or s.endswith("=(", 0, i)):
+            i = _line_end(s, i)  # a comment; `(#i)x` is a glob flag
         else:
+            depth += (c == opening) - (c == closing)
             i += 1
-    return n
+    return n, odd or kind[0] == "}"
+
+
+# How many `((` that turn out to be no arithmetic one text may hold: each is looked for to the end of the text.
+_MAX_NO_ARITHMETIC = 64
+
+
+def _arithmetic(s: str, i: int) -> tuple[int, bool] | None:
+    """Where the ``))`` of the ``((…))`` at ``i`` starts, and whether that can't be told; None when it is no
+    arithmetic. In the reading being judged, as :func:`_close_at`."""
+    zsh, bash = _zsh_arithmetic(s, i), _bash_arithmetic(s, i)
+    _STATE["differs"] = _STATE["differs"] or (zsh and zsh[0]) != (bash and bash[0])
+    return bash if _STATE["bash"] else zsh
+
+
+def _bash_arithmetic(s: str, i: int) -> tuple[int, bool] | None:
+    end = _bash_close(s, i + 2, "((")[0] if s.find("))", i + 2) >= 0 else len(s)
+    return (end, False) if s.startswith("))", end) else None
+
+
+@functools.lru_cache(maxsize=4096)
+def _zsh_arithmetic(s: str, i: int) -> tuple[int, bool] | None:
+    """:func:`_arithmetic` as zsh reads it. A quote is text there, and a ``[`` needs its ``]``: where that fails it
+    reads commands (``$((echo "(" …); …)``), so with a quote, a backslash or a bracket inside both readings must end
+    alike."""
+    if s.find("))", i + 2) < 0:
+        return None  # never closed, and a search of each `(` in a long run of them would be slow
+    end, odd = _zsh_close(s, i + 2, "((")
+    if not s.startswith("))", end):
+        return None
+    if not odd and any(c in "'\"\\[]" for c in s[i + 2 : end]):
+        other, odd = _close_commands(s, i + 1)
+        odd = odd or other != end + 1
+    return end, odd
+
+
+def _opens(s: str, i: int, quoted: bool) -> tuple[int, str] | None:
+    """What opens at ``i`` inside words, quoted or not: its first index and :func:`_close_at`'s kind, else None."""
+    if s.startswith("$(", i):
+        return i + 2, ')"' if quoted else ")"
+    if s.startswith("${", i):
+        return i + 2, '}"' if quoted else "}"
+    return (i + 1, s[i]) if s[i] in '"`' else None
+
+
+def _after_single(s: str, i: int) -> int:
+    """The index after the single-quoted string at ``i``; ``$'…'`` takes escapes (``$$'…'`` too, as zsh reads it)."""
+    escapes = _dollar_run(s, i) > 0
+    j = i + 1
+    while j < len(s) and s[j] != "'":
+        j += 2 if escapes and s[j] == "\\" else 1
+    return j + 1
+
+
+def _dollar_run(s: str, i: int) -> int:
+    """How many unescaped ``$`` come directly before ``s[i]``."""
+    j = i
+    while j > 0 and s[j - 1] == "$":
+        j -= 1
+    return max(i - j - _escaped(s, j), 0)  # after an odd number of backslashes the first `$` is a character
+
+
+def _comment_may_start(s: str, i: int, after: str) -> bool:
+    """Whether ``s[i]`` starts a word: nothing, or one of ``after``, comes before it. An escaped blank is part of the
+    word (``a\\ #b``), and an escaped line break is no character at all."""
+    while i > 1 and s[i - 1] == "\n" and _escaped(s, i - 1):
+        i -= 2
+    return i == 0 or (s[i - 1] in after and not _escaped(s, i - 1))
+
+
+def _line_end(s: str, i: int) -> int:
+    end = s.find("\n", i)
+    return len(s) if end < 0 else end
+
+
+@dataclass
+class _Case:
+    """An open ``case``, for :class:`_Places`."""
+
+    # "word": what it matches comes next; then "in"; "start": a pattern list or the closing word comes next;
+    # "list": inside a pattern list; "body": a branch's commands.
+    part: str = "word"
+    braces: bool = False  # zsh's `case x { … }`
+    groups: int = 0  # the brace groups open in its branch
+
+
+class _Places:
+    """Where the next word of a command text stands, as zsh's lexer tells: whether it may be a reserved word, and
+    which part of which ``case`` it is in, so :func:`_close_commands` knows a pattern's ``)`` from a closing one."""
+
+    def __init__(self) -> None:
+        self.command = True  # a command word comes next, where `case` and `esac` are reserved words
+        self.sure = True  # nothing since the last separator but keywords: no assignment, redirect or `(…)`
+        self.target = False  # a redirect's file comes next
+        self.argument = 0  # the words since a `case` that stands as an argument (`echo case x in`), itself included
+        self.naming = False  # after `function`: names, until its `{` or `()`
+        self.closed = False  # the last word was a `}`, so `always` may follow
+        self.cases: list[_Case] = []
+        self.odd = False  # a form whose end can't be placed
+
+    @property
+    def part(self) -> str:
+        return self.cases[-1].part if self.cases else "body"
+
+    def separator(self, *, line: bool = False) -> None:
+        """After ``;``, ``&``, ``|`` or a line break: a command starts, but not between a case's own words."""
+        if self.part == "body":
+            self.command, self.sure, self.target, self.naming, self.closed = True, True, False, False, False
+            if not (line and self.argument == 2):  # a `case x` may have its `in` on a later line
+                self.argument = 0
+
+    def unsure(self) -> None:
+        """After a ``(…)`` or a ``}``: zsh's short forms put a command right there (``for x (a b) case …``)."""
+        self.command, self.sure, self.naming = True, False, False
+
+    def word(self, word: str) -> None:
+        case = self.cases[-1] if self.cases else _Case("body")
+        if self.target:
+            self.target = False
+        elif case.part == "word":
+            case.part = "in"
+        elif case.part == "in":
+            case.part, case.braces = "start", word == "{"
+            self.odd = self.odd or word not in ("in", "{")
+        elif case.part == "start":
+            if word.rstrip("}") == "esac" or (word == "}" and case.braces):
+                self._close_case()
+            else:
+                case.part = "list"
+        elif case.part == "body":
+            # A brace form's own `}` can't be told from one glued to a word.
+            self.odd = self.odd or (case.braces and word not in ("{", "}") and any(c in word for c in "{}"))
+            self._command_word(word.lstrip("{") or "{", case)
+
+    def _close_case(self) -> None:
+        self.cases.pop()
+        self.command = False
+
+    def _command_word(self, word: str, case: _Case) -> None:
+        closed, self.closed = self.closed, word == "}"
+        if word == "}":  # zsh ends a group with it where a command could not start too (`{ true }`)
+            if case.braces and not case.groups:
+                self._close_case()
+            else:
+                case.groups -= 1
+                self.unsure()
+            return
+        if self.naming:
+            self.odd = self.odd or word == "case"
+            if word != "{":
+                return
+            self.command, self.sure, self.naming = True, True, False
+        if self.argument or (word == "case" and not self.command):
+            self.argument += 1
+            # `echo case x in x)`: an argument as far as this reader knows, but zsh has short forms it doesn't.
+            self.odd = self.odd or (self.argument == 3 and word in ("in", "{"))
+        if not self.command:
+            return
+        self.argument = 0
+        if word == "case":
+            self.odd = self.odd or not self.sure
+            self.cases.append(_Case())
+        elif word == "function":
+            self.command, self.naming = False, True
+        elif closed and word == "always":
+            self.sure = True
+        elif self.cases and word.rstrip("}") == "esac":
+            self._close_case()
+        elif word in _CASE_LEAD:
+            case.groups += word == "{"
+        elif _ASSIGN_ANY.match(word):
+            self.sure = False
+        else:
+            self.command = False
+
+
+_REDIRECT_RUN = re.compile(r"<<(?!<)|&?[<>]+[&|!]?")  # `<<!`: the `!` starts the tag
+_NO_PARAMETERS = re.compile(r"\([ \t]*\)")
+
+
+def _close_commands(s: str, i: int) -> tuple[int, bool]:
+    """:func:`_zsh_close` for commands: the ``)`` that is neither a ``case`` pattern's nor inside anything."""
+    n = len(s)
+    at = _Places()
+    outer: list[_Places] = []  # the commands around each open subshell
+    odd = False
+    failed = 0  # the `((` that were no arithmetic
+    start = -1  # where the word being read starts, or -1 between words
+    pending: list[tuple[str, bool]] = []
+
+    def past(opened: int, kind: str) -> int:
+        nonlocal odd
+        end, inner_odd = _zsh_close(s, opened, kind)
+        odd = odd or inner_odd
+        return end + 1
+
+    while i < n:
+        c = s[i]
+        if c in "<>" and s.startswith("(", i + 1):  # `<(…)`, `>(…)`: part of a word
+            start = i if start < 0 else start
+            i = past(i + 2, ")")
+            continue
+        redirect = _REDIRECT_RUN.match(s, i) if c in "<>&" else None
+        if start >= 0 and (redirect or c in " \t\n;&|)"):
+            if not (redirect and s[start:i].isdigit()):  # `2>f`: the 2 is no word
+                at.word(s[start:i])
+            start = -1
+        if redirect:
+            at.sure = at.sure and not at.command
+            heredoc = _HEREDOC.match(s, i) if redirect[0] == "<<" else None
+            tag = _heredoc_tag(s, heredoc.end()) if heredoc else None
+            if heredoc is None or tag is None:
+                odd = odd or heredoc is not None
+                at.target = True
+                i = redirect.end()
+                continue
+            if not _HD_MARK.fullmatch(tag[1]):  # a marker's body is cut out already: no lines to skip
+                pending.append((tag[1], bool(heredoc[1])))
+            i = tag[0]
+        elif c in " \t":
+            i += 1
+        elif start < 0 and s.startswith("\\\n", i):
+            i += 2
+        elif c == ")" and at.part in ("start", "list"):
+            at.cases[-1].part = "body"
+            at.separator()
+            i += 1
+        elif c == ")":
+            odd = odd or at.odd or bool(at.cases)
+            if not outer:
+                return i, odd
+            at = outer.pop()
+            at.unsure()
+            i += 1
+        elif c == ";" and at.cases and at.part == "body" and s[i + 1 : i + 2] in (";", "&", "|"):
+            at.cases[-1].part, at.cases[-1].groups = "start", 0
+            i += 2
+        elif c in "\n;&|":
+            at.separator(line=c == "\n")
+            i += 1
+            if c == "\n" and pending:
+                i = _skip_bodies(s, i, pending)
+                pending = []
+        elif c == "#" and start < 0:
+            i = _line_end(s, i)
+            odd = odd or s.endswith("\\", 0, i)  # see _COMMENT_GOES_ON
+        elif c == "(" and start < 0 and at.part == "start":
+            i = past(i + 1, "(")  # a pattern list in parentheses, unless more of it follows: `(a|b)*)`
+            at.cases[-1].part = "list" if s.startswith(")", i) else "body"
+            at.odd = at.odd or s[i : i + 1] not in ("", " ", "\t", "\n", ";", ")")
+            at.separator()
+        elif c == "(" and at.part == "body" and s[i - 1] != "=" and (m := _NO_PARAMETERS.match(s, i)):
+            start = -1  # `f() case …`, `f () …`, `() { … }`
+            at.separator()
+            i = m.end()
+        elif c == "(" and start < 0 and at.part == "body" and at.command:
+            arithmetic = _zsh_arithmetic(s, i) if s.startswith("((", i) else None
+            if arithmetic:
+                odd = odd or arithmetic[1]
+                at.unsure()
+                i = arithmetic[0] + 2
+            else:
+                failed += s.startswith("((", i)
+                if failed > _MAX_NO_ARITHMETIC:
+                    return n, True
+                outer.append(at)
+                at = _Places()
+                i += 1
+        elif c == "(" and start < 0 and at.part == "body":
+            i = past(i + 1, "(")
+            at.argument += at.argument > 0
+            at.unsure()
+        else:
+            start = i if start < 0 else start
+            inner = _opens(s, i, False)
+            if inner is not None:
+                i = past(*inner)
+            elif c == "(":
+                i = past(i + 1, ")" if s[start:i] == "=" else "(")  # `=(…)`; `a=(…)`, `x(a|b)`
+            elif c == "'":
+                i = _after_single(s, i)
+            else:
+                i += 2 if c == "\\" else 1
+    return n, True  # never closed: no telling what follows it
 
 
 def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
@@ -1653,6 +2140,9 @@ def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
     return i
 
 
+_PLAIN_BRACES = re.compile(r"""\$\{[^\s#;&|()<>'"`\\{}]*\}""")
+
+
 def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, int]]:
     """The outermost ``$( … )``, backtick, ``<( … )`` / ``>( … )`` and zsh's ``=( … )`` in ``s``: (start, end, body
     start, body end).
@@ -1662,6 +2152,12 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
     """
     spans: list[tuple[int, int, int, int]] = []
     n, i, in_dq = len(s), 0, False
+    text_until = failed = 0
+
+    def close(at: int, kind: str) -> int:
+        end = _close(s, at, kind)
+        return min(end, text_until) if _STATE["bash"] and at <= text_until else end
+
     while i < n:
         c = s[i]
         if c == "\\":
@@ -1682,31 +2178,92 @@ def _substitutions(s: str, *, quotes: bool = True) -> list[tuple[int, int, int, 
             in_dq = True
             i += 1
             continue
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()"):
+        elif c == "#" and i >= text_until and _comment_may_start(s, i, " \t\n;&|()"):
             j = s.find("\n", i)
             i = n if j < 0 else j
             continue
+        if quotes and i >= text_until and s.startswith("${", i):  # a `#` in it is text (_quote_scan)
+            end = _close_at(s, i + 2, '}"' if in_dq else "}")[0]
+            text_until = end if end < n else text_until
+            if _dollar_run(s, i) % 2 and not _PLAIN_BRACES.match(s, i):
+                _STATE["capped"] = True  # `$${x #}`: zsh reads a `${…}`, bash its `$$` and a `{`
+        elif quotes and i >= text_until and not in_dq and s.startswith("((", i):
+            arithmetic = _arithmetic(s, i) if failed < _MAX_NO_ARITHMETIC else None
+            failed += arithmetic is None
+            text_until = arithmetic[0] if arithmetic else text_until
+            if failed == _MAX_NO_ARITHMETIC:
+                _STATE["capped"] = _STATE["unclosed"] = True
+            elif arithmetic and arithmetic[1]:
+                _STATE["capped"] = True
         if s.startswith("$(", i):
-            end = _close(s, i + 2, ")")
+            end = close(i + 2, ')"' if in_dq else ")")
             spans.append((i, min(end + 1, n), i + 2, end))
             i = end + 1
         elif c == "`":
-            end = _close(s, i + 1, "`")
+            end = close(i + 1, "`")
             spans.append((i, min(end + 1, n), i + 1, end))
             i = end + 1
         elif quotes and not in_dq and c in "<>" and s.startswith("(", i + 1) and (i == 0 or s[i - 1] not in "<>"):
-            end = _close(s, i + 2, ")")
+            end = close(i + 2, ")")
             spans.append((i, min(end + 1, n), i + 2, end))
             i = end + 1
-        elif quotes and not in_dq and c == "=" and s.startswith("(", i + 1) and (i == 0 or s[i - 1] in " \t\n;&|(<"):
+        elif quotes and not in_dq and c == "=" and s.startswith("(", i + 1) and _equals_starts_word(s, i):
             # zsh's `=(…)` starting a word: a file holding the command's output (`sh =(printf …)`); `a=(…)` is
             # an array.
-            end = _close(s, i + 2, ")")
+            end = close(i + 2, ")")
             spans.append((i, min(end + 1, n), i + 2, end))
             i = end + 1
         else:
             i += 1
     return spans
+
+
+def _qualifier_runs_code(inner: str) -> bool:
+    """Whether ``inner``, a group glued to a word, may be zsh glob qualifiers that run code: any ``e`` or ``+``
+    (``e:cmd:`` with any delimiter, ``+fn``, the sort keys ``oe:…:`` and ``o+fn``), which the shell runs for each
+    name and the walk never sees, and any ``[…]`` holding more than digits, ``,`` and ``-`` (a subscript is
+    arithmetic: ``([v])`` or ``(om[v])`` with ``v='a[$(cmd)]'`` runs ``cmd``; review of #1036, round 18). The
+    digits are ASCII: zsh may read ``[٣]`` or ``[１]`` as a variable (round 19). Read by character, never by the
+    qualifier grammar (rounds 16 and 17): it also refuses a harmless ``(mh+1)`` or an odd group like
+    ``docs/(readme)``, which runs don't write. A group with a `|` is a glob group, not qualifiers, except
+    EXTENDED_GLOB's explicit ``(#q…)``, whose ``e`` may hold one (``(#qe:cmd|true:)``)."""
+    if "|" in inner and not inner.startswith("#q"):
+        return False
+    return "e" in inner or "+" in inner or re.search(r"\[(?![0-9,-]*\])", inner) is not None
+
+
+# A word shaped like an array's assignment (`a=(x y)`, `a+=(z)`, `a[k]=(…)`), up to its `=`; what comes before it
+# in its command (reserved words, other assignments, a declaration builtin and its options). ASCII names only:
+# zsh in the C locale reads `aé=(e:cmd:)` as a pattern and runs its qualifier (review of #1036, round 19).
+_ARRAY_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(`])([A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=)$", re.ASCII)
+_ASSIGNMENT_HEAD = re.compile(
+    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|coproc|nocorrect)\s+)*"
+    r"(?:(?:typeset|declare|local|export|readonly|integer|float)\s.*"
+    r"|(?:[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=\S*\s+)*)",
+    re.S | re.ASCII,
+)
+
+
+def _array_assignment(before: str) -> bool:
+    """Whether the `(` after ``before`` (masked text ending in `NAME=`) opens an array's list: the word is in
+    command position (after nothing, reserved words or other assignments) or an argument of a declaration that
+    zsh parses as a reserved word (`a=(x y)`, `declare -a a=(…)`, `options+=([k]=on)`): never after `builtin` or
+    `command` (which make it a plain command whose words are globbed), nor `private` (a module's builtin), nor
+    glued to a brace (`{a=(…),b}`, `}a=(…)`; review of #1036, round 17). Anywhere else `NAME=(…)` is a glob
+    pattern and the `(` its qualifier (`echo a=(+f)` runs `f` once a file `a=` exists; review of #1036, round 16)."""
+    m = _ARRAY_ASSIGNMENT.search(before)
+    if m is None:
+        return False
+    head = re.split(r"[;&|\n`({}]", before[: m.start(1)])[-1]
+    return _ASSIGNMENT_HEAD.fullmatch(head) is not None
+
+
+def _equals_starts_word(text: str, i: int) -> bool:
+    """Whether the ``=`` at ``text[i]``, before a ``(``, starts a word, so ``=(…)`` is zsh's process substitution
+    (`diff =(ls) =(ls)`, `cat <=(…)`). Anywhere else the `(` is a glob group or qualifier glued to a pattern that ends
+    in `=` (`docs/a.md~x=(P:--pre=bash:)` with EXTENDED_GLOB), and :func:`_zsh_groups` rewrites and marks it (review
+    of #1036, round 16). A backquote before it never counts: whether it opens or closes is the caller's to tell."""
+    return i == 0 or text[i - 1] in " \t\n;&|(<>"
 
 
 def _segments_with_ops(command: str) -> list[tuple[str, str]]:
@@ -1756,6 +2313,526 @@ def _tokens(segment: str) -> list[str]:
         return segment.split()
 
 
+def _foreign_assignment(words: list[str]) -> bool:
+    """Whether a word where a command's name or assignments go has a non-ASCII character before its first ``=``
+    (``é=1 rg …``, ``x=1 aé=x rg …``, ``command é=1 rg …``): zsh reads it as an assignment under UTF-8 (and bash
+    3.2 reads ``ê=1`` as one, its bytes Latin-1 letters), and as a program name in the C locale, so which word is
+    the program depends on the locale. The gate's readers take it as an unknown program and judge nothing after
+    it; the command fails closed instead (review of #1036, round 20)."""
+    head, value = True, False
+    for word in words:
+        if word in _COMMAND_START:
+            head, value = True, False
+            continue
+        if not head:
+            continue
+        if value:
+            value = False  # `exec -a NAME`'s name
+            continue
+        if word in _COMMAND_START_WORDS or word in ("exec", "-", "nocorrect", "coproc") or word.startswith("-"):
+            value = word == "-a"
+            continue
+        if _ASSIGN_WORD.match(word):
+            continue
+        name = word.partition("=")[0]
+        if name != word and not name.isascii():
+            return True
+        head = False
+    return False
+
+
+def _unplaced_program(words: list[str]) -> bool:
+    """Whether the gate's readers may take another word of a command for its program than the shell does (review of
+    #1036, rounds 21 and 22), at each place it names one (:func:`_command_word_indexes`): a word a glob group or
+    qualifier rewrote (zsh globs a command's name too: ``touch rgx; rgx(:s/x//) …`` runs rg, as
+    ``env x=(:s/x=/rg/) …`` does), also among a runner's options, where one that goes moves the program
+    (``nice -n gone(N) 5 rg …`` runs rg), or one with an `=` that env sets and no shell name starts
+    (``env a.b=1 =rg …``, ``env 'x y=1' r?g …``): each reader of env's words knows a shell's assignments only and
+    stops there. An ``env -S`` value's words come first among env's (``env -S 'a.b=1' rg …``). Such a command fails
+    closed."""
+    rewritten = _STATE["paren_words"] | _STATE["gone_words"]
+    for i in _command_word_indexes(words):
+        if words[i] in rewritten or re.fullmatch(r"~\w+", words[i]):
+            return True  # zsh's `~r` is the path in `r` (`r=/bin/rg; ~r …`); as a home folder it is no program
+        name = _runner_name(words[i])
+        past = _runner_end(words, i) if name in _RUNS_NEXT else None
+        if past is None:
+            continue
+        if any(word in rewritten for word in words[i : past[0]]):
+            return True
+        if name != "env":
+            continue
+        rest = words[past[0] :]
+        for flag, value in past[1]:
+            if flag in ("-S", "--split-string") and value:
+                if _unplaced_program(["env", *_tokens(value.replace("\\_", " ")), *rest]):
+                    return True
+        for word in rest:
+            assigns = _ASSIGN_ANY.match(word) is not None
+            if word in rewritten or (not assigns and "=" in word[1:]):
+                return True
+            if not assigns:
+                break
+    return False
+
+
+# The last letters of the options of a program that runs code whose value may be the next word (`sed -ne`, `awk -F`),
+# for those whose operands a run often globs. Any other's option may take one, but for a shell's and Python's
+# (:func:`_next_options`).
+_CODE_VALUES = {"sed": "efils", "awk": "fFveilE"}
+# What a rewritten word holds of a qualifier that may make it any text: a modifier (`(:s/x/-c/)`) or `(P:-c:)`.
+_REWRITES_TEXT = re.compile(r"[:P]")
+
+
+def _rewrites_text(word: str) -> bool:
+    """Whether ``word`` held a glob group whose qualifier may rewrite it (not only a parameter's flags)."""
+    return word in _STATE["group_words"] and _REWRITES_TEXT.search(word) is not None
+
+
+# Where a program's own options stand: whether its next word may be one, whether that word may be the value of the
+# option before it, and whether that value ends them (`python3 -c CODE`, `-m MODULE`: what follows is `sys.argv`).
+_OptionsState = tuple[bool, bool, bool]
+
+
+def _next_options(kind: str, word: str, state: _OptionsState) -> _OptionsState:
+    """The state after ``word``. An operand ends the options, and so do ``--``, Python's ``-c`` and ``-m`` and a
+    shell's ``-c CODE``; ``perl -e CODE``, ``ruby -e`` and ``node -e`` read more options after their code. A word that
+    may be a value or an option is read as both."""
+    options, after, last = state
+    if not options or (after and last):
+        return False, False, False
+    if len(word) < 2 or word[0] not in "-+":
+        return after, False, False
+    if word == "--":
+        return after, False, False
+    if word.startswith("--"):
+        return True, True, False
+    if kind == "shell":
+        return True, "o" in word or "O" in word, False  # `-o pipefail`; `-c`'s code is the first operand
+    if kind == "python":
+        valued = re.search(r"[cmWXQ]", word)
+        if valued is None:
+            return True, False, False
+        code, glued = valued[0] in "cm", valued.end() < len(word)
+        return not (code and glued), not glued, code and not glued
+    return True, kind not in _CODE_VALUES or word[-1] in _CODE_VALUES[kind], False
+
+
+# The options of a program that runs code that take no value and run none, as a variable may hold them.
+_PLAIN_OPTIONS = {
+    "python": re.compile(r"-[bBdEIOqsSuv]+"),
+    "perl": re.compile(r"-[anpwWtT]+"),
+    "ruby": re.compile(r"-[wWv]+"),
+    "sed": re.compile(r"-[nErsuz]+"),
+    "awk": re.compile(r"-F[,:;|]"),
+    "make": re.compile(r"-(?:[kBsnwqS]+|j\d+)"),
+}
+
+
+def _code_kind(name: str) -> str | None:
+    """Which program that runs code ``name`` is (``shell``, ``python``, ``sed``…), or None for any other."""
+    if name in _SHELLS:
+        return "shell"
+    if name.startswith("python"):
+        return "python"
+    kind = {"gsed": "sed", "gawk": "awk", "mawk": "awk", "nawk": "awk", "gmake": "make"}.get(name, name)
+    return kind if kind in ("sed", "awk", "make") or _INTERPRETER.match(name) else None
+
+
+def _plain_options_filled(words: list[str], literal: list[str]) -> list[tuple[list[str], list[str]]]:
+    """``words`` and their ``literal`` twins with each variable that holds only plain options of a program that runs
+    code put in, once for each value (``O=-u; python3 $O -c CODE`` is ``python3 -u -c CODE``), so the readers see
+    what follows as they would without it. Any other is left, and :func:`_built_option` judges it."""
+    for i in _command_word_indexes(words):
+        kind = _code_kind(_runner_name(words[i])) or ""
+        plain = _PLAIN_OPTIONS.get(kind)
+        if plain is None:
+            continue
+        state: _OptionsState = (True, False, False)
+        for j in range(i + 1, len(words)):
+            if re.fullmatch(r"\$(?:\{\w+\}|\w+)", literal[j]) and state[0]:
+                values = {tuple(parts) for parts in _filled_parts(literal[j])}
+                if any(values) and all(plain.fullmatch(part) for parts in values for part in parts):
+                    out: list[tuple[list[str], list[str]]] = []
+                    for parts in sorted(values):
+                        put = [*words[:j], *parts, *words[j + 1 :]], [*literal[:j], *parts, *literal[j + 1 :]]
+                        out += _plain_options_filled(*put)
+                        if len(out) > _MAX_OPTION_FILLS:
+                            return [(words, literal)]  # left as written, which fails closed
+                    return out
+            state = _next_options(kind, words[j], state)
+    return [(words, literal)]
+
+
+_MAX_OPTION_FILLS = 64
+
+
+def _may_go(word: str, literal: str) -> bool:
+    """Whether NULL_GLOB may take ``word`` away: a glob, or a variable the command sets to one. One that only a
+    ``for`` gives is a name by then, unless its list quotes it (``for E in 'gone*'``). One in double quotes
+    (``sed -n "/$E/p"``) stays, whatever it holds."""
+    if not _STATE["null_glob"] or word in _STATE["paren_words"]:
+        return False
+    if _globs(_EDITED.sub("$_", literal)) or word in _STATE["gone_words"]:  # or quoted, as in _without_flags
+        return True
+    if word in _STATE["quoted_words"]:
+        return False
+    names = re.findall(r"\$\{?[~=^]*(\w+)", literal)
+    if any(re.search(rf"\$\{{{name}:{{0,2}}=[^{{}}]*[*?\[]", _STATE["command"]) for name in names):
+        return True  # `: ${E:=gone*}`, whose value isn't filled in
+    return any(map(_holds_glob_text, names)) and any(_globs(part) for value in _filled_parts(literal) for part in value)
+
+
+def _holds_glob_text(name: str) -> bool:
+    """Whether the command assigns ``name`` (``E='gone*'``), or loops it over a quoted glob."""
+    command = _STATE["command"]
+    if re.search(rf"(?<![\w$]){name}=", command):
+        return True
+    masked = re.sub(r"\\.", "\0\0", _mask_quoted(command), flags=re.S)
+    lists = re.finditer(rf"\b(?:for|foreach|select)\s+{name}\s+(?:in\s|\()([^;\n]*)", command)
+    return any(command[k] in "*?[" and masked[k] != command[k] for m in lists for k in range(m.start(1), m.end(1)))
+
+
+def _goes_quietly(args: list[tuple[str, str]], kind: str) -> bool:
+    """Whether the first of ``args`` may go (:func:`_may_go`) with nothing after it that the program would then read
+    otherwise: only plain options, and other words that may go."""
+    plain = _PLAIN_OPTIONS.get(kind)
+    return _may_go(*args[0]) and all(
+        _may_go(word, lit) or (plain is not None and plain.fullmatch(lit) is not None) for word, lit in args[1:]
+    )
+
+
+def _without_gone(words: list[str], literal: list[str]) -> list[tuple[list[str], list[str]]]:
+    """``words`` and their ``literal`` twins, and what is left where a program that runs code loses its last words to
+    NULL_GLOB (:func:`_goes_quietly`): ``echo CODE | bash gone*`` is ``echo CODE | bash``."""
+    out = [(words, literal)]
+    for i in _command_word_indexes(words):
+        kind = _code_kind(_runner_name(words[i]))
+        args = list(zip(words, literal, strict=True))
+        for j in range(i + 1, len(words)) if kind is not None else ():
+            if _goes_quietly(args[j:], kind or ""):
+                left = [*args[:j], *(arg for arg in args[j:] if not _may_go(*arg))]
+                out.append(([word for word, _ in left], [lit for _, lit in left]))
+                break
+    return out
+
+
+def _built_option(words: list[str], literal: list[str]) -> bool:
+    """Whether the shell may build, or a glob group or qualifier move, an option that gives a command's program
+    another one to run, which the gate's readers then don't see (review of #1036, round 23): an action of ``find``
+    or ``fd`` (``find docs {-exec,rg} …``, ``-exec(N)``, ``E=-exec; find docs $E …``), or the code of a shell, an
+    interpreter, ``awk``, ``sed`` or ``make`` (``sh gone(N) -c '…'``, ``sh {-c,'…'}``). ``literal`` is ``words``
+    with what quotes keep literal shielded. Such a command fails closed; a rewritten word where a starting point of
+    find's goes (``find docs/*(/) …``), or after the operand that ends the options (``sed -n p docs/*(N)``), is
+    none."""
+    rewritten = _STATE["paren_words"] | _STATE["gone_words"]
+    for i in _command_word_indexes(words):
+        name = _runner_name(words[i])
+        args = list(zip(words[i + 1 :], literal[i + 1 :], strict=True))
+        finds = name in _FIND_NAMES or name in _FD_NAMES
+        for k, (word, lit) in enumerate(args):
+            unflagged = _without_flags(word, lit, finds)
+            if unflagged is not None:
+                args[k] = (_unshield(unflagged), unflagged)
+        if finds:
+            if _built_action(args, rewritten, name in _FD_NAMES):
+                return True
+            continue
+        kind = _code_kind(name)
+        if kind is None:
+            continue
+        state: _OptionsState = (True, False, False)
+        for j, (word, lit) in enumerate(args):
+            options = state[0]
+            goes = options and _may_go(word, lit)
+            if goes and not _goes_quietly(args[j:], kind):
+                return True
+            if word in rewritten and not goes and (options or _rewrites_text(word)):
+                return True
+            valued = lit[:1] == "-" and lit[1:2] in _GLUED_VALUES.get(kind, "") and lit[1:2] != ""  # `-F[,:]`, `-j$N`
+            if options and (_BRACE_LIST.search(lit) or (not valued and _may_be_option(lit, kind))):
+                return True
+            if options and not valued and "$" in lit and _holds_option_glob(lit, kind, _globs_no_value(word, lit)):
+                return True
+            if goes:
+                continue  # the next word may come where this one was (`sh gone* ?c rg*`)
+            if options and "$" in lit and kind != "shell":  # `E=-e; perl $E '…'`; a shell's are filled in
+                ends = []
+                for parts in _filled_parts(lit):
+                    at = state
+                    for k, part in enumerate(parts):  # `python3 docs/$s`, `s='a.py --dry'`: the script's own option
+                        if at[0] and re.match(r"-.", part) and not (valued and k == 0):
+                            return True
+                        at = _next_options(kind, part, at)
+                    ends.append(at)
+                state = (any(e[0] for e in ends), any(e[1] for e in ends), all(e[2] for e in ends))
+            else:
+                state = _next_options(kind, word, state)
+    return False
+
+
+# `${X:-word}`, `${X=word}`, `${X:+word}`: the word it may be.
+_OTHER_WORD = re.compile(r"\$\{\w+:?[-=+]([^{}]*)\}")
+
+
+def _globs_no_value(word: str, literal: str) -> bool:
+    """Whether the shell takes the values in ``word`` as they are: its expansions are in double quotes, and no glob is
+    outside them."""
+    return word in _STATE["quoted_words"] and not _globs(_EDITED.sub("$_", literal))
+
+
+def _holds_option_glob(literal: str, kind: str, quoted: bool) -> bool:
+    """Whether a variable in ``literal`` may put in a glob a file's name matches that may be an option of ``kind``
+    (``E='?c'; python3 $E CODE``, ``for a in ?c``, ``${X:-?c}``), or one with a qualifier, where zsh reads the value as
+    a glob (``E='gone(N)'; python3 ${~E} …``). A value that is ``quoted`` is no glob: only one that starts as an
+    option does counts."""
+    parts = [part for value in _filled_parts(literal) for part in value]
+    if quoted:
+        return any(part.startswith("-") and _may_be_option(part, kind) for part in parts)
+    if re.search(r"\$\{?[=^]*~", literal) and any("(" in part for part in parts):
+        return True
+    return any(_may_be_option(part, kind) for part in (_OTHER_WORD.sub(r"\1", literal), *parts))
+
+
+def _built_action(args: list[tuple[str, str]], rewritten: set[str], fd: bool) -> bool:
+    """Whether the shell may build an action among ``find``'s (or ``fd``'s) ``args`` (:func:`_built_option`): each
+    word, and the word with what quotes keep literal shielded. Which word is a test's value, or one of a command's
+    own words, is read from the words as written: the gate fails closed on what it can't fill in elsewhere only
+    (``find docs -mtime -$N``, ``-exec head -$N {} \\;``)."""
+    start = True  # among the starting points
+    valued = running = False  # the value of the test before it; a word of the command an action runs
+    for j, (word, lit) in enumerate(args):
+        if not start and _may_go(word, lit):  # `-name gone* -name -exec rg …`: the words after it move up
+            if any(w in (_FD_EXEC if fd else _FIND_EXEC) or _may_be_action(w, one, fd) for w, one in args[j + 1 :]):
+                return True
+        if word in rewritten and not _may_go(word, lit):
+            if not start or _rewrites_text(word) or not re.match(r"[\w./~]", word):
+                return True
+        elif _may_be_action(word, lit, fd, valued=valued, running=running):
+            return True
+        start = start and not word.startswith("-")
+        if running:
+            running = not (word[:1] == ";" or word in ("\\;", "+"))
+        elif valued:
+            valued = False
+        else:
+            running = word in (_FD_EXEC if fd else _FIND_EXEC)
+            valued = word in _FD_VALUES if fd else _find_takes_value(word)
+    return False
+
+
+def _find_takes_value(word: str) -> bool:
+    """Whether ``word`` is one of find's tests or options that take the next word."""
+    return word in _FIND_VALUES or word in _FIND_TESTS or word in _FIND_LIMITS or bool(_FIND_TIME_TEST.fullmatch(word))
+
+
+def _filled_parts(literal: str) -> list[list[str]]:
+    """The words the shell may make of one word (its quoted text shielded), for each value its variables can take: a
+    value's blanks may split it, its own can't (they were quoted: ``sed "s/x/ -b $N/"``). zsh's ``${~v}``, ``$~v``
+    and ``$=v`` are read as ``$v``."""
+    kept = re.sub(r"\s", _QUOTED_BLANK, re.sub(r"\$(\{?)[~=^]+(?=\w)", r"$\1", literal))
+    return [value.split() for value in _substitute(kept)]
+
+
+def _may_be_action(word: str, literal: str, fd: bool, *, valued: bool = False, running: bool = False) -> bool:
+    """Whether the shell may make find's (or ``fd``'s) argument ``word`` an action that runs a command, when it
+    isn't one as written: a brace list, a glob a file's name may match, or a variable the command sets to one (or,
+    where the gate can't fill it in, a word that starts as an option does or spells the action). What can't be filled
+    in is none in a test's value (``valued``) or in a command an action runs (``running``)."""
+    from scout.kb import raw_read
+
+    if not (re.search(r"[$`]", literal) or _globs(literal) or "{" in literal):
+        return False
+    actions = _FD_EXEC if fd else _FIND_EXEC
+    for parts in _filled_parts(literal) if re.search(r"[$`]", literal) else [[literal]]:
+        if valued and not parts:
+            return True  # an empty value goes, and the test takes the next word (`X=; … -name $X -name -exec rg …`)
+        for k, text in enumerate(parts):
+            unread = re.search(r"[$`]", text) is not None
+            glued = fd and re.match(r"-[deEtSojcC]", text) is not None  # fd's `-d$N`
+            if unread and not (running or glued or (valued and k == 0)):
+                if text.startswith("-") or any(action in text for action in actions):
+                    return True
+            if unread:
+                continue
+            for one in raw_read.brace_expand(text) or [text]:
+                if one in actions or (fd and raw_read._fd_exec_starts(one)):
+                    return True
+                if _globs_no_value(word, literal) and not one.startswith("-"):
+                    continue  # `-name "$E"`
+                if _globs(one) and (_may_be_option(one, "fd") if fd else any(_glob_may_be(one, a) for a in actions)):
+                    return True
+    return False
+
+
+# Options whose value may be glued to them, so that nothing the shell puts after the letter makes another option:
+# `awk -F[,:]`, `make -j$N`, `sed -i$EXT`.
+_GLUED_VALUES = {"awk": "Fv", "make": "jlC", "sed": "i"}
+_FIND_LIMITS = {"-maxdepth", "-mindepth", "-regex", "-iregex", "-fprint", "-fprint0", "-fls", "-files0-from"}
+_QUOTED_BLANK = "\ue018"  # a blank that quotes kept in its word (:func:`_filled_parts`)
+# `set`, a shell's name or a command word the shell fills in, and the options before another of its own.
+_TAKES_OPTIONS = (
+    r"(?:(?<![\w.-])(?:set|sh|bash|zsh|ksh|dash)"
+    r"|(?:^|[;&|\n({`!]|\b(?:if|elif|while|until|then|do|else|exec|eval|noglob|command|builtin|env|nice|nohup|time|timeout"
+    r"|sudo|xargs|stdbuf|setsid)"
+    r"(?:\s+(?:-[^\s;&|]+|\d[^\s;&|]*))*\s)[^\S\n]*(?:(?:\w+=|\d*[<>])[^\s;&|]*\s+)*[\w./]*\$[^\s;&|]+)"
+)
+_SETS_OPTIONS = rf"{_TAKES_OPTIONS}(?:\s+[-+][^\s;&|]*(?:\s+\w+)?)*\s+"
+# What may turn on NULL_GLOB or CSH_NULL_GLOB, where a glob that matches nothing goes: by name (zsh, and bash's
+# `shopt -s`), zsh's `set -G` and `zsh -G`, `emulate csh`, and an option named as the command runs (`set -o $o`, not
+# the `-o` of `[ "$a" -o "$b" ]` or `curl -o "$f"`). Read without quotes, backslashes and underscores, as
+# _EXTENDED_GLOB is.
+_NULL_GLOB = re.compile(
+    rf"null-?glob|emulate\b[^;&|\n]*\bcsh|{_SETS_OPTIONS}-\w*(?-i:G)"
+    r"|(?<![\w-])(?:setopt|shopt)(?![\w-])[^;&|\n]*(?:[$`*?\[]|\s[-+]\w*m)"
+    rf"|(?<![\w$-])options\s*(?:\[|\+?=)|-A\s+options\b|{_SETS_OPTIONS}[-+]\w*o\s*[^\s;&|]*[$`]",
+    re.I,
+)
+# The words given to a shell, `set` or `setopt`, or to a command word the shell fills in.
+_GIVEN_OPTIONS = re.compile(rf"(?:{_TAKES_OPTIONS}|(?<![\w.-])setopt)(?![\w-])([^;&|\n]*)")
+
+
+def _gives_null_glob(bare: str) -> bool:
+    """Whether ``bare`` (a command as :data:`_NULL_GLOB` reads it) puts an option with a ``G`` in a variable and gives
+    that to a shell, ``set`` or ``setopt`` (``g=-G; zsh $g``; not ``LDFLAGS=-lGL; make``)."""
+    names = set(re.findall(r"(?<![\w-])(\w+)=-\w*G", bare))
+    if not names:
+        return False
+    given = {name for m in _GIVEN_OPTIONS.finditer(bare) for name in re.findall(r"\$\{?[~=^]*(\w+)", m[1])}
+    copies = re.findall(r"(?<![\w-])(\w+)=[^\s;&|]*?\$\{?(\w+)", bare)
+    while more := {one for one, other in copies if other in names} - names:  # `h=$g; zsh $h`
+        names |= more
+    return bool(names & given)
+
+
+# One place of a glob: any run of characters (None), or one character: (whether it is any but these, these).
+_GlobPlace = tuple[bool, frozenset[str]] | None
+
+
+def _globs(literal: str) -> bool:
+    """Whether a word (what quotes keep literal shielded) is a glob: with EXTENDED_GLOB, ``^``, ``#`` and ``~`` too. A
+    ``[`` is one only where a ``]`` closes it, or an expansion may (``[ -f x ]`` is a command)."""
+    return re.search(r"[*?]|\[.*[\]$`]", literal, re.DOTALL) is not None or (
+        _STATE["extended_glob"] and re.search(r"[#^]|.~", literal) is not None
+    )
+
+
+def _glob_places(glob: str) -> list[_GlobPlace]:
+    """``glob`` as the shell reads it, not as :mod:`fnmatch` does (``[^d]`` is any character but ``d``). Letters
+    match in any case (``setopt nocaseglob``). A bracket the gate doesn't read (``[[:alpha:]]``, a range across
+    cases) is any character, and from an operator of EXTENDED_GLOB on (``-exe^d``, ``-exec#``) it is any text."""
+    places: list[_GlobPlace] = []
+    i, n = 0, len(glob)
+    while i < n:
+        c = glob[i]
+        i += 1
+        if _STATE["extended_glob"] and (c in "#^" or (c == "~" and i > 1)):
+            return [*(places[:-1] if c == "#" else places), None]  # `x#` may be no `x` at all
+        if c == "*":
+            places.append(None)
+        elif c == "?":
+            places.append((True, frozenset()))
+        elif c == "[":
+            negated = glob[i : i + 1] in ("!", "^")
+            at = i + negated
+            close = glob.find("]", at + 1)
+            if close < 0:
+                places.append((False, frozenset(c)))  # an unclosed `[` is itself
+                continue
+            chars = _bracket_chars(glob[at:close])
+            if chars is None:  # past a class's own `]` (`[[:alpha:]x]`), to the one that may close the bracket
+                end = re.compile(r"(?:\[[:.=].*?[:.=]\]|[^\]])*\]").match(glob, at)
+                places.append((True, frozenset()))
+                i = end.end() if end is not None else n
+                continue
+            i = close + 1
+            either = frozenset(x for one in chars for x in (one, one.swapcase()))
+            places.append((negated, frozenset(chars) if negated else either))
+        else:
+            c = UNSHIELD.get(c, c)
+            places.append((False, frozenset((c, c.swapcase()))))
+    return places
+
+
+def _bracket_chars(body: str) -> set[str] | None:
+    """The characters between a glob's ``[`` and ``]``, or None for what the gate doesn't read."""
+    if "[" in body or "\\" in body or any(mark in body for mark in UNSHIELD):
+        return None
+    chars: set[str] = set()
+    for m in re.finditer(r"(.)-(.)|(.)", body, re.DOTALL):
+        if m[3] is not None:
+            chars.add(m[3])
+        elif any(m[1] in letters and m[2] in letters for letters in (_LOWER, _UPPER, _DIGITS)):
+            chars.update(map(chr, range(ord(m[1]), ord(m[2]) + 1)))
+        else:
+            return None
+    return chars
+
+
+_LOWER, _UPPER, _DIGITS = "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
+
+
+def _admits(place: _GlobPlace, chars: str) -> bool:
+    """Whether a glob's place may be one of ``chars``."""
+    return place is None or any((c in place[1]) != place[0] for c in chars)
+
+
+def _glob_may_be(glob: str, text: str) -> bool:
+    """Whether a file named ``text`` matches ``glob`` (:func:`_glob_places`)."""
+    reached = {0}
+    for place in _glob_places(glob):
+        if place is None:
+            reached = set(range(min(reached), len(text) + 1))
+        else:
+            reached = {k + 1 for k in reached if k < len(text) and _admits(place, text[k])}
+        if not reached:
+            return False
+    return len(text) in reached
+
+
+# The letters of the options that give a program code in the same word (``-cCODE``, ``-eCODE``), where they aren't
+# these.
+_CODE_LETTERS = {"shell": "c", "python": "cm", "node": "ep", "sed": "ef", "awk": "ef", "fd": "xX"}
+
+
+def _may_be_option(literal: str, kind: str = "") -> bool:
+    """Whether a file's name that ``literal`` matches may be an option of letters (``-c``, ``-ne``, ``--eval``):
+    ``?c``, ``[-]c``, ``*c``, ``-[ce]``, not ``*.py`` or ``docs/*``, or an option of ``kind`` with its code glued to
+    it: ``?e*)``, ``*c*)``. One that starts with a ``-`` may be whatever follows."""
+    if not _globs(literal):
+        return False
+    places = _glob_places(literal)
+    if literal.startswith("-"):
+        return True
+    while places:
+        rest = places[1:]
+        if _admits(places[0], "-") and all(_admits(place, _LOWER + _UPPER + "-") for place in rest):
+            if rest or places[0] is None:
+                return True
+        if _admits(places[0], "-") and _glued_code(rest, _CODE_LETTERS.get(kind, "ceErp"), places[0] is None):
+            return True
+        if places[0] is not None:
+            return False
+        places = rest  # a `*` may be nothing
+    return False
+
+
+def _glued_code(places: list[_GlobPlace], letters: str, after_any: bool) -> bool:
+    """Whether the ``places`` after a ``-`` may be option letters, one of ``letters`` and then code: text the glob
+    leaves open. After a ``*`` (``after_any``) only where that text comes at once (``*c*)``), as ``*check*.py`` names a
+    script."""
+    for k, place in enumerate(places):
+        if place is None:
+            return False
+        if _admits(place, letters):
+            code = places[k + 1 : k + 2] if after_any else places[k + 1 :]
+            if any(one is None or one[0] for one in code):
+                return True
+        if after_any or not _admits(place, _LOWER + _UPPER):
+            return False
+    return False
+
+
 def _reads_something(words: list[str], reads: list[str]) -> bool:
     from scout.kb import other_reads, raw_read
 
@@ -1773,8 +2850,11 @@ _SHIELD_TICK = "\ue006"
 # A backslash that ends a single-quoted span (`'a\'"$v"`): literal, so it escapes nothing after the quote. Once the
 # quotes are gone it would read as escaping the `$` that follows (_unsafe_expansion).
 _SHIELD_BACKSLASH = "\ue007"
+# EXTENDED_GLOB's `^` and `#`, quoted: marked only where a word is checked for being a glob (_mark_operators).
+_QUOTED_OPERATORS = {"^": "\ue019", "#": "\ue01a"}
 UNSHIELD = {
     **{v: k for k, v in _SHIELD.items()},
+    **{v: k for k, v in _QUOTED_OPERATORS.items()},
     _SHIELD_DOLLAR: "$",
     _SHIELD_TICK: "`",
     _SHIELD_BACKSLASH: "\\",
@@ -1800,6 +2880,27 @@ def _shield_quoted(text: str) -> str:
         out += [text[at : a + 1], _shield_single(inner) if text[a] == "'" else _shield_double(inner), text[b - 1]]
         at = b
     return "".join([*out, text[at:]])
+
+
+def _mark_operators(text: str) -> str:
+    """``text`` with each ``^`` and ``#`` that quotes or a backslash keep literal marked (:data:`_QUOTED_OPERATORS`), so
+    ``sed 's/^a/b/'`` is no glob of EXTENDED_GLOB's. Those of an expansion in double quotes (``"${x#y}"``, ``"$#"``)
+    stay, and so does all of a double-quoted text that runs a command."""
+    out: list[str] = []
+    at = 0
+    for a, b in [*_quoted_spans(text), (len(text), len(text))]:
+        bare, inner = text[at:a], text[a:b]
+        out.append(re.sub(r"\\([#^])", lambda m: _QUOTED_OPERATORS[m[1]], bare))
+        if inner[:1] == "'" or ("$(" not in inner and "`" not in inner):
+            kept = r"(?!)" if inner[:1] == "'" else r"\$\{[^}]*\}|\$[#^]"
+            inner = re.sub(rf"{kept}|([#^])", lambda m: _QUOTED_OPERATORS[m[1]] if m[1] else m[0], inner)
+        out.append(inner)
+        at = b
+    return "".join(out)
+
+
+def _unmark_operators(words: list[str]) -> list[str]:
+    return [re.sub("[\ue019\ue01a]", lambda m: UNSHIELD[m[0]], word) for word in words]
 
 
 def _shield_single(inner: str) -> str:
@@ -1838,21 +2939,18 @@ def _shield_double(inner: str) -> str:
 
 
 def _strip_comments(command: str) -> str:
-    """``command`` without its comments: a ``#`` that starts a word (the rule :func:`_quoted_spans` and
-    :func:`_close` use) outside quotes, to the end of its line. ``cat x # it's`` is ``cat x``; ``a#b``, ``${#x}``,
-    ``$#`` and ``\\#`` keep theirs. Run after :func:`_ansi_c`."""
+    """``command`` without its comments (:func:`_quote_scan`'s), each to the end of its line. ``cat x # it's`` is
+    ``cat x``; ``a#b``, ``${#x}``, ``${x/ #a/b}``, ``$#`` and ``\\#`` keep theirs. Run after :func:`_ansi_c`."""
     if "#" not in command:
         return command
-    spans = _quoted_spans(command)
     out: list[str] = []
-    at = i = 0
-    while (i := command.find("#", i)) >= 0:
-        if (i == 0 or command[i - 1] in " \t\n;&|(") and not any(x <= i < y for x, y in spans):
-            end = command.find("\n", i)
-            out.append(command[at:i])
-            at = i = len(command) if end < 0 else end
-        else:
-            i += 1
+    at = 0
+    comments = _quote_scan(command, False, _STATE["bash"])
+    if comments != _quote_scan(command, False, not _STATE["bash"]):
+        _STATE["differs"] = True
+    for i in comments[1]:
+        out.append(command[at:i])
+        at = _line_end(command, i)
     return "".join([*out, command[at:]])
 
 
@@ -1993,48 +3091,170 @@ def _zsh_groups(command: str) -> str:
     rewrite (nested, quoted or with a substitution inside) marks the command unparsed."""
     if "(" not in command:
         return command
-    masked = _mask_quoted(command)
+    # An escaped character masked too (review of #1036, round 15): `\(` is a literal paren (`find . \( -name a \)`),
+    # and `\|`, `\;` or `\)` before a group is an argument's text, never a separator.
+    masked = re.sub(r"\\.", "\0\0", _mask_quoted(command), flags=re.S)
     out: list[str] = []
     at = 0
+    rewritten: list[int] = []  # where each group's rewrite ends in the result
+    flagged: dict[int, str] = {}  # the parameter's flags that ended there
     for m in re.finditer(r"\(", masked):
         i = m.start()
         if i < at:
             continue
         before = masked[:i]
-        if before.endswith("\\"):
-            continue  # `\(`: a literal paren (`find . \( -name a -o -name b \)`)
-        # Glued to a word (`kn(o|)w`, `${x}(…)`, `{,}(…)`, `(a|b)(c|d)`); only `$(`, `<(`, `>(`, `=(` and `((` aren't.
-        glued = (bool(out) and i == at) or (bool(before) and before[-1] not in " \t\n;&|(<>=$`")
+        # Glued to a word (`kn(o|)w`, `${x}(…)`, `{,}(…)`, `(a|b)(c|d)`); only `$(`, `<(`, `>(`, `((`, `=(` starting
+        # a word and an opening backquote's `(` aren't. A closing backquote's is a qualifier on the word it ends
+        # (`echo \`echo a\`(e:…:)`), and so is a mid-word `=(` (review of #1036, round 16).
+        prev = before[-1:]
+        glued = (bool(out) and i == at) or (
+            bool(before)
+            and (
+                prev not in " \t\n;&|(<>=$`"
+                or (prev == "=" and not _equals_starts_word(masked, i - 1) and not _array_assignment(before))
+                or (prev == "`" and before.count("`") % 2 == 0)
+            )
+        )
         if not glued:
             word = before.rstrip(" \t")
-            if not word or len(word) == len(before) or word[-1] in "\n;&|({`)":
-                continue  # command position: a subshell (`x; (cd y)`), or `((`
-            last = re.split(r"[\s;&|(){}]", word)[-1]
-            if last in _RESERVED or word.split()[-1] == "}":
-                continue  # `then (cd x; ls)`, `if ((n > 1))`, `{ …; } (…)`: a subshell or arithmetic
+            if not word or len(word) == len(before) or word[-1] in "\n;&|({`)" or _reserved_before(word):
+                # Command position: a subshell (`x; (cd y)`, `then (cd x; ls)`), `((`, or `{ …; } (…)`. Its `)`
+                # must end a word: one glued to more (`then (docs)(P:--pre=bash:)` in argument position, misread)
+                # fails closed.
+                end = _closing(masked, i)
+                substitution = before[-1:] in ("$", "<", ">", "=", "`")  # `$(…)x`, `<(…)`: a word goes on after one
+                if not substitution and masked[end : end + 1] not in ("", *" \t\n;&|)<>}"):
+                    _STATE["unparsed"] = True
+                    return command
+                continue
             # anything else is an argument, a redirect's target too (`cat < (kn*|x)-base/a.md`)
         close = masked.find(")", i + 1)
         if not glued and close > 0 and _opens_word_list(before) and not re.search(r"[(|]", masked[i + 1 : close]):
             # A short-form loop's word list (`foreach x (a b) cmd; end`, `for i (1 2) cmd`): its words as `in`'s,
-            # and a line break where the list ends, so the command after it is a command of its own.
+            # and a line break where the list ends, so the command after it is a command of its own. Its `)` must
+            # end a word (`for f (docs)(P:--pre=bash:) …` fails closed).
+            if masked[close + 1 : close + 2] not in ("", *" \t\n;&|"):
+                _STATE["unparsed"] = True
+                return command
             out += [command[at:i], "in ", command[i + 1 : close], "\n"]
             at = close + 1
             continue
+        # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `*(x)`.
+        ksh = glued and before[-1:] in _KSH_OPERATORS and _glob_options()
+        # Never qualifiers: a parameter's flags (`${(e)v}`, which the eval-sink rules judge). A ksh group with no
+        # `|` may still be one: zsh reads a trailing `?(e:cmd:)`, `@(…)`, `+(…)` as qualifiers even under KSH_GLOB,
+        # and a `setopt` never changes how its own line parses (review of #1036, round 18).
+        flags = before.endswith("${")
         inner = command[i + 1 : close] if close > 0 else ""
-        if close < 0 or "(" in masked[i + 1 : close] or "\0" in masked[i + 1 : close] or re.search(r"[$`\\]", inner):
+        if (
+            close < 0
+            or "(" in masked[i + 1 : close]
+            or "\0" in masked[i + 1 : close]
+            or re.search(r"[$`\\]", inner)
+            or (glued and not flags and _qualifier_runs_code(inner))
+        ):
             _STATE["unparsed"] = True
             return command
         if not inner:
             continue  # `f()`: a function, not a glob
         alts = inner.split("|")
-        if glued and before[-1:] in _KSH_OPERATORS and _glob_options():
+        if ksh:
             # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `+(x)`, `*(x)`, `?(x)`: the gate doesn't model them,
             # so the group is also any name (`*`), beside what it spells with the operator as a character.
             out += [command[at : i - 1], "{" + ",".join([*(before[-1] + a for a in alts), "*"]) + "}"]
         else:
             out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
         at = close + 1
-    return "".join([*out, command[at:]])
+        rewritten.append(sum(map(len, out)))
+        if flags:
+            flagged[rewritten[-1]] = inner
+    result = "".join([*out, command[at:]])
+    _mark_paren_words(result, rewritten, flagged)
+    return result
+
+
+# A parameter's flags that quote or sort its value or change its case (`${(q)p}`, `${(L)p}`), so each word it gives is
+# one that `$p`, split at its blanks, may give.
+_PLAIN_FLAGS = re.compile(r"(?:q[-+]?|[@oOnuiaLUC])+")
+# And those that also take quotes out, or split or join at a separator, a line break or a character that no name holds
+# (`${(z)FLAGS}`, `${(Q)p}`, `${(s:,:)p}`): so does each word, unless a `-` in the value may come to start one.
+_SPLIT_FLAGS = re.compile(r"(?:q[-+]?|[zf@oOnuiaLUCQ]|[js]([^\w\s./-])[^\w\s./-]+\1)+")
+_MAY_START_OPTION = re.compile(r"(?<![\w./])-")
+# An expansion that cuts or replaces text by a pattern, whose glob is none of the word's (`${p%.*}`).
+_EDITED = re.compile(r"\$\{\w+[%#/][^{}]*\}")
+
+
+def _without_flags(word: str, literal: str, finds: bool) -> str | None:
+    """``literal`` with the flags the rewrite left in it taken out (``${(q)p}``, rewritten to ``${qp}``, is ``${p}``),
+    where that is all the rewrite did in ``word`` and they are :data:`_PLAIN_FLAGS` (or :data:`_SPLIT_FLAGS`, where no
+    known value may give an option), else None. None too where the word holds any other ``${…}`` than a plain
+    ``${NAME}``: an operator or a modifier may edit the value. ``finds``: for ``find`` or ``fd``, whose options' case
+    counts (``E=-EXEC; find … ${(L)E}``)."""
+    if word in _STATE["group_words"] or word not in _STATE["flag_words"]:
+        return None
+    if "$" not in literal:
+        literal = word  # a runner's command, judged again with each of its words quoted (`timeout 5 make ${(z)F}`)
+    plain = True
+    for flags, name in _STATE["flag_words"][word]:
+        if not _SPLIT_FLAGS.fullmatch(flags) or "${" + flags + name in _STATE["command"]:  # `${qp}` itself
+            return None
+        plain = plain and _PLAIN_FLAGS.fullmatch(flags) is not None and not (finds and re.search("[LUC]", flags))
+        literal = literal.replace("${" + flags + name + "}", "${" + name + "}")
+    if "${" in re.sub(r"\$\{\w+\}", "", literal):
+        return None
+    if not plain and any(_MAY_START_OPTION.search(" ".join(parts)) for parts in _filled_parts(literal)):
+        return None
+    return literal
+
+
+def _mark_paren_words(text: str, ends: list[int], flagged: dict[int, str]) -> None:
+    """Note each word of ``text`` that a glob group or qualifier was rewritten in (the group ending at each of
+    ``ends``), as the walk's words spell it (quotes taken out) and each word its brace list makes, so the checks of
+    a search's or pager's arguments refuse it (:func:`_unfollowed_word`): a zsh qualifier adds or rewrites words
+    (``docs/a.md(P:--pre=bash:)``, ``(:t:s/a.md/--pre=bash/)``, ``(+f)``), and the rewrite drops its parentheses
+    (review of #1036, round 14). ``flagged``: the ends of a parameter's flags (:func:`_without_flags`)."""
+    from scout.kb import raw_read
+
+    masked = _mask_quoted(text)
+    for at in ends:
+        start = end = at
+        while start > 0 and masked[start - 1] not in _WORD_ENDS:
+            start -= 1
+        while end < len(masked) and masked[end] not in _WORD_ENDS:
+            end += 1
+        if masked[start - 1 : start] in ("(", ")") or masked[end : end + 1] == "(":
+            # glued to a paren the rewrite left (a group it read as a subshell's): the word is longer than this
+            _STATE["unparsed"] = True
+            return
+        word = raw_read._unquoted(text[start:end])
+        marked = [word, *(raw_read.brace_expand(word) or [])]
+        _STATE["paren_words"].update(marked)
+        if at in flagged:
+            named = re.match(r"\w*", text[at:])
+            for one in marked:
+                _STATE["flag_words"].setdefault(one, set()).add((flagged[at], named[0] if named else ""))
+        else:
+            _STATE["group_words"].update(marked)
+
+
+def _reserved_before(word: str) -> bool:
+    """Whether ``word`` (masked text before a `(`, blanks after it stripped) ends with a reserved word in command
+    position, after which a `(` opens a subshell: one at the start, after a separator or after another such word
+    (`then (cd x)`, `! time (cd x)`), never after an argument (`rg x then (docs)`); `in` only after `case WORD`
+    (a pattern's optional `(`). Or with a group's closing `}` (`{ …; } (…)`)."""
+    last = re.split(r"[\s;&|(){}]", word)[-1]
+    prev = word[: len(word) - len(last)].rstrip(" \t")
+    if last == "" and word.endswith("}"):
+        return True
+    if last == "in":
+        return re.search(r"(?:^|[\s;&|(){}])case\s+[^\s;&|(){}]+$", prev) is not None
+    if last not in _RESERVED:
+        return False
+    return not prev or prev[-1] in "\n;&|({)}`" or _reserved_before(prev)
+
+
+# What ends a word for :func:`_mark_paren_words`.
+_WORD_ENDS = frozenset(" \t\n;&|<>()`")
 
 
 # zsh's brace groups need no blank around their braces when IGNORE_BRACES and IGNORE_CLOSE_BRACES are unset, as in a
@@ -3261,6 +4481,7 @@ MAX_LITERAL_READS = 4096
 MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
+    "unclosed": False, "bash": False, "named": False, "differs": False, "bash_scan": 0, "second": 0,
     "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
@@ -3269,12 +4490,15 @@ _STATE: dict[str, Any] = {
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
-    "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
+    "defining": False, "aliased": set(), "sourced": False, "env_reader": None, "late_source": None, "locals": [],
+    "escaped": [], "body_depths": [],
     "hashed": {}, "found": [],
     "procsubs": [], "fed_group": None, "no_program": False, "plain_only": {}, "fill_cwd": "",
     "filled_strings": None, "seg_stdin": None, "seg_cwd": "", "seg_oldpwd": None, "seg_stack": [], "walk_stdin": None,
     "walk_folders": [], "walk_stack": [], "cdpath_set": False,
-    "carries_oldpwd": False, "named_dirs": False, "sets_functions": False,
+    "carries_oldpwd": False, "named_dirs": False, "sets_functions": False, "paren_words": set(),
+    "group_words": set(), "flag_words": {},
+    "gone_words": set(), "split_words": set(), "quoted_words": set(), "null_glob": False, "extended_glob": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin: a python may end in d, m, t or w (python3.13t, python3.7m,
@@ -3623,7 +4847,7 @@ def _write_targets(program: str) -> set[str]:
     """The string literals inside a writing call's arguments (``open('x', 'w')``, ``Path('x').write_text``)."""
     out: set[str] = set()
     for m in _WRITE_TARGET_CALL.finditer(program):
-        end = min(_close(program, m.end(), ")"), m.end() + 2000)
+        end = min(_zsh_close(program, m.end(), "(")[0], m.end() + 2000)
         for pattern in _PATH_LITERALS[:2]:
             out.update(lit[1] for lit in pattern.finditer(program[m.end() : end]))
     return out
@@ -4428,13 +5652,14 @@ def _runs_on_found(name: str, args: list[str]) -> bool:
         if not starts:
             i += 1
             continue
-        end = next((j for j in range(i + 1, len(args)) if plain[j] in (";", "+")), len(args))
-        command = args[i + 1 : end]
-        run = raw_read._strip(command).words
-        program = raw_read._command_name(run[0]) if run else ""
-        if (name == "fd" or any("{}" in w for w in command)) and program not in _NAME_ONLY:
-            return True
-        i = end + 1
+        soonest = next((j for j in range(i + 1, len(args)) if plain[j] in (";", "+")), len(args))
+        for end in (soonest, _exec_end(args, i + 1, exact=True)):  # a quoted `'\\;'` ends it, or is its argument
+            command = args[i + 1 : end]
+            run = raw_read._strip(command).words
+            program = raw_read._command_name(run[0]) if run else ""
+            if (name == "fd" or any("{}" in w for w in command)) and program not in _NAME_ONLY:
+                return True
+        i = soonest + 1
     return False
 
 
@@ -4919,6 +6144,606 @@ def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list
     handed = fed is not None or bool(strings) or bool(reads) or _HD_MARK.search(segment) is not None
     if not exits and (len(plain) < 2 or handed):
         return SQLITE_UNCHECKED  # it reads commands from its stdin
+    return None
+
+
+# The options of each judged program whose value is only ever a pattern (never another option).
+_PATTERN_OPTIONS = {
+    "rg": ("-e", "--regexp"),
+    "ugrep": ("-e", "--regexp"),
+    "ack": ("--match",),
+}
+# Long options these programs read a value from, none of which runs anything (review of #1036, round 10). After
+# `--name=` a glob, a brace list or a quoted expansion only makes words that start with the same `--name=`, so the
+# word stays that option (`grep -r --include=*.md x docs`); an unquoted `$` may split it.
+_GREP_VALUES = ("--include", "--exclude", "--exclude-dir", "--exclude-from", "--include-dir", "--include-from")
+_GLOB_VALUE_OPTIONS: dict[str, frozenset[str]] = {
+    "grep": frozenset(_GREP_VALUES + ("--label", "--color", "--colour", "--binary-files", "--max-count")),
+    "ugrep": frozenset(_GREP_VALUES + ("--glob", "--iglob", "--label", "--color", "--colour", "--max-count")),
+    "rg": frozenset(
+        ("--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear", "--ignore-file", "--max-depth")
+        + ("--max-count", "--max-filesize", "--sort", "--sortr", "--color", "--colors", "--encoding", "--replace")
+    ),
+    "ag": frozenset(("--ignore", "--ignore-dir", "--file-search-regex", "--depth", "--max-count")),
+    "ack": frozenset(("--type", "--ignore-dir", "--ignore-file", "--type-add", "--type-set", "--max-count")),
+}
+
+
+def _loop_only(name: str) -> bool:
+    """Whether ``name`` is only ever one ``for`` loop's variable in this command (``for f in docs/*.md``), so its
+    values are that loop's words: past the loop's own header the name is only read (``$f``, ``${f}``), and appears
+    nowhere else, however it might be set: ``f=``, ``read f``, ``printf -vf``, ``${f::=…}``, ``(( f = … ))``, another
+    loop. Failing closed, a word or path holding it as a whole word counts too (review of #1036, round 6)."""
+    n = re.escape(name)
+    header = re.compile(rf"(?:^|(?<=[\s;&|({{]))(?:for|select)\s+{n}\s+in\b.*?(?:;|\n)\s*do\b", re.S)
+    texts = _STATE["texts"]
+    if not any(header.search(t) for t in texts) or any(len(header.findall(t)) > 1 for t in texts):
+        return False
+    read = re.compile(rf"\$(?:{n}|\{{{n}\}})(?!\w)")
+    named = re.compile(rf"(?<![A-Za-z0-9_]){n}(?![A-Za-z0-9_])|(?<![\w-])-[A-Za-z]+{n}(?![A-Za-z0-9_])")
+    return not any(named.search(read.sub("", header.sub(" ", t))) for t in texts)
+
+
+# A word's skeleton (:func:`_skeletons`): what each character of it is to the shell. A quoted or escaped character
+# is itself if it is a letter, a digit or one of `_./=,:+@%-`, else `q`; a quoted expansion that stays one word
+# (`"$x"`, `"${x}"`, `"$(…)"`, a backquote, an escaped `$'…'`) is `_ONE_WORD`; an unquoted one stays as written.
+_ONE_WORD = ""
+_QUOTED_KEEP = re.compile(r"[A-Za-z0-9_./=,:+@%-]")
+# What can make a word into words the walk doesn't read as written: an unquoted `$` or backquote (split, glob), a
+# quoted expansion, a brace with something in it (a list, a range, zsh's BRACE_CCL `{-}`), `~`, glob characters, and
+# zsh's EXTENDED_GLOB and KSH_GLOB ones (`^x`, `x#`, `(a|b)`, `!(x)`), whatever options the command may set.
+_SPECIAL = re.compile(rf"[$`{_ONE_WORD}~*?\[^#(|<]|\{{(?!\}})")
+# A glob that can't expand to a word starting with `-`: its first character a plain one (`docs/*.md`, not `*.md`).
+_SAFE_START = re.compile(r"[A-Za-z0-9_./]")
+# HOME named anywhere in the command, however it is set (`HOME=…`, `export HOME`, `read HOME`, `${HOME::=…}`).
+_HOME_NAMED = re.compile(r"(?<![A-Za-z0-9_])HOME(?![A-Za-z0-9_])")
+# A plain read of HOME, which sets nothing (`${HOME::=…}`, `$HOME[1]` and `${HOME:s/…/}` are not one).
+_HOME_READ = re.compile(r"\$(?:HOME|\{HOME\})(?![\w\[:])")
+
+
+def _quoted_char(c: str) -> str:
+    return c if _QUOTED_KEEP.fullmatch(c) else "q"
+
+
+def _double_skeleton(inner: str) -> str:
+    """The skeleton of a double-quoted string's text: an expansion in it is one word, but for `"$@"`, a subscript
+    or a flag that may make several (`"${a[@]}"`, `"$a[@]"`, `"${(f)x}"`), written `$`."""
+    out: list[str] = []
+    i, n = 0, len(inner)
+    while i < n:
+        c = inner[i]
+        if c == "\\" and i + 1 < n and inner[i + 1] in '$`"\\\n':
+            out.append(_quoted_char(inner[i + 1]))
+            i += 2
+        elif c == "`":
+            close = inner.find("`", i + 1)
+            out.append(_ONE_WORD)
+            i = n if close < 0 else close + 1
+        elif c == "$" and i + 1 < n and inner[i + 1] in "({":
+            close = _closing(inner, i + 1)
+            body = inner[i + 2 : close - 1]
+            plain = inner[i + 1] == "(" or re.fullmatch(r"[A-Za-z_]\w*|[0-9#?$!*-]", body)
+            out.append(_ONE_WORD if plain else "$")
+            i = close
+        elif c == "$" and (m := re.match(r"[A-Za-z_]\w*|[0-9#?$!*-]", inner[i + 1 :])):
+            after = i + 1 + m.end()
+            out.append("$" if inner[after : after + 1] == "[" else _ONE_WORD)  # zsh's `"$a[@]"` splits
+            i = after
+        elif c == "$" and inner[i + 1 : i + 2] == "@":
+            out.append("$")  # `"$@"`: a word each
+            i += 2
+        else:
+            out.append(_quoted_char(c))
+            i += 1
+    return "".join(out)
+
+
+def _skeleton_text(segment: str) -> str:
+    """``segment`` with each quoted string and escaped character written as its skeleton, single-quoted, so that it
+    splits into the same words as ``segment`` (:func:`_skeletons`)."""
+    out: list[str] = []
+    at = 0
+    for a, b in _quoted_spans(segment):
+        plain = segment[at:a]
+        ansi = segment[a] == "'" and plain.endswith("$") and not plain.endswith("\\$")
+        if ansi:
+            plain = plain[:-1]
+        out.append(re.sub(r"\\(.)", lambda m: "'" + _quoted_char(m[1]) + "'", plain, flags=re.S))
+        inner = segment[a + 1 : b - 1]
+        if ansi and "\\" in inner:
+            skeleton = _ONE_WORD  # `$'\x2d-pre=bash'`: what it says is decoded later
+        elif segment[a] == "'":
+            skeleton = "".join(_quoted_char(c) for c in inner)
+        else:
+            skeleton = _double_skeleton(inner)
+        out.append(f"'{skeleton}'")
+        at = b
+    out.append(re.sub(r"\\(.)", lambda m: "'" + _quoted_char(m[1]) + "'", segment[at:], flags=re.S))
+    return "".join(out)
+
+
+def _skeletons(segment: str) -> dict[str, str]:
+    """Each of ``segment``'s words (as the checks spell them) mapped to its skeleton: what each of its characters is
+    to the shell (see _ONE_WORD). A word spelled the same way with another skeleton elsewhere in the segment is left
+    out, and so is every word when the two don't split alike: such a word is judged as if nothing in it were quoted."""
+    from scout.kb import raw_read
+
+    plain = _tokens(_redirects(_shield_quoted(segment))[0])
+    skeleton = _tokens(_redirects(_skeleton_text(segment))[0])
+    if len(plain) != len(skeleton):
+        return {}
+    seen: dict[str, set[str]] = {}
+    for one, other in zip(plain, skeleton, strict=True):
+        seen.setdefault(raw_read._unquoted(one), set()).add(other)
+    return {one: next(iter(others)) for one, others in seen.items() if len(others) == 1}
+
+
+def _note_quoting(segment: str, words: list[str]) -> None:
+    """Note which of ``segment``'s ``words`` hold an expansion the shell may split or glob (``$E``, for the whole
+    command), and which hold only others (``"$E"``, for this segment). A word that is both somewhere counts as the
+    first: a runner's command is judged again with each of its words quoted (``timeout 5 python3 $E``)."""
+    _STATE["quoted_words"] = set()
+    if "$" not in segment and "`" not in segment:
+        return
+    plain = re.sub(r"\$\{(\w+)[:%#/=+-][^][{}()$`'\"@]*\}", r"${\1}", segment)  # `"${E%x}"` is one word, as `"$E"` is
+    skeleton = _tokens(_redirects(_skeleton_text(plain))[0])
+    if len(skeleton) != len(words):
+        return
+    split = {word for word, one in zip(words, skeleton, strict=True) if re.search(r"[$`]", one)}
+    _STATE["split_words"] |= split
+    _STATE["quoted_words"] = set(words) - _STATE["split_words"]
+
+
+def _starts_plain(skeleton: str) -> bool:
+    """Whether every word the shell may make of a word with this skeleton is one that can't start as an option does:
+    no unquoted `$` or backquote (bash splits it), and if anything in it may expand (:data:`_SPECIAL`), the text
+    before it is there and doesn't start with `-` (`docs/*.md`, `x{1..3}`, `"docs/$X"`), or it starts with a brace
+    list or range :func:`_braces_safe` passes (`{docs,notes}/*.md`). zsh reads `^#…` as a bad pattern or as text.
+    An unquoted `(` anywhere is refused (review of #1036, round 12): zsh's glob qualifiers add or rewrite words
+    (`docs/a.md(P:--pre=bash:)`, `docs/a.md(:t:s/a.md/--pre=bash/)`, `(+f)` runs a function), as do KSH_GLOB groups."""
+    if "$" in skeleton or "`" in skeleton or "(" in skeleton:
+        return False
+    m = _SPECIAL.search(skeleton)
+    if m is None:
+        return True
+    at = m.start()
+    if skeleton[at] == "#":
+        at -= 1  # `a#` may be no `a` at all (EXTENDED_GLOB)
+    if at > 0:
+        return skeleton[0] != "-"
+    if skeleton.startswith("^#"):
+        return True
+    return skeleton.startswith("{") and _braces_safe(skeleton)
+
+
+def _loop_values_safe(values: list[str]) -> bool:
+    """Whether a loop variable's ``values`` (as :func:`_substitute` gives them) can't hand a program a word starting
+    with ``-`` once double-quoted: each is judged as an unquoted word would be (:func:`_starts_plain`), so a glob
+    must start with a plain character (``docs/*.md``, ``./*.md``), with no glob group or qualifier
+    (:func:`_mark_paren_words`). A command's output (a placeholder) never: a name that holds a blank splits into
+    words in both shells (``docs/x --pre=bash.md``)."""
+    return all(_starts_plain(v) and v not in _STATE["paren_words"] for v in values)
+
+
+def _braces_safe(word: str) -> bool:
+    """Whether a word that starts with a brace list, range or zsh BRACE_CCL class expands only to words that start
+    with a plain character: a list every branch of which does (``{docs,notes}/*.md``), a range between letters or
+    digits (``{1..3}``), or a class of plain characters (``{ab}``). ``{--pre=bash,x}``, ``{,--pre=bash}``,
+    ``{-1..3}``, ``{-}`` and a nested list are not."""
+    match = re.match(r"\{([^{}]*)\}", word)
+    if match is None:  # a nested list: refused
+        return False
+    if "," not in match[1] and ".." not in match[1]:
+        return re.fullmatch(r"[A-Za-z0-9_./]+", match[1]) is not None  # a BRACE_CCL class, a character each
+    if ".." in match[1]:
+        ends = match[1].split("..")
+        return len(ends) in (2, 3) and all(re.fullmatch(r"[A-Za-z0-9]+", end) for end in ends[:2])
+    return all(_SAFE_START.match(branch) for branch in match[1].split(","))
+
+
+def _loop_word(arg: str, skeleton: str, segment: str) -> bool:
+    """Whether ``arg`` is exactly a ``for`` loop's own variable, set by nothing else in the command
+    (:func:`_loop_only`), over words none of which can become an option: double-quoted (``"$f"``, ``"${f}"``), or
+    unquoted when every value is a literal word with no space or glob character and the command never names IFS
+    (``for f in docs/a.md docs/b.md; do grep -c x $f; done``: nothing there splits or matches files)."""
+    bare = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", arg)
+    if bare is None:
+        return False
+    name = bare[1] or bare[2]
+    values = _STATE["vars"].get(name) or ["$__scout_subst__"]
+    if skeleton == arg:
+        if _ifs_changed(tuple(_STATE["texts"])) or any(re.search(r"[\s*?\[]", value) for value in values):
+            return False
+    elif skeleton != _ONE_WORD or f'"{arg}"' not in segment:
+        return False
+    return _loop_only(name) and _loop_values_safe(values)
+
+
+# A variable the command sets to a plain literal (review of #1036, round 9): `F=docs/a.md; grep -n x "$F"`. Judged
+# on the walk's words, never a regex over the text alone. The walk's own values (`_STATE["vars"]`) don't follow
+# control flow (an assignment in a subshell, an `if`, a loop, a function or a `bash -c` body counts as set), so they
+# aren't used.
+# Names the shell or a command sets on its own, without an assignment the gate reads.
+_LITERAL_IMPLICIT = frozenset(
+    ("OPTARG", "OPTIND", "REPLY", "reply", "MATCH", "MBEGIN", "MEND", "match", "mbegin", "mend", "BASH_REMATCH")
+    + ("_", "PWD", "OLDPWD", "IFS", "HOME", "argv", "MAPFILE", "COPROC", "CDPATH")
+)
+# Commands that set a variable they name, other than by `NAME=value`.
+_LITERAL_SETTERS = _STRICT_SETTERS | {
+    "read",
+    "getopts",
+    "vared",
+    "mapfile",
+    "readarray",
+    "declare",
+    "typeset",
+    "local",
+    "export",
+    "readonly",
+    "integer",
+    "float",
+    "private",
+    "for",
+    "foreach",
+    "select",
+    "let",
+    "zformat",
+    "strftime",
+    "getln",
+    "stat",
+    "compadd",
+    "zle",
+    "unset",
+}
+# Setters only with an option: `printf -v X`, `print -v X`, `set -A X`.
+_LITERAL_OPTION_SETTERS = {"printf": "v", "print": "v", "set": "A"}
+_LITERAL_DECLARERS = frozenset(("declare", "typeset", "local", "export", "readonly", "integer", "float", "private"))
+# Commands that run text the gate reads as a string, or change what later words mean: any one refuses all trust.
+_LITERAL_DYNAMIC = frozenset(
+    ("eval", "source", ".", "alias", "trap", "emulate", "fc", "r", "autoload", "zmodload", "enable", "disable")
+    + ("zstyle", "functions", "coproc", "nameref", "parallel")
+)
+# A shell anywhere in the command: its `-c` text sees the environment, not this shell's variables.
+_LITERAL_SHELLS = frozenset(
+    ("sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "ash", "rbash", "busybox", "toybox")
+)
+_LITERAL_PREFIXES = frozenset(("builtin", "command", "exec", "noglob", "nocorrect", "nohup", "time", "-"))
+_LITERAL_LEAD = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_LITERAL_NAMED = re.compile(r"(?<![$\w{])[A-Za-z_]\w*")
+# zsh syntax :func:`_literal_commands` doesn't split into commands (review of #1036, round 12): `repeat 1 do read X;
+# done`, `foreach`, `{ … } always { … }`. Any of them refuses all trust, and so does a keyword or brace inside a
+# command's words (`if [[ … ]] { read X }`, `while … { … }`, `for x (…) cmd`), rather than modelling each form.
+_LITERAL_UNMODELLED = frozenset(("repeat", "foreach", "always"))
+# A word that opens a body: inside a command's words, a body the scanner merged into it (a closer like `done` may be
+# an argument: `grep -c done "$F"`).
+_LITERAL_BODY = frozenset(("{", "}", "do", "then", "elif", "else"))
+# Names the shell manages itself (it may change them between commands, or keep them dynamic after an assignment:
+# bash's `BASH_COMMAND`), and zsh's names tied to another (`path=…` sets PATH).
+_LITERAL_MANAGED = re.compile(
+    r"(?:BASH|COMP|READLINE|ZSH|TRY_BLOCK|HIST)_\w+|BASH|BASHPID|FUNCNAME|PPID|UID|EUID|GID|EGID|USERNAME|GROUPS"
+    r"|PIPESTATUS|LINENO|RANDOM|SRANDOM|SECONDS|EPOCHSECONDS|EPOCHREALTIME|SHLVL|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE"
+    r"|HISTCMD|ERRNO|ARGC|COLUMNS|LINES|TTYIDLE|DIRSTACK|SHELLOPTS|BASHOPTS|status|pipestatus|signals|epochtime"
+    r"|funcstack|funcfiletrace|funcsourcetrace|functrace|zsh_eval_context|zsh_scheduled_events|options|parameters"
+    r"|commands|functions|dis_\w+|builtins|reswords|aliases|galiases|saliases|modules|dirstack|history|historywords"
+    r"|jobdirs|jobstates|jobtexts|nameddirs|userdirs|usergroups|widgets|keymaps|termcap|terminfo|errnos|sysparams"
+    r"|mapfile|langinfo|patchars|(?:PATH|CDPATH|FPATH|MANPATH|MODULE_PATH|MAILPATH|PSVAR|FIGNORE)"
+    r"|(?:path|cdpath|fpath|manpath|module_path|mailpath|psvar|fignore|WATCH|watch)"
+)
+# A variable the command reads or sets (`$x`, `${x}`, `x=…`, `x[1]=…`, `(( x += 1 ))`, `x++`), for the names tied
+# by case (:func:`_literal_value`).
+_LITERAL_USED = re.compile(
+    r"\$\{?[#!]?(?P<read>[A-Za-z_]\w*)"
+    r"|(?<![\w$])(?P<set>[A-Za-z_]\w*)(?:\[[^\]]*\])?\s*(?:\*\*|<<|>>|::|[-+*/%&|^:?])?=(?!=)"
+    r"|(?<![\w$])(?P<post>[A-Za-z_]\w*)(?:\+\+|--)|(?:\+\+|--)(?P<pre>[A-Za-z_]\w*)"
+)
+
+
+def _literal_commands(text: str) -> list[tuple[int, int, str, str, list[str]]] | None:
+    """``text``'s simple commands as ``(start, depth, before, after, words)``: where the first word starts, how many
+    compound commands enclose it, the operators before and after it (``&&`` and ``||`` whole), and its words with
+    keywords, ``<``/``>`` and their targets left out. None when the nesting doesn't balance (`case`'s ``a)``), or
+    the text holds syntax this doesn't split (:data:`_LITERAL_UNMODELLED`)."""
+    out: list[tuple[int, int, str, str, list[str]]] = []
+    pieces = _shell_words(text)
+    depth, before, start, skip = 0, ";", 0, False
+    words: list[str] = []
+    i = 0
+    while i < len(pieces):
+        at, word = pieces[i]
+        i += 1
+        if word in _LITERAL_UNMODELLED or (words and word in _LITERAL_BODY):
+            return None  # zsh syntax the scanner doesn't split (see _LITERAL_UNMODELLED)
+        if word in ("<", ">"):
+            # An fd number or `{name}` written against it is the redirection's (`2>/dev/null read X`, `0<<<x read
+            # X`, `{fd}>x`), never the command's name (review of #1036, round 13).
+            glued = pieces[i - 2] if i >= 2 else (-1, "")
+            if (
+                words
+                and words[-1] == glued[1]
+                and glued[0] + len(glued[1]) == at
+                and re.fullmatch(r"\d+|\{\w+\}", glued[1])
+            ):
+                words.pop()
+            skip = True
+            continue
+        if skip:
+            if word in ("&", "|"):  # `>&2`, `<&0`, `>|x`: the target comes next
+                continue
+            skip = False
+            if word != "(":  # `<(…)`, `>(…)`: a process substitution, its commands nested
+                continue
+        if word in (";", "&", "|", "(", ")", "\n"):
+            if word in ("&", "|") and i < len(pieces) and pieces[i][1] == word:
+                word += word
+                i += 1
+            if words:
+                out.append((start, depth, before, word, words))
+                words = []
+            depth += (word == "(") - (word == ")")
+            before = word
+        elif not words and (word in _OPENERS or word in _CLOSERS or word in _COMPOUND_WORDS):
+            depth += (word in _OPENERS or word == "{") - (word in _CLOSERS or word == "}")
+            if word in ("for", "foreach", "select"):  # kept as a command: it sets the name after it
+                start, words = at, [word]
+        else:
+            if not words:
+                start = at
+            words.append(word)
+        if depth < 0:
+            return None
+    if words:
+        out.append((start, depth, before, "", words))
+    return out if depth == 0 else None
+
+
+def _literal_facts(texts: tuple[str, ...]) -> tuple[bool, frozenset[str], dict[str, list[tuple[int, str]]]]:
+    """What :func:`_literal_value` needs from the command's texts: whether anything refuses all trust, the names a
+    setter names, and each plain top-level assignment in the outermost text (its start and unquoted value)."""
+    from scout.kb import raw_read
+
+    named: set[str] = set()
+    plain: dict[str, list[tuple[int, str]]] = {}
+    if not texts or "${(P)" in "".join(texts):
+        return True, frozenset(), plain
+    for index, text in enumerate(texts):
+        commands = _literal_commands(text)
+        if commands is None:
+            return True, frozenset(), plain
+        for start, depth, before, after, words in commands:
+            unquoted = [raw_read._unquoted(word) for word in words]
+            if any(word.rsplit("/", 1)[-1] in _LITERAL_SHELLS for word in unquoted):
+                return True, frozenset(), plain
+            first = next((n for n, word in enumerate(words) if not _ASSIGN_WORD.match(word)), len(words))
+            while first < len(words) and unquoted[first] in _LITERAL_PREFIXES:
+                first += 1
+            if first == len(words):  # assignments alone: `F=docs/a.md`
+                for word in words:
+                    name, _, value = word.partition("=")
+                    if (
+                        index == 0
+                        and depth == 0
+                        and before in (";", "\n")
+                        and after in ("", ";", "\n", "&&", "||")
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                        and not re.search(r"[$`(\s]", value)
+                    ):
+                        plain.setdefault(name, []).append((start, raw_read._unquoted(value)))
+                continue
+            if re.search(r"[$`]", words[first]) or unquoted[first] in _LITERAL_DYNAMIC:
+                return True, frozenset(), plain  # `$z read X`, `"$(echo read)" X`, `eval …`
+            program, args, raw_args = unquoted[first], unquoted[first + 1 :], words[first + 1 :]
+            option = _LITERAL_OPTION_SETTERS.get(program)
+            if option is not None:
+                if not any(re.fullmatch(rf"[-+]\w*{option}\w*", arg) for arg in args):
+                    continue
+            elif program not in _LITERAL_SETTERS:
+                continue
+            if program in _LITERAL_DECLARERS:
+                if any(re.fullmatch(r"[-+]\w*n\w*", arg) for arg in args):
+                    return True, frozenset(), plain  # `declare -n R=X`: R names X
+                dynamic = any(re.search(r"[$`]", raw.partition("=")[0]) for raw in raw_args)
+            else:
+                dynamic = any(re.search(r"[$`]", raw) for raw in raw_args)
+            if dynamic:
+                return True, frozenset(), plain  # `read "$v"`, `printf -v "$n"`, `declare "$n=…"`
+            # an option is read from its third character on: `printf -vX` names X, `set -A` nothing
+            named.update(
+                m[0]
+                for arg in args
+                for m in _LITERAL_NAMED.finditer(arg[2:] if arg[:1] in "-+" else arg.partition("=")[0] or arg)
+            )
+            named.update(m[0] for arg in args if program in ("let", "zparseopts") for m in _LITERAL_NAMED.finditer(arg))
+    return False, frozenset(named), plain
+
+
+# Builtins after which a prefix assignment may stay set (POSIX's special builtins).
+_LITERAL_SPECIAL = frozenset(
+    (":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set", "shift")
+    + ("source", "times", "trap", "unset")
+)
+
+
+def _ifs_changed(texts: tuple[str, ...]) -> bool:
+    """Whether the command may change IFS for a later word: it names IFS anywhere other than in ``IFS=…`` before an
+    ordinary command's name (``while IFS= read -r l``, which sets it for that command alone)."""
+    from scout.kb import raw_read
+
+    for text in texts:
+        found = len(re.findall(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", text))
+        commands = _literal_commands(text) if found else []
+        if commands is None:
+            return True
+        prefixed = 0
+        for _start, _depth, _before, _after, words in commands:
+            first = next((n for n, word in enumerate(words) if not _ASSIGN_WORD.match(word)), len(words))
+            if first < len(words) and raw_read._unquoted(words[first]) not in _LITERAL_SPECIAL:
+                prefixed += sum(word.startswith("IFS=") and "IFS" not in word[4:] for word in words[:first])
+        if found != prefixed:
+            return True
+    return False
+
+
+def _literal_value(name: str, segment: str) -> bool:
+    """Whether every value the variable ``name`` can hold where ``segment`` runs is a plain literal no word can turn
+    into an option: each assignment to it is ``NAME=literal`` (quotes removed, no expansion, no whitespace, passing
+    :func:`_starts_plain`), on its own at the top of the command after ``;`` or a newline (never in a subshell, a
+    loop, a function, an ``if`` or after ``&&``), the first before ``segment``; no command sets it another way (a
+    setter that names it, ``(( X = … ))``, ``${X:=…}``, ``X+=``, ``X[…]=``, ``${(P)…}``); no command is dynamic
+    (``$z``, ``eval``, ``source``, ``alias``, a shell's ``-c``); and the shell never sets it itself (``OPTARG``,
+    ``REPLY``, ``MATCH``, ``PWD``, ``IFS``, ``HOME``, a protected name, ``BASH_COMMAND``, ``RANDOM``, zsh's
+    ``path``: :data:`_LITERAL_MANAGED`)."""
+    texts = tuple(_STATE["texts"])
+    if name in _LITERAL_IMPLICIT or name in _INPUT_NAMES or _PROTECTED_WHOLE.fullmatch(name):
+        return False
+    if _LITERAL_MANAGED.fullmatch(name):
+        return False
+    blocked, named, plain = _literal_facts(texts)
+    if _SHELL_READ_NAME.fullmatch(name) or _ifs_changed(texts):
+        return False
+    assignments = plain.get(name, [])
+    if blocked or name in named or not assignments:
+        return False
+    # A name that differs only by case may be tied to it (`typeset -T X x`, zsh's `WATCH`/`watch`): one the command
+    # reads, sets or names refuses trust in both (review of #1036, round 13).
+    used = named | {next(n for n in m.groups() if n) for t in texts for m in _LITERAL_USED.finditer(t)}
+    if any(other != name and other.lower() == name.lower() for other in used):
+        return False
+    if any(value.startswith("-") or not _starts_plain(value) for _, value in assignments):  # no space: see above
+        return False
+    # Every other spelling of an assignment to it, quotes left in or taken out: `(( X = -1 ))`, `${X:=…}`, `X+=1`.
+    sets = re.compile(
+        rf"(?<![A-Za-z0-9_$]){name}(?:\[[^\]]*\])?\s*(?:\*\*|<<|>>|::|[-+*/%&|^:?])?=(?!=)"
+        rf"|(?<![A-Za-z0-9_${{]){name}\s*(?:\+\+|--)|(?:\+\+|--)\s*{name}(?![A-Za-z0-9_])"
+    )
+    starts = {at for at, _ in assignments}
+    stripped = [re.sub(r"[\"'\\]", "", text) for text in texts]
+    if any(m.start() not in starts for m in sets.finditer(texts[0])) or any(sets.search(t) for t in texts[1:]):
+        return False
+    if len(sets.findall(stripped[0])) != len(assignments) or any(sets.search(t) for t in stripped[1:]):
+        return False
+    # The walk's copy of the command holds placeholders where it read an expansion already (`$__scout_subst__`,
+    # `/dev/fd/63`); the text before the first is the command's own, and its first place in the command is no later
+    # than the command's.
+    before = re.split(r"\$__scout_|/dev/fd/", segment, maxsplit=1)[0]
+    use = texts[0].find(before) if before.strip() else -1
+    return use > min(starts)
+
+
+def _literal_word(arg: str, skeleton: str, segment: str) -> bool:
+    """Whether ``arg`` starts with a variable :func:`_literal_value` trusts and nothing after it can make the word an
+    option: ``"$F"``, ``$F``, ``"$D/a.md"``, ``"$D"/a.md``, ``${D}/a.md``. After the name comes nothing, ``/`` or
+    ``.`` (never zsh's ``:s/…/`` modifiers or a ``[…]`` subscript), and when unquoted no further expansion."""
+    lead = _LITERAL_LEAD.match(arg)
+    if lead is None:
+        return False
+    rest = arg[lead.end() :]
+    if rest[:1] not in ("", "/", "."):
+        return False
+    if skeleton.startswith(_ONE_WORD):
+        after = skeleton[1:]
+    elif skeleton.startswith(lead[0]) and not re.search(r"[$`{]", rest):
+        after = skeleton[lead.end() :]
+    else:
+        return False
+    return _starts_plain("t" + after) and _literal_value(lead[1] or lead[2], segment)
+
+
+def _unfollowed_word(words: list[str], segment: str) -> str | None:
+    """The first of a search's or pager's arguments before ``--`` that the shell may make into a word starting with
+    ``-`` the walk can't see, else None. Each must be a plain word (:func:`_starts_plain`): quoted text, a literal
+    option (judged as it is), or a word whose expansion can't start with ``-`` (``docs/*.md``, ``"docs/$X"``,
+    ``docs/{a,b}.md``). Two more pass: a pattern option's value, any quoted expansion (``rg -e "$p"``), and a
+    ``for`` loop's own variable double-quoted (:func:`_loop_word`), and ``~``, ``~/…`` or a double-quoted
+    ``"$HOME"/…`` in a command that never names HOME but to read it. Anything else, whatever the command set it to
+    (``X=docs; rg x "$X"`` included), is refused: the walk can't follow every way a run can set a name, an option or
+    a home directory (review of #1036, round 8)."""
+    from scout.kb import file_runners
+
+    name, _, args = file_runners._name(words) or ("", "", [])
+    skeletons = _skeletons(segment)
+    # it may set HOME, and `~/x` is anything: HOME named other than as a plain read (`"$HOME"`, `${HOME}`)
+    home_named = any(_HOME_NAMED.search(_HOME_READ.sub("", text)) for text in _STATE["texts"])
+    patterns = _PATTERN_OPTIONS.get(name, ())
+    pattern_next = False
+    for arg in args:
+        if arg == "--":
+            return None  # every word after it is an operand
+        if arg in _STATE["paren_words"]:
+            return f"{arg}, a word with an unquoted `(`: a glob group or qualifier"
+        skeleton = skeletons.get(arg, arg)
+        if pattern_next:
+            pattern_next = False
+            if "$" in skeleton or "`" in skeleton or not _starts_plain(skeleton.replace(_ONE_WORD, "q")):
+                return arg
+            continue
+        if arg in patterns:
+            pattern_next = True
+            continue
+        glued = next(
+            (
+                skeleton[len(option) + (option.startswith("--")) :]
+                for option in patterns
+                if skeleton.startswith(option + "=" if option.startswith("--") else option)
+                and len(skeleton) > len(option)
+            ),
+            None,
+        )
+        if glued is not None:
+            if "$" in glued or "`" in glued or not _starts_plain(glued.replace(_ONE_WORD, "q")):
+                return arg
+            continue
+        valued = re.match(r"--[a-z][a-z0-9-]*(?==)", skeleton)
+        if valued and valued[0] in _GLOB_VALUE_OPTIONS.get(name, ()) and not re.search(r"[$`]", skeleton):
+            continue  # `--include=*.md`: every word it makes starts `--include=`
+        if re.match(r"~(?:/|$)", skeleton) and not home_named:
+            skeleton = "/" + skeleton[1:]  # `~/repo`: the home directory the run started with, an absolute path
+        elif skeleton[:1] == _ONE_WORD and arg in ("$HOME" + skeleton[1:], "${HOME}" + skeleton[1:]) and not home_named:
+            skeleton = "/" + skeleton[1:]  # `"$HOME"/repo`, `"${HOME}/repo"`, `"$HOME"x`: quoted, so it doesn't split
+        if not _starts_plain(skeleton) and not _loop_word(arg, skeleton, segment):
+            if not _literal_word(arg, skeleton, segment):
+                return arg
+    return None
+
+
+def _file_runner_form(words: list[str], cwd: str | None, depth: int, segment: str = "") -> str | None:
+    """:data:`scout.kb.file_runners.RUNS_FILES` for a search or a pager that hands the files it reads to a program
+    the gate can't read (``rg --pre bash``, ``MANPAGER=bash man``), judged with the values this command gave its
+    variables put in (``X=--pre=bash; rg $X x docs``), each split as the shell splits it. A ``--pre`` that names a
+    script is judged as that script's run on what rg searches."""
+    from scout.kb import file_runners
+
+    if file_runners.program(words) is not None:
+        reader = file_runners.reads_env(words)
+        if reader is not None and _STATE.get("sourced"):
+            # `. ./env; man ls`, `source .venv/bin/activate && rg …`: the file may set MANPAGER, LESSOPEN or
+            # RIPGREP_CONFIG_PATH, which the gate never reads (_after_segment marks a `.`/`source` run before).
+            return f"{file_runners.RUNS_FILES} ({reader} after a sourced file)"
+        if reader is not None and _STATE["env_reader"] is None:
+            _STATE["env_reader"] = reader  # a source after it may still run first: a loop's next pass, a trap
+        unfollowed = _unfollowed_word(words, segment)
+        if unfollowed is not None:
+            return f"{file_runners.RUNS_FILES} (a word the gate can't follow: {unfollowed})"
+    # Each word's possible values, each value the words it splits into, in order (`X='--pre bash'; rg $X` is
+    # `rg --pre bash`, never `rg --pre` or `rg bash`).
+    choices = [[(w,)] if (s := _substitute(w)) == [w] else [tuple(one.split()) or ("",) for one in s] for w in words]
+    choices = [[tuple(_unshield(w) for w in value) for value in c] for c in choices]
+    texts = [_ansi_c(t) for t in _STATE["texts"]]
+    variants = list(itertools.islice(itertools.product(*choices), MAX_CHECKED_PATHS + 1))
+    if len(variants) > MAX_CHECKED_PATHS:
+        # More ways to read it than are checked: refused when any word may be the program judged.
+        every = [w for c in choices for value in c for w in value]
+        if file_runners.runs_files_form(every, texts) != (None, []):
+            return f"{file_runners.RUNS_FILES} (more values than are checked)"
+        variants = variants[:MAX_CHECKED_PATHS]
+    for variant in variants:
+        form, scripts = file_runners.runs_files_form([w for value in variant for w in value], texts)
+        if form is not None:
+            return form
+        for script in scripts:
+            program = shlex.join(script)
+            inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
+            if inner is not None and inner != "detach":
+                return inner
     return None
 
 
@@ -5675,6 +7500,55 @@ INTERACTIVE_FORM = "an interactive shell that reads commands from its input"
 # The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
 # bare word may then be any file.
 _ANY_WORD = "\0"
+# The key in ``_STATE["hashed"]`` for an alias, a `functions` table entry or `enable -a`/`-f` (_record_hashed): no
+# word, so the PATH check passes it by, but a name rebound all the same.
+_REBOUND = "\0rebound"
+# The shells' command tables: zsh's `commands` and bash's BASH_CMDS, each entry a name bound to a file.
+_COMMAND_TABLE_NAMES = "commands|BASH_CMDS"
+# Their tables of names besides those: each entry makes a name run text the gate never reads.
+_NAME_TABLE_NAMES = "aliases|galiases|saliases|functions|BASH_ALIASES"
+# An assignment to one of those tables through a parameter expansion: inside `${`, a table's name before `=`, `:=` or
+# `::=`, whatever comes before the name. The walk drops a flag's parentheses and splits at its spaces
+# (`${(AAs: :)commands::=…}` reaches it as `${AAs: :commands::=…`), so the name may follow letters: an odd read such
+# as `${x:-mycommands=1}` is refused too: a flag's delimiter may be any character (`${(s_x_)commands…}` reaches it as
+# `${s_x_commands…`), so not even `${num_commands:=0}` can be told apart. With a subscript (group ``key``), whose end
+# can't be found (`${commands[\}\]]::=…}`, bash's `${BASH_CMDS["}]"]:=…}`), and which the walk splits at its blanks
+# and at `;`, `|` or `&&` (`${commands[x y]::=…}`, `${commands[x;y]::=…}`), any `=` after its `[` in the rest of the
+# text (_note_table_writes): `${commands[ls]}` and `${commands[rg]:-none}`, reads, are not, unless an `=` follows.
+_TABLE_EXPANSION = re.compile(
+    rf"\$\{{[^}}]*?(?P<name>{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})(?:(?P<key>\[)|:{{0,2}}=(?!=))"
+)
+# bash's `declare -n`/`typeset -n`/`local -n`, alone or among other flags (`-gn`, `-An`): a nameref, a second name
+# for any variable, such as a table (`declare -n r=BASH_CMDS; r[x]=/bin/sh`, `declare -n r; r=BASH_CMDS`). A run
+# never needs one. `export -n` is none: it unexports.
+_NAMEREF_OPTION = re.compile(r"[-+][A-Za-z]*n")
+# A word the shell fills in or makes several words of: an expansion, a glob, a brace list (`{-n,y}`, `{a..c}`). zsh's
+# `(a|b)` groups are globs even without EXTENDED_GLOB, and `^`, `~` and `#` with it: `export ali^z` names a file
+# `aliases[x]=sh` where there is one, and binds that alias.
+_FILLED_IN = re.compile(r"[$`*?(^~#]|\[.|\{[^{}]*(?:,|\.\.)")
+# A written word the shell reads as an assignment: an unquoted ASCII name before the `=`. Its value then stays one word
+# after a bare declaration, whatever fills it in (_unsplit_declaration). Not `h[k]=$v`: the HOME check refuses it.
+_WRITTEN_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+# One double-quoted string whose only expansions are a plain `$NAME`, `${NAME}`, `$1` or `${NAME:-text}` (`-`, `=`, `+`
+# or `?`, with or without the `:`) with plain text, which quotes keep whole: `"FOO=$HOME/x"`, `"FOO=${BAR:-x}"`, not
+# `"y=$@"`, `"y=$a[@]"`, `"y=${a[@]}"` or `"y=${(f)v}"`.
+_WRITTEN_STRING = re.compile(
+    r'"[A-Za-z_][A-Za-z0-9_]*=(?:\\.|[^"\\$`]|\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]|'
+    r'\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=+?][^"\\$`{}]*)?\})(?![\w\[]))*"',
+    re.DOTALL,
+)
+# What quotes or a backslash keep literal in a written word.
+_WRITTEN_LITERAL = re.compile(r"""\\.|'[^']*'|"[^"$`\\]*\"""", re.DOTALL)
+# zsh options that split a word the shell fills in, in a command's text folded to lower case without underscores.
+_WORD_SPLITTING = re.compile(r"shwordsplit|\bemulate\b")
+# The builtins _record_hashed reads binding arguments of.
+_NAME_BINDERS = (*_DECLARERS, "hash", "enable", "disable", "alias")
+# Builtins that fill a variable named in their arguments, the whole table where it is one (`zstat -H commands f`,
+# `zselect -A commands`, `read -A aliases`), and a table's name among them, alone or glued to an option (`-Hcommands`).
+_TABLE_SETTERS = {
+    *_STRICT_SETTERS, "stat", "zsystem", "zgetattr", "zlistattr", "pcre_match", "ztie", "zcurses", "zsocket", "ztcp",
+}  # fmt: skip
+_TABLE_ARGUMENT = re.compile(rf"(?:[-+][A-Za-z]*)?(?:{_COMMAND_TABLE_NAMES}|{_NAME_TABLE_NAMES})")
 # zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
 _FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
@@ -5749,12 +7623,13 @@ _NUMBER_OUTPUT = re.compile(
 # A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
 # with `head`/`tail -n K` before or after, `sort -n` or `uniq` after. grep's options are only those that keep each
 # line `N:…` (round 5: no `-A`/`-B`/`-C`/`-NUM` context, `-H`, `-r`, `-Z`, `-z`, `-l`, `-c`, `--color`, `-P`); it
-# reads its input or ONE literal file, so no file name leads a line. A `$NAME` or `"$NAME"` file (group `file`)
-# counts only when the command sets NAME once, to a literal word, and never sets IFS (:func:`_arith_through_value`).
+# reads its input or ONE literal file, after a `--` or not, so no file name leads a line. A `$NAME` or `"$NAME"`
+# file (group `file`) counts only when the command sets NAME once, to a literal word, and never sets IFS
+# (:func:`_arith_through_value`).
 _HEAD_TAIL = r"(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?"
 _LINE_NUMBER_OUTPUT = re.compile(
     r"\s*grep((?:\s+(?:-[nivwxEFGhsob]+|-m\s*[0-9]+|--color=never))*)"
-    rf"\s+{_GREP_PATTERN}"
+    rf"\s+{_GREP_PATTERN}(?:\s+--)?"  # `--` before the file: what the file-runner check asks for (#1036)
     rf"(?:\s+(?:{_FILE_WORD}|(?P<quote>\"?)\$\{{?(?P<file>[A-Za-z_][A-Za-z0-9_]*)\}}?(?P=quote))|\s*<\s*{_FILE_WORD})?"
     rf"(?:\s*\|\s*{_HEAD_TAIL})*"
     r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"
@@ -7132,36 +9007,160 @@ def _env_alt_path(words: list[str]) -> bool:
     return False
 
 
-def _record_hashed(words: list[str]) -> None:
-    """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``,
-    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out."""
+def _note_table_writes(text: str) -> None:
+    """A table entry set through a parameter expansion with a subscript, in a command's text as written (or an
+    ``eval``'s, a ``sh -c``'s): ``${commands[x y]::=/x}``, ``${commands[x;y]::=/x}``, ``${BASH_CMDS["}]"]:=/x}``, any
+    ``=`` after the ``[`` (:data:`_TABLE_EXPANSION`). In the text, as the walk splits such a subscript."""
+    for expansion in _TABLE_EXPANSION.finditer(text):
+        if not expansion["key"] or "=" in text[expansion.end() :]:
+            _STATE["hashed"][_REBOUND if expansion["name"] in _NAME_TABLE_NAMES.split("|") else _ANY_WORD] = None
+
+
+def _written_words(segment: str) -> list[str]:
+    """A segment's command word and arguments as its text spells them, its redirects, keywords and leading
+    assignments dropped: ``ty''peset``, ``\\local``, ``"y="$a`` stay as written, where the walk's words have them as
+    ``typeset``, ``local``, ``y=$a``. The shell reads a reserved word or an assignment in the written text, before it
+    drops the quotes, so only these words tell whether it does. A ``${…}``, ``$(…)``, backtick or quoted string is
+    stepped over the way zsh does (:func:`_close_at`): a quote inside a ``${…}`` nests (``${1:-"a b"}`` is one word).
+    Empty where the text can't be split as the shell would: one never closed, or a form zsh may end elsewhere."""
+    text = _redirects(segment)[0]
+    words: list[str] = []
+    start, i, n = -1, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\n":
+            if start >= 0:
+                words.append(text[start:i])
+            start, i = -1, i + 1
+            continue
+        start = i if start < 0 else start
+        inner = _opens(text, i, False)  # every `$` before a `{` opens one, `$${a b}` too, as zsh reads words
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            i = _after_single(text, i)
+        elif inner is None:
+            i += 1
+        else:
+            end, odd = _close_at(text, *inner)
+            if odd or end >= n:
+                return []
+            i = end + 1
+    if i > n:  # a quote never closed, or a backslash at the end
+        return []
+    if start >= 0:
+        words.append(text[start:])
+    return list(itertools.dropwhile(lambda w: w in _KEYWORDS or _WRITTEN_ASSIGNMENT.match(w), words))
+
+
+@functools.lru_cache(maxsize=8)
+def _sets_word_splitting(command: str) -> bool:
+    return _WORD_SPLITTING.search(command.lower().replace("_", "")) is not None
+
+
+def _unsplit_declaration(segment: str) -> bool:
+    """Whether each argument of a declaration (:data:`_DECLARERS`) stays one word though the shell fills some in,
+    judged as written (:func:`_written_words`). The declaration must be bare: after ``builtin`` or any other lead-in,
+    or spelled any other way (``'declare'``, ``ty''peset``, ``$D``), it is no reserved word, and its arguments split.
+    Then an unquoted ``NAME=…`` is an assignment (``local x=$1``), but not ``"y="$a``, ``\\y=$a`` or ``y\\=$a``: those
+    split, and a word such as ``BASH_CMDS[x]=/bin/sh`` they make is an argument of its own. zsh's ``$=``, ``${=`` and
+    splitting options are refused for caution. An argument quoted whole stays one word too (:data:`_WRITTEN_STRING`)."""
+    words = _written_words(segment)
+    if not words or words[0] not in _DECLARERS or _sets_word_splitting(_STATE["command"]):
+        return False
+    return all(
+        not ("$=" in w or "${=" in w)
+        if _WRITTEN_ASSIGNMENT.match(w)
+        else _WRITTEN_STRING.fullmatch(w) or not _FILLED_IN.search(_WRITTEN_LITERAL.sub("", w))
+        for w in words[1:]
+    )
+
+
+def _past_lead_in(words: list[str]) -> list[str]:
+    """``words`` from its command word on: past keywords, assignments, ``builtin`` and the like."""
+    while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
+        words = words[1:]
+    return words
+
+
+def _argument_head(words: list[str], segment: str) -> tuple[str, str] | None:
+    """The command a segment before a ``(`` leaves open, as the gate reads it and as written: its arguments go on
+    after the ``)`` of an array or a glob (``typeset q=(1) "y="$a``, ``hash q(N) x=/bin/sh``)."""
+    words = _past_lead_in(words)
+    head = _program(words[0]) if words else ""
+    if head not in _NAME_BINDERS:
+        return None
+    return head, head if _written_words(segment)[:1] == [head] else "''"
+
+
+def _record_hashed(words: list[str], segment: str = "") -> None:
+    """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``
+    and ``BASH_CMDS[c]=/x``, zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it
+    out. Aliases (``alias s=sqlite3``, zsh's ``alias -g``/``-s`` and its ``aliases``, ``galiases`` and ``saliases``
+    tables, bash's BASH_ALIASES), zsh's ``functions`` table and ``enable -a``/bash's ``enable -f`` naming a builtin
+    (aliases turned back on, builtins loaded from a file) are noted under :data:`_REBOUND`: they bind no command word
+    the PATH check reads, but run_escape refuses them too. So are zsh's ``disable -r`` and bash's ``enable -n local``,
+    after which the shell splits a bare declaration's value. ``segment``: the segment's text, as written."""
 
     def place(value: str) -> str | None:
         value = _unshield(value)
         return os.path.normpath(value) if value.startswith("/") and not _dynamic(value) else None
 
     for w in words:
-        table = re.match(r"commands\[([^\]]+)\]\+?=", w)
+        table = re.match(rf"(?:{_COMMAND_TABLE_NAMES})\[(.+?)\]\+?=", w)
         if table is not None:
             key = table[1].strip("\"'")
             # `commands[$k]=…`, `commands[(e)ls]=…`: a key the gate can't read, so any word (round 3 of #879)
             _STATE["hashed"][_ANY_WORD if _dynamic(key) or key.startswith("(") else key] = place(w[table.end() :])
-        elif re.match(r"commands\+?=", w) or re.search(r"\$\{commands\[[^\]]*\]:{0,2}=", w):
-            # `commands=(ls tmp/ls)`, `${commands[ls]::=…}`: entries the gate doesn't work out (review of #879)
+        elif re.match(rf"(?:{_COMMAND_TABLE_NAMES})\+?=", w):
+            # `commands=(ls tmp/ls)`, `BASH_CMDS=([x]=/bin/sh)`: entries the gate doesn't work out (review of #879)
             _STATE["hashed"][_ANY_WORD] = None
-    while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
-        words = words[1:]
-    if words and _PATH_SETTER.match(_program(words[0])) and "commands" in (_unshield(a) for a in words[1:]):
-        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A commands`: the whole table
-    if not words or _program(words[0]) != "hash":
-        return
+        elif re.match(rf"(?:{_NAME_TABLE_NAMES})(?:\[.*?\])?\+?=", w):
+            _STATE["hashed"][_REBOUND] = None  # `aliases[s]=sqlite3`, `functions[s]=…`, `BASH_ALIASES=(…)`
+    # `${(AA)commands::=s /x}`, `${aliases::=…}`, `${commands[ls]::=…}`: any entry. Over the whole segment, as the
+    # walk splits an expansion at the spaces in its flags.
+    _note_table_writes(" ".join(_unshield(w) for w in words))
+
+    words = _past_lead_in(words)
+    setter = bool(words) and (_PATH_SETTER.match(_program(words[0])) or _program(words[0]) in _TABLE_SETTERS)
+    if setter and any(_TABLE_ARGUMENT.fullmatch(_unshield(a)) for a in words[1:]):
+        # `set -A commands …`, `read -Aaliases`, `declare -A BASH_ALIASES`, zsh/stat's `zstat -H commands f`
+        _STATE["hashed"][_ANY_WORD] = None
+    head = _program(words[0]) if words else ""
     args = words[1:]
+    filled = any(_FILLED_IN.search(_unshield(a)) for a in args)
+    if head in _DECLARERS and (
+        (head != "export" and any(_NAMEREF_OPTION.match(_unshield(a)) for a in args))
+        or (filled and not _unsplit_declaration(segment))
+    ):
+        # `declare -n r=BASH_CMDS`, `local -gn r`, `declare -- -n r`, `declare -$o r`, `-$(echo n)`, and
+        # `builtin declare y=$v` or `export "y="$v`, whose value may split into `-n` or `BASH_CMDS[x]=…`
+        _STATE["hashed"][_ANY_WORD] = None
+    if head == "disable" and any(not re.fullmatch(r"\w+", a) or a in _DECLARERS for a in map(_unshield, args)):
+        # `disable -r typeset`, `disable -rm 'type*'`, `disable {-r,typeset}`: a reserved word may be gone, so the
+        # text is no longer read as the gate reads it. `disable log`, a builtin by its plain name, is left alone.
+        _STATE["hashed"][_REBOUND] = None
+    if head not in ("hash", "enable", "alias"):
+        return
+    options = [_unshield(a) for a in args if re.match(r"[-+][^-]", _unshield(a))]
+    operands = [_unshield(a) for a in args if not re.match(r"[-+]", _unshield(a))]
+    if head == "alias":
+        if any("=" in a or _dynamic(a) for a in operands):
+            _STATE["hashed"][_REBOUND] = None  # `alias s=sqlite3`, `alias -g S=…`, `alias -s md=sh`, `alias $v`
+        return
+    if head == "enable":
+        if operands and (filled or re.search("[af]", "".join(options))):
+            _STATE["hashed"][_REBOUND] = None  # `enable -a s`, `enable -f ./x.so s`; bare `enable -a` lists
+        if "n" in "".join(options) and any(a in _DECLARERS for a in operands):
+            _STATE["hashed"][_REBOUND] = None  # bash's `enable -n local`: no assignment builtin any more
+        return
     for k, a in enumerate(args):
         m = _ASSIGN_ANY.match(a)
         if m is not None:
             _STATE["hashed"][m[1]] = place(a[m.end() :])
-        elif not a.startswith("-") and "=" in a and _dynamic(a.split("=", 1)[0]):
-            _STATE["hashed"][_ANY_WORD] = None  # `hash $k=/x`: a name built as the command runs
+        elif _FILLED_IN.search(_unshield(a)):
+            # `hash $k=/x`, `hash $v`, `hash -$o /x c`, `hash {c=/x,d=/y}`: a binding built as the command runs
+            _STATE["hashed"][_ANY_WORD] = None
         elif a.startswith("-") and "p" in a[1:] and not a.startswith("--"):
             names = args[k + 2 :]
             if names[:1] in (["--"], ["-"]):
@@ -9189,6 +11188,13 @@ def _tee_segment(segment: str | None) -> bool:
     return bool(words) and _program(words[0]) == "tee"
 
 
+# How many of a command's nested scripts are judged by both shells' readings.
+_MAX_SECOND = 16
+# What a script changes for the commands after it, each change in place of the one before: a second reading starts
+# from what the first did and leaves the first's, as the shell runs one of them (bash's are the second walk's of all).
+_LEFT_BY_A_SCRIPT = ("vars", "words", "hashed", "made", "gone", "mktemps")
+
+
 def _run_escape(
     command: str,
     depth: int,
@@ -9198,8 +11204,12 @@ def _run_escape(
     stdin: str | None = None,
     folders: Sequence[tuple[str, str | None]] = (),
     stack: Sequence[str] = (),
+    script: bool = True,
 ) -> str | None:
     """:func:`_run_escape_walk`, counted: a walk knows whether it is the command's own or one nested in it.
+    ``script``: the text is a script of its own (``sh -c``'s, ``eval``'s), not part of one (a substitution's command):
+    where zsh and bash 3.2 end a ``$(…)`` in it at different places it is judged as each reads it, whichever shell
+    runs the command around it. Past :data:`_MAX_SECOND` of those the command is refused, as each may hold others.
     ``stdin``: what the code reads on its stdin when it runs with the caller's (a function's body, ``sh -c``'s
     script, ``eval``'s words, a wrapped command, in a pipeline's later member): each of its commands with no pipe of
     its own reads it (``printf 'cat x' | f`` with ``f() { true; sh; }`` runs ``cat x``). ``folders``: the folders
@@ -9211,9 +11221,27 @@ def _run_escape(
     _STATE["walks_open"] += 1
     caller = (_STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"], _STATE["seg_stack"])
     _STATE["walk_stdin"], _STATE["walk_folders"], _STATE["walk_stack"] = stdin, list(folders), list(stack)
+    outer, _STATE["differs"] = _STATE["differs"], _STATE["differs"] and not script
+    before = {key: _STATE[key].copy() for key in _LEFT_BY_A_SCRIPT} if script and depth else {}
     try:
-        return _run_escape_walk(command, depth, split=split, arith=arith)
+        found = _run_escape_walk(command, depth, split=split, arith=arith)
+        if script and depth and _STATE["differs"] and found in (None, "detach"):
+            _STATE["second"] += 1
+            if _STATE["second"] > _MAX_SECOND:
+                _STATE["capped"] = True
+                return found
+            _STATE["walk_stdin"], _STATE["walk_folders"], _STATE["walk_stack"] = stdin, list(folders), list(stack)
+            left = {key: _STATE[key] for key in before}
+            texts = list(_STATE["texts"])
+            _STATE.update(before, bash=not _STATE["bash"])
+            try:
+                found = _merge([found, _run_escape_walk(command, depth, split=split, arith=arith)])
+            finally:
+                more = [text for text in _STATE["texts"][len(texts) :] if text not in texts]
+                _STATE.update(left, texts=texts + more, bash=not _STATE["bash"])
+        return found
     finally:
+        _STATE["differs"] = _STATE["differs"] or outer
         _STATE["walks_open"] -= 1
         _STATE["seg_stdin"], _STATE["seg_cwd"], _STATE["seg_oldpwd"], _STATE["seg_stack"] = caller
 
@@ -9447,6 +11475,8 @@ WRAPPER_WORD = "wrapper_function"
 # defined. Judged as it reads, and recorded (or, with the switch on, denied).
 SOURCED_WORD = "sourced_function"
 COMMAND_WORD_KINDS = (LOOP_WORD, ASSIGNED_WORD, WRAPPER_WORD, SOURCED_WORD)
+# Denied always: a name `hash`, bash's `hash -p` or zsh's `commands` table binds to a file (run_escape).
+TABLE_WORD = "a name bound by hash, a command table or a nameref"
 # Each segment of the last run_escape whose command word the gate filled in, as it then reads (`x=grep; $x -r a .`
 # is `grep -r a .`), for the gate's text check (scout.kb.raw_read), which reads programs by name too.
 RESOLVED: list[str] = []
@@ -9557,8 +11587,9 @@ _HEAD_WORDS = {"}", "always", "coproc"}
 _CASE_LEAD = frozenset({"!", "{", "then", "do", "else", "elif", "if", "while", "until", "time", "nocorrect", "coproc"})
 # A short-form loop's opening, up to its word list's `(` (`for i (…)`, `foreach x (…)`, `select s (…)`), as the
 # command's own first words: matched against the text since the last separator.
-_WORD_LIST_OPENER = re.compile(
-    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+[A-Za-z_]\w*)+\s*"
+_WORD_LIST_OPENER = re.compile(  # ASCII names, as zsh's C locale reads them (review of #1036, round 19)
+    r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*(?:for|foreach|select)(?:\s+(?!in(?![\w]))[A-Za-z_]\w*)+\s*",
+    re.ASCII,
 )
 
 
@@ -9715,7 +11746,8 @@ def denied_word(kind: str) -> str:
 def _command_word_indexes(words: list[str]) -> list[int]:
     """Where ``words`` has a program to run: its first word past keywords and assignments, and past each program
     that runs the next one (``sudo -u x``, ``env A=1``, ``timeout 5``, ``nohup``) the word after its options;
-    and for ``find``, the word after each ``-exec``."""
+    and for ``find``, the word after each ``-exec`` (or ``-execdir``, ``-ok``, ``-okdir``), and what it runs in turn
+    (``-exec nice env A=1 rg … \\;``)."""
     out: list[int] = []
     i, n = 0, len(words)
     while i < n:
@@ -9729,7 +11761,12 @@ def _command_word_indexes(words: list[str]) -> list[int]:
         out.append(i)
         name = _runner_name(words[i])
         if name in _FIND_NAMES:
-            out += [j + 1 for j in range(i + 1, n - 1) if words[j] in _FIND_EXEC]
+            for j in range(i + 1, n - 1):
+                if words[j] in _FIND_EXEC:
+                    for ends in ((";",), (";", "\\;")):  # a quoted `'\\;'` is an argument, or ends the command
+                        end = next((k for k in range(j + 1, n) if words[k] in ends), n)
+                        inner = (j + 1 + k for k in _command_word_indexes(words[j + 1 : end]))
+                        out += [k for k in (j + 1, *inner) if k not in out]
             break
         if name not in _RUNS_NEXT:
             break
@@ -10194,11 +12231,15 @@ def _fill_slots(word: str, job: list[str], replace: str | None) -> list[str]:
     return [word.replace(replace, " ".join(job)) if replace else word]
 
 
-def _exec_end(args: list[str], at: int) -> int:
+def _exec_end(args: list[str], at: int, *, exact: bool = False, quoted: bool = False) -> int:
     """Where the find command starting at ``args[at]`` ends: its `;` (macOS find ends one at any word that starts
-    with `;`: `';x'`), or a `+` right after `{}`; past the end when there is none."""
+    with `;`: `';x'`; bfs and GNU find only at `;` itself, ``exact``), or a `+` right after `{}`; past the end when
+    there is none. A quoted `'\\;'` is an argument like any other (review of #1036, round 23), or with ``quoted`` an
+    end too."""
     end = at
-    while end < len(args) and not (args[end].startswith(";") or args[end] == "\\;"):
+    while end < len(args) and not (args[end] == ";" if exact else args[end].startswith(";")):
+        if quoted and args[end] == "\\;":
+            break
         if args[end] == "+" and end > at and args[end - 1] == "{}":
             break
         end += 1
@@ -10239,6 +12280,16 @@ def _find_word(word: str) -> tuple[str, bool]:
 
 
 def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]], list[str]]:
+    """:func:`_find_commands_read`, where a quoted ``'\\;'`` is a command's argument, as find reads it, and where it
+    ends one, so that what either reading refuses is refused."""
+    commands, files = _find_commands_read(args, cwd, quoted=False)
+    if "\\;" in args:
+        more, also = _find_commands_read(args, cwd, quoted=True)
+        commands, files = [*commands, *more], list(dict.fromkeys([*files, *also]))
+    return commands, files
+
+
+def _find_commands_read(args: list[str], cwd: str, *, quoted: bool) -> tuple[list[tuple[list[str], str]], list[str]]:
     """The commands a ``find args`` runs, each with the folder it runs in, and the files its actions write.
 
     A word's ``{}`` becomes a token for each path the find matches (one :class:`FindSpec` per starting point, in
@@ -10279,8 +12330,10 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
         if unknown:
             unknown_roots.append(a)
         if a in _FIND_EXEC:
-            end = _exec_end(args, i)
+            end = _exec_end(args, i, quoted=quoted)
             spans.append((a, i, end))
+            if args[end : end + 1] not in ([], [";"], ["+"]):
+                spans.append((a, i, _exec_end(args, i, exact=True)))  # `';x'`: the end for one find, not another
             i = end + 1
         elif a in _FIND_WRITES and i < n:
             files.append(args[i])
@@ -10324,7 +12377,7 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
     for action, start, end in list(spans):  # strictly: what the words inside a command could also be
         for k in range(start, end):
             if args[k] in _FIND_EXEC:
-                spans.append((args[k], k + 1, _exec_end(args, k + 1)))
+                spans.append((args[k], k + 1, _exec_end(args, k + 1, quoted=quoted)))
             elif args[k] == "+":
                 spans.append((action, start, k))
     expanded = [one for root in roots for one in (raw_read.brace_expand(root) or [root])]
@@ -10367,9 +12420,28 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
 
 
 def _fd_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]], list[str]]:
+    """:func:`_fd_commands_read`, where only a whole `;` ends a command, and where a quoted ``'\\;'`` or a word that
+    starts with `;` does too."""
+    commands, files = _fd_commands_read(args, cwd, quoted=False)
+    if any(a == "\\;" or (a.startswith(";") and a != ";") for a in args):
+        commands = [*commands, *_fd_commands_read(args, cwd, quoted=True)[0]]
+    return commands, files
+
+
+def _fd_commands_read(args: list[str], cwd: str, *, quoted: bool) -> tuple[list[tuple[list[str], str]], list[str]]:
     """The commands an ``fd args`` runs (``-x``/``-X``, up to a `;`), each match's placeholders (``{}``, ``{.}``,
     ``{/}``, ``{/.}``: the match; ``{//}``: its folder) as :func:`_find_commands` puts them. Its pattern is a
     regex the gate doesn't read: any path below a starting point may match."""
+    from scout.kb import raw_read
+
+    split: list[str] = []
+    for a in args:  # `-Hx cmd`, `-xcmd`, `--exec=cmd`: the action a word of its own, then the command's first
+        glued = re.fullmatch(r"(?:--exec(?:-batch)?=|-[^xX]*[xX]=?)(.*)", a, re.DOTALL)
+        if a not in _FD_EXEC and glued is not None and raw_read._fd_exec_starts(a):
+            split += ["-x", *([glued[1]] if glued[1] else [])]
+        else:
+            split.append(a)
+    args = split
     i, n = 0, len(args)
     plain: list[str] = []
     spans: list[tuple[int, int]] = []
@@ -10379,7 +12451,7 @@ def _fd_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]]
         i += 1
         if a in _FD_EXEC:
             end = i
-            while end < n and not (args[end].startswith(";") or args[end] == "\\;"):
+            while end < n and args[end] != ";" and not (quoted and (args[end][0:1] == ";" or args[end] == "\\;")):
                 end += 1
             spans.append((i, end))
             i = end + 1
@@ -10702,12 +12774,19 @@ def _record_array(assigning: str, items: list[str]) -> None:
         _note_word(m[1], "computed", [])
 
 
-def _after_segment(words: list[str]) -> None:
+def _sources_file(words: list[str]) -> bool:
+    """Whether a segment's words run ``.`` or ``source`` (past keywords and assignments)."""
+    while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0])):
+        words = words[1:]
+    return bool(words) and _program(words[0]) in (".", "source")
+
+
+def _after_segment(words: list[str], segment: str = "") -> None:
     """What a segment changes about the names that follow it: after ``.``, ``source`` or ``autoload`` the shell
     may hold any variable or function, so every variable is "computed" and every program may be a function
     (_STATE["sourced"]); ``hash c=…``, ``alias c=…``, ``commands[c]=…``, ``functions -c f c`` make c a program
     the gate can't read (_STATE["aliased"])."""
-    _record_hashed(words)
+    _record_hashed(words, segment)
     for w in words:
         table = _NAME_TABLES.match(w)
         if table is not None:
@@ -10718,6 +12797,8 @@ def _after_segment(words: list[str]) -> None:
         return
     head, args = _program(words[0]), words[1:]
     if head in (".", "source", "autoload"):
+        if _STATE["env_reader"] is not None and _STATE["late_source"] is None:
+            _STATE["late_source"] = _STATE["env_reader"]  # judged by the outer walk, if anything may run again
         _STATE["sourced"] = True  # every program may now be a function the file defined (SOURCED_WORD)
         for name, (kind, values) in list(_STATE["words"].items()):
             if kind == "literal":
@@ -10812,7 +12893,16 @@ def _command_word_variants(
     if len(literal) != len(words):
         literal = words
     for i in _command_word_indexes(words):
+        if words[i] in _STATE["paren_words"]:
+            # A glob group or qualifier may rewrite a command's name, and filling it in hides that (`=rg(:t)`,
+            # `${X}x(:s/x//)`): the command fails closed (round 22 of #1036).
+            _STATE["unparsed"] = True
         verdict = _word_verdict(words[i], literal[i])
+        if _STATE["named"]:  # judged by what it is given: as operands, and after `nohup` as a command too
+            if _program(words[i]).removeprefix("g") in _DETACH:
+                verdict = [[_UNKNOWN_READER], []]
+            elif isinstance(verdict, str):
+                verdict = [[_UNKNOWN_READER]]
         if verdict is None:
             continue
         if isinstance(verdict, str):
@@ -10990,7 +13080,10 @@ def _call_escape(name: str, args: list[str], depth: int, cwd: str = "") -> str |
             _STATE["defining"] = (defining and not own) or (None if filled else "recorded")
             try:
                 text = _put_args(body, name, args[k:]) if filled and not own else body
-                results.append(_run_escape(text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack))
+                found = _run_escape(
+                    text, depth + 1, split=False, stdin=stdin, folders=folders, stack=stack, script=False
+                )
+                results.append(found)
             finally:
                 _leave_body(saved, marks)
                 _STATE["defining"] = defining
@@ -12411,6 +14504,13 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
     return None
 
 
+def _vague(found: str | None) -> bool:
+    """Whether a refusal says only that the gate can't tell what a command does, or that it is backgrounded."""
+    from scout.kb.hook_paths import TOO_MANY
+
+    return found in ("detach", TOO_MANY) or (found or "").startswith(COMMAND_WORD_FORM)
+
+
 def run_escape(
     command: str,
     *,
@@ -12427,6 +14527,8 @@ def run_escape(
     session_cwd: str | None = None,
     place: Callable[[str], str | None] | None = None,
     makes: Callable[[str, bool], bool | None] | None = None,
+    bash: bool = False,
+    named: bool = False,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -12458,12 +14560,17 @@ def run_escape(
     names is there (None: a path it can't work out): with it, what follows a ``cd`` the shell may refuse is judged
     from each folder the shell may be in (see :func:`_cd_folders`); ``makes`` (a path, and whether ``-p``) says
     whether ``mkdir`` would leave a folder there, so a ``cd`` into a folder the command made lands.
+
+    The command is read as zsh reads it. Where bash 3.2 would end a ``$(…)`` or a string at another place it is
+    judged once more, from the start, as bash reads it (``bash``): a run may hand it to either shell. What only bash
+    runs, as it ends the ``$(…)`` inside a here-document meant as text (:func:`_without_text`), is refused for what it
+    names (``named``), not because the gate can't tell what it is (:func:`_vague`).
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
     if outer:
         _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER = (
-            protect, secret, kb_read, git_read, embedded, command_word, folder
+            protect, secret, kb_read, git_read, embedded, None if named else command_word, folder
         )  # fmt: skip
         _STATE.update(
             checked=0,
@@ -12475,6 +14582,12 @@ def run_escape(
             bodies=[],
             unparsed=False,
             capped=False,
+            unclosed=False,
+            bash=bash,
+            named=named,
+            differs=False,
+            bash_scan=0,
+            second=0,
             parsing=False,
             fs_changed="",
             made=[],
@@ -12536,7 +14649,16 @@ def run_escape(
             named_dirs=_NAMED_DIRS.search(command) is not None,
             sets_functions=_SETS_FUNCTIONS.search(command) is not None,
         )
+        bare = re.sub(r"[\\'\"_]", "", command)  # as zsh reads an option's name
         _STATE.update(
+            paren_words=set(),
+            group_words=set(),
+            flag_words={},
+            gone_words=set(),
+            split_words=set(),
+            quoted_words=set(),
+            null_glob=_NULL_GLOB.search(bare) is not None or _gives_null_glob(bare),
+            extended_glob=_EXTENDED_GLOB.search(bare) is not None,
             words={},
             functions={},
             calls=0,
@@ -12544,6 +14666,8 @@ def run_escape(
             defining=False,
             aliased=set(),
             sourced=False,
+            env_reader=None,
+            late_source=None,
             locals=[],
             escaped=[],
             body_depths=[],
@@ -12554,15 +14678,15 @@ def run_escape(
             filled_strings=None,
         )
         RESOLVED.clear()
+    _note_table_writes(command)
     try:
         found = _run_escape(command, depth)
         if found is None and outer:
             # zsh joins `\<newline>` (`ca\<NL>t …` is cat): judge the joined command too. The written one stays
             # judged first, since a join inside a comment or a quoted here-document would hide what follows.
-            from scout.kb import raw_read
-
-            joined = raw_read.join_continuations(command)
+            joined = _joined(command)
             if joined != command:
+                _note_table_writes(joined)
                 _STATE.update(planted=[], planted_next={}, planted_moved={})  # each walk finds its own, in order
                 _STATE.update(made=[], gone=[], mktemps=set(), mktemp_calls=0)
                 _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
@@ -12593,6 +14717,18 @@ def run_escape(
                 if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
                     _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
+        late = _STATE["late_source"]
+        if (
+            found is None
+            and outer
+            and late is not None
+            and (_STATE["reorders"] or any(_REPEATS.search(t) for t in [command, *_STATE["texts"]]))
+        ):
+            # `for i in 1 2; do rg x docs; . ./env; done`, `trap 'rg x docs' EXIT; . ./env`: the source runs before
+            # the search on a later pass, or before the trap (review of #1036, R1).
+            from scout.kb.file_runners import RUNS_FILES
+
+            found = f"{RUNS_FILES} ({late} after a sourced file)"
         if (
             found is None
             and outer
@@ -12623,24 +14759,32 @@ def run_escape(
             _STATE["capped"] and (kb_read is not None or protect is not None)
         )
         # A command word judged from a guessed parse is a guess too (a zsh group split at its `|`).
-        if outer and guessed and (found is None or found.startswith(COMMAND_WORD_FORM)):
+        if outer and guessed and not named and (found is None or found.startswith(COMMAND_WORD_FORM)):
             from scout.kb.hook_paths import TOO_MANY
 
             return TOO_MANY
+        # A name the command binds to a file (`hash rgx=/opt/homebrew/bin/rg`, bash's `hash -p`, `commands[x]=…`,
+        # `commands+=(…)`, `hash -d`, `enable -a`, `builtin hash …`) runs that file under a word the gate judges
+        # by its text: `rgx --pre=bash …` is ripgrep. A dynamic command word: the whole command is refused, whatever
+        # folder the file is in (the PATH check refuses one the run can write).
+        if outer and found is None and kb_read is not None and _STATE["hashed"]:
+            return denied_word(TABLE_WORD)
         # A value that may hold code, expanded into what eval or a nested shell parses: over every text the walk
         # read, nested shells' too.
-        if outer and found is None and _eval_text_sink(_STATE["texts"] or [command]):
+        if outer and found is None and not named and _eval_text_sink(_STATE["texts"] or [command]):
             return EVAL_TEXT_FORM
         # What a command writes into a `>(…)` that runs code, judged as the same command piped into it: the walk
         # reads a piped shell's input as code, literal or printf-encoded (`printf '\143…' > >(sh)`). Each is walked
         # anew, as a command of its own; nothing here reads _STATE after.
         if outer and found is None:
+            again = [(command, True)] if _STATE["differs"] and not bash else []
             pipes = [pipe for text in (_STATE["texts"] or [command]) for pipe in _procsub_pipes(text)]
-            for pipe in pipes:
+            for pipe, as_bash in [*((pipe, False) for pipe in pipes), *again]:
                 if pipe is None:
                     return EVAL_TEXT_FORM
-                verdict = run_escape(
-                    pipe,
+                judge = functools.partial(
+                    run_escape,
+                    bash=as_bash,
                     protect=protect,
                     secret=secret,
                     kb_read=kb_read,
@@ -12654,12 +14798,16 @@ def run_escape(
                     place=place,
                     makes=makes,
                 )
+                verdict = judge(pipe)
+                if as_bash and _vague(verdict) and (rest := _without_text(command)) is not None:
+                    verdict = judge(rest) or judge(command, named=True)
                 if verdict is not None:
                     return verdict
-        return found
+        return None if named and found == "detach" else found
     finally:
         if outer:
             _PROTECT = _SECRET = _KB_READ = _GIT_READ = _EMBEDDED = _COMMAND_WORD = _FOLDER = None
+            _STATE["bash"] = False
 
 
 def _expanding_bodies(text: str, depth: int) -> list[str | None]:
@@ -12675,7 +14823,8 @@ def _expanding_bodies(text: str, depth: int) -> list[str | None]:
         _STATE["expanded"].add(number)
         body, expands = bodies[number]
         if expands:  # quotes there are text
-            out += [_run_escape(body[a:b], depth + 1) for _s, _e, a, b in _substitutions(body, quotes=False)]
+            spans = _substitutions(body, quotes=False)
+            out += [_run_escape(body[a:b], depth + 1, script=False) for _s, _e, a, b in spans]
     return out
 
 
@@ -12880,7 +15029,89 @@ def _cdpath_set(command: str) -> bool:
     return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
+def _unclosed() -> str | None:
+    """TOO_MANY once a text has :data:`_MAX_NO_ARITHMETIC` ``((`` that never close: a run's read or write is refused
+    whatever the rest of it says, and the checks after this one read each ``(`` to the end of the text."""
+    from scout.kb.hook_paths import TOO_MANY
+
+    return TOO_MANY if _STATE["unclosed"] and (_KB_READ is not None or _PROTECT is not None) else None
+
+
+_STRAY = re.compile(r"\\.|\$\$|\$[{\[]|;;|[()]|(?<![^\s;&|(){}])case(?![^\s;&|(){}])", re.DOTALL)
+
+
+def _bash_runs(command: str) -> str:
+    """``command`` up to the first ``;;`` or ``)`` that is a syntax error to bash 3.2, as what is left of a ``case``
+    whose pattern ended its ``$(…)`` is, or up to a ``${`` that its ``$(…)`` ended in: it runs nothing of that line,
+    nor after it, from ``-c``, ``eval``, a file or its stdin alike. One after the word ``case`` may belong to it, so
+    nothing is cut there."""
+    masked = _mask_quoted(command)
+    for start, end, _a, _b in _substitutions(command):
+        masked = masked[:start] + "_" * (end - start) + masked[end:]
+    i = depth = 0
+    while (m := _STRAY.search(masked, i)) and m[0] != "case":
+        i = m.end()
+        if m[0] in ("${", "$["):  # `${x//;;/,}`: text
+            i = _bash_close(masked, i, "}" if m[0] == "${" else "]")[0] + 1
+            if i > len(masked):
+                return command[: m.start()]
+        depth += {"(": 1, ")": -1}.get(m[0], 0)
+        if m[0] == ";;" or depth < 0:
+            return command[: m.start()]
+    return command
+
+
+# Where bash 3.2 reads on from the middle of a here-document's body, what may take in more than the body's own lines.
+_TAKES_IN = re.compile(
+    r"""\\.|(?:(?<=[\s;&|()])|^)\#[^\n]*|[$<>]\(|\$[{\['"]|['"`]|<<|;;|[()]|(?<![^\s;&|()])case\b""", re.DOTALL
+)
+_TAKES_IN_KINDS = {"$(": ")", "<(": ")", ">(": ")", "${": "}", "$[": "]", "`": "`", '"': '"', '$"': '"'}
+
+
+def _without_text(command: str) -> str | None:
+    """``command`` without the lines bash 3.2 runs of a here-document whose tag is quoted, when it ends the ``$(…)``
+    around it inside the body (``MSG=$(cat <<'EOF'`` and a line ``1) one``): zsh, and whoever wrote it, take them
+    for text. None where there are none, or where they may change how the rest is read (an open quote or group, a
+    here-document of their own)."""
+    from scout.kb import raw_read
+
+    _STATE["bash"] = False
+    spans = [
+        (start, _bash_close(command, start + 2, ")")[0], end) for start, end, _odd in raw_read._substitutions(command)
+    ]
+    quoted = _quote_scan(command, False, True)[0]
+    for _at, _end, expands, body, stop, _after in _heredocs(command, even_dollars_escape=False):
+        cut = next((bash for start, bash, end in spans if start < body <= bash < stop < end and command[start] == "$"
+                    and not any(a < start < b for a, b in quoted)), None)  # fmt: skip
+        if cut is None or expands or not command[cut + 1 : stop].strip():
+            continue
+        i, depth = cut + 1, 0
+        while (m := _TAKES_IN.search(command, i, stop)) is not None:
+            i = m.end()
+            if m[0] in ("<<", "case"):
+                return None
+            if m[0] in ("'", "$'"):
+                i = _bash_end(command, i, "'", "'", escapes=m[0] != "'") + 1
+            elif m[0] in _TAKES_IN_KINDS:
+                i = _bash_close(command, i, _TAKES_IN_KINDS[m[0]])[0] + 1
+            depth += {"(": 1, ")": -1}.get(m[0], 0)
+            if m[0] == ";;" or depth < 0 or i > len(command):
+                return command[: cut + 1]  # a syntax error: bash runs nothing from its line on
+            if i > stop:
+                return None
+        rest = command[: cut + 1] + "\n" + command[stop:]
+        return None if depth else rest  # bash runs nothing past the `)` that zsh ends the `$(…)` with
+    return None
+
+
+_ARITH_RUNS = re.compile(r"[$<>=]\(|`")  # what in arithmetic may hold a command, and so a here-document
+
+
+_LONE_AMPERSAND = re.compile(r"(?<![&><|\\])&(?![&>])")
+
+
 def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
+    at = len(_STATE["texts"])
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     # This walk's only, not its nested ones'.
     walk_stdin, _STATE["walk_stdin"] = _STATE["walk_stdin"], None
@@ -12895,9 +15126,15 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     if split:
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
+    if (given_up := _unclosed()) is not None:
+        return given_up
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
     # cat), then the line continuations, as zsh's lexer reads them.
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
+    if _STATE["bash"] and not arith and (runs := _bash_runs(command)) != command:
+        if not bodies and command[len(runs)] == "$":  # an unclosed `${`: no later reader can place it
+            _STATE["texts"][at] = runs
+        command = runs
     # zsh's glued brace groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).
     grouped = _group_feeds(zsh_glued_groups(command))
@@ -12918,6 +15155,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     # Each body is judged when the walk below gets to it, so it sees the variables set before it
     # (`f=docs/a.md && echo "$(wc -c < $f)"`, `for f in a b; do n=$(grep -c x "$f"); done`).
     spans = _substitutions(command)
+    if (given_up := _unclosed()) is not None:
+        return given_up
     pending: list[tuple[int, str, bool, bool]] = []
     rebuilt, at, shift = [], 0, 0
     # Where each `<(…)` and `=(…)` is in the rebuilt command, and its command: what a shell or interpreter given it
@@ -12940,6 +15179,9 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
+        if command.startswith("$((", start) and not _ARITH_RUNS.search(body) and _arithmetic(command, start + 1):
+            # A shift, no here-document (`$(( 1 << ${n} ))`): an operator the walk of the body can't take for one.
+            body = body.replace("<<=", " +=").replace("<<", "+ ")
         # `$(( … ))` is arithmetic; `>( … )` reads what the command writes there, not the shell's stdin.
         pending.append((start - shift, body, command.startswith("$((", start), command[start] == ">"))
         shift += (end - start) - len(known or SUBST)
@@ -12959,13 +15201,16 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             fed_ = (stdin if _tee_segment(writer) else writer) if written else stdin
             seeds = ([], []) if arith_ else (list(folders.items()), stack)
             found_ = _run_escape(
-                body_, depth + 1, split=False, arith=arith_, stdin=fed_, folders=seeds[0], stack=seeds[1]
+                body_, depth + 1, split=False, arith=arith_, stdin=fed_, folders=seeds[0], stack=seeds[1], script=False
             )
             results.append((at_, found_))
 
     own = range(len(_STATE["bodies"]) - len(bodies), len(_STATE["bodies"]))  # this level's here-documents
     # Both readings of `$$'` (see _quoted_spans): a background under either one is a background.
     detach = any(_backgrounds(_mask_quoted(command, even_dollars_escape=way)) for way in (False, True))
+    if detach and _STATE["named"]:  # not refused for that alone: what comes after it is a command of its own
+        for m in _LONE_AMPERSAND.finditer(_mask_quoted(command)):
+            command = f"{command[: m.start()]};{command[m.end() :]}"
     cwd = ""  # follows each `cd`, so `cd .git/hooks && rm pre-commit` reads as the path it writes
     oldpwd: str | None = None  # the folder before the last `cd` (`$OLDPWD`, `~-`): unknown until one
     # The other folders the shell may be in, after a `cd` it may have refused (see _cd_folders): each with its
@@ -12987,6 +15232,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         seen = [f for f, _o in walk_folders]
     previous: str | None = None
     position = 0
+    open_args: list[tuple[str, str] | None] = []  # per open `(`, the command whose arguments it stands among
     segments = _segments_with_ops(command)
     roles = _case_roles(segments)  # the segments that are case pattern lists
     arith_depth, in_test = 0, False
@@ -13107,6 +15353,13 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             literal_words = _tokens(kb_clean)
         escaped = _shield_escaped(shielded)
         word_literals = literal_words if escaped == shielded else _tokens(_redirects(escaped)[0])
+        marked = _mark_operators(escaped) if _STATE["extended_glob"] else escaped
+        globbed = word_literals if marked == escaped else _tokens(_redirects(marked)[0])
+        if _STATE["null_glob"] and len(globbed) == len(words):  # a glob that matches nothing goes, as `x(N)`
+            _STATE["gone_words"].update(
+                w for w, lit in zip(words, globbed, strict=True) if _globs(_EDITED.sub("$_", lit))
+            )
+        _note_quoting(segment, words)
         # `case`, `esac` and `[[` count only as the keyword itself, bare in the text (`"case"` is a program's name).
         head = _raw_head(segment)
         pattern = roles.pattern[k] or roles.brace_close[k] or head == "esac"
@@ -13117,9 +15370,20 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         if items and next_op == ")":
             _record_array(segments[k - 1][0], words)  # `cmd=(git status)`: "${cmd[@]}" is those words
         skip = pattern or arith or arith_depth > 0 or test or items or _STATE["literals"] > 0
-        variants = [(words, word_literals)] if skip else _command_word_variants(words, word_literals)
+        variants = [(words, globbed)] if skip else _command_word_variants(words, globbed)
+        # Judged with its command words filled in (`=env`, `$E`): which word is the program depends on the locale,
+        # on a rewrite, or on env, or the shell builds an option that names one (rounds 20 to 23 of #1036).
+        if not skip and not isinstance(variants, str):
+            filled = [pair for w, lit in variants for pair in _plain_options_filled(w, lit)]
+            if _STATE["null_glob"]:
+                filled = [pair for w, lit in filled for pair in _without_gone(w, lit)]
+            if any(_foreign_assignment(w) or _unplaced_program(w) for w, _lit in variants) or any(
+                _built_option(w, lit) for w, lit in filled
+            ):
+                _STATE["unparsed"] = True
+            variants += [pair for pair in filled if pair not in variants]  # judged as written too
         if not isinstance(variants, str):  # the read checks keep the words as before where none was filled in
-            variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
+            variants = [(w, literal_words if lit is globbed else _unmark_operators(lit)) for w, lit in variants]
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         certain = (
             op in ("", ";", "\n", ")")
@@ -13143,6 +15407,10 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             _STATE["no_program"] = False
             if found is None and not skip and _KB_READ is not None:
                 found = _path_word_form(words_)
+            if words_ is not words:
+                _record_hashed(
+                    words_, segment
+                )  # `H=hash; $H s=/x`, `for c in hash; do $c s=/x`: as the walk filled it in
             if resolved is words and words_ is not words:
                 resolved = words_
             if found is not None:
@@ -13182,7 +15450,17 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             found = _links_race(words, may_race)
         if not _makes_no_link(words):
             _STATE["link_maker_ran"] = True
-        _after_segment(words)
+        _after_segment(words, segment)
+        if op == ")" and open_args:
+            opener = open_args.pop()
+            if opener is not None:  # `typeset q=(1) "y="$a`: arguments still, of the command before the `(`
+                _record_hashed([opener[0], *words], f"{opener[1]} {segment}")
+        else:
+            opener = None
+        if next_op == "(":
+            open_args.append(opener or _argument_head(resolved, segment))
+        if not isinstance(variants, str) and any(_sources_file(w) for w, _ in variants):
+            _after_segment([".", *words[1:]])  # `S=.; $S ./f`: the command word, filled in, sources a file
         if _KB_READ is not None:
             _planted_done(depth)
         grown = len(_STATE["made_links"]) + len(_STATE["opaque_trees"])
@@ -13393,7 +15671,7 @@ def _named_setting(operands: list[str]) -> str | None:
         name = re.split(r"[\[?]", name, maxsplit=1)[0]  # `HOME[1,-1]`, zsh's `read 'HOME?prompt'`
         if _PROTECTED_WHOLE.fullmatch(name):
             return _name_form(name) or HOME_FORM
-        if _STATE["defining"]:
+        if _STATE["defining"] or _STATE["named"]:
             continue  # `"$@"` in a definition: each call is judged with the words it is given
         if ("$" in name or "`" in name) and _NAME_LEFT.fullmatch(_WORD_REF.sub("", _BRACED.sub("", name))):
             values = _substitute(name)
@@ -13420,11 +15698,14 @@ def _unknown_reader_escape(
         found = _named_pattern(literal_words[literal_words.index(_UNKNOWN_READER) + 1 :])
     if found is not None:
         return found
+    from scout.kb.hook_paths import UNRESOLVED
+
+    guesses = ("detach", "git <unknown>", *((UNRESOLVED, EVAL_TEXT_FORM) if _STATE["named"] else ()))
     for program in _GUARDED:
         guessed = [*words[:at], program, *words[at + 1 :]]
         found = _words_escape(guessed, 0) or _hook_write_form(guessed, targets, cwd, guess=True)
         # A guess's subcommand being a variable (`$p "$@"` as `git "$@"`) says nothing: only what it spells counts.
-        if found is not None and found not in ("detach", "git <unknown>"):
+        if found is not None and found not in guesses:
             return found
     if _PROTECT is not None:
         for word in operands:
@@ -13629,6 +15910,8 @@ def _segment_reads(
         found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
     if found is None and _KB_READ is not None:
         found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
+    if found is None and _KB_READ is not None:
+        found = _file_runner_form(literal_words, cwd, depth, segment)
     if found is None and _GIT_READ is not None and _KB_READ is not None:
         found = _git_read(literal_words, cwd, oldpwd)
     if found is None and _GIT_READ is not None and _KB_READ is not None:

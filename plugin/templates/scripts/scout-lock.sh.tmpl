@@ -17,11 +17,16 @@
 #   scout_lock_lost             queue the run (#936) and record how it ended
 #   scout_redundant_wait_guard  0 = run; 1 = a session of this kind just did
 #                               this run's work, so skip it (#218)
-#   scout_record_skip <outcome> record a deliberate skip in the run ledger
+#   scout_record_skip <outcome> record a deliberate skip in the run ledger;
+#                               a gate's skip makes today's action-items
+#                               file first (#922)
 #   scout_lease_acquire         0 = run: the Repository Writer Lease is ours
 #                               (released on EXIT), or the vault isn't linked to
 #                               Agnes; 1 = skip, SCOUT_LEASE_SKIP says why
 #                               (lease_held | lease_unavailable)
+#   scout_prepare_session       after every gate: the sign-in check, then the
+#                               pre-session hooks, each within a time budget
+#                               (#922)
 #   scout_step <step> <cmd> …   run <cmd> as it would run, between a start and
 #                               an end event in .scout-logs/run-events.jsonl;
 #                               returns <cmd>'s status
@@ -78,6 +83,9 @@ unset SCOUT_RUN_ID_FRESH
 SCOUT_RUN_OUTCOME=""
 _SCOUT_RUN_BEGUN=0
 _SCOUT_RUN_T0=""
+# Set by scout_prepare_session and scout_record_skip for this run's ledger row and its wrapper (#922): never
+# taken from whatever started the runner.
+unset SCOUT_LOGIN_REFRESH SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
 
 # scoutctl takes this same lock (bootstrap install|upgrade|resolve, connectors
 # custom add|remove — engine/scout/scripts/bootstrap_lock.py), so this file
@@ -168,6 +176,12 @@ SCOUT_LOCK_SESSION_PIDS=""
 # scripts/run-outcome.sh is an optional vault helper, as at the end of the run.
 scout_record_skip() {
     local outcome_sh="$SCOUT_DIR/scripts/run-outcome.sh"
+    # A gate's skip: the run holds the lock and the lease, and before #922 had made today's action-items
+    # file by now, so it still does (no session or app surface should see a missing list). The others
+    # (queued, skipped_lock, skipped_redundant, lease_*) hold no lock or no lease: they write nothing.
+    case "$1" in
+        skipped_budget | skipped_gates | gates_unsafe_* | skipped_runtime | skipped_sandbox) scout_materialize_today ;;
+    esac
     SCOUT_RUN_OUTCOME="$1"
     if [ -x "$outcome_sh" ]; then
         scout_step outcome "$outcome_sh" record "$MODE" 0 "$RUN_START" "$LOG_FILE" "$1" >> "$LOG_FILE" 2>&1 || true
@@ -985,4 +999,139 @@ _scout_lease_release() {
         wait "$SCOUT_LEASE_KEEPALIVE_PID" 2>/dev/null || true
         SCOUT_LEASE_KEEPALIVE_PID=""
     fi
+}
+
+# ----- the end of the start (#922) ------------------------------------------
+# scout_prepare_session: the last step before the session, after every gate (budget, runtime, gate probe,
+# sandbox, model), so a run that is skipped never pays for it. First the sign-in check (the pre-run login
+# refresh claude-with-retry.sh made before, #952), then the pre-session hooks, each within its time budget
+# in a process group of its own: `scoutctl run-start prepare` (engine/scout/run_start.py). When Claude
+# rejects the login, only today's action-items file is made. Sets and exports, for the run's ledger row:
+#   SCOUT_PRE_SESSION_HOOKS  ran | skipped_sign_in | failed (run-start failed: the hooks ran untimed)
+#   SCOUT_HOOK_TIMEOUTS      the hooks stopped at their budget, comma-separated (usually empty)
+# and SCOUT_LOGIN_REFRESH when the check refreshed the login, so the wrapper doesn't do it again.
+# What `run-start` exiting means:
+#   0 with a `hooks=` line   done
+#   2 with none              an engine from before #922 (or none): the hooks run here as they did,
+#                            untimed, and the wrapper makes the sign-in check itself
+#   129, 130, 143            a HUP, an INT (Ctrl-C on a run started by hand) or a TERM stopped it: the
+#                            run ends here, with that status, as it would have with the hooks in its
+#                            own group
+#   anything else            it failed: an engine bug, or a crash (134 SIGABRT, 137 a kill for memory,
+#                            139 SIGSEGV). Logged, and the hooks run here untimed, as before #922, so
+#                            the session never starts without them
+# The runner sets, besides the variables at the top: SCOUTCTL_BIN, CLAUDE_BIN, SCOUT_AGENT_RUNTIME.
+scout_prepare_session() {
+    unset SCOUT_LOGIN_REFRESH
+    local hooks="" timeouts="" verdict=0
+    _scout_run_start prepare --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE" \
+        --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" --claude-bin "${CLAUDE_BIN:-}"
+    _scout_run_start_verdict "Sign-in check and pre-session hooks" || verdict=$?
+    case "$verdict" in
+        0)
+            hooks="$_SCOUT_RS_HOOKS" timeouts="$_SCOUT_RS_TIMEOUTS"
+            case "$_SCOUT_RS_LOGIN" in
+                ok | rejected | failed | timed_out) export SCOUT_LOGIN_REFRESH="$_SCOUT_RS_LOGIN" ;;
+            esac
+            ;;
+        1)
+            echo "=== Pre-session hooks: this engine has no \`scoutctl run-start\` — running them untimed ===" >> "$LOG_FILE"
+            _scout_hooks_untimed
+            hooks=ran
+            ;;
+        3) exit "$_SCOUT_RS_RC" ;;
+        *)
+            echo "=== Pre-session hooks: running them untimed instead ===" >> "$LOG_FILE"
+            _scout_hooks_untimed
+            hooks=failed
+            ;;
+    esac
+    SCOUT_PRE_SESSION_HOOKS="$hooks"
+    SCOUT_HOOK_TIMEOUTS="$timeouts"
+    export SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
+    return 0
+}
+
+# scout_materialize_today: only today's action-items file, within its budget, for a run a gate skipped
+# (scout_record_skip). Never ends the run: a skip is recorded either way.
+scout_materialize_today() {
+    local verdict=0
+    _scout_run_start materialize --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE"
+    _scout_run_start_verdict "Today's action-items file" || verdict=$?
+    case "$verdict" in
+        0)
+            SCOUT_HOOK_TIMEOUTS="$_SCOUT_RS_TIMEOUTS"
+            export SCOUT_HOOK_TIMEOUTS
+            ;;
+        1 | 2)
+            # No `run-start`, or it failed: the script itself, untimed, as before #922.
+            if [ -x "$SCOUT_DIR/scripts/materialize-daily-file.sh" ]; then
+                scout_step materialize_daily_file "$SCOUT_DIR/scripts/materialize-daily-file.sh" >> "$LOG_FILE" 2>&1 || true
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# `scoutctl run-start <step> …`, its stderr to the run log. Sets _SCOUT_RS_RC (2 when there is no scoutctl,
+# as an engine without the command says) and the stdout lines' values: _SCOUT_RS_LOGIN, _SCOUT_RS_HOOKS and
+# _SCOUT_RS_TIMEOUTS (hook names only, run_start.HOOK_NAMES: anything else is dropped).
+_scout_run_start() {
+    local out="" line
+    _SCOUT_RS_RC=2 _SCOUT_RS_LOGIN="" _SCOUT_RS_HOOKS="" _SCOUT_RS_TIMEOUTS=""
+    if [ -x "${SCOUTCTL_BIN:-}" ]; then
+        _SCOUT_RS_RC=0
+        out="$("$SCOUTCTL_BIN" run-start "$@" </dev/null 2>>"$LOG_FILE")" || _SCOUT_RS_RC=$?
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            login=*) _SCOUT_RS_LOGIN="${line#login=}" ;;
+            hooks=*) _SCOUT_RS_HOOKS="${line#hooks=}" ;;
+            hook_timeouts=*) _SCOUT_RS_TIMEOUTS="${line#hook_timeouts=}" ;;
+        esac
+    done <<<"$out"
+    case "$_SCOUT_RS_TIMEOUTS" in *[!a-z_,]*) _SCOUT_RS_TIMEOUTS="" ;; esac
+    return 0
+}
+
+# What _scout_run_start's run came to: 0 done; 1 no `run-start` (run the hooks here); 2 it failed (logged);
+# 3 a stop signal (HUP, INT, TERM) stopped it (logged: the caller decides whether the run ends). Any other
+# signal's status is a crash, which is a failure: the run must not end on it with no session and no row.
+_scout_run_start_verdict() {
+    if [ "$_SCOUT_RS_RC" -eq 0 ]; then
+        case "$_SCOUT_RS_HOOKS" in ran | skipped_sign_in) return 0 ;; esac
+    fi
+    if [ "$_SCOUT_RS_RC" -eq 2 ] && [ -z "$_SCOUT_RS_HOOKS" ]; then
+        return 1
+    fi
+    case "$_SCOUT_RS_RC" in
+        129 | 130 | 143)
+            echo "=== $1: stopped by signal $((_SCOUT_RS_RC - 128)) ===" >> "$LOG_FILE"
+            return 3
+            ;;
+    esac
+    echo "=== $1: \`scoutctl run-start\` failed (exit $_SCOUT_RS_RC) ===" >> "$LOG_FILE"
+    return 2
+}
+
+# The hooks as every runner ran them before #922, for an engine without `scoutctl run-start`. Keep in step
+# with run_start.RUNNER_HOOKS and hook_argv (tests/unit/test_run_start.py checks).
+_scout_hooks_untimed() {
+    local hook_mode="$RUNNER_KIND"
+    if [ "$RUNNER_KIND" = scout ]; then hook_mode="$MODE"; fi
+    if [ "$RUNNER_KIND" != research ]; then
+        if [ -x "$SCOUT_DIR/hooks/kb-pre-filter.sh" ]; then
+            scout_step kb_pre_filter "$SCOUT_DIR/hooks/kb-pre-filter.sh" "$hook_mode" >> "$LOG_FILE" 2>&1 || true
+        fi
+        if [ -x "$SCOUT_DIR/scripts/pre-session-data.sh" ]; then
+            scout_step pre_session_data "$SCOUT_DIR/scripts/pre-session-data.sh" "$hook_mode" >> "$LOG_FILE" 2>&1 || true
+        fi
+        if [ -x "$SCOUT_DIR/scripts/cc-session-cache.sh" ]; then
+            scout_step cc_session_cache "$SCOUT_DIR/scripts/cc-session-cache.sh" 24 >> "$LOG_FILE" 2>&1 || true
+        fi
+    fi
+    if [ -x "$SCOUT_DIR/scripts/materialize-daily-file.sh" ]; then
+        scout_step materialize_daily_file "$SCOUT_DIR/scripts/materialize-daily-file.sh" >> "$LOG_FILE" 2>&1 || true
+    fi
+    return 0
 }

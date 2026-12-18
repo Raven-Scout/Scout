@@ -269,14 +269,17 @@ bash_pattern() {
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
     #    `commands[…]` fill. After a change a bare word may run a file of the run's own, so Python judges
     #    each command word (`PATH=tmp evil.sh`, `path=tmp; x`, `hash ls=tmp/evil; ls`). And zsh's
-    #    `emulate … -c 'code'`, which runs its code as `eval` does. PATH may follow a JSON \n or \t
-    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`).
+    #    `emulate … -c 'code'`, which runs its code as `eval` does, and `enable -a`/`-f` (aliases turned
+    #    back on, builtins loaded from a file), which the gate refuses as `hash -d` is. PATH may follow a JSON \n or \t
+    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`). bash's
+    #    tables are BASH_CMDS and BASH_ALIASES.
     #    A value read as arithmetic sets PATH too (`x=PA''TH=1; let x`): an `=` beside a builtin that
     #    reads a number, or a numeric test (`[[ 1 -eq x ]]`).
     alt '(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)'
     alt "$word_or_path"'path([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)'
     alt 'commands\['
+    alt 'BASH_(CMDS|ALIASES)'
     alt "$word"'commands([^A-Za-z0-9_.-]|$)'
     arith="$word"'(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)'
     alt "=.*($arith)|($arith).*="
@@ -324,6 +327,14 @@ case_pattern() {
     # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
     #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
     alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
+    # -- A search or pager that hands the files it reads to another program (scout.kb.file_runners), which need
+    #    name no KB path (`man -Pbash ./docs/x`, `less --lesskey-src=./docs/k docs/a.md`): any man, less or
+    #    more call; a grep (the shell snapshot's ugrep) with --filter, --pager, --view, --config or `---`,
+    #    abbreviated too; and the variables that name a pager, a preprocessor or a config file, wherever they are
+    #    set (rg, ug, ag and ack go already).
+    alt "$word"'(man|less|more)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))'
+    alt '(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)'
     # -- security (macOS's keychain tool), any call: the gate refuses one that changes a keychain or prints what
     #    it holds (`security add-generic-password`, `security dump-keychain`), which names no path.
     alt "$word"'security([^A-Za-z0-9_.-]|$)'

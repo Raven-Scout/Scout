@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// `ScoutTests/Fixtures/run-ledger.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/run-ledger.json` (`scoutctl runs --json`;
-/// `contract.yml` compares them). Regenerate it from the engine, never by hand
+/// `run-ledger.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/run-ledger.json` (`scoutctl runs --json`),
+/// which the test target bundles. Regenerate it from the engine, never by hand
 /// (see the root CLAUDE.md), then update the pins below.
 @Suite("Run ledger contract")
 struct RunLedgerContractTests {

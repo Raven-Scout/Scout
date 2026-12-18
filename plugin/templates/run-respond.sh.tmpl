@@ -151,30 +151,6 @@ fi
 export SCOUT_GIT_CONFIG_PIN
 echo "=== git config: $SCOUT_GIT_CONFIG_PIN ===" >> "$LOG_FILE"
 
-# Pre-session hooks — gather data before Claude starts (saves tool calls inside the session).
-# These write to .scout-cache/ for RESPOND.md to consume. The messages themselves are
-# never taken from there: RESPOND.md reads them from the protected ledger through
-# `scoutctl telegram pending` (the event's ids, or, on a run started by hand, all of them).
-PRE_FILTER="$SCOUT_DIR/hooks/kb-pre-filter.sh"
-if [ -x "$PRE_FILTER" ]; then
-    scout_step kb_pre_filter "$PRE_FILTER" respond >> "$LOG_FILE" 2>&1 || true
-fi
-PRE_SESSION="$SCOUT_DIR/scripts/pre-session-data.sh"
-if [ -x "$PRE_SESSION" ]; then
-    scout_step pre_session_data "$PRE_SESSION" respond >> "$LOG_FILE" 2>&1 || true
-fi
-CC_CACHE="$SCOUT_DIR/scripts/cc-session-cache.sh"
-if [ -x "$CC_CACHE" ]; then
-    scout_step cc_session_cache "$CC_CACHE" 24 >> "$LOG_FILE" 2>&1 || true
-fi
-# Daily-file completeness invariant — if today's action-items file doesn't
-# exist yet, materialize it verbatim from the most recent daily file so no
-# session (or app surface) ever sees a missing/stub list. No-op when present.
-MATERIALIZE="$SCOUT_DIR/scripts/materialize-daily-file.sh"
-if [ -x "$MATERIALIZE" ]; then
-    scout_step materialize_daily_file "$MATERIALIZE" >> "$LOG_FILE" 2>&1 || true
-fi
-
 # Budget check — skip if we're over the spending threshold
 BUDGET_CHECK="$SCOUT_DIR/scripts/budget-check.sh"
 if [ -x "$BUDGET_CHECK" ]; then
@@ -381,6 +357,14 @@ fi
 # Exported so the run-outcome and session-cost rows can record it.
 export SCOUT_MODEL
 echo "=== model: $SCOUT_MODEL ===" >> "$LOG_FILE"
+
+# The sign-in check, then the pre-session hooks (#922; scripts/scout-lock.sh). Last before the
+# session, after every gate above, so a run that is skipped or can't sign in never pays for them;
+# each hook has a time budget, and one that runs past it is stopped and the run goes on with what
+# it left from earlier runs. The hooks write .scout-cache/ for RESPOND.md to consume.
+# The messages themselves are never taken from there: RESPOND.md reads them from the protected
+# ledger through `scoutctl telegram pending` (the event's ids, or, on a run started by hand, all of them).
+scout_prepare_session
 
 # The session's --name. Every retry attempt gets the same one, so the cost step
 # below can find each attempt's transcript by it.

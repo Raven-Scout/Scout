@@ -8,16 +8,11 @@ requires: null
 
 ## Step 0: Archive Old Action Items
 
-Move any `action-items/action-items-*.md` files older than 7 days into `action-items/archive/`. Create the archive folder if it doesn't exist. Use the date in the filename to determine age.
-
-```bash
-mkdir -p {{SCOUT_DIR}}/action-items/archive
-# Move files older than 7 days based on filename date
-```
+Before every session, `scoutctl action-items materialize` moves each daily file dated more than 7 days back into `action-items/archive/`. When you commit, name both paths of each move that `git status --short -uall action-items/` shows.
 
 ## Step 0.5: Critical Blocks Check
 
-Before building the list, read the mistake audit with `scripts/scoutctl kb read knowledge-base/scout-mistake-audit.md`. For every pattern with status **Open** that carries a {{USER_NAME}}-facing blocker — a setup task {{USER_NAME}} must do, an unanswered question {{INSTANCE_NAME}} asked him, or a governance change (a `governance-pending/<slug>.md` file; `scripts/scoutctl changes --json` lists its `gov-<slug>` id under `needs_ok` with `state: approved`):
+Before building the list, read `open_audit_patterns` in `.scout-cache/session-context.json`: the mistake audit's patterns with status **Open** (`title`, `fix`, `since`, `days_open`). Read the audit itself (`scripts/scoutctl kb read knowledge-base/scout-mistake-audit.md`) only when that list is missing, `truncated`, or its `status` isn't `ok` or `missing`. For every Open pattern that carries a {{USER_NAME}}-facing blocker — a setup task {{USER_NAME}} must do, an unanswered question {{INSTANCE_NAME}} asked him, or a governance change (a `governance-pending/<slug>.md` file; `scripts/scoutctl changes --json` lists its `gov-<slug>` id under `needs_ok` with `state: approved`):
 
 1. Check whether it's been resolved since last run (search messaging, verify files/state).
 2. If still unresolved and >24h old, surface it today. When {{USER_NAME}} has to act, make it a **🔴** item: "**Still blocked:** [pattern] — [what {{USER_NAME}} needs to do]". An approved governance change still waiting to be applied is Scout's own move: the next dreaming run applies it (`phases/modes/feedback-processing.md`, Steps 1d and 1e), so it is a 🟢 Watching item until then. A governance change still waiting for {{USER_NAME}}'s OK is not a blocker: it waits in the Changes tab, and the wrap already said so.
@@ -338,7 +333,7 @@ Each result carries its label; a `[private]` task renders in the daily file as u
 
 **Never query a bare `--type task`:** it returns finished tasks too, and completed work resurfaces as open. Exclude the terminal statuses as above (live ones vary: `open`, `in-progress`, `scheduled`, …). Narrow with `--domain personal|work`, `--status <s>` or `--deadline-before <ISO-date>`.
 
-**`surface_rule` windows are authoritative.** Before rendering any `type: task` entity into the daily file, read its `surface_rule:` block. If `default: do_not_surface` and **no** `windows` entry covers today's date AND **no** `always_visible_if` condition fires, the task is intentionally muted — do not render it, do not flag it stale, do not mention it in the wrap notification. If a window covers today, render at that window's `surface:` priority using its `task:` label override if present. If `always_visible_if` fires, force 🔴, unless the task is past due: then *Past-Due Tasks Step Down* applies. A task with no `surface_rule` falls back to surfacing daily until `status: completed` (back-compat). This stops long-window tasks (multi-week trips, future-dated deadlines) from polluting the daily surface during their idle phases.
+**`surface_rule` windows are authoritative.** The session context's `surface_triggers` applies each open task's `surface_rule:` to today. Render a `live` task at its `surface` priority with its `label` override; `surface` is 🔴 when an `always_visible_if` fired, unless `past_due`: then *Past-Due Tasks Step Down* applies. A `muted` task is intentionally muted — do not render it, do not flag it stale, do not mention it in the wrap notification. A `judge` row's `unevaluated` conditions are this run's to decide, a date distance included (compute it against today): with `default: do_not_surface` the task is muted unless one fires; with `surface_daily` it renders anyway and one firing forces 🔴 (on a `live` task too). Any other task surfaces daily until `status: completed`. Without `surface_triggers`, read each block: a `windows` range containing today, or an `always_visible_if` that fires (a deadline distance: `0 ≤ deadline − today ≤ N` days), makes it live. This stops long-window tasks (multi-week trips, future-dated deadlines) from polluting the daily surface during their idle phases.
 
 For the morning briefing, focus on:
 
@@ -381,15 +376,7 @@ For each entity the script returns:
 
 ## Task Surface-Rule Triggers (briefing AND every consolidation)
 
-Paired with the recurring-task step above. The `surface_rule` render rule (under Knowledge Graph Personal Tasks) only reads the block *when a task is already being surfaced* — nothing pulls an otherwise-idle task onto the list when one of its declared triggers goes live. This step is the missing driver: the **active** form of the entity's declared surfacing intent, mirroring how the cadence computer drives `recurring_task` entities.
-
-For every open `task` entity (query the parser for `type: task`, keep `status: open`/`in-progress`), read its `surface_rule` and compute the `always_visible_if` triggers from the entity's own fields, in the configured timezone:
-
-- **Deadline-window triggers** (e.g. a "final week before the deadline/return date" trigger) → fire when `0 ≤ (deadline − today) ≤ <window-days>`.
-- **Event-derived triggers** (a schedule change, a budget/threshold anomaly) → fire when *this run's own* connector scan or computed watch value shows the change.
-- **Any `windows` entry** whose `[from, to]` range contains today.
-
-When any trigger or window is live, surface the task as an action item at the window's `surface:` priority (default 🟡; escalate to 🔴 when `always_visible_if` fires, per the render rule) — with **explicit transition framing drawn from the entity** (e.g. *"Final week — N days to the [date] deadline: \<render the entity's prep-task list\>"*), never as a bare day-counter buried in a header. **Forbid "nothing hard-due / quiet day" framing while any task's trigger window is live.** A declared trigger that never fires because no step computed it is a silent-miss bug, not a quiet day.
+Paired with the recurring-task step above: nothing else pulls an otherwise-idle task onto the list when its trigger goes live. Surface as an action item every `live` task in `surface_triggers`, and each `judge` task whose condition fires this run: *this run's own* connector scan or computed watch value shows it (a schedule change, a budget/threshold anomaly), or the date distance you compute says so, at its `surface` priority (default 🟡; 🔴 when `always_visible_if` fires, per the render rule) — with **explicit transition framing drawn from the entity** (e.g. *"Final week — N days to the [date] deadline: \<render the entity's prep-task list\>"*), never as a bare day-counter buried in a header. **Forbid "nothing hard-due / quiet day" framing while any task's trigger window is live.** A declared trigger that never fires because no step computed it is a silent-miss bug, not a quiet day.
 
 ## Continuity Analysis (briefing)
 
@@ -412,9 +399,9 @@ For each carryover item from the previous action-items file:
 
 This is the file-side counterpart of the wrap-DM continuity line (see the notification phase) — the DM opens with the throughline; this section carries the reasoning.
 
-**Day-planning line.** When the engine advertises `planning_v1` (`scripts/scoutctl manifest show`), check today's plan with `scripts/scoutctl action-items list --json --with-plan --include-done` (a task checked off after its block still needs its actual time). Add at most one Focus bullet:
-- items carry a `block:` dated before today with no `actual:` -> `**Log yesterday's actual times**: run /scout-plan review (N blocks)`;
-- otherwise, no open item carries a `block:` dated today -> `**Plan the day**: run /scout-plan (N open to-dos, none scheduled)`.
+**Day-planning line.** When the engine advertises `planning_v1` (`scripts/scoutctl manifest show`), add at most one Focus bullet from the session context's `day_counts` (`scripts/scoutctl action-items list --json --with-plan --include-done` when it is missing):
+- `blocks_to_log` is N > 0 -> `**Log yesterday's actual times**: run /scout-plan review (N blocks)`;
+- otherwise, `scheduled_today` is 0 -> `**Plan the day**: run /scout-plan (N open to-dos, none scheduled)`, N = `open_todos`.
 
 Skip it in weekend briefings and when the user has already planned today.
 

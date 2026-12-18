@@ -3834,6 +3834,84 @@ def cli_run_queue_list(
         typer.echo(f"{e.kind}: {e.mode} ({e.trigger}), asked for at {e.requested_at}, expires at {e.expires_at}")
 
 
+run_start_app = typer.Typer(help="The end of a run's start: the sign-in check, then the pre-session hooks (#922).")
+app.add_typer(run_start_app, name="run-start")
+
+
+# Exit statuses `scout_prepare_session` reads (scripts/scout-lock.sh): 2 without a `hooks=` line is an engine
+# without `run-start` (click's "no such command"), so this command never uses 2; 128 + N is a run stopped
+# by signal N (130: Ctrl-C), which ends the run there.
+_RUN_START_USAGE = 64
+
+
+def _run_start_lines(step: Callable[[], Any]) -> None:
+    from scout import run_start
+
+    try:
+        got = step()
+    except run_start.Stopped as e:
+        raise typer.Exit(128 + e.signum) from None
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    for line in got.lines():
+        typer.echo(line)
+
+
+def _run_start_runner(runner: str) -> None:
+    from scout import run_start
+
+    if runner not in run_start.RUNNER_HOOKS:
+        typer.echo(f"unknown runner {runner!r}", err=True)
+        raise typer.Exit(_RUN_START_USAGE)
+
+
+@run_start_app.command("prepare")
+def cli_run_start_prepare(
+    vault: str = typer.Option(..., "--vault", help="The vault the run is for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI the run starts. Default: auto-detect."),
+) -> None:
+    """Check the run can sign in, then run the runner's pre-session hooks, each within its time budget.
+
+    Called by scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
+    output and one line per step go to stderr (the run log); stdout is `login=`, `hooks=` and `hook_timeouts=`
+    lines for the runner. Budgets: run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
+    Exit 128 + N when signal N stopped it (130: Ctrl-C), 64 on an unknown runner.
+    """
+    from pathlib import Path as _Path
+
+    from scout import claude_sign_in as _si
+    from scout import run_start
+
+    _run_start_runner(runner)
+    _run_start_lines(
+        lambda: run_start.prepare(
+            _Path(vault), runner=runner, mode=mode, runtime=runtime, claude_bin=_si.claude_bin_or_default(claude_bin)
+        )
+    )
+
+
+@run_start_app.command("materialize")
+def cli_run_start_materialize(
+    vault: str = typer.Option(..., "--vault", help="The vault the run is for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+) -> None:
+    """Make today's action-items file, within its time budget, for a run a gate skipped.
+
+    Called by scripts/scout-lock.sh (scout_record_skip), never by hand: every run that holds the session
+    lock keeps the daily-file invariant, even one that goes no further. Output as `prepare`'s.
+    """
+    from pathlib import Path as _Path
+
+    from scout import run_start
+
+    _run_start_runner(runner)
+    _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
+
+
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
 app.add_typer(progress_app, name="progress")
 

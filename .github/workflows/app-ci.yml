@@ -7,6 +7,8 @@ on:
       - "apps/macos/**"
       # The app bundles plugin/ and must carry plugin.json's version (D2).
       - "plugin/.claude-plugin/plugin.json"
+      # ScoutTests bundles the engine's contract fixtures and reads them there (#944).
+      - "plugin/engine/tests/fixtures/contract/**"
       - ".github/workflows/app-ci.yml"
   pull_request:
     branches: [main]
@@ -46,7 +48,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(apps/macos/|plugin/\.claude-plugin/plugin\.json$|\.github/workflows/app-ci\.yml$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(apps/macos/|plugin/\.claude-plugin/plugin\.json$|plugin/engine/tests/fixtures/contract/|\.github/workflows/app-ci\.yml$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

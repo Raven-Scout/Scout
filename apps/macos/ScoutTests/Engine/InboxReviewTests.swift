@@ -5,8 +5,8 @@ import Testing
 /// Settings ▸ Agent copies ▸ Review (#550 V4b3): the `scoutctl inbox review … --json` contract, the words the
 /// confirmations use, and the only commands the sheet runs.
 ///
-/// `inbox-review.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/inbox-review.json` (root CLAUDE.md): one document with each command's
+/// `inbox-review.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/inbox-review.json`, bundled (root CLAUDE.md): one document with each command's
 /// output under its own key. When it is regenerated, update the pins in `decodesTheSharedFixture`.
 @Suite("Inbox review")
 @MainActor

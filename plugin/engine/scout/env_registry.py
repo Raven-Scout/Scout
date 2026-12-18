@@ -246,6 +246,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/run-outcome.sh.tmpl",),
     ),
     _v(
+        "SCOUT_HOOK_TIMEOUTS",
+        (
+            "The pre-session hooks the run stopped at their time budget, comma-separated (#922; "
+            "`scoutctl run-start prepare` and `materialize`); recorded in the ledger row as `hook_timeouts`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_INBOX_ALLOW_LOCAL",
         (
             "`1` allows a delegate inbox to be a local path instead of a remote repository. For tests and "
@@ -426,6 +436,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/scout-lock.sh.tmpl", "engine/scout/run_state.py"),
     ),
     _v(
+        "SCOUT_LOGIN_REFRESH",
+        (
+            "What the runner's sign-in check got from the pre-run login refresh (ok, rejected, failed, timed_out; "
+            "#922), so the retry wrapper uses it for the first attempt instead of refreshing again."
+        ),
+        default="unset (the wrapper refreshes the login itself)",
+        set_by=("runner",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_MCP_INBOX",
         (
             "owner/name of the agent's inbox repository; the Mac MCP setup script clones it so the agent can propose"
@@ -575,6 +595,17 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="the refresh timeout plus 15",
         set_by=("user",),
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_PRE_SESSION_HOOKS",
+        (
+            "`ran`; `skipped_sign_in` when Claude rejected the login, so no pre-session hook but today's "
+            "action-items file was started; or `failed` when `scoutctl run-start` failed and the hooks ran "
+            "untimed (#922). The last two are recorded in the ledger row as `pre_session_hooks`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
     ),
     _v(
         "SCOUT_PROGRESS_SAMPLE_SECS",

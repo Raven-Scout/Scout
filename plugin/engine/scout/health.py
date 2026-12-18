@@ -22,6 +22,7 @@ from itertools import takewhile
 from pathlib import Path
 
 from scout import health_groups, run_state
+from scout import run_id as run_ids
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
@@ -236,6 +237,11 @@ class OutcomeRow:
     # When a run the queue started (#936) first asked for the session lock: its `queued` row's start. None for a run
     # that was never queued, and for rows from older runners.
     queued_since: datetime | None = None
+    # The pre-session hooks stopped at their time budget (#922; scout.run_start): the run went on with what they
+    # left from earlier runs. Empty when none was, and for rows from older runners.
+    hook_timeouts: tuple[str, ...] = ()
+    # The run's id (SCOUT_RUN_ID, #941), which its events in run-events.jsonl carry too. None for older runners.
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -386,12 +392,24 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         runner=_member(obj.get("runner"), _RUNNERS),
         trigger=_member(obj.get("trigger"), _TRIGGERS),
         queued_since=_opt_epoch(obj.get("queued_since")),
+        run_id=_opt_token(obj.get("run_id"), run_ids.RUN_ID_RE),
         sign_in=_member(obj.get("sign_in"), _SIGN_INS),
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
         skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
+        hook_timeouts=_hook_names(obj.get("hook_timeouts")),
     )
+
+
+# The pre-session hooks a row can name (scout.run_start.HOOK_NAMES; run-outcome.sh checks the same list).
+_HOOKS = ("kb_pre_filter", "pre_session_data", "cc_session_cache", "materialize_daily_file")
+
+
+def _hook_names(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(h for h in _HOOKS if h in {v for v in value if isinstance(v, str)})
 
 
 def _member(value: object, allowed: Collection[str]) -> str | None:
@@ -975,6 +993,7 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(lease_findings(rows, vault=vault, cutoff=cutoff))
     findings.extend(gates_findings(rows, vault=vault))
     findings.extend(runtime_findings(rows, vault=vault))
+    findings.extend(hook_timeout_findings(rows, vault=vault))
     findings.extend(sandbox_findings(rows, vault=vault))
     findings.extend(integrity_findings(rows, vault=vault, now=now))
     findings.extend(broker_findings(rows, vault=vault))
@@ -1087,6 +1106,41 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
                 "Run `scoutctl gates probe` to see why. Update Scout (a newer plugin may know this Claude Code "
                 "version), or pin Claude Code to the last version whose probe passed. Runs resume on their own "
                 "once the probe passes."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
+
+
+def hook_timeout_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Slots whose newest run stopped a pre-session hook at its time budget (#922): ``run.hook_timeout``.
+
+    The run went on with what the hook left from earlier runs, so this is for information: one slow start on a
+    busy machine clears by itself with the slot's next run. A hook that keeps timing out is worth a look."""
+    newest: dict[str, OutcomeRow] = {}
+    for r in rows:
+        if r.outcome not in SKIP_OUTCOMES:  # a skipped run starts no hook, so it says nothing either way
+            newest[r.slot] = r
+    hit = sorted((r for r in newest.values() if r.hook_timeouts), key=lambda r: r.finished_at)
+    if not hit:
+        return []
+    hooks = ", ".join(h for h in _HOOKS if any(h in r.hook_timeouts for r in hit))
+    slots = ", ".join(sorted({r.slot for r in hit}))
+    which = f"slot {slots}'s last run" if len(hit) == 1 else f"the last run of slots {slots}"
+    log = _run_log(vault, hit[-1])
+    return [
+        Finding(
+            id="run.hook_timeout",
+            severity="note",
+            since=hit[0].finished_at,
+            summary=(
+                f"{which[0].upper()}{which[1:]} stopped a pre-session hook ({hooks}) that ran past its time budget, "
+                "and went ahead with what that hook left from earlier runs."
+            ),
+            fix=(
+                "Nothing, if it was once on a busy machine. If it keeps happening, look at the hook's lines in the "
+                "run log, or give it more time: run_start.hook_timeouts_s.<hook> in scout-config.yaml (seconds)."
             ),
             source="ledger",
             log=str(log) if log else None,
