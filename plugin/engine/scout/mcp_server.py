@@ -51,6 +51,7 @@ from urllib.parse import unquote
 from scout.kb import agent_query as aq
 from scout.kb import timing
 from scout.kb.reader import is_delegate_id
+from scout.mcp_accounts import LOCAL_ACCOUNT, Account, AccountResolver, LocalAccounts, Principal
 from scout.plural import noun
 
 TOKENS_ENV = "SCOUT_MCP_TOKENS"
@@ -578,9 +579,11 @@ def _stderr(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-# (agent, tool, arguments, reader, policy): a kept or shared answer goes only to the same call made by the
-# same agent, reading as the same reader under the same privacy policy (:func:`_policy_fingerprint`).
-CallKey = tuple[str, str, str, str, str]
+# (agent, tool, arguments, reader, policy, account): a kept or shared answer goes only to the same call made by
+# the same agent of the same account, reading as the same reader under the same privacy policy
+# (:func:`_policy_fingerprint`). Two hosted accounts can both have a `duet` reading under one default policy, so
+# the account is what keeps one's answer from going to the other.
+CallKey = tuple[str, str, str, str, str, str]
 
 
 def _policy_fingerprint(vault: Path) -> str:
@@ -611,21 +614,27 @@ class ScoutMCP:
 
     def __init__(
         self,
-        vault: Path,
-        tokens: TokenStore,
+        vault: Path | None,
+        tokens: TokenStore | None,
         env: Mapping[str, str],
         origins: Iterable[str] = DEFAULT_ORIGINS,
         inboxes: Mapping[str, Path] | None = None,
         *,
+        accounts: AccountResolver | None = None,
         workers: int = WORKERS,
         log: Callable[[str], None] | None = None,
     ) -> None:
-        self.vault = vault
-        self.tokens = tokens
-        self.env = dict(env)
+        """One owner's ``vault`` read with ``tokens`` (``inboxes``: agent -> its inbox clone, so that agent may
+        propose), or, with ``accounts``, whatever accounts it resolves (:mod:`scout.mcp_accounts`; ``vault``,
+        ``tokens`` and ``inboxes`` are then None). Each request reads the account its credential resolves to."""
+        if accounts is None:
+            if vault is None or tokens is None:
+                raise ValueError("ScoutMCP needs a vault and tokens, or accounts")
+            accounts = LocalAccounts(vault, tokens, env, dict(inboxes or {}))
+        elif vault is not None or tokens is not None or inboxes:
+            raise ValueError("ScoutMCP takes a vault and tokens, or accounts, not both")
+        self.accounts = accounts
         self.origins = frozenset(o.rstrip("/").lower() for o in origins)
-        # agent -> its inbox clone: that agent may propose (a delegate's agent only; see propose()).
-        self.inboxes = dict(inboxes or {})
         # Where each call's timing line goes (make_server points it at the server's log).
         self.log: Callable[[str], None] | None = log
         # Reads run side by side on a few workers: they write nothing but the audit log (one
@@ -639,13 +648,14 @@ class ScoutMCP:
         self._running: dict[CallKey, Future[tuple[dict[str, Any], int]]] = {}
         self._waiting: dict[CallKey, int] = {}
         self._late: dict[CallKey, tuple[float, tuple[dict[str, Any], int]]] = {}
-        # Proposals one at a time: each writes the inbox clone and pushes it.
-        self._lock = threading.Lock()
+        # Proposals one at a time within an account: each writes the inbox clone and pushes it. One account's
+        # proposals never wait on another's.
+        self._locks = {a.id: threading.Lock() for a in accounts.accounts}
         self.busy_wait = BUSY_WAIT_S
         self.push_within = PUSH_WITHIN_S
-        # One writer per inbox clone: a push rebases the clone, so the next proposal waits for it (only that
-        # agent's proposals wait; reads run on the pool and take neither lock). Taken before the main lock, always.
-        self._clone_locks = {a: threading.Lock() for a in self.inboxes}
+        # One writer per inbox clone (Account.clone_locks): a push rebases the clone, so the next proposal waits
+        # for it (only that agent's proposals wait; reads run on the pool and take neither lock). Taken before the
+        # account's lock, always.
 
     # -- HTTP -----------------------------------------------------------------------
 
@@ -666,13 +676,16 @@ class ScoutMCP:
         if origin is not None and origin.rstrip("/").lower() not in self.origins:
             return Response(403, _rpc_error(None, INVALID_REQUEST, "origin not allowed"))
 
-        agent = self._authenticate(h.get("authorization"), path_token)
-        if agent is None:
+        principal = self.accounts.resolve(h.get("authorization"), path_token)
+        if principal is None:
             return Response(
                 401,
                 _rpc_error(None, INVALID_REQUEST, "a valid Scout token is required"),
                 (("WWW-Authenticate", 'Bearer realm="scout"'),),
             )
+        if not principal.account.check():  # its folder moved or was swapped since the server started
+            self._log(f"refused {principal.agent}@{principal.account.id}: its vault isn't the folder it was at start")
+            return Response(503, _rpc_error(None, INVALID_REQUEST, "this Scout account's vault is unavailable"))
         if method != "POST":
             return Response(405, _rpc_error(None, INVALID_REQUEST, "POST JSON-RPC here"), (("Allow", "POST"),))
 
@@ -691,24 +704,15 @@ class ScoutMCP:
             return Response(202)
         msg_id = message["id"]
         try:
-            result = self.dispatch(agent, str(message["method"]), message.get("params") or {})
+            result = self.dispatch(principal, str(message["method"]), message.get("params") or {})
         except RpcError as e:
             return Response(200, _rpc_error(msg_id, e.code, str(e)))
         return Response(200, {"jsonrpc": "2.0", "id": msg_id, "result": result})
 
-    def _authenticate(self, authorization: str | None, path_token: str | None) -> str | None:
-        if path_token is not None:
-            return self.tokens.agent_for(path_token)
-        if authorization is None:
-            return None
-        scheme, _, token = authorization.partition(" ")
-        if scheme.lower() != "bearer":
-            return None
-        return self.tokens.agent_for(token.strip())
-
     # -- JSON-RPC -------------------------------------------------------------------
 
-    def dispatch(self, agent: str, method: str, params: Any) -> Any:
+    def dispatch(self, principal: Principal, method: str, params: Any) -> Any:
+        agent, account = principal.agent, principal.account
         if not isinstance(params, dict):
             raise RpcError(INVALID_PARAMS, "params must be an object")
         if method == "initialize":
@@ -719,15 +723,15 @@ class ScoutMCP:
                 "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "scout", "title": "Scout", "version": __version__},
-                "instructions": INSTRUCTIONS + (PROPOSE_INSTRUCTIONS if agent in self.inboxes else ""),
+                "instructions": INSTRUCTIONS + (PROPOSE_INSTRUCTIONS if agent in account.inboxes else ""),
             }
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": list(TOOLS) + (list(PROPOSE_TOOLS) if agent in self.inboxes else [])}
+            return {"tools": list(TOOLS) + (list(PROPOSE_TOOLS) if agent in account.inboxes else [])}
         if method == "tools/call":
             name = params.get("name")
-            names = _TOOL_NAMES + (_PROPOSE_NAMES if agent in self.inboxes else ())
+            names = _TOOL_NAMES + (_PROPOSE_NAMES if agent in account.inboxes else ())
             if name not in names:
                 raise RpcError(INVALID_PARAMS, f"unknown tool {name!r}: one of {', '.join(names)}")
             args = params.get("arguments")
@@ -736,9 +740,9 @@ class ScoutMCP:
                 raise RpcError(INVALID_PARAMS, "arguments must be an object")
             try:
                 if name in _PROPOSE_NAMES:
-                    envelope, code = self.propose(agent, str(name), args)
+                    envelope, code = self.propose(principal, str(name), args)
                 else:
-                    envelope, code = self.call(agent, str(name), args)
+                    envelope, code = self.call(principal, str(name), args)
             except _Busy:
                 busy = aq.QueryError(
                     "busy", f"Scout is still answering an earlier call; try {name} again in a minute", 2
@@ -753,17 +757,18 @@ class ScoutMCP:
         raise RpcError(METHOD_NOT_FOUND, f"method {method!r} isn't offered")
 
     @contextmanager
-    def _turn(self) -> Iterator[None]:
-        """This call's turn at the lock; ``_Busy`` when the call before it is still running after
+    def _turn(self, account: Account) -> Iterator[None]:
+        """This call's turn at its account's lock; ``_Busy`` when the call before it is still running after
         :attr:`busy_wait` seconds (nothing has run, so nothing is audited)."""
-        if not self._lock.acquire(timeout=self.busy_wait):
+        lock = self._locks[account.id]
+        if not lock.acquire(timeout=self.busy_wait):
             raise _Busy
         try:
             yield
         finally:
-            self._lock.release()
+            lock.release()
 
-    def call(self, agent: str, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+    def call(self, principal: Principal, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
         """Run one read verb as ``agent``: ``(envelope, exit code)``, audited like ``scoutctl query``.
 
         It runs on a worker, beside other calls. Past :attr:`call_timeout` the client gets a
@@ -773,15 +778,17 @@ class ScoutMCP:
 
         The reader is resolved here, before the call is keyed, and the key holds it and the privacy
         policy's fingerprint: an answer built under one view never goes to a call made under another
-        (the owner narrowed the policy, or dropped the agent from ``privacy.delegates``, meanwhile).
+        (the owner narrowed the policy, or dropped the agent from ``privacy.delegates``, meanwhile), and the
+        account: an answer read from one account's vault never goes to a call made for another.
         """
+        agent, account = principal.agent, principal.account
         who: str | None
         try:
-            who = aq.reader_for(agent, self.vault, self.env, known_delegate=agent in self.inboxes)
+            who = aq.reader_for(agent, account.vault, account.env, known_delegate=agent in account.inboxes)
         except aq.QueryError:
             who = None  # refused: _read resolves it again and answers with the refusal, as it always has
-        policy = _policy_fingerprint(self.vault)
-        key: CallKey = (agent, name, json.dumps(args, sort_keys=True, default=str), who or "", policy)
+        policy = _policy_fingerprint(account.vault)
+        key: CallKey = (agent, name, json.dumps(args, sort_keys=True, default=str), who or "", policy, account.id)
         with self._calls:
             now = time.monotonic()
             for k in [k for k, (at, _) in self._late.items() if now - at > LATE_KEEP_S]:
@@ -792,7 +799,7 @@ class ScoutMCP:
                 return kept[1]
             future = self._running.get(key)
             if future is None:
-                future = self._pool.submit(self._run, key, agent, name, dict(args), now, who)
+                future = self._pool.submit(self._run, key, principal, name, dict(args), now, who)
                 self._running[key] = future
             self._waiting[key] = self._waiting.get(key, 0) + 1
         try:
@@ -831,7 +838,7 @@ class ScoutMCP:
         (self.log or _stderr)(line)
 
     def _run(
-        self, key: CallKey, agent: str, name: str, args: dict[str, Any], started: float, who: str | None
+        self, key: CallKey, principal: Principal, name: str, args: dict[str, Any], started: float, who: str | None
     ) -> tuple[dict[str, Any], int]:
         """One call on a worker: the verb, its audit line and its timing line. Its answer is kept
         for a retry when nobody is waiting for it any more (not an "ask again": the retry runs afresh)."""
@@ -840,7 +847,7 @@ class ScoutMCP:
         answer: tuple[dict[str, Any], int] | None = None
         with timing.recording() as spent:
             try:
-                answer = self._read(agent, name, args, started, who)
+                answer = self._read(principal, name, args, started, who)
             finally:
                 with self._calls:
                     if self._running.get(key) is not None:
@@ -852,14 +859,14 @@ class ScoutMCP:
                     )
                     if answer is not None and kept:
                         self._late[key] = (time.monotonic(), answer)
-                self._log_call(name, agent, args, answer, time.monotonic() - begun, queued, kept, spent)
+                self._log_call(name, principal, args, answer, time.monotonic() - begun, queued, kept, spent)
         assert answer is not None  # an exception has left above, after its log line
         return answer
 
     def _log_call(
         self,
         name: str,
-        agent: str,
+        principal: Principal,
         args: Mapping[str, Any],
         answer: tuple[dict[str, Any], int] | None,
         took: float,
@@ -867,7 +874,11 @@ class ScoutMCP:
         kept: bool,
         spent: timing.Timings,
     ) -> None:
-        """``call search duet scope=all limit=10: ok in 1234ms (labels 900ms, grep 300ms; ...; results=10)``"""
+        """``call search duet scope=all limit=10: ok in 1234ms (labels 900ms, grep 300ms; ...; results=10)``; a
+        hosted account's call names its account after the agent (``duet@acme``)."""
+        agent = principal.agent
+        if principal.account.id != LOCAL_ACCOUNT:
+            agent += f"@{principal.account.id}"
         envelope = answer[0] if answer is not None else {}
         if answer is None:
             state = "failed"
@@ -891,13 +902,15 @@ class ScoutMCP:
         self._log(line)
 
     def _read(
-        self, agent: str, name: str, args: Mapping[str, Any], started: float, reader: str | None = None
+        self, principal: Principal, name: str, args: Mapping[str, Any], started: float, reader: str | None = None
     ) -> tuple[dict[str, Any], int]:
         """The call, read as ``reader`` (the one :meth:`call` keyed it by), else as the reader resolved now."""
         from scout.errors import KBError
         from scout.kb.read import Output, audit
         from scout.kb.reader import resolve_reader
 
+        agent, account = principal.agent, principal.account
+        vault, env = account.vault, account.env
         command = f"mcp-{name}"
         audit_args = [command, *(f"{k}={args[k]}" for k in sorted(args))]
         who: str | None = None
@@ -906,14 +919,14 @@ class ScoutMCP:
             who = (
                 reader
                 if reader is not None
-                else aq.reader_for(agent, self.vault, self.env, known_delegate=agent in self.inboxes)
+                else aq.reader_for(agent, vault, env, known_delegate=agent in account.inboxes)
             )
-            result = body(self.vault, who, agent)
+            result = body(vault, who, agent)
         except (aq.QueryError, KBError) as e:
             err = e if isinstance(e, aq.QueryError) else aq.QueryError("kb_error", str(e), 2)
             audit(
-                self.vault,
-                who or resolve_reader(None, self.env),
+                vault,
+                who or resolve_reader(None, env),
                 command,
                 audit_args,
                 Output(data=None, denied=1 if err.code == 3 else 0),
@@ -921,7 +934,7 @@ class ScoutMCP:
             )
             return aq.envelope(name, agent, who, error=err), err.code
         audit(
-            self.vault,
+            vault,
             who,
             command,
             audit_args,
@@ -932,7 +945,7 @@ class ScoutMCP:
         envelope = json.loads(json.dumps(aq.envelope(name, agent, who, result), default=str))
         return envelope, result.code
 
-    def propose(self, agent: str, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+    def propose(self, principal: Principal, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
         """Write one proposal as ``agent`` in its inbox clone and push it: ``(envelope, exit code)``.
 
         Only a delegate's agent proposes: the reader it gets must be ``delegate:<agent>``, so an agent the
@@ -944,17 +957,19 @@ class ScoutMCP:
         from scout.kb.reader import resolve_reader
         from scout.repo_sync import RepoSyncError
 
+        agent, account = principal.agent, principal.account
+        vault, base_env = account.vault, account.env
         command = f"mcp-{name}"
         who: str | None = None
-        clone_lock = self._clone_locks.get(agent)
+        clone_lock = account.clone_locks.get(agent)
         if clone_lock is not None and not clone_lock.acquire(timeout=self.busy_wait):
             raise _Busy
         try:
-            with self._turn():
+            with self._turn(account):
                 try:
                     kind, body = _proposal(name, args)
-                    who = aq.reader_for(agent, self.vault, self.env)
-                    if who != f"delegate:{agent}" or aq.view_of(who, self.vault)["kind"] != "delegate":
+                    who = aq.reader_for(agent, vault, base_env)
+                    if who != f"delegate:{agent}" or aq.view_of(who, vault)["kind"] != "delegate":
                         raise aq.QueryError(
                             "not_a_delegate", f"{agent} proposes only as a delegate listed under privacy.delegates", 3
                         )
@@ -963,10 +978,10 @@ class ScoutMCP:
                     except dp.ProposalError as e:
                         raise aq.QueryError(f"proposal_{e.code}", str(e), 2) from e
                     if kind == "note_edit":
-                        _check_note_edit(self.vault, agent, who, body)
-                    env = {**self.env, "SCOUT_READER": who, "SCOUT_DATA_DIR": str(self.vault)}
+                        _check_note_edit(vault, agent, who, body)
+                    env = {**base_env, "SCOUT_READER": who, "SCOUT_DATA_DIR": str(vault)}
                     try:  # written and committed in the clone here; pushed below, outside the lock
-                        out = propose(kind, body, inbox=self.inboxes[agent], push=False, env=env)
+                        out = propose(kind, body, inbox=account.inboxes[agent], push=False, env=env)
                     except RepoSyncError as e:
                         code = 2 if e.code.startswith("proposal_") or e.code == "bad_arguments" else 3
                         raise aq.QueryError(e.code, str(e.message).removeprefix("refused: "), code) from e
@@ -974,16 +989,16 @@ class ScoutMCP:
                         raise aq.QueryError("inbox_unwritable", f"the inbox clone couldn't be written: {e}", 3) from e
                 except aq.QueryError as err:
                     audit(
-                        self.vault,
-                        who or resolve_reader(None, self.env),
+                        vault,
+                        who or resolve_reader(None, base_env),
                         command,
                         [command, f"kind={args.get('op') or name}"],
                         Output(data=None, denied=1 if err.code == 3 else 0),
                         agent=agent,
                     )
                     return aq.envelope(name, agent, who, error=err), err.code
-                audit(self.vault, who, command, [command, f"id={out.id}"], Output(data=None), agent=agent)
-            pushed, notes = push_clone(self.inboxes[agent], agent, within=self.push_within)
+                audit(vault, who, command, [command, f"id={out.id}"], Output(data=None), agent=agent)
+            pushed, notes = push_clone(account.inboxes[agent], agent, within=self.push_within)
         finally:
             if clone_lock is not None:
                 clone_lock.release()

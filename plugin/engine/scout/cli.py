@@ -3455,6 +3455,13 @@ def mcp_serve(
         help="<agent>=<clone>: that delegate's inbox clone, so its agent may propose changes. "
         "Default: $SCOUT_MCP_INBOXES (comma-separated).",
     ),
+    accounts: Path | None = typer.Option(
+        None,
+        "--accounts",
+        help="Hosted Scout: a folder of accounts, each <account>/vault (a delegate mirror clone), "
+        "<account>/tokens and optional <account>/inboxes/<agent>. Each token reads only its own account's vault. "
+        "Not with --repo, --tokens or --inbox.",
+    ),
     repo: Path | None = _QREPO,
 ) -> None:
     """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
@@ -3463,12 +3470,22 @@ def mcp_serve(
     (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
     Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it. A delegate's
     agent with an inbox clone here (--inbox) can also propose changes, which the owner reviews.
+
+    With --accounts, one server serves many owners (hosted Scout): a token belongs to one account and
+    reads only that account's vault, as the delegate its mirror was built for.
     """
     import os
 
     from scout import mcp_server as ms
     from scout.kb import agent_query as aq
 
+    if accounts is not None:
+        if repo is not None or tokens is not None or inbox:
+            print("scoutctl mcp serve: --accounts takes each account's vault, tokens and inboxes from its own "
+                  "folder; leave out --repo, --tokens and --inbox", file=sys.stderr)  # fmt: skip
+            raise typer.Exit(2)
+        _mcp_serve_accounts(accounts, host, port, [*ms.DEFAULT_ORIGINS, *allow_origin])
+        return
     try:
         store = ms.TokenStore.load(tokens, os.environ)
     except ms.TokenError as e:
@@ -3533,6 +3550,49 @@ def mcp_serve(
         server.server_close()
         if status_file is not None:
             mcp_handshake.remove_status(Path.home(), int(bound_port))
+
+
+def _mcp_serve_accounts(root: Path, host: str, port: int, origins: list[str]) -> None:
+    """``scoutctl mcp serve --accounts``: hosted Scout, one vault per account (scout/mcp_accounts.py)."""
+    import os
+
+    from scout import mcp_handshake
+    from scout import mcp_server as ms
+    from scout.kb import agent_query as aq
+    from scout.mcp_accounts import AccountError, HostedAccounts
+
+    for name in (ms.TOKENS_ENV, ms.INBOXES_ENV):
+        if os.environ.get(name):
+            print(f"scoutctl mcp serve: {name} is ignored with --accounts", file=sys.stderr)
+    try:
+        resolver = HostedAccounts(root, os.environ)
+    except AccountError as e:
+        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
+    for account in resolver.accounts:
+        for agent in sorted(account.agents):
+            try:
+                who = aq.reader_for(agent, account.vault, account.env, known_delegate=agent in account.inboxes)
+                seen = f"reads as {who}" + ("; proposes to its inbox" if agent in account.inboxes else "")
+            except aq.QueryError as e:
+                seen = f"refused: {e}"
+            print(f"scoutctl mcp serve: {account.id}: {agent} {seen}", file=sys.stderr)
+        shake = mcp_handshake.handshake(account.vault)
+        print(f"scoutctl mcp serve: {account.id}: {shake.summary()}", file=sys.stderr, flush=True)
+    server = ms.make_server(ms.ScoutMCP(None, None, os.environ, origins=origins, accounts=resolver), host, port)
+    bound_host, bound_port = server.server_address[:2]
+    print(
+        f"scoutctl mcp serve: {len(resolver.accounts)} accounts from {root} on "
+        f"http://{bound_host!s}:{bound_port}{ms.ENDPOINT}",
+        file=sys.stderr,
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 @mcp_app.command("token")

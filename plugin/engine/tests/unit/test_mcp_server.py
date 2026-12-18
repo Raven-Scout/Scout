@@ -414,8 +414,9 @@ def test_a_call_that_never_gets_a_worker_is_told_busy_and_doesnt_run(
 
 def test_a_proposal_behind_a_stuck_one_is_told_busy(server: ms.ScoutMCP) -> None:
     server.busy_wait = 0.05
-    with server._lock, pytest.raises(ms._Busy):  # proposals still go one at a time
-        with server._turn():
+    (account,) = server.accounts.accounts
+    with server._locks[account.id], pytest.raises(ms._Busy):  # proposals still go one at a time
+        with server._turn(account):
             pass
 
 
