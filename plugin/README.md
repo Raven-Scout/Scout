@@ -396,45 +396,75 @@ Scout is built from **phase modules** — small, focused markdown files that eac
 ### Plugin structure
 
 ```
-scout-plugin/
+plugin/
+  README.md
+  CHANGELOG.md
+  changelog.d/
   .claude-plugin/
-    plugin.json             -- Plugin manifest
-    marketplace.json        -- Marketplace catalog (lets the repo install via /plugin marketplace add)
-  install.sh                -- One-line installer (plugin + engine)
-  scripts/install-venv.sh   -- Builds the engine venv (uses uv when available)
-  engine/                   -- Python engine: `scoutctl` (bootstrap, schedule, budget, connectors, …)
+    icon.png
+    marketplace.json
+    plugin.json
   commands/
-    scout-setup.md          -- Interactive setup wizard (fresh installs)
-    scout-update.md         -- Upgrade plugin + vault (existing installs)
-    scout-connect.md        -- Add or remove a custom connector (any connected MCP server)
-    scout-status.md         -- Dashboard command
-    scout-work.md           -- Interactive work session (in-conversation)
-    scout-plan.md           -- Interactive day planning with calendar blocks (in-conversation)
-    scout-meta-review.md    -- System-level diagnostic audit (in-conversation)
+    scout-connect.md
+    scout-meta-review.md
+    scout-plan.md
+    scout-setup.md
+    scout-status.md
+    scout-update.md
+    scout-work.md
   skills/
-    scout-briefing/         -- Launch a briefing session (background)
-    scout-consolidation/    -- Launch a consolidation session (background)
-    scout-dream/            -- Launch a dreaming session (background)
-    scout-research/         -- Launch a research session (background)
-    scout-ask/              -- Answer questions from the KB (interactive; triggers on its own)
+    scout-ask/
+    scout-briefing/
+    scout-consolidation/
+    scout-dream/
+    scout-research/
+    scout-respond/
   phases/
-    core/                   -- Always included (git, KB management, action items, inbox, meetings)
-    connectors/             -- One per tool (Slack, Calendar, Linear, etc.)
-    modes/                  -- Dreaming-specific (feedback, KB deep work, wishlist)
-    research/               -- Research session phases
+    connectors/
+    core/
+    custom/
+    modes/
+    presets/
+    research/
+    respond/
   templates/
-    hooks/                  -- Pre-session hooks (kb-pre-filter)
-    scripts/                -- Budget tracking + pre-session data gathering
-    action-items/           -- MD-to-HTML dashboard renderer
-    knowledge-base/         -- KB index seeds and ontology parser
-    inbox.md.tmpl           -- Quick-capture template
-    meetings/               -- Meeting registry template
-    run-scout.sh.tmpl
+    .gitignore.tmpl
+    action-items/
+    connector-probes.yaml
+    docs/
+    hooks/
+    inbox.md.tmpl
+    knowledge-base/
+    meetings/
+    review-queue.md.tmpl
     run-dreaming.sh.tmpl
     run-research.sh.tmpl
-    connector-probes.yaml   -- How /scout-setup detects each connector
-  engine/scout/defaults/    -- launchd plists (schedule-tick, heartbeat), default schedule + config
+    run-respond.sh.tmpl
+    run-scout.sh.tmpl
+    scout-mistake-audit.md.tmpl
+    scripts/
+  hooks/
+    hooks.json
+    prefilter.sh
+  tools/
+    migrate-mode-names.py
+    regenerate-connector-health.py
+  scripts/
+    eval.sh
+    gen-render-history.py
+    install-venv.sh
+    spikes/
+    vault-repoint-monorepo.py
+  engine/
+    README.md
+    bin/
+    deploy/
+    pyproject.toml
+    scout/
+    tests/
 ```
+
+The repository-root [installer](../install.sh) sits next to `plugin/`. The `plugin/scripts/install-venv.sh` script prepares the bundled engine.
 
 ### What gets created in your Scout directory
 
@@ -443,9 +473,11 @@ scout-plugin/
   SKILL.md                  -- Assembled skill file (briefing + consolidation)
   DREAMING.md               -- Assembled skill file (dreaming)
   RESEARCH.md               -- Assembled skill file (research)
+  RESPOND.md                -- Assembled skill file (respond)
   run-scout.sh              -- Briefing/consolidation runner (calls pre-session hooks)
   run-dreaming.sh           -- Dreaming runner (calls pre-session hooks)
   run-research.sh           -- Research runner
+  run-respond.sh            -- Respond runner
   scout-config.yaml         -- Your configuration (connectors, budget, auto-update)
   .scout-state/schedule.yaml -- When each session type runs (edit here or in the Mac app)
   inbox.md                  -- Quick-capture file (processed every run)
