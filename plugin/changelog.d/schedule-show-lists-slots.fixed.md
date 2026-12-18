@@ -1,0 +1,1 @@
+- `scoutctl schedule show` with no slot name now lists the slot names and exits 2, instead of failing with `Missing argument 'key'` (`engine/scout/cli.py`).

@@ -4536,7 +4536,9 @@ def _register_schedule() -> None:
             )
 
     @schedule_app.command("show")
-    def cli_schedule_show(key: str) -> None:
+    def cli_schedule_show(
+        key: str | None = typer.Argument(None, help="The slot's name, as 'scoutctl schedule list' shows it."),
+    ) -> None:
         """Show one slot's full record as JSON."""
         import json as _json
 
@@ -4545,6 +4547,9 @@ def _register_schedule() -> None:
 
         vault_path = _paths.data_dir() / ".scout-state" / "schedule.yaml"
         sched = load_schedule(vault_path) if vault_path.exists() else load_default_schedule()
+        if key is None:
+            typer.echo("missing slot name. Slots: " + ", ".join(sorted(sched.keys())), err=True)
+            raise typer.Exit(code=2)
         if key not in sched:
             typer.echo(f"unknown slot: {key}", err=True)
             raise typer.Exit(code=1)
