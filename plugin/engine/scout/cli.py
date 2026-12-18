@@ -2455,6 +2455,11 @@ def kb_read(
 ) -> None:
     """Print a file with its label. Exit 3 = not visible to the reader; 2 = not a vault file or a bad --lines."""
     params = dict(locals())
+    from scout.sandbox import broker as run_broker
+
+    if repo is None and run_broker.kb_via_broker():
+        # PROTOTYPE (spec 2026-12-17): a sandboxed run's broker reads the note, outside the sandbox.
+        raise typer.Exit(run_broker.client_kb_read(path, lines, reader, as_json))
     if lines is None:
         del params["lines"]  # a whole-file read's audit arguments stay as they were
     args = _kb_args("read", params)

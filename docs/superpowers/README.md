@@ -78,10 +78,11 @@ Statuses used below: `Open` (not built on `main`), `Partly shipped` (partially o
 | [2026-12-08-sign-in-to-claude-again.md](plans/2026-12-08-sign-in-to-claude-again.md) | Re-authenticate Claude Code from Scout.app via `scoutctl auth login` | `Shipped` | `#956` (initial sign-in flow in `#901`) |
 | [2026-12-12-health-groups-step1.md](plans/2026-12-12-health-groups-step1.md) | Health groups step 1: group engine health findings by what they ask of the owner | `Shipped` | `#1045`; `plugin/engine/scout/health_groups.py` (parent design in open PR `#1038`) |
 
-## Specs (65)
+## Specs (66)
 
 | Spec | Description | Status | Evidence |
 | --- | --- | --- | --- |
+| [2026-12-17-sandbox-vault-read-denial-design.md](specs/2026-12-17-sandbox-vault-read-denial-design.md) | Spike: deny runs' vault-note reads in the OS sandbox, with `scoutctl kb` served by the run broker | `Open` | Draft spike with a throwaway prototype on branch `claude/sandbox-vault-read-denial-spike`; not built on `main` |
 | [2026-04-25-scout-event-architecture-design.md](specs/2026-04-25-scout-event-architecture-design.md) | v0.5+ SQLite event-bus and replayable mutation-log architecture | `Open` | Not built on `main` (only basic event dataclasses exist in `plugin/engine/scout/events.py`) |
 | [2026-06-21-enrichment-recall-subsystem-design.md](specs/2026-06-21-enrichment-recall-subsystem-design.md) | Proactive enrichment-recall subsystem ("Help me remember" loop) | `Open` | Spec added in `#150`; implementation PR `#179` closed unmerged and no code exists on `main` |
 | [2026-06-26-agentic-trading-design.md](specs/2026-06-26-agentic-trading-design.md) | Optional agentic trading subsystem design | `Open` | Spec added in `#171`; not built on `main` (only local-only privacy rules for trading paths shipped in `#506`) |
