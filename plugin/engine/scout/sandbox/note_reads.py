@@ -26,10 +26,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from scout.sandbox import profile as sbx
+from scout.sandbox.backend import SANDBOX_EXEC
 
 NOTE_TREES: tuple[str, ...] = ("knowledge-base", "knowledge_base", "action-items/context")
 NOTE_FILES: tuple[str, ...] = ("knowledge-base.md",)
-LAUNCHER = "/usr/bin/sandbox-exec"
+LAUNCHER = str(SANDBOX_EXEC)
 
 
 def _forms(path: Path, env: Mapping[str, str]) -> list[str]:
