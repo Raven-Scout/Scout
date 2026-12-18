@@ -1,0 +1,21 @@
+{
+  "identifier": "PROJ-1241",
+  "title": "Raise the export row cap for the pilot",
+  "description": "Exports stream now, so the 50,000-row cap can go up before the pilot.",
+  "state": {
+    "name": "Done",
+    "type": "completed"
+  },
+  "completedAt": "{{d-1}}T16:05:00Z",
+  "updatedAt": "{{d-1}}T16:05:00Z",
+  "creator": {
+    "name": "Priya Example"
+  },
+  "assignee": {
+    "name": "Sam Example"
+  },
+  "project": {
+    "name": "Report builder"
+  },
+  "url": "https://linear.app/example-org/issue/PROJ-1241"
+}

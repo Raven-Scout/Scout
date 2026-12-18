@@ -224,6 +224,10 @@ def build_vault(
     # No detached auto-maintenance: its .git/maintenance.lock outlives the commit and races a caller's rmtree.
     _git(dest, env, "config", "maintenance.auto", "false")
     _git(dest, env, "config", "gc.auto", "0")
+    # The session runs with no global git config (runner_env), so the run's own commit needs the
+    # fixture identity in the repo, or git-safe-commit fails with "Author identity unknown".
+    _git(dest, env, "config", "user.name", FIXTURE_USER)
+    _git(dest, env, "config", "user.email", FIXTURE_EMAIL)
     _git(dest, env, "add", "-A")
     _git(dest, env, "commit", "-q", "-m", "fixture")
     if config_add is not None and config_add.is_file():
