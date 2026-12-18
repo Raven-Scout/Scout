@@ -1,5 +1,5 @@
 {
- "agy_version": "1.5.17",
+ "agy_version": "1.5.30",
  "recorded": "the tools agy offers a model on the gemini-provider path (modelProvider gemini), via a fake model",
  "tools": [
   {
@@ -134,14 +134,13 @@
    "name": "edit_file",
    "args": [
     "ArtifactMetadata",
+    "Edits",
     "Path",
     "Replacement",
     "Target"
    ],
    "required": [
-    "Path",
-    "Replacement",
-    "Target"
+    "Path"
    ]
   },
   {
