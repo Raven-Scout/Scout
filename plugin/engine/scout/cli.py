@@ -5914,7 +5914,13 @@ def _register_triggers() -> None:
 
     @trigger_app.command("stats")
     def cli_trigger_stats(
-        days: int = typer.Option(7, "--days", help="How many days of fire logs to roll up."),
+        days: int = typer.Option(
+            7,
+            "--days",
+            min=1,
+            max=365,
+            help="How many days of fire logs to roll up.",
+        ),
         as_json: bool = typer.Option(False, "--json/--no-json", help="Emit JSON instead of text."),
     ) -> None:
         """Roll-up: fires by trigger and fires by day, from trigger-fires-*.jsonl."""
