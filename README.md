@@ -405,6 +405,8 @@ archived at [`Raven-Scout/scout-app-legacy`](https://github.com/Raven-Scout/scou
 
 ## For AI agents and contributors
 
+New here? Start with [CONTRIBUTING.md](CONTRIBUTING.md), the short version of this section.
+
 This repo ships two artifacts from one version. **Work in the subtree that owns the change, and read its `CLAUDE.md`
 first**: they use different languages, test runners and release steps. The root [`CLAUDE.md`](CLAUDE.md) holds the
 rules that span both.
