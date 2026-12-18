@@ -37,6 +37,7 @@ enum AccessibilityTree {
         let value: String
         let identifier: String
         let isSelected: Bool
+        let isEnabled: Bool
 
         var description: String {
             "\(role) label=\"\(label)\" value=\"\(value)\" id=\"\(identifier)\" selected=\(isSelected)"
@@ -183,7 +184,7 @@ enum AccessibilityTree {
     private static func walk(_ element: AXUIElement, into out: inout [Node], depth: Int) {
         guard depth < 40 else { return }
         let names = [kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute,
-                     kAXIdentifierAttribute, kAXSelectedAttribute, kAXChildrenAttribute]
+                     kAXIdentifierAttribute, kAXSelectedAttribute, kAXChildrenAttribute, kAXEnabledAttribute]
         var raw: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success,
               let values = raw as? [AnyObject], values.count == names.count else { return }
@@ -206,7 +207,8 @@ enum AccessibilityTree {
         var label = text(at(1))
         if label.isEmpty { label = text(at(2)) }
         out.append(Node(role: text(at(0)), label: label, value: text(at(3)), identifier: text(at(4)),
-                        isSelected: (at(5) as? NSNumber)?.boolValue ?? false))
+                        isSelected: (at(5) as? NSNumber)?.boolValue ?? false,
+                        isEnabled: (at(7) as? NSNumber)?.boolValue ?? true))
         for child in (at(6) as? [AXUIElement]) ?? [] {
             walk(child, into: &out, depth: depth + 1)
         }

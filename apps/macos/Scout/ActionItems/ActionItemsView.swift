@@ -16,6 +16,12 @@ struct ActionItemsView: View {
     /// What the page draws for the current file, search and sort
     /// (`ActionItemsPage`), rebuilt only when one of them changes (#83/#88).
     @State private var page = ActionItemsPage()
+    /// The Board's columns for the same file, search and sort.
+    @State private var columns: [ActionBoardColumn] = []
+    /// The details panel over the Board.
+    @StateObject private var panel = BoardPanel()
+    /// How many rows each of the Board's columns builds. Reset per day.
+    @State private var boardWindows: [ActionSection.Kind: TaskWindow] = [:]
     /// Inbox and Loose ends entries the reader closed (the engine's own list).
     @State private var dismissed: Set<String> = []
     /// Whether this engine can close an Inbox or Loose ends entry at all.
@@ -57,16 +63,23 @@ struct ActionItemsView: View {
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openKBNote) private var openKBNote
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !envCheck.result.ok {
                 environmentBanner
             }
-            // No control row: there is one view, the search is in the toolbar,
-            // and what is rarely needed sits in the toolbar's one menu.
-            listContent
-                .environment(\.actionItemsWritesEnabled, Self.writesEnabled(envCheck.result))
+            // No control row: the List / Board switch sits beside the date, the
+            // search is in the toolbar, and what is rarely needed sits in the
+            // toolbar's one menu.
+            Group {
+                switch displayProfile.currentView.offered {
+                case .board: boardContent
+                default:     listContent
+                }
+            }
+            .environment(\.actionItemsWritesEnabled, Self.writesEnabled(envCheck.result))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
@@ -87,7 +100,8 @@ struct ActionItemsView: View {
                     Button(isSelecting ? "Finish Selecting" : "Select Items to Copy") {
                         toggleSelectionMode()
                     }
-                    .disabled(!isLoaded)
+                    // The Board has no rows to tick.
+                    .disabled(!isLoaded || displayProfile.currentView.offered == .board)
                     Divider()
                     Button("Show This Day's File in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()])
@@ -103,7 +117,7 @@ struct ActionItemsView: View {
         }
         .overlay(alignment: .top) {
             if let t = toast {
-                toastView(t)
+                ActionItemsToast(text: t)
                     .padding(.top, 12)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -129,6 +143,7 @@ struct ActionItemsView: View {
         .onChange(of: displayedDate) { _, _ in
             endSelectionMode()
             windows = [:]
+            boardWindows = [:]
             folding = ListFolding()
             load()
         }
@@ -145,6 +160,14 @@ struct ActionItemsView: View {
         .onChange(of: search) { _, _ in rebuild() }
         .onChange(of: display.sort) { _, _ in rebuild() }
         .onChange(of: dismissed) { _, _ in rebuild() }
+        // Another page: a write still under way has no panel to report to.
+        .onDisappear { panel.item = nil }
+        .onChange(of: displayProfile.currentView) { _, _ in
+            if isSelecting { endSelectionMode() }
+            panel.item = nil
+            // An editor open in the List leaves with it.
+            commentEditorFocused = false
+        }
         .onChange(of: windows) { _, _ in reconcileCursor() }
         // A folded section's rows are off screen: they leave the copy
         // selection, and the keyboard's current card lets go if it was one.
@@ -157,6 +180,90 @@ struct ActionItemsView: View {
     private var isLoaded: Bool {
         if case .loaded = docService.state { return true }
         return false
+    }
+
+    // MARK: - Board
+
+    /// The optional second view: the same file in status columns, at the
+    /// page's full width. A card opens its details in a panel over the board.
+    private var boardContent: some View {
+        ScrollView {
+            documentState { _ in
+                dateline
+                if ask.isSearching, columns.allSatisfy(\.tasks.isEmpty) {
+                    noBoardMatches
+                } else {
+                    BoardView(
+                        columns: columns, density: display.density, fields: display.fields,
+                        isSearching: ask.isSearching, windows: $boardWindows
+                    ) { task in
+                        panel.item = OpenBoardItem(taskID: task.id, in: wholeBoard)
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 28)
+            .padding(.bottom, 64)
+        }
+        .scrollIndicators(.visible)
+        .environment(\.revealTaggedTask, StableAction { openTagged($0) })
+        .sheet(item: $panel.item) { item in
+            BoardItemSheet(
+                item: item, displayedDate: displayedDate, scoutDirectory: scoutDirectory, fields: display.fields,
+                isSaving: panel.isSaving, isSavingSlowly: panel.isSavingSlowly, isGone: panel.isGone,
+                hasDraft: panel.hasDraft, notice: toast,
+                onDraft: { panel.hasDraft = $0 },
+                onUndo: { if let undoManager, undoManager.canUndo { undoManager.undo() } },
+                onRedo: { if let undoManager, undoManager.canRedo { undoManager.redo() } },
+                onClose: { panel.item = nil },
+                onOp: { op, line in try await handleBoardOp(op, lineNumber: line, from: item) }
+            )
+            // Another item's details start afresh; the same item's keep their draft.
+            .id(item.id)
+            .environment(\.actionItemsWritesEnabled, Self.writesEnabled(envCheck.result))
+            .environment(\.revealTaggedTask, StableAction { openTagged($0) })
+            // A note opens in the Knowledge Base page, behind this panel.
+            .environment(\.openKBNote, openKBNote.map { open in
+                StableAction { note in
+                    if let why = panel.staysBecause { return setToast(why) }
+                    panel.item = nil
+                    open(note)
+                }
+            })
+        }
+    }
+
+    /// The Board's columns without the search: what the panel follows its item
+    /// through, so a search never closes it.
+    private var wholeBoard: [ActionBoardColumn] {
+        guard case .loaded(let doc) = docService.state else { return [] }
+        return ActionBoardColumn.board(from: doc.sections, sort: display.sort)
+    }
+
+    /// A cross-ref chip on the Board opens the tagged item's details, one the
+    /// search hides too. One the board doesn't hold gets a toast, as in the
+    /// List, and an open panel stays.
+    private func openTagged(_ tag: String) {
+        guard let item = OpenBoardItem(tag: tag, in: wholeBoard) else {
+            setToast("#\(tag) isn't on the Board. It may be in the List or archived.")
+            return
+        }
+        if let why = panel.staysBecause { return setToast(why) }
+        panel.item = item
+    }
+
+    /// A write from `item`'s details panel, on the List's own path.
+    private func handleBoardOp(_ op: WriteOp, lineNumber: Int?, from item: OpenBoardItem) async throws {
+        try await panel.perform(op, from: item, board: { wholeBoard }) {
+            try await handleOp(op, lineNumber: lineNumber)
+        } report: { error in
+            // The window's own problem card: it is there on every page, so a
+            // save that fails after the reader went elsewhere still says so.
+            // An open panel covers it, so that one gets a toast as well.
+            let problem = WriteProblem.from(error, action: "save your change to “\(item.task.plainSubject)”")
+            vaultUndo.problem = problem
+            if panel.item != nil { setToast("\(problem.title). \(problem.message)", seconds: 10) }
+        }
     }
 
     // MARK: - Content
@@ -289,9 +396,12 @@ struct ActionItemsView: View {
             page = ActionItemsPage.build(
                 sections: doc.sections, search: search, dismissed: dismissed,
                 sort: display.sort, fileDate: doc.date)
+            columns = ActionBoardColumn.board(from: doc.sections, search: search, sort: display.sort)
         } else {
             page = ActionItemsPage()
+            columns = []
         }
+        if panel.item != nil { panel.follow(in: ask.isSearching ? wholeBoard : columns) }
         // "Also urgent" folds; Urgent on a day without picks does not.
         if folding.alsoUrgent != page.alsoUrgent { folding.alsoUrgent = page.alsoUrgent }
         reconcileSelection()
@@ -308,32 +418,58 @@ struct ActionItemsView: View {
             // settles, so scrolling pins the main thread at 100% CPU forever. A
             // day's action items is a bounded list the parser has already fully
             // materialized, so laziness bought nothing here anyway.
-            VStack(alignment: .leading, spacing: 0) {
-                switch docService.state {
-                case .idle, .loading:
-                    ProgressView()
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 60)
-                case .missing(_, let url):
-                    missingState(url: url)
-                case .failed(let err):
-                    Text("Couldn't load file: \(err.localizedDescription)")
-                        .foregroundStyle(DS.Status.err)
-                        .padding()
-                case .loaded(let doc):
-                    loadedContent(doc)
-                }
-            }
-            .frame(maxWidth: 1040, alignment: .leading)
-            .padding(.horizontal, 42)
-            .padding(.top, 28)
-            .padding(.bottom, 64)
-            .frame(maxWidth: .infinity, alignment: .center)
+            documentState { loadedContent($0) }
+                .frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, 42)
+                .padding(.top, 28)
+                .padding(.bottom, 64)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
         .scrollIndicators(.visible)
     }
 
-    /// The one view: dateline → the run's notes → the page's sections
+    /// Both views' page column: the loaded file, or what stands in for it.
+    private func documentState<Loaded: View>(
+        @ViewBuilder loaded: (ActionItemsDocument) -> Loaded
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch docService.state {
+            case .idle, .loading:
+                ProgressView()
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 60)
+            case .missing(_, let url):
+                missingState(url: url)
+            case .failed(let err):
+                Text("Couldn't load file: \(err.localizedDescription)")
+                    .foregroundStyle(DS.Status.err)
+                    .padding()
+            case .loaded(let doc):
+                loaded(doc)
+            }
+        }
+    }
+
+    private var noMatches: some View {
+        Text("No action items match “\(ask.search)”.")
+            .dsFont(.body, .serif)
+            .foregroundStyle(DS.Ink.p3)
+            .padding(.top, 20)
+    }
+
+    /// The Board holds less than the List, so nothing here isn't nothing there.
+    private var noBoardMatches: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("No action items on the Board match “\(ask.search)”.")
+                .dsFont(.body, .serif)
+                .foregroundStyle(DS.Ink.p3)
+            Button("Look in the List") { displayProfile.currentView = .list }
+                .buttonStyle(.ds(.link, size: .small))
+        }
+        .padding(.top, 20)
+    }
+
+    /// The List: dateline → the run's notes → the page's sections
     /// (`ActionItemsPage`), top to bottom.
     ///
     /// The page opens short (`ListFolding`): Focus is drawn with Scout's picks
@@ -370,10 +506,7 @@ struct ActionItemsView: View {
             )
         }
         if ask.isSearching, !ListFolding.holdsTasks(drawn) {
-            Text("No action items match “\(ask.search)”.")
-                .dsFont(.body, .serif)
-                .foregroundStyle(DS.Ink.p3)
-                .padding(.top, 20)
+            noMatches
         } else if drawn.isEmpty, ListFolding.drawn(doc.sections).isEmpty {
             // Only for a file that is loaded and really holds nothing: never
             // while the day's file is still being read.
@@ -448,6 +581,9 @@ struct ActionItemsView: View {
         // The reparse has landed but `onChange` has not rebuilt the page yet,
         // and the task's row depends on it.
         rebuild()
+        if let target = ActionBoardColumn.reopened(in: columns, subject: subject, shortPrefix: shortPrefix) {
+            boardWindows[target.kind, default: TaskWindow()].reveal(target.index)
+        }
         guard isLoaded,
               let target = ActionItemsLayout.revealTarget(
                   in: page.sections, subject: subject, shortPrefix: shortPrefix)
@@ -506,7 +642,7 @@ struct ActionItemsView: View {
         }
     }
 
-    // MARK: - Dateline (big serif header + meta on the right)
+    // MARK: - Dateline (big serif header + the List / Board switch)
 
     private var dateline: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
@@ -514,10 +650,20 @@ struct ActionItemsView: View {
                 .dsFont(.display, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
             Spacer(minLength: 0)
+            EditorialSegmentedControl(
+                selection: viewSwitch,
+                options: ActionItemsViewMode.offeredCases.map { ($0.displayName, $0) },
+                accessibilityLabel: "View")
         }
         .padding(.bottom, 16)
         .overlay(alignment: .bottom) { EditorialRule() }
         .padding(.bottom, 22)
+    }
+
+    /// For this session only: Settings ▸ Action Items ▸ Default view is what
+    /// the page opens with next time.
+    private var viewSwitch: Binding<ActionItemsViewMode> {
+        Binding(get: { displayProfile.currentView.offered }, set: { displayProfile.currentView = $0 })
     }
 
     /// Preamble — Scout writes 2–3 dense paragraphs at the top of every
@@ -650,15 +796,6 @@ struct ActionItemsView: View {
         .padding(.top, 80)
     }
 
-    private func toastView(_ text: String) -> some View {
-        Text(text)
-            .font(DS.font(.label))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
-            .shadow(radius: 4)
-    }
-
     // MARK: - Date formatting
 
     private func longDate(_ d: Date) -> String {
@@ -733,7 +870,7 @@ struct ActionItemsView: View {
         return .restoring(change) { change, direction in try await writer.restore(change, direction) }
     }
 
-    private func setToast(_ text: String) {
+    private func setToast(_ text: String, seconds: Double = 4) {
         if reduceMotion {
             toast = text
         } else {
@@ -743,7 +880,7 @@ struct ActionItemsView: View {
         // an earlier identical toast's sleeper dismiss this one early.
         toastTask?.cancel()
         toastTask = Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 if reduceMotion {
@@ -943,6 +1080,10 @@ private struct ActionItemsWritesEnabledKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+private struct ActionItemsSavingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// Whether Done, Snooze, Reopen and comments can be saved. Every one of
     /// them runs `scoutctl action-items`, the command the environment check
@@ -951,5 +1092,14 @@ extension EnvironmentValues {
     var actionItemsWritesEnabled: Bool {
         get { self[ActionItemsWritesEnabledKey.self] }
         set { self[ActionItemsWritesEnabledKey.self] = newValue }
+    }
+
+    /// Whether the Board's details panel around this card is saving. Send,
+    /// Done, Snooze and the like are off until it returns; unlike
+    /// `actionItemsWritesEnabled`, an open comment box still takes typing.
+    /// Always false in the List, whose writes queue.
+    var actionItemsSaving: Bool {
+        get { self[ActionItemsSavingKey.self] }
+        set { self[ActionItemsSavingKey.self] = newValue }
     }
 }

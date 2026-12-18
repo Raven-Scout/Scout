@@ -23,6 +23,9 @@ struct TaskCardView: View {
     /// Called when the user collapses the card. Recently Completed uses it to
     /// turn an opened done task back into its one-line row.
     let onCollapse: (() -> Void)?
+    /// False where the opened card is all there is (the Board's details
+    /// panel): no arrow, and a click on the title does nothing.
+    let collapses: Bool
     /// Display options from the profile (#52). Defaults draw today's card.
     let density: ActionItemsDisplay.Density
     let fields: ActionItemsDisplay.Fields
@@ -43,10 +46,10 @@ struct TaskCardView: View {
     @State private var asking = false
     @Environment(\.cardClickFocus) private var clickFocus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openKBNote) private var openKBNote
-    @Environment(\.revealTaggedTask) private var revealTaggedTask
     /// Off while the engine check fails: the page's banner says so.
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
+    /// The details panel around this card is saving.
+    @Environment(\.actionItemsSaving) private var saving
     /// The List's keyboard model: which card is current, and its ⌘↵ (#50).
     @Environment(\.actionItemsKeyboard) private var keyboard
     /// The row a cross-ref chip just jumped to; that card opens.
@@ -60,6 +63,7 @@ struct TaskCardView: View {
         selection: Binding<Set<UUID>>? = nil,
         startsExpanded: Bool? = nil,
         onCollapse: (() -> Void)? = nil,
+        collapses: Bool = true,
         density: ActionItemsDisplay.Density = .comfortable,
         fields: ActionItemsDisplay.Fields = .init(),
         state: BoardState? = nil,
@@ -73,6 +77,7 @@ struct TaskCardView: View {
         self.selection = selection
         self.onOp = onOp
         self.onCollapse = onCollapse
+        self.collapses = collapses
         self.density = density
         self.fields = fields
         self.state = state
@@ -199,7 +204,7 @@ struct TaskCardView: View {
                     .accessibilityAddTraits(isCursor ? .isSelected : [])
                 if !expanded { quickActions }
                 trailingStatus
-                chevron
+                if collapses { chevron }
             }
             // Closed, the row is two lines at most: the title, then where the
             // item stands with its links at the end of that same line.
@@ -338,6 +343,7 @@ struct TaskCardView: View {
     }
 
     private func toggle() {
+        guard collapses else { return }
         withMotion(.easeInOut(duration: 0.15)) { expanded.toggle() }
         if !expanded { onCollapse?() }
     }
@@ -372,91 +378,8 @@ struct TaskCardView: View {
     private func chipRow(_ chips: [TaskChip]) -> some View {
         HStack(spacing: 6) {
             ForEach(chips) { chip in
-                chipView(for: chip)
+                TaskChipView(chip: chip)
             }
-        }
-    }
-
-    /// Renders a chip per its targets: an in-app action when the chip has one
-    /// and this surface handles it, else static text (0 links), a button that
-    /// opens directly (1 link), or a dropdown listing each target (>1 links).
-    @ViewBuilder
-    private func chipView(for chip: TaskChip) -> some View {
-        if let inApp = inAppAction(for: chip) {
-            Button(action: inApp.action) {
-                chipBody(for: chip)
-            }
-            .buttonStyle(.plainHit)
-            .help(inApp.help)
-            // The system pointer style, not NSCursor push/pop: opening a note
-            // switches tabs under the pointer, so a hover-exit never comes.
-            .pointerStyle(.link)
-        } else {
-            linkChipView(for: chip)
-        }
-    }
-
-    private func inAppAction(for chip: TaskChip) -> (action: () -> Void, help: String)? {
-        switch chip.inApp {
-        case .note(let target)?:
-            guard let openKBNote else { return nil }
-            return ({ openKBNote(target) }, "Open \(chip.label) in the Knowledge Base")
-        case .task(let tag)?:
-            guard let revealTaggedTask else { return nil }
-            return ({ revealTaggedTask(tag) }, "Show #\(tag) in the list")
-        case nil:
-            return nil
-        }
-    }
-
-    @ViewBuilder
-    private func linkChipView(for chip: TaskChip) -> some View {
-        switch chip.links.count {
-        case 0:
-            chipBody(for: chip)
-        case 1:
-            Button {
-                NSWorkspace.shared.open(chip.links[0].url)
-            } label: {
-                chipBody(for: chip)
-            }
-            .buttonStyle(.plainHit)
-            .help(chip.links[0].url.absoluteString)
-            .keyWindowPointingHand()
-        default:
-            Menu {
-                ForEach(chip.links) { link in
-                    Button(link.label) { NSWorkspace.shared.open(link.url) }
-                }
-            } label: {
-                chipBody(for: chip)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .keyWindowPointingHand()
-        }
-    }
-
-    private func chipBody(for chip: TaskChip) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: chipGlyph(chip.glyph))
-                .font(DS.font(.micro))
-            Text(chip.label)
-        }
-        .dsTag(.mono)
-    }
-
-    private func chipGlyph(_ glyph: TaskChip.Glyph) -> String {
-        switch glyph {
-        case .github:   return "arrow.triangle.pull"
-        case .linear:   return "circle.grid.2x2"
-        case .slack:    return "bubble.left.and.bubble.right"
-        case .carry:    return "calendar"
-        case .entity:   return "doc.text"
-        case .crossRef: return "number.square"
-        case .comments: return "text.bubble"
-        case .plain:    return "tag"
         }
     }
 
@@ -499,8 +422,8 @@ struct TaskCardView: View {
             }
         }
         // Every quick action saves; the page's banner says why they're off.
-        .disabled(!writesEnabled)
-        .opacity(writesEnabled ? 1 : 0.45)
+        .disabled(!writesEnabled || saving)
+        .opacity(writesEnabled && !saving ? 1 : 0.45)
     }
 
     private func iconButton(_ systemImage: String, help: String, shortcut: KeyboardShortcut? = nil,
@@ -629,30 +552,25 @@ struct TaskCardView: View {
 
     // Typed properties rather than inline `cond ? nil : { … }` ternaries:
     // Xcode 26.3 (CI) can't type-check those inside the detail VStack.
-    private var editCommentHandler: ((Int, String) async -> Bool)? {
+    private var editCommentHandler: CommentListView.Edit? {
         guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index, newText in
             // The row hides Edit for a comment without a selector; this is
             // the backstop, so a guessed index is never sent.
-            guard let selector = task.commentSelector(at: index) else { return false }
-            return await runOp(.editComment(
-                subject: task.matchableSubject,
-                shortPrefix: task.shortPrefix,
-                selector: selector,
-                newText: newText
-            ))
+            guard let selector = task.commentSelector(at: index) else { return nil }
+            let op = WriteOp.editComment(
+                subject: task.matchableSubject, shortPrefix: task.shortPrefix, selector: selector, newText: newText)
+            return { await runOp(op) }
         }
     }
 
-    private var deleteCommentHandler: ((Int) async -> Void)? {
+    private var deleteCommentHandler: CommentListView.Delete? {
         guard Self.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index in
-            guard let selector = task.commentSelector(at: index) else { return }
-            await runOp(.deleteComment(
-                subject: task.matchableSubject,
-                shortPrefix: task.shortPrefix,
-                selector: selector
-            ))
+            guard let selector = task.commentSelector(at: index) else { return nil }
+            let op = WriteOp.deleteComment(
+                subject: task.matchableSubject, shortPrefix: task.shortPrefix, selector: selector)
+            return { await runOp(op) }
         }
     }
 
@@ -670,15 +588,14 @@ struct TaskCardView: View {
             TaskContextNoteSection(tag: task.shortPrefix, scoutDirectory: scoutDirectory)
                 .id(task.shortPrefix)
 
-            if !task.comments.isEmpty {
-                // Editing and deleting reach the task the same way adding does,
-                // so they follow the same rule.
-                CommentListView(
-                    comments: task.comments,
-                    onEdit: editCommentHandler,
-                    onDelete: deleteCommentHandler
-                )
-            }
+            // Editing and deleting reach the task the same way adding does, so
+            // they follow the same rule. Built for a task without comments
+            // too: an open editor outlives the last one (it shows nothing else).
+            CommentListView(
+                comments: task.comments,
+                onEdit: editCommentHandler,
+                onDelete: deleteCommentHandler
+            )
 
             if !task.deepLinks.isEmpty {
                 // The header's ref chips are these links' Tab stops while they show.
@@ -764,21 +681,23 @@ struct TaskCardView: View {
             Button("Reopen") {
                 Task { await runOp(.reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
             }
-            .disabled(!writesEnabled)
+            .disabled(!writesEnabled || saving)
         } else {
             Button("Mark Done") {
                 Task { await runOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
             }
-            .disabled(!writesEnabled)
+            .disabled(!writesEnabled || saving)
             Menu("Snooze") {
                 ForEach(SnoozePopoverView.presets, id: \.label) { preset in
                     Button(preset.label) { snooze(days: preset.days) }
                 }
             }
-            .disabled(!writesEnabled)
+            .disabled(!writesEnabled || saving)
         }
-        Divider()
-        Button(expanded ? "Collapse" : "Expand") { toggle() }
+        if collapses {
+            Divider()
+            Button(expanded ? "Collapse" : "Expand") { toggle() }
+        }
         Divider()
         Button("Copy") {
             TaskActionsView.copy(task, format: .fullContext, scoutDirectory: scoutDirectory)
@@ -837,12 +756,21 @@ struct TaskCardView: View {
             try await onOp(op, task.lineNumber)
             await MainActor.run { inlineError = nil }
             return true
-        } catch let err as ActionItemsWriterError {
-            await MainActor.run { inlineError = describe(err) }
         } catch {
-            await MainActor.run { inlineError = error.localizedDescription }
+            if let text = Self.inlineError(for: error) { await MainActor.run { inlineError = text } }
         }
         return false
+    }
+
+    /// What the card says about a write that failed; nil for one that was
+    /// never sent because it repeats the one under way (`BoardPanel`).
+    static func inlineError(for error: Error) -> String? {
+        if error is CancellationError { return nil }
+        guard let err = error as? ActionItemsWriterError else { return error.localizedDescription }
+        // The shared write-problem wording (C10): what happened and what to
+        // do. Raw engine output stays behind the problem's details.
+        let problem = WriteProblem.from(err, action: "save that change")
+        return "\(problem.title). \(problem.message)"
     }
 
     /// The error shown under a collapsed card's header. Quick actions (Done,
@@ -860,13 +788,6 @@ struct TaskCardView: View {
             .textSelection(.enabled)
     }
 
-    /// The shared write-problem wording (C10): what happened and what to do.
-    /// Raw engine output stays behind the problem's details.
-    private func describe(_ err: ActionItemsWriterError) -> String {
-        let problem = WriteProblem.from(err, action: "save that change")
-        return "\(problem.title). \(problem.message)"
-    }
-
     /// Shared "MMM d" formatter — DateFormatter init is expensive, and this
     /// runs for every card with a snooze pill or carried-from chip in a render
     /// pass. MainActor-bound (module default isolation), so sharing is safe.
@@ -877,7 +798,7 @@ struct TaskCardView: View {
         return fmt
     }()
 
-    private func dateShort(_ d: Date) -> String {
-        Self.shortDateFormatter.string(from: d)
-    }
+    private func dateShort(_ d: Date) -> String { Self.dateShort(d) }
+
+    static func dateShort(_ d: Date) -> String { shortDateFormatter.string(from: d) }
 }

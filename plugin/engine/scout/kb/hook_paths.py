@@ -806,7 +806,10 @@ def protected_specs(
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
         label = OWNER_STATE if owner else ENGINE
-        add(root, label, tree=root.is_dir() or root.suffix == "")
+        # os.path.isdir, not Path.is_dir: the run's profile denies even the metadata of the note index's folder, and
+        # Path.is_dir raises that EPERM, so inside a run the hooks and `scoutctl kb edit` failed on every write
+        # (v0.18.36). Unreadable, a root falls back to its name: the note index has no suffix, so it stays a tree.
+        add(root, label, tree=os.path.isdir(root) or root.suffix == "")
     for folder in owner_state_folders(env):
         add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
@@ -1998,8 +2001,9 @@ def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
 def glob_options(command: str) -> bool:
     """Whether ``command`` may change the shell's glob options (see :func:`secret_glob`). The run's shell has none
     of them on: no GLOB_DOTS, EXTENDED_GLOB, KSH_GLOB or BARE_GLOB_QUAL."""
-    from scout.kb.live_run import _mask_quoted, _quoted_spans
+    from scout.kb.live_run import _mask_quoted, _quoted_spans, zsh_ended_tests
 
+    command = zsh_ended_tests(command)[0]  # `if [[ -n x ]] setopt globdots`
     masked = _mask_quoted(command)
     quoted = _quoted_spans(command)
     if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
