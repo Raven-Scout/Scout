@@ -128,6 +128,29 @@ few seconds while it clones the mirror again).
 Any host that runs a container works the same way: set the three environment variables and expose
 port 8080 behind HTTPS.
 
+### C. Many owners on one server: one vault per account (hosted Scout, early)
+
+`scoutctl mcp serve --accounts <dir>` serves many owners from one process, each from a vault of their own.
+The folder holds one folder per account, named by its id (lower-case letters, digits and hyphens):
+
+```text
+<dir>/<account>/vault/            the account's delegate mirror clone
+<dir>/<account>/tokens            `<agent> <sha256>` lines, as --tokens takes
+<dir>/<account>/inboxes/<agent>/  optional: that agent's inbox clone, so it may propose
+```
+
+A token belongs to one account, and a call reads only that account's vault, as the delegate its mirror
+was built for (the mirror's manifest says which), whatever the process's own `SCOUT_READER` says. The
+server refuses to start when a token's hash is under two accounts, when two accounts' vaults or inbox
+clones overlap, or when a vault isn't a delegate mirror. A vault folder swapped for another while the
+server runs answers 503. Answers kept for a retry, calls in flight and the proposal locks are all kept
+per account, so the same agent id in two accounts never shares one. Each account's audit log stays in
+its own vault. `--accounts` doesn't take `--repo`, `--tokens` or `--inbox`; the server reads the folder
+once, when it starts.
+
+The account comes from the credential alone, through a resolver (`scout/mcp_accounts.py`): today a token,
+later a sign-in (OAuth), with no change to the tools.
+
 ### B. On your Mac, through Tailscale Funnel (nothing leaves the Mac)
 
 The server reads the full vault on your Mac, and [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
