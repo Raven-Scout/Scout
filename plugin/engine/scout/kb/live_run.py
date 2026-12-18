@@ -4133,7 +4133,7 @@ _STATE: dict[str, Any] = {
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
     "glob_options": None, "arith_facts": {}, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
-    "joins_even": False, "even_runs": False,
+    "joins_even": "", "even_runs": False,
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
@@ -13969,7 +13969,7 @@ def run_escape(
     session_cwd: str | None = None,
     place: Callable[[str], str | None] | None = None,
     makes: Callable[[str, bool], bool | None] | None = None,
-    joins_even: bool | None = None,
+    joins_even: str | None = None,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -14002,9 +14002,10 @@ def run_escape(
     from each folder the shell may be in (see :func:`_cd_folders`); ``makes`` (a path, and whether ``-p``) says
     whether ``mkdir`` would leave a folder there, so a ``cd`` into a folder the command made lands.
 
-    A command with a line end after an even run of backslashes, in any text it runs, is judged twice from the start,
-    and refused if either reading is: with those lines ended, then with them joined (:func:`_joined_lines`).
-    ``joins_even`` is that reading, and None for a caller's command, which gets both.
+    A command with a line end after an even run of backslashes, in any text it runs, is judged three times from the
+    start, and refused if any reading is: with those lines ended, with every continued line joined by a blank, and
+    with the run and its line end taken out (:func:`_joined_lines`). ``joins_even`` names that reading ("", " " or
+    "glue"), and is None for a caller's command, which gets all three.
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
@@ -14071,7 +14072,7 @@ def run_escape(
             walk_stack=[],
             glob_options=None,
             arith_facts={},
-            joins_even=bool(joins_even),
+            joins_even=joins_even or "",
             even_runs=joins_even is not None and _STATE["even_runs"],  # in any part of the command
             home=home,
             session_cwd=session_cwd,
@@ -14227,13 +14228,16 @@ def run_escape(
             for pipe in pipes:
                 if pipe is None:
                     return EVAL_TEXT_FORM
-                verdict = judge(pipe, joins_even=bool(joins_even))
+                verdict = judge(pipe, joins_even=joins_even or "")
                 if verdict is not None:
                     return verdict
             if joins_even is None and _STATE["even_runs"]:
-                resolved = list(RESOLVED)
-                found = judge(command, joins_even=True)
-                RESOLVED[:0] = resolved  # the gate's text check reads what both filled in
+                for reading in (" ", "glue"):
+                    resolved = list(RESOLVED)
+                    found = judge(command, joins_even=reading)
+                    RESOLVED[:0] = resolved  # the gate's text check reads what every reading filled in
+                    if found is not None:
+                        break
         return found
     finally:
         if outer:
@@ -14466,14 +14470,18 @@ def _joined_lines(text: str) -> str:
     blank stands between other backslashes and what comes next, which the readers below would take as escaped:
     ``echo a\\\\\\<NL>; y`` runs y.
     After an even run the line ends, unless the text is read again (``eval``, ``sh -c``), each time with half the
-    run. How often is not known here, so it is read as ended at every level, and the command is judged once more
-    with every such line joined (_STATE's ``joins_even``: :func:`run_escape`)."""
+    run, and a line an odd run ends goes on. How often is not known here, so it is read as ended at every level, and
+    the command is judged twice more: with every continued line joined by a blank, and with the run and its line end
+    taken out, so the words on either side go on as one (_STATE's ``joins_even``: :func:`run_escape`)."""
     if "\\\n" not in text:
         return text
-    if _STATE["joins_even"]:
+    if _STATE["joins_even"] == " ":
         return text.replace("\\\n", " ")
-    text, runs = _EVEN_RUN.subn(r"\1 \n", text)
-    _STATE["even_runs"] = _STATE["even_runs"] or runs > 0
+    if _STATE["joins_even"] == "glue":
+        text = _EVEN_RUN.sub("", text)
+    else:
+        text, runs = _EVEN_RUN.subn(r"\1 \n", text)
+        _STATE["even_runs"] = _STATE["even_runs"] or runs > 0
     return text.replace("\\\\\\\n", "\\\\ ").replace("\\\n", "")
 
 

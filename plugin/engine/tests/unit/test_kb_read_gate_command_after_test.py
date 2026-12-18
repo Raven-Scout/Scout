@@ -283,6 +283,15 @@ MUST_DENY = [
     *(f'{lead} "echo {_NOTE} | sort | xargs {_B * 2}\ncat"{end}' for lead, end in _RUNNERS),
     f'echo "$(echo "true;{_B * 2}\ncd k*/projec{_B * 2}\nts; cat n.md" | sh)"',
     *(f'{lead} "x=1{_B * n}\ny {_CAT}"{end}' for lead, end in _RUNNERS for n in (10, 18)),
+    # ... and as going on, the words on either side read as one
+    *(
+        f'{lead} "echo k*/p*/n.md | xargs {_B * 2}\n{read}"{end}'
+        for lead, end in _RUNNERS
+        for read in ("cat", "head -1")
+    ),
+    *(f'{lead} "cat k*/p*/n.m{_B * 2}\nd"{end}' for lead, end in _RUNNERS),
+    f'echo "cd k*/projec{_B * 2}\nts; cat n.md" | sh',
+    f'printf "cat k*/p*/n.m{_B * 2}\nd" | zsh -f',
     # arithmetic, which main already ended where it closes
     f"if (( 1 )) {_CAT}",
     f"while ((1)) {{ {_CAT}; break }}",
@@ -334,6 +343,9 @@ WRITES_DENIED = [
         for lead, end in (*_RUNNERS, ("sh -c", ""))
         for n in (10, 18)
     ),
+    *(f'{lead} "rm{_B * 2}\n .git/hooks/pre-commit"{end}' for lead, end in (*_RUNNERS, ("sh -c", ""))),
+    *(f'{lead} ">docs/a{_B * 6}\nb rm .git/hooks/pre-commit"{end}' for lead, end in _RUNNERS),
+    f'eval "eval \\"FOO=a{_B * 14}\nb rm .git/hooks/pre-commit\\""',
 ]
 
 MUST_PASS = [
@@ -581,25 +593,28 @@ def _even_runs() -> list[str]:
 def test_a_line_after_an_even_run_is_refused_if_either_reading_of_it_is(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The rule itself: nothing refused with every line a backslash ends joined, or with these lines ended, is
-    allowed."""
+    """The rule itself: nothing refused with every continued line joined by a blank, with these lines ended, or with
+    each such run and its line end taken out, is allowed."""
     commands = _even_runs()
     refused = [_run(home, c) is not None for c in commands]
-    both = live_run._joined_lines
+    every = live_run._joined_lines
     readings = []
-    for joins in (True, False):
+    for reading in (" ", "", "glue"):
 
-        def one(text: str, joins: bool = joins) -> str:
-            text = text.replace("\\\n", " ") if joins else both(text)
-            live_run._STATE["even_runs"] = False
+        def one(text: str, reading: str = reading) -> str:
+            state = live_run._STATE["joins_even"]
+            live_run._STATE["joins_even"] = reading
+            text = every(text)
+            live_run._STATE.update(joins_even=state, even_runs=False)
             return text
 
         monkeypatch.setattr(live_run, "_joined_lines", one)
         readings.append([_run(home, c) is not None for c in commands])
-    either = [a or b for a, b in zip(*readings, strict=True)]
-    assert [c for c, was, now in zip(commands, either, refused, strict=True) if was and not now] == []
-    # Each reading refuses some the other allows, and ordinary ones stay allowed.
-    assert all(any(a and not b for a, b in zip(x, y, strict=True)) for x, y in (readings, readings[::-1]))
+    each = [any(was) for was in zip(*readings, strict=True)]
+    assert [c for c, was, now in zip(commands, each, refused, strict=True) if was and not now] == []
+    # Each reading refuses some another allows, and ordinary ones stay allowed.
+    for x in readings:
+        assert any(any(a and not b for a, b in zip(x, y, strict=True)) for y in readings if y is not x)
     assert not all(refused)
 
 
@@ -608,16 +623,16 @@ def test_a_line_after_an_even_run_is_refused_if_either_reading_of_it_is(
     [
         ("echo a; echo b \\\n c", 0),
         (f"echo a{_B * 3}\n b", 0),
-        (f"echo a{_B * 2}\necho b", 1),
-        (f"eval 'echo a{_B * 2}\necho b'; eval 'eval \"echo c{_B * 4}\necho d\"'; echo e{_B * 2}\necho f", 1),
-        (f"printf 'echo a{_B * 4}\\necho b' > >(sh)", 1),
-        (f"echo 'echo a{_B * 2}\necho b' > >(sh) 2> >(sh)", 1),
+        (f"echo a{_B * 2}\necho b", 2),
+        (f"eval 'echo a{_B * 2}\necho b'; eval 'eval \"echo c{_B * 4}\necho d\"'; echo e{_B * 2}\necho f", 2),
+        (f"printf 'echo a{_B * 4}\\necho b' > >(sh)", 2),
+        (f"echo 'echo a{_B * 2}\necho b' > >(sh) 2> >(sh)", 2),
     ],
 )
-def test_a_command_is_judged_again_at_most_once(
+def test_a_command_is_judged_again_at_most_twice(
     home: Path, monkeypatch: pytest.MonkeyPatch, command: str, again: int
 ) -> None:
-    """However many such runs it has, and however deep."""
+    """Once for each other reading, however many such runs it has, and however deep."""
     whole = []
     judge = live_run.run_escape
 
@@ -630,14 +645,14 @@ def test_a_command_is_judged_again_at_most_once(
     assert len(whole) == again
 
 
-def test_the_second_reading_starts_afresh(home: Path) -> None:
+def test_each_reading_starts_afresh(home: Path) -> None:
     """Nothing the first one found (a folder, a variable, a program's name) is left over, and the gate's text check
-    reads the programs both filled in."""
+    reads the programs every reading filled in."""
     end = _B * 2 + "\n"
     assert _run(home, f"cd docs; x=a.md; cat $x; echo a{end}echo b") is None
     assert _run(home, f"cat $x docs/a.md; cd docs; x=../k*/p*/n.md; echo a{end}echo b") is None
     assert _run(home, f"g=grep; $g -c x docs/a.md; echo a{end}echo b") is None
-    assert len([text for text in live_run.RESOLVED if text.split()[0] == "grep"]) == 2
+    assert len([text for text in live_run.RESOLVED if text.split()[0] == "grep"]) == 3
 
 
 def test_finding_the_tests_is_linear() -> None:
