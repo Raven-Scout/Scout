@@ -381,6 +381,8 @@ def cli_list(
             f"unknown priority {priority!r}; expected one of {', '.join(PRIORITY_ALIASES)}",
             param_hint="--priority",
         )
+    if path is not None and not path.exists():
+        raise ActionItemError(f"list: file not found: {path}")
     target = path or paths.action_items_daily_path()
     items = list_items(target, include_done=include_done, priority=priority, section=section)
     if json_out:
