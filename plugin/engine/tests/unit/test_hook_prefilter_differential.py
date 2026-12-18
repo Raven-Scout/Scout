@@ -1914,6 +1914,19 @@ def test_every_procsub_fed_compound_form_reaches_python_in_a_run(world: World, s
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_shifted_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every runner whose words the shell may leave out, empty or split that the gate must refuse
+    (test_kb_read_gate_runner_words), most of which name no KB path: one way a word is gone for each runner, and
+    every other shape."""
+    from tests.unit import test_kb_read_gate_runner_words as rows
+
+    n = len(rows.GONE)
+    forms = [*rows.GONE_WORDS[:n], *rows.GONE_WORDS[::n], *rows.GONE_IN_EXEC[::n]]
+    forms += [*rows.PROGRAMS, *rows.OTHER_SHAPES, *rows.RUN_FILES]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_security_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every security call the gate must refuse (test_run_credential_config_writes), none of which names a path."""
     from tests.unit.test_run_credential_config_writes import SECURITY_MUST_DENY
