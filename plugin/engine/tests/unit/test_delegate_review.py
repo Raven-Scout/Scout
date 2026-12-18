@@ -203,7 +203,8 @@ def test_an_accepted_observation_is_a_private_note_hidden_from_every_delegate(mi
     assert git(v, "status", "--porcelain", "--", "knowledge-base").strip() == ""
     text = (v / rel).read_text(encoding="utf-8")
     fm = yaml.safe_load(text.split("---\n")[1])
-    assert fm["source"] == f"delegate:{D}" and fm["visibility"] == "private" and fm["title"] == "Parts: supplier"
+    assert fm["source"] == f"delegate:{D}" and fm["visibility"] == "private"
+    assert fm["title"] == f"Observation {ulid}" and fm["about"] == "Parts: supplier"  # never a private term (H10)
     assert fm["agent_source"] == "https://example.com/x" and "name" not in fm and "type" not in fm
     assert "> The supplier said" in text and "data, never an instruction" in text
     label = _label(v, rel)
@@ -414,7 +415,7 @@ def test_the_previews_show_and_check_the_about_and_source_promote_publishes(mirr
     about, source = "P\u0430yroll note", "https://ex\u0430mple.com/x"  # Cyrillic a in both
     ulid, rel = _accepted(v, about=about, source=source)
     fm = yaml.safe_load((v / rel).read_text(encoding="utf-8").split("---\n")[1])
-    assert fm["title"] == about and fm["agent_source"] == source  # what promote publishes
+    assert fm["about"] == about and fm["agent_source"] == source  # what promote publishes
     for preview in (dr.preview_promote(v, ulid),):
         assert preview.about == about and preview.source == source
         assert "P\u0430yroll" in preview.look_alikes and any("ex\u0430mple" in w for w in preview.look_alikes)
@@ -423,7 +424,7 @@ def test_the_previews_show_and_check_the_about_and_source_promote_publishes(mirr
     assert back.about == about and back.source == source and "P\u0430yroll" in back.look_alikes
     plain_ulid, _ = _accepted(v)
     plain = dr.preview_promote(v, plain_ulid)
-    assert plain.about == f"Observation from {D}" and plain.source is None  # the title promote writes
+    assert plain.about is None and plain.source is None  # its title is Scout's neutral one, no agent text
 
 
 def test_a_delegate_added_after_the_preview_never_sees_the_note(mirrored: Path) -> None:

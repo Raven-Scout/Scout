@@ -1,0 +1,1 @@
+- `scoutctl trigger list --json` on a fresh install (no `triggers.yaml`) now prints `[]` instead of prose, so the output always parses as JSON.

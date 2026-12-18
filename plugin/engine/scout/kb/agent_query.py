@@ -20,6 +20,11 @@ Which notes an agent sees (:func:`reader_for`):
 ``--as`` alone is the agent's own word: an agent on the same account could still run ``scoutctl kb``
 as the owner. The enforced boundary is the ambient reader an adapter sets, or a delegate checkout.
 
+A delegate reads what its mirror would hold, never the working tree (:mod:`scout.delegate_view`): the
+vault's ``HEAD``, without the lines that name a note hidden from it and without the frontmatter keys no
+delegate is served. ``changes`` shows it only the notes in that view, under a generic subject and no author.
+The owner's own agent (``profile: owner``, trusted) reads the vault live, as every other reader does.
+
 Every verb prints the same envelope (:func:`envelope`), versioned by :data:`SCHEMA_VERSION`. Exit
 codes: 0 found, 1 nothing found, 2 a bad call, 3 refused (the agent can't read as asked, or a note
 it can't see).
@@ -35,6 +40,7 @@ from typing import Any
 
 import yaml
 
+from scout.kb.delta import DELEGATE_SUBJECT as DELTA_DELEGATE_SUBJECT
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.privacy import Label, load_frontmatter_yaml, load_policy
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id, resolve_reader
@@ -83,6 +89,9 @@ MAX_CHANGES = 200
 MAX_EXAMINED = 2000
 MAX_LIST = 500
 MAX_LINKS = 200
+# The subject a delegate is shown for every commit (#1039 H7): a vault commit's subject never reaches its mirror,
+# and may name a hidden note, a proposal or an outcome. One word with `kb delta`'s.
+DELEGATE_SUBJECT = DELTA_DELEGATE_SUBJECT
 _FRESHNESS_KEYS = ("last_updated", "last_verified", "verified_against")
 
 
@@ -133,15 +142,34 @@ def agent_id(flag: str | None, env: Mapping[str, str]) -> str:
     return value.lower()
 
 
-def reader_for(agent: str, vault: Path, env: Mapping[str, str]) -> str:
+def reader_for(agent: str, vault: Path, env: Mapping[str, str], *, known_delegate: bool = False) -> str:
     """The reader ``agent``'s query runs as (module docstring). ``QueryError`` (3) when the ambient
-    reader can't be narrowed to it."""
+    reader can't be narrowed to it.
+
+    An agent the live policy doesn't list reads as ``elsewhere`` only when nothing says it is or was a delegate:
+    the live config loads whole, no committed version of it ever listed the agent and the one at ``HEAD`` loads
+    whole (:func:`scout.delegate_view.held_as_delegate`), and the caller doesn't know it as one
+    (``known_delegate``: the server holds its inbox clone). Else it is refused (``view_unavailable``), as its view
+    would be: ``elsewhere`` reads the working tree, which no delegate may, and removing a delegate never widens
+    what its token reads.
+    """
     import typer
+
+    from scout.delegate_view import held_as_delegate
 
     base = resolve_reader(None, env)
     if delegate_id(base) == agent:  # an adapter pinned this agent already
         return base
-    listed = load_policy(vault).delegate(f"delegate:{agent}") is not None
+    live = load_policy(vault)
+    listed = live.delegate(f"delegate:{agent}") is not None
+    unreadable = "privacy-overlay-unreadable" in live.warnings  # it can't say who isn't a delegate
+    if not listed and (known_delegate or unreadable or held_as_delegate(vault, agent)):
+        raise QueryError(
+            "view_unavailable",
+            f"Scout can't show {agent} the vault as its mirror would: the live scout-config.yaml doesn't list it "
+            "as a delegate (or can't be read), but its committed history or this server says it is (or was) one",
+            3,
+        )
     wanted = f"delegate:{agent}" if listed else ELSEWHERE_READER
     try:
         return resolve_reader(wanted, env)
@@ -272,6 +300,44 @@ def _read_text(vault: Path, reader: str, rel: str) -> tuple[Label, str]:
     return label, data.decode("utf-8", errors="replace")
 
 
+def committed_text(vault: Path, reader: str, rel: str) -> str:
+    """The note a proposed edit to ``rel`` is checked against. For a delegate reading through its view: the note
+    as committed at the view's ``HEAD``, whole, and refused like a read (``denied``) unless the view holds it, so
+    nothing the owner hasn't committed changes the answer. For any other reader: the vault's note."""
+    import subprocess
+
+    from scout.delegate_view import ViewError, view_for
+
+    try:
+        view = view_for(vault, reader)
+    except ViewError as e:
+        raise _unavailable(e) from e
+    if view is None:
+        return _read_text(vault, reader, rel)[1]
+    label, _shown = _read_text(view.root, reader, rel)
+    proc = subprocess.run(
+        ["git", "-C", str(vault), "cat-file", "blob", f"{view.head}:{label.path}"], capture_output=True, check=False
+    )
+    if proc.returncode != 0:
+        raise QueryError("denied", "Scout can't share that note with this agent", 3)
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def _unavailable(e: Exception) -> QueryError:
+    return QueryError("view_unavailable", f"Scout can't show this agent the vault as its mirror would: {e}", 3)
+
+
+def _served(vault: Path, reader: str) -> Path:
+    """The folder ``reader``'s reads of ``vault`` run over: a delegate's view (what its mirror would hold,
+    :mod:`scout.delegate_view`), else ``vault``. ``QueryError`` (3) when the view can't be built."""
+    from scout.delegate_view import ViewError, root_for
+
+    try:
+        return root_for(vault, reader)
+    except ViewError as e:
+        raise _unavailable(e) from e
+
+
 # ----- the verbs ------------------------------------------------------------------------
 
 
@@ -281,7 +347,7 @@ def info(vault: Path, reader: str, agent: str) -> QueryResult:
     from scout.kb.read import visible_files
 
     counts: dict[str, int] = {}
-    for rel, _label in visible_files(vault, reader, ("**/*.md",)):
+    for rel, _label in visible_files(_served(vault, reader), reader, ("**/*.md",)):
         parts = rel.split("/")
         top = "/".join(parts[:2]) if parts[0] == "knowledge-base" and len(parts) > 2 else parts[0]
         counts[top] = counts.get(top, 0) + 1
@@ -345,6 +411,7 @@ def search(
     terms = _terms(text)
     if not terms:
         raise QueryError("bad_query", "the search has no words in it", 2)
+    vault = _served(vault, reader)
     pattern = "|".join(re.escape(t) for t in terms)
     run = search_within(vault, reader, pattern, SCOPES[scope], ignore_case=True, deadline=deadline, first=_search_order)
     if run.files and not run.searched:  # most often the time went on a cold privacy index: not "nothing found"
@@ -431,6 +498,7 @@ def get(vault: Path, reader: str, ref: str, max_bytes: int) -> QueryResult:
     ref = ref.strip()
     if not ref:
         raise QueryError("bad_query", "name a note: a name, alias, slug or vault path", 2)
+    vault = _served(vault, reader)
     alternatives: list[dict[str, Any]] = []
     matched: dict[str, Any] = {"by": "path"}
     if _looks_like_path(ref):
@@ -476,6 +544,7 @@ def related(vault: Path, reader: str, name: str, hops: int) -> QueryResult:
 
     if not 1 <= hops <= MAX_HOPS:
         raise QueryError("bad_hops", f"--hops takes 1 to {MAX_HOPS}", 2)
+    vault = _served(vault, reader)
     graph = load_graph(vault, reader)
     start = name if graph.entity(name) else None
     if start is None:
@@ -516,7 +585,12 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     """The vault's commits since ``since`` (a duration such as 2d, a date such as 2026-12-01, or a
     commit) that touch a note this reader sees, newest first: each with its date, subject and the
     visible notes it changed. No diffs: ``get`` a note to read it as it is now. At most
-    :data:`MAX_EXAMINED` commits are walked; ``capped`` says when the window held more."""
+    :data:`MAX_EXAMINED` commits are walked; ``capped`` says when the window held more.
+
+    A delegate is shown what its mirror would hold: only the notes in its view (:mod:`scout.delegate_view`),
+    every subject as :data:`DELEGATE_SUBJECT` and no author, since no vault commit's subject or author reaches
+    a mirror."""
+    from scout.delegate_view import ViewError, view_for
     from scout.kb.delta import iter_delta
     from scout.kb.read import UsageError
 
@@ -528,13 +602,17 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
             "bad_since", "say since when: a duration (8h, 2d, 1w), a date (2026-12-01) or a full commit sha", 2
         )
     try:
+        view = view_for(vault, reader)
+    except ViewError as e:
+        raise _unavailable(e) from e
+    try:
         commits = iter_delta(vault, reader, since, with_diff=False, max_commits=MAX_EXAMINED)
     except UsageError as e:
         raise QueryError("bad_since", str(e), 2) from e
     # Lazily: only the commits up to the limit (and one more, to say there are more) are labelled;
     # labelling all of a busy two days took most of a minute.
     try:
-        rows, labels, more = _change_rows(commits, limit)
+        rows, labels, more = _change_rows(commits, limit, None if view is None else view.paths)
     finally:
         commits.close()
     capped = commits.capped and not more  # stopped by the cap, not by the limit: older commits weren't walked
@@ -551,7 +629,11 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     )
 
 
-def _change_rows(commits: Any, limit: int) -> tuple[list[dict[str, Any]], dict[str, Mapping[str, Any]], bool]:
+def _change_rows(
+    commits: Any, limit: int, shown: frozenset[str] | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Mapping[str, Any]], bool]:
+    """Up to ``limit`` commits as rows. ``shown``: a delegate's view, whose notes are the only ones listed, under a
+    generic subject and no author."""
     rows: list[dict[str, Any]] = []
     labels: dict[str, Mapping[str, Any]] = {}
     more = False
@@ -563,6 +645,8 @@ def _change_rows(commits: Any, limit: int) -> tuple[list[dict[str, Any]], dict[s
         for rel, label in c.paths:
             if not rel.endswith(".md") or any(part.startswith(".") for part in rel.split("/")):
                 continue  # Scout's own state and attachments: not notes
+            if shown is not None and rel not in shown:
+                continue  # not in the delegate's view: hidden, redacted out, or not committed
             notes.append({"path": rel, "private": label.visibility == "private"})
             labels.setdefault(rel, label.to_json())
         if not notes and not c.shallow_boundary:
@@ -571,8 +655,8 @@ def _change_rows(commits: Any, limit: int) -> tuple[list[dict[str, Any]], dict[s
             {
                 "sha": c.sha,
                 "date": c.date,
-                "subject": c.subject,
-                "author": c.author,
+                "subject": c.subject if shown is None else DELEGATE_SUBJECT,
+                "author": c.author if shown is None else None,
                 "notes": notes,
                 "shallow_boundary": c.shallow_boundary,
             }
@@ -597,6 +681,7 @@ def list_folder(vault: Path, reader: str, folder: str, limit: int) -> QueryResul
     if not 1 <= limit <= MAX_LIST:
         raise QueryError("bad_limit", f"--limit takes 1 to {MAX_LIST}", 2)
     folder = _folder(folder)
+    vault = _served(vault, reader)
     prefix = f"{folder}/" if folder else ""
     subfolders: dict[str, int] = {}
     here: list[tuple[str, Label]] = []
@@ -641,6 +726,7 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
 
     if not 1 <= limit <= MAX_LINKS:
         raise QueryError("bad_limit", f"--limit takes 1 to {MAX_LINKS}", 2)
+    vault = _served(vault, reader)
     found = get(vault, reader, ref, 1)
     if found.results is None:
         return QueryResult(results=None, extra={"ref": ref}, code=1)

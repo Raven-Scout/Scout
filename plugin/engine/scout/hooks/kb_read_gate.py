@@ -326,12 +326,20 @@ def _deny_heredoc_unended(form: str) -> str:
     )
 
 
-def _deny_heredoc_subst(form: str) -> str:
+def _deny_runs_files(form: str) -> str:
     return (
-        f"{MARK} In a scheduled run, a here-document inside `$(…)`, `<(…)` or `>(…)` can't have a body line with a "
-        f"`)` that closes nothing ({form}). macOS bash 3.2 (`/bin/bash`, `/bin/sh`) ends the substitution at that "
-        "`)` and runs the body's later lines as commands; zsh doesn't. Write the here-document to a file first "
-        "(`cat > /tmp/x <<'EOF'` … `EOF`), then use `$(cat /tmp/x)`."
+        f"{MARK} In a scheduled run, a search or a pager doesn't hand the files it reads to another program ({form}): "
+        "ripgrep's --pre or --hostname-bin, ugrep's --filter, --view or --config, a pager or LESSOPEN that is a shell "
+        "or interpreter, or a config file that may set one. A shell there runs each file as a script, which the gate "
+        "never reads. Search the files as they are (`rg PATTERN docs`, `--pre zcat` for compressed ones), and give a "
+        "pager only as cat or less, or none. A file sourced in the same command (`. ./env`, a virtualenv's activate) "
+        "may set those variables, before the search or, in a loop or a trap, after it; and a word that holds an "
+        "expansion (a variable, a command's output, `~`, a glob such as a bare `*.md`, a brace list) or one xargs adds "
+        "may become one of those options. Run the search or pager in its own command with its options spelled out, "
+        'and put `--` before any file named that way (`rg PATTERN -- "$X"`, `rg PATTERN -- *.md`); give a variable '
+        "pattern as `rg -e \"$p\"`, and quote a pattern (`grep -E '^#{1,3} '`). End the command xargs runs with `--` "
+        "(`xargs rg PATTERN --`). In a loop over files, loop over `./*.md` (or `docs/*.md`) and quote the variable "
+        '(`grep x "$f"`), or pass `--` before the files (`grep x -- $f`).'
     )
 
 
@@ -489,7 +497,10 @@ UNRESOLVED_CATEGORIES = (
     "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
     "git_pickaxe", VAULT_SCRIPT, TRUSTED_SCRIPT_RUN, RUN_SCRIPT, SCRIPT_KB_OPERAND, TRUSTED_AFTER_VAULT_SCRIPT,
 )  # fmt: skip
-_SCRIPTS_SEEN_RUNS = 64
+# How much of each day's event log _first_in_run reads back to find what a run has had recorded: a run can grow the
+# log, so the read is bounded, and a record further back than this is made again.
+_SCRIPTS_SEEN_TAIL = 4 << 20
+UNRESOLVED_READ = "kb_read_gate.unresolved_read"
 
 
 def _unresolved_category(raw: str) -> str:
@@ -715,6 +726,7 @@ def _deny_interactive(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
+    from scout.kb.file_runners import RUNS_FILES
     from scout.kb.live_run import (
         BUILT_COMMAND,
         EVAL_SINK_FORM,
@@ -722,7 +734,6 @@ def _deny_skip_form(form: str) -> str:
         GH_DEFAULT_REPO,
         GH_SKILLS,
         GIT_FORM,
-        HEREDOC_SUBST,
         HEREDOC_UNENDED,
         INTERACTIVE_FORM,
         PATH_FORM,
@@ -736,6 +747,8 @@ def _deny_skip_form(form: str) -> str:
         return _deny_shield_chars(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
+    if form.startswith(RUNS_FILES):
+        return _deny_runs_files(form)
     if form == INTERACTIVE_FORM:
         return _deny_interactive(form)
     if form == EVAL_SINK_FORM:
@@ -768,7 +781,6 @@ def _deny_skip_form(form: str) -> str:
         BUILT_COMMAND: _deny_built_command,
         SQLITE_UNCHECKED: _deny_sqlite,
         HEREDOC_UNENDED: _deny_heredoc_unended,
-        HEREDOC_SUBST: _deny_heredoc_subst,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
@@ -793,34 +805,46 @@ def _record_hook_skip(vault: Path, form: str, mode: str | None) -> None:
 
 
 def _record_unresolved_read(
-    vault: Path, categories: list[str], mode: str | None, git_whole_repo: list[str] | None = None
+    vault: Path,
+    categories: list[str],
+    mode: str | None,
+    git_whole_repo: list[str] | None = None,
+    scripts: dict[str, list[str]] | None = None,
+    run: object = None,
 ) -> None:
     """Queue an allowed read the gate couldn't work out: what kind of word it was and the run's mode, never the
-    command or the path (see :data:`DENY_UNRESOLVED_READS`); and the git subcommands that read the whole
-    repository (:data:`DENY_GIT_WHOLE_REPO_READS`)."""
+    command or the path (see :data:`DENY_UNRESOLVED_READS`); the git subcommands that read the whole repository
+    (:data:`DENY_GIT_WHOLE_REPO_READS`); and for the scripts it records, the run's tag and their keys by category,
+    never a name (:func:`_first_in_run` reads them back to record each script once per run)."""
     payload: dict[str, Any] = {"categories": categories, "mode": mode}
     if git_whole_repo:
         payload["git_whole_repo"] = git_whole_repo
-    _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", payload))
+    if scripts and isinstance(run, str):  # keys come only with a run id (_first_in_run)
+        payload["run"] = _run_tag(run)
+        payload["scripts"] = scripts
+    _PENDING_AUDIT.append((vault, UNRESOLVED_READ, payload))
 
 
-def _first_in_run(
-    env: Mapping[str, str], run: object, scripts: dict[str, set[str]], vault: Path | None = None
-) -> set[str]:
+def _first_in_run(run: object, scripts: dict[str, set[str]], vault: Path) -> tuple[set[str], dict[str, list[str]]]:
     """The categories in ``scripts`` (category -> the scripts' resolved paths) with a script this run hasn't had
-    recorded yet, as it is now: keyed on the script's path and a hash of its content, so a script the run edits
-    after its first record is recorded again. Kept as hashes, never names, in the owner's store
-    (:func:`scout.kb.hook_paths.kb_gate_scripts_path`: ``~/.local/state/scout/``, or ``$SCOUT_STATE_DIR``;
-    protected, so a run can't poison it), for the last :data:`_SCRIPTS_SEEN_RUNS` runs. Fails toward recording:
-    without a run id, a file it can't read, a script it can't hash, a store it can't write, or one in the vault
-    (where a run could write it), every category is recorded. It only ever skips a record, never a decision."""
+    recorded yet, as it is now, and by category the keys of the scripts this records (they go in the row:
+    :func:`_record_unresolved_read`). A key hashes the category, the script's path and its content, so a script the
+    run edits after its first record is recorded again; never a name.
+
+    What the run has had recorded is read back from the gate's own audit rows (:func:`_scripts_recorded`), not kept
+    in a store of its own. The hook runs inside the run's OS sandbox, which denies it the owner's store (a protected
+    root: every write there failed with EPERM and fell back to recording every time), and anywhere the hook can
+    write, the run can too. The event log isn't protected from runs either: a run can append to it, truncate it or
+    back-date a row (in yesterday's file, with any ``mode`` or ``ts``, keys for content it hasn't written yet). But
+    read back from the audit, editing it lets a run do no more than it already could, which is delete rows after the
+    fact: a row it forges to skip a script's record still records that category in that run, and one it removes gets
+    the script recorded again. Fails
+    toward recording: without a run id, a script it can't hash, or a log it can't read, every category is recorded.
+    It only ever skips a record, never a decision."""
     import hashlib
 
-    from scout.kb.hook_paths import kb_gate_scripts_path
-
-    path = kb_gate_scripts_path(env)
-    if not isinstance(run, str) or not run or (vault is not None and _vault_rel(vault, path) is not None):
-        return set(scripts)
+    if not isinstance(run, str) or not run:
+        return set(scripts), {}
     keys: dict[str, set[str]] = {}
     always: set[str] = set()
     for category, found in scripts.items():
@@ -832,29 +856,71 @@ def _first_in_run(
                 continue
             key = hashlib.sha256(f"{category}\0{script}\0{content}".encode("utf-8", "surrogateescape"))
             keys.setdefault(category, set()).add(key.hexdigest()[:24])
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
-    except (OSError, ValueError):
-        loaded = {}
-    runs = loaded.get("runs", {}) if isinstance(loaded, dict) else {}
-    if not isinstance(runs, dict):
-        runs = {}
-    seen = set(runs.get(run) or [])
-    fresh = {category for category, ks in keys.items() if not ks <= seen}
-    every = set().union(*keys.values()) if keys else set()
-    if every - seen:
-        runs.pop(run, None)
-        runs[run] = sorted(seen | every)
-        runs = dict(list(runs.items())[-_SCRIPTS_SEEN_RUNS:])
-        try:
-            from scout import safe_write
+    seen = _scripts_recorded(vault, _run_tag(run))
+    new = {category: sorted(ks - seen) for category, ks in keys.items() if ks - seen}
+    return set(new) | always, new
 
-            path.parent.mkdir(parents=True, exist_ok=True)
-            safe_write.atomic_write_text(path, json.dumps({"runs": runs}, sort_keys=True) + "\n", fsync=False)
-        except Exception:  # noqa: BLE001 - it can't keep what it recorded: record every one this time and next
-            error_log.record("hook:kb-read-gate:scripts-seen")
-            return set(scripts)
-    return fresh | always
+
+def _run_tag(run: str) -> str:
+    """The run as its audit rows name it: a hash of its session id."""
+    import hashlib
+
+    return hashlib.sha256(run.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def _scripts_recorded(vault: Path, tag: str) -> set[str]:
+    """The script keys the run ``tag`` has had recorded: from its ``unresolved_read`` rows still queued in this
+    process and in the last :data:`_SCRIPTS_SEEN_TAIL` bytes of today's and yesterday's event logs (UTC dates, as
+    :func:`scout.events.append_event` names them). A key counts only under a category its row lists, so a row can't
+    skip a script's record without being one."""
+    import datetime as dt
+
+    from scout.events import EVENT_LOG_PREFIX
+
+    payloads = [payload for at, kind, payload in _PENDING_AUDIT if kind == UNRESOLVED_READ and at == vault]
+    today = dt.datetime.now(tz=dt.UTC).date()
+    for day in (today - dt.timedelta(days=1), today):
+        payloads += _logged_payloads(paths.logs_dir(vault) / f"{EVENT_LOG_PREFIX}{day.isoformat()}.jsonl", tag)
+    seen: set[str] = set()
+    for payload in payloads:
+        listed, recorded = payload.get("categories"), payload.get("scripts")
+        if payload.get("run") != tag or not isinstance(listed, list) or not isinstance(recorded, dict):
+            continue
+        for category, ks in recorded.items():
+            if category in listed and isinstance(ks, list):
+                seen.update(k for k in ks if isinstance(k, str))
+    return seen
+
+
+def _logged_payloads(log: Path, tag: str) -> list[dict[str, Any]]:
+    """The payloads of the ``unresolved_read`` rows naming ``tag`` in the end of the event log ``log``. A run can
+    write the log, so it is read as a regular file only (a FIFO or a link there reads as nothing and never hangs the
+    hook) and at most :data:`_SCRIPTS_SEEN_TAIL` bytes of it (a run can grow it)."""
+    from scout import safe_write
+
+    try:
+        with safe_write.open_read(log) as fh:
+            start = max(0, os.fstat(fh.fileno()).st_size - _SCRIPTS_SEEN_TAIL)
+            fh.seek(start)
+            lines = fh.read(_SCRIPTS_SEEN_TAIL).split(b"\n")
+    except OSError:  # no log yet, or not a regular file: nothing recorded there
+        return []
+    payloads: list[dict[str, Any]] = []
+    for line in lines[1:] if start else lines:  # read from the middle, the first line is part of a row
+        if tag.encode() not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            isinstance(row, dict)
+            and row.get("kind") == UNRESOLVED_READ
+            and row.get("source") == f"hook:{GATE}"  # the gate's own rows: another writer's never count
+            and isinstance(row.get("payload"), dict)
+        ):
+            payloads.append(row["payload"])
+    return payloads
 
 
 def _record_kb_edit(
@@ -926,6 +992,7 @@ def _decide_bash(
         HOME_FORM,
         IS_DIR,
         KB_READ,
+        KB_TAIL,
         LAB_OWNER_FORM,
         MODULE,
         PLANTED,
@@ -944,6 +1011,7 @@ def _decide_bash(
         even_dollar_escape,
         expansion_escape,
         run_escape,
+        zsh_ended_tests,
         zsh_glued_groups,
     )
 
@@ -1214,6 +1282,8 @@ def _decide_bash(
                 return None
             rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
             return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
+        if how == KB_TAIL:  # a read from a folder the gate can't place (live_run.KB_TAIL)
+            return KB_READ if _kb_tail_read(vault, raw, kb_paths) else None
         if how == IS_DIR:  # whether a word names a folder (live_run.IS_DIR)
             return IS_DIR if target is not None and os.path.isdir(target) else None
         if how == TREE:  # a folder a command copies or links whole (live_run.TREE)
@@ -1427,6 +1497,7 @@ def _decide_bash(
         return KB_READ if found == "kb" else None
 
     memo: dict[str, list[str] | None] = {}
+    kb_paths: dict[str, list[tuple[str, str]]] = {}  # the KB's paths by name, listed once (_kb_tail_read)
     unresolved: set[str] = set()
     whole_repo: set[str] = set()
     scripts: dict[str, set[str]] = {}  # category -> the scripts it runs, resolved (_judge_script)
@@ -1491,7 +1562,7 @@ def _decide_bash(
         _record_hook_skip(vault, escape, mode)
         return _deny_skip_form(escape)
     # Each text as written and with zsh's glued brace groups written apart (`{cat x}`: zsh_glued_groups).
-    texts = dict.fromkeys([command, zsh_glued_groups(command)])
+    texts = dict.fromkeys([command, zsh_glued_groups(command), zsh_glued_groups(zsh_ended_tests(command)[0])])
     flagged = any(
         raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) for text in texts
     ) or any(
@@ -1502,17 +1573,19 @@ def _decide_bash(
         return _deny_bash()
     # A command git runs (rebase -x, bisect run, --upload-pack, …) is judged as the same command run directly
     # would be, from git's folder: every check above, not a part of them (review of #817, round 3).
-    for program in embedded:
+    for program in dict.fromkeys(embedded):
         if depth >= EMBEDDED_DEPTH:
             _record_hook_skip(vault, hook_paths.TOO_MANY, mode)
             return _deny_skip_form(hook_paths.TOO_MANY)
         reason = _decide_bash(program, cwd, vault, env, mode, depth + 1, reader, run)
         if reason is not None:
             return reason
+    recorded: dict[str, list[str]] = {}
     if scripts:
-        unresolved |= _first_in_run(env, run, scripts, vault)
+        first, recorded = _first_in_run(run, scripts, vault)
+        unresolved |= first
     if unresolved:
-        _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo))
+        _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo), recorded, run)
     if edits:
         _record_kb_edit(
             vault,
@@ -2367,6 +2440,83 @@ def _decide_write(
     if vault is not None:
         _record_hook_skip(vault, form, mode)
     return _deny_skip_form(form)
+
+
+def _kb_tail_read(vault: Path, raw: str, kb_paths: dict[str, list[tuple[str, str]]]) -> bool:
+    """Whether a read from a folder the gate can't place (live_run.KB_TAIL: the reader's kind, NUL, what it names
+    past that folder) may read the KB: some path in it ends with that tail, its globs matched part by part (``**``
+    any number of folders), case-folded as the disk compares names. That folder may be any, so the tail is all the
+    gate knows. A "file" reader counts a KB note, a "folder" reader a KB folder too, and a "covers" reader the vault
+    and the folders above it as well. ``kb_paths`` holds the KB's paths by their folded last name (each tagged
+    "file", "folder" or "above"), listed the first time a call needs them."""
+    kind, _, tail = raw.partition("\0")
+    if not kb_paths:
+        _list_kb(vault, kb_paths)
+    tail = fold(tail)
+    pattern = re.compile("(?:^|/)" + _tail_glob(tail) + "$", re.DOTALL)
+    last = tail.rsplit("/", 1)[-1]
+    names = [last] if not re.search(r"[*?\[]", last) else list(kb_paths)
+    counted = {"file": ("file",), "folder": ("file", "folder")}.get(kind, ("file", "folder", "above"))
+    return any(
+        tag in counted and pattern.search(path) is not None for name in names for path, tag in kb_paths.get(name, [])
+    )
+
+
+def _list_kb(vault: Path, kb_paths: dict[str, list[tuple[str, str]]]) -> None:
+    """Fill ``kb_paths`` (see :func:`_kb_tail_read`): every file and folder below the KB's folders, the index note,
+    and the vault and the folders above it (a "covers" reader's). A link is listed, not followed."""
+    kb_paths[""] = []  # listed, even when the KB is empty
+
+    def add(path: str, tag: str) -> None:
+        kb_paths.setdefault(fold(os.path.basename(path)), []).append((fold(path), tag))
+
+    for root in [*(vault / d for d in KB_DIRS), vault / "knowledge-base.md"]:
+        if root.is_file():
+            add(str(root), "file")
+        for top, dirs, files in os.walk(root):
+            add(top, "folder")
+            for name in files:
+                add(os.path.join(top, name), "file")
+            for name in dirs:
+                if os.path.islink(os.path.join(top, name)):
+                    add(os.path.join(top, name), "file")  # os.walk doesn't go into it
+    for above in [vault, *vault.parents]:
+        if above.name:
+            add(str(above), "above")
+
+
+def _tail_glob(tail: str) -> str:
+    """A regex for a path's tail as the shell globs it, part by part: ``*`` and ``?`` within one name, a bracket
+    as one character, ``**`` any number of folders (zsh's), anything else as itself. A run of ``**`` parts is one
+    (``**/**/`` matches what ``**/`` does), as each more would multiply the regex's backtracking (review of #1046)."""
+    parts = [p for k, p in enumerate(tail.split("/")) if not (p == "**" and tail.split("/")[k - 1 : k] == ["**"])]
+    if parts.count("**") > 4:
+        parts = ["**", parts[-1]]  # more apart (`**/a*/**/a*/…`): any path ending in its last part, a superset
+    out: list[str] = []
+    for k, part in enumerate(parts):
+        last = k == len(parts) - 1
+        if part == "**":
+            out.append("[^/]*(?:/[^/]*)*" if last else "(?:[^/]*/)*")
+            continue
+        piece: list[str] = []
+        i = 0
+        while i < len(part):
+            c = part[i]
+            close = part.find("]", i + 2) if c == "[" else -1
+            if c == "*":
+                piece.append("[^/]*")
+            elif c == "?":
+                piece.append("[^/]")
+            elif close != -1:
+                body = part[i + 1 : close]
+                body = "^" + body[1:] if body[:1] in ("!", "^") else body
+                piece.append("[" + body.replace("\\", "\\\\") + "]")
+                i = close
+            else:
+                piece.append(re.escape(c))
+            i += 1
+        out.append("".join(piece) + ("" if last else "/"))
+    return "".join(out)
 
 
 def _vault_rel(vault: Path, target: Path) -> str | None:

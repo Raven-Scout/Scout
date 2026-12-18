@@ -520,8 +520,11 @@ def _decide(
         return "not_taken", {}
     try:
         proposal = dp.parse(f"inbox/{delegate}/{name}", data, delegate)
-    except dp.ProposalError:  # pragma: no cover - the pull parsed these exact bytes
-        return "refused", {}
+    except dp.ProposalError:
+        # The pull parsed these exact bytes, under the rules of its day. One that fails today's (a markup ban added
+        # since) is refused, never applied or left for review: whatever waited is held to the rules it would be
+        # accepted under.
+        return "refused", {"why": "rules"}
     if proposal.kind in dp.REVIEWED_KINDS:
         return None
     body = proposal.body

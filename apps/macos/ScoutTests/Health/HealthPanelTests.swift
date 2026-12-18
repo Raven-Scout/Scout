@@ -35,14 +35,14 @@ struct HealthPanelModelTests {
 
     @Test func summarisesTheRuns() throws {
         let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        #expect(model.summary == "16 runs in the last two weeks: 4 finished, 4 failed, 8 skipped.")
+        #expect(model.summary == "17 runs in the last two weeks: 4 finished, 4 failed, 9 skipped.")
         #expect(HealthPanelModel.summary([]) == "No scheduled runs in the last two weeks.")
     }
 
     @Test func linesSpeakPlainly() throws {
         // A day's runs are worded when the day is opened, one line each.
         let runs = try RunLedgerContractTests.fixture().runs.map(HealthPanelModel.line)
-        #expect(runs.count == 16)
+        #expect(runs.count == 17)
         let gates = try #require(runs.first)
         #expect(gates.title == "Morning briefing")
         #expect(gates.outcome == DisplayName.runStatus("skipped_gates"))

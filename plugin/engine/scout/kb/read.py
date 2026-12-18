@@ -94,7 +94,7 @@ from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import KBError
-from scout.kb import timing
+from scout.kb import note_index, timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
@@ -331,24 +331,39 @@ def _labels_lock(vault: Path) -> threading.Lock:
         return _LABELS_LOCKS.setdefault(str(vault), threading.Lock())
 
 
-def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persist: bool = True) -> dict[str, Label]:
+def all_labels(
+    vault: Path,
+    policy: Policy,
+    globs: Sequence[str] = (),
+    *,
+    persist: bool = True,
+    stats: dict[str, os.stat_result] | None = None,
+) -> dict[str, Label]:
     """Every file a listing of ``vault`` (resolved) keeps → its label, through the privacy index.
 
     ``globs`` only decide which plumbing paths are walked (:class:`~scout.kb.file_walk.Scope`);
     callers filter by them. Index entries for paths this walk leaves out are kept.
     ``persist=False`` reads the index but never writes it, for a read-only pass
     that must leave the vault byte-for-byte as it found it (the upgrade's
-    privacy report: repeated upgrades must be idempotent).
+    privacy report: repeated upgrades must be idempotent). ``stats``, when given,
+    receives each listed file's lstat from the same walk (the note index keys on it).
 
     In one process, one pass per vault at a time (``scoutctl mcp serve`` answers calls
     side by side): when the index is cold, a second caller waits for the first to write
     it and then reads it warm, instead of reading every file again beside it.
     """
     with _labels_lock(vault), timing.phase("labels"):
-        return _all_labels(vault, policy, globs, persist=persist)
+        return _all_labels(vault, policy, globs, persist=persist, stats=stats)
 
 
-def _all_labels(vault: Path, policy: Policy, globs: Sequence[str], *, persist: bool) -> dict[str, Label]:
+def _all_labels(
+    vault: Path,
+    policy: Policy,
+    globs: Sequence[str],
+    *,
+    persist: bool,
+    stats: dict[str, os.stat_result] | None = None,
+) -> dict[str, Label]:
     scope = Scope(policy, globs)
     index_path = vault / ".scout-cache" / INDEX_FILENAME
     want_policy = policy_hash(policy)
@@ -390,6 +405,8 @@ def _all_labels(vault: Path, policy: Policy, globs: Sequence[str], *, persist: b
             label = label_from_facts(rel, facts, policy)
             entry = {"key": key, "facts": _facts_json(facts), "label": label.to_json(), **kept}
         labels[rel] = label
+        if stats is not None:
+            stats[rel] = st
         if now - st.st_mtime_ns > _RACY_WINDOW_NS:
             fresh[rel] = entry
     if same_policy:  # a policy change drops them: their labels would be stale
@@ -950,15 +967,23 @@ def load_graph(vault: Path, reader: str, kb_root: str | None = None, schema: str
         own = kb / "ontology" / "schema.yaml"
         schema = str(own if reads_any(reader) and own.is_file() else ENGINE_SCHEMA)
     store = None
+    snapshot = None
+    listing = None
+    root = vault.resolve()
     if reads_any(reader):
-        root = vault.resolve()
-        store = IndexStore(root, load_policy(root))
+        policy = load_policy(root)
+        # A full reader's graph comes from the note index while no input of it changed (#940).
+        cached, snapshot, listing = note_index.load_graph_snapshot(root, reader, vault, str(kb), schema, policy)
+        if cached is not None:
+            return cached
+        store = IndexStore(root, policy)
     try:
-        graph = KnowledgeGraph(schema, str(kb), reader=reader, vault=vault, store=store).load()
+        graph = KnowledgeGraph(schema, str(kb), reader=reader, vault=vault, store=store, listing=listing).load()
     except ValueError as e:  # kb_root outside the vault
         raise KBError(f"KB root {kb} is not inside the vault {vault}") from e
     if store is not None:
         store.flush()
+    note_index.save_graph_snapshot(root, snapshot, graph)
     return graph
 
 

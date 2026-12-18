@@ -39,7 +39,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -113,8 +112,6 @@ _QUIET_ENV = {
 }
 # No MCP servers at all (the user's, a project's, a plugin's): none of them decides whether hooks load.
 NO_MCP_FLAGS: tuple[str, ...] = ("--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}')
-# The probe's claude may reach the fake on loopback and nothing else (macOS; elsewhere the env layers above).
-SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 DUMMY_KEY = "sk-ant-scout-gate-probe-not-a-key"
 # What a refused-as-unsafe probe exits with, by cause (the runners record each as its own skip class).
 UNSAFE_EXIT = {"endpoint": 4, "launcher": 5}
@@ -336,10 +333,20 @@ def sandbox_profile(port: int) -> str:
 
 
 def sandbox_prefix(port: int) -> list[str]:
-    """The command prefix that limits the probe's claude to the fake on ``port``, or [] where there is none."""
-    if sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK):
-        return [str(SANDBOX_EXEC), "-p", sandbox_profile(port)]
-    return []
+    """The command prefix that limits the probe's claude to the fake on ``port``, or [] where there is none.
+
+    The probe's claude may reach the fake on loopback and nothing else: inside the platform's sandbox backend
+    (:mod:`scout.sandbox.backend`; macOS ``sandbox-exec``), and elsewhere by the env layers above alone, where a
+    setting naming an endpoint the probe can't point at the fake makes it refuse instead (``UNSAFE_EXIT``)."""
+    from scout.sandbox import backend
+    from scout.sandbox import profile as sbx
+
+    if not sbx.available():
+        return []
+    try:
+        return backend.current().wrap(sandbox_profile(port), [])
+    except backend.SandboxUnavailable:
+        return []
 
 
 def config_sha256(vault: Path | None, env: Mapping[str, str] | None = None) -> str:

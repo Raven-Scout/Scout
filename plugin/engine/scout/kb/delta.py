@@ -28,8 +28,10 @@ A ``delegate:<id>`` reader (#550 §4.1) sees only the paths ``visible_to``
 shows it, and a commit subject only when every path the commit touched is one
 of them: a run's subject summarises what it did, hidden notes included, so
 the subject of a commit that also touched a hidden path reads
-:data:`WITHHELD_SUBJECT`. A shallow-clone boundary commit, whose paths are
-unknown, is left out for a delegate.
+:data:`WITHHELD_SUBJECT`. A delegate-inbox commit (``inbox: …``) reads
+:data:`INBOX_SUBJECT`: never the proposal or the owner's decision. A
+shallow-clone boundary commit, whose paths are unknown, is left out for a
+delegate.
 
 Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 ``scout/kb/read.py`` from growing further.
@@ -43,6 +45,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from scout.changes.models import INBOX_PREFIX
 from scout.kb.git_io import (
     BlobHeads,
     BlobUnreadable,
@@ -82,7 +85,7 @@ SINCE_FORMS = "a duration such as 8h, 2d or 1w, a date such as 2026-12-01, or a 
 class Commit:
     sha: str
     subject: str
-    author: str
+    author: str | None
     paths: list[tuple[str, Label]]
     diff: str | None
     shallow_boundary: bool = False  # a shallow clone cut its parent off: its changes are unknown
@@ -205,14 +208,26 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 
 
 WITHHELD_SUBJECT = "(subject withheld)"
+# What any reader but a full one sees for a delegate-inbox commit ("inbox: …"; scout.changes.models.INBOX_PREFIX):
+# its subject names the proposal and the owner's decision on it, which no agent learns (delegate inbox Phase 0,
+# H7; #1039 D7). Its visible paths are listed as for any commit.
+INBOX_SUBJECT = "edited"
+# A delegate reading through its view (``shown``) gets this for every commit, and no author, as the MCP ``changes``
+# verb gives it: a subject or an author can name what its view leaves out.
+DELEGATE_SUBJECT = "edited"
 
 
-def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]:
+def delta(
+    vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None
+) -> list[Commit]:
     """The vault's commits since ``since`` that touch a path ``reader`` may see, labelled (module docstring).
+
+    ``shown``: list only these paths besides (a delegate's view, :mod:`scout.delegate_view`), every subject as
+    :data:`DELEGATE_SUBJECT` and no author.
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
-    return list(iter_delta(vault, reader, since, with_diff))
+    return list(iter_delta(vault, reader, since, with_diff, shown=shown))
 
 
 class DeltaWalk:
@@ -235,7 +250,15 @@ class DeltaWalk:
             close()
 
 
-def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_commits: int | None = None) -> DeltaWalk:
+def iter_delta(
+    vault: Path,
+    reader: str,
+    since: str,
+    with_diff: bool,
+    *,
+    max_commits: int | None = None,
+    shown: frozenset[str] | None = None,
+) -> DeltaWalk:
     """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
     stops there, and the older commits are never labelled. ``max_commits`` caps how many commits are
     walked at all (``DeltaWalk.capped`` says when it cut some off).
@@ -253,10 +276,12 @@ def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_com
         commits = commits[:max_commits]
     if not commits:
         return DeltaWalk(iter(()), capped)
-    return DeltaWalk(_labelled(root, reader, commits, with_diff), capped)
+    return DeltaWalk(_labelled(root, reader, commits, with_diff, shown), capped)
 
 
-def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool) -> Iterator[Commit]:
+def _labelled(
+    root: Path, reader: str, commits: list[LogCommit], with_diff: bool, shown: frozenset[str] | None = None
+) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
     with BlobHeads(root) as heads:
@@ -273,15 +298,22 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
                     continue
                 commit = replace(commit, parent=parent)
             touched = _paths(labeller, commit, commit_changes(root, commit))
-            paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
+            paths = [
+                (p, label)
+                for p, label in touched
+                if visible_to(label, reader, labeller.policy) and (shown is None or p in shown)
+            ]
             if not paths:
                 continue
-            shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
-            subject = commit.subject if shown else WITHHELD_SUBJECT
+            if shown is not None:
+                subject, author = DELEGATE_SUBJECT, None
+            else:
+                whole = len(paths) == len(touched) and subjects.may_show(commit.subject)
+                subject, author = (commit.subject if whole else WITHHELD_SUBJECT), commit.author
+                if not full and commit.subject.startswith(INBOX_PREFIX):
+                    subject = INBOX_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
-            yield Commit(
-                sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
-            )
+            yield Commit(sha=commit.sha, subject=subject, author=author, paths=paths, diff=diff, date=commit.date)
 
 
 class _SubjectCheck:
@@ -334,8 +366,8 @@ def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
     return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)
 
 
-def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:
-    commits = delta(vault, reader, since, with_diff)
+def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None) -> Output:
+    commits = delta(vault, reader, since, with_diff, shown=shown)
     lines: list[str] = []
     labels: dict[str, Label] = {}
     for c in commits:

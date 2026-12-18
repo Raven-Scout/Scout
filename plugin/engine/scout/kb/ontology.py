@@ -63,7 +63,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Protocol
@@ -272,13 +272,14 @@ class _Labeller:
         self.kb_rel = normalize_rel(self.vault, self.kb_real)  # ValueError: kb_root is outside vault
         self.policy: Policy = load_policy(self.vault)
 
-    def notes(self) -> list[tuple[str, str, Path]]:
-        """``(vault-relative path, path below the KB root, path as spelled from the KB root)`` per note, sorted."""
+    def notes(self, listing: Sequence[str] | None = None) -> list[tuple[str, str, Path]]:
+        """``(vault-relative path, path below the KB root, path as spelled from the KB root)`` per note, sorted.
+
+        ``listing`` is the same walk's result when the caller already made it (the note index does).
+        """
         cut = len(self.kb_rel) + 1
-        return [
-            (rel, rel[cut:], self.kb_root / rel[cut:])
-            for rel in notes_under(self.vault, self.policy, self.kb_rel, self.kb_real)
-        ]
+        rels = notes_under(self.vault, self.policy, self.kb_rel, self.kb_real) if listing is None else listing
+        return [(rel, rel[cut:], self.kb_root / rel[cut:]) for rel in rels]
 
     def label_obj(self, rel: str, facts: NoteFacts) -> Label:
         return label_from_facts(rel, facts, self.policy)
@@ -312,8 +313,12 @@ class KnowledgeGraph:
         reader: str = "owner",
         vault: Path | str | None = None,
         store: FrontmatterStore | None = None,
+        listing: Sequence[str] | None = None,
     ) -> None:
         self.schema_path = schema_path
+        # The KB's notes (vault-relative, sorted) from a walk the caller just made, as
+        # file_walk.notes_under lists them, for the next load() only; None makes load() walk the KB.
+        self.listing = listing
         self.kb_root = kb_root
         self.reader = reader
         # The cross-process parse cache (FrontmatterStore); None uses the per-process one.
@@ -389,7 +394,8 @@ class KnowledgeGraph:
         current: _FrontmatterCache = {}
 
         pending: list[tuple[str, Any]] = []
-        for rel_path, tail, md_file in labeller.notes():
+        listing, self.listing = self.listing, None  # one load's walk: a later load() walks again
+        for rel_path, tail, md_file in labeller.notes(listing):
             if exclude and any(glob_match(g, tail) for g in exclude):
                 continue
             if self.store is not None:

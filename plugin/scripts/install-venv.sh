@@ -16,7 +16,13 @@
 #            default; contributors and CI build engine/.venv with `.[dev]`.
 # Python:    $SCOUT_PYTHON_VERSION (default: 3.12) — uv path only.
 #
-# Usage: [SCOUT_VENV_DIR=…] bash <plugin-root>/scripts/install-venv.sh [--dev]
+# Usage: [SCOUT_VENV_DIR=…] bash <plugin-root>/scripts/install-venv.sh [--dev] [--if-stale]
+# --if-stale: keep a venv that is installed from this checkout and has every
+#            dependency engine/pyproject.toml declares (extras' packages too);
+#            when one is missing, install them in place, keeping what else the
+#            venv holds (a contributor's [dev] tools); leave a venv installed
+#            from another tree alone (/scout-update reports that). An editable
+#            venv never picks up a new dependency from a `git pull` by itself.
 # The plugin root is derived from this script's own location, so it works
 # whether the script lives under ~/.claude/plugins/…, ~/.local/share/scout/
 # engine/<v>/, or a hand-cloned ~/scout-plugin.
@@ -42,13 +48,16 @@ PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="${SCOUT_VENV_DIR:-$PLUGIN_ROOT/.venv}"
 EXTRAS="${SCOUT_VENV_EXTRAS:-}"
 PY_VERSION="${SCOUT_PYTHON_VERSION:-3.12}"
+IF_STALE=""
 
 for arg in "$@"; do
     case "$arg" in
         --dev) EXTRAS="${EXTRAS:+$EXTRAS,}dev" ;;
+        --if-stale) IF_STALE=1 ;;
         -h|--help)
-            echo "usage: [SCOUT_VENV_DIR=…] [SCOUT_VENV_EXTRAS=…] bash $0 [--dev]"
-            echo "  --dev   also install the developer tools (the engine's [dev] extra)"
+            echo "usage: [SCOUT_VENV_DIR=…] [SCOUT_VENV_EXTRAS=…] bash $0 [--dev] [--if-stale]"
+            echo "  --dev        also install the developer tools (the engine's [dev] extra)"
+            echo "  --if-stale   keep a current venv; install missing dependencies in place"
             exit 0 ;;
         *) echo "error: unknown argument: $arg (try --help)" >&2; exit 2 ;;
     esac
@@ -75,6 +84,54 @@ if [ -z "${SCOUT_INSTALL_NO_UV:-}" ]; then
     if [ -z "$UV" ] && command -v uv >/dev/null 2>&1; then UV="$(command -v uv)"; fi
     if [ -z "$UV" ] && [ -x "${HOME:-/nonexistent}/.local/bin/uv" ]; then UV="$HOME/.local/bin/uv"; fi
 fi
+
+# --if-stale: exit 0 if the venv is installed from this engine and holds every
+# declared dependency, 3 if it is installed from another tree, else 1 (any error
+# counts as stale: the in-place install is harmless).
+DEPS_CHECK='
+import importlib.metadata as md, os, re, sys, tomllib
+import scout
+if os.path.realpath(os.path.dirname(os.path.dirname(scout.__file__))) != os.path.realpath(sys.argv[2]):
+    sys.exit(3)
+def present(name):
+    try:
+        return md.distribution(name)
+    except md.PackageNotFoundError:
+        return None
+with open(sys.argv[1], "rb") as f:
+    deps = tomllib.load(f)["project"]["dependencies"]
+for dep in deps:
+    dist = present(re.match(r"[A-Za-z0-9._-]+", dep).group())
+    if dist is None:
+        sys.exit(1)
+    extras = re.search(r"\[([^\]]*)\]", dep)
+    for extra in extras.group(1).split(",") if extras else ():
+        wanted = r"extra\s*==\s*[\"\x27]" + re.escape(extra.strip()) + r"[\"\x27]"
+        for req in dist.requires or ():
+            if re.search(wanted, req) and present(re.match(r"[A-Za-z0-9._-]+", req).group()) is None:
+                sys.exit(1)
+'
+if [ -n "$IF_STALE" ] && [ -x "$VENV/bin/scoutctl" ] && [ -x "$VENV/bin/python" ]; then
+    stale=0
+    "$VENV/bin/python" -I -c "$DEPS_CHECK" "$PLUGIN_ROOT/engine/pyproject.toml" "$PLUGIN_ROOT/engine" \
+        >/dev/null 2>&1 || stale=$?
+    case "$stale" in
+        0) echo "ok: venv at $VENV is current"; exit 0 ;;
+        3) echo "venv at $VENV is installed from another tree: left as is"; exit 0 ;;
+    esac
+    echo "venv at $VENV lacks a declared dependency: installing $LABEL in place..."
+    if [ -n "$UV" ]; then
+        "$UV" pip install --python "$VENV/bin/python" --quiet -e "$SPEC"
+    else
+        "$VENV/bin/python" -m pip install --quiet -e "$SPEC"
+    fi
+    echo "ok: venv updated at $VENV"
+    exit 0
+fi
+
+# --if-stale with no scoutctl or no runnable bin/python (a dangling interpreter
+# symlink, say) falls through to the rebuild below: only a venv already broken
+# is removed there.
 
 # Choose the builder BEFORE touching an existing venv: a machine with neither
 # uv nor a Python >= 3.11 must keep the venv it has, not lose it to the error.

@@ -1,13 +1,12 @@
 """``scoutctl runs --json`` is a contract with the macOS app's Health panel.
 
-``tests/fixtures/contract/run-ledger.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/run-ledger.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below — never edit
+``tests/fixtures/contract/run-ledger.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below — never edit
 it by hand. The vault holds one row per outcome family the app must name: a clean run, a timeout, a
 usage limit with its reset, an integrity restore, and every skip (privacy checks, write protection,
-agent runtime, writer lease, lock, budget, redundant). One lock skip started in the same minute as the
-run it was skipped for, so it logs to the seconds+PID name (``<runner>-YYYY-MM-DD_HH-MM-SS-PID.log``)
-and its row never shares a log with that run's.
+agent runtime, writer lease, lock, budget, redundant) plus a run queued after losing its lock wait. One lock skip
+started in the same minute as the run it was skipped for, so it logs to the seconds+PID name
+(``<runner>-YYYY-MM-DD_HH-MM-SS-PID.log``) and its row never shares a log with that run's.
 """
 
 from __future__ import annotations
@@ -126,6 +125,8 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
         },
     ),
     (6, 0, "evening-consolidation", "scout", {"outcome": "skipped_runtime"}),
+    # Lost its wait for the session lock and went into the run queue (#936); the tick starts it later.
+    (5.5, 0, "evening-consolidation", "scout", {"outcome": "queued"}),
     (5, 0, "evening-consolidation", "scout", {"outcome": "skipped_sandbox", "sandbox": "failed"}),
     (
         4,
@@ -213,9 +214,7 @@ def test_run_ledger_matches_the_shared_fixture(tmp_path, monkeypatch):
     text = _render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/run-ledger.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):

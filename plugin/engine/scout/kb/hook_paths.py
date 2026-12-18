@@ -34,7 +34,7 @@ Protected (each with the form name a deny and the audit row use):
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
   brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
-  agent runtimes' sign-in record and when the Claude login ends);
+  agent runtimes' sign-in record, when the Claude login ends, and the note index);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -147,8 +147,10 @@ REVIEWED_WARNINGS_NAME = "scout-reviewed-warnings.json"
 # owner's reliance on its own work. Also a protected token, so the name is one no vault folder would carry: a
 # generic `change-map` denied a run's own `knowledge-base/change-map/` notes.
 CHANGES_OWNER_NAME = "scout-change-ledger-owner"
-# Which scripts each recent run has had recorded by kb-read-gate (scout.hooks.kb_read_gate._first_in_run), as hashes:
-# a run that could write it could silence the record of a script it planted. Also a protected token.
+# Which scripts each recent run had had recorded by kb-read-gate, as hashes, up to v0.18.36. No longer written: the
+# hook runs inside the run's sandbox, which denies it this store (every write failed with EPERM), so the gate now
+# reads that back from its own audit rows (scout.hooks.kb_read_gate._first_in_run). Still protected: an older
+# engine's hook reads it, and a run that could write it could silence there the record of a script it planted.
 KB_GATE_SCRIPTS_NAME = "scout-kb-read-gate-scripts.json"
 # A per-run-home runtime's sign-in, as the doctor or `agent-runtime install --check` last found it
 # (scout.agent_runtimes.auth_cache): the runners' check refuses a run it says is signed out, so a run that could write
@@ -158,11 +160,15 @@ AGENT_AUTH_NAME = "scout-agent-auth.json"
 # (scout.claude_auth.record_login_state): health warns from it before the login lapses, so a run that could write it
 # could silence that warning. Also a protected token. Keep in step with claude_auth.LOGIN_STATE_NAME.
 CLAUDE_LOGIN_NAME = "scout-claude-login.json"
+# The note index (scout.kb.note_index, #940): one derived SQLite file per vault, holding private notes' links and the
+# full readers' stored graphs. Outside the vault, so a run can't link, swap or plant the file the owner's engine then
+# opens and writes. Also a protected token.
+NOTE_INDEX_NAME = "scout-note-index"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
-    """Where kb-read-gate keeps KB_GATE_SCRIPTS_NAME: in ``$SCOUT_STATE_DIR`` when the hook's environment sets it to
-    an absolute folder (a test or a replay keeps it out of the owner's real store), else in the owner's
+    """Where kb-read-gate kept KB_GATE_SCRIPTS_NAME up to v0.18.36 (no longer written): in ``$SCOUT_STATE_DIR`` when
+    the hook's environment sets it to an absolute folder (a test or a replay), else in the owner's
     ``$HOME/.local/state/scout/``. Protected either way (engine_roots)."""
     given = env.get("SCOUT_STATE_DIR")
     if given and os.path.isabs(given):
@@ -181,6 +187,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
+    NOTE_INDEX_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -847,7 +854,10 @@ def protected_specs(
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
         label = OWNER_STATE if owner else ENGINE
-        add(root, label, tree=root.is_dir() or root.suffix == "")
+        # os.path.isdir, not Path.is_dir: the run's profile denies even the metadata of the note index's folder, and
+        # Path.is_dir raises that EPERM, so inside a run the hooks and `scoutctl kb edit` failed on every write
+        # (v0.18.36). Unreadable, a root falls back to its name: the note index has no suffix, so it stays a tree.
+        add(root, label, tree=os.path.isdir(root) or root.suffix == "")
     for folder in owner_state_folders(env):
         add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
@@ -890,7 +900,8 @@ def protected_specs(
 
 
 # The vault files that choose what the tick and the trigger engine start (scout.schedule, scout.triggers.config).
-SCHEDULE_FILES = ("schedule.yaml", "triggers.yaml")
+# The run queue (scout.run_queue) too: the tick starts the runs it names, outside any run (#936).
+SCHEDULE_FILES = ("schedule.yaml", "triggers.yaml", "run-queue.json", "run-queue.lock")
 _GIT_TIMEOUT_S = 3
 
 
@@ -2045,8 +2056,9 @@ def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
 def glob_options(command: str) -> bool:
     """Whether ``command`` may change the shell's glob options (see :func:`secret_glob`). The run's shell has none
     of them on: no GLOB_DOTS, EXTENDED_GLOB, KSH_GLOB or BARE_GLOB_QUAL."""
-    from scout.kb.live_run import _mask_quoted, _quoted_spans
+    from scout.kb.live_run import _mask_quoted, _quoted_spans, zsh_ended_tests
 
+    command = zsh_ended_tests(command)[0]  # `if [[ -n x ]] setopt globdots`
     masked = _mask_quoted(command)
     quoted = _quoted_spans(command)
     if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
@@ -2226,6 +2238,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
+    NOTE_INDEX_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

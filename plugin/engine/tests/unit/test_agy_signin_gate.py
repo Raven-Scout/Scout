@@ -675,9 +675,11 @@ PLAIN_11 = [
 ]
 
 
-def test_a_cut_short_substitutions_deny_names_bash_3_2(world: dict[str, Path]) -> None:
-    reason = _shell(world, "x=$(cat <<EOF\n)\necho hi\nEOF\n)", cwd=world["vault"])
-    assert reason is not None and "bash 3.2" in reason and "to a file first" in reason
+def test_a_cut_short_substitution_is_judged_as_bash_3_2_runs_it(world: dict[str, Path]) -> None:
+    """R10-4 is main's bash 3.2 reading now (live_run._heredocs' ``late``): the lines bash runs past the body's ``)``
+    are judged as commands, so a harmless one is no longer refused for its form alone."""
+    assert _shell(world, "x=$(cat <<EOF\n)\necho hi\nEOF\n)", cwd=world["vault"]) is None
+    assert _shell(world, 'x=$(cat <<EOF\n)\ncat k*/p*/sam.md\nEOF\n); echo "$x"', cwd=world["vault"]) is not None
 
 
 @pytest.mark.parametrize("command", PLAIN_11)
@@ -701,7 +703,7 @@ def test_a_shield_characters_deny_names_it(world: dict[str, Path]) -> None:
 SQLITE_PLAIN_7 = [
     "sqlite3 /tmp/x.db <<E'O'F\nselect 1;\nEOF",
     "sqlite3 /tmp/x.db 0<<-EOF\n\tselect count(*) from t;\n\tEOF",
-    "sqlite3 /tmp/x.db <<$'EOF'\n.tables\nEOF",
+    # `<<$'EOF'` is gone: main's here-document reader refuses a `$'…'` tag (_heredoc_tag), in every program
     'cat <<"E O"\nhello\nE O',
     "sqlite3 /tmp/x.db <<-'EOF'\n\t.tables\n\tselect 1;\n\tEOF",
     "sqlite3 /tmp/x.db <<-EOF\n\t# a note\n\tselect count(*) from t;\nEOF",

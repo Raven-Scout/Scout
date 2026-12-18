@@ -23,7 +23,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -31,8 +30,7 @@ from pathlib import Path
 
 from scout.agent_runtimes.base import SandboxPaths
 from scout.kb import hook_paths
-
-SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
+from scout.sandbox import backend
 
 # What git writes under the git dir for commit, checkout, switch, restore, stash, reset, fetch, push, tag, rm,
 # mv, merge and gc (spec §6), plus git-lfs's object store. An allowlist: any other file git adds later stays
@@ -449,6 +447,13 @@ def build_rules(
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.
         for form in _forms(str(vault.joinpath(*hook_paths.AGENT_TEXT_DIR)), env):
             secrets.append(Rule("deny", "file-read-data", "subpath", form))
+    # The note index (scout.kb.note_index): every note's links and frontmatter, private ones included, which runs
+    # never use. A run reading it would see private rows past the KB read gate, and its read lock would stall the
+    # owner's writes. Writes are denied above (an owner store); this denies every read, listing included, with both
+    # operations: a file-read-data allow earlier in the profile would win over a file-read* deny alone.
+    for home in hook_paths.homes(env):
+        for form in _forms(str(home.joinpath(".local", "state", "scout", hook_paths.NOTE_INDEX_NAME)), env):
+            secrets += [Rule("deny", op, "subpath", form) for op in ("file-read*", "file-read-data")]
     _check_runtime_paths(extra, [r.path for r in (*protected, *secrets)], env, runtime_id)
     for tree in extra.protected:
         for form in _forms(str(tree), env):
@@ -687,7 +692,8 @@ def decide(rules: Iterable[Rule], path: str, op: str = "write") -> str:
 
 
 def available() -> bool:
-    return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
+    """Whether this platform's sandbox backend (:func:`scout.sandbox.backend.current`) can run a command now."""
+    return backend.current().available()
 
 
 def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | None:
@@ -697,9 +703,14 @@ def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | 
         canary, ordinary = f"{root}/canary", f"{root}/ordinary"
         probe = profile + f"(deny file-write* (literal {_quote(canary)}))\n"
         script = 'echo x > "$1" 2>/dev/null && exit 9; echo y > "$2" || exit 8; exit 0'
+        box = backend.current()
+        try:
+            argv = box.wrap(probe, ["/bin/sh", "-c", script, "sh", canary, ordinary])
+        except backend.SandboxUnavailable as e:
+            return str(e)  # no backend here: the profile is never taken as tested
         try:
             proc = subprocess.run(
-                [str(SANDBOX_EXEC), "-p", probe, "/bin/sh", "-c", script, "sh", canary, ordinary],
+                argv,
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
@@ -707,7 +718,7 @@ def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | 
                 stdin=subprocess.DEVNULL,
             )
         except (OSError, subprocess.SubprocessError) as e:
-            return f"sandbox-exec didn't run: {e}"
+            return f"{box.name} didn't run: {e}"
         stderr = proc.stderr.strip()[-300:]
         detail = f": {stderr}" if stderr else ""
         if proc.returncode == 9 or os.path.exists(canary):
@@ -717,7 +728,7 @@ def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | 
         if proc.returncode != 0:
             # The script never ran: a profile sandbox-exec can't parse, or a sandbox it can't start (inside
             # another sandbox: `sandbox_apply: Operation not permitted`, exit 71).
-            return f"sandbox-exec failed (exit {proc.returncode}){detail}"
+            return f"{box.name} failed (exit {proc.returncode}){detail}"
         if not os.path.exists(ordinary):
             return "the sandbox refused an ordinary temp-file write"
     return None

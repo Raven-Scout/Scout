@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -27,7 +28,9 @@ import pytest
 from scout import health
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
-RUN_TIMEOUT_S = 60
+# A hang guard, not a speed check: one slot takes 1-2 s here and 7-15 s on a GitHub macOS runner, and four runs hit
+# a 60 s limit there on loaded runners in two days, with nothing hung (#921).
+RUN_TIMEOUT_S = 300
 SLOT = "morning-briefing"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -112,15 +115,21 @@ def _run_slot(vault: Path) -> None:
     fake_bin = vault.parent / "fakebin"
     env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
     env["SCOUT_RUN_SANDBOX"] = "off"  # the runners' write sandbox needs a real engine (tests/conftest.py)
-    result = subprocess.run(
+    proc = subprocess.Popen(
         [str(runner)],
         env={**env, "PATH": f"{fake_bin}{os.pathsep}{env['PATH']}", "SCOUT_FORCE_MODE": SLOT},
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=RUN_TIMEOUT_S,
-        check=False,
+        start_new_session=True,  # so a hung run's children go with it
     )
-    assert result.returncode == 0, result.stderr
+    try:
+        _, stderr = proc.communicate(timeout=RUN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise
+    assert proc.returncode == 0, stderr
 
 
 def _jsonl(path: Path) -> list[dict]:

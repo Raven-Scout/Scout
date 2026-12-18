@@ -41,6 +41,9 @@ def test_both_gates_read_the_same_operator_and_target(op: str, fd: str, gap: str
     # live_run: the same, and the target is filed as a write, a read or a here-string.
     kept, writes, reads, strings = live_run._redirects(command)
     assert kept.split() == ["cat", "f"], command
+    if op == "<>":  # opens its target for reading and writing: both (`sh <> <(…)` runs what it prints)
+        assert writes == reads == ["x"] and strings == [], command
+        return
     where = writes if ">" in op else strings if op == "<<<" else reads
     assert where == ["x"] and len(writes) + len(reads) + len(strings) == 1, command
 

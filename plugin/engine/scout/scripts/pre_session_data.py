@@ -82,6 +82,17 @@ class SessionContext:
     # the timeout), ascending. Ids only: this file is run-writable, so a run reads the words with
     # `scoutctl telegram pending`, from the protected ledger (phases/connectors/telegram.md).
     telegram_pending: list[int] = field(default_factory=list)
+    # The digests the action-items phase reads instead of reading and counting itself (#931 part 2), each a few KB
+    # at most, computed for today in the vault's timezone. The mistake audit's Open patterns
+    # (scout.action_items.audit_digest: {"status", "total", "truncated", "patterns": [...]}; None when it couldn't
+    # be computed; empty for a reader other than the owner's runs).
+    open_audit_patterns: dict[str, Any] | None = field(default_factory=dict)
+    # Each open task entity's surface_rule applied to today (scout.action_items.surface_rules): {"date", "live",
+    # "judge", "muted", "counts", "truncated"}, from the personal_tasks below.
+    surface_triggers: dict[str, Any] = field(default_factory=dict)
+    # Open rows in the newest daily file on or before today and in the backlog, and the day-planning line's counts
+    # (scout.action_items.day_counts). None when they couldn't be computed.
+    day_counts: dict[str, Any] | None = field(default_factory=dict)
     # These three come next so a plain Read of the file reaches them before the long kb_file_dates.
     # Each active project's Go deeper map and its knowledge/ notes with their as_of: read the ones a
     # front page edit touches first (scout.scripts.session_context_kb.project_knowledge).
@@ -506,16 +517,22 @@ def gather(
     fact_check = fact_check_for(session_type, target, now_dt.date(), reader)
     delegate_changes = get_delegate_changes(target, now_dt.date()) if full else []
     telegram_pending = get_telegram_pending(target) if full else []
+    # The digests' today is the vault's, whatever zone `now` came in (a naive `now` is taken as already local).
+    today = (now_dt.astimezone(tz) if now_dt.tzinfo else now_dt).date()
+    personal_tasks = get_personal_tasks(target, reader, graph=graph)
 
     return SessionContext(
         generated_at=generated_at,
         session_type=session_type,
         telegram_pending=telegram_pending,
+        open_audit_patterns=get_open_audit_patterns(target, today) if full else {},
+        surface_triggers=get_surface_triggers(personal_tasks, today),
+        day_counts=get_day_counts(target, today) if full else {},
         git_recent=get_git_recent(target, reader=reader),
         kb_file_dates=kb_dates,
         pr_authored=get_pr_authored(),
         pr_review_requested=get_pr_review_requested(),
-        personal_tasks=get_personal_tasks(target, reader, graph=graph),
+        personal_tasks=personal_tasks,
         linear_own_activity=linear_rows,
         linear_own_activity_since=linear_since,
         linear_own_activity_status=linear_status,
@@ -653,6 +670,37 @@ def get_past_due_tasks(scout_dir: Path, day: date) -> tuple[str, list[dict[str, 
     return source or "", [t.to_json() for t in tasks]
 
 
+def get_open_audit_patterns(scout_dir: Path, day: date) -> dict[str, Any] | None:
+    """The mistake audit's Open patterns; see :mod:`scout.action_items.audit_digest`. None when it fails."""
+    from scout.action_items.audit_digest import open_patterns
+
+    try:
+        return open_patterns(scout_dir, day)
+    except Exception:
+        return None
+
+
+def get_surface_triggers(tasks: list[dict[str, Any]], day: date) -> dict[str, Any]:
+    """The task entities' surface rules applied to ``day``; see :mod:`scout.action_items.surface_rules`.
+    ``{}`` when it fails: the phase then reads each block itself."""
+    from scout.action_items.surface_rules import surface_triggers
+
+    try:
+        return surface_triggers(tasks, day)
+    except Exception:
+        return {}
+
+
+def get_day_counts(scout_dir: Path, day: date) -> dict[str, Any] | None:
+    """Open rows and the day-planning counts; see :mod:`scout.action_items.day_counts`. None when it fails."""
+    from scout.action_items.day_counts import day_counts
+
+    try:
+        return day_counts(scout_dir, day)
+    except Exception:
+        return None
+
+
 def fact_check_for(session_type: str, scout_dir: Path, day: date, reader: str) -> list[dict[str, Any]] | None:
     """Only the dreaming run fact-checks: every other mode skips the history walk and the labels."""
     return get_fact_check_targets(scout_dir, day, reader) if "dreaming" in session_type else []
@@ -714,16 +762,19 @@ __all__ = [
     "gather",
     "gather_kb_file_dates",
     "get_daily_before",
+    "get_day_counts",
     "fact_check_for",
     "get_fact_check_targets",
     "get_git_recent",
     "get_kb_sections",
     "get_linear_own_activity",
+    "get_open_audit_patterns",
     "get_past_due_tasks",
     "get_personal_tasks",
     "get_pr_authored",
     "get_pr_review_requested",
     "get_red_project_channels",
+    "get_surface_triggers",
     "get_telegram_pending",
     "main",
     "run",

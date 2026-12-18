@@ -1,0 +1,1 @@
+- The README gives Claude Duet its own section, with real `scoutctl query` output from the demo vault, and says plainly that Scout's side has been in releases since v0.18.28 while Duet itself is Anthropic's research preview. It calls the briefing image an illustration, and lists which agents can read the vault and which run Scout, linked to `docs/runtimes.md`.

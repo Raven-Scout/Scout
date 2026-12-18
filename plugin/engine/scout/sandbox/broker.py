@@ -1986,29 +1986,26 @@ def _run_process() -> tuple[str | None, dict[int, Any] | None]:
         table = live_run.process_table()
     except (OSError, subprocess.SubprocessError, ValueError):
         return "the process table can't be read, so a scheduled run can't be ruled out", None
+    marks = _run_ancestors()
     for pid in live_run._ancestry(table, os.getpid()):
         proc = table.get(pid)
-        if proc is not None and any(mark in proc.command for mark in _RUN_ANCESTORS):
+        if proc is not None and any(mark in proc.command for mark in marks):
             return "a scheduled run's wrapper is an ancestor of this command", table
     return None, table
 
 
-_RUN_ANCESTORS = ("claude-with-retry", "sandbox-exec")
+def _run_ancestors() -> tuple[str, ...]:
+    """The run wrapper's name and every sandbox backend's launcher (``sandbox-exec``), whatever this platform is."""
+    from scout.sandbox import backend
+
+    return ("claude-with-retry", *backend.launcher_names())
 
 
 def _sandboxed() -> bool:
-    """Whether this process runs under a macOS sandbox profile; False where there is no sandbox to ask."""
-    if sys.platform != "darwin":
-        return False
-    try:
-        import ctypes
+    """Whether this process runs under this platform's OS sandbox; False where there is none to ask."""
+    from scout.sandbox import backend
 
-        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
-        check.restype = ctypes.c_int
-        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-        return bool(check(os.getpid(), None, 0))
-    except (OSError, AttributeError):  # pragma: no cover - libSystem without sandbox_check: fail closed
-        return True
+    return backend.current().inside()
 
 
 # What killed a run, in the order a ``killed:`` line names them (the outcome's and the run log's flags).
@@ -2782,12 +2779,16 @@ def python_starts(
     The session's first process inside the sandbox can be scoutctl (``agent-runtime exec`` launches claude), so a
     profile that stopped it from starting would stop every run.
     """
-    from scout.sandbox import profile as sbx
+    from scout.sandbox import backend
 
     run_env = {k: v for k, v in env.items() if k != ENV_SOCKET}
     try:
+        argv = backend.current().wrap(profile, [str(vault / "scripts" / "scoutctl"), "version"])
+    except backend.SandboxUnavailable as e:
+        return f"the engine's Python can't be checked under it: {e}"  # never taken as started
+    try:
         proc = subprocess.run(
-            [str(sbx.SANDBOX_EXEC), "-p", profile, str(vault / "scripts" / "scoutctl"), "version"],
+            argv,
             capture_output=True, text=True, timeout=timeout_s, check=False, stdin=subprocess.DEVNULL,
             cwd=str(vault), env=run_env,
         )  # fmt: skip

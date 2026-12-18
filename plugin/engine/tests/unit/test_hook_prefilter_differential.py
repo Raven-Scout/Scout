@@ -132,6 +132,7 @@ _W = r"(^|[^A-Za-z0-9_.-]|\\[nt])"
 CASE_RULES = (
     _W + r"(xargs|parallel)([^A-Za-z0-9_.-]|$)",
     r"(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items",
+    _W + r"(cd|chdir|pushd|popd)( |\\[nt])+[-+]",  # the directory stack and $OLDPWD: `cd -`, `pushd +1`
     _W + r"scoutctl kb .*(xargs|while |mapfile|readarray)",
     r"(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb ",
     _W + r"(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)",
@@ -163,6 +164,11 @@ CASE_RULES = (
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)",
+    # a search or pager that hands what it reads to another program: man, less, more, a grep's --filter and kin,
+    # and the variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
+    _W + r"(man|less|more)([^A-Za-z0-9_.-]|$)",
+    _W + r"[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))",
+    r"(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)",
     # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
     _W + r"security([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
@@ -191,8 +197,8 @@ ADDED_ALTERNATIVES = (
 ADDED_PATTERN = "|".join(ADDED_ALTERNATIVES)
 ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
 # Where the shell looks for a program (PR #840's security review): any mention of PATH, zsh's `path` as a word,
-# `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
-# bare command word may run a file of the run's own, so Python judges each one.
+# `hash`, `rehash`, `commands[…]` and bash's BASH_CMDS (the command tables), and zsh's `emulate`, whose `-c` runs
+# code. After a change a bare command word may run a file of the run's own, so Python judges each one.
 # A builtin that reads a number, or a numeric test: with an `=` anywhere, a value may set PATH as arithmetic
 # (round 3 of #879: `x=PA''TH=1; let x; ls`).
 _ARITH = (
@@ -202,8 +208,9 @@ _ARITH = (
 PATH_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)",
     r"commands\[",
+    r"BASH_(CMDS|ALIASES)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
     f"=.*({_ARITH})|({_ARITH}).*=",
 )
@@ -1596,6 +1603,17 @@ def test_harmless_neighbours_stay_in_the_shell(world: World) -> None:
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_unplaced_folder_and_climbing_script_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """The forms kb-read-gate judges from a folder it can't place, or by where a script word climbs to: `cd -`
+    and the directory stack name no KB path, `$` or `/` (test_kb_read_gate_unplaced_folders.DENY)."""
+    from tests.unit.test_kb_read_gate_unplaced_folders import DENY
+
+    assert [c for c in DENY if not _judged(world, c, shell)] == []
+    for form in ("cd -; cat n.md", "cd - && cat n.md", "pushd +1; cat n.md", "popd -1; cat n.md", "cd +1"):
+        assert _judged(world, form, shell), form
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_reader_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert [c for c in READER_FORMS if not _judged(world, c, shell)] == []
 
@@ -1835,6 +1853,23 @@ def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_piped_compound_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every shell fed through a compound command the gate must refuse (test_kb_read_gate_piped_compound_pairing):
+    a case pattern, a test's operand or zsh's foreach and `() ( … )` on the pipe's path."""
+    from tests.unit.test_kb_read_gate_piped_compound_pairing import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_command_after_a_test_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every read and write after a `[[ … ]]` the gate must refuse (test_kb_read_gate_command_after_test)."""
+    from tests.unit.test_kb_read_gate_command_after_test import IN_DOUBT, MUST_DENY, WRITES_DENIED
+
+    assert [c for c in [*MUST_DENY, *IN_DOUBT, *WRITES_DENIED] if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
@@ -1872,11 +1907,61 @@ def test_every_round_11_form_reaches_python_in_a_run(world: World, shell: str) -
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_file_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every search or pager call the gate must refuse for handing files to another program
+    (test_kb_read_gate_file_runners), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_file_runners import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_zsh_repeat_loop_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every zsh `repeat N` loop that feeds a shell the gate must refuse (test_kb_read_gate_zsh_repeat)."""
+    from tests.unit.test_kb_read_gate_zsh_repeat import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_glued_brace_group_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every zsh brace group written without blanks the gate must refuse (test_kb_read_gate_zsh_glued_groups)."""
     from tests.unit.test_kb_read_gate_zsh_glued_groups import MUST_DENY
 
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_substitution_end_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every read after a `$(…)` with a `)` of its own (a case pattern's, a `${…}`'s) that the gate must refuse
+    (test_kb_read_gate_substitution_end), and every read of the notes one prints (…_substitution_output)."""
+    from tests.unit import test_kb_read_gate_substitution_output as output
+    from tests.unit.test_kb_read_gate_substitution_end import BASH_ONLY, CAUTION, MUST_DENY, NESTED, WRITES
+
+    forms = (*MUST_DENY, *BASH_ONLY, *NESTED, *CAUTION, *WRITES, *output.MUST_DENY)
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_procsub_fed_compound_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every compound command fed a process substitution that the gate must refuse
+    (test_kb_read_gate_procsub_compound_feeds), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_procsub_compound_feeds import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_shifted_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every runner whose words the shell may leave out, empty or split that the gate must refuse
+    (test_kb_read_gate_runner_words), most of which name no KB path: one way a word is gone for each runner, and
+    every other shape."""
+    from tests.unit import test_kb_read_gate_runner_words as rows
+
+    n = len(rows.GONE)
+    forms = [*rows.GONE_WORDS[:n], *rows.GONE_WORDS[::n], *rows.GONE_IN_EXEC[::n]]
+    forms += [*rows.PROGRAMS, *rows.OTHER_SHAPES, *rows.RUN_FILES]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
@@ -2205,3 +2290,12 @@ def test_a_payload_that_cannot_be_read_blocks_a_run(tmp_path: Path) -> None:
             timeout=30,  # cat blocking on a closed stdin hung here once; fail instead
         )
         assert out.returncode == 2 and "could not read" in out.stderr, (entry, out)
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_hash_binding_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every command that binds a command name to a file the gate must refuse (test_kb_read_gate_hash_bindings):
+    `hash NAME=PATH`, `hash -p`, `commands[NAME]=`, `hash -d`, `enable -a`/`-f`, most naming no KB path."""
+    from tests.unit.test_kb_read_gate_hash_bindings import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []

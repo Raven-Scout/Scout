@@ -325,8 +325,7 @@ def test_other_interpreters_running_a_process_substitution_are_judged_as_their_e
         "python3 -c 'print()'; bash \"$1\"",
         'set -e; bash "$1"',
         'set -o pipefail; bash "$1"',
-        "bash *",  # a glob that can't reach /dev or /proc
-        "bash */*",
+        "bash */*",  # a glob that can't reach /dev or /proc, nor a file named as an option is (`bash *` can)
     ],
 )
 def test_harmless_process_substitutions_are_allowed(home: Path, command: str) -> None:

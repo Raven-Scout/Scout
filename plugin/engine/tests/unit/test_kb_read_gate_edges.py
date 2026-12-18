@@ -273,27 +273,34 @@ def test_a_run_script_that_isnt_utf8_is_recorded_not_read(home: Path, tmp_path: 
     assert any("script_kb_operand" in c for c in _categories(home))
 
 
-# ----- the dedupe store's edges ----------------------------------------------------------------------------
+# ----- the once-per-run record's edges -----------------------------------------------------------------------
 
 
-def test_a_store_whose_runs_arent_a_mapping_is_started_over(home: Path) -> None:
+def test_the_old_store_is_neither_read_nor_written(home: Path) -> None:
+    """Up to v0.18.36 the record lived in the owner's store; one left there (even naming this run) skips nothing."""
     store = home / ".local/state/scout/scout-kb-read-gate-scripts.json"
     store.parent.mkdir(parents=True)
-    store.write_text(json.dumps({"runs": ["x"]}))
+    old = json.dumps({"runs": {"s1": ["0" * 24]}})
+    store.write_text(old)
     assert _run(home, "python3 scripts/mine.py") is None
-    assert list(json.loads(store.read_text())["runs"]) == ["s1"]
+    assert sum("program_path:vault_script" in c for c in _categories(home)) == 1
+    assert store.read_text() == old
 
 
-def test_a_store_it_cant_write_records_every_script(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_record_needs_no_store_write(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run's sandbox denies the hook the owner's store (EPERM): with every store write refused, the script is still
+    recorded once per run and nothing is logged to engine-errors."""
     from scout import safe_write
 
     def refuse(*_a, **_k):
-        raise OSError("read-only")
+        raise PermissionError(1, "Operation not permitted")
 
     monkeypatch.setattr(safe_write, "atomic_write_text", refuse)
+    monkeypatch.setattr(safe_write, "atomic_write_bytes", refuse)
     for _ in range(2):
         assert _run(home, "python3 scripts/mine.py") is None
-    assert sum("program_path:vault_script" in c for c in _categories(home)) == 2
+    assert sum("program_path:vault_script" in c for c in _categories(home)) == 1
+    assert not list(home.rglob("engine-errors.jsonl"))
 
 
 # ----- what the gate's handlers can't see ------------------------------------------------------------------

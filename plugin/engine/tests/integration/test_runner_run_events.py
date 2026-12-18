@@ -195,14 +195,14 @@ def test_the_shell_writer_starts_its_own_line_and_rotates_at_the_cap(tmp_path: P
     )
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
 
-    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=30)
+    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=120)
 
     lines = events.read_text().splitlines()
     assert lines[0] == '{"torn": '
     assert [json.loads(line)["event"] for line in lines[1:]] == ["start", "end"]
 
     events.write_bytes(b"x" * run_steps.MAX_BYTES + b"\n")
-    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=30)
+    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=120)
 
     assert (logs / "run-events.1.jsonl").stat().st_size == run_steps.MAX_BYTES + 1
     assert [json.loads(line)["step"] for line in events.read_text().splitlines()] == ["one", "one"]
@@ -221,7 +221,7 @@ def test_the_shell_writer_still_writes_with_stderr_closed(tmp_path: Path) -> Non
     )
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
 
-    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=30)
+    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, timeout=120)
 
     rows = [json.loads(line) for line in (logs / run_steps.FILENAME).read_text().splitlines()]
     assert [(r["event"], r["step"]) for r in rows] == [("start", "closed"), ("end", "closed")]

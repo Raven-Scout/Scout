@@ -28,3 +28,8 @@ SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 SELF_JUDGED = frozenset({"env", "nohup", "eval"} | SHELLS)
 # Every word raw_read strips before the program it judges.
 ALL = MODIFIERS | LAUNCHERS | SELF_JUDGED
+# Homebrew's coreutils and findutils install these GNU programs under a `g` name: each is the prefix it names
+# (`gnice xargs rg x` is `nice xargs rg x`). Both gates read them so (raw_read._strip, live_run._GNU_NAMES).
+GNU = {f"g{name}": name for name in ("env", "nice", "nohup", "timeout", "stdbuf", "xargs", "time")}
+# A multi-call binary that runs the applet named next (`busybox xargs rg x`, `busybox sh -c …`).
+MULTICALL = frozenset({"busybox", "toybox"})

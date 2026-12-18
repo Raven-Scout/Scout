@@ -74,7 +74,7 @@ fi
 . "$LOCK_LIB"
 scout_run_begin
 if ! scout_step lock scout_lock_acquire; then
-    scout_record_skip skipped_lock
+    scout_lock_lost
     exit 0
 fi
 if ! scout_step redundant_wait scout_redundant_wait_guard; then
@@ -105,14 +105,6 @@ Important:
 - Your output should focus on what you found and changed, not infrastructure steps."
 
 echo "=== {{INSTANCE_NAME}} Research run starting at $(date) ===" >> "$LOG_FILE"
-
-# Daily-file completeness invariant — if today's action-items file doesn't
-# exist yet, materialize it verbatim from the most recent daily file so no
-# session (or app surface) ever sees a missing/stub list. No-op when present.
-MATERIALIZE="$SCOUT_DIR/scripts/materialize-daily-file.sh"
-if [ -x "$MATERIALIZE" ]; then
-    scout_step materialize_daily_file "$MATERIALIZE" >> "$LOG_FILE" 2>&1 || true
-fi
 
 # Budget check — skip if we're over the spending threshold
 BUDGET_CHECK="$SCOUT_DIR/scripts/budget-check.sh"
@@ -365,6 +357,12 @@ fi
 # Exported so the run-outcome and session-cost rows can record it.
 export SCOUT_MODEL
 echo "=== model: $SCOUT_MODEL ===" >> "$LOG_FILE"
+
+# Today's action-items file, then nothing else before the session (#922; scripts/scout-lock.sh):
+# research reads no session caches. Last before the session, after every gate above, so a run that
+# is skipped or can't sign in never pays for it; the sign-in check comes first, and the hook has a
+# time budget.
+scout_prepare_session
 
 # The session's --name. Every retry attempt gets the same one, so the cost step
 # below can find each attempt's transcript by it.

@@ -580,6 +580,7 @@ READ_ONLY = (
     "scoutctl connectors list",
     "scoutctl connectors probe-registry --json",
     "scoutctl agent-runtime show",
+    "scoutctl run-queue list --json",
     "git worktree list --porcelain",
     "git status",
     "git show --stat ",

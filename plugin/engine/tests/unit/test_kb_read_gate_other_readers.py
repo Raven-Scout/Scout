@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from scout.hooks import kb_read_gate as gate
+from scout.kb.file_runners import RUNS_FILES
 from scout.kb.other_reads import COVERS, FILE, OtherReads, other_reads
 from scout.kb.raw_read import raw_kb_read
 from tests.unit.test_hook_prefilter_differential import READER_FORMS
@@ -164,7 +165,9 @@ MORE_FORMS = [
 
 @pytest.mark.parametrize("command", [*READER_FORMS, *MORE_FORMS])
 def test_a_reader_of_a_kb_note_is_denied_in_a_run(home: Path, command: str) -> None:
-    assert KB_DENY in _denied(_run(home, command)), command
+    # `ug` is refused before what it reads is asked: it takes flags from a .ugrep file (scout.kb.file_runners)
+    expected = RUNS_FILES if "; ug " in command else KB_DENY
+    assert expected in _denied(_run(home, command)), command
 
 
 @pytest.mark.parametrize(

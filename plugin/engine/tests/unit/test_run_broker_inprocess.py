@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from scout.sandbox import broker
+from scout.sandbox import backend, broker
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
 
@@ -204,7 +204,7 @@ def fake_sandbox_exec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     stub = tmp_path / "sandbox-exec"
     stub.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
     stub.chmod(0o755)
-    monkeypatch.setattr(sbx, "SANDBOX_EXEC", stub)
+    monkeypatch.setattr(backend, "current", lambda: backend.SandboxExec(stub))
     return stub
 
 
@@ -240,7 +240,7 @@ def test_a_profile_is_not_tightened_without_an_answering_broker(
 
 
 def test_the_engine_check_reports_a_sandbox_that_wont_run(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sbx, "SANDBOX_EXEC", vault / "no-such-sandbox-exec")
+    monkeypatch.setattr(backend, "current", lambda: backend.SandboxExec(vault / "no-such-sandbox-exec"))
     reason = broker.python_starts("(version 1)", vault, dict(os.environ))
     assert reason is not None and "didn't start" in reason
 

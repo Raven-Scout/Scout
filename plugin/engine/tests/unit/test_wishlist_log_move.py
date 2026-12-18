@@ -10,11 +10,13 @@ All content is synthetic.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from scout.wishlist import log_move
 from scout.wishlist.cli import app
 from scout.wishlist.log_move import (
     LogMoveCheckError,
@@ -323,6 +325,79 @@ def test_an_undecodable_card_cannot_check(vault) -> None:  # type: ignore[no-unt
 def test_a_vault_with_no_wishlist_passes(kb_repo) -> None:  # type: ignore[no-untyped-def]
     result = check_log_move(data_dir=kb_repo.root)
     assert result.passed and result.checked == []
+
+
+def test_no_vault_cannot_check(tmp_path: Path) -> None:
+    with pytest.raises(LogMoveCheckError, match="no vault"):
+        check_log_move(data_dir=tmp_path / "missing")
+
+
+def test_a_git_directory_is_no_working_tree(vault) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(LogMoveCheckError, match="not a git working tree"):
+        check_log_move(data_dir=vault.root / ".git")
+
+
+def test_git_that_cannot_start_cannot_check(vault, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    def no_git(*args: object, **kwargs: object) -> None:
+        raise OSError("no git here")
+
+    monkeypatch.setattr(log_move.subprocess, "run", no_git)
+    with pytest.raises(LogMoveCheckError, match="not a git repository .*no git here"):
+        check_log_move(data_dir=vault.root)
+
+
+def test_an_unreadable_card_cannot_check(vault, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    _move(vault, "# Progress log\n\n" + LOG)
+    real = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self.name == Path(CARD).name and self.parent.name == "wishlist":
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(LogMoveCheckError, match=f"cannot read {CARD}"):
+        check_log_move(data_dir=vault.root)
+
+
+def test_a_repository_with_no_commit_yet_has_no_log_to_lose(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    card = tmp_path / CARD
+    card.parent.mkdir(parents=True)
+    card.write_text(_card(REQUEST, STATUS, LOG), encoding="utf-8")
+    result = check_log_move(data_dir=tmp_path)
+    assert result.passed and result.checked == [CARD]
+
+
+def test_an_unchanged_card_is_not_checked(vault) -> None:  # type: ignore[no-untyped-def]
+    result = check_log_move(data_dir=vault.root)
+    assert result.passed and result.checked == []
+
+
+def test_absolute_paths_count_inside_the_vault_and_are_refused_outside_it(vault, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    _move(vault, "# Progress log\n\n" + LOG)
+    result = check_log_move(data_dir=vault.root, paths=[str(vault.root / CARD), str(vault.root / NOTE)])
+    assert result.passed and result.checked == [CARD]
+    with pytest.raises(LogMoveCheckError, match="is not inside the vault"):
+        check_log_move(data_dir=vault.root, paths=[str(tmp_path / "elsewhere.md")])
+
+
+def test_an_unclosed_frontmatter_block_is_no_frontmatter() -> None:
+    assert log_move._frontmatter_end(["---", "title: x", "## 2026-01-05"]) == 0
+    assert log_move._frontmatter_end(["---", "title: x", "---", "body"]) == 3
+
+
+def test_a_dated_section_moved_within_the_card_was_not_removed() -> None:
+    # The status section is the longer run, so the diff keeps it and deletes and re-inserts the dated one.
+    old = ["## 2026-01-05", "- Drafted the template.", "## Status", "Two of four done.", "- [ ] Backfill"]
+    new = ["## Status", "Two of four done.", "- [ ] Backfill", "## 2026-01-05", "- Drafted the template."]
+    assert removed_dated_lines(old, new) == []
+    assert removed_dated_lines(old, new[:3]) == ["## 2026-01-05", "- Drafted the template."]
+
+
+def test_a_last_line_without_a_line_break_is_still_a_line() -> None:
+    assert log_move._lines(b"a\nb", CARD) == ["a", "b"]
+    assert log_move._lines(b"a\nb\n", CARD) == ["a", "b"]
 
 
 # ---- CLI ------------------------------------------------------------------------------------------------

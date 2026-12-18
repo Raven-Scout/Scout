@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from pathlib import Path
 
 _SLUG_RE = re.compile(r"[^A-Za-z0-9-]+")
 
@@ -34,16 +35,20 @@ def applescript_literal(s: str) -> str:
     return f'"{escaped}"'
 
 
-def build_terminal_applescript(*, title: str, prompt: str) -> tuple[str, str]:
+def build_terminal_applescript(*, title: str, prompt: str, vault: Path | None = None) -> tuple[str, str]:
     """Build (shell_command, applescript) for launching a Claude session.
 
     `shell_command` is fully shell-quoted (prompt via shlex.quote, session
-    name via a safe slug). `applescript` wraps `cd ~/Scout && <shell_command>`
+    name via a safe slug). `applescript` wraps `cd <vault> && <shell_command>`
     in a properly escaped AppleScript string literal so no title content can
-    break the `do script` argument or inject shell.
+    break the `do script` argument or inject shell. `vault` defaults to
+    `scout.paths.data_dir()` (#946: no hard-coded ~/Scout).
     """
+    from scout import paths
+
+    folder = vault if vault is not None else paths.data_dir()
     name = f"scout-action-{session_slug(title)}"
     cmd = f"claude --name {shlex.quote(name)} -p {shlex.quote(prompt)}"
-    do_script_arg = applescript_literal(f"cd ~/Scout && {cmd}")
+    do_script_arg = applescript_literal(f"cd {shlex.quote(str(folder))} && {cmd}")
     applescript = f'tell application "Terminal"\n    activate\n    do script {do_script_arg}\nend tell'
     return cmd, applescript

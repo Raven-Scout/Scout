@@ -13,6 +13,7 @@ import errno
 import fcntl
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -440,12 +441,12 @@ def test_a_writer_that_takes_no_lock_is_not_overwritten(
     real = session_tokens._merged_rows
     calls = []
 
-    def racing(data: bytes, record: dict) -> tuple[bytes, dict]:
+    def racing(data: bytes, record: dict, cap: int | None = None) -> tuple[bytes, dict]:
         if not calls:
             with tracker.open("a", encoding="utf-8") as f:  # lands after the snapshot, before the rename
                 f.write(_old_row("old-2", 3, turns=9))
         calls.append(len(data))
-        return real(data, record)
+        return real(data, record, cap)
 
     monkeypatch.setattr(session_tokens, "_merged_rows", racing)
     _stop(_write(tmp_path / "t.jsonl", range(1)))
@@ -486,10 +487,10 @@ def test_a_file_that_never_stops_growing_gets_an_append(
     real = session_tokens._merged_rows
     count = iter(range(100))
 
-    def always_racing(data: bytes, record: dict) -> tuple[bytes, dict]:
+    def always_racing(data: bytes, record: dict, cap: int | None = None) -> tuple[bytes, dict]:
         with tracker.open("a", encoding="utf-8") as f:
             f.write(_old_row(f"busy-{next(count)}", 3))
-        return real(data, record)
+        return real(data, record, cap)
 
     monkeypatch.setattr(session_tokens, "_merged_rows", always_racing)
     _stop(_write(tmp_path / "t.jsonl", range(1)))
@@ -671,10 +672,23 @@ def test_a_half_row_nobody_finishes_is_kept_as_it_is_after_a_short_wait(
     half = _old_row("late-1", 3, turns=9)[:60]
     tracker.write_text(_old_row("old-1", 0) + half, encoding="utf-8")
     monkeypatch.setattr(session_tokens, "_LATE_WAIT_S", 0.05)
-    started = time.monotonic()
-    _stop(_write(tmp_path / "t.jsonl", range(1)))
+    # The wait for the writer is short and has an end. Counted, not timed: every sleep, whatever it is for, is
+    # recorded with what it asked for. Each lasts at least that long, so a wait that keeps to _LATE_WAIT_S sleeps at
+    # most 0.05 / 0.01 + 1 times and asks for no more than about 0.05 s in all, on any machine (a busy one sleeps
+    # fewer times, never more).
+    polls: list[float] = []
+    real_sleep = time.sleep
 
-    assert time.monotonic() - started < 2.0  # the wait for the writer is short and has an end
+    def sleep(s: float) -> None:
+        polls.append(s)
+        real_sleep(s)
+
+    monkeypatch.setattr(session_tokens.time, "sleep", sleep)
+    _stop(_write(tmp_path / "t.jsonl", range(1)))
+    monkeypatch.setattr(session_tokens.time, "sleep", real_sleep)
+
+    assert len(polls) <= math.ceil(0.05 / session_tokens._LOCK_POLL_S) + 1, polls
+    assert sum(polls) <= 0.05 + 2 * session_tokens._LOCK_POLL_S, polls
     lines = tracker.read_text(encoding="utf-8").splitlines()
     assert lines.count(half) == 1 and tracker.read_bytes().endswith(b"\n")
     assert [r["session_id"] for r in _rows_tolerant(lines)] == ["old-1", "sess-a"]

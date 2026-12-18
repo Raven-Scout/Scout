@@ -24,10 +24,18 @@ longer describes the file (truncated, rewritten, replaced, another file) the
 whole transcript is read again. The saved file is a cache: losing it costs one
 full read.
 
-Which sessions are counted: every Claude Code session on the machine that has
-the plugin's hooks, wherever it runs. One outside any vault, with no
-SCOUT_DATA_DIR, is written to the default vault (~/Scout) with mode "manual".
-That is how the hook has always behaved and #924 did not change it.
+Which sessions are counted (#924): a scheduled run (SCOUT_MODE set), and any
+session whose vault is named, by SCOUT_DATA_DIR or by a vault around the
+payload's ``cwd``. That includes interactive sessions in a vault, as "manual".
+A session that is neither, with ``paths.resolve_vault`` falling back to the
+default vault, is not counted: the hook exits before it reads the transcript or
+writes a row (``_counted``). The plugin's hooks run in every Claude Code
+session on the machine, and until #924 such a session was written to ~/Scout as
+"manual", so work unrelated to Scout filled that file. That was never meant:
+these hooks were registered to "activate only inside scheduled scout runs"
+(hooks.json, 2026-04), and no reader of the file wants those rows. The
+reliance pass (``scout.changes.reliance``) still runs: it has its own rule and
+consent for sessions outside the vault.
 
 Phase 1 of the usage-and-connector-health design. Pricing is a static table
 (see MODEL_PRICING_USD_PER_M_TOKENS); Phase 2 will replace dollar display with
@@ -44,7 +52,8 @@ Environment:
   SESSION_TOKENS_TRACKER — override tracker path (used by tests / parity bats).
 
 The vault is $SCOUT_DATA_DIR, else the one containing the payload's ``cwd``,
-else ~/Scout. A run whose mode came from its prompt has no runner to record its
+else ~/Scout (reached only by a run with SCOUT_MODE set: anything else is not
+counted there). A run whose mode came from its prompt has no runner to record its
 cost, so this hook also writes its spend to .scout-logs/usage-tracker.jsonl,
 where the budget gate reads it (``record_run_cost``).
 
@@ -70,7 +79,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import IO, Any
 
-from scout import error_log, paths, safe_write
+from scout import error_log, log_retention, paths, safe_write
 from scout import run_id as run_ids
 from scout.config import resolve_timezone
 from scout.events import Event, now_iso
@@ -715,7 +724,25 @@ def _settled(row: dict[str, Any], earlier: dict[str, Any] | None) -> dict[str, A
     return {**earlier, **{key: row[key] for key in ("ts", "ts_et") if key in row}}
 
 
-def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+def _within(lines: dict[object, bytes], cap: int) -> dict[object, bytes]:
+    """``lines`` cut to about ``cap`` bytes (#939): the rows written longest ago go first, a line that isn't a row
+    with them. The last line (the row this Stop writes) and the last row of each mode (the schedule's last-fire
+    index reads it, see :func:`_row_key`) always stay, so the file can end a few rows over ``cap``."""
+    total = sum(len(line) + 1 for line in lines.values())
+    if total <= cap:
+        return lines
+    keep = {key[1]: key for key in lines if isinstance(key, tuple)}
+    kept = set(keep.values()) | {next(reversed(lines))}
+    out = dict(lines)
+    for key in lines:
+        if total <= cap:
+            break
+        if key not in kept:
+            total -= len(out.pop(key)) + 1
+    return out
+
+
+def _merged_rows(data: bytes, record: dict[str, Any], cap: int | None = None) -> tuple[bytes, dict[str, Any]]:
     """The tracker's new content, and ``record`` as it goes in: last at the end, one row per session and mode.
 
     Of several rows for one session and mode the last in the file wins, where it
@@ -723,7 +750,7 @@ def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, 
     wins over one that has some (``_settled``), whether it is ``record`` or was
     appended to the file by an older engine or a Stop that could not get the
     lock. A line that isn't a row, and a row with no session id, are kept as
-    they are.
+    they are, until the content passes ``cap`` (:func:`_within`).
     """
     lines: dict[object, bytes] = {}
     rows: dict[object, dict[str, Any]] = {}
@@ -748,6 +775,8 @@ def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, 
         lines.pop(own, None)
         written = _settled(record, rows.get(own))
     lines[own if own is not None else -1] = _dumped(written).encode("utf-8")
+    if cap is not None:
+        lines = _within(lines, cap)
     return b"\n".join(lines.values()) + b"\n", written
 
 
@@ -831,13 +860,16 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
             fd = f.fileno()
             wait_until = time.monotonic() + _LATE_WAIT_S
             tries = 0
+            cap: int | None = None
             while tries < _REWRITE_TRIES:
                 size = os.fstat(fd).st_size
                 data = _pread(fd, size)
                 if data[-1:] not in (b"", b"\n") and time.monotonic() < wait_until:
                     time.sleep(_LOCK_POLL_S)  # a row half written: let its writer finish it in this file
                     continue
-                content, written = _merged_rows(data, record)
+                if cap is None and size > log_retention.MIN_BYTES:  # under the least cap there is, no config read
+                    cap = log_retention.max_bytes(tracker.parent.parent)
+                content, written = _merged_rows(data, record, cap)
 
                 def unchanged(size: int = size) -> bool:
                     return os.fstat(fd).st_size == size
@@ -888,26 +920,20 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     session's running total, so each row carries only what is new since this session's
     earlier rows. Best-effort — never raises.
 
-    The tracker is read as the append below opens it: no link followed, no FIFO
-    waited on (``safe_write.open_read``). One that can't be read that way counts
-    as no earlier rows, and the append refuses it too.
+    The tracker is read and appended through ``scout.jsonl_log``: no link followed,
+    no FIFO waited on, ``usage-tracker.1.jsonl`` read too, so a rotation between
+    two Stops never makes the session's earlier rows look unwritten, and the file
+    moved aside at the vault's log cap (``scout.log_retention``, #939). One that
+    can't be read counts as no earlier rows.
     """
-    tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
+    from scout import jsonl_log
+
+    tracker = vault / ".scout-logs" / log_retention.TRACKER
     already = 0.0
     try:
-        # errors="replace": a bad byte spoils its own line, not the sum of every row after it.
-        with safe_write.open_read(tracker, encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                try:
-                    prior = json.loads(raw)
-                except (ValueError, RecursionError):  # RecursionError: a line nested deeper than the decoder goes
-                    continue
-                if (
-                    isinstance(prior, dict)
-                    and prior.get("source") == USAGE_SOURCE
-                    and prior.get("session_id") == session_id
-                ):
-                    already += float(prior.get("budget_spent") or 0)
+        for prior in jsonl_log.newest_first(tracker):
+            if prior.get("source") == USAGE_SOURCE and prior.get("session_id") == session_id:
+                already += float(prior.get("budget_spent") or 0)
     except (OSError, TypeError, ValueError):
         pass
     delta = round(cost_usd - already, 6)
@@ -926,10 +952,8 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     if model:
         row["model"] = model
     try:
-        tracker.parent.mkdir(parents=True, exist_ok=True)
-        with safe_write.open_append(tracker) as f:
-            f.write(json.dumps(row, separators=(",", ":")) + "\n")
-    except OSError:
+        log_retention.append_tracker(vault, row)
+    except (OSError, ValueError):
         return 0.0
     return delta
 
@@ -954,13 +978,35 @@ def _record_reliance(payload: dict[str, Any], transcript_path: Path | None, ctx:
         error_log.record("hook:session-tokens:reliance", vault=ctx.vault)
 
 
+def _counted(payload: dict[str, Any]) -> bool:
+    """Whether this session's tokens are counted: a scheduled run, or a session whose vault is named.
+
+    SCOUT_MODE set (a runner) counts wherever it runs. Otherwise the vault must come from
+    SCOUT_DATA_DIR or from a vault around the payload's ``cwd`` (as ``run_context.resolve`` finds it);
+    a session for which ``paths.resolve_vault`` falls back to the default vault is outside every vault
+    and is not counted (#924, module docstring). Only stats: no transcript read, no write.
+    """
+    if os.environ.get("SCOUT_MODE"):
+        return True
+    cwd = payload.get("cwd")
+    # A payload with no cwd falls back to the hook process's own cwd here, as run_context.resolve does for
+    # the vault it writes to, so a counted row lands in the vault this check found. run_context.may_be_a_run
+    # does not fall back: with no cwd it infers no mode, and the row is "manual". Claude Code always sends cwd.
+    try:
+        choice = paths.resolve_vault(cwd=cwd if isinstance(cwd, str) else None)
+    except RuntimeError:  # no home directory: nowhere to count it anyway
+        return False
+    return choice.source != "default"
+
+
 def run(*, stdin: IO[str] | None = None) -> Event | None:
     """Read Stop-hook payload, sum transcript usage, keep the session's row, return Event.
 
     Returns:
         - Event in all success and recoverable-error paths (transcript_not_found,
           no_usage_turns, unknown_model, success).
-        - None only when the stdin payload itself is unparseable (malformed JSON).
+        - None when the stdin payload itself is unparseable (malformed JSON), and
+          for a session outside every vault that is not a run (``_counted``): no row.
     """
     src = stdin if stdin is not None else sys.stdin
     try:
@@ -977,6 +1023,8 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
         transcript_path = None
     ctx = run_context.resolve(payload, transcript_path)
     try:
+        if not _counted(payload):
+            return None  # outside every vault and not a run: no row (#924)
         return _record_tokens(payload, transcript_path, ctx)
     finally:
         # After the token row is on disk, so a slow reliance pass can't cost the session its row.

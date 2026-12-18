@@ -290,7 +290,9 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     if errors:
         return errors, []
     data_dirs = [line.split("=", 1)[1] for line in block if line.startswith("SCOUT_DATA_DIR=")]
-    scheduled = Path(data_dirs[-1]) if data_dirs else home / "Scout"
+    from scout.paths import default_vault  # the one ~/Scout fallback (#946)
+
+    scheduled = Path(data_dirs[-1]) if data_dirs else default_vault(home)
     if scheduled.resolve() != vault.resolve():
         errors.append(f"cron: the scout jobs run the vault at {scheduled}, not {vault}. {fix}")
     return errors, []
@@ -1683,6 +1685,25 @@ def _check_delegate_mirrors(*, vault: Path, now: datetime | None) -> tuple[list[
     return warnings, notes
 
 
+def _check_delegate_markup_parser(*, vault: Path) -> list[str]:
+    """A vault with a delegate inbox needs markdown-it-py with linkify-it-py in the engine's venv: without them
+    every agent note edit is refused at accept ("can't be read here", #1043). An editable venv never picks up a
+    dependency a `git pull` adds, so name the fix."""
+    if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
+        return []
+    from scout.delegate_markup import parser_missing
+
+    missing = parser_missing()
+    if not missing:
+        return []
+    root = Path(__file__).resolve().parents[3]  # <plugin-root>/engine/scout/scripts/bootstrap_doctor.py
+    return [
+        f"delegate inboxes: the engine's venv lacks {' and '.join(missing)} (markdown-it-py[linkify]), which "
+        "checks an agent's note edit, so every note edit is refused at accept. Install the engine's "
+        f"dependencies: bash {root / 'scripts' / 'install-venv.sh'} --if-stale (Scout.app: update the app)"
+    ]
+
+
 def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[str], list[str]]:
     """Each delegate inbox at a glance, as (warnings, notes) (#550 V4b1). Nothing for a vault with no inbox."""
     if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
@@ -2047,6 +2068,14 @@ def run_doctor(
         warnings.extend(vault_maintenance.doctor_warnings(vault, now=now))
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the size of the vault's git store and Scout's state folders: {e}")
+    try:  # each JSONL log under .scout-logs and .scout-state against a threshold (#939)
+        from scout import log_retention
+
+        log_warnings, log_notes = log_retention.doctor_report(vault, now=now)
+        warnings.extend(log_warnings)
+        notes.extend(log_notes)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the size of Scout's logs: {e}")
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
@@ -2067,6 +2096,14 @@ def run_doctor(
         notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_kb_search_rg(home=home))
+    try:  # the MCP server's engine against the vault's (#946)
+        from scout import mcp_handshake
+
+        mcp_warnings, mcp_notes = mcp_handshake.doctor_check(home=home, vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        mcp_warnings, mcp_notes = [], [f"MCP server: could not compare its engine with the vault's: {e}"]
+    warnings.extend(mcp_warnings)
+    notes.extend(mcp_notes)
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
     try:
         notes.extend(_check_engine_errors(vault=vault, now=now))
@@ -2078,6 +2115,7 @@ def run_doctor(
     inbox_warnings, inbox_notes = _check_delegate_inboxes(vault=vault, now=now)
     warnings.extend(inbox_warnings)
     notes.extend(inbox_notes)
+    warnings.extend(_check_delegate_markup_parser(vault=vault))
     timeout_warnings, timeout_notes = _check_run_timeouts(vault=vault, now=now)
     warnings.extend(timeout_warnings)
     notes.extend(timeout_notes)

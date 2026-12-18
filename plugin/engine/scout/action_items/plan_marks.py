@@ -146,7 +146,12 @@ def _safe_duration(text: str | None) -> int | None:
 
 def read_plan_marks(path: Path, *, task_line_number: int) -> PlanMarks:
     """Parse the plan markers under a task. Malformed markers read as absent."""
-    found = _mark_lines(path.read_text(encoding="utf-8").splitlines(), task_line_number)
+    return plan_marks_in(path.read_text(encoding="utf-8").splitlines(), task_line_number=task_line_number)
+
+
+def plan_marks_in(lines: list[str], *, task_line_number: int) -> PlanMarks:
+    """:func:`read_plan_marks` on lines already read."""
+    found = _mark_lines(lines, task_line_number)
     estimate = raw = actual = None
     kind = actual_day = None
     block = None
@@ -390,6 +395,7 @@ __all__ = [
     "clear_block",
     "clear_plan",
     "plan_mark_line_numbers",
+    "plan_marks_in",
     "read_plan_marks",
     "set_actual",
     "set_block",

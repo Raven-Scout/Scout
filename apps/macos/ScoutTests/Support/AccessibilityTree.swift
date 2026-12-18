@@ -1,10 +1,25 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
+import Testing
 @testable import Scout
 
-/// Reads the accessibility tree SwiftUI builds for a view, as VoiceOver would
-/// see it, so tests can assert labels, values, selected state and
+/// Reads the accessibility tree SwiftUI builds for a view, as VoiceOver
+/// reads it, so tests can assert labels, values, selected state and
 /// identifiers.
+///
+/// The tree is read through the `AXUIElement` API that VoiceOver itself
+/// uses. A call into the app's own process is answered in process, through
+/// the entry point AppKit answers assistive clients with, on the calling
+/// thread, so reads run on the main actor: run from another thread, SwiftUI's
+/// accessibility code ran there, and on CI it deadlocked with the main
+/// thread (SwiftUI's update lock against AppKit's view hierarchy lock).
+/// The `accessibility…` methods, and even
+/// `accessibilityAttributeValue(_:)`, can disagree with what an assistive
+/// client is told: a menu button's `AXDescription` read in process was its
+/// symbol's name ("go down") where VoiceOver got our label, and in process a
+/// combined element's texts came back as separate children. A test reading
+/// the methods could pass on a name VoiceOver never reads.
 ///
 /// SwiftUI only builds that tree when an assistive client asks for it, so a
 /// plain `NSHostingView` reports one empty group. Setting the
@@ -16,10 +31,13 @@ enum AccessibilityTree {
 
     struct Node: CustomStringConvertible {
         let role: String
+        /// What VoiceOver names the element: its `AXDescription`, or its
+        /// `AXTitle` when that is empty (a menu named by its label's title).
         let label: String
         let value: String
         let identifier: String
         let isSelected: Bool
+        let isEnabled: Bool
 
         var description: String {
             "\(role) label=\"\(label)\" value=\"\(value)\" id=\"\(identifier)\" selected=\(isSelected)"
@@ -58,14 +76,24 @@ enum AccessibilityTree {
         if readers == 0 { for attribute in attributes { NSApp.accessibilitySetValue(false, forAttribute: attribute) } }
     }
 
+    /// A window for a reader to host its view in, findable by an assistive
+    /// client through its identifier.
+    fileprivate static func makeWindow(for host: NSView) -> NSWindow {
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setAccessibilityIdentifier("AccessibilityTree-\(UUID().uuidString)")
+        return window
+    }
+
     /// Every element under `view`, depth first.
     ///
     /// `async` because inside the running test-host app SwiftUI picks up the
     /// switch, and fills a new hosting view's tree, on a later main-run-loop
-    /// turn. Awaiting a short sleep yields the main actor so that turn
-    /// happens, without re-entering the run loop (which crashes the host).
-    /// The switch is turned off again before returning, so other suites run
-    /// with the host as they always did.
+    /// turn. Awaiting yields the main actor without re-entering the run loop
+    /// (which crashes the host). The switch is turned off again before
+    /// returning, so other suites run with the host as they always did.
     static func nodes<V: View>(of view: V, size: CGSize = CGSize(width: 900, height: 700)) async -> [Node] {
         // The switch is app-wide, so concurrent one-shot readers queue: one
         // caller's disable must never land in the middle of another caller's
@@ -78,68 +106,118 @@ enum AccessibilityTree {
         try? await Task.sleep(for: .milliseconds(300))
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable],
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let window = makeWindow(for: host)
+        // Ordered in for every read at once (see `read`), behind every other
+        // window and never key.
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         host.display()
-        var out: [Node] = []
+        var out: [Node]?
+        let clock = ContinuousClock()
         // Give the tree a few turns to fill in (a List's rows come after its
         // container); stop once two reads in a row agree.
         var previous = -1
         for _ in 0..<15 {
-            out = []
-            collect(host, into: &out, depth: 0)
-            if out.count > 1 && out.count == previous { break }
-            previous = out.count
-            try? await Task.sleep(for: .milliseconds(100))
+            let started = clock.now
+            out = read(window)
+            let took = clock.now - started
+            let count = out?.count ?? -1
+            if count > 1 && count == previous { break }
+            previous = count
+            // A read holds the main actor for every element, and other
+            // suites share it: on a loaded CI runner back-to-back
+            // reads starved them past their time limits. As a
+            // `LiveAccessibilityTree` does, leave it idle three quarters of
+            // the time.
+            try? await Task.sleep(for: max(.milliseconds(100), took * 3))
             host.layoutSubtreeIfNeeded()
             host.display()
         }
-        window.contentView = nil
+        return out ?? unreachable()
+    }
+
+    /// A read that can't reach its window is a test issue: never answered
+    /// from the in-process methods instead.
+    fileprivate static func unreachable() -> [Node] {
+        // A locked screen does this to every read: the app logs "Not vending
+        // elements because elementWindow(0) is lower than shield(2001)".
+        Issue.record("AccessibilityTree couldn't reach its window through the AXUIElement API (is the screen locked?)")
+        return []
+    }
+
+    /// Reads `window`'s content as an assistive client does; nil when the
+    /// client lists no window with its identifier (yet). A client only lists
+    /// windows that are ordered in, so the window is, for the read alone:
+    /// behind every other window, never key, so it covers no other test's
+    /// window. On the main actor, where the app answers every assistive
+    /// request (see the type's comment).
+    fileprivate static func read(_ window: NSWindow) -> [Node]? {
+        let id = window.accessibilityIdentifier()
+        let orderedIn = !window.isVisible
+        if orderedIn { window.orderBack(nil) }
+        defer { if orderedIn { window.orderOut(nil) } }
+        return remoteNodes(windowIdentifier: id)
+    }
+
+    /// The window's content as `AXUIElement` reads it, depth first, without
+    /// the window's own title bar; nil when no window has the identifier.
+    private static func remoteNodes(windowIdentifier: String) -> [Node]? {
+        let app = AXUIElementCreateApplication(getpid())
+        guard let windows = copy(app, kAXWindowsAttribute) as? [AXUIElement],
+              let window = windows.first(where: { copy($0, kAXIdentifierAttribute) as? String == windowIdentifier })
+        else { return nil }
+        let windowTitle = copy(window, kAXTitleAttribute) as? String
+        let chrome: Set<String> = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole,
+                                   kAXZoomButtonSubrole, kAXFullScreenButtonSubrole]
+        var out: [Node] = []
+        for child in (copy(window, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+            if let subrole = copy(child, kAXSubroleAttribute) as? String, chrome.contains(subrole) { continue }
+            if copy(child, kAXRoleAttribute) as? String == kAXStaticTextRole,
+               let windowTitle, !windowTitle.isEmpty,
+               copy(child, kAXValueAttribute) as? String == windowTitle { continue }
+            walk(child, into: &out, depth: 0)
+        }
         return out
     }
 
-    fileprivate static func collect(_ element: Any, into out: inout [Node], depth: Int) {
-        guard depth < 40, let object = element as? NSObject else { return }
-        // Modern elements answer the `accessibility…` methods; AppKit's table
-        // and outline rows (a sidebar `List`) only answer the attribute API.
-        func attribute(_ name: NSAccessibility.Attribute) -> Any? {
-            guard object.responds(to: #selector(NSObject.accessibilityAttributeValue(_:))) else { return nil }
-            return object.accessibilityAttributeValue(name)
+    private static func walk(_ element: AXUIElement, into out: inout [Node], depth: Int) {
+        guard depth < 40 else { return }
+        let names = [kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute,
+                     kAXIdentifierAttribute, kAXSelectedAttribute, kAXChildrenAttribute, kAXEnabledAttribute]
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success,
+              let values = raw as? [AnyObject], values.count == names.count else { return }
+        // A missing attribute comes back as an AXValue holding its error.
+        func at(_ i: Int) -> AnyObject? {
+            let v = values[i]
+            if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { return nil }
+            return v
         }
-        func value(_ method: String, _ legacy: NSAccessibility.Attribute) -> Any? {
-            if object.responds(to: NSSelectorFromString(method)), let v = object.value(forKey: method) {
-                if let s = v as? String, s.isEmpty { return attribute(legacy) ?? v }
-                return v
-            }
-            return attribute(legacy)
-        }
-        func text(_ v: Any?) -> String {
+        func text(_ v: AnyObject?) -> String {
             switch v {
             case let s as String: return s
-            case let r as NSAccessibility.Role: return r.rawValue
             case let n as NSNumber: return n.stringValue
             case nil: return ""
             case let other?: return "\(other)"
             }
         }
-        // An element with no label is named by its title. On macOS 27 a
-        // SwiftUI menu button answers its title only through
-        // `accessibilityTitle`, with the attribute empty.
-        var label = text(value("accessibilityLabel", .description))
-        if label.isEmpty { label = text(value("accessibilityTitle", .title)) }
-        let selected = (value("isAccessibilitySelected", .selected) as? Bool)
-            ?? (value("isAccessibilitySelected", .selected) as? NSNumber)?.boolValue ?? false
-        out.append(Node(role: text(value("accessibilityRole", .role)), label: label,
-                        value: text(value("accessibilityValue", .value)),
-                        identifier: text(value("accessibilityIdentifier", .identifier)),
-                        isSelected: selected))
-        let children = (value("accessibilityChildren", .children) as? [Any]) ?? []
-        for child in children {
-            collect(child, into: &out, depth: depth + 1)
+        // An element with no description is named by its title, as
+        // VoiceOver names it.
+        var label = text(at(1))
+        if label.isEmpty { label = text(at(2)) }
+        out.append(Node(role: text(at(0)), label: label, value: text(at(3)), identifier: text(at(4)),
+                        isSelected: (at(5) as? NSNumber)?.boolValue ?? false,
+                        isEnabled: (at(7) as? NSNumber)?.boolValue ?? true))
+        for child in (at(6) as? [AXUIElement]) ?? [] {
+            walk(child, into: &out, depth: depth + 1)
         }
+    }
+
+    private static func copy(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value
     }
 }
 
@@ -166,11 +244,7 @@ final class LiveAccessibilityTree {
     init<V: View>(_ view: V, size: CGSize = CGSize(width: 1280, height: 860)) async {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable],
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        self.window = window
+        self.window = AccessibilityTree.makeWindow(for: host)
         self.host = host
     }
 
@@ -178,8 +252,8 @@ final class LiveAccessibilityTree {
     /// the main actor between reads so SwiftUI applies pending changes.
     /// Returns the last read either way; the caller checks it.
     ///
-    /// A read walks the whole window's tree on the main actor in one
-    /// synchronous burst, so reads are spaced apart by at least `readGap` and
+    /// A read walks the whole window's tree, every element answered on the
+    /// main actor, so reads are spaced apart by at least `readGap` and
     /// by `idleShare` times as long as the last read took: other suites share
     /// the main actor, and one with a wall-clock wait
     /// (`DebouncedFileEventsTests`, whose debouncer is main-actor isolated)
@@ -192,7 +266,7 @@ final class LiveAccessibilityTree {
                timeout: Duration = .seconds(15)) async -> [AccessibilityTree.Node] {
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
-        var out: [AccessibilityTree.Node] = []
+        var out: [AccessibilityTree.Node]?
         var lastRead: Duration = .zero
         repeat {
             try? await Task.sleep(for: max(Self.readGap, lastRead * Self.idleShare))
@@ -202,14 +276,13 @@ final class LiveAccessibilityTree {
             let started = clock.now
             host.layoutSubtreeIfNeeded()
             host.display()
-            out = []
-            AccessibilityTree.collect(host, into: &out, depth: 0)
+            out = AccessibilityTree.read(window)
             lastRead = clock.now - started
             AccessibilityTree.switchOff()
             KeyWindowGate.release()
-            if out.count > 1 && condition(out) { return out }
+            if let out, out.count > 1 && condition(out) { return out }
         } while clock.now < deadline
-        return out
+        return out ?? AccessibilityTree.unreachable()
     }
 
     func close() {

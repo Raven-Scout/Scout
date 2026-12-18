@@ -543,7 +543,9 @@ def _live_lock(v: Path, monkeypatch, taken_at: datetime) -> None:
     lock = v / ".scout-logs" / ".scout-session.lock"
     lock.write_text("424242\n")
     os.utime(lock, (taken_at.timestamp(), taken_at.timestamp()))
-    monkeypatch.setattr(health, "is_lock_held_by_live_pid", lambda path: path == lock)
+    monkeypatch.setattr(
+        "scout.run_state.lock_held", lambda vault: vault / ".scout-logs" / ".scout-session.lock" == lock
+    )
 
 
 def test_a_live_session_defers_only_its_own_slot(vault, monkeypatch):

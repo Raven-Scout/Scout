@@ -168,6 +168,10 @@ RULES: tuple[Rule, ...] = (
     _rule("privacy.unchecked", W, r"^privacy: .*made while the privacy check could not run", hg.BROKEN, hg.INVESTIGATE),
     _rule("privacy.blocked", W, r"^privacy: .* in the last 7 days", hg.GUARDED),
     _rule("privacy.repo_sync_cache", W, r"^repo sync: ", hg.FIX, hg.INVESTIGATE),
+    _rule("logs.size", W, r"^\.scout-(?:logs|state)/\S+ is past .*, the log size threshold: ", hg.FIX, hg.INVESTIGATE),
+    _rule("logs.size_capped", N, r"^\.scout-(?:logs|state)/\S+ is past .*, the log size threshold: ", hg.FYI),
+    _rule("logs.tracker_span", W, r"^\.scout-logs/usage-tracker\.jsonl and its older copy keep less than ", hg.FIX),
+    _rule("logs.config", N, r"^scout-config\.yaml: logs\.max_mb: ", hg.FYI),
     _rule("limits.usage_future_rows", W, r"usage-tracker\.jsonl has .* dated in the future", hg.FIX, hg.INVESTIGATE),
     _rule("gates.probe", W, r"^gate probe failed", hg.BROKEN, hg.INVESTIGATE),
     _rule("gates.shell_snapshot", W, r"^Claude Code's shell snapshot", hg.FIX, hg.UPDATE_SCOUT),
@@ -224,6 +228,7 @@ RULES: tuple[Rule, ...] = (
     _rule("install.parked", N, r"^an upgrade replaced .* parked", hg.FYI, hg.REVIEW_DRIFT),
     _rule("kb.interactive", N, r"^kb: .* for an interactive rebuild", hg.FYI, hg.INVESTIGATE),
     _rule("kb.search_rg", N, r"^kb search: no rg", hg.FIX, hg.INVESTIGATE),
+    _rule("mcp.engine_version", WN, r"^the MCP server|^MCP server:", hg.FIX, hg.INVESTIGATE),
     _rule("kb.fact_check", N, r"^kb: the dreaming fact-check", hg.FYI),
     _rule("runs.timeout_readiness", N, r"no awake length|^could not compare run lengths|^run timeout off; ", hg.FYI),
     _rule(

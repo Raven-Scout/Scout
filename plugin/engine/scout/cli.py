@@ -66,6 +66,26 @@ app = typer.Typer(
 )
 
 
+def _print_version_and_exit(value: bool) -> None:
+    if value:
+        print(__version__)
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    _version: bool = typer.Option(
+        False,
+        "--version",
+        help="Print the engine version and exit.",
+        is_eager=True,
+        callback=_print_version_and_exit,
+    ),
+) -> None:
+    # The root group's options. ``--version`` is eager, so it answers before Click asks for a command.
+    pass
+
+
 @app.command()
 def version() -> None:
     """Print the engine version."""
@@ -1682,16 +1702,28 @@ def kb_policy(
 ) -> None:
     """Print the effective privacy policy: engine default plus the vault's scout-config.yaml overlay.
 
-    Every reader gets the same output: it is configuration (globs, surface ids),
-    not note content. --reader is still resolved, so a widening flag is refused.
+    It is configuration (globs, surface ids), not note content. --reader is still resolved, so a widening
+    flag is refused. A delegate reader gets its view's policy (what its mirror's config says), never the
+    vault's: that names the other delegates and the folders kept from them.
     """
     args = _kb_args("policy", dict(locals()))
 
-    def body(_who: str, root: Path) -> object:
+    def body(who: str, root: Path) -> object:
+        from scout.delegate_view import ViewError, is_mirror
         from scout.kb.privacy import load_policy
         from scout.kb.read import Output
+        from scout.kb.reader import delegate_id
 
-        data = load_policy(root).to_json()
+        policy = load_policy(root)
+        if delegate_id(who) is not None and not is_mirror(root):
+            rule = policy.delegate(who)
+            if rule is None or not rule.owner:  # no view: never the vault's config, which names the others
+                raise ViewError(
+                    "view_unavailable",
+                    f"{who} has no view of this vault (the live scout-config.yaml doesn't list it), so Scout "
+                    "won't show it this vault's policy",
+                )
+        data = policy.to_json()
         lo = data["local_only"]
         lines = [
             "local_only.always:    " + " ".join(lo["always"]),
@@ -1717,6 +1749,7 @@ def kb_policy(
         ]
         return Output(data=data, lines=lines)
 
+    # A delegate is shown its view's config: the live one names every delegate and the folders kept from it.
     _kb_run(args, reader, repo, as_json, body)
 
 
@@ -1977,7 +2010,7 @@ def kb_shares(
         lines += share_stops.still_served_lines(served, granted)
         return Output(data=data, lines=lines)
 
-    _kb_run(args, reader, repo, as_json, body)
+    _kb_run(args, reader, repo, as_json, body, live=True)  # full readers only: a delegate is denied
 
 
 def _ceiling_line(entry: dict[str, object]) -> str:
@@ -2040,6 +2073,7 @@ def _kb_run(
     body: Callable[[str, Path], object],
     kb_root: str | None = None,
     pinned: bool = False,
+    live: bool = False,
 ) -> None:
     """Resolve the reader and vault, run ``body(reader, vault)`` (a ``scout.kb.read.Output``), print.
 
@@ -2047,6 +2081,12 @@ def _kb_run(
     too: a refused ``--reader``, a missing argument, a bad pattern or path
     (exit 2), a KB error, each with ``paths_returned`` 0. ``pinned``: a
     scheduled run never chooses the vault (:func:`_scheduled_vault`).
+
+    A delegate reader's ``body`` runs over its view (what its mirror would hold, :mod:`scout.delegate_view`),
+    and is refused (exit 3) when that can't be built, so no kb command serves it the working tree. ``live``
+    opts out, for a body that serves a delegate nothing from the vault's files (a refusal, the policy, a check
+    only full readers run) or narrows to the view itself (``kb delta``, which needs the vault's history).
+    A ``ViewError`` from ``body`` is the same refusal.
     """
     import json
     import os
@@ -2074,8 +2114,25 @@ def _kb_run(
     except typer.BadParameter:
         audit(vault, resolve_reader(None, os.environ), args[0], args, Output(data=None))
         raise
+    from scout.delegate_view import ViewError, root_for
+
+    def unavailable(e: ViewError) -> NoReturn:
+        audit(vault, who, args[0], args, Output(data=None, denied=1))
+        if as_json:
+            print(json.dumps({"refused": str(e)}, indent=2))
+        print(f"refused: Scout can't show {who} the vault as its mirror would: {e}", file=sys.stderr)
+        raise typer.Exit(3) from e
+
+    root = vault
+    if not live:
+        try:
+            root = root_for(vault, who)
+        except ViewError as e:
+            unavailable(e)
     try:
-        out = body(who, vault)
+        out = body(who, root)
+    except ViewError as e:
+        unavailable(e)
     except UsageError as e:
         audit(vault, who, args[0], args, Output(data=None))
         print(f"error: {e}", file=sys.stderr)
@@ -2095,6 +2152,21 @@ def _kb_run(
         for line in out.lines:
             print(line)
     raise typer.Exit(out.code)
+
+
+def _view_rel(repo: Path | None, root: Path, path: str) -> str:
+    """``path`` as a read over ``root`` takes it: when ``root`` is a delegate's view (:func:`_kb_run`'s ``served``),
+    a path spelled from the vault is made vault-relative first, so it names the view's copy. Else ``path``."""
+    from scout.delegate_view import is_mirror
+    from scout.kb.privacy import normalize_rel
+    from scout.kb.read import graph_vault
+
+    if not Path(path).is_absolute() or not is_mirror(root):
+        return path
+    try:
+        return normalize_rel(graph_vault(_kb_repo(repo), None).resolve(), path)
+    except ValueError:
+        return path
 
 
 def _kb_graph_cmd(
@@ -2267,7 +2339,7 @@ def kb_usage(
         return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
     # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
-    _kb_run(args, reader, repo, as_json, body, pinned=True)
+    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)  # the owner's sessions only
 
 
 @kb_app.command("search")
@@ -2337,7 +2409,7 @@ def kb_search(
             def bad_opts(_who: str, _vault: Path) -> Output:
                 raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all, --order or --max-*")
 
-            _kb_run(args, reader, repo, as_json, bad_opts, kb_root)
+            _kb_run(args, reader, repo, as_json, bad_opts, kb_root, live=True)
         _kb_run(
             args,
             reader,
@@ -2353,7 +2425,7 @@ def kb_search(
         def need_ranked(_who: str, _vault: Path) -> Output:
             raise UsageError("--project and --limit require --ranked")
 
-        _kb_run(args, reader, repo, as_json, need_ranked, kb_root)
+        _kb_run(args, reader, repo, as_json, need_ranked, kb_root, live=True)
 
     lifted = dict.fromkeys(("max_matches", "max_per_file"), 0) if everything or as_json else {}
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
@@ -2388,7 +2460,10 @@ def kb_read(
     args = _kb_args("read", params)
     from scout.kb.read import cmd_read
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_read(vault, who, path, lines))
+    def body(who: str, vault: Path) -> object:
+        return cmd_read(vault, who, _view_rel(repo, vault, path), lines)
+
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("stat")
@@ -2406,7 +2481,10 @@ def kb_stat(
     args = _kb_args("stat", dict(locals()))
     from scout.kb.read import cmd_stat
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_stat(vault, who, paths or (), glob or ()))
+    def body(who: str, vault: Path) -> object:
+        return cmd_stat(vault, who, [_view_rel(repo, vault, p) for p in paths or ()], glob or ())
+
+    _kb_run(args, reader, repo, as_json, body)
 
 
 @kb_app.command("edit")
@@ -2452,7 +2530,8 @@ def kb_edit(
         raw = sys.stdin.read(MAX_OPS_BYTES + 1)
         return cmd_edit(vault, who, load_ops(raw, path), check=check)
 
-    _kb_run(args, reader, repo, as_json, body, pinned=True)
+    # a write: it goes to the vault or is refused (cmd_edit judges the reader), never to a delegate's view
+    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)
 
 
 @kb_app.command("delta")
@@ -2471,9 +2550,20 @@ def kb_delta(
     an agent reader gets nothing.
     """
     args = _kb_args("delta", dict(locals()))
-    from scout.kb.delta import cmd_delta
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_delta(vault, who, since, diff))
+    def body(who: str, vault: Path) -> object:
+        from scout.delegate_view import view_for
+        from scout.kb.delta import cmd_delta
+        from scout.kb.read import UsageError
+
+        # Git history isn't in a view: a delegate walks the vault's, narrowed to the paths its view holds,
+        # and gets no diff (a commit's lines aren't redacted as the mirror redacts them).
+        view = view_for(vault, who)
+        if view is not None and diff:
+            raise UsageError("--diff isn't available to a delegate reader: its mirror holds no history")
+        return cmd_delta(vault, who, since, diff, shown=None if view is None else view.paths)
+
+    _kb_run(args, reader, repo, as_json, body, live=True)
 
 
 _SURFACE_HELP = "Where the text goes: a surface id from `kb policy` (slack, web_query ...). Unknown ids are shared."
@@ -2496,7 +2586,8 @@ def kb_check_outbound(
     args = _kb_args("check-outbound", dict(locals()))
     from scout.kb.outbound import cmd_check_outbound
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_outbound(vault, who, file, surface))
+    # full readers only (it needs the private terms): a delegate is refused before anything is read
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_outbound(vault, who, file, surface), live=True)
 
 
 @kb_app.command("check-query")
@@ -2514,7 +2605,7 @@ def kb_check_query(
     args = _kb_args("check-query", dict(locals()))
     from scout.kb.outbound import cmd_check_query
 
-    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_query(vault, who, text, surface))
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_check_query(vault, who, text, surface), live=True)
 
 
 @kb_app.command("resolve")
@@ -2557,7 +2648,7 @@ def kb_query(
         def refuse(_who: str, _vault: Path) -> object:
             raise visibility_error
 
-        _kb_run(args, reader, repo, as_json, refuse, kb_root)
+        _kb_run(args, reader, repo, as_json, refuse, kb_root, live=True)
     filters = {
         "type": type_,
         "status": status,
@@ -3394,7 +3485,7 @@ def mcp_serve(
         raise typer.Exit(2) from e
     for agent in store.agents:
         try:
-            who = aq.reader_for(agent, vault, os.environ)
+            who = aq.reader_for(agent, vault, os.environ, known_delegate=agent in inboxes)
             view = aq.view_of(who, vault)
             seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
             if view.get("profile") == "owner":
@@ -3417,6 +3508,14 @@ def mcp_serve(
     print(
         f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
+    from scout import mcp_handshake
+
+    # The engine-version handshake (#946): this server's engine against the vault's, in the log and for the doctor.
+    shake = mcp_handshake.handshake(vault)
+    print(f"scoutctl mcp serve: {shake.summary()}", file=sys.stderr, flush=True)
+    status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
+    if why:
+        print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
     from scout.kb.read import find_rg
 
     if find_rg() is None:
@@ -3432,6 +3531,8 @@ def mcp_serve(
         pass
     finally:
         server.server_close()
+        if status_file is not None:
+            mcp_handshake.remove_status(Path.home(), int(bound_port))
 
 
 @mcp_app.command("token")
@@ -3674,6 +3775,141 @@ def budget_set_cmd(
     typer.echo(f"wrote {payload['config_path']}")
     typer.echo(f"window:  {payload['window_hours']}h → ${payload['window_budget_usd']:.2f}")
     typer.echo(f"skip at: {payload['skip_at_pct']:.0f}% → ${payload['skip_threshold_usd']:.2f}")
+
+
+run_queue_app = typer.Typer(help="Runs that lost their wait for the vault lock, started again once it frees (#936).")
+app.add_typer(run_queue_app, name="run-queue")
+
+
+@run_queue_app.command("add")
+def cli_run_queue_add(
+    vault: str = typer.Option(..., "--vault", help="The vault whose session lock the run waited for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    run_start: int = typer.Option(..., "--run-start", help="When the run started, epoch seconds."),
+    log: str = typer.Option("", "--log", help="The run's log."),
+) -> None:
+    """Queue a run that lost its wait for the session lock, so the schedule tick starts it again once the lock frees.
+
+    Called by scripts/scout-lock.sh (scout_lock_lost), never by hand. Prints what happened. Exit 0: queued (the
+    run's row says queued); 4: a run of its kind is already queued (skipped_redundant); 3: not queued, for an
+    expired, refused or unreadable run (skipped_lock). See scout/run_queue.py.
+    """
+    from pathlib import Path as _Path
+
+    from scout import run_queue
+    from scout.scripts.schedule_tick import _load_or_default
+
+    root = _Path(vault)
+    try:
+        schedule = _load_or_default(root)
+    except Exception:  # noqa: BLE001 - a schedule that can't be read only loses the slot's window cap
+        schedule = None
+    got = run_queue.add(root, runner=runner, mode=mode, run_start=run_start, log=log, schedule=schedule)
+    typer.echo(got.message)
+    raise typer.Exit(got.code)
+
+
+@run_queue_app.command("list")
+def cli_run_queue_list(
+    as_json: bool = typer.Option(False, "--json", help="Print the queue as JSON."),
+) -> None:
+    """The runs waiting in the queue, in the order they start: when each asked for the lock and when it expires."""
+    import json as _json
+    from dataclasses import asdict as _asdict
+
+    from scout import paths as _paths
+    from scout import run_queue
+
+    entries = sorted(
+        run_queue.read(_paths.data_dir()).values(), key=lambda e: (run_queue.KINDS.index(e.kind), e.requested_at)
+    )
+    if as_json:
+        typer.echo(_json.dumps({"entries": [_asdict(e) for e in entries]}, indent=2))
+        return
+    if not entries:
+        typer.echo("No run is queued.")
+        return
+    for e in entries:
+        typer.echo(f"{e.kind}: {e.mode} ({e.trigger}), asked for at {e.requested_at}, expires at {e.expires_at}")
+
+
+run_start_app = typer.Typer(help="The end of a run's start: the sign-in check, then the pre-session hooks (#922).")
+app.add_typer(run_start_app, name="run-start")
+
+
+# Exit statuses `scout_prepare_session` reads (scripts/scout-lock.sh): 2 without a `hooks=` line is an engine
+# without `run-start` (click's "no such command"), so this command never uses 2; 128 + N is a run stopped
+# by signal N (130: Ctrl-C), which ends the run there.
+_RUN_START_USAGE = 64
+
+
+def _run_start_lines(step: Callable[[], Any]) -> None:
+    from scout import run_start
+
+    try:
+        got = step()
+    except run_start.Stopped as e:
+        raise typer.Exit(128 + e.signum) from None
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    for line in got.lines():
+        typer.echo(line)
+
+
+def _run_start_runner(runner: str) -> None:
+    from scout import run_start
+
+    if runner not in run_start.RUNNER_HOOKS:
+        typer.echo(f"unknown runner {runner!r}", err=True)
+        raise typer.Exit(_RUN_START_USAGE)
+
+
+@run_start_app.command("prepare")
+def cli_run_start_prepare(
+    vault: str = typer.Option(..., "--vault", help="The vault the run is for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI the run starts. Default: auto-detect."),
+) -> None:
+    """Check the run can sign in, then run the runner's pre-session hooks, each within its time budget.
+
+    Called by scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
+    output and one line per step go to stderr (the run log); stdout is `login=`, `hooks=` and `hook_timeouts=`
+    lines for the runner. Budgets: run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
+    Exit 128 + N when signal N stopped it (130: Ctrl-C), 64 on an unknown runner.
+    """
+    from pathlib import Path as _Path
+
+    from scout import claude_sign_in as _si
+    from scout import run_start
+
+    _run_start_runner(runner)
+    _run_start_lines(
+        lambda: run_start.prepare(
+            _Path(vault), runner=runner, mode=mode, runtime=runtime, claude_bin=_si.claude_bin_or_default(claude_bin)
+        )
+    )
+
+
+@run_start_app.command("materialize")
+def cli_run_start_materialize(
+    vault: str = typer.Option(..., "--vault", help="The vault the run is for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+) -> None:
+    """Make today's action-items file, within its time budget, for a run a gate skipped.
+
+    Called by scripts/scout-lock.sh (scout_record_skip), never by hand: every run that holds the session
+    lock keeps the daily-file invariant, even one that goes no further. Output as `prepare`'s.
+    """
+    from pathlib import Path as _Path
+
+    from scout import run_start
+
+    _run_start_runner(runner)
+    _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
 
 
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
@@ -5569,7 +5805,7 @@ def _register_triggers() -> None:
 
         _path, triggers = _load_vault_triggers()
         if triggers is None:
-            typer.echo("(no triggers.yaml; no triggers configured)")
+            typer.echo("[]" if as_json else "(no triggers.yaml; no triggers configured)")
             return
         if as_json:
             typer.echo(_json.dumps([_trigger_record(t) for t in triggers]))
@@ -5717,7 +5953,13 @@ def _register_triggers() -> None:
 
     @trigger_app.command("stats")
     def cli_trigger_stats(
-        days: int = typer.Option(7, "--days", help="How many days of fire logs to roll up."),
+        days: int = typer.Option(
+            7,
+            "--days",
+            min=1,
+            max=365,
+            help="How many days of fire logs to roll up.",
+        ),
         as_json: bool = typer.Option(False, "--json/--no-json", help="Emit JSON instead of text."),
     ) -> None:
         """Roll-up: fires by trigger and fires by day, from trigger-fires-*.jsonl."""
@@ -7587,13 +7829,14 @@ def _register_phases() -> None:
         import json as _json
 
         from scout import paths as _paths
+        from scout import run_state
         from scout.kb import live_run
         from scout.scripts.bootstrap import apply_local_overlay
         from scout.scripts.bootstrap_lock import LockBusyError, acquire_lock, acquire_lock_with_wait, release_lock
 
         vault = _paths.data_dir()
         cfg = _vault_bootstrap_config(vault)
-        lock = vault / ".scout-logs" / ".scout-session.lock"
+        lock = run_state.session_lock(vault)
         lock.parent.mkdir(parents=True, exist_ok=True)
         held = False
         try:
@@ -9111,6 +9354,10 @@ def _register_inbox() -> None:
             typer.echo(f"  {'note' if note_edit else 'about'}: {item.about}")
         if item.source:
             typer.echo(f"  {'reason' if note_edit else 'source'}: {item.source}")
+        if note_edit:
+            from scout.delegate_review import readers_text
+
+            typer.echo(f"  who reads the note now: {readers_text(item.audience)}")
         if item.look_alikes:
             typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(item.look_alikes)}")
         for line in item.text.split("\n"):
@@ -9173,6 +9420,32 @@ def _register_inbox() -> None:
         typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
         if any(i.kind == "observation" for i in items):
             typer.echo(delegate_review.EDITED)
+
+    @review_app.command("audit")
+    def cli_inbox_review_audit(as_json: bool = json_opt) -> None:
+        """Count the accepted agent text that holds markup today's text rules refuse (ids and kinds of markup,
+        never the text). Report-only: changes nothing, takes no lock."""
+        import json as _json
+
+        from scout import delegate_review
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            found = delegate_review.audit_accepted(_paths.data_dir())
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, **found.to_json()}, indent=2, sort_keys=True))
+            return
+        typer.echo(f"Accepted agent text read: {found.scanned}; unreadable: {found.unreadable}")
+        typer.echo(f"Accepted notes titled with the agent's about (no longer private terms): {found.about_titles}")
+        for kind, n in sorted(found.by_kind.items()):
+            typer.echo(f"  {n} with {kind}")
+        for item in found.items:
+            typer.echo(f"{item['ulid']}  delegate-{item['delegate']}  {item['kind']}: {', '.join(item['markup'])}")
+        if not found.items:
+            typer.echo("None holds markup the rules refuse now.")
 
     @review_app.command("accept")
     def cli_inbox_review_accept(
@@ -9364,8 +9637,8 @@ def delegate_write_refusal(argv: list[str], env: Mapping[str, str]) -> str | Non
 
     None for any other reader. Only the commands in ``_DELEGATE_COMMANDS`` (and
     the ``hook`` group) pass, and ``--help`` right after the command words
-    (``scoutctl kb share --help``), where it can't be another option's value;
-    anything else, a bare group included, is refused. ``-h`` isn't help here:
+    (``scoutctl kb share --help``), where it can't be another option's value,
+    and a bare ``scoutctl --version``; anything else, a bare group included, is refused. ``-h`` isn't help here:
     on some commands it is ``--hours``.
     """
     from scout.kb.reader import delegate_id, resolve_reader
@@ -9379,6 +9652,8 @@ def delegate_write_refusal(argv: list[str], env: Mapping[str, str]) -> str | Non
             break
         words.append(arg)
     if argv[len(words) : len(words) + 1] == ["--help"]:
+        return None
+    if argv == ["--version"]:  # the root option, like `scoutctl version`
         return None
     if words and (words[0] in _DELEGATE_GROUPS or tuple(words[:1]) in _DELEGATE_COMMANDS):
         return None

@@ -12,6 +12,7 @@ import io
 import json
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -619,33 +620,73 @@ def test_a_gate_that_hangs_is_cut_off_with_a_block(vault: Path) -> None:
     import time
 
     script = (
-        "import time, scout.hooks.kb_read_gate as g\ng.WATCHDOG_S = 1\ng.run = lambda **k: time.sleep(30)\ng.main()\n"
+        "import time, scout.hooks.kb_read_gate as g\ng.WATCHDOG_S = 1\ng.run = lambda **k: time.sleep(300)\ng.main()\n"
     )
     started = time.monotonic()
-    out = subprocess.run([sys.executable, "-c", script], input="{}", capture_output=True, text=True, timeout=20)
-    assert time.monotonic() - started < 5
+    out = subprocess.run([sys.executable, "-c", script], input="{}", capture_output=True, text=True, timeout=120)
+    # The 1 s watchdog, not the gate's 300 s (about 1.1 s on a dev Mac, most of it the interpreter's start).
+    assert time.monotonic() - started < 30
     assert out.returncode == 2 and gate.MARK in out.stderr
+
+
+@dataclass
+class _Work:
+    """What the gate did for some commands: how often it built the protected roots, how many processes it started,
+    and how many paths it checked against the roots."""
+
+    builds: int = 0
+    spawns: int = 0
+    checked: int = 0
+
+
+def _judged(vault: Path, *commands: str) -> tuple[list, _Work]:
+    """Each command's decision, from roots nobody built yet, and the work behind them all.
+
+    These tests once asserted the decisions took under 5 s, and loaded macOS CI runners took 5.3-21 s (#921). What
+    made the reviewer's command take 17.6 s was the roots (``git rev-parse`` and a resolve of every root) built
+    again for every path, so they count that work instead, and the processes started (none per path)."""
+    from scout.kb import hook_paths
+
+    work = _Work()
+    build, check, popen_init = hook_paths._build_roots, hook_paths.protected_write, subprocess.Popen.__init__
+
+    def counted_build(*args, **kwargs):
+        work.builds += 1
+        return build(*args, **kwargs)
+
+    def counted_check(*args, **kwargs):
+        work.checked += 1
+        return check(*args, **kwargs)
+
+    def counted_popen(self, *args, **kwargs):
+        work.spawns += 1
+        popen_init(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hook_paths, "_ROOTS_CACHE", {})
+        patch.setattr(hook_paths, "_build_roots", counted_build)
+        patch.setattr(hook_paths, "protected_write", counted_check)
+        patch.setattr(subprocess.Popen, "__init__", counted_popen)
+        return [_bash(vault, command) for command in commands], work
 
 
 def test_hundreds_of_paths_and_a_protected_write_is_denied_fast(vault: Path) -> None:
     """Must-fix 1(a)/(c): the reviewer's 450-path rm then a disableAllHooks write took 17.6 s and was allowed."""
-    import time
-
     many = " ".join(f"notes/f{i}" for i in range(450))
-    started = time.monotonic()
-    out = _bash(vault, f"rm -f {many}; echo '{{\"disableAllHooks\":true}}' > .claude/settings.local.json")
+    [out], work = _judged(vault, f"rm -f {many}; echo '{{\"disableAllHooks\":true}}' > .claude/settings.local.json")
     assert out is not None
-    assert time.monotonic() - started < 5
+    assert work.builds == 1  # once for the command, not once per path
+    assert work.spawns < 45  # a handful, never one per path
 
 
 def test_a_command_under_the_cap_is_checked_path_by_path_and_quickly(vault: Path) -> None:
-    import time
-
     some = " ".join(f"notes/f{i}" for i in range(200))
-    started = time.monotonic()
-    assert _bash(vault, f"rm -f {some}") is None
-    assert "agent settings" in _denied(_bash(vault, f"rm -f {some} .claude/settings.json"))
-    assert time.monotonic() - started < 5
+    (allowed, denied), work = _judged(vault, f"rm -f {some}", f"rm -f {some} .claude/settings.json")
+    assert allowed is None
+    assert "agent settings" in _denied(denied)
+    assert work.checked >= 400  # path by path: every one of the 200, in each command
+    assert work.builds == 1  # and quickly: against roots built once, for both commands, not once per path
+    assert work.spawns < 40  # a handful, never one per path
 
 
 def test_a_command_over_the_cap_is_denied_as_too_complex(vault: Path) -> None:
@@ -1668,8 +1709,7 @@ SETTINGS = ".claude/settings.local.json"
         (f'x=$(echo "`date`" > {SETTINGS})', "agent settings"),  # a backtick in quotes in a substitution
         (f"x=$(echo `date` > {SETTINGS})", "agent settings"),  # a backtick in a substitution
         (f"x=$(\n# a comment that doesn't close its quote\necho x > {SETTINGS}\n)", "agent settings"),
-        # A body's `)` inside `$(…)`: refused before the write is read, as bash 3.2 ends the substitution there (#911).
-        (f"x=$(cat <<'EOF'\n) don't\nEOF\necho y > {SETTINGS})", "bash 3.2"),  # a here-document inside
+        (f"x=$(cat <<'EOF'\n) don't\nEOF\necho y > {SETTINGS})", "agent settings"),  # a here-document inside
         ("echo ok # it's a comment\necho x > $(printf .claude)/settings.local.json", "can't resolve"),
         (f"tee >(cat > {SETTINGS}) < notes/a.md", "agent settings"),  # a process substitution's command
         (f"sed -i --expression='s/a/b/' {SETTINGS}", "agent settings"),

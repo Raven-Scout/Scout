@@ -105,17 +105,27 @@ The Sparkle signing and appcast steps live in [`scripts/sparkle-release.sh`](scr
 ```
 Scout/                 # main target source
   ActionItems/         # parser, writer, views for daily action-items markdown
+  Assets.xcassets/     # app icon + asset catalog
   Changes/             # Changes tab: change cards, needs-OK strip, engagement trend, consent
   ControlCenter/       # sessions dashboard, upcoming-runs strip, on-battery banner
+  Engine/              # managed engine install/upgrade, Claude Code sign-in, connectors
+  Health/              # Health page: cards, machinery status, run history
+  Help/                # Doctor, diagnostics export, help commands
   KnowledgeBase/       # KB browser: note view, backlinks, graph
   Lab/                 # Lab tab: research threads, read and written through `scoutctl lab`
   Models/              # shared types (Run, Slot, UpcomingRun, Schedule, …)
+  Onboarding/          # first-run setup + engine upgrade sheet
+  Profile/             # display profile model, codec, service
+  Resources/           # bundled fonts + connector/uv snapshots
   Schedules/           # master/detail editor for ~/Scout/.scout-state/schedule.yaml
   Services/            # file watcher, git, launchctl, plist I/O, ScheduleEditService
+  Sessions/            # session index, handoff, resume, formatting
   Shell/               # AppState, sidebar, main window, settings, menu bar
   Utilities/           # DesignSystem (DS namespace) + helpers
-ScoutTests/            # unit + integration tests (~900 @Test funcs / ~140 suites)
-docs/                  # design specs + implementation plans
+ScoutTests/            # unit + integration tests
+changelog.d/           # changelog fragments, assembled at release
+design/                # app icon source
+scripts/               # build, coverage + release scripts
 ```
 
 ## Development

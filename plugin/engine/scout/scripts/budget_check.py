@@ -16,7 +16,6 @@ unparseable rows are silently skipped (same as the bash original).
 
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -210,21 +209,17 @@ def load_config(config_path: Path) -> BudgetConfig:
 
 
 def iter_tracker_rows(tracker_path: Path) -> Iterable[dict]:
-    """Yield decoded JSON rows from the tracker; skip malformed lines silently."""
-    try:
-        with tracker_path.open("r", encoding="utf-8") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(row, dict):
-                    yield row
-    except OSError:
-        return
+    """The tracker's rows in the order they were written, ``usage-tracker.1.jsonl`` first; malformed lines
+    skipped silently.
+
+    Every row of both files, and the caller checks each row's time. The tracker is bounded
+    (``scout.log_retention``: at most about twice ``logs.max_mb``, within the read budget), so the whole of it is
+    cheap to read, and nothing a run or a clock jump appends can make a reader stop short: a reader that stopped
+    at the first old rows from the end would let backdated rows hide the window from the budget gate (#939 review).
+    """
+    from scout import jsonl_log
+
+    return jsonl_log.since(tracker_path, None)
 
 
 def _parse_ts(value: object) -> datetime | None:
@@ -336,6 +331,11 @@ def window_cost(tracker_path: Path, config: BudgetConfig, *, now: datetime | Non
     return window_cost_of_rows(rows)
 
 
+# How far back the tracker has to reach for :func:`decide` to see a usage limit whose named reset is still ahead: a
+# weekly limit lifts at most seven days after the row that named it. The doctor says when the kept rows are shorter
+# (``scout.log_retention``).
+LIMIT_LOOKBACK = timedelta(days=8)
+
 # A row without ``agent_runtime`` is Claude Code's: every row written before the key existed (run_cost.runtime_keys).
 DEFAULT_RUNTIME = "claude-code"
 
@@ -366,7 +366,9 @@ def decide(
     provider's quota or failure never pauses another's slots; the window's cost is everyone's. Without it, every
     row counts, as before.
     """
-    if not tracker_path.exists():
+    from scout import jsonl_log
+
+    if not tracker_path.exists() and not jsonl_log.rotated(tracker_path).exists():
         return BudgetDecision(EXIT_PROCEED, "no tracker — first run")
 
     now = now or datetime.now(UTC)

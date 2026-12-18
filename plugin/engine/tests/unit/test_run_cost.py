@@ -293,6 +293,43 @@ def test_a_second_failure_records_only_the_new_attempt(env):
     assert outcome.next_cap == 8.5
 
 
+def test_an_attempt_row_names_a_plain_model(env, monkeypatch):
+    vault, projects = env
+    _transcript(projects, vault, "a1", name=NAME, cost=8.4)
+    monkeypatch.setenv("SCOUT_MODEL", "claude-opus-5")
+    run_cost.record_attempt("research", name=NAME, started=STARTED, cap=20.0, exit_code=1, vault=vault, now=STARTED)
+    [row] = _tracker_rows(vault)
+    assert row["model"] == "claude-opus-5"
+
+
+def test_an_uncapped_run_retries_with_no_cap(env):
+    """``cap`` 0 is no cap: the retry follows while the window is under its skip threshold, and has none either."""
+    vault, projects = env
+    _transcript(projects, vault, "a1", name=NAME, cost=8.4)
+    outcome = run_cost.record_attempt(
+        "research", name=NAME, started=STARTED, cap=0.0, exit_code=1, vault=vault, now=STARTED
+    )
+    assert outcome.retry and outcome.next_cap is None
+    assert [r["session_id"] for r in _tracker_rows(vault)] == ["a1"]
+
+
+def test_an_unreadable_transcript_is_no_attempt(env, monkeypatch):
+    """A transcript whose stat fails (gone between the listing and the read) is skipped, not fatal."""
+    vault, projects = env
+    gone = _transcript(projects, vault, "a1", name=NAME, cost=8.4)
+    _transcript(projects, vault, "a2", name=NAME, cost=3.1)
+    real = Path.stat
+
+    def stat(self: Path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self == gone:
+            raise FileNotFoundError(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    cost = run_cost.measure(vault, NAME, started=STARTED)
+    assert [s.session_id for s in cost.sessions] == ["a2"]
+
+
 def test_an_attempt_that_spent_nothing_writes_no_row(env):
     vault, projects = env
     _transcript(projects, vault, "a1", name=NAME, cost=0.0)
@@ -512,3 +549,48 @@ def test_real_token_rows_trip_the_daily_ceiling(env, monkeypatch, tmp_path):
         limits.set_owner_limit(vault, "dummy", max_tokens_per_day="92000")
         r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)
         assert r is not None and r.code == "token_ceiling" and r.exit_code == rt_check.EXIT_BUDGET
+
+
+# ---- transcripts a run can't trust whole --------------------------------------------------------------
+
+
+def test_title_and_cost_skip_rows_they_cant_read(tmp_path: Path) -> None:
+    """A row cut off mid-write, a row that isn't an object, a figure that isn't a cost: skipped, not fatal."""
+    p = tmp_path / "t.jsonl"
+    rows = [
+        '{"type": "custom-title", "customTitle": "cut short',
+        '["custom-title"]',
+        json.dumps({"type": "custom-title", "customTitle": NAME}),
+        json.dumps({"type": "cost-state", "totalCostUSD": True}),
+        json.dumps({"type": "cost-state", "totalCostUSD": -1}),
+        json.dumps({"type": "cost-state", "totalCostUSD": 1.25}),
+        json.dumps({"type": "assistant", "note": "cost-state"}),  # names the row's type, isn't one
+    ]
+    p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert run_cost._title_and_cost(p) == (NAME, 1.25)
+
+
+def test_an_unreadable_transcript_has_no_title_cost_or_usage(tmp_path: Path) -> None:
+    assert run_cost._title_and_cost(tmp_path) == (None, None)  # a directory: open() fails
+    assert run_cost._usage_turns(tmp_path) == []
+
+
+def test_usage_rows_skip_what_they_cant_read_and_keep_rows_without_an_id_apart(tmp_path: Path) -> None:
+    p = tmp_path / "t.jsonl"
+    rows = [
+        '{"message": {"usage": ',
+        json.dumps({"usage": TOKENS}),  # no message
+        json.dumps({"message": {"usage": "none"}}),  # usage isn't an object
+        json.dumps({"message": {"usage": TOKENS}}),
+        json.dumps({"message": {"id": "", "usage": TOKENS_2}}),
+    ]
+    p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert [t["message"]["usage"] for t in run_cost._usage_turns(p)] == [TOKENS, TOKENS_2]
+
+
+def test_usage_cost_is_zero_without_usage_rows_and_priced_with_them(tmp_path: Path) -> None:
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps({"type": "user", "message": {"role": "user"}}) + "\n", encoding="utf-8")
+    assert run_cost._usage_cost(p) == 0.0
+    p.write_text(json.dumps({"message": {"id": "m", "model": "claude-opus-5", "usage": TOKENS}}) + "\n")
+    assert run_cost._usage_cost(p) == pytest.approx(_usage_cost(TOKENS))
