@@ -71,4 +71,4 @@ def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:
 
 
 def read_events(path: Path) -> list[ReplayEvent]:
-    return parse_events(path.read_text(encoding="utf-8").splitlines())
+    return parse_events(path.read_text(encoding="utf-8", errors="replace").splitlines())

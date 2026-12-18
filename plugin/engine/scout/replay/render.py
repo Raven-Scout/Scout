@@ -7,6 +7,7 @@ and the README asset can never disagree.
 from __future__ import annotations
 
 import html
+import re
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -71,14 +72,31 @@ def _short_note(note: str) -> str:
     return note.rsplit("/", 1)[-1]
 
 
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# C0/C1 control characters: invalid in XML, and terminal escapes when an events file is played.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
 def _date(day: str) -> str:
+    """``Fri 18 Dec``, the same on every machine (strftime would follow the locale)."""
     try:
-        return date.fromisoformat(day).strftime("%a %d %b")
+        d = date.fromisoformat(day)
     except ValueError:
         return day
+    return f"{_DAYS[d.weekday()]} {d.day:02d} {_MONTHS[d.month - 1]}"
 
 
 def layout(event: ReplayEvent) -> list[Span]:
+    """The event's line as styled spans. Text from the events file never carries control characters."""
+    try:
+        spans = _layout(event)
+    except (TypeError, ValueError, AttributeError):  # a hand-edited or damaged events file
+        spans = [(f" {_elapsed(event.t)}  ", "dim"), (event.kind, "dim")]
+    return [(_CONTROL.sub("", text.replace("\t", " ").replace("\n", " ")), style) for text, style in spans]
+
+
+def _layout(event: ReplayEvent) -> list[Span]:
     d = event.data
     at = (f" {_elapsed(event.t)}  ", "dim")
     if event.kind == "run":

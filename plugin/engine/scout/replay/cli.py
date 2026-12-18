@@ -18,6 +18,11 @@ app = typer.Typer(
     invoke_without_command=True,
 )
 
+SHARE_NOTICE = (
+    "This replay holds text from your vault: claim lines, note names, item titles and commit subjects. "
+    "Read it before you share it."
+)
+
 SECONDS = typer.Option(20.0, "--seconds", min=1.0, help="How long the playback takes.")
 SVG = typer.Option(None, "--svg", help="Write the replay as an animated SVG here instead of playing it.")
 
@@ -47,7 +52,7 @@ def _latest(data_dir: Path | None, run_id: str | None) -> list:
 
     try:
         return derive_latest_run(paths.data_dir(data_dir), run_id)
-    except LookupError as exc:
+    except (LookupError, OSError) as exc:
         typer.echo(f"scoutctl replay: {exc}", err=True)
         raise typer.Exit(1) from None
 
@@ -63,6 +68,8 @@ def replay(
     """Replay the vault's latest run that finished and made a commit."""
     if ctx.invoked_subcommand is None:
         _out(_latest(data_dir, run_id), seconds, svg)
+        if svg is not None:
+            typer.echo(SHARE_NOTICE, err=True)
 
 
 @app.command("record")
@@ -79,13 +86,15 @@ def record(
     if eval_result is not None:
         try:
             events = derive_eval_result(eval_result)
-        except LookupError as exc:
+        except (LookupError, OSError) as exc:
             typer.echo(f"scoutctl replay: {exc}", err=True)
             raise typer.Exit(1) from None
     else:
         events = _latest(data_dir, run_id)
     write_events(output, events)
     typer.echo(f"wrote {len(events)} events to {output}")
+    if eval_result is None:
+        typer.echo(SHARE_NOTICE, err=True)
 
 
 @app.command("play")
@@ -99,7 +108,7 @@ def play_file(
 
     try:
         events = read_events(file)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         typer.echo(f"scoutctl replay: {exc}", err=True)
         raise typer.Exit(1) from None
     _out(events, seconds, svg)

@@ -6,11 +6,10 @@
 {"connector": "calendar", "error": false, "kind": "read", "t": 29.4, "what": "list events"}
 {"connector": "gmail", "error": false, "kind": "read", "t": 29.7, "what": "search messages"}
 {"connector": "gmail", "error": false, "kind": "read", "t": 32.2, "what": "thr-sync-notes"}
-{"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 2, "t": 75.2, "tag": "cited", "text": "CSV exports now stream in chunks; the streaming PR merged 2026-12-17…"}
+{"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 1, "t": 75.2, "tag": "cited", "text": "CSV exports now stream in chunks; the streaming PR merged 2026-12-17…"}
 {"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 1, "t": 75.2, "tag": "cited", "text": "The nightly PDF job is retired"}
-{"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 1, "t": 75.2, "tag": "cited", "text": "The pilot opens to three workspaces on 2026-12-25; Priya picks them…"}
 {"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 1, "t": 75.2, "tag": "cited", "text": "Cap conflict: the sync notes say 200,000 rows, but Sam closed…"}
-{"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 2, "t": 75.2, "tag": "cited", "text": "Is the pilot cap 200,000 or 100,000 rows? The sync decided 200,000…"}
+{"kind": "claim", "note": "knowledge-base/projects/report-builder/report-builder", "sources": 1, "t": 75.2, "tag": "cited", "text": "Is the pilot cap 200,000 or 100,000 rows? The sync decided 200,000…"}
 {"kind": "queue", "t": 97.6, "tag": "contradicted", "text": "Pilot export row cap: 200,000 or 100,000?"}
 {"change": "new", "kind": "item", "priority": "🟡", "t": 114.2, "title": "Raise the export row cap before the pilot"}
 {"change": "new", "kind": "item", "priority": "🟢", "t": 114.2, "title": "Priya picks the three pilot workspaces"}
@@ -19,4 +18,4 @@
 {"change": "done", "kind": "item", "priority": "🟢", "t": 114.2, "title": "Nightly PDF job retirement"}
 {"files": 9, "insertions": 125, "kind": "commit", "sha": "e828d7e", "subject": "morning-consolidation [20:25]: report builder — streaming merged, cap decision, pilot Dec 25", "t": 118.0}
 {"connector": "slack", "error": false, "kind": "send", "t": 132.1, "what": "send message"}
-{"claims": {"1 source": 3, "2+ sources": 2}, "commits": 1, "connectors": 5, "duration_s": 142, "items": {"carried": 0, "done": 3, "moved": 0, "new": 2}, "kind": "end", "queue": 1, "reads": 7, "t": 142.4}
+{"claims": {"1 source": 4}, "commits": 1, "connectors": 5, "duration_s": 142, "items": {"carried": 0, "done": 3, "moved": 0, "new": 2}, "kind": "end", "queue": 1, "reads": 7, "t": 142.4}

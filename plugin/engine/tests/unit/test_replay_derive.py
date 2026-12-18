@@ -56,9 +56,11 @@ def _run_events(vault: Path, run_id: str, start: float, end: float) -> None:
 
 
 def _use(uid: str, name: str, inp: dict) -> str:
-    return json.dumps(
+    use = json.dumps(
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}}
     )
+    result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": uid, "content": "ok"}]}}
+    return use + "\n" + json.dumps(result)
 
 
 def _vault(tmp_path: Path, *, commit: bool = True) -> Path:
@@ -131,7 +133,7 @@ def test_reads_merge_repeats(tmp_path: Path) -> None:
     events = derive_eval_result(_eval_result(tmp_path))
     linear = [e for e in events if e.kind == "read" and e.data["what"] == "PROJ-1207"]
     assert len(linear) == 1 and linear[0].data["n"] == 2
-    assert events[-1].data["reads"] == 3
+    assert events[-1].data["reads"] == 4  # the pre-fetch, two Linear reads and one Slack read
 
 
 def test_send_is_not_a_read(tmp_path: Path) -> None:
@@ -165,16 +167,39 @@ def test_latest_run_finds_transcript_by_session(tmp_path: Path) -> None:
     )
     home = tmp_path / "home"
     folder = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(vault.resolve()))
-    entry = json.loads(_use("a", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}))
+    entry = json.loads(_use("a", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}).splitlines()[0])
     entry["timestamp"] = _iso(T0 + 30)
     _write(folder / "sess-1.jsonl", json.dumps(entry) + "\n")
     events = derive_latest_run(vault, home=home)
-    assert events[0].data["label"] == "vault"
+    assert events[0].data["label"] == "your vault"  # never the vault's folder name
     assert any(e.kind == "read" and e.t == 30.0 for e in events)
+
+
+def _transcript(folder: Path, name: str, *stamps: float) -> None:
+    rows = []
+    for i, ts in enumerate(stamps):
+        entry = json.loads(_use(f"u{i}", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}).splitlines()[0])
+        entry["timestamp"] = _iso(ts)
+        rows.append(json.dumps(entry))
+    _write(folder / f"{name}.jsonl", "\n".join(rows) + "\n")
+    os.utime(folder / f"{name}.jsonl", (T0 + 100, T0 + 100))
+
+
+def test_fallback_transcript_must_start_inside_the_run(tmp_path: Path) -> None:
+    """With no session id logged, an interactive session that began earlier is not the run's."""
+    vault = _vault(tmp_path)
+    home = tmp_path / "home"
+    folder = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(vault.resolve()))
+    _transcript(folder, "interactive", T0 - 900, T0 + 30)
+    events = derive_latest_run(vault, home=home)
+    assert not any(e.kind == "read" and e.data["what"] != "pre-fetch" for e in events)
+    _transcript(folder, "the-run", T0 + 20, T0 + 40)
+    events = derive_latest_run(vault, home=home)
+    assert [e.t for e in events if e.kind == "read" and e.data["what"] == "PROJ-1207"] == [20.0]
 
 
 def test_empty_run_has_run_and_end(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     events = derive_latest_run(vault, home=tmp_path / "home")
     assert events[0].kind == "run" and events[-1].kind == "end"
-    assert events[-1].data["reads"] == 0
+    assert events[-1].data["reads"] == 1  # only the logged pre-fetch step

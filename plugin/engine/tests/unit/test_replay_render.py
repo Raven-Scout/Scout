@@ -103,6 +103,17 @@ def test_svg_is_valid_xml_and_escaped() -> None:
     assert len(root.findall("{http://www.w3.org/2000/svg}text")) == len(EVENTS)
 
 
+def test_control_characters_never_reach_output() -> None:
+    hostile = ReplayEvent(1.0, "commit", {"sha": "abc\x1b[2J", "subject": "wipe\x00\x0bthe\x1b]0;x\x07screen"})
+    line = to_ansi(layout(hostile), color=False, width=200)
+    assert not any(ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in line)
+    ET.fromstring(to_svg([EVENTS[0], hostile, EVENTS[-1]]))  # still well-formed XML
+
+
+def test_damaged_event_renders_a_plain_line() -> None:
+    assert _text(ReplayEvent(3.0, "read", {"connector": "slack", "n": "many"})) == " +00:03  read"
+
+
 def test_svg_deterministic() -> None:
     assert to_svg(EVENTS) == to_svg(list(EVENTS))
 

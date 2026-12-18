@@ -18,12 +18,15 @@ from typing import Any
 
 from scout.replay import vault_diff
 from scout.replay.events import ReplayEvent
-from scout.replay.transcript import ToolUse, connector_of, parse_tool_uses, target_of, tool_label
+from scout.replay.transcript import ToolUse, action_of, connector_of, parse_tool_uses, target_of, tool_label
 
 EVAL_LABEL = "demo vault · invented data"
+VAULT_LABEL = "your vault"  # never the vault's folder name: a replay is made to be shared
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-_SEND = re.compile(r"(?:^|_)(?:send|post|reply|create|update|save|add|delete)(?:_|$)")
 _CONNECTORS = ("slack", "linear", "calendar", "github", "gmail", "granola", "drive", "notion", "jira")
+_PREFETCH = re.compile(r"^(" + "|".join(_CONNECTORS) + r")[_-]pre[_-]?fetch$")
+_TICKET = re.compile(r"^([A-Z][A-Z0-9]+)-\d+$")
+_SLACK_S = 5.0  # a tool call this far outside the run's window is not the run's
 
 
 def claim_class(tag: str, sources: int) -> str:
@@ -144,41 +147,46 @@ def derive(
 ) -> list[ReplayEvent]:
     start, end = window.start, window.end
     day = day or datetime.fromtimestamp(start).date().isoformat()
+    base = vault_diff.commit_before(vault, start)
+    if base is None:
+        raise LookupError("the vault has no commits")
+    # A call stamped outside the run belongs to another session sharing the transcript folder.
+    uses = [u for u in uses if u.ts is None or start - _SLACK_S <= u.ts <= end + _SLACK_S]
     times = _times(uses, window, calls)
     timed: list[tuple[float, int, ReplayEvent]] = []
 
     def add(ts: float, kind: str, data: dict[str, Any]) -> None:
         timed.append((ts, len(timed), ReplayEvent(round(min(max(ts, start), end) - start, 1), kind, data)))
 
-    for step, ts in window.steps:
-        connector = next((c for c in _CONNECTORS if c in step), None)
-        if connector:
-            add(ts, "read", {"connector": connector, "what": "pre-fetch", "error": False})
-
     reads: Counter[str] = Counter()
+    for step, ts in window.steps:
+        if prefetch := _PREFETCH.match(step):
+            add(ts, "read", {"connector": prefetch.group(1), "what": "pre-fetch", "error": False})
+            reads[prefetch.group(1)] += 1
+
+    trackers: set[str] = set()
     last: ReplayEvent | None = None
     for use, ts in zip(uses, times, strict=True):
         connector = connector_of(use)
-        if connector is None:
-            continue
-        tool = use.name.rsplit("__", 1)[-1]
-        kind = "send" if use.name.startswith("mcp__") and _SEND.search(tool) else "read"
-        what = tool_label(use.name) if kind == "send" else target_of(use)
+        kind = action_of(use) if connector else None
+        if connector is None or kind is None:
+            continue  # not a connector, or a tool whose name doesn't say whether it reads or sends
+        what = tool_label(use.name) if kind == "send" and use.name != "Bash" else target_of(use)
         data = {"connector": connector, "what": what, "error": use.is_error}
-        if kind == "read":
+        if kind == "read" and not use.is_error:
             reads[connector] += 1
+            trackers |= {m.group(1) for v in use.input.values() if isinstance(v, str) and (m := _TICKET.match(v))}
         if last is not None and last.kind == kind and {k: v for k, v in last.data.items() if k != "n"} == data:
             last.data["n"] = int(last.data.get("n", 1)) + 1
             continue
         add(ts, kind, data)
         last = timed[-1][2]
 
-    base = vault_diff.commit_before(vault, start)
     commits = [c for c in vault_diff.commits_between(vault, base) if c.ts <= end + 60]
     head = commits[-1].sha if commits else base
     fallback = commits[-1].ts if commits else end
 
-    claims = vault_diff.claims_added(vault, base, head)
+    claims = vault_diff.claims_added(vault, base, head, trackers=frozenset(trackers))
     for claim in claims:
         ts = _last_write(uses, times, claim.note + ".md") or fallback
         add(ts, "claim", {"tag": claim.tag, "text": claim.text, "note": claim.note, "sources": claim.sources})
@@ -186,7 +194,7 @@ def derive(
     for entry in queue:
         data = {"text": entry.text, **({"tag": entry.tag} if entry.tag else {})}
         add(_last_write(uses, times, "knowledge-base/review-queue.md") or fallback, "queue", data)
-    changes, carried = vault_diff.item_changes(vault, day, head)
+    changes, carried = vault_diff.item_changes(vault, day, base, head)
     items_at = _last_write(uses, times, f"action-items/action-items-{day}.md") or fallback
     for change in changes:
         add(items_at, "item", {"change": change.change, "priority": change.priority, "title": change.title})
@@ -224,15 +232,43 @@ def derive_eval_result(result_dir: Path) -> list[ReplayEvent]:
     if not windows:
         raise LookupError(f"no finished run in {result_dir}")
     stream = result_dir / "stream.jsonl"
-    uses = parse_tool_uses(stream.read_text(encoding="utf-8").splitlines()) if stream.is_file() else []
-    meta = (
-        json.loads((result_dir / "meta.json").read_text(encoding="utf-8"))
-        if (result_dir / "meta.json").is_file()
-        else {}
+    uses = (
+        parse_tool_uses(stream.read_text(encoding="utf-8", errors="replace").splitlines()) if stream.is_file() else []
     )
+    try:
+        meta = json.loads((result_dir / "meta.json").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        meta = {}
+    today = meta.get("today") if isinstance(meta, dict) else None
     return derive(
-        uses, vault, windows[-1], label=EVAL_LABEL, calls=_jsonl(result_dir / "calls.jsonl"), day=meta.get("today")
+        uses,
+        vault,
+        windows[-1],
+        label=EVAL_LABEL,
+        calls=_jsonl(result_dir / "calls.jsonl"),
+        day=today if isinstance(today, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", today) else None,
     )
+
+
+def _uses(path: Path) -> list[ToolUse]:
+    return parse_tool_uses(path.read_text(encoding="utf-8", errors="replace").splitlines())
+
+
+def _started_inside(folder: Path, window: RunWindow) -> list[ToolUse]:
+    """With no session id logged: the tool uses of the one transcript whose first call falls inside the run.
+
+    An interactive session in the same folder started earlier and never qualifies. Two candidates,
+    or none, give no tool calls at all: the replay then shows what git shows, and nothing it can't.
+    """
+    found = []
+    for path in folder.glob("*.jsonl"):
+        if not window.start - 60 <= path.stat().st_mtime <= window.end + 600:
+            continue
+        uses = _uses(path)
+        first = min((u.ts for u in uses if u.ts is not None), default=None)
+        if first is not None and window.start - _SLACK_S <= first <= window.end:
+            found.append(uses)
+    return found[0] if len(found) == 1 else []
 
 
 def _transcript_dir(vault: Path, home: Path) -> Path:
@@ -245,7 +281,7 @@ def derive_latest_run(vault: Path, run_id: str | None = None, *, home: Path | No
     windows = [w for w in run_windows(vault) if run_id is None or w.run_id == run_id]
     for window in reversed(windows):
         base = vault_diff.commit_before(vault, window.start)
-        if not any(c.ts <= window.end + 60 for c in vault_diff.commits_between(vault, base)):
+        if base is None or not any(c.ts <= window.end + 60 for c in vault_diff.commits_between(vault, base)):
             continue
         sessions = [
             str(r["session_id"])
@@ -254,12 +290,10 @@ def derive_latest_run(vault: Path, run_id: str | None = None, *, home: Path | No
             if r.get("run_id") == window.run_id and r.get("session_id")
         ]
         folder = _transcript_dir(vault, home)
-        transcript = folder / f"{sessions[0]}.jsonl" if sessions else None
-        if transcript is None or not transcript.is_file():
-            inside = [p for p in folder.glob("*.jsonl") if window.start - 60 <= p.stat().st_mtime <= window.end + 600]
-            transcript = max(inside, key=lambda p: p.stat().st_mtime) if inside else None
-        uses = (
-            parse_tool_uses(transcript.read_text(encoding="utf-8", errors="replace").splitlines()) if transcript else []
-        )
-        return derive(uses, vault, window, label=vault.name)
+        named = folder / f"{sessions[0]}.jsonl" if sessions else None
+        if named is not None and named.is_file():
+            uses = _uses(named)
+        else:
+            uses = _started_inside(folder, window)
+        return derive(uses, vault, window, label=VAULT_LABEL)
     raise LookupError("no finished run with a commit")

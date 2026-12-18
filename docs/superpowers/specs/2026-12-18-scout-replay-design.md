@@ -182,6 +182,17 @@ after a hold. No scripts, no external fonts (GitHub strips both). Deterministic 
 - **Eval vaults carry the fixture git identity**, so a run's commit lands (`GIT_CONFIG_GLOBAL=/dev/null` in the
   session had made every eval commit fail with "Author identity unknown").
 
+- **After the branch review:** reads are an allow-list of verbs (get, list, search, read …), so anything a
+  connector call changes (gh comments and merges, scheduling, labels, reactions) replays as `sent`, and a call
+  whose name says neither is left out. A Bash call's target is only a validated `repo#N` or fixed words
+  (`pr view`), never its arguments. Ticket keys count as sources only for a tracker the run read or linked
+  (so `UTF-8` and `SHA-256` don't), and a link counts only to a source note (a topic note is not
+  corroboration). Lines a range also removes are moves, not claims. Items compare with today's file as the
+  run found it, so a later run never replays an earlier run's items. `personal/` notes are never replayed,
+  the label is "your vault", control characters are stripped, and a transcript found without a session id
+  must start inside the run. Re-recorded from the same run under these rules, the demo shows four claims
+  citing one source each, plus the caught contradiction.
+
 ## Builder's latitude
 
 Module layout under `scout/replay/` (derive, events, pacing, render-terminal, render-svg, cli), exact colours and
