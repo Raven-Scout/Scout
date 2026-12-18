@@ -8,17 +8,22 @@ vault, so git runs for real. The vault's allowlist covers ``knowledge-base/**``,
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner, Result
 
 from scout import repo_sync as rs
+from scout.cli import app
+from scout.health import research_pull_findings
 from scout.kb import agent_git
-from scout.repo_research import FOLDER, SUBJECT, pull
+from scout.repo_research import FOLDER, SUBJECT, due, load, mark_started, pull, record
 
 from .privacy_vault_helpers import git, git_env
 from .test_repo_sync import PERSONAL, _bare_git, _commit, _commit_on_mirror, mirror_history_paths
@@ -221,3 +226,129 @@ def test_a_symlink_or_executable_stops_the_pull(pulling: SimpleNamespace, kind: 
     git(work, "push", "-q", "origin", "HEAD:main")
     result = pull(pulling.vault, pulling.host)
     assert result.stopped and result.pulled == [] and not os.path.lexists(pulling.vault / NAME("b"))
+
+
+# ----- the owner's switch, the tick and the doctor ---------------------------------------------
+
+T = datetime(2026, 12, 15, 9, 0, tzinfo=UTC)
+UNDO = "/knowledge-base/from-agents/agnes/** diff"
+
+
+def cli(ns: SimpleNamespace, *args: str, env: dict[str, str] | None = None) -> Result:
+    return CliRunner().invoke(app, list(args), env={"SCOUT_DATA_DIR": str(ns.vault), **(env or {})})
+
+
+@pytest.fixture
+def enabled(pulling: SimpleNamespace) -> SimpleNamespace:
+    assert cli(pulling, "repo", "pull-research", "--enable").exit_code == 0
+    record(pulling.vault, enabled_at=T)  # turned on at T
+    return pulling
+
+
+def _events(log_dir: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for f in log_dir.glob("schedule-events-*.jsonl") for x in f.read_text().splitlines()]
+
+
+def test_it_is_off_until_the_owner_turns_it_on(pulling: SimpleNamespace) -> None:
+    assert not due(pulling.vault)
+    assert cli(pulling, "repo", "pull-research", "--enable", env={"SCOUT_MODE": "research"}).exit_code != 0
+    assert cli(pulling, "repo", "pull-research", "--enable").exit_code == 0 and due(pulling.vault)
+
+
+def test_due_waits_fifteen_minutes_and_keeps_clear_of_a_slot(enabled: SimpleNamespace) -> None:
+    mark_started(enabled.vault, now=T)
+    assert not due(enabled.vault, now=T + timedelta(minutes=14)) and due(enabled.vault, now=T + timedelta(minutes=15))
+    later = T + timedelta(minutes=20)
+    assert not due(enabled.vault, now=later, slot_times=[later + timedelta(minutes=5)])
+
+
+def test_the_doctor_speaks_after_a_day_unreachable_and_at_once_when_stopped(enabled: SimpleNamespace) -> None:
+    record(enabled.vault, last_ok=T, last_error="unreachable")
+    assert research_pull_findings(enabled.vault, now=T + timedelta(hours=23)) == []
+    assert research_pull_findings(enabled.vault, now=T + timedelta(hours=25))[0].id == "research_pull.unreachable"
+    record(enabled.vault, stopped="foreign_commit", waiting=3)
+    finding = research_pull_findings(enabled.vault, now=T)[0]
+    assert finding.id == "research_pull.stopped" and "scoutctl repo sync" in finding.fix
+
+
+def test_enable_names_the_sync_only_step_and_never_widens_the_list(vault: Path, host: Any) -> None:
+    _linked(vault, host, "knowledge-base/projects/**")
+    ns = SimpleNamespace(vault=vault)
+    r = cli(ns, "repo", "pull-research", "--enable")
+    assert r.exit_code == 2 and "scoutctl repo sync-only --accept" in r.output and f"{FOLDER}**" in r.output
+    assert rs.load_state(vault).sync_only == ["knowledge-base/projects/**"] and not load(vault)["enabled"]
+
+
+def test_the_tick_pulls_as_the_owner_never_in_a_run_and_never_raises(
+    enabled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.scripts import schedule_tick as st
+
+    v, log_dir = enabled.vault, enabled.vault / ".scout-logs"
+    monkeypatch.setattr(st, "_load_or_default", lambda w: {})
+    started: list[Path] = []
+    now = datetime.now(UTC)
+    monkeypatch.setattr(st, "_run_busy", lambda *a: True)
+    st._pull_research(vault=v, log_dir=log_dir, now=now, spawn=lambda w, logs: started.append(w) or 1)
+    monkeypatch.setattr(st, "_run_busy", lambda *a: False)
+    monkeypatch.setenv("SCOUT_MODE", "morning-briefing")
+    st._pull_research(vault=v, log_dir=log_dir, now=now, spawn=lambda w, logs: started.append(w) or 1)
+    assert started == []  # a run in progress starts nothing
+    monkeypatch.delenv("SCOUT_MODE")
+    st._pull_research(vault=v, log_dir=log_dir, now=now, spawn=lambda w, logs: started.append(w) or 1)
+    assert started == [v] and not due(v, now=now)
+
+    seen: dict[str, Any] = {}
+
+    class FakePopen:
+        def __init__(self, argv: list[str], **kw: Any) -> None:
+            seen["argv"], seen["env"], seen["cwd"] = argv, kw["env"], kw["cwd"]
+            self.pid = 7
+
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    monkeypatch.setenv("SCOUT_READER", "autonomous")
+    monkeypatch.setattr(st.subprocess, "Popen", FakePopen)
+    assert st._spawn_research_pull(v, log_dir) == 7
+    assert "SCOUT_MODE" not in seen["env"] and "SCOUT_READER" not in seen["env"]
+    assert seen["env"]["SCOUT_DATA_DIR"] == str(v) and seen["cwd"] == str(Path.home())
+    assert list(seen["argv"])[-2:] == ["repo", "pull-research"]
+    monkeypatch.delenv("SCOUT_MODE")
+    monkeypatch.delenv("SCOUT_READER")
+
+    def broken(w: Path, logs: Path) -> int:
+        raise OSError("no such program")
+
+    record(v, last_started=None)
+    st._pull_research(vault=v, log_dir=log_dir, now=now, spawn=broken)
+    assert any(e["kind"] == "research_pull.spawn_failed" for e in _events(log_dir))
+
+
+def test_the_tick_hides_notes_in_history_with_pulling_off(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.scripts import schedule_tick as st
+
+    _commit(vault, NAME("a"), note(), "inbox: research note from Agnes")
+    (vault / ".git/info/attributes").unlink(missing_ok=True)
+    assert agent_git.in_history(vault) and not agent_git.is_hidden(vault) and not load(vault)["enabled"]
+    finding = research_pull_findings(vault)[0]
+    assert finding.id == "research_pull.git_not_hidden" and "scoutctl repo pull-research" in finding.fix
+    started: list[Path] = []
+    st._pull_research(vault=vault, log_dir=vault / ".scout-logs", now=datetime.now(UTC),
+                      spawn=lambda w, logs: started.append(w) or 1)  # fmt: skip
+    assert agent_git.is_hidden(vault) and started == [] and research_pull_findings(vault) == []
+
+
+def test_an_undone_attribute_reaches_last_error_and_the_doctor(
+    enabled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit_on_mirror(*enabled.mirror, {NAME("a"): note()}, SUBJECT)
+    attributes = enabled.vault / ".git/info/attributes"
+    attributes.write_text(f"{agent_git.PATTERN}\n{UNDO}\n", encoding="utf-8")
+    monkeypatch.setattr(rs, "AgnesHost", lambda url, token: enabled.host)
+    monkeypatch.setattr(rs, "load_token", lambda v: "t")
+    r = cli(enabled, "repo", "pull-research", "--json")
+    assert r.exit_code == 0, r.output
+    assert json.loads(r.output)["stopped"] == "git_not_hidden" and not (enabled.vault / NAME("a")).exists()
+    state = load(enabled.vault)
+    assert state["last_error"].startswith("attributes_undone: ") and "remove the line in" in state["last_error"]
+    finding = next(f for f in research_pull_findings(enabled.vault) if f.id == "research_pull.stopped")
+    assert "remove the line in" in finding.fix and "scoutctl repo sync" in finding.fix

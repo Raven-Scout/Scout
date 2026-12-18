@@ -1994,7 +1994,6 @@ def kb_shares(
     args = _kb_args("shares", dict(locals()))
 
     def body(who: str, root: Path) -> object:
-
         from scout.kb import share_stops
         from scout.kb.privacy import FULL_READERS
         from scout.kb.read import Output
@@ -8309,6 +8308,77 @@ def _register_repo() -> None:
         except RepoSyncError as e:
             _fail(e, as_json)
         _done(result, as_json)
+
+    @repo_app.command("pull-research")
+    def cli_repo_pull_research(
+        enable: bool = typer.Option(False, "--enable", help="Turn it on: the schedule tick then pulls between runs."),
+        disable: bool = typer.Option(False, "--disable", help="Turn it off."),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Bring home the research notes an Agnes agent saved, and nothing else. It never pushes.
+
+        Off until you turn it on with --enable, which needs the link and
+        knowledge-base/from-agents/agnes/** in privacy.sync_only (it names the
+        scoutctl repo sync-only step; it never widens the list itself). Once on,
+        the schedule tick runs this every 15 minutes, between runs. It stops at
+        the first commit in Agnes that isn't a research note, and at a git that
+        would print the notes to a run; scoutctl health then says what to do.
+        Notes arrive unaccepted, so runs can't read them until you accept them.
+        """
+        import json as _json
+        import os as _os
+
+        from scout import paths as _paths
+        from scout import repo_research as rr
+        from scout.repo_sync import AgnesHost, RepoSyncError, headless_gate, load_state, load_token
+
+        vault = _paths.data_dir()
+        try:
+            if enable and disable:
+                raise RepoSyncError("bad_flags", "refused: --enable and --disable together")
+            if enable or disable:
+                (rr.enable if enable else rr.disable)(vault)
+                on = rr.load(vault)["enabled"] is True
+                if as_json:
+                    typer.echo(_json.dumps({"ok": True, "enabled": on}, indent=2, sort_keys=True))
+                else:
+                    typer.echo(
+                        "Research pulls from Agnes are on: the schedule tick brings new notes home every 15 minutes "
+                        "between runs, unaccepted."
+                        if on
+                        else "Research pulls from Agnes are off."
+                    )
+                return
+            headless_gate(_os.environ, "Pulling research from Agnes")
+            if rr.load(vault)["enabled"] is not True:
+                hid = rr.keep_hidden(vault, cached=False)
+                if as_json:
+                    typer.echo(_json.dumps({"ok": True, "enabled": False, "hid": hid}, indent=2, sort_keys=True))
+                    return
+                if hid:
+                    typer.echo("git now hides agents' notes in this vault (.git/info/attributes)")
+                typer.echo(f"Research pulls from Agnes are off; turn them on with: {rr.TURN_ON}")
+                return
+            link = load_state(vault)
+            if link is None:
+                raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+            result = rr.run(vault, AgnesHost(link.agnes_url, load_token(vault)))
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        except OSError as e:
+            _fail(RepoSyncError("pull_failed", f"the research pull failed: {e}"), as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, "enabled": True, **result.to_json()}, indent=2, sort_keys=True))
+            return
+        for note in result.notes:
+            typer.echo(note)
+        typer.echo(f"brought home {count(len(result.pulled), 'research commit')} from Agnes")
+        if result.stopped:
+            state = rr.load(vault)
+            typer.echo(f"stopped: {rr.stopped_summary(result.stopped, result.waiting)}")
+            typer.echo(rr.stopped_fix(result.stopped, state["last_error"]))
+        elif result.skipped:
+            typer.echo(f"waited ({result.skipped}): the next tick tries again")
 
     @repo_app.command("preview")
     def cli_repo_preview(

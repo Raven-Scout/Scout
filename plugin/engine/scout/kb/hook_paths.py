@@ -75,9 +75,10 @@ Protected (each with the form name a deny and the audit row use):
   could plant a link there, or one at a missing ``Scout`` folder, could aim that write anywhere the owner can write,
   and one that could edit its ``index.json`` could swap the weights an approved revision is recorded with. Reading it
   stays allowed (an experiment's own sandbox allows back only the revisions it names);
-- ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/`` and
+- ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/``,
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
-  temporary files, its lock and each pull's throwaway repository).
+  temporary files, its lock and each pull's throwaway repository) and ``.scout-state/research-pull.json`` (whether
+  research from Agnes comes home on the tick, and how the last pull went).
 
 :func:`protected_specs` is the list as built (before resolving and case-folding), for the OS write sandbox
 (Phase 1c); :func:`protected_roots` is it normalised for matching.
@@ -826,6 +827,8 @@ def protected_specs(
         add(vault / ".scout-state" / "delegate-mirrors.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / "delegate-scan", DELEGATE_STATE, tree=True)
         add(vault / ".scout-state" / "delegate-inbox", DELEGATE_STATE, tree=True)
+        # Whether research from Agnes comes home on the tick (scout.repo_research): the owner's switch.
+        add(vault / ".scout-state" / "research-pull.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / TELEGRAM_INBOUND_DIRNAME, TELEGRAM_INBOUND, tree=True)
         add(vault.joinpath(*AGENT_TEXT_DIR), AGENT_TEXT, tree=True)
         add(vault.joinpath(*AGENT_NOTES_DIR), AGENT_NOTES, tree=True)
@@ -2278,6 +2281,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     "delegate-mirrors.json",
     "delegate-scan",
     "delegate-inbox",
+    "research-pull.json",
     "LaunchAgents",
     *AGENT_DIRS,
     *SHELL_STARTUP,

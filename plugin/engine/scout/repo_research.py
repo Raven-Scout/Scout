@@ -15,11 +15,19 @@ home without the owner and without a full ``scoutctl repo sync``:
 
 A note arrives unaccepted (no ``accepted_at``, no ``promoted_from``), so a scheduled run can't read it until the
 owner accepts it.
+
+**The owner's switch.** Pulling is off until the owner turns it on (:func:`enable`, ``scoutctl repo pull-research
+--enable``); the schedule tick then starts a pull when :func:`due` says so, as the owner, between runs. How the last
+one went is in :data:`STATE_REL` (:func:`run`), which ``scoutctl health`` and the doctor read. Whether pulling is on
+or off, the tick has git hide the folder once the vault's history holds a note (:func:`keep_hidden`).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
+import hashlib
+import json
 import os
 import re
 from collections.abc import Mapping
@@ -32,7 +40,8 @@ import yaml
 from scout import delegate_apply as da
 from scout import delegate_inbox_sync as dis
 from scout import repo_sync as rs
-from scout.kb import agent_git
+from scout import safe_write
+from scout.kb import agent_git, git_read
 from scout.kb.privacy import (
     classifier_block,
     decode_head,
@@ -41,6 +50,7 @@ from scout.kb.privacy import (
     load_policy,
     note_facts,
 )
+from scout.plural import count
 from scout.repo_sync import Host, RepoSyncError
 
 FOLDER = "knowledge-base/from-agents/agnes/"
@@ -59,6 +69,8 @@ class PullResult:
     stopped: str | None = None  # why the pull stopped short of the mirror's tip: what a full sync must settle
     waiting: int = 0  # mirror commits not brought home
     skipped: str | None = None  # why it waited for the next tick: busy | lease_held | lease_unavailable
+    refusal: str | None = None  # "code: message" of the refusal behind git_not_hidden: it names the owner's fix
+    notes: list[str] = field(default_factory=list)  # the lease's, such as a stale lease it released
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -115,12 +127,15 @@ def _unaccepted_note(rel: str, data: bytes) -> bool:
     return facts.state == "ok" and holds_unaccepted(rel, facts)
 
 
-def _hidden(vault: Path) -> bool:
+def _hidden(vault: Path) -> RepoSyncError | None:
+    """None when git prints no note's text; else the refusal, whose message names the owner's fix."""
     try:
         agent_git.ensure_hidden(vault)
-    except RepoSyncError:
-        return False
-    return agent_git.is_hidden(vault)
+    except RepoSyncError as e:
+        return e
+    if agent_git.is_hidden(vault):
+        return None
+    return RepoSyncError("attributes_undone", "refused: git would print agents' notes to a scheduled run")
 
 
 def pull(
@@ -139,8 +154,10 @@ def pull(
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     result = PullResult()
-    if not _hidden(vault):
+    refusal = _hidden(vault)
+    if refusal is not None:
         result.stopped = "git_not_hidden"
+        result.refusal = f"{refusal.code}: {refusal.message}"
         return result
     status = host.status()
     if not status.exists:
@@ -176,7 +193,7 @@ def pull(
 
     holding = (lease or (lambda v: dis.agnes_lease(v, LEASE_WHAT, host=host)))(vault)
     try:
-        holding.__enter__()
+        result.notes = list(holding.__enter__().notes)
     except RepoSyncError as e:
         result.skipped = "lease_held" if e.code == repo_lease.HELD_CODE else "lease_unavailable"
         return result
@@ -200,3 +217,242 @@ def pull(
     finally:
         holding.__exit__(None, None, None)
     return result
+
+
+# ----- the owner's switch and the tick ---------------------------------------------------------
+
+STATE_NAME = "research-pull.json"
+STATE_REL = f".scout-state/{STATE_NAME}"  # the owner's: hook_paths keeps a run from writing it
+HISTORY_CACHE_REL = ".scout-cache/research-history.json"
+_STATE: dict[str, Any] = {
+    "enabled": False,
+    "enabled_at": None,
+    "last_started": None,  # when the tick last started a pull
+    "last_ok": None,  # when a pull last reached Agnes
+    "stopped": None,  # the last pull's stop reason (PullResult.stopped)
+    "waiting": 0,
+    "stopped_at": None,  # since when it stops for that reason
+    "last_error": None,  # what failed: an error's code, or a refusal's code and the owner's fix
+    "notes": [],  # the lease's, from the last pull
+}
+TURN_ON = "scoutctl repo pull-research --enable"
+
+
+def state_path(vault: Path) -> Path:
+    return vault / ".scout-state" / STATE_NAME
+
+
+def load(vault: Path) -> dict[str, Any]:
+    """Every field of ``.scout-state/research-pull.json``; off (the defaults) when there is none or it can't be
+    read."""
+    try:
+        with safe_write.open_read(state_path(vault)) as f:
+            data = json.loads(f.read())
+    except (OSError, ValueError):
+        return dict(_STATE)
+    if not isinstance(data, dict):
+        return dict(_STATE)
+    return {key: data.get(key, default) for key, default in _STATE.items()}
+
+
+def record(vault: Path, **fields: Any) -> dict[str, Any]:
+    """Set these fields (a datetime as ISO text) and write the state, read again first so a ``--disable`` meanwhile
+    stays."""
+    unknown = set(fields) - set(_STATE)
+    if unknown:
+        raise ValueError(f"not a research-pull field: {', '.join(sorted(unknown))}")
+    state = load(vault)
+    state.update({key: value.isoformat() if isinstance(value, dt.datetime) else value for key, value in fields.items()})
+    path = state_path(vault)
+    path.parent.mkdir(exist_ok=True)
+    safe_write.atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o600)
+    return state
+
+
+def _when(value: object) -> dt.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        when = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=dt.UTC)
+
+
+def due(
+    vault: Path,
+    *,
+    now: dt.datetime | None = None,
+    slot_times: list[dt.datetime] | None = None,
+) -> bool:
+    """Whether the tick should start a pull: the owner turned it on, none started in
+    :data:`~scout.delegate_inbox_sync.SYNC_INTERVAL`, and no slot's time is within
+    :data:`~scout.delegate_inbox_sync.SLOT_GUARD` ahead (``slot_times``: the slots' targets, in the tick's zone)."""
+    state = load(vault)
+    if state["enabled"] is not True:
+        return False
+    now = now or dt.datetime.now(dt.UTC)
+    if any(now <= target <= now + dis.SLOT_GUARD for target in slot_times or []):
+        return False
+    started = _when(state["last_started"])
+    return started is None or not dt.timedelta(0) <= now - started < dis.SYNC_INTERVAL
+
+
+def mark_started(vault: Path, *, now: dt.datetime | None = None) -> None:
+    record(vault, last_started=now or dt.datetime.now(dt.UTC))
+
+
+def _sync_only_step(vault: Path, pinned: list[str] | None) -> str | None:
+    """The ``scoutctl repo sync-only`` step that puts :data:`FOLDER` on the allowlist; None when it is on it."""
+    policy = load_policy(vault)
+
+    def leaves_out(pin: list[str] | None, policies: list[Any]) -> bool:
+        return rs.LocalOnlyRules.build(policies, [], pinned=pin).outside_sync_only(_PROBE)
+
+    if not leaves_out(pinned, [policy]):
+        return None
+    entry = f'"{FOLDER}**"'
+    if policy.sync_only is not None and not leaves_out(None, [policy]):
+        return "Run: scoutctl repo sync-only --accept"
+    if policy.sync_only is None:
+        return (
+            "Copy the pinned list (scoutctl repo sync-only shows it) into privacy.sync_only in scout-config.yaml, "
+            f"add {entry}, then run: scoutctl repo sync-only --accept"
+        )
+    return f"Add {entry} to privacy.sync_only in scout-config.yaml, then run: scoutctl repo sync-only --accept"
+
+
+def enable(vault: Path, *, env: Mapping[str, str] | None = None) -> None:
+    """Turn pulling on, for the owner at the keyboard. Refused when the vault isn't linked or the folder can't
+    come home; the allowlist is never widened here, the refusal names the step that does it."""
+    rs.headless_gate(os.environ if env is None else env, "Turning on research pulls from Agnes")
+    vault = vault.resolve()
+    link = rs.load_state(vault)
+    if link is None:
+        raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+    step = _sync_only_step(vault, link.sync_only)
+    if step is not None:
+        raise RepoSyncError(
+            "folder_not_synced",
+            f"refused: privacy.sync_only leaves out {FOLDER}, so research can't come home. {step}",
+        )
+    if rs.LocalOnlyRules.build([load_policy(vault)], [], pinned=link.sync_only).refused(_PROBE):
+        raise RepoSyncError(
+            "folder_not_synced",
+            f"refused: a Local-Only Path in scout-config.yaml covers {FOLDER}, so research can't come home; "
+            "take it off privacy.local_only_add first",
+        )
+    record(
+        vault,
+        enabled=True,
+        enabled_at=dt.datetime.now(dt.UTC),
+        stopped=None,
+        stopped_at=None,
+        last_error=None,
+        notes=[],
+    )
+
+
+def disable(vault: Path, *, env: Mapping[str, str] | None = None) -> None:
+    rs.headless_gate(os.environ if env is None else env, "Turning off research pulls from Agnes")
+    record(vault.resolve(), enabled=False)
+
+
+def history_holds_notes(vault: Path) -> bool:
+    """:func:`agent_git.in_history`, with a "no" kept in :data:`HISTORY_CACHE_REL` until a ref moves: a vault whose
+    history holds no note costs one ``git show-ref`` here, not a walk of its history. A wrong "no" there only leaves
+    the line unwritten, which the read gate meets by refusing a run's whole-patch git output. A vault outside a git
+    repository has no history: no git is started."""
+    if git_read.find_repo(vault.resolve(), None, None) is None:
+        return False
+    try:
+        refs = rs.git(vault, "show-ref", "--head", check=False)
+    except OSError:
+        return agent_git.in_history(vault)
+    key = hashlib.sha256(refs.stdout.encode()).hexdigest() if refs.returncode == 0 else None
+    cache = vault / HISTORY_CACHE_REL
+    if key is not None:
+        try:
+            with safe_write.open_read(cache) as f:
+                if json.loads(f.read()).get("refs") == key:
+                    return False
+        except (OSError, ValueError, AttributeError):
+            pass
+    if agent_git.in_history(vault):
+        return True
+    if key is not None:
+        try:
+            cache.parent.mkdir(exist_ok=True)
+            safe_write.atomic_write_text(cache, json.dumps({"refs": key}) + "\n")
+        except OSError:
+            pass
+    return False
+
+
+def keep_hidden(vault: Path, *, cached: bool = True) -> bool:
+    """Have git hide the folder when the vault's history holds a note, pulling on or off, so a fresh clone gets the
+    line without waiting for a pull. True when it wrote it. Raises :class:`RepoSyncError` when
+    :func:`agent_git.ensure_hidden` refuses: its message names the owner's fix."""
+    if agent_git.is_hidden(vault):
+        return False
+    if not (history_holds_notes(vault) if cached else agent_git.in_history(vault)):
+        return False
+    agent_git.ensure_hidden(vault)
+    return True
+
+
+def run(vault: Path, host: Host, *, env: Mapping[str, str] | None = None) -> PullResult:
+    """:func:`pull`, with what it found recorded for ``scoutctl health`` and the doctor (:func:`record`).
+
+    A raised error is recorded by its code (``last_error``) and raised again. A pull that stopped keeps its reason
+    and since when (``stopped_at``), and a refusal to hide git keeps its message, which names the owner's fix."""
+    env = os.environ if env is None else env
+    rs.headless_gate(env, "Pulling research from Agnes")
+    try:
+        result = pull(vault, host, env=env)
+    except (RepoSyncError, OSError) as e:
+        record(
+            vault,
+            last_error=e.code if isinstance(e, RepoSyncError) else type(e).__name__,
+        )
+        raise
+    now = dt.datetime.now(dt.UTC)
+    before = load(vault)
+    fields: dict[str, Any] = {
+        "stopped": result.stopped,
+        "waiting": result.waiting,
+        "last_error": result.refusal,
+        "notes": result.notes,
+    }
+    if result.stopped is None:
+        fields["stopped_at"] = None
+    elif before["stopped"] != result.stopped or before["stopped_at"] is None:
+        fields["stopped_at"] = now
+    if result.stopped != "git_not_hidden":
+        fields["last_ok"] = now
+    record(vault, **fields)
+    return result
+
+
+def stopped_summary(stopped: str, waiting: int) -> str:
+    """Why a pull stopped, in words; it names no note."""
+    if stopped == "git_not_hidden":
+        return "git in this vault would print an agent's note to a scheduled run, so nothing was fetched"
+    wait = f"{count(waiting, 'commit')} in Agnes {'waits' if waiting == 1 else 'wait'} for a full sync"
+    if stopped == "folder_not_synced":
+        return f"{FOLDER} isn't synced (privacy.sync_only or a Local-Only Path); {wait}"
+    return f"at a commit that isn't a research note, or that only a full sync can settle ({stopped}); {wait}"
+
+
+def stopped_fix(stopped: str, last_error: str | None) -> str:
+    """What the owner does about it: the refusal's own fix when git can't hide the notes, else a full sync."""
+    if stopped == "git_not_hidden":
+        why = (last_error or "").partition(": ")[2].removeprefix("refused: ").removesuffix(", then sync")
+        first = f"{why[:1].upper()}{why[1:]}" if why else "See why with: scoutctl repo pull-research"
+        return f"{first}. After that, scoutctl repo sync or the next tick's pull brings the notes home"
+    if stopped == "folder_not_synced":
+        return (
+            f'Add "{FOLDER}**" to privacy.sync_only in scout-config.yaml and run scoutctl repo sync-only --accept '
+            "(or take the folder off the Local-Only Paths), then scoutctl repo sync"
+        )
+    return "Run scoutctl repo sync: it brings home what Agnes has, and research pulls go on after it"
