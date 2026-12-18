@@ -1,1 +1,0 @@
-- `scoutctl lab experiment run`: a run the runner kills (for its process, bytes, free-disk or memory cap, its timeout, or a supervisor's stop) now always reports a non-zero exit: `-9`, the SIGKILL the runner sent. Before, a script whose children died first could exit 0 in the kill's race, so the killed run read as a success.

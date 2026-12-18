@@ -1116,3 +1116,70 @@ def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path, mo
         out, _ = reader.communicate(timeout=120)
     assert out == ""
     assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
+
+
+# In a run, HOME is the account's home, so the profile denies the note index there. Here the account's home is the
+# scratch HOME (the test process's override, conftest._owner_store_follows_home), but a sandboxed process ignores that
+# override (hook_paths.account_home): the child is pointed at the scratch HOME the same way, so it checks the folder
+# the profile denies, as a real run does, and never the real home's.
+_AS_THE_RUN = (
+    "import os, sys; from pathlib import Path; from scout.kb import hook_paths; "
+    "hook_paths.account_home = lambda: Path(os.environ['HOME']); "
+)
+
+
+def _in_the_run(world: World, code: str, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    env = {**world.env, "SCOUT_DATA_DIR": str(world.vault), "SCOUT_MODE": "morning-briefing"}
+    env["SCOUT_READER"] = "autonomous"
+    return subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", _AS_THE_RUN + code, *args],
+        cwd=world.vault,
+        env=env,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@pytest.mark.parametrize("index", ["made", "missing"])
+def test_kb_read_gate_checks_a_runs_edits_with_the_note_index_denied(world: World, index: str) -> None:
+    """v0.18.36: the profile denies every read in the note index's folder, metadata included, and building the
+    protected roots asked whether that folder is a directory (``Path.is_dir``, which raises on EPERM). Inside a run,
+    kb-read-gate refused every Edit, Write and most Bash calls ("could not check this call (PermissionError)")."""
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    folder = world.home / ".local" / "state" / "scout" / hook_paths.NOTE_INDEX_NAME
+    if index == "made":
+        folder.mkdir(parents=True, mode=0o700)
+    assert sbx.decide(world.rules, str(folder / "x.sqlite"), "read") == "deny"
+    code = (
+        "import io, json; from scout.hooks import kb_read_gate as g; "
+        "print(json.dumps(g.run(stdin=io.StringIO(sys.argv[1]))))"
+    )
+    note = str(world.vault / "notes" / "seed.md")
+    for tool, tool_input in (
+        ("Edit", {"file_path": note, "old_string": "seed", "new_string": "sown"}),
+        ("Write", {"file_path": str(world.vault / "notes" / "new.md"), "content": "new\n"}),
+        ("Bash", {"command": "printf x >> notes/seed.md"}),
+    ):
+        body = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(world.vault), "session_id": "s1"})
+        done = _in_the_run(world, code, body)
+        assert done.returncode == 0 and done.stdout.strip() == "null", (tool, done.stdout, done.stderr)
+    assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
+    # The run still can't look into the folder.
+    assert world.sh(f'ls "{folder}"').returncode != 0
+
+
+def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(world: World) -> None:
+    """The same is_dir failed ``scoutctl kb edit`` in a run: "internal error: PermissionError: … scout-note-index"
+    (exit 70)."""
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    (world.home / ".local" / "state" / "scout" / hook_paths.NOTE_INDEX_NAME).mkdir(parents=True, mode=0o700)
+    rel = "knowledge-base/projects/alpha/alpha.md"
+    (world.vault / rel).parent.mkdir(parents=True)
+    (world.vault / rel).write_text("# Alpha\n\n- budget is TBD\n")
+    ops = json.dumps([{"op": "replace", "old": "budget is TBD", "new": "budget is 40k"}])
+    code = "from scout.cli import main; sys.argv = ['scoutctl', 'kb', 'edit', sys.argv[1], '--ops', '-']; main()"
+    done = _in_the_run(world, code, rel, stdin=ops)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert "budget is 40k" in (world.vault / rel).read_text()
