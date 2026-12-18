@@ -122,13 +122,14 @@ from scout.kb.privacy import (
     load_policy,
     normalize_rel,
     note_facts,
+    path_is_local_only,
     read_head,
     reads_any,
     under_from_agents,
     visible_to,
 )
 from scout.kb.read_log import brokered, log_event
-from scout.kb.reader import delegate_id
+from scout.kb.reader import delegate_id, is_non_anthropic
 from scout.kb.search_prefilter import may_match, required_literals
 from scout.plural import count
 
@@ -618,22 +619,31 @@ class IndexStore:
             self.dirty = False
 
 
-def visible_files(vault: Path, reader: str, globs: Sequence[str] = ()) -> list[tuple[str, Label]]:
+def _exclude_local_only(env: Mapping[str, str] | None = None) -> bool:
+    return is_non_anthropic(env)
+
+
+def visible_files(
+    vault: Path, reader: str, globs: Sequence[str] = (), *, env: Mapping[str, str] | None = None
+) -> list[tuple[str, Label]]:
     """The files ``reader`` may see, sorted, each with its label. Nothing is touched for others.
 
     ``globs`` (vault-relative, ``*`` within a segment, ``**`` across) keep a file
     when any of them matches. Plumbing (``local_only.always`` minus
     ``sync_allow``) is left out unless a glob names it explicitly (ruling R13).
+    Non-Anthropic runs (``env`` / ``SCOUT_AGENT_RUNTIME``) never see ``local_only`` paths.
     """
     if not reads_any(reader):
         return []
     root = vault.resolve()
     policy = load_policy(root)
+    exclude_lo = _exclude_local_only(env)
     labels = all_labels(root, policy, globs)
     return [
         (rel, label)
         for rel, label in sorted(labels.items())
-        if visible_to(label, reader, policy) and (not globs or any(glob_match(g, rel) for g in globs))
+        if visible_to(label, reader, policy, exclude_local_only=exclude_lo)
+        and (not globs or any(glob_match(g, rel) for g in globs))
     ]
 
 
@@ -867,6 +877,7 @@ def search_within(
     *,
     deadline: float | None = None,
     first: Callable[[str], Any] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> SearchRun:
     """:func:`search`, stopping when ``deadline`` (a :func:`time.monotonic` value) passes.
 
@@ -875,7 +886,7 @@ def search_within(
     most. The matches still come back sorted by path. Listing and labelling the files is
     not cut short: a file is only searched once its label is known.
     """
-    files = visible_files(vault, reader, globs)
+    files = visible_files(vault, reader, globs, env=env)
     if not files:
         return SearchRun([], 0, 0)
     root = vault.resolve()
@@ -899,6 +910,8 @@ def search(
     globs: Sequence[str] = (),
     fixed: bool = False,
     ignore_case: bool = False,
+    *,
+    env: Mapping[str, str] | None = None,
 ) -> list[Match]:
     """Lines matching ``pattern`` in the files ``reader`` may see, each with its file's label.
 
@@ -906,7 +919,7 @@ def search(
     with an error and no matches. Binary files (a NUL byte) give no matches,
     with ``rg`` or without. Bad UTF-8 is replaced, never fatal.
     """
-    return search_within(vault, reader, pattern, globs, fixed, ignore_case).matches
+    return search_within(vault, reader, pattern, globs, fixed, ignore_case, env=env).matches
 
 
 # ----- read -------------------------------------------------------------------------
@@ -942,7 +955,7 @@ def read_no_follow(root: Path, rel: str) -> bytes:
         os.close(f)
 
 
-def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
+def read_file(vault: Path, reader: str, path: str, *, env: Mapping[str, str] | None = None) -> tuple[Label, bytes]:
     """``(label, bytes)`` of one vault file.
 
     ``Denied`` for a reader that sees nothing (before anything is touched, so a
@@ -950,10 +963,13 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
     outside the vault, under ``.git/``, or that isn't a file. A delegate gets
     ``Denied`` for a path under ``.git/``, a missing or unreadable file and a
     hidden one alike, so a denial never tells it which (#550 §4.1).
+    Non-Anthropic runs (Phase 2D) get ``Denied`` for ``local_only`` paths and
+    unreadable files (kernel sandbox read-deny counts as withheld).
     """
     if not reads_any(reader):
         raise Denied(reader)
     full = reader in FULL_READERS
+    exclude_lo = _exclude_local_only(env)
     root = vault.resolve()
     try:
         rel = normalize_rel(root, path)
@@ -963,6 +979,9 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
         if not full:
             raise Denied(reader)
         raise UsageError(f"not a vault file: {rel}")
+    policy = load_policy(root)
+    if exclude_lo and path_is_local_only(rel, policy):
+        raise Denied(reader)
     target = root / rel
     if not target.is_file():
         if not full:
@@ -971,13 +990,12 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
     try:
         data = read_no_follow(root, rel)
     except OSError as e:
-        if not full:
+        if not full or exclude_lo:
             raise Denied(reader) from e
         raise UsageError(f"can't read {rel}: {e.strerror or e}") from e
     text = decode_head(data) if target.suffix.lower() == ".md" else None
-    policy = load_policy(root)
     label = classify(rel, text, policy)
-    if not visible_to(label, reader, policy):
+    if not visible_to(label, reader, policy, exclude_local_only=exclude_lo):
         raise Denied(reader)
     return label, data
 
@@ -995,7 +1013,14 @@ def graph_vault(repo: Path, kb_root: str | None) -> Path:
         return repo
 
 
-def load_graph(vault: Path, reader: str, kb_root: str | None = None, schema: str | None = None) -> KnowledgeGraph:
+def load_graph(
+    vault: Path,
+    reader: str,
+    kb_root: str | None = None,
+    schema: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> KnowledgeGraph:
     """The labelled graph of ``kb_root`` (default ``<vault>/knowledge-base``).
 
     The schema defaults to the vault's ``knowledge-base/ontology/schema.yaml``,
@@ -1014,21 +1039,26 @@ def load_graph(vault: Path, reader: str, kb_root: str | None = None, schema: str
     store = None
     snapshot = None
     listing = None
+    exclude_lo = _exclude_local_only(env)
     root = vault.resolve()
     if reads_any(reader):
         policy = load_policy(root)
-        # The owner's graph comes from the note index while no input of it changed (#940).
-        cached, snapshot, listing = note_index.load_graph_snapshot(root, reader, vault, str(kb), schema, policy)
-        if cached is not None:
-            return cached
+        if not exclude_lo:
+            # The owner's graph comes from the note index while no input of it changed (#940).
+            cached, snapshot, listing = note_index.load_graph_snapshot(root, reader, vault, str(kb), schema, policy)
+            if cached is not None:
+                return cached
         store = IndexStore(root, policy)
     try:
-        graph = KnowledgeGraph(schema, str(kb), reader=reader, vault=vault, store=store, listing=listing).load()
+        graph = KnowledgeGraph(
+            schema, str(kb), reader=reader, vault=vault, store=store, listing=listing, exclude_local_only=exclude_lo
+        ).load()
     except ValueError as e:  # kb_root outside the vault
         raise KBError(f"KB root {kb} is not inside the vault {vault}") from e
     if store is not None:
         store.flush()
-    note_index.save_graph_snapshot(root, snapshot, graph)
+    if not exclude_lo:
+        note_index.save_graph_snapshot(root, snapshot, graph)
     return graph
 
 
@@ -1136,11 +1166,13 @@ def _files_bounded(rows: Sequence[tuple[str, Label]], max_files: int) -> tuple[l
     return shown, notice
 
 
-def cmd_files(vault: Path, reader: str, globs: Sequence[str], max_files: int = FILES_MAX) -> Output:
+def cmd_files(
+    vault: Path, reader: str, globs: Sequence[str], max_files: int = FILES_MAX, *, env: Mapping[str, str] | None = None
+) -> Output:
     """The files ``reader`` may see under ``globs``, labelled: at most ``max_files`` of them (0 = all, #926)."""
     if max_files < 0:
         raise UsageError("--max-files takes 0 (no limit) or more")
-    rows, notice = _files_bounded(visible_files(vault, reader, globs), max_files)
+    rows, notice = _files_bounded(visible_files(vault, reader, globs, env=env), max_files)
     return Output(
         data=[{"path": rel, "label": label.to_json()} for rel, label in rows],
         lines=[f"{_mark(label)}{rel}" for rel, label in rows] + notice,
@@ -1268,12 +1300,14 @@ def cmd_search(
     max_per_file: int = SEARCH_MAX_PER_FILE,
     max_line: int = SEARCH_MAX_LINE,
     order: str = "rank",
+    *,
+    env: Mapping[str, str] | None = None,
 ) -> Output:
     if min(max_matches, max_per_file, max_line) < 0:
         raise UsageError("--max-matches, --max-per-file and --max-line take 0 (no limit) or more")
     if order not in SEARCH_ORDERS:
         raise UsageError(f"--order takes {' or '.join(SEARCH_ORDERS)}, not {order!r}")
-    hits = search(vault, reader, pattern, globs, fixed=fixed, ignore_case=ignore_case)
+    hits = search(vault, reader, pattern, globs, fixed=fixed, ignore_case=ignore_case, env=env)
     shown = _bounded(hits, max_matches, max_per_file, _file_ranks(vault, hits, order))
     try:  # only to centre a cut line on its match: rg's syntax is wider than Python's
         regex = re.compile(re.escape(pattern) if fixed else pattern, re.IGNORECASE if ignore_case else 0)
@@ -1331,11 +1365,13 @@ def _select_lines(content: str, spec: str) -> tuple[str, int, int, int]:
     return "".join(chosen), first, last, total
 
 
-def cmd_read(vault: Path, reader: str, path: str, lines: str | None = None) -> Output:
+def cmd_read(
+    vault: Path, reader: str, path: str, lines: str | None = None, *, env: Mapping[str, str] | None = None
+) -> Output:
     if lines is not None:
         parse_lines(lines)  # a bad range is a usage error before any file is touched
     try:
-        label, data = read_file(vault, reader, path)
+        label, data = read_file(vault, reader, path, env=env)
     except Denied:
         denial = {"denied": True, "reason": f"not visible to {reader}"}
         return Output(data=denial, lines=[json.dumps(denial)], denied=1, code=3)
@@ -1365,7 +1401,9 @@ def _stat_row(label: Label, data: bytes) -> dict[str, Any]:
     }
 
 
-def cmd_stat(vault: Path, reader: str, paths: Sequence[str], globs: Sequence[str]) -> Output:
+def cmd_stat(
+    vault: Path, reader: str, paths: Sequence[str], globs: Sequence[str], *, env: Mapping[str, str] | None = None
+) -> Output:
     """Size of each named file and each visible file a glob matches: bytes, lines, words, label.
 
     In place of ``wc``, ``ls -l`` and ``stat`` on notes. A file the reader may not see gets a
@@ -1379,10 +1417,10 @@ def cmd_stat(vault: Path, reader: str, paths: Sequence[str], globs: Sequence[str
     seen: set[str] = set()
     named: list[str] = list(paths)
     if globs:
-        named += [rel for rel, _ in visible_files(vault, reader, globs)]
+        named += [rel for rel, _ in visible_files(vault, reader, globs, env=env)]
     for path in named:
         try:
-            label, data = read_file(vault, reader, path)
+            label, data = read_file(vault, reader, path, env=env)
         except Denied:
             denied += 1
             rows.append({"path": path, "denied": True, "reason": f"not visible to {reader}"})
@@ -1404,7 +1442,9 @@ def cmd_stat(vault: Path, reader: str, paths: Sequence[str], globs: Sequence[str
     return Output(data=rows, lines=lines, labels=_labels_json(labels), denied=denied, code=3 if denied else 0)
 
 
-def resolve(vault: Path, reader: str, graph: KnowledgeGraph, name: str) -> list[dict[str, Any]]:
+def resolve(
+    vault: Path, reader: str, graph: KnowledgeGraph, name: str, *, env: Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
     """Canonical files for a name, alias or slug among the visible notes.
 
     Exact (case-insensitive) matches on an entity's ``name``, ``aliases`` or file
@@ -1427,7 +1467,7 @@ def resolve(vault: Path, reader: str, graph: KnowledgeGraph, name: str) -> list[
             if value.strip().lower() == key and rel not in rows:
                 rows[rel] = {"path": rel, "name": ename, "match_strength": "exact", "matched_field": fname}
                 rows[rel]["label"] = label
-    for rel, flabel in visible_files(vault, reader, ("knowledge-base/**/*.md",)):
+    for rel, flabel in visible_files(vault, reader, ("knowledge-base/**/*.md",), env=env):
         if Path(rel).stem.lower() == key and rel not in rows:
             rows[rel] = {"path": rel, "name": None, "match_strength": "exact", "matched_field": "slug"}
             rows[rel]["label"] = flabel.to_json()

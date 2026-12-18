@@ -1675,6 +1675,7 @@ def kb_classify(
     def body(who: str, root: Path) -> object:
         from scout.kb.privacy import FULL_READERS, label_file, load_policy, normalize_rel, reads_any, visible_to
         from scout.kb.read import Output, UsageError
+        from scout.kb.reader import is_non_anthropic
 
         if not reads_any(who):
             return Output(
@@ -1682,6 +1683,7 @@ def kb_classify(
                 lines=[f"{p}: denied" for p in paths],
                 denied=len(paths),
             )
+        exclude_lo = is_non_anthropic()
         policy = load_policy(root)
         data: list[dict[str, object]] = []
         lines: list[str] = []
@@ -1693,7 +1695,9 @@ def kb_classify(
                 raise UsageError(str(e)) from e
             label = label_file(root, rel, policy)
             hidden_kind = ".git" in rel.split("/") or not (root / rel).is_file()
-            if not visible_to(label, who, policy) or (who not in FULL_READERS and hidden_kind):
+            if not visible_to(label, who, policy, exclude_local_only=exclude_lo) or (
+                who not in FULL_READERS and hidden_kind
+            ):
                 # a delegate: a hidden file, a missing one and anything under .git/ get the same denial
                 data.append({"path": p, "denied": True})
                 lines.append(f"{p}: denied")
@@ -5936,6 +5940,9 @@ def _register_privacy() -> None:
         _owner_only("consent to")
         vault = _paths.data_dir()
         try:
+            summary = consent.terms_summary(provider)
+            if summary:
+                typer.echo(summary)
             at = consent.consent(vault, provider)
             overlay = consent.overlay_providers(vault)
         except ValueError as e:

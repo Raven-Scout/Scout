@@ -824,4 +824,4 @@ def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest
 
     consent.consent(vault, "google")
     refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
-    assert refusal is not None and refusal.code == "local_only_unenforced"  # lifted by 2D
+    assert refusal is None

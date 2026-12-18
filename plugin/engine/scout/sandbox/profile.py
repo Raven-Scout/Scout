@@ -180,6 +180,7 @@ SPAWN_WRITE_TREES: tuple[str, ...] = ("/private/var/at", "/usr/lib/cron")
 LOOPBACK_SSH = "localhost:22"
 
 SELF_TEST_TIMEOUT_S = 10.0
+MAX_LOCAL_ONLY_RULES = 256
 
 
 class ProfileError(Exception):
@@ -367,6 +368,103 @@ def _owned(extra: SandboxPaths, env: Mapping[str, str]) -> list[str]:
     return [form for tree in extra.protected for form in _forms(str(tree), env)]
 
 
+def local_only_read_rules(vault: Path | None, env: Mapping[str, str], runtime_id: str | None) -> list[Rule]:
+    """``file-read-data`` denies for local-only vault paths in non-Anthropic runs (Phase 2D.4, findings §7.4.6).
+
+    Returns ``[]`` for Anthropic runtimes (or when *vault* or *runtime_id* is None) so Claude Code's profile is
+    byte-identical. Unknown runtime ids fail closed as non-Anthropic. Raises :class:`ProfileError` if more than
+    :data:`MAX_LOCAL_ONLY_RULES` logical rules would be emitted (never silently drops rules).
+    """
+    if vault is None or runtime_id is None:
+        return []
+    from scout.agent_runtimes.registry import ANTHROPIC_RUNTIMES
+
+    if runtime_id in ANTHROPIC_RUNTIMES:
+        return []
+    from scout.kb import privacy
+
+    policy = privacy.load_policy(vault)
+    covered_folders: list[str] = []
+    out: list[Rule] = []
+    logical = 0
+
+    def record(rule_count_bump: int = 1) -> None:
+        nonlocal logical
+        logical += rule_count_bump
+        if logical > MAX_LOCAL_ONLY_RULES:
+            raise ProfileError(
+                f"too many local-only sandbox rules ({logical} > {MAX_LOCAL_ONLY_RULES}): "
+                "use folder globs in local_only_add instead of listing individual files"
+            )
+
+    def covered(rel_path: str) -> bool:
+        return any(rel_path == f or rel_path.startswith(f + "/") for f in covered_folders)
+
+    # 1. Folder-level globs (`<prefix>/**` with no wildcards in <prefix>) become subpath denies.
+    for raw_glob in (*policy.local_only, *policy.local_only_always):
+        norm = raw_glob.lstrip("/")
+        if norm.endswith("/**"):
+            prefix = norm[:-3].rstrip("/")
+            if prefix and not any(ch in prefix for ch in "*?[") and prefix not in covered_folders:
+                covered_folders.append(prefix)
+                record()
+                for form in _forms(str(vault / prefix), env):
+                    out.append(Rule("deny", "file-read-data", "subpath", form))
+
+    # Carve sync_allow literals back out of local_only_always folders (`schedule.yaml`, `privacy-policy.json`, ...).
+    for sa in policy.sync_allow:
+        sa_rel = sa.lstrip("/")
+        if sa_rel and not any(ch in sa_rel for ch in "*?[") and not privacy.path_is_local_only(sa_rel, policy):
+            if covered(sa_rel):
+                kind = "subpath" if os.path.isdir(vault / sa_rel) else "literal"
+                for form in _forms(str(vault / sa_rel), env):
+                    out.append(Rule("allow", "file-read-data", kind, form))
+
+    # 2. Explicit non-wildcard paths and root `<prefix>*` patterns (e.g. `.env*`) not covered by a folder subpath.
+    for raw_glob in (*policy.local_only, *policy.local_only_always):
+        norm = raw_glob.lstrip("/")
+        if not norm or norm.endswith("/**"):
+            continue
+        if not any(ch in norm for ch in "*?["):
+            if not covered(norm) and privacy.path_is_local_only(norm, policy):
+                record()
+                kind = "subpath" if os.path.isdir(vault / norm) else "literal"
+                for form in _forms(str(vault / norm), env):
+                    out.append(Rule("deny", "file-read-data", kind, form))
+            continue
+        if "/" not in norm and norm.endswith("*"):
+            stem = norm[:-1]
+            if not any(ch in stem for ch in "*?["):
+                record()
+                for form in _forms(str(vault), env):
+                    out.append(Rule("deny", "file-read-data", "regex", f"^{_rx_escape(form)}/{_rx_escape(stem)}[^/]*$"))
+
+    # 3. Any remaining matching local-only files on disk (e.g. wildcard note patterns or `notes/*.secret.md`).
+    resolved_vault = os.path.realpath(vault)
+    if os.path.isdir(resolved_vault):
+        seen_paths: set[str] = set()
+        for folder, dirs, files in os.walk(resolved_vault):
+            rel_dir = os.path.relpath(folder, resolved_vault)
+            norm_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+            if norm_dir and (norm_dir == ".git" or covered(norm_dir)):
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs if d != ".git" and not covered(f"{norm_dir}/{d}" if norm_dir else d)]
+            for name in sorted(files):
+                rel_file = f"{norm_dir}/{name}" if norm_dir else name
+                if rel_file in seen_paths or covered(rel_file):
+                    continue
+                if privacy.path_is_local_only(rel_file, policy):
+                    # Root `.env*` regex already covers root files starting with `.env`.
+                    if "/" not in rel_file and rel_file.startswith(".env"):
+                        continue
+                    seen_paths.add(rel_file)
+                    record()
+                    for form in _forms(os.path.join(vault, rel_file), env):
+                        out.append(Rule("deny", "file-read-data", "literal", form))
+    return out
+
+
 def build_rules(
     vault: Path | None,
     env: Mapping[str, str] | None = None,
@@ -459,7 +557,7 @@ def build_rules(
         for form in _forms(str(tree), env):
             protected.append(Rule("deny", "file-write*", "subpath", form))
     # A per-run-home runtime's read rules go before the secrets', so a run home's own ~/.scout-secrets stays denied.
-    rules += protected + run_home_read_rules(runtime_id, env) + secrets
+    rules += protected + run_home_read_rules(runtime_id, env) + secrets + local_only_read_rules(vault, env, runtime_id)
     # 2. the carve-outs
     allows: list[Rule] = []
     for kind, path in [*carve_outs(vault, env), *(("subpath", str(p)) for p in extra.writable)]:

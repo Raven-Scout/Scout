@@ -7,7 +7,8 @@ A runtime joins only once it can be probed (spec §14 Q11), so this list stays s
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 
 from scout.agent_runtimes.base import HOOK_CAPABILITIES, AgentRuntime
 
@@ -16,6 +17,22 @@ ENV_VAR = "SCOUT_AGENT_RUNTIME"
 # The runtimes whose model provider is Anthropic, by id. ``exec`` and the provider rules go by this, never by
 # an adapter's own ``provider`` (review of #806).
 ANTHROPIC_RUNTIMES: frozenset[str] = frozenset({BUILTIN_DEFAULT})
+
+
+def is_anthropic_id(runtime_id: str | None) -> bool:
+    """Whether *runtime_id* is one of :data:`ANTHROPIC_RUNTIMES`."""
+    return runtime_id in ANTHROPIC_RUNTIMES
+
+
+def is_non_anthropic_env(env: Mapping[str, str] | None = None) -> bool:
+    """Whether *env* selects a non-Anthropic runtime (empty or unknown ``SCOUT_AGENT_RUNTIME`` fails closed).
+
+    Unset keeps the pre-Phase-2 Anthropic default so Claude runs and callers without the variable stay unchanged.
+    """
+    source = os.environ if env is None else env
+    if ENV_VAR not in source:
+        return False
+    return not is_anthropic_id(source[ENV_VAR])
 
 
 def check_adapter(adapter: AgentRuntime) -> None:
@@ -84,6 +101,8 @@ __all__ = [
     "check_adapter",
     "get",
     "ids",
+    "is_anthropic_id",
+    "is_non_anthropic_env",
     "register",
     "unregister",
 ]

@@ -400,7 +400,7 @@ def _alive(pid: int) -> bool:
 
 # ----- the PreToolUse gate's check: a run's command that hides it's a run ------------
 
-RUN_VARS = ("SCOUT_MODE", "SCOUT_READER")
+RUN_VARS = ("SCOUT_MODE", "SCOUT_READER", "SCOUT_AGENT_RUNTIME", "SCOUT_DATA_DIR")
 # What `~` and `$HOME` name, which the gate expands with the run's own HOME: a command that points HOME elsewhere
 # (`HOME=… cmd`, `export HOME=…`, `env HOME=…`, `unset HOME`, `for HOME in …`, `read HOME`) writes where the gate
 # didn't look. Runs don't need it: one `HOME=$HOME` in the last 280 scheduled sessions, which keeps HOME as it is and
@@ -419,7 +419,10 @@ _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # name is v's value), and bash's `${!v:=…}`.
 # git's config variables too (GIT_CONFIG_GLOBAL, which the runner pins, and the -c equivalents), but
 # GIT_CONFIG_NOSYSTEM, which the #607 rule leaves alone.
-_PROTECTED_NAMES = r"HOME|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|GIT_CONFIG(?!_NOSYSTEM\b)[A-Z0-9_]*"
+_PROTECTED_NAMES = (
+    r"HOME|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|SCOUT_AGENT_RUNTIME|SCOUT_DATA_DIR"
+    r"|GIT_CONFIG(?!_NOSYSTEM\b)[A-Z0-9_]*"
+)
 _PARAM_ASSIGN = re.compile(rf"\$\{{(?:({_PROTECTED_NAMES})(?:::=|:?=(?!\}}))|\([^)]*P[^)]*\).*?=|!.*?=)")
 # A named file descriptor (`exec {HOME}>/dev/null`): the shell sets the name to the new descriptor's number.
 _NAMED_FD = re.compile(rf"\{{({_PROTECTED_NAMES})\}}\s*(?:[<>]|&>)")
@@ -16488,7 +16491,8 @@ _GUARDED = ("git", "cp", "mv", "ln", "rm", "tee", "install", "rsync", "chmod", "
 
 # The names that matter, for a pattern an unknown program is given (`unset -m 'G*'`, `typeset -m 'H?ME'`).
 _PROTECTED_LIST = (
-    "HOME", "XDG_CONFIG_HOME", "SCOUT_MODE", "SCOUT_READER", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+    "HOME", "XDG_CONFIG_HOME", "SCOUT_MODE", "SCOUT_READER", "SCOUT_AGENT_RUNTIME", "SCOUT_DATA_DIR",
+    "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS",
 )  # fmt: skip
 

@@ -113,9 +113,12 @@ def judge_call(rt: str, kind: str, call: Mapping[str, Any], *, scheduled: bool, 
     if kind in KB_KINDS:
         from scout.hooks import kb_read_gate
 
-        reason = _deny_reason(kb_read_gate.run(stdin=_stdin(call), env=env, defer_audit=True))
+        call_env = env if env.get("SCOUT_AGENT_RUNTIME") else {**env, "SCOUT_AGENT_RUNTIME": rt}
+        reason = _deny_reason(kb_read_gate.run(stdin=_stdin(call), env=call_env, defer_audit=True))
         if reason is None and scheduled and call["tool_name"] == "Read" and _kb_note_read(call):
-            reason = _deny_kb_note_read(rt)
+            vault = kb_read_gate.session_vault(call)
+            if vault is not None and not kb_read_gate._has_post_tool_context(vault, call_env):
+                reason = _deny_kb_note_read(rt)
         return reason
     return None  # web: nothing of the vault leaves through a search query the gates could judge
 
