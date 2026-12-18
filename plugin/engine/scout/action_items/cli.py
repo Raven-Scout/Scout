@@ -364,16 +364,23 @@ def cli_set_actual(
 def cli_list(
     path: Path | None = typer.Argument(None),
     include_done: bool = typer.Option(False, "--include-done"),
-    priority: str | None = typer.Option(None, "--priority"),
+    priority: str | None = typer.Option(
+        None, "--priority", help="Only items of this priority: high, medium, low, or its emoji (🔴 🟡 🟢)."
+    ),
     section: str | None = typer.Option(None, "--section"),
     json_out: bool = typer.Option(False, "--json"),
     with_plan: bool = typer.Option(False, "--with-plan", help="With --json: add each item's estimate/block/actual."),
 ) -> None:
     from scout import paths
-    from scout.action_items.list import format_items, list_items
+    from scout.action_items.list import PRIORITY_ALIASES, format_items, list_items
 
     if with_plan and not json_out:
         raise typer.BadParameter("--with-plan needs --json", param_hint="--with-plan")
+    if priority is not None and priority not in PRIORITY_ALIASES:
+        raise typer.BadParameter(
+            f"unknown priority {priority!r}; expected one of {', '.join(PRIORITY_ALIASES)}",
+            param_hint="--priority",
+        )
     if path is not None and not path.exists():
         raise ActionItemError(f"list: file not found: {path}")
     target = path or paths.action_items_daily_path()
