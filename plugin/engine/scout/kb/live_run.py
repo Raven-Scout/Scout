@@ -53,6 +53,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -3301,6 +3302,153 @@ _PLAIN_PRINTER = re.compile(
 )
 
 
+# What :func:`zsh_ended_tests` reads: in commands (a test's `[[` and `]]` are bare words there, and a `case` pattern's
+# `)` closes nothing), in an unquoted `${…}`, in a `"…"` string, and in a `${…}` inside one.
+_STRINGS = r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'"
+_IN_COMMANDS = re.compile(
+    rf"{_STRINGS}|\"|\$\{{|\$?\(|[)`]|(?<![^\s;&|(])#[^\n]*"
+    r"|(?<![^\s;&|()])\]\](?=[\s;&|)}>]|<(?!\d*-\d*>)|$)|(?<![^\s;&|(){}<>`])(?:\[\[(?=[\s(])|esac(?![^\s;&|()`])"
+    r"|case\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"';&|])+\s+in(?=\s))",
+    re.S,
+)
+_IN_BRACES = re.compile(rf"{_STRINGS}|\"|\$\{{|\$\(|[`}}]", re.S)
+_IN_QUOTES = re.compile(r"\\.|\"|\$\{|\$\(|`", re.S)
+_IN_QUOTED_BRACES = re.compile(r"\\.|\"|\$\{|\$\(|[`}]", re.S)
+_READ_IN = {"${": _IN_BRACES, '"': _IN_QUOTES, '"${': _IN_QUOTED_BRACES}
+_TEST_OPENS = re.compile(r"\[\[[\s(]")
+_REDIRECT_AT = re.compile(rf"{REDIRECT_FD}?(?:{REDIRECT_OPS})")
+# The redirects a test takes after its `]]` (`[[ -n x ]] 2>/dev/null cmd`: zsh gives them to the test), up to one
+# whose target this can't read. A process substitution is read when its commands are plain words (`2> >(cat)`).
+_PLAIN_BRACED = r"\$\{[^{}\"'\\`]*\}"
+_TEST_REDIRECTS = re.compile(
+    rf"(?:[ \t]*{_REDIRECT_AT.pattern}[ \t]*(?:{_STRINGS}|{_PLAIN_BRACED}|[<>]\((?![^()]*case)[\w\s./|>&-]*\)"
+    rf"|\"(?:\\.|{_PLAIN_BRACED}|\$(?![({{])|[^\"$\\`])*\"|\$(?![({{'\"])|[^\s;&|()<>`\"'\\$])+)*[ \t]*",
+    re.S,
+)
+_CONTINUED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # a line's end that a backslash takes out
+
+
+def zsh_ended_tests(command: str) -> tuple[str, bool]:
+    """``command`` with a separator after each ``[[ … ]]`` test that a command follows with none, and whether a
+    test's end is in doubt. zsh runs ``if [[ -n x ]] cat f``, ``while [[ … ]] { cmd }`` and ``elif [[ … ]] then cmd``
+    (bash the last too), where a reader that splits at separators takes the segment's one command for ``[[``.
+
+    Quotes are read as the shell nests them (``"$(echo "it's")"``), and each here-document's body on its own. A quoted
+    ``"]]"``, one glued to its word (``[[:alpha:]]``, ``${x}]]``, a pattern's ``(a)]]`` but not a group's ``(-n x)]]``)
+    and one no test is open for (``echo ]] b``) end no test. In doubt: a ``]]`` with a command after it inside
+    parentheses the test opened (zsh reads ``(a ]] b)`` as one pattern) or where a command would start, a redirect
+    after it that can't be read, backquotes nested in backquotes, and any ``[[`` left without its ``]]``.
+
+    A line continued at a test's edge is read as the shell reads it, without the backslash and the newline; the text
+    that comes back keeps them, and the separator goes after one that follows the test."""
+    if "[[" not in command.replace("\\\n", ""):
+        return command, False
+    outer, bodies = command, []
+    docs = _heredocs(command, even_dollars_escape=False) if "<<" in command else []
+    for _at, _end, _expands, body, body_end, after in docs:
+        if body >= 0:
+            bodies.append((body, command[body:body_end]))
+            outer = outer[:body] + "\n" * (after - body) + outer[after:]
+    ends, doubt = _test_ends(outer)
+    for at, text in bodies:
+        more, unsure = _test_ends(text)
+        ends += [at + end for end in more]
+        doubt = doubt or unsure
+    out, kept = [], 0
+    for end in sorted(ends):
+        out += [command[kept:end], ";"]
+        kept = end
+    return "".join([*out, command[kept:]]), doubt
+
+
+def _back(text: str, at: int, blanks: str) -> int:
+    """Where the last character before ``at`` that is none of ``blanks`` ends."""
+    while at and text[at - 1] in blanks:
+        at -= 1
+    return at
+
+
+def _opens_group(text: str, outer: tuple[str, int], at: int) -> bool:
+    """Whether the ``(`` at ``at`` groups conditions of the test or group ``outer`` (``[[ (-n x)]]``, ``! (…)``,
+    ``a && (…)``): any other is part of a pattern (``x == (a|b)``)."""
+    before = _back(text, at, " \t\n")
+    last = text[max(0, before - 2) : before]
+    return outer == ("[[", before - 2) or last in ("&&", "||") or last[-1:] == "(" or (last[-1:] == "!" and before < at)
+
+
+def _test_ends(text: str) -> tuple[list[int], bool]:
+    """Where :func:`zsh_ended_tests` puts a separator in ``text`` (which holds no here-document), and its doubt."""
+    # Read without its continued line ends: where each was taken out, to place a test's end in ``text`` as written.
+    cuts = [m.end() - 2 * i for i, m in enumerate(_CONTINUED.finditer(text), 1)]
+    text = _CONTINUED.sub(r"\1", text) if cuts else text
+    restored = 0  # how many characters went back in, all before what is still to be read
+    ends: list[int] = []
+    doubt = False
+    nest: list[tuple[str, int]] = []  # what is open, innermost last, and where it opened ("[[(": a test's group)
+    tests = ticks = 0  # how many `[[` and backquotes are open
+    quoted_ticks = False  # the backquotes are in a string: the shell takes the backslash off `\"` before it reads them
+    at = 0
+    glued = ended = -1  # the end of the last token that its word may go on from, and of the last test's redirects
+    while m := _READ_IN.get(nest[-1][0] if nest else "", _IN_COMMANDS).search(text, at):
+        token, at = m[0], m.end()
+        top = nest[-1][0] if nest else ""
+        if ticks and (token == "\\`" or (quoted_ticks and token == "\\\\" and text[at : at + 1] in ("\\", '"', "'"))):
+            doubt = True  # backquotes in backquotes, or a quote escaped twice
+        if token[0] == "#" and m.start() != glued:
+            i = bisect_right(cuts, m.start() - restored)
+            if i < len(cuts) and cuts[i] + restored <= at:
+                # A comment ends at its line's end, a backslash before it or not: that one goes back in.
+                at = cuts.pop(i) + restored
+                text = f"{text[:at]}\\\n{text[at:]}"
+                at += 1
+                restored += 2
+        if quoted_ticks and token == '\\"':
+            token = '"'
+        if m.start() == glued and token[0] in "]#":
+            at = m.start() + 1  # `x\ ]]`, `a\ #b`, `(a)]]`: the word goes on
+        elif token[0] in "\\'" or token[:2] == "$'":
+            glued = at
+        elif token == "`" and ticks:
+            while (closed := nest.pop()[0]) != "`":
+                tests -= closed == "[["
+                doubt = doubt or closed == "[["
+            ticks, quoted_ticks, glued = 0, False, at
+        elif token == top == '"' or token == "}" or (token == ")" and top in ("(", "[[(")):
+            nest.pop()
+            glued = -1 if top == "[[(" else at
+        elif (token, top) == ("esac", "case"):
+            nest.pop()
+        elif token == "(" and top in ("[[", "[[(") and _opens_group(text, nest[-1], m.start()):
+            nest.append(("[[(", m.start()))
+        elif token in ('"', "`", "(", "$(", "[["):
+            nest.append((token.lstrip("$"), m.start()))
+            quoted_ticks = quoted_ticks or (token == "`" and top[:1] == '"')
+            ticks += token == "`"
+            tests += token == "[["
+        elif token == "${":
+            nest.append(('"${' if top[:1] == '"' else "${", m.start()))
+        elif token[:4] == "case":
+            nest.append(("case", m.start()))
+        elif token == "]]" and tests:
+            if top == "[[":
+                nest.pop()
+                tests -= 1
+            redirects = _TEST_REDIRECTS.match(text, at)
+            end = ended = redirects.end() if redirects else at
+            unread = _REDIRECT_AT.match(text, end) is not None
+            if not unread and (end == len(text) or text[end] in ";&|)\n"):
+                continue  # a separator (or the end) after it already
+            cut = bool(text[at:end].strip()) and text[end - 1] not in " \t"  # a target that goes on (`>$(…)`)
+            doubt = doubt or unread or cut or top != "[["
+            ends.append(end + 2 * bisect_right(cuts, end - restored))
+        elif token == "]]":  # no test is open: where a command would start, the last one may have ended too early
+            before = _back(text, m.start(), " \t")
+            doubt = doubt or m.start() == ended or before == 0 or text[before - 1] in ";&|\n("
+    # Left open: a test, or what may have hidden one.
+    left = next((start for kind, start in nest if kind not in ("(", "[[(")), None)
+    return ends, doubt or tests > 0 or (left is not None and _TEST_OPENS.search(text, left) is not None)
+
+
 def _redirect_amp(masked: str, i: int) -> bool:
     """Whether the ``&`` at ``i`` is a redirect's (``2>&1``, ``&>f``, ``<&3``), not a separator."""
     return masked[i - 1 : i] in ("<", ">") or masked[i + 1 : i + 2] == ">"
@@ -4498,7 +4646,8 @@ _STATE: dict[str, Any] = {
     "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
-    "glob_options": None, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
+    "glob_options": None, "arith_facts": {}, "home": None, "engine_clones": [], "texts": [], "redefined": frozenset(),
+    "joins_even": "", "even_runs": False,
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
@@ -4759,8 +4908,9 @@ def _record_plain_vars(words: list[str]) -> None:
         assignments = words
     elif words[0] in ("export", "declare", "typeset", "local", "readonly"):
         assignments = [w for w in words[1:] if _ASSIGN.match(w)]
-    elif words[0] == "for" and len(words) >= 2:
+    elif words[0] in ("for", "select") and len(words) >= 2:
         values = [v for w in words[3:] for v in _substitute(w)] if words[2:3] == ["in"] else [SUBST]
+        values += [""] if words[0] == "select" else []  # an answer that is no item's number
         _set_var(words[1], values or [SUBST])
         return
     elif words[0] in ("read", "mapfile", "readarray") or (words[0] == "printf" and "-v" in words[1:-1]):
@@ -8140,13 +8290,25 @@ def _read_arith_facts(text: str) -> _Facts:
     return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, from_input
 
 
+def _known_arith_facts(text: str) -> _Facts:
+    """:func:`_arith_facts`, read once per command for a text: every segment asks about every text."""
+    known: dict[tuple[str, frozenset[str]], tuple[_Facts, bool]] = _STATE["arith_facts"]
+    key = (text, _STATE["redefined"])
+    unparsed, _STATE["unparsed"] = _STATE["unparsed"], False
+    if key not in known:
+        facts = _arith_facts(text)
+        known[key] = (facts, _STATE["unparsed"])
+    _STATE["unparsed"] = unparsed or known[key][1]  # what reading it found unparsed counts each time
+    return known[key][0]
+
+
 def _arith_through_value(texts: list[str]) -> bool:
     """Whether the command may set PATH through a value read as arithmetic (:func:`_arith_facts`): it reads some
     value as arithmetic, and a value could spell a PATH assignment, or one the gate can't read reaches arithmetic,
     by name or through another variable's value. Facts come from every text at once: a nested shell reads the
     values its parent exports."""
     _STATE["redefined"] = _redefined_producers(texts)
-    facts = [_arith_facts(text) for text in texts]
+    facts = [_known_arith_facts(text) for text in texts]
     if not any(f[0] for f in facts):
         return False
     if any(f[1] or f[7] for f in facts):  # a risky literal, or `(( $(…) ))`, `(( $1 ))`, `(( x$v ))`
@@ -12950,7 +13112,7 @@ def _inner_starts(words: list[str]) -> list[int]:
     list's end is lost."""
     first = next((k for k, w in enumerate(words) if w not in _KEYWORDS), len(words))
     out = {j for j in range(first + 1, len(words)) if words[j - 1] in ("}", "always", "{") and words[j] != "}"}
-    loop = words[first : first + 1] in (["for"], ["foreach"])
+    loop = words[first : first + 1] in (["for"], ["foreach"], ["select"])
     if loop and len(words) > first + 2 and words[first + 2] != "in":
         out.update(range(first + 2, min(len(words), first + 18)))
     return sorted(out)[:24]
@@ -14075,7 +14237,7 @@ def _command_code_words(
         out += [(w, "word") for w in args]
     elif name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
-        if rest and not rest[0].startswith("-"):
+        if rest and rest[0] not in ("-", "-l", "-p"):
             out.append((rest[0], "word"))
     elif name == "emulate":
         at = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
@@ -14702,7 +14864,7 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return _run_escape(script, depth + 1, stdin=stdin, folders=folders, stack=stack)
     if name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
-        if len(rest) >= 2 and rest[0] and not rest[0].startswith("-"):
+        if len(rest) >= 2 and rest[0] and rest[0] not in ("-", "-l", "-p"):
             return _run_escape(_dq_unescape(rest[0]), depth + 1)  # `trap 'cmd' EXIT` runs cmd later
     return None
 
@@ -14732,6 +14894,7 @@ def run_escape(
     makes: Callable[[str, bool], bool | None] | None = None,
     bash: bool = False,
     named: bool = False,
+    joins_even: str | None = None,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -14768,6 +14931,11 @@ def run_escape(
     judged once more, from the start, as bash reads it (``bash``): a run may hand it to either shell. What only bash
     runs, as it ends the ``$(…)`` inside a here-document meant as text (:func:`_without_text`), is refused for what it
     names (``named``), not because the gate can't tell what it is (:func:`_vague`).
+
+    A command with a line end after an even run of backslashes, in any text it runs, is judged three times from the
+    start, and refused if any reading is: with those lines ended, with every continued line joined by a blank, and
+    with the run and its line end taken out (:func:`_joined_lines`). ``joins_even`` names that reading ("", " " or
+    "glue"), and is None for a caller's command, which gets all three; each reading carries into the bash one.
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
@@ -14840,6 +15008,9 @@ def run_escape(
             walk_folders=[],
             walk_stack=[],
             glob_options=None,
+            arith_facts={},
+            joins_even=joins_even or "",
+            even_runs=joins_even is not None and _STATE["even_runs"],  # in any part of the command
             home=home,
             session_cwd=session_cwd,
             run_path=run_path or "",
@@ -14983,34 +15154,41 @@ def run_escape(
             return EVAL_TEXT_FORM
         # What a command writes into a `>(…)` that runs code, judged as the same command piped into it: the walk
         # reads a piped shell's input as code, literal or printf-encoded (`printf '\143…' > >(sh)`). Each is walked
-        # anew, as a command of its own; nothing here reads _STATE after.
+        # anew, as a command of its own; nothing here reads _STATE after but ``even_runs``, which they add to.
         if outer and found is None:
             again = [(command, True)] if _STATE["differs"] and not bash else []
             pipes = [pipe for text in (_STATE["texts"] or [command]) for pipe in _procsub_pipes(text)]
+            base = functools.partial(
+                run_escape,
+                protect=protect,
+                secret=secret,
+                kb_read=kb_read,
+                git_read=git_read,
+                embedded=embedded,
+                home=home,
+                command_word=command_word,
+                run_path=run_path,
+                folder=folder,
+                session_cwd=session_cwd,
+                place=place,
+                makes=makes,
+            )
             for pipe, as_bash in [*((pipe, False) for pipe in pipes), *again]:
                 if pipe is None:
                     return EVAL_TEXT_FORM
-                judge = functools.partial(
-                    run_escape,
-                    bash=as_bash,
-                    protect=protect,
-                    secret=secret,
-                    kb_read=kb_read,
-                    git_read=git_read,
-                    embedded=embedded,
-                    home=home,
-                    command_word=command_word,
-                    run_path=run_path,
-                    folder=folder,
-                    session_cwd=session_cwd,
-                    place=place,
-                    makes=makes,
-                )
+                judge = functools.partial(base, bash=as_bash, joins_even=joins_even or "")
                 verdict = judge(pipe)
                 if as_bash and _vague(verdict) and (rest := _without_text(command)) is not None:
                     verdict = judge(rest) or judge(command, named=True)
                 if verdict is not None:
                     return verdict
+            if joins_even is None and _STATE["even_runs"]:
+                for reading in (" ", "glue"):
+                    resolved = list(RESOLVED)
+                    found = base(command, bash=bash, named=named, joins_even=reading)
+                    RESOLVED[:0] = resolved  # the gate's text check reads what every reading filled in
+                    if found is not None:
+                        break
         return None if named and found == "detach" else found
     finally:
         if outer:
@@ -15237,6 +15415,29 @@ def _cdpath_set(command: str) -> bool:
     return any("CDPATH" in part and _CDPATH_DECLARED.search(part) is not None for part in re.split(r"[;&|\n]", command))
 
 
+_EVEN_RUN = re.compile(r"(?<!\\)((?:\\\\)+)\n")  # a line's end after an even run of backslashes
+
+
+def _joined_lines(text: str) -> str:
+    """``text`` with each line end a backslash continues taken out, so a word goes on (``[\\<NL>[`` is ``[[``). A
+    blank stands between other backslashes and what comes next, which the readers below would take as escaped:
+    ``echo a\\\\\\<NL>; y`` runs y.
+    After an even run the line ends, unless the text is read again (``eval``, ``sh -c``), each time with half the
+    run, and a line an odd run ends goes on. How often is not known here, so it is read as ended at every level, and
+    the command is judged twice more: with every continued line joined by a blank, and with the run and its line end
+    taken out, so the words on either side go on as one (_STATE's ``joins_even``: :func:`run_escape`)."""
+    if "\\\n" not in text:
+        return text
+    if _STATE["joins_even"] == " ":
+        return text.replace("\\\n", " ")
+    if _STATE["joins_even"] == "glue":
+        text = _EVEN_RUN.sub("", text)
+    else:
+        text, runs = _EVEN_RUN.subn(r"\1 \n", text)
+        _STATE["even_runs"] = _STATE["even_runs"] or runs > 0
+    return text.replace("\\\\\\\n", "\\\\ ").replace("\\\n", "")
+
+
 def _unclosed() -> str | None:
     """TOO_MANY once a text has :data:`_MAX_NO_ARITHMETIC` ``((`` that never close: a run's read or write is refused
     whatever the rest of it says, and the checks after this one read each ``(`` to the end of the text."""
@@ -15339,15 +15540,19 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
     if (given_up := _unclosed()) is not None:
         return given_up
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
-    # cat), then the line continuations, as zsh's lexer reads them.
-    command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
+    # cat), then the line continuations, as zsh's lexer reads them (_joined_lines).
+    command = _joined_lines(_strip_comments(_ansi_c(command)))
     if _STATE["bash"] and not arith and (runs := _bash_runs(command)) != command:
         if not bodies and command[len(runs)] == "$":  # an unclosed `${`: no later reader can place it
             _STATE["texts"][at] = runs
         command = runs
-    # zsh's glued brace groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
+    # A separator after each `[[ … ]]` a command follows with none (`if [[ -n x ]] cat f`), and zsh's glued brace
+    # groups written apart (`{cat x}`, `f(){sh}`), so every reader below sees their commands.
     # A group's here-strings and here-documents are piped into it too (`{ bash; } <<< 'cat x'`).
-    grouped = _group_feeds(zsh_glued_groups(command))
+    ended, in_doubt = zsh_ended_tests(command)
+    _STATE["unparsed"] = _STATE["unparsed"] or in_doubt
+    _STATE["named_dirs"] = _STATE["named_dirs"] or _NAMED_DIRS.search(ended) is not None
+    grouped = _group_feeds(zsh_glued_groups(ended))
     if grouped != command:
         _STATE["texts"].append(grouped)
         command = grouped

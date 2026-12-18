@@ -2267,8 +2267,12 @@ def raw_kb_read(
     # The command as written, with each `\<newline>` joined as zsh joins it (`ca\<NL>t knowledge-base/a.md` is
     # `cat`), and with `$'…'` decoded (`$'gr\x65p' -r TODO .` is grep): a read any of them makes counts. The
     # written form stays judged, since a join inside a comment or a quoted here-document would hide what follows.
+    # Each also with a separator after a `[[ … ]]` test that a command follows with none (`if [[ -n x ]] rg x`).
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     joined = join_continuations(command)
-    for text in dict.fromkeys((command, joined, _decode_ansi_c(joined))):
+    texts = (command, joined, _decode_ansi_c(joined))
+    for text in dict.fromkeys((*texts, *(zsh_ended_tests(t)[0] for t in texts))):
         if _raw_kb_read(text, in_kb, cwd, vault, env):
             return True
     return False
@@ -3366,6 +3370,15 @@ def _lister_reaches(
     return any(reaches(_Recursive([root], True, levels), where) for root, levels in listed)
 
 
+def _trap_code(args: list[str]) -> str:
+    """What ``trap`` given ``args`` (their own quotes gone) runs later (``trap 'rm -f x' EXIT``), or "" when it sets
+    nothing."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
+    args = args[1:] if args[:1] == ["--"] else args
+    return zsh_ended_tests(args[0])[0] if len(args) > 1 and args[0] not in ("-", "-l", "-p") else ""
+
+
 def _judge_recursive(
     command: str,
     in_kb: bool,
@@ -3378,6 +3391,8 @@ def _judge_recursive(
     """The recursive-read rule: a search that gets to a KB note from the folder it starts in. ``read``: what
     ``command`` prints is handed to a reader as its files (``cat $(find .)``), so a name listing counts as a read
     of what it lists."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     if vault is None or depth > 4:
         return False
     command, run_bodies = _heredoc_parts(command)
@@ -3480,6 +3495,7 @@ def _judge_recursive(
     # the walk can't follow. `dirs` with operands writes the stack itself.
     stack_written = bool(re.search(r"\bdirstack\b", command))  # `dirstack=(…)`, `set -A dirstack`, `read -A dirstack`
     visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
+    trapped: list[str] = []  # the code each `trap` sets
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
             folders, certain = chain, sure and landed
@@ -3520,11 +3536,13 @@ def _judge_recursive(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'rg x'`
-                text = _restored(" ".join(words), substitutions)
+                text = zsh_ended_tests(_restored(" ".join(words), substitutions))[0]
                 if any(_judge_recursive(text, in_kb, f, vault, env, depth + 1) for f in folders):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap":
+                trapped.append(_restored(_trap_code(args), substitutions))
             if name == "dirs" and args:
                 stack_written = True  # `dirs ../x /y`: the stack is what it says
             spelled = _expand(words[0], env, local)
@@ -3571,6 +3589,10 @@ def _judge_recursive(
     # folder a statement of the command may run in.
     for body in run_bodies:
         if any(_judge_recursive(body, in_kb, f, vault, env, depth + 1) for f in _union(visited)):
+            return True
+    # A trap's code runs later, in whatever folder the shell is in by then.
+    for code in trapped:
+        if any(_judge_recursive(code, in_kb, f, vault, env, depth + 1) for f in _union(visited, after)):
             return True
     # A substitution no piece holds (none should be): judged from where the command starts, as before.
     rest = [s for i, s in enumerate(substitutions) if i not in judged]
@@ -3670,6 +3692,7 @@ def _judge_other(
     the KB, or any relative one run from inside it; a recursive one rooted where it reaches a KB note (``cwd``
     and ``vault`` given); a stdin list from a pipe that carries KB paths (``find knowledge-base | cpio -o``); and
     the shell commands such a program runs. A copy into the KB reads nothing out of it."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
     from scout.kb.other_reads import into_kb_counts, other_reads
 
     if depth > 4:
@@ -3687,10 +3710,17 @@ def _judge_other(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'tar cf - .'`
-                if _judge_other(" ".join(words), in_kb, here, vault, env, depth + 1):
+                text = " ".join(words)
+                ended = zsh_ended_tests(text)[0]
+                if ended != text and _judge(ended, in_kb, here, vault, env):  # it splits inside quotes, not at a `]]`
+                    return True
+                if _judge_other(ended, in_kb, here, vault, env, depth + 1):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap" and (code := _trap_code(args)):
+                if _judge(code, in_kb, here, vault, env) or _judge_other(code, in_kb, here, vault, env, depth + 1):
+                    return True
             if name in ("cd", "pushd"):
                 in_kb = _names_kb(" ".join(args))
                 here = _cd(here, args[0] if args else "~", env, local)

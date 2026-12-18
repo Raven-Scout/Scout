@@ -977,6 +977,7 @@ def _decide_bash(
         even_dollar_escape,
         expansion_escape,
         run_escape,
+        zsh_ended_tests,
         zsh_glued_groups,
     )
 
@@ -1527,7 +1528,7 @@ def _decide_bash(
         _record_hook_skip(vault, escape, mode)
         return _deny_skip_form(escape)
     # Each text as written and with zsh's glued brace groups written apart (`{cat x}`: zsh_glued_groups).
-    texts = dict.fromkeys([command, zsh_glued_groups(command)])
+    texts = dict.fromkeys([command, zsh_glued_groups(command), zsh_glued_groups(zsh_ended_tests(command)[0])])
     flagged = any(
         raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) for text in texts
     ) or any(
@@ -1538,7 +1539,7 @@ def _decide_bash(
         return _deny_bash()
     # A command git runs (rebase -x, bisect run, --upload-pack, …) is judged as the same command run directly
     # would be, from git's folder: every check above, not a part of them (review of #817, round 3).
-    for program in embedded:
+    for program in dict.fromkeys(embedded):
         if depth >= EMBEDDED_DEPTH:
             _record_hook_skip(vault, hook_paths.TOO_MANY, mode)
             return _deny_skip_form(hook_paths.TOO_MANY)

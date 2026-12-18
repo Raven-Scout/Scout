@@ -921,13 +921,24 @@ MUST_DENY = [
 @pytest.mark.parametrize("command", MUST_DENY)
 def test_a_program_that_hands_files_to_a_program_is_denied(vault: Path, command: str) -> None:
     reason = _denied(_run(vault, command))
-    if any(live_run._qualifier_runs_code(m[1]) for m in _GLUED_GROUP.finditer(command)):
+    joined = live_run._joined_lines(command)  # a continued line glues the group to its word
+    if any(live_run._qualifier_runs_code(m[1]) for m in _GLUED_GROUP.finditer(joined)):
         return  # review round 17: a qualifier with an `e` or `+` in it (`(P:--pre=bash:)`) fails closed first
     if live_run._foreign_assignment(command.split()):
         return  # review round 20: which word is the program depends on the locale, so it fails closed first
     if command in UNPLACED:
         return  # review round 21
     assert RUNS_FILES in reason and "runs each file as a script" in reason
+
+
+@pytest.mark.parametrize("gap", ["", "\\\n"])
+def test_a_glued_qualifier_is_denied_for_the_words_it_adds_too(vault: Path, monkeypatch, gap: str) -> None:
+    """On one line or continued, zsh reads one word (`docs/a.md(P:--pre=bash:)`). The rule for a qualifier that may
+    run code refuses it first; without that rule it is still refused, for the option it hands rg."""
+    command = f"rg x docs/a.md{gap}(P:--pre=bash:)"
+    assert _denied(_run(vault, command))
+    monkeypatch.setattr(live_run, "_qualifier_runs_code", lambda inner: False)
+    assert RUNS_FILES in _denied(_run(vault, command))
 
 
 # A group glued to a word (a zsh glob qualifier where it has no `|`).

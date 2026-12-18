@@ -1861,6 +1861,14 @@ def test_every_piped_compound_form_reaches_python_in_a_run(world: World, shell: 
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_command_after_a_test_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every read and write after a `[[ … ]]` the gate must refuse (test_kb_read_gate_command_after_test)."""
+    from tests.unit.test_kb_read_gate_command_after_test import IN_DOUBT, MUST_DENY, WRITES_DENIED
+
+    assert [c for c in [*MUST_DENY, *IN_DOUBT, *WRITES_DENIED] if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
