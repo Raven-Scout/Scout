@@ -831,6 +831,13 @@ def test_a_shell_fed_from_somewhere_the_gate_cant_read_is_unresolved(vault: Path
     ],
 )
 def test_ordinary_run_commands_with_substitutions_pass(vault: Path, command: str) -> None:
+    """In a real repository whose history never touched knowledge-base/from-agents/: the fixture's bare ``.git``
+    can't answer git, and the read gate refuses a whole-patch ``git diff`` when git can't say."""
+    (vault / "notes" / "a.md").write_text("a\n")
+    git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    subprocess.run([*git, "add", "notes/a.md"], check=True)
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "a note"], check=True)
     assert _bash(vault, command) is None, command
 
 
