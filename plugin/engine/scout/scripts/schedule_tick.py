@@ -1759,6 +1759,12 @@ def _pull_research(
             source="cli:schedule_tick",
             payload={"error": f"{type(exc).__name__}: {exc}"},
         )
+        try:
+            from scout import repo_research
+
+            repo_research.record(vault, last_error=f"spawn_failed: {type(exc).__name__}")
+        except Exception:
+            pass
 
 
 # The run brokers' queue (Phase 1d, scout.sandbox.broker): what a run asked for while its broker didn't answer.

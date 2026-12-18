@@ -2272,14 +2272,16 @@ def research_pull_findings(vault: Path, *, now: datetime | None = None) -> list[
         return found
     reached = [t for t in (_parse_ts(state["last_ok"]), _parse_ts(state["enabled_at"])) if t is not None]
     now = now or datetime.now(UTC)
-    if state["last_error"] and reached and now - max(reached) > timedelta(days=1):
+    if reached and now - max(reached) > timedelta(days=1):
+        why = f" ({state['last_error']})" if state["last_error"] else ": no pull has finished"
         found.append(
             Finding(
                 id="research_pull.unreachable",
                 severity="yellow",
                 since=max(reached),
-                summary=f"Research hasn't been pulled from Agnes for over a day ({state['last_error']})",
-                fix="See why with: scoutctl repo pull-research (and check scoutctl bootstrap doctor)",
+                summary=f"Research hasn't been pulled from Agnes for over a day{why}",
+                fix="See why with: scoutctl repo pull-research (the schedule tick's attempts go to "
+                ".scout-logs/research-pull.log; check scoutctl bootstrap doctor too)",
                 source="state",
             )
         )

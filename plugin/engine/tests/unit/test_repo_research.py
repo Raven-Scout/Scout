@@ -352,3 +352,46 @@ def test_an_undone_attribute_reaches_last_error_and_the_doctor(
     assert state["last_error"].startswith("attributes_undone: ") and "remove the line in" in state["last_error"]
     finding = next(f for f in research_pull_findings(enabled.vault) if f.id == "research_pull.stopped")
     assert "remove the line in" in finding.fix and "scoutctl repo sync" in finding.fix
+
+
+def _unreachable(vault: Path, *, at: datetime) -> list[str]:
+    return [f.id for f in research_pull_findings(vault, now=at) if f.id == "research_pull.unreachable"]
+
+
+def test_a_tick_whose_spawn_fails_reaches_the_doctor_after_a_day(
+    enabled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.scripts import schedule_tick as st
+
+    monkeypatch.setattr(st, "_load_or_default", lambda w: {})
+    monkeypatch.setattr(st, "_run_busy", lambda *a: False)
+
+    def broken(w: Path, logs: Path) -> int:
+        raise OSError("no such program")
+
+    st._pull_research(vault=enabled.vault, log_dir=enabled.vault / ".scout-logs", now=T, spawn=broken)
+    assert load(enabled.vault)["last_error"] == "spawn_failed: OSError"
+    assert _unreachable(enabled.vault, at=T + timedelta(hours=23)) == []
+    assert _unreachable(enabled.vault, at=T + timedelta(hours=25)) == ["research_pull.unreachable"]
+
+
+def test_a_pull_that_died_before_recording_reaches_the_doctor_after_a_day(enabled: SimpleNamespace) -> None:
+    mark_started(enabled.vault, now=T)
+    assert load(enabled.vault)["last_error"] is None
+    assert _unreachable(enabled.vault, at=T + timedelta(hours=25)) == ["research_pull.unreachable"]
+
+
+def test_any_error_a_pull_raises_is_recorded_and_reaches_the_doctor(
+    enabled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout import repo_research as rr
+
+    def bad(*a: Any, **k: Any) -> None:
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(rr, "pull", bad)
+    with pytest.raises(ValueError):
+        rr.run(enabled.vault, enabled.host, env={})
+    assert load(enabled.vault)["last_error"] == "ValueError"
+    finding = research_pull_findings(enabled.vault, now=T + timedelta(hours=25))[0]
+    assert finding.id == "research_pull.unreachable" and "ValueError" in finding.summary

@@ -404,17 +404,18 @@ def keep_hidden(vault: Path, *, cached: bool = True) -> bool:
 def run(vault: Path, host: Host, *, env: Mapping[str, str] | None = None) -> PullResult:
     """:func:`pull`, with what it found recorded for ``scoutctl health`` and the doctor (:func:`record`).
 
-    A raised error is recorded by its code (``last_error``) and raised again. A pull that stopped keeps its reason
-    and since when (``stopped_at``), and a refusal to hide git keeps its message, which names the owner's fix."""
+    Any raised error is recorded by its code, or its type's name (``last_error``), and raised again. A pull that
+    stopped keeps its reason and since when (``stopped_at``), and a refusal to hide git keeps its message, which names
+    the owner's fix."""
     env = os.environ if env is None else env
     rs.headless_gate(env, "Pulling research from Agnes")
     try:
         result = pull(vault, host, env=env)
-    except (RepoSyncError, OSError) as e:
-        record(
-            vault,
-            last_error=e.code if isinstance(e, RepoSyncError) else type(e).__name__,
-        )
+    except Exception as e:
+        try:
+            record(vault, last_error=e.code if isinstance(e, RepoSyncError) else type(e).__name__)
+        except (OSError, ValueError):
+            pass
         raise
     now = dt.datetime.now(dt.UTC)
     before = load(vault)
