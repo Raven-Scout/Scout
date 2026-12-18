@@ -7,7 +7,8 @@ adds the cross-checks the parser can't see (IDs the page promises vs the IDs it 
 references, the experiment's times, ``lab.md``'s coverage of the thread folders).
 
 ``lab-format`` findings block in every kb-lint mode (``lint_config.ALWAYS_BLOCKING``); ``SCOUT_LINT_OVERRIDE``
-still overrides them. ``lab-understanding-size`` is a warning.
+still overrides them. ``lab-understanding-size`` is a warning, and so are ``lab-studies`` and
+``lab-writing``, which only ``scoutctl lab lint`` reports.
 """
 
 from __future__ import annotations
@@ -483,6 +484,71 @@ def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
     for thread in threads:
         if thread.status == "active":
             out += _stale_standing(vault, thread, notes)
+    return out
+
+
+# --- the newest Found line (warning) ------------------------------------------------------
+
+WRITING_CHECK = "lab-writing"
+FOUND_MIN_WORDS = 6
+_FOUND_TAGS = ("research run", "experiment")
+_FOUND_BULLET = "- **Found:**"
+_OPENS_WITH_NONE = re.compile(r"\W*none\b", re.IGNORECASE)
+
+
+_REWRITE = "say in full sentences what was asked, then what was found and what it means for the thread's question"
+
+
+def _found_problem(found: str) -> str | None:
+    """What keeps a Found line from reading well as the Lab page's headline, or None when nothing does."""
+    from scout.lab.studies import HEADLINE_MAX, first_sentence, plain
+
+    text = plain(found).strip()
+    if _OPENS_WITH_NONE.match(text):
+        never_given = "which answers a question the reader was never given"
+        return f"the newest Found line opens with 'None', {never_given}; {_REWRITE}"
+    words = len(text.split())
+    if words < FOUND_MIN_WORDS:
+        return f"the newest Found line is {plural.count(words, 'word')} long; {_REWRITE}"
+    first = len(first_sentence(text, limit=len(text) + 1))
+    if first > HEADLINE_MAX:
+        return (
+            f"the newest Found line's first sentence is {first} characters, and the Lab page cuts its headline at "
+            f"{HEADLINE_MAX}; put the main finding in a shorter first sentence"
+        )
+    return None
+
+
+def writing_findings(vault: Path) -> list[Finding]:
+    """A warning for each active thread whose newest run or experiment entry has a Found line that reads badly as
+    the Lab page's headline: under :data:`FOUND_MIN_WORDS` words, opening with "None", or a first sentence the page
+    cuts (over ``studies.HEADLINE_MAX`` characters). Only the newest entry is judged, since the Lab page shows it
+    first and older entries are history. Never blocking."""
+    from scout.lab import ops
+
+    out: list[Finding] = []
+    for thread in ops._threads(vault):
+        if thread.status != "active":
+            continue
+        path = paths.timeline_path(vault, thread.slug)
+        try:
+            lines = split_lines(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        newest = False
+        for n, (raw, skip) in enumerate(zip(lines, fenced(lines), strict=True), 1):
+            if skip:
+                continue
+            heading = _TIMELINE_HEADING.match(raw)
+            if heading:
+                if newest:
+                    break
+                newest = heading.group("tag").rstrip() in _FOUND_TAGS
+            elif newest and raw.startswith(_FOUND_BULLET):
+                problem = _found_problem(raw[len(_FOUND_BULLET) :])
+                if problem:
+                    out.append(Finding(path.relative_to(vault).as_posix(), WRITING_CHECK, False, problem, n))
+                break
     return out
 
 
