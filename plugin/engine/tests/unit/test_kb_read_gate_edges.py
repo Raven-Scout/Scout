@@ -137,11 +137,13 @@ def test_perl_links_and_evals(args: list[str], expected: dict) -> None:
     assert {key: getattr(found, key) for key in expected} == expected
 
 
-def test_sqlite3_reads_a_file_it_builds_or_a_dot_command_names() -> None:
+def test_sqlite3_refuses_a_file_it_builds_or_a_script_it_reads() -> None:
+    """A readfile path SQL builds may be any file, and `.read`'s script is text the gate can't read (#911 review,
+    round 3: sqlite3 is an allowlist)."""
     built = other_reads("sqlite3", ["db", "select readfile(name) from t"])
-    assert built is not None and built.built
+    assert built is not None and built.sqlite_refused
     named = other_reads("sqlite3", ["db", f".read {N}"])
-    assert named is not None and N in named.literal
+    assert named is not None and named.sqlite_refused
 
 
 # ----- what the text check vouches for ---------------------------------------------------------------------

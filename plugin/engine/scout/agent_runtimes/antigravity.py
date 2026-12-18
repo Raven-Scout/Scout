@@ -146,6 +146,12 @@ RUN_HOME_NO_TEMPLATE = "no run template yet (scoutctl agent-runtime install anti
 # agy updates itself unless this is set (its updater, 2C.4 spike): never in a run, a first start or a sign-in check,
 # so a run's agy is the version the owner installed and checked. The owner updates agy, outside any run.
 NO_AUTO_UPDATE_ENV: Mapping[str, str] = {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+# agy keeps its sign-in in the login Keychain unless this is set. A run home has no default keychain (its HOME isn't
+# the account's), so agy waits 5 s on a Keychain dialog no one answers, then writes the file anyway (2C.4 v2 spike,
+# agy 1.5.26). Forced, the sign-in is a file in the home (hook_paths.AGENT_TOKEN_FILES), which a clone carries (2C.5).
+FILE_TOKEN_ENV: Mapping[str, str] = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"}
+# Every agy Scout starts in a run home or the template: a run, a first start, a sign-in, a sign-in check, a probe.
+RUN_HOME_ENV: Mapping[str, str] = {**NO_AUTO_UPDATE_ENV, **FILE_TOKEN_ENV}
 # XDG_* would point agy (and git, gh) at the owner's own config folders past the home it is given. git and gh find
 # the owner's config through account_config_env instead (2C.4, B2).
 HOME_ENV_UNSET: tuple[str, ...] = ("XDG_*",)
@@ -261,10 +267,11 @@ class Antigravity:
 
     def oneshot_env(self, home: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
         """A one-off agy's environment with ``HOME`` set to ``home`` (a template or a run home): a run's
-        (``exec.launch_env``'s allowlist: no key, no endpoint), with the updater off and no ``XDG_*``."""
+        (``exec.launch_env``'s allowlist: no key, no endpoint), with the updater off, the file token store forced
+        (:data:`RUN_HOME_ENV`) and no ``XDG_*``."""
         from scout.agent_runtimes import exec as rt_exec
 
-        launch = Launch(argv=("agy",), env={"HOME": str(home), **NO_AUTO_UPDATE_ENV}, env_unset=HOME_ENV_UNSET)
+        launch = Launch(argv=("agy",), env={"HOME": str(home), **RUN_HOME_ENV}, env_unset=HOME_ENV_UNSET)
         return rt_exec.launch_env(self, launch, os.environ if base is None else base)
 
     def run_oneshot(
@@ -363,7 +370,7 @@ class Antigravity:
         except run_home.RunHomeError as e:
             raise ConfigError(f"an agy run needs its own HOME: {e}") from e
         # git and gh find the owner's own config through these, never through links in the run home (2C.4, B2).
-        env = {"HOME": str(home), **run_home.account_config_env(self.id), **NO_AUTO_UPDATE_ENV}
+        env = {"HOME": str(home), **run_home.account_config_env(self.id), **RUN_HOME_ENV}
         return Launch(argv=self.run_argv(req), env=env, cwd=req.vault, env_unset=HOME_ENV_UNSET)
 
     def run_argv(self, req: RunRequest) -> tuple[str, ...]:
@@ -612,9 +619,11 @@ __all__ = [
     "DEFAULT_BINARY_REL",
     "DEFAULT_MODEL",
     "EXIT_AGY_ERROR",
+    "FILE_TOKEN_ENV",
     "MARKER_PROGRAM",
     "MARKER_WORDS",
     "MODELS_AUTH_TIMEOUT_S",
+    "RUN_HOME_ENV",
     "RUN_HOME_NOT_SIGNED_IN",
     "RUN_HOME_NO_TEMPLATE",
     "TRANSIENT_PATTERNS",

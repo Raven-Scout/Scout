@@ -261,9 +261,11 @@ bash_pattern() {
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
     #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`, macOS's own archivers
     #    (`xar -cf x.xar .`, `pkgbuild --root . …`, `productbuild --root . / x.pkg`, `pkgutil --flatten . x.pkg`,
-    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`. (cp, rsync, tar, find,
-    #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
+    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`; and every sqlite3,
+    #    whose dot commands and SQL read files and run commands no file name shows (#911 review, round 3).
+    #    (cp, rsync, tar, find, sed, perl and dd are matched above; any other reader needs a KB name, a glob,
+    #    a `$` or a cd.)
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
 
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
@@ -315,7 +317,7 @@ case_pattern() {
     # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
     alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
     #    login`, `gh extension install`), or another writer that names no path (`gh skill add` writes the
@@ -324,9 +326,6 @@ case_pattern() {
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
     alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)'
-    # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
-    #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
-    alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
     # -- A search or pager that hands the files it reads to another program (scout.kb.file_runners), which need
     #    name no KB path (`man -Pbash ./docs/x`, `less --lesskey-src=./docs/k docs/a.md`): any man, less or
     #    more call; a grep (the shell snapshot's ugrep) with --filter, --pager, --view, --config or `---`,

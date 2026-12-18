@@ -636,7 +636,11 @@ def test_a_home_spelled_in_another_case_is_the_same_home_on_a_case_insensitive_d
     if not os.path.isdir(variant["HOME"]):
         pytest.skip("case-sensitive disk: another case is another folder")
     assert hook_paths.homes(variant) == [Path(variant["HOME"])]
-    with_account = set(_rules(vault, variant))
+    # The agent CLIs' run homes live under the account home only (run_home.root): their read denies are the one
+    # thing it adds (#911 review, round 2, B1).
+    run_homes = set(sbx.run_home_read_rules(None, variant))
+    assert run_homes and all(r.op == "file-read-data" for r in run_homes)
+    with_account = set(_rules(vault, variant)) - run_homes
     monkeypatch.setattr(hook_paths, "account_home", lambda: hook_paths.NO_ACCOUNT_HOME)
     hook_paths._ROOTS_CACHE.clear()
     assert with_account == set(_rules(vault, variant))
@@ -784,6 +788,39 @@ def test_the_owners_hugging_face_login_is_a_secret_under_both_homes(world, accou
         assert sbx.decide(rules, str(folder / "hub" / "models--org--m" / "x"), "read") == "allow"
         assert sbx.decide(rules, str(folder / "hub" / "models--org--m" / "x"), "write") == "allow"
         assert hook_paths.secret_read(folder / "hub" / "x", env) is None
+
+
+def test_an_agent_clis_sign_in_is_unreadable_except_the_run_homes_own(world, account) -> None:
+    """Plan 2C.5: agy's sign-in in the template and in the account's home is denied to a run outright; the run home's
+    own copy (cloned from the template) stays readable to the kernel, as agy itself reads it, and the hook layer
+    denies it to the run's tools."""
+    _home, vault, env = world
+    rel = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
+    agy = account / hook_paths.AGENT_HOMES_DIR / "antigravity"
+    run, template = agy / "runs" / "r1", agy / "template"
+    for base in (run, template, account):
+        (base / rel).parent.mkdir(parents=True, exist_ok=True)
+    other = agy / "runs" / "r2"  # an overlapping run's home, or one a killed run left (#911 review, round 2, B1)
+    (other / rel).parent.mkdir(parents=True, exist_ok=True)
+    owner_env = dict(env)
+    env = {**env, "HOME": str(run)}
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    for path in (template / rel, account / rel, other / rel):
+        assert sbx.decide(rules, str(path), "read") == "deny", path
+        assert sbx.decide(rules, str(path), "write") == "deny", path
+    # An agy run's own copy stays readable to its kernel (agy reads it): test_agent_runtime_antigravity's
+    # test_an_agy_run_reads_its_own_sign_in_and_no_other_runs, with a run home named and placed as prepare makes it.
+    for path in (run / rel, template / rel, account / rel, other / rel):
+        assert hook_paths.secret_read(path, env) == hook_paths.SECRETS, path
+    # Any other run (a Claude run here) reads no run home at all, and every clone is a secret to its tools.
+    hook_paths._ROOTS_CACHE.clear()
+    claude = _rules(vault, owner_env)
+    for path in (run / rel, other / rel, run / "notes.txt", template / rel, account / rel):
+        assert sbx.decide(claude, str(path), "read") == "deny", path
+    for path in (run / rel, other / rel):
+        assert hook_paths.secret_read(path, owner_env) == hook_paths.SECRETS, path
+    assert hook_paths.held_secrets(agy / "runs", owner_env) == hook_paths.SECRETS
 
 
 def test_hf_home_and_the_token_path_from_the_environment_are_secrets(world) -> None:

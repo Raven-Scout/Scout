@@ -106,17 +106,22 @@ def test_install_runs_the_first_start_prunes_and_writes_the_hooks(base: Path) ->
         "ran the CLI's first start in the template",
         "removed .gemini/antigravity-cli/conversation_summaries.db",
         "removed .gemini/antigravity-cli/log",
+        "made .config, empty",
+        "made .local/share, empty",
         f"wrote Scout's hooks into {HOOKS}",
     ]
     [(argv, kw)] = runner.calls
     assert argv == ["/usr/local/bin/agy", "models"]  # no model turn, no sign-in wait
     assert kw["env"]["HOME"] == str(template) and "GEMINI_API_KEY" not in kw["env"]  # a run's environment
     assert kw["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1" and "XDG_CONFIG_HOME" not in kw["env"]
+    assert kw["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"  # the first start too (plan 2C.5)
     assert kw["cwd"] != str(template) and not Path(kw["cwd"]).exists()  # an empty folder, gone after
     assert kw["timeout_s"] == install.FIRST_START_TIMEOUT_S
     assert _hooks(base) == {"scout": antigravity_gate.hook_block(SCOUTCTL)}
     assert (template / HOOKS).stat().st_mode & 0o777 == 0o600
     assert template.stat().st_mode & 0o777 == 0o700
+    for rel in run_home.XDG_FOLDERS:  # #906 review: empty and private
+        assert list((template / rel).iterdir()) == [] and (template / rel).stat().st_mode & 0o777 == 0o700, rel
     assert install.install(RID, binary=None, check=True, scoutctl=SCOUTCTL, base=base).drift == []
 
 
@@ -126,7 +131,7 @@ def test_install_writes_only_its_own_key(base: Path) -> None:
     mine = {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "/usr/local/bin/my-hook"}]}]}
     (template / HOOKS).write_text(json.dumps({"mine": mine, "scout": {"stale": True}}))
     report = _install(base, runner=Recorder(raises=AssertionError("no first start: its files are there")))
-    assert report.changed == [f"wrote Scout's hooks into {HOOKS}"]
+    assert report.changed == ["made .config, empty", "made .local/share, empty", f"wrote Scout's hooks into {HOOKS}"]
     assert _hooks(base) == {"mine": mine, "scout": antigravity_gate.hook_block(SCOUTCTL)}
 
 
@@ -209,6 +214,24 @@ def test_install_never_writes_through_a_link(base: Path, tmp_path: Path) -> None
         _install(base, runner=Recorder())
     assert elsewhere.read_text() == "{}\n"
     assert install.gate_drift(RID, scoutctl=SCOUTCTL, base=base) == [f"{HOOKS} in the template is a link"]
+
+
+@pytest.mark.parametrize("rel", [".config", ".local", ".local/share"])
+def test_install_refuses_a_linked_xdg_folder(base: Path, tmp_path: Path, rel: str) -> None:
+    """A linked ~/.config or ~/.local/share in the template would hand every clone a folder outside it (#906 review)."""
+    template = run_home.make_template(RID, base)
+    _first_start(template, leftovers=False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (template / rel).parent.mkdir(parents=True, exist_ok=True)
+    (template / rel).symlink_to(outside)
+    with pytest.raises(install.InstallError, match="is a link"):
+        _install(base, runner=Recorder(raises=AssertionError("its files are there")))
+    assert list(outside.iterdir()) == []
+    drift = install.install(RID, binary=None, check=True, scoutctl=SCOUTCTL, base=base).drift
+    assert f"{template / rel} is a link" in drift
+    with pytest.raises(run_home.RunHomeError, match="is a link"):
+        run_home.prepare(RID, owner_pid=os.getpid(), base=base)
 
 
 def test_install_refuses_a_linked_config_folder(base: Path, tmp_path: Path) -> None:
@@ -391,6 +414,8 @@ def test_the_cli_installs_then_checks(tmp_path: Path, owner_home: Path) -> None:
     assert out.splitlines() == [
         f"{RID}: ran the CLI's first start in the template",
         f"{RID}: removed .gemini/antigravity-cli/log",
+        f"{RID}: made .config, empty",
+        f"{RID}: made .local/share, empty",
         f"{RID}: wrote Scout's hooks into {HOOKS}",
     ]
     hooks = json.loads((run_home.template_dir(RID) / HOOKS).read_text())
@@ -520,6 +545,7 @@ def test_an_agy_run_gets_the_owners_git_and_gh(owner_home: Path) -> None:
         "GIT_CONFIG_GLOBAL": str(owner_home / ".gitconfig"),
         "GH_CONFIG_DIR": str(owner_home / ".config" / "gh"),
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
     }
 
 
@@ -556,7 +582,7 @@ def test_health_says_agy_runs_are_signed_out(tmp_path: Path, monkeypatch: pytest
     [f] = health.runtime_auth_findings(_health_vault(tmp_path, RID))
     assert (f.id, f.severity, f.source) == ("agent_runtime.signed_out", "red", "config")
     assert f.summary.startswith("Antigravity CLI isn't signed in for scheduled runs, so the runs of slots ")
-    assert "back to claude-code" in f.fix
+    assert "back to claude-code" in f.fix and "`scoutctl agent-runtime signin antigravity`" in f.fix
     assert "agent_runtime.signed_out" in {x.id for x in health.evaluate(tmp_path / "Scout").findings}
 
 
