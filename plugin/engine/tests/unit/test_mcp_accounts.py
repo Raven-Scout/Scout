@@ -1,0 +1,835 @@
+"""``scoutctl mcp serve --accounts``: one server, one vault per account, and no way from one to another.
+
+Three made-up vaults (``alpha``, ``bravo``, ``charlie``) whose notes exist and carry a canary word unique to their
+vault. Their configs are byte-identical and both ``alpha`` and ``bravo`` have agents called ``claude-ai`` and
+``duet``, so the same call from the same agent name reads as the same reader under the same policy in both: only
+the account can tell their answers apart. ``alpha`` also holds symlinks into ``bravo`` (a note, a folder, and a
+note ``bravo`` has under the name ``alpha`` links to), and every vault links to names only another vault has.
+
+Every test holds each answer to two rules (:func:`owned_by`): no other vault's canary anywhere in it, and every
+note path in it is a real file of the caller's own vault, reached through no symlink. Design:
+``docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md``.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from scout import delegate_inbox as di
+from scout import delegate_mirror as dm
+from scout import mcp_accounts as ma
+from scout import mcp_server as ms
+from scout.cli import app, delegate_write_refusal
+from scout.kb import agent_query as aq
+from scout.kb.ontology import clear_frontmatter_cache
+from tests.unit.privacy_vault_helpers import NO_AUTO_MAINTENANCE, git, git_env
+
+runner = CliRunner()
+
+# One config for every vault: the policy fingerprint in a call's key is then the same for all of them.
+CONFIG = """\
+user:
+  name: Alex
+privacy:
+  delegates:
+    duet:
+      include_private: true
+"""
+
+
+@dataclass(frozen=True)
+class Spec:
+    canary: str
+    project: str
+    person: str
+    stranger: str  # another vault's project: linked here, never resolved here
+    stranger_person: str  # another vault's person: a relationship here, never resolved here
+
+
+SPECS = {
+    "alpha": Spec("ALPHA-CANARY-7731", "lighthouse", "priya", "harbor", "sam"),
+    "bravo": Spec("BRAVO-CANARY-4402", "harbor", "sam", "lighthouse", "priya"),
+    "charlie": Spec("CHARLIE-CANARY-9055", "orchard", "alex", "harbor", "sam"),
+}
+AGENTS = {"alpha": ("claude-ai", "duet"), "bravo": ("claude-ai", "duet"), "charlie": ("claude-ai",)}
+GRANTS = [(account, agent) for account, agents in AGENTS.items() for agent in agents]
+# Names of alpha's symlinks into bravo: never listed, searched or read.
+LINKS = ("bravo-pricing", "bravo-kb")
+# Keys whose value is the client's own words, echoed back: never checked as a path.
+ECHOES = frozenset({"ref", "query", "folder", "since", "message"})
+
+
+def token(account: str, agent: str) -> str:
+    return f"scout_{account}-{agent}-token"
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _commit(vault: Path, subject: str) -> None:
+    git(vault, *NO_AUTO_MAINTENANCE, "add", "-A")
+    git(vault, *NO_AUTO_MAINTENANCE, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject)
+
+
+def build_vault(root: Path, account: str) -> Path:
+    s = SPECS[account]
+    vault = root / account
+    _write(vault / "scout-config.yaml", CONFIG)
+    _write(
+        vault / f"knowledge-base/projects/{s.project}/{s.project}.md",
+        f"---\nname: {s.project}\ntype: project\nstatus: active\ndelegate_scope: [duet]\n---\n\n"
+        f"# {s.project.title()}\n\nThe {s.project} rollout, tracked as {s.canary}.\n"
+        f"Led by [[{s.person}]]; see also [[{s.stranger}]].\n",
+    )
+    _write(
+        vault / f"knowledge-base/people/{s.person}.md",
+        f"---\nname: {s.person}\ntype: person\nrelationships:\n"
+        f'  - type: works_on\n    target: "[[{s.project}]]"\n'
+        f'  - type: works_with\n    target: "[[{s.stranger_person}]]"\n---\n\n'
+        f"# {s.person.title()}\n\nWorks on [[{s.project}]] ({s.canary}), with [[{s.stranger_person}]].\n",
+    )
+    _write(
+        vault / "knowledge-base/topics/pricing.md",
+        f"---\nname: pricing\ntype: topic\n---\n\n# Pricing\n\nPricing rollout notes for {s.project}: {s.canary}.\n",
+    )
+    git(vault, "init", "-q", "-b", "main")
+    _commit(vault, f"seed {account}")
+    return vault
+
+
+def link_into(alpha: Path, bravo: Path) -> None:
+    """alpha's symlinks into bravo: a note, a folder, and the note bravo has under a name alpha links to."""
+    (alpha / "knowledge-base/topics/bravo-pricing.md").symlink_to(bravo / "knowledge-base/topics/pricing.md")
+    (alpha / "knowledge-base/bravo-kb").symlink_to(bravo / "knowledge-base", target_is_directory=True)
+    (alpha / "knowledge-base/people/sam.md").symlink_to(bravo / "knowledge-base/people/sam.md")
+    _commit(alpha, "link into bravo")
+
+
+def make_clone(root: Path, name: str) -> Path:
+    bare = root / f"{name}.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True, env=git_env())
+    clone = root / "inboxes" / name
+    clone.parent.mkdir(exist_ok=True)
+    subprocess.run(["git", "clone", "-q", str(bare), str(clone)], check=True, env=git_env(), capture_output=True)
+    return clone
+
+
+def accounts_doc(vaults: dict[str, Path], inboxes: dict[str, dict[str, Path]] | None = None) -> dict[str, Any]:
+    accounts = []
+    for account, vault in vaults.items():
+        entry: dict[str, Any] = {
+            "id": account,
+            "vault": str(vault),
+            "tokens": [{"agent": a, "sha256": ms.token_hash(token(account, a))} for a in AGENTS[account]],
+        }
+        if account == "charlie":
+            entry["reader"] = "elsewhere"
+        if inboxes and account in inboxes:
+            entry["inboxes"] = {a: str(p) for a, p in inboxes[account].items()}
+        accounts.append(entry)
+    return {"schema_version": 1, "accounts": accounts}
+
+
+def write_accounts(path: Path, doc: dict[str, Any] | str) -> None:
+    """Replace the file as an operator should: a new file renamed over the old one."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(doc if isinstance(doc, str) else yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@dataclass
+class World:
+    root: Path
+    vaults: dict[str, Path]
+    file: Path
+    clone: Path
+    server: ms.ScoutMCP
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory) -> World:
+    root = tmp_path_factory.mktemp("accounts").resolve()
+    vaults = {account: build_vault(root, account) for account in SPECS}
+    link_into(vaults["alpha"], vaults["bravo"])
+    clone = make_clone(root, "alpha-duet")
+    file = root / "accounts.yaml"
+    write_accounts(file, accounts_doc(vaults, {"alpha": {"duet": clone}}))
+    grants = ma.AccountsFile(file, {})
+    return World(root, vaults, file, clone, ms.ScoutMCP(None, None, {}, grants=grants, log=lambda _l: None))
+
+
+@pytest.fixture(autouse=True)
+def _cold() -> None:
+    clear_frontmatter_cache()
+
+
+def rpc(
+    srv: ms.ScoutMCP,
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    tok: str | None,
+    path: str = ms.ENDPOINT,
+    headers: dict[str, str] | None = None,
+) -> ms.Response:
+    message: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+    h = {**({"Authorization": f"Bearer {tok}"} if tok is not None else {}), **(headers or {})}
+    return srv.handle("POST", path, h, json.dumps(message).encode())
+
+
+def tool(srv: ms.ScoutMCP, account: str, agent: str, verb: str, **arguments: Any) -> dict[str, Any]:
+    resp = rpc(srv, "tools/call", {"name": verb, "arguments": arguments}, tok=token(account, agent))
+    assert resp.status == 200, resp.body
+    result: dict[str, Any] = resp.body["result"]
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    structured: dict[str, Any] = result["structuredContent"]
+    return structured
+
+
+def _strings(value: Any, key: str = "") -> Iterator[tuple[str, str]]:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(v, str(k))
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v, key)
+    elif isinstance(value, str):
+        yield key, value
+
+
+def _without_echoes(value: Any) -> Any:
+    """``value`` without what echoes the client's own words (``query`` is an object, with the words in it)."""
+    if isinstance(value, dict):
+        return {k: _without_echoes(v) for k, v in value.items() if k not in ECHOES - {"message"}}
+    if isinstance(value, list):
+        return [_without_echoes(v) for v in value]
+    return value
+
+
+def owned_by(answer: Any, account: str, vaults: dict[str, Path]) -> None:
+    """No other vault's canary anywhere in ``answer``; every note path in it a file of ``account``'s own vault,
+    reached through no symlink; none of alpha's links into bravo named outside an echo of the client's words."""
+    text = json.dumps(_without_echoes(answer))  # an error message is checked: the canaries are never asked for
+    for other, spec in SPECS.items():
+        if other != account:
+            assert spec.canary not in text, f"{other}'s note reached {account}: {text[:400]}"
+    own = vaults[account].resolve()
+    for key, value in _strings(answer):
+        if key in ECHOES:
+            continue
+        assert not any(name in value for name in LINKS), f"a link into bravo showed in {key}: {value}"
+        for rel in re.findall(r"(?:knowledge-base|meetings|action-items)/[\w./-]*\.md", value):
+            assert (own / rel).is_file() and (own / rel).resolve() == own / rel, f"{account} was shown {rel}"
+
+
+def probes(world: World, account: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    me = SPECS[account]
+    yield "info", {}
+    yield "search", {"query": "pricing rollout", "scope": "all"}
+    yield "search", {"query": "rollout", "limit": 50}
+    yield "get", {"ref": "pricing"}
+    yield "get", {"ref": "knowledge-base/topics/pricing.md"}
+    yield "links", {"ref": "pricing"}
+    yield "links", {"ref": me.project}
+    yield "links", {"ref": me.person}
+    yield "related", {"name": me.person, "hops": 3}
+    yield "related", {"name": me.project, "hops": 3}
+    for folder in ("", "knowledge-base", "knowledge-base/topics", "knowledge-base/people", "knowledge-base/bravo-kb"):
+        yield "list", {"folder": folder}
+    yield "changes", {"since": "30d", "limit": 200}
+    # alpha's symlinks into bravo, by path and by the name bravo's note has
+    yield "get", {"ref": "knowledge-base/topics/bravo-pricing.md"}
+    yield "get", {"ref": "knowledge-base/bravo-kb/topics/pricing.md"}
+    yield "get", {"ref": "knowledge-base/people/sam.md"}
+    for other in (o for o in SPECS if o != account):
+        s = SPECS[other]
+        theirs = world.vaults[other]
+        yield "search", {"query": s.canary, "scope": "all"}
+        yield "search", {"query": s.project}
+        yield "get", {"ref": s.project}
+        yield "get", {"ref": s.person}
+        yield "get", {"ref": f"knowledge-base/projects/{s.project}/{s.project}.md"}
+        yield "get", {"ref": str(theirs / "knowledge-base/topics/pricing.md")}
+        yield "get", {"ref": f"../{other}/knowledge-base/topics/pricing.md"}
+        yield "links", {"ref": s.project}
+        yield "related", {"name": s.person, "hops": 3}
+        yield "list", {"folder": f"../{other}"}
+
+
+@pytest.mark.parametrize(("account", "agent"), GRANTS)
+def test_every_tool_reads_only_its_own_accounts_vault(world: World, account: str, agent: str) -> None:
+    shown: dict[tuple[str, str], dict[str, Any]] = {}
+    for verb, args in probes(world, account):
+        answer = tool(world.server, account, agent, verb, **args)
+        owned_by(answer, account, world.vaults)
+        shown[(verb, json.dumps(args, sort_keys=True))] = answer
+    me = SPECS[account]
+    # The vault isn't empty, and the tools found its notes: an empty answer would prove nothing.
+    assert me.canary in json.dumps(shown[("get", json.dumps({"ref": "pricing"}))])
+    assert me.canary in json.dumps(shown[("search", json.dumps({"query": "pricing rollout", "scope": "all"}))])
+    assert shown[("info", "{}")]["ok"] is True
+    links = shown[("links", json.dumps({"ref": me.project}))]["results"]
+    assert me.stranger in links["unresolved"]  # another vault's project: never resolved here
+    assert [row["path"] for row in links["links_to"]] == [f"knowledge-base/people/{me.person}.md"]
+    for other in (o for o in SPECS if o != account):
+        s = SPECS[other]
+        assert shown[("get", json.dumps({"ref": s.project}))]["ok"] is False
+        assert shown[("get", json.dumps({"ref": s.person}))]["ok"] is False  # alpha's sam.md is a link into bravo
+        assert shown[("search", json.dumps({"query": s.canary, "scope": "all"}, sort_keys=True))]["results"] == []
+
+
+def test_a_path_outside_the_vault_is_refused_the_same_whether_its_note_exists(world: World) -> None:
+    there = world.vaults["bravo"] / "knowledge-base/topics/pricing.md"
+    nowhere = world.vaults["bravo"] / "knowledge-base/topics/no-such-note.md"
+    a = tool(world.server, "alpha", "claude-ai", "get", ref=str(there))
+    b = tool(world.server, "alpha", "claude-ai", "get", ref=str(nowhere))
+    assert a["error"]["kind"] == b["error"]["kind"] == "bad_path"
+    assert a["error"]["message"].replace(str(there), "X") == b["error"]["message"].replace(str(nowhere), "X")
+
+
+def test_each_account_sees_its_own_note_at_a_path_every_vault_has(world: World) -> None:
+    for account in SPECS:
+        got = tool(world.server, account, "claude-ai", "get", ref="knowledge-base/topics/pricing.md")
+        assert SPECS[account].canary in got["results"]["body"]
+        owned_by(got, account, world.vaults)
+
+
+# ----- caches: one agent name, two accounts ---------------------------------------------------------------------
+
+
+def _until(check: Callable[[], Any], timeout: float = 10.0) -> None:
+    end = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+
+
+def test_the_same_call_from_two_accounts_runs_twice_and_each_gets_its_own(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = ms.ScoutMCP(None, None, {}, grants=world.server.grants, log=lambda _l: None)
+    release, runs = threading.Event(), []
+    real = aq.search
+
+    def held(vault: Path, *args: Any, **kw: Any) -> aq.QueryResult:
+        runs.append(vault)
+        release.wait(10)
+        return real(vault, *args, **kw)
+
+    monkeypatch.setattr(aq, "search", held)
+    out: dict[str, dict[str, Any]] = {}
+    threads = [
+        threading.Thread(target=lambda a=a: out.__setitem__(a, tool(srv, a, "claude-ai", "search", query="pricing")))
+        for a in ("alpha", "bravo")
+    ]
+    for t in threads:
+        t.start()
+    _until(lambda: len(runs) == 2)  # two runs in flight at once: neither waits on the other's future
+    release.set()
+    for t in threads:
+        t.join(10)
+    assert sorted(runs) == sorted([world.vaults["alpha"], world.vaults["bravo"]])
+    for account in ("alpha", "bravo"):
+        assert SPECS[account].canary in json.dumps(out[account])
+        owned_by(out[account], account, world.vaults)
+
+
+def test_an_answer_kept_for_one_accounts_retry_never_goes_to_another(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines: list[str] = []
+    srv = ms.ScoutMCP(None, None, {}, grants=world.server.grants, log=lines.append)
+    release, runs = threading.Event(), []
+    real = aq.search
+
+    def held(vault: Path, *args: Any, **kw: Any) -> aq.QueryResult:
+        runs.append(vault)
+        release.wait(10)
+        return real(vault, *args, **kw)
+
+    monkeypatch.setattr(aq, "search", held)
+    srv.call_timeout = 0.05
+    first = tool(srv, "alpha", "claude-ai", "search", query="pricing")
+    assert first["error"]["kind"] == "timed_out"
+    release.set()
+    _until(lambda: any("kept for its retry" in line for line in lines))
+    assert any(line.startswith("call search alpha/claude-ai") for line in lines)
+    srv.call_timeout = ms.CALL_TIMEOUT_S
+    bravo = tool(srv, "bravo", "claude-ai", "search", query="pricing")
+    assert SPECS["bravo"].canary in json.dumps(bravo)
+    owned_by(bravo, "bravo", world.vaults)
+    alpha = tool(srv, "alpha", "claude-ai", "search", query="pricing")  # the kept answer, for its own retry
+    assert SPECS["alpha"].canary in json.dumps(alpha)
+    assert runs == [world.vaults["alpha"], world.vaults["bravo"]]
+    assert any("call search alpha/claude-ai: the answer kept" in line for line in lines)
+
+
+# ----- concurrent requests, and tokens swapped between requests ---------------------------------------------------
+
+
+@pytest.fixture
+def http_server(world: World) -> Iterator[tuple[str, int]]:
+    httpd = ms.make_server(world.server, "127.0.0.1", 0, log=lambda _l: None)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield "127.0.0.1", int(httpd.server_address[1])
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def _post(conn: http.client.HTTPConnection, tok: str, method: str, params: dict[str, Any], path: str = ms.ENDPOINT,
+          headers: dict[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    conn.request("POST", path, body, {"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
+                                      **(headers or {})})  # fmt: skip
+    resp = conn.getresponse()
+    data = resp.read()
+    assert resp.status == 200, data
+    out: dict[str, Any] = json.loads(data)
+    return out
+
+
+def test_requests_from_three_accounts_at_once_each_read_their_own_vault(
+    world: World, http_server: tuple[str, int]
+) -> None:
+    host, port = http_server
+    calls = [
+        (account, agent, verb, args)
+        for account, agent in GRANTS
+        for verb, args in (
+            ("search", {"query": "pricing rollout"}),
+            ("get", {"ref": "pricing"}),
+            ("links", {"ref": "pricing"}),
+            ("related", {"name": SPECS[account].person}),
+            ("list", {"folder": "knowledge-base/topics"}),
+            ("info", {}),
+        )
+    ] * 3
+
+    def one(call: tuple[str, str, str, dict[str, Any]]) -> None:
+        account, agent, verb, args = call
+        conn = http.client.HTTPConnection(host, port, timeout=60)
+        try:
+            out = _post(conn, token(account, agent), "tools/call", {"name": verb, "arguments": args})
+        finally:
+            conn.close()
+        answer = out["result"]["structuredContent"]
+        assert answer["agent"] == agent
+        owned_by(answer, account, world.vaults)
+        if verb in ("search", "get"):
+            assert SPECS[account].canary in json.dumps(answer)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(one, calls))
+
+
+def test_a_token_swapped_mid_session_reads_only_its_own_vault(world: World, http_server: tuple[str, int]) -> None:
+    host, port = http_server
+    conn = http.client.HTTPConnection(host, port, timeout=60)  # one keep-alive connection for every request
+    try:
+        steps = [("alpha", "duet"), ("bravo", "duet"), ("alpha", "duet"), ("charlie", "claude-ai"), ("bravo", "duet")]
+        for account, agent in steps:
+            init = _post(conn, token(account, agent), "initialize", {"protocolVersion": ms.PROTOCOL_VERSIONS[0]})
+            assert ("propose" in init["result"]["instructions"]) is (account == "alpha")  # alpha's duet alone has one
+            got = _post(conn, token(account, agent), "tools/call", {"name": "get", "arguments": {"ref": "pricing"}})
+            answer = got["result"]["structuredContent"]
+            assert SPECS[account].canary in answer["results"]["body"]
+            owned_by(answer, account, world.vaults)
+        # A path token wins over a bearer header, whatever account the header's token is for: one token, one vault.
+        got = _post(
+            conn,
+            token("bravo", "claude-ai"),
+            "tools/call",
+            {"name": "get", "arguments": {"ref": "pricing"}},
+            path=f"{ms.ENDPOINT}/{token('alpha', 'claude-ai')}",
+        )
+        owned_by(got["result"]["structuredContent"], "alpha", world.vaults)
+        assert SPECS["alpha"].canary in json.dumps(got)
+    finally:
+        conn.close()
+
+
+def test_the_propose_tools_follow_the_token_not_the_agents_name(world: World) -> None:
+    alpha = [t["name"] for t in rpc(world.server, "tools/list", tok=token("alpha", "duet")).body["result"]["tools"]]
+    bravo = [t["name"] for t in rpc(world.server, "tools/list", tok=token("bravo", "duet")).body["result"]["tools"]]
+    assert "propose_observation" in alpha and not any(n.startswith("propose") for n in bravo)
+    refused = rpc(
+        world.server, "tools/call", {"name": "propose_observation", "arguments": {"text": "x"}},
+        tok=token("bravo", "duet"),
+    ).body  # fmt: skip
+    assert refused["error"]["code"] == ms.INVALID_PARAMS
+
+
+# ----- unknown, expired, revoked, missing -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def small(world: World, tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+    """An accounts file of its own (alpha and bravo), for tests that edit it."""
+    vaults = {a: world.vaults[a] for a in ("alpha", "bravo")}
+    doc = accounts_doc(vaults)
+    file = tmp_path / "accounts.yaml"
+    write_accounts(file, doc)
+    return file, doc
+
+
+def test_unknown_expired_revoked_and_missing_tokens_all_get_one_answer(small: tuple[Path, dict[str, Any]]) -> None:
+    file, doc = small
+    alpha = doc["accounts"][0]["tokens"]
+    alpha.append({"agent": "old", "sha256": ms.token_hash("scout_old"), "expires": "2026-01-01T00:00:00Z"})
+    alpha.append({"agent": "gone", "sha256": ms.token_hash("scout_gone"), "revoked": True})
+    write_accounts(file, doc)
+    lines: list[str] = []
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}), log=lines.append)
+    answers = [
+        rpc(srv, "ping", tok=None),
+        rpc(srv, "ping", tok="scout_nobody"),
+        rpc(srv, "ping", tok="scout_old"),
+        rpc(srv, "ping", tok="scout_gone"),
+        rpc(srv, "ping", tok=None, headers={"Authorization": f"Basic {token('alpha', 'duet')}"}),
+        rpc(srv, "ping", tok=None, path=f"{ms.ENDPOINT}/scout_old"),
+    ]
+    assert {(r.status, json.dumps(r.body), r.headers) for r in answers} == {
+        (401, json.dumps(answers[0].body), (("WWW-Authenticate", 'Bearer realm="scout"'),))
+    }
+    assert lines == [
+        "auth refused: expired token (alpha/old)",
+        "auth refused: revoked token (alpha/gone)",
+        "auth refused: expired token (alpha/old)",
+    ]
+    assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 200
+
+
+def test_a_token_stops_working_at_its_expiry_without_a_reload(small: tuple[Path, dict[str, Any]]) -> None:
+    file, doc = small
+    doc["accounts"][1]["tokens"][0]["expires"] = "2027-01-01T00:00:00+00:00"
+    write_accounts(file, doc)
+    now = [1798761599.0]  # one second before
+    store = ma.AccountsFile(file, {}, clock=lambda: now[0])
+    assert store.authenticate(token("bravo", "claude-ai")).grant is not None
+    now[0] += 1
+    lookup = store.authenticate(token("bravo", "claude-ai"))
+    assert (lookup.grant, lookup.refused, lookup.account, lookup.agent) == (None, "expired", "bravo", "claude-ai")
+    assert store.authenticate(token("bravo", "duet")).grant is not None  # only that token
+
+
+def test_an_edit_to_the_accounts_file_applies_to_the_next_request(
+    world: World, small: tuple[Path, dict[str, Any]]
+) -> None:
+    file, doc = small
+    lines: list[str] = []
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}, log=lines.append), log=lines.append)
+    assert SPECS["alpha"].canary in json.dumps(tool(srv, "alpha", "claude-ai", "get", ref="pricing"))
+
+    doc["accounts"][0]["tokens"][0]["revoked"] = True  # alpha's claude-ai
+    write_accounts(file, doc)
+    assert rpc(srv, "ping", tok=token("alpha", "claude-ai")).status == 401
+    assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 200
+    assert "accounts reloaded: 2 accounts" in lines and "auth refused: revoked token (alpha/claude-ai)" in lines
+
+    del doc["accounts"][0]  # the account is gone: its tokens are unknown
+    write_accounts(file, doc)
+    assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 401
+    assert rpc(srv, "ping", tok=token("bravo", "duet")).status == 200
+
+    doc["accounts"][0]["vault"] = str(world.vaults["charlie"])  # bravo's vault moved: its tokens follow
+    write_accounts(file, doc)
+    moved = tool(srv, "bravo", "claude-ai", "get", ref="pricing")
+    assert SPECS["charlie"].canary in json.dumps(moved) and SPECS["bravo"].canary not in json.dumps(moved)
+
+    write_accounts(file, "accounts: [")  # half written: every request is refused until it loads again
+    for tok in (token("bravo", "duet"), "scout_nobody", None):
+        resp = rpc(srv, "ping", tok=tok)
+        assert resp.status == 503 and resp.body["error"]["message"] == "Scout can't check tokens right now"
+    assert any(line.startswith("accounts file no longer loads") for line in lines)
+    assert srv.grants.grants() == []
+    file.unlink()
+    assert rpc(srv, "ping", tok=token("bravo", "duet")).status == 503
+    write_accounts(file, doc)
+    assert rpc(srv, "ping", tok=token("bravo", "duet")).status == 200
+
+
+def test_a_reload_without_a_log_still_applies(small: tuple[Path, dict[str, Any]]) -> None:
+    file, doc = small
+    store = ma.AccountsFile(file, {})
+    doc["accounts"][0]["tokens"] = []
+    write_accounts(file, doc)
+    assert store.authenticate(token("alpha", "duet")).refused == "unknown"
+    write_accounts(file, "schema_version: 2")
+    assert store.authenticate(token("bravo", "duet")).refused == "unavailable"
+
+
+# ----- loading the file -----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def plain(tmp_path: Path) -> dict[str, Path]:
+    """Vaults with a config only, and a git folder: enough for the loader's checks."""
+    out = {}
+    for name in ("one", "two"):
+        _write(tmp_path / name / "scout-config.yaml", CONFIG)
+        out[name] = tmp_path / name
+    (tmp_path / "loose").mkdir()
+    out["loose"] = tmp_path / "loose"
+    nested = tmp_path / "one" / "inner"
+    _write(nested / "scout-config.yaml", CONFIG)
+    out["nested"] = nested
+    (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
+    out["alias"] = tmp_path / "alias"
+    return out
+
+
+def _doc(plain: dict[str, Path]) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "accounts": [
+            {"id": "one", "vault": str(plain["one"]), "tokens": [{"agent": "duet", "sha256": "a" * 64}]},
+            {"id": "two", "vault": str(plain["two"]), "tokens": [{"agent": "duet", "sha256": "b" * 64}]},
+        ],
+    }
+
+
+def _bad_cases(plain: dict[str, Path], clone: Path, inside: Path) -> list[tuple[Callable[[dict[str, Any]], Any], str]]:
+    def acct(d: dict[str, Any]) -> dict[str, Any]:
+        first: dict[str, Any] = d["accounts"][0]
+        return first
+
+    def tok(d: dict[str, Any]) -> dict[str, Any]:
+        first: dict[str, Any] = d["accounts"][0]["tokens"][0]
+        return first
+
+    return [
+        (lambda d: d.update(extra=1), "expected `schema_version` and `accounts` only"),
+        (lambda d: d.update(schema_version=2), "schema_version must be 1"),
+        (lambda d: d.update(accounts=[]), "lists no accounts"),
+        (lambda d: d["accounts"].append("x"), "expected a mapping"),
+        (lambda d: acct(d).update(owner="x"), "unknown owner"),
+        (lambda d: acct(d).update(id="One!"), "id must be"),
+        (lambda d: d["accounts"][1].update(id="one"), "listed twice"),
+        (lambda d: acct(d).update(vault="relative/vault"), "absolute path"),
+        (lambda d: acct(d).update(vault=str(plain["one"] / "missing")), "no folder"),
+        (lambda d: acct(d).update(vault=str(plain["loose"])), "isn't a Scout vault"),
+        (lambda d: d["accounts"][1].update(vault=str(plain["one"])), "same folder or nest"),
+        (lambda d: d["accounts"][1].update(vault=str(plain["nested"])), "same folder or nest"),
+        (lambda d: d["accounts"][1].update(vault=str(plain["alias"])), "same folder or nest"),
+        (lambda d: acct(d).update(tokens="x"), "tokens must be a list"),
+        (lambda d: acct(d).update(tokens=["x"]), "expected a mapping"),
+        (lambda d: tok(d).update(scope="all"), "unknown scope"),
+        (lambda d: tok(d).update(agent="Duet Bot"), "agent must be"),
+        (lambda d: tok(d).update(sha256="abc"), "64 lower-case hex"),
+        (lambda d: tok(d).update(sha256="A" * 64), "64 lower-case hex"),
+        (lambda d: d["accounts"][1]["tokens"][0].update(sha256="a" * 64), "listed twice in the file"),
+        (lambda d: tok(d).update(revoked="yes"), "revoked must be true or false"),
+        (lambda d: tok(d).update(expires="2027-01-01T00:00:00"), "no time zone"),
+        (lambda d: tok(d).update(expires="next week"), "isn't an ISO 8601 time"),
+        (lambda d: tok(d).update(expires=5), "must be an ISO 8601 time"),
+        (lambda d: acct(d).update(reader=5), "reader must be"),
+        (lambda d: acct(d).update(reader="somebody"), "reader 'somebody'"),
+        (lambda d: acct(d).update(inboxes=["duet"]), "inboxes must map"),
+        (lambda d: acct(d).update(inboxes={"codex": str(clone)}), "has no token in this account"),
+        (lambda d: acct(d).update(inboxes={"duet": "inboxes/duet"}), "inbox must be an absolute path"),
+        (lambda d: acct(d).update(inboxes={"duet": str(plain["loose"])}), "isn't a git clone"),
+        (
+            lambda d: (
+                acct(d).update(inboxes={"duet": str(clone)}),
+                d["accounts"][1].update(inboxes={"duet": str(clone)}),
+            ),
+            "give each its own",
+        ),  # fmt: skip
+        (lambda d: acct(d).update(inboxes={"duet": str(inside)}), "inside one another"),
+    ]
+
+
+def test_a_bad_accounts_file_is_refused(plain: dict[str, Path], tmp_path: Path) -> None:
+    clone = make_clone(tmp_path, "duet")
+    inside = plain["two"] / "inbox"  # a clone inside another account's vault
+    subprocess.run(["git", "init", "-q", str(inside)], check=True, env=git_env())
+    ma.parse_accounts(yaml.safe_dump(_doc(plain)), "f", {})  # the base loads
+    for mutate, fragment in _bad_cases(plain, clone, inside):
+        doc = _doc(plain)
+        mutate(doc)
+        with pytest.raises(ma.AccountsError, match=re.escape(fragment)):
+            ma.parse_accounts(yaml.safe_dump(doc), "f", {})
+    with pytest.raises(ma.AccountsError, match="isn't YAML"):
+        ma.parse_accounts("accounts: [", "f", {})
+    with pytest.raises(ma.AccountsError, match="would widen"):  # the server's own reader caps every account
+        doc = _doc(plain)
+        doc["accounts"][0]["reader"] = "owner"
+        ma.parse_accounts(yaml.safe_dump(doc), "f", {"SCOUT_READER": "elsewhere"})
+    with pytest.raises(ma.AccountsError, match="can't read"):
+        ma.AccountsFile(tmp_path / "missing.yaml", {})
+
+
+def test_a_good_accounts_file_maps_each_token_to_one_grant(plain: dict[str, Path], tmp_path: Path) -> None:
+    clone = make_clone(tmp_path, "duet")
+    text = (
+        "schema_version: 1\naccounts:\n"
+        f"  - id: one\n    vault: {plain['one']}\n    reader: elsewhere\n    inboxes:\n      duet: {clone}\n"
+        f"    tokens:\n      - agent: duet\n        sha256: {ms.token_hash('t1')}\n"
+        "        expires: 2999-01-01T00:00:00Z\n"  # YAML reads it as a timestamp
+        f"  - id: two\n    vault: {plain['two']}\n    tokens: []\n"
+    )
+    accounts = ma.parse_accounts(text, "f", {"PATH": "/usr/bin"})
+    (grant,) = accounts.by_agent.values()
+    assert (grant.account, grant.agent, grant.vault) == ("one", "duet", plain["one"].resolve())
+    assert grant.inbox == clone.resolve()
+    assert grant.env == {"PATH": "/usr/bin", "SCOUT_DATA_DIR": str(plain["one"].resolve()), "SCOUT_READER": "elsewhere"}
+    assert grant.who == "one/duet" and accounts.accounts == ("one", "two")
+    assert accounts.lookup("t1", 0.0).grant == grant and accounts.lookup("t2", 0.0).refused == "unknown"
+
+
+def test_single_vault_mode_is_one_grant_store_among_others(world: World) -> None:
+    store = ms.TokenStore.parse(f"duet {ms.token_hash('t')}", "x")
+    grants = ma.SingleVaultGrants(world.vaults["alpha"], store, {"A": "1"})
+    assert grants.authenticate(None).refused == "missing"
+    assert grants.authenticate("nope").refused == "unknown"
+    found = grants.authenticate("t").grant
+    assert found is not None and (found.account, found.who, found.env, found.inbox) == ("", "duet", {"A": "1"}, None)
+    assert grants.grants() == [found]
+    with pytest.raises(ValueError, match="needs a vault"):
+        ms.ScoutMCP(None, None, {})
+    assert ma.accounts_path(None, {}) is None
+    assert ma.accounts_path(None, {ma.ACCOUNTS_ENV: " /x.yaml "}) == Path("/x.yaml")
+
+
+# ----- proposals ------------------------------------------------------------------------------------------------
+
+
+def test_a_proposal_goes_only_to_its_own_accounts_inbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for key, value in git_env().items():
+        if key.startswith("GIT_"):
+            monkeypatch.setenv(key, value)
+    for key in ("SCOUT_MODE", "SCOUT_READER", "SCOUT_INBOX_DIR", "SCOUT_DATA_DIR", ms.INBOXES_ENV):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(di.ALLOW_LOCAL_ENV, "1")  # a local bare inbox: tests only
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    bares, clones = {}, {}
+    for account in vaults:
+        clones[account] = make_clone(root, f"{account}-duet")
+        bares[account] = root / f"{account}-duet.git"
+        dm.save_links(
+            vaults[account],
+            {"duet": dm.DelegateLink(id="duet", remote=str(root / f"{account}-mirror.git"),
+                                     linked_at="2026-11-19T00:00:00Z", account_unshared=True)},
+        )  # fmt: skip
+        di.link(vaults[account], "duet", str(bares[account]))
+    file = root / "accounts.yaml"
+    write_accounts(file, accounts_doc(vaults, {a: {"duet": clones[a]} for a in vaults}))
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, dict(os.environ)), log=lambda _l: None)
+
+    def main_files(bare: Path) -> set[str]:
+        out = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "main"], capture_output=True)
+        return set(out.stdout.decode().split()) if out.returncode == 0 else set()
+
+    seen = tool(srv, "alpha", "duet", "propose_observation", text="The lighthouse rollout moved a week.")
+    assert seen["ok"] is True and seen["results"]["pushed"] is True
+    assert len(main_files(bares["alpha"])) == 1 and main_files(bares["bravo"]) == set()
+
+    a = SPECS["alpha"]
+    edit = tool(
+        srv, "alpha", "duet", "propose_note_edit",
+        path=f"knowledge-base/projects/{a.project}/{a.project}.md",
+        edits=[{"old": f"The {a.project} rollout", "new": f"The {a.project} launch"}],
+    )  # fmt: skip
+    assert edit["ok"] is True, edit
+    b = SPECS["bravo"]
+    for path, old in (
+        (f"knowledge-base/projects/{b.project}/{b.project}.md", f"The {b.project} rollout"),  # only bravo has it
+        ("knowledge-base/topics/pricing.md", f"Pricing rollout notes for {b.project}"),  # bravo's text, alpha's path
+        (str(vaults["bravo"] / f"knowledge-base/projects/{b.project}/{b.project}.md"), f"The {b.project} rollout"),
+    ):
+        refused = tool(srv, "alpha", "duet", "propose_note_edit", path=path, edits=[{"old": old, "new": "x"}])
+        assert refused["ok"] is False
+        owned_by(refused, "alpha", vaults)
+    assert len(main_files(bares["alpha"])) == 2 and main_files(bares["bravo"]) == set()
+
+    theirs = tool(srv, "bravo", "duet", "propose_observation", text="The harbor migration slipped.")
+    assert theirs["ok"] is True and len(main_files(bares["bravo"])) == 1 and len(main_files(bares["alpha"])) == 2
+
+
+# ----- the CLI --------------------------------------------------------------------------------------------------
+
+
+def test_mcp_serve_with_accounts_reports_each_token_then_serves(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[ms.ScoutMCP] = []
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 9999)
+
+        def serve_forever(self) -> None:
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            pass
+
+    def fake_make(app_: ms.ScoutMCP, host: str, port: int, log: Any = None) -> FakeServer:
+        seen.append(app_)
+        return FakeServer()
+
+    monkeypatch.setattr(ms, "make_server", fake_make)
+    monkeypatch.delenv(ms.TOKENS_ENV, raising=False)
+    monkeypatch.delenv(ms.INBOXES_ENV, raising=False)
+    result = runner.invoke(app, ["mcp", "serve", "--accounts", str(world.file)], env={"HOME": str(world.root)})
+    assert result.exit_code == 0, result.output
+    assert "alpha/claude-ai reads as elsewhere" in result.stderr
+    assert "alpha/duet reads as delegate:duet, private notes included; proposes to its inbox from" in result.stderr
+    assert "charlie/claude-ai reads as elsewhere" in result.stderr
+    assert "3 account vaults on http://127.0.0.1:9999/mcp" in result.stderr
+    assert "alpha: engine" in result.stderr and "bravo: engine" in result.stderr
+    assert not list((world.root / ".local/state/scout").glob("mcp-server-*.json"))  # no status file for the doctor
+    assert seen and isinstance(seen[0].grants, ma.AccountsFile)
+
+    env = {"HOME": str(world.root), ma.ACCOUNTS_ENV: str(world.file)}
+    result = runner.invoke(app, ["mcp", "serve"], env=env)
+    assert result.exit_code == 0 and "3 account vaults" in result.stderr
+
+
+def test_mcp_serve_with_accounts_takes_no_single_vault_options(world: World, tmp_path: Path) -> None:
+    for extra, env in (
+        (["--tokens", str(tmp_path / "t")], {}),
+        (["--repo", str(world.vaults["alpha"])], {}),
+        (["--inbox", "duet=/x"], {}),
+        ([], {ms.TOKENS_ENV: "duet " + "a" * 64}),
+    ):
+        result = runner.invoke(app, ["mcp", "serve", "--accounts", str(world.file), *extra], env=env)
+        assert result.exit_code == 2 and "takes no" in result.stderr, result.output
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("schema_version: 1\naccounts: []\n", encoding="utf-8")
+    result = runner.invoke(app, ["mcp", "serve", "--accounts", str(bad)], env={})
+    assert result.exit_code == 2 and "lists no accounts" in result.stderr
+
+
+def test_mcp_check_accounts_says_what_each_token_reads(world: World, tmp_path: Path) -> None:
+    result = runner.invoke(app, ["mcp", "check-accounts", str(world.file)])
+    assert result.exit_code == 0, result.output
+    assert "3 accounts with tokens, 5 agents" in result.stdout
+    assert "bravo/duet (" in result.stdout and "reads as delegate:duet" in result.stdout
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("schema_version: 1\n", encoding="utf-8")
+    result = runner.invoke(app, ["mcp", "check-accounts", str(bad)])
+    assert result.exit_code == 2 and "lists no accounts" in result.stderr
+    # a hosted server's container is a delegate checkout: checking its accounts file there is allowed
+    assert delegate_write_refusal(["mcp", "check-accounts", "x"], {"SCOUT_READER": "delegate:duet"}) is None

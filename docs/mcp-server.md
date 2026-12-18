@@ -128,6 +128,39 @@ few seconds while it clones the mirror again).
 Any host that runs a container works the same way: set the three environment variables and expose
 port 8080 behind HTTPS.
 
+### Many vaults on one server: an accounts file
+
+One server can serve several people's vaults, one per account. Each token belongs to one account and
+reads only that account's vault: no tool, cache, link, symlink or proposal reaches another's. Give
+`scoutctl mcp serve --accounts <file>` (or `SCOUT_MCP_ACCOUNTS=<file>`) instead of `--tokens`, `--inbox`
+and `--repo`:
+
+```yaml
+schema_version: 1
+accounts:
+  - id: alex                        # lower-case letters, digits and hyphens
+    vault: /srv/vaults/alex         # absolute; vaults may not be inside one another
+    reader: elsewhere               # optional: caps every token of this account
+    inboxes:                        # optional: an agent's inbox clone, so it may propose
+      duet: /srv/inboxes/alex-duet
+    tokens:
+      - agent: claude-ai
+        sha256: <hash from `scoutctl mcp token claude-ai`>
+        expires: 2027-03-01T00:00:00Z   # optional
+      - agent: duet
+        sha256: <hash>
+        revoked: true                   # optional
+```
+
+The server re-reads the file whenever it changes, so removing or revoking a token applies to the next
+request without a restart, and an expired token stops working at its time. A file that no longer loads
+refuses every request (503) until it does, rather than keep serving tokens you meant to revoke: write it
+to a temporary file and rename it over the old one, and check it first with
+`scoutctl mcp check-accounts <file>`, which also says what each token reads. An unknown, expired or
+revoked token gets the same 401; the server's log names the account of an expired or revoked one. Each
+call is audited in its own account's vault, and the server's log names it `account/agent`. Design:
+`docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
+
 ### B. On your Mac, through Tailscale Funnel (nothing leaves the Mac)
 
 The server reads the full vault on your Mac, and [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
