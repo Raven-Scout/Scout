@@ -623,12 +623,19 @@ def _engine_owner_only(what: str) -> dict[str, str]:
 
 
 @engine_app.command("list")
-def cli_engine_list() -> None:
+def cli_engine_list(
+    as_json: bool = typer.Option(False, "--json", help="Print the staged branches as a JSON array, [] when none."),
+) -> None:
     """The engine branches runs staged for the owner's review, newest last (the owner's own command)."""
+    import json as _json
+
     from scout.sandbox import engine_push
 
     env = _engine_owner_only("list staged engine branches")
     rows = engine_push.reviews(env)
+    if as_json:
+        typer.echo(_json.dumps(rows, indent=2))
+        return
     if not rows:
         typer.echo("No engine branches are staged.")
     for r in rows:
