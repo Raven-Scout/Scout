@@ -14,24 +14,27 @@ import Testing
 @MainActor
 @Suite("Comments that move under an open editor", .serialized, .timeLimit(.minutes(5)))
 struct CommentShiftTests {
-    private static let day = ActionItemsDay.date(fromStem: "2026-04-20")!
+    static let day = ActionItemsDay.date(fromStem: "2026-04-20")!
     private static let fileName = "action-items-2026-04-20.md"
 
-    nonisolated private static func dayText(tag: String?, _ comments: [String]) -> String {
+    nonisolated static func dayText(tag: String?, _ comments: [String], done: Bool = false) -> String {
         let marker = tag.map { "[#\($0)] " } ?? ""
-        return "# Action items\n\n## 🔴 Urgent\n\n- [ ] \(marker)**Draft the demo outline**\n"
+        return "# Action items\n\n## 🔴 Urgent\n\n- [\(done ? "x" : " ")] \(marker)**Draft the demo outline**\n"
             + comments.map { "  - \($0)\n" }.joined()
     }
 
     /// The day file, the page's reader and writer over it, and a runner that
     /// records what `scoutctl` would have been asked.
     @MainActor
-    private final class Fixture {
+    final class Fixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("comment-shift-\(UUID().uuidString)")
         let runner = RecordingRunner()
         let docs: ActionItemsDocumentService
         let writer: ActionItemsWriter
+        /// This fixture's own: the app's would carry a draft into the next test.
+        let drafts = CommentDraftStore()
+        let opener = CardOpener()
         /// Every write the card asked for, and how it ended: says in a failure
         /// whether the click reached the writer and whether that refused it.
         private(set) var writes: [String] = []
@@ -43,7 +46,7 @@ struct CommentShiftTests {
             self.tag = tag
             let dir = root.appendingPathComponent("action-items")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            docs = ActionItemsDocumentService(directory: dir, fileEvents: NoopFS())
+            docs = ActionItemsDocumentService(directory: dir, fileEvents: NoopFS(), drafts: drafts)
             writer = ActionItemsWriter(
                 scoutctl: URL(fileURLWithPath: "/usr/local/bin/scoutctl"),
                 actionItemsDirectory: dir, scoutDirectory: root, runner: runner, gitService: git)
@@ -54,8 +57,8 @@ struct CommentShiftTests {
         deinit { try? FileManager.default.removeItem(at: root) }
 
         /// A scheduled run rewrites the task's comments.
-        func rewrite(_ comments: [String]) throws {
-            try CommentShiftTests.dayText(tag: tag, comments).write(to: dayFile, atomically: true, encoding: .utf8)
+        func rewrite(_ comments: [String], done: Bool = false, newTag: String? = nil) throws {
+            try CommentShiftTests.dayText(tag: newTag ?? tag, comments, done: done).write(to: dayFile, atomically: true, encoding: .utf8)
         }
 
         var dayFile: URL { root.appendingPathComponent("action-items/\(CommentShiftTests.fileName)") }
@@ -86,8 +89,16 @@ struct CommentShiftTests {
         }
     }
 
+    /// Opens or closes the card the way Return on it does.
+    @MainActor
+    final class CardOpener: ObservableObject {
+        @Published private(set) var request: ActionItemsKeyboardContext.ToggleRequest?
+
+        func toggle(_ task: ActionTask) { request = .init(id: task.id, serial: (request?.serial ?? 0) + 1) }
+    }
+
     /// A commit that takes until `finish()`.
-    private final class SlowGit: GitServiceProtocol, @unchecked Sendable {
+    final class SlowGit: GitServiceProtocol, @unchecked Sendable {
         private let gate = AsyncStream<Void>.makeStream()
         private let begun = OSAllocatedUnfairLock(initialState: false)
 
@@ -104,18 +115,22 @@ struct CommentShiftTests {
     private struct CardProbe: View {
         let fixture: Fixture
         @ObservedObject var docs: ActionItemsDocumentService
+        @ObservedObject var opener: CardOpener
 
         var body: some View {
             VStack(spacing: 0) {
                 if let task = fixture.task {
                     TaskCardView(task: task, kind: .urgent, displayedDate: CommentShiftTests.day,
-                                 scoutDirectory: fixture.root, startsExpanded: true,
+                                 scoutDirectory: fixture.root, startsExpanded: true, drafts: fixture.drafts,
                                  onOp: { op, _ in try await fixture.write(op) })
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fixture.cardHeight = $0 }
+                        // As the page's lists have it: another item, another card.
+                        .id(task.id)
                 }
                 Spacer(minLength: 0)
             }
             .frame(width: 600, height: 500)
+            .environment(\.actionItemsKeyboard, ActionItemsKeyboardContext(toggleRequest: opener.request))
             // The test host is never the active app, so its window never reads
             // as key, and hover controls show only in the key window.
             .environment(\.controlActiveState, .key)
@@ -124,7 +139,7 @@ struct CommentShiftTests {
 
     /// The Board's details panel over the same file, wired as
     /// `ActionItemsView` wires it.
-    private struct PanelProbe: View {
+    struct PanelProbe: View {
         let fixture: Fixture
         @ObservedObject var panel: BoardPanel
 
@@ -134,7 +149,7 @@ struct CommentShiftTests {
                     BoardItemSheet(
                         item: item, displayedDate: CommentShiftTests.day, scoutDirectory: fixture.root, fields: .init(),
                         isSaving: panel.isSaving, isGone: panel.isGone, hasDraft: panel.hasDraft,
-                        onDraft: { panel.hasDraft = $0 }, onClose: {},
+                        onDraft: { panel.hasDraft = $0 }, drafts: fixture.drafts, onClose: { panel.item = nil },
                         onOp: { op, _ in
                             try await panel.perform(op, from: item, board: { fixture.board }) {
                                 try await fixture.write(op)
@@ -190,11 +205,11 @@ struct CommentShiftTests {
 
     // MARK: - Driving the card
 
-    private func open(_ fixture: Fixture) async throws -> NSWindow {
-        try await open(CardProbe(fixture: fixture, docs: fixture.docs), size: CGSize(width: 600, height: 500))
+    func open(_ fixture: Fixture) async throws -> NSWindow {
+        try await open(CardProbe(fixture: fixture, docs: fixture.docs, opener: fixture.opener), size: CGSize(width: 600, height: 500))
     }
 
-    private func open<V: View>(_ view: V, size: CGSize) async throws -> NSWindow {
+    func open<V: View>(_ view: V, size: CGSize) async throws -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -205,18 +220,18 @@ struct CommentShiftTests {
     }
 
     /// Waits for scoutctl's `count`th call, for up to 5 s.
-    private func wait(forCall count: Int, of fixture: Fixture) async throws {
+    func wait(forCall count: Int, of fixture: Fixture) async throws {
         for _ in 0..<100 where await fixture.runner.calls.count < count { try await settle(50) }
     }
 
     /// Waits for a landed save to close its editor. Up to 20 s: on a busy CI
     /// machine 5 s wasn't always enough.
-    private func editorCloses(in window: NSWindow) async throws -> Bool {
+    func editorCloses(in window: NSWindow) async throws -> Bool {
         try await WindowEvents.wait(upTo: 20_000) { editor(in: window) == nil }
     }
 
     /// For a check that nothing happened, which has no moment to wait for.
-    private func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+    func settle(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
     /// Puts the pointer over the content, as far as the window can tell: a
     /// comment's pencil and trash show only under it.
@@ -232,7 +247,7 @@ struct CommentShiftTests {
         }
     }
 
-    private func editor(in window: NSWindow) -> NSTextView? {
+    func editor(in window: NSWindow) -> NSTextView? {
         guard let view = window.firstResponder as? NSTextView, view.isEditable, !view.isFieldEditor else { return nil }
         return view
     }
@@ -249,7 +264,7 @@ struct CommentShiftTests {
 
     /// Opens the first comment's editor and types one character into it.
     /// Returns the text then.
-    private func edit(card corner: CGPoint = CGPoint(x: 600, y: 0), in window: NSWindow) async throws -> String {
+    func edit(card corner: CGPoint = CGPoint(x: 600, y: 0), in window: NSWindow) async throws -> String {
         let spots = Self.pencil.map { CGRect(x: corner.x - $0.x, y: corner.y + $0.y, width: 0, height: 0) }
         hover(x: spots[0].minX, top: spots[0].minY, in: window)
         try await settle()
@@ -276,7 +291,7 @@ struct CommentShiftTests {
 
     /// Presses ⌘↵ until an enabled Save takes it: Save turns on a moment
     /// after the text is in the editor.
-    private func save(in window: NSWindow) async throws {
+    func save(in window: NSWindow) async throws {
         try #require(try await WindowEvents.wait { WindowEvents.commit(in: window) }, "⌘↵ reached no Save")
     }
 

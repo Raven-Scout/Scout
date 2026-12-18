@@ -16,6 +16,15 @@ struct CommentListView: View {
     var onEdit: Edit? = nil
     /// The write for a delete: from the 1-based index of the comment.
     var onDelete: Delete? = nil
+    /// Where an edit's text is kept while the card is closed. Nil keeps none.
+    var keeping: Keeping? = nil
+
+    /// The draft store, and the task whose comments these are.
+    struct Keeping {
+        let store: CommentDraftStore
+        let task: ActionTask
+        let key: CommentDraftTaskKey
+    }
 
     /// Runs a write; says whether it landed.
     ///
@@ -52,8 +61,8 @@ struct CommentListView: View {
     /// One row, known by what its comment says. Not by its place: a run that
     /// adds or removes a comment above would leave an open editor, or the
     /// delete question, on the comment that moved into that place.
-    struct Row: Identifiable, Equatable {
-        struct ID: Hashable {
+    nonisolated struct Row: Identifiable, Equatable {
+        struct ID: Hashable, Sendable {
             /// The comment without its `engineIndex`, which is a place.
             let content: TaskComment
             /// Tells comments that read the same apart: 1 for the first.
@@ -126,6 +135,17 @@ struct CommentListView: View {
         }
     }
 
+    /// What an edit of `row`'s comment is kept under: the row, and how many
+    /// comments read the same, from when its editor opened.
+    private func draft(of row: Row, in rows: [Row]) -> CommentRow.Keeper? {
+        keeping.map { keeping in
+            let copies = editors.first { $0.row.id == row.id }?.copies
+                ?? rows.count { $0.id.content == row.id.content }
+            return .init(store: keeping.store, task: keeping.task,
+                         key: CommentDraftID(task: keeping.key, target: .edit(row.id, copies: copies)))
+        }
+    }
+
     /// Edit and delete show only for a comment `scoutctl` can reach by
     /// `--index`. For any other form (an inline `//==<< … >>==//` note, a
     /// quote line, a comment after a blank line) the index would be a guess,
@@ -146,7 +166,8 @@ struct CommentListView: View {
                         comment: row.comment,
                         onEdit: onEdit,
                         onDelete: onDelete,
-                        onEditing: { note($0, of: row, in: rows) }
+                        onEditing: { note($0, of: row, in: rows) },
+                        keeper: draft(of: row, in: rows)
                     )
                 }
             }
@@ -168,6 +189,18 @@ struct CommentRow: View {
     let onEdit: CommentListView.Edit?
     let onDelete: CommentListView.Delete?
     let onEditing: (CommentListView.EditorState) -> Void
+    /// Where an edit's text is kept while the card is closed, as for the
+    /// composer (`CommentDraftStore`).
+    private let keeper: Keeper?
+    /// The kept edit's write, so an editor built again mid-Save doesn't save
+    /// twice, and closes once the first lands.
+    private let sending: CommentSendState?
+
+    struct Keeper {
+        let store: CommentDraftStore
+        let task: ActionTask
+        let key: CommentDraftID
+    }
 
     @State private var hovering = false
     @State private var editing = false
@@ -184,12 +217,17 @@ struct CommentRow: View {
     init(index: Int?, comment: TaskComment,
          onEdit: CommentListView.Edit?, onDelete: CommentListView.Delete?,
          onEditing: @escaping (CommentListView.EditorState) -> Void = { _ in },
-         hovering: Bool = false, draft: String? = nil) {
+         keeper: Keeper? = nil, hovering: Bool = false, draft: String? = nil) {
         self.index = index
         self.comment = comment
         self.onEdit = onEdit
         self.onDelete = onDelete
         self.onEditing = onEditing
+        self.keeper = keeper
+        sending = keeper.map { $0.store.sendState(for: $0.key) }
+        // An edit kept from before the card closed opens again as it was, with
+        // writes off too (Save waits for them).
+        let draft = draft ?? keeper.flatMap { $0.store.text(for: $0.key) }
         _hovering = State(initialValue: hovering)
         _editing = State(initialValue: draft != nil)
         _draft = State(initialValue: draft ?? "")
@@ -219,6 +257,26 @@ struct CommentRow: View {
                 }
                 if editing {
                     editor
+                        .keepsDraft(keeper?.key, in: keeper?.store) { kept in
+                            // Nothing kept for this comment of the task the
+                            // row is on now: no edit of it is open. A box
+                            // opened and not changed yet stays as it is.
+                            if let kept { draft = kept } else if draft != comment.text { close() }
+                        }
+                        .onChange(of: draft) { _, text in
+                            guard let keeper else { return }
+                            keeper.store.update(text, for: keeper.key, task: keeper.task)
+                        }
+                        // The end of a Save begun before the card closed.
+                        .onChange(of: sending?.landed ?? 0) { before, landed in
+                            if landed > before { close() }
+                        }
+                        .onChange(of: sendInFlight) { _, inFlight in
+                            // Still kept: that Save failed.
+                            if !inFlight, editing, let keeper, keeper.store.text(for: keeper.key) != nil {
+                                onEditing(.open)
+                            }
+                        }
                 } else {
                     InlineMarkdownText(comment.text)
                         .dsFont(.body, .serif)
@@ -231,12 +289,26 @@ struct CommentRow: View {
         }
         .onKeyWindowHover { hovering = $0 }
         .onChange(of: editing || confirmingDelete) { _, open in onEditing(open ? .open : .closed) }
+        // `onChange` says nothing about an editor the row was built with.
+        .onAppear {
+            guard editing else { return }
+            onEditing(.open)
+            if sendInFlight { onEditing(.saving(trimmed)) }
+        }
         .alert("Delete this comment?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) { performDelete() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes the line from today's markdown. Git history keeps it.")
         }
+    }
+
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var sendInFlight: Bool { sending?.inFlight ?? false }
+
+    private func close() {
+        editing = false
+        draft = ""
     }
 
     private var actions: some View {
@@ -276,7 +348,7 @@ struct CommentRow: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 6) {
             CommentTextEditor(text: $draft, focus: $editorFocused, minHeight: 28)
-            if index == nil && !submitting {
+            if index == nil && !submitting && !sendInFlight {
                 Text("This comment changed in the file, so your edit can't be saved. Copy your text to keep it.")
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Status.err)
@@ -285,8 +357,8 @@ struct CommentRow: View {
             HStack(spacing: 4) {
                 Spacer()
                 EditorialActionButton("Cancel") {
-                    draft = ""
-                    editing = false
+                    close()
+                    if let keeper { keeper.store.discard(keeper.key) }
                 }
                 // ⌘↵ saves only while this editor has focus (see the composer).
                 EditorialActionButton(
@@ -294,8 +366,8 @@ struct CommentRow: View {
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { performSave() }
                     .disabled(
-                        submitting || saving || index == nil ||
-                        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        onEdit == nil || submitting || sendInFlight || saving || index == nil ||
+                        trimmed.isEmpty ||
                         draft == comment.text
                     )
                     // A new button when the comment's place changes: ⌘↵ keeps
@@ -309,14 +381,22 @@ struct CommentRow: View {
     private func performSave() {
         // `onEdit` is called here, outside the Task, on purpose: built with
         // Xcode 26.3, an async handler given the index received 0 (#1084).
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !submitting, trimmed != comment.text,
+        let trimmed = trimmed
+        guard !trimmed.isEmpty, !submitting, !sendInFlight, trimmed != comment.text,
               let index, let write = onEdit?(index, trimmed) else { return }
         submitting = true
         onEditing(.saving(trimmed))
+        // Captured, so a write that lands after the card closed still clears
+        // the kept draft.
+        let keeper = keeper
         Task { @MainActor in
             // A failed write keeps the editor open with the text intact.
-            let landed = await write()
+            let landed: Bool
+            if let keeper {
+                landed = await keeper.store.send(for: keeper.key, through: write)
+            } else {
+                landed = await write()
+            }
             submitting = false
             guard landed else {
                 // Cancel may have closed the editor meanwhile: told it is open
@@ -324,8 +404,7 @@ struct CommentRow: View {
                 if editing { onEditing(.open) }
                 return
             }
-            editing = false
-            draft = ""
+            close()
         }
     }
 
