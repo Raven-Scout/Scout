@@ -5766,7 +5766,7 @@ def _register_triggers() -> None:
 
         _path, triggers = _load_vault_triggers()
         if triggers is None:
-            typer.echo("(no triggers.yaml; no triggers configured)")
+            typer.echo("[]" if as_json else "(no triggers.yaml; no triggers configured)")
             return
         if as_json:
             typer.echo(_json.dumps([_trigger_record(t) for t in triggers]))
