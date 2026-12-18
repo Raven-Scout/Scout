@@ -95,7 +95,17 @@ def _clean(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip(" -—·")
     stripped = _TRAILING_PARENS.sub("", text)
     text = stripped if len(stripped) >= 12 else text
-    return text if len(text) <= TEXT_MAX else text[: TEXT_MAX - 1].rstrip() + "…"
+    return _shorten(text)
+
+
+def _shorten(text: str) -> str:
+    """At most TEXT_MAX characters, cut at a word boundary so no name is left half-written."""
+    if len(text) <= TEXT_MAX:
+        return text
+    cut = text[: TEXT_MAX - 1]
+    if " " in cut:
+        cut = cut[: cut.rindex(" ")]
+    return cut.rstrip(" ,;:—-") + "…"
 
 
 def claims_added(vault: Path, base: str, head: str = "HEAD") -> list[Claim]:
@@ -137,7 +147,7 @@ def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[QueueEntry]:
     for _, line in _added_lines(vault, base, head, "knowledge-base/review-queue.md"):
         if line.startswith("### "):
             title = re.sub(r"^###\s+(?:\[?\d{4}-\d{2}-\d{2}\]?\s*[—–:-]?\s*)?", "", line).strip()
-            entries.append((title if len(title) <= TEXT_MAX else title[: TEXT_MAX - 1] + "…", None))
+            entries.append((_shorten(title), None))
         elif entries and entries[-1][1] is None and (marker := _MARKER.search(line)):
             entries[-1] = (entries[-1][0], marker.group(1))
     return [QueueEntry(text, tag) for text, tag in entries]
@@ -162,8 +172,7 @@ def _key(item) -> str:  # noqa: ANN001 — ActionItem
 
 def _title(item) -> str:  # noqa: ANN001 — ActionItem
     """The item's bold title, without the ``— why`` tail the list line carries."""
-    title = item.title.split(" — ")[0].strip(" *")
-    return title if len(title) <= TEXT_MAX else title[: TEXT_MAX - 1] + "…"
+    return _shorten(item.title.split(" — ")[0].strip(" *"))
 
 
 def item_changes(vault: Path, day: str, head: str = "HEAD") -> tuple[list[ItemChange], int]:

@@ -200,7 +200,7 @@ PAD = 18
 CHAR_W = 8.4  # 14px monospace
 
 
-def to_svg(events: Sequence[ReplayEvent], *, seconds: float = 20.0, width_cols: int = 100) -> str:
+def to_svg(events: Sequence[ReplayEvent], *, seconds: float = 20.0, width_cols: int = 116) -> str:
     """The replay as one self-contained SVG: lines fade in at their playback time; the clip loops."""
     times = schedule(events, seconds)
     period = seconds + HOLD_S

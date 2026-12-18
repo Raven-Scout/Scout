@@ -131,7 +131,8 @@ after a hold. No scripts, no external fonts (GitHub strips both). Deterministic 
 
 ### The committed demo
 
-- `docs/demo/replay/busy-briefing.jsonl`: derived from one real `busy-briefing` eval run.
+- `docs/demo/replay/replay-demo.jsonl`: derived from one real run of the `replay-demo` eval scenario (see
+  "What building it changed" below).
 - `docs/assets/scout-replay.svg`: rendered from it.
 - `docs/demo/record-replay.sh`: re-does both (runs the eval harness, which prompts before spending usage; then
   `record --eval-result`; then `play --svg`). Never runs release scripts.
@@ -145,8 +146,9 @@ after a hold. No scripts, no external fonts (GitHub strips both). Deterministic 
 1. **What counts as a claim.** An added bullet in `knowledge-base/projects/**`, `people/**`, `topics/**` or
    `personal/**`, excluding session logs, `sources/**`, `review-queue.md`, folder front pages' link lists and any
    `*log*.md`. It must either carry a marker or cite something (a `[[wikilink]]`, a ticket key, a URL, or "per …").
-   Marker → that tag; cited and unmarked → `verified`. Anything else is not shown and not counted. If the demo run
-   writes no claim at all, the replay shows none: the recording is retaken or the gap stated, never padded.
+   Marker → that tag; cited and unmarked → **how many distinct sources the line cites** (superseded: this first
+   said "unmarked → `verified`"; see below). Anything else is not shown and not counted. If the demo run writes no
+   claim at all, the replay shows none: the gap is stated, never padded.
 2. **Times.** Printed as elapsed time from the run's start (`+01:40`), never as a clock. With a transcript, `t` comes
    from its timestamps; for an eval result (`--no-session-persistence`, so no transcript), `t` comes from the stub
    server's `calls.jsonl` timestamps for connector calls and is interpolated by call order from `stream.jsonl` for the
@@ -159,6 +161,26 @@ after a hold. No scripts, no external fonts (GitHub strips both). Deterministic 
    different tier. Carried items are only counted in the end line.
 5. **Which run plain `scoutctl replay` picks.** The latest run of any mode that finished and made a commit;
    `--run RUN_ID` picks another. If none, it says so and exits 1.
+
+## What building it changed (2026-12-18)
+
+- **The demo is a consolidation, from a new `replay-demo` scenario, not `busy-briefing`.** The real busy-briefing run
+  ($0.83) wrote no knowledge-base claims (a briefing updates the daily list) and its commit failed. Jordan approved a
+  scenario built for the replay: `kb-front-page`'s day plus one source conflict (the sync notes say the export row cap
+  is 200,000; PROJ-1241, closed later, says 100,000). Its first recording ran with no engine virtualenv in the
+  worktree and stopped at once ($0.31); the second never opened PROJ-1241, whose comment held the conflict ($0.86), so
+  the conflicting figure moved into the ticket's title, which every run sees in `list_issues`. The third run ($0.93)
+  is the committed one: it filed the conflict in the review queue marked `[contradicted]`.
+- **"No marker = verified" was dropped.** The third run wrote the conflict on the front page as a plain, unmarked
+  bullet ("Cap conflict: … Needs confirming"). Reading every unmarked line as verified would have shown that line as
+  ✓ verified. The replay now says only what a line shows: the run's marker, or the number of distinct sources it
+  cites (URLs, ticket/PR keys, links to notes; a link to a person is not a source). ✓ for two or more, ◐ for one.
+- **A review-queue entry carries the marker the run wrote in it** (`✗ contradicted → review queue: …`).
+- **`send` events.** A run's outbound message (the summary DM) is a tool call to a connector; it replays as `sent`,
+  never as a read, and its body never enters the events file.
+- **Search queries never appear.** A read shows an identifier (channel, issue key, repo#PR) or the tool's name.
+- **Eval vaults carry the fixture git identity**, so a run's commit lands (`GIT_CONFIG_GLOBAL=/dev/null` in the
+  session had made every eval commit fail with "Author identity unknown").
 
 ## Builder's latitude
 
