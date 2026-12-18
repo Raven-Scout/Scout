@@ -511,6 +511,48 @@ def test_a_text_the_gate_cant_read_marks_the_command_each_time_it_is_asked(monke
     assert live_run._STATE["unparsed"] is True  # what the command was marked before stays
 
 
+def test_a_text_is_read_again_as_the_other_shell_reads_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A script is judged as zsh and as bash read it within one command: what one shell's reading found isn't the
+    other's. Nor is what was found before bash's scan budget was spent."""
+    monkeypatch.setitem(live_run._STATE, "text_reads", {})
+    monkeypatch.setitem(live_run._STATE, "bash_scan", 0)
+    read: list[tuple[str, bool]] = []
+
+    def facts(text: str) -> bool:
+        read.append((text, live_run._STATE["bash"]))
+        return live_run._STATE["bash"]
+
+    for bash in (False, True, False, True):
+        monkeypatch.setitem(live_run._STATE, "bash", bash)
+        assert live_run._once(facts, "x") is bash
+    assert read == [("x", False), ("x", True)]
+    monkeypatch.setitem(live_run._STATE, "bash_scan", live_run._MAX_BASH_SCAN + 1)
+    live_run._once(facts, "x")
+    assert len(read) == 3
+
+
+@pytest.mark.parametrize("flag", live_run._ONCE_FLAGS)
+def test_what_a_read_marks_the_command_with_is_marked_at_each_hit(flag: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A walk may clear a mark (a script's walk starts without the `$(…)` its caller's shells end apart): a read kept
+    from before marks it again, and only the marks it made itself."""
+    monkeypatch.setitem(live_run._STATE, "text_reads", {})
+    for each in live_run._ONCE_FLAGS:
+        monkeypatch.setitem(live_run._STATE, each, False)
+
+    def read(text: str) -> str:
+        live_run._STATE[flag] = live_run._STATE[flag] or text == "odd"
+        return text
+
+    for text in ("odd", "odd", "plain"):
+        live_run._STATE[flag] = False
+        live_run._once(read, text)
+        assert live_run._STATE[flag] is (text == "odd")
+        assert not any(live_run._STATE[each] for each in live_run._ONCE_FLAGS if each != flag)
+    live_run._STATE[flag] = True
+    live_run._once(read, "plain")
+    assert live_run._STATE[flag] is True  # what the command was marked before stays
+
+
 def test_the_controls_are_refused_as_they_were(vault: Path) -> None:  # noqa: F811
     """With the word left out, each runner's command is one the gate already refused: what the shifted one becomes."""
     for runner in RUNNERS:

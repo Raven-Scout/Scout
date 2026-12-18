@@ -7761,19 +7761,28 @@ _RENAMES_PROGRAMS = re.compile(
 )
 
 
+# What a read of a text may mark the command with: each is marked again each time the read is asked (:func:`_once`).
+_ONCE_FLAGS = ("unparsed", "capped", "unclosed", "differs")
+
+
 def _once(read: Callable[..., Any], *given: Any, also: Any = None) -> Any:
     """``read(*given)``, kept for the command (``also``: what it depends on besides). These reads are asked about every
-    text the walk has read at each command word, which a script judged many ways made most of the gate's time. One
-    that marks the command unparsed (a ``$'…'`` the gate can't read) marks it each time it is asked."""
-    key = (read, given, also)
+    text the walk has read at each command word, which a script judged many ways made most of the gate's time.
+    A text reads differently as zsh and as bash (``_STATE["bash"]``: a script is judged in both within one command),
+    and once bash's scan budget is spent (:func:`_close_at`), so each reading is kept apart. What a read marks the
+    command with (:data:`_ONCE_FLAGS`: a ``$'…'`` the gate can't read, an end it can't place, a ``$(…)`` the two
+    shells end apart) it marks each time it is asked, as a walk may have cleared one since."""
+    key = (read, given, also, _STATE["bash"], _STATE["bash_scan"] > _MAX_BASH_SCAN)
     if key not in _STATE["text_reads"]:
-        before, _STATE["unparsed"] = _STATE["unparsed"], False
+        before = {flag: _STATE[flag] for flag in _ONCE_FLAGS}
+        _STATE.update(dict.fromkeys(_ONCE_FLAGS, False))
         try:
-            _STATE["text_reads"][key] = (read(*given), _STATE["unparsed"])
+            found = read(*given)
+            _STATE["text_reads"][key] = (found, [flag for flag in _ONCE_FLAGS if _STATE[flag]])
         finally:
-            _STATE["unparsed"] = before or _STATE["unparsed"]
-    found, unparsed = _STATE["text_reads"][key]
-    _STATE["unparsed"] = _STATE["unparsed"] or unparsed
+            _STATE.update({flag: before[flag] or _STATE[flag] for flag in _ONCE_FLAGS})
+    found, marked = _STATE["text_reads"][key]
+    _STATE.update(dict.fromkeys(marked, True))
     return found
 
 
