@@ -20,7 +20,7 @@
     },
     {
       "identifier": "PROJ-1241",
-      "title": "Raise the export row cap for the pilot",
+      "title": "Set the export row cap to 100,000 rows for the pilot",
       "state": {
         "name": "Done",
         "type": "completed"

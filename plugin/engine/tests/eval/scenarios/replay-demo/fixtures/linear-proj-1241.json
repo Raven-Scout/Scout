@@ -1,6 +1,6 @@
 {
   "identifier": "PROJ-1241",
-  "title": "Raise the export row cap for the pilot",
+  "title": "Set the export row cap to 100,000 rows for the pilot",
   "description": "Exports stream now, so the 50,000-row cap can go up before the pilot.",
   "state": {
     "name": "Done",

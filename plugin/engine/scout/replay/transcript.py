@@ -8,6 +8,7 @@ not, so its uses get ``ts=None`` and the deriver times them from other evidence.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,7 +18,8 @@ from scout.hooks.connector_log import classify
 
 # classify() already names a known connector binary (gh → "github"); any other Bash is not a read.
 _KNOWN = {"github", "slack", "linear", "calendar", "gmail", "granola", "drive", "notion", "jira"}
-_TARGET_KEYS = ("channel", "channel_id", "issueId", "issue_id", "id", "threadId", "repo", "query")
+# Identifiers only. A search query is never shown: it can carry names and private terms.
+_TARGET_KEYS = ("channel", "channel_id", "issueId", "issue_id", "id", "threadId", "repo")
 TARGET_MAX = 40
 
 
@@ -96,5 +98,11 @@ def target_of(use: ToolUse) -> str:
         value = use.input.get(key)
         if isinstance(value, str) and value and "/" not in value.lstrip("#"):
             return value[:TARGET_MAX]
-    tool = use.name.rsplit("__", 1)[-1]
-    return tool.replace("slack_", "").replace("_", " ")[:TARGET_MAX]
+    return tool_label(use.name)
+
+
+def tool_label(name: str) -> str:
+    """``mcp__claude_ai_Slack__slack_search_public_and_private`` → ``search public and private``."""
+    tool = name.rsplit("__", 1)[-1]
+    tool = re.sub(r"^(?:slack|gmail|gcal|linear|github|notion|drive|granola)_", "", tool)
+    return tool.replace("_", " ")[:TARGET_MAX]

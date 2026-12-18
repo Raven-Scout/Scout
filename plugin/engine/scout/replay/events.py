@@ -6,6 +6,7 @@ fields are in the design (docs/superpowers/specs/2026-12-18-scout-replay-design.
 
 - ``run``: ``mode``, ``date``, ``label``
 - ``read``: ``connector``, ``what``, ``error``, optional ``n`` (repeats merged)
+- ``send``: ``connector``, ``what`` (the tool: a message Scout sent, e.g. the run summary DM)
 - ``claim``: ``tag``, ``text``, ``note``
 - ``queue``: ``text``
 - ``item``: ``change`` (new, done, moved), ``priority``, ``title``
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-KINDS = frozenset({"run", "read", "claim", "queue", "item", "commit", "end"})
+KINDS = frozenset({"run", "read", "send", "claim", "queue", "item", "commit", "end"})
 
 
 @dataclass(frozen=True)

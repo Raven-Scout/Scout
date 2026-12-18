@@ -1,0 +1,178 @@
+"""What a run wrote, read from the vault's git: claims, review-queue entries, item changes, commits.
+
+A claim is an added bullet in a knowledge-base note that carries a verification marker or cites a
+source (design §Decisions 1). Scout's own convention (phases/core/kb-management.md, Verification
+Levels) is that an unmarked claim was verified from two or more live sources during the run, so a
+cited, unmarked bullet replays as ``verified``. Anything else the run added is not a claim.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+
+from scout.action_items.parser import parse_lines
+
+MARKERS = ("contradicted", "single-source", "unverified", "stale", "speculative")
+_MARKER = re.compile(r"\[(" + "|".join(MARKERS) + r")\]")
+_CLAIM_DIRS = ("projects", "people", "topics", "personal")
+_CITATION = re.compile(r"\[\[|\b[A-Z][A-Z0-9]+-\d+\b|https?://|\bper\b|#\d+\b")
+_WIKILINK = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
+_MDLINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_TRAILING_PARENS = re.compile(r"\s*\([^()]*\)\.?\s*$")
+TEXT_MAX = 70
+_CHECKBOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
+
+
+@dataclass(frozen=True)
+class Claim:
+    tag: str
+    text: str
+    note: str
+
+
+@dataclass(frozen=True)
+class Commit:
+    sha: str
+    subject: str
+    files: int
+    insertions: int
+    ts: float
+
+
+@dataclass(frozen=True)
+class ItemChange:
+    change: str  # new, done, moved
+    priority: str
+    title: str
+
+
+def _git(vault: Path, *args: str) -> str:
+    out = subprocess.run(["git", "-C", str(vault), *args], capture_output=True, text=True, check=False)
+    return out.stdout if out.returncode == 0 else ""
+
+
+def _added_lines(vault: Path, base: str, head: str, *paths: str) -> list[tuple[str, str]]:
+    """(vault-relative file, added line) for every line the range adds under ``paths``."""
+    diff = _git(vault, "diff", "--no-color", "--unified=0", "--no-renames", f"{base}..{head}", "--", *paths)
+    out: list[tuple[str, str]] = []
+    current = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else ""
+        elif line.startswith("+") and not line.startswith("+++") and current:
+            out.append((current, line[1:]))
+    return out
+
+
+def _is_claim_note(path: str) -> bool:
+    parts = path.split("/")
+    if len(parts) < 3 or parts[0] != "knowledge-base" or parts[1] not in _CLAIM_DIRS:
+        return False
+    if "sources" in parts or "session-log" in parts or "log" in parts[-1].lower():
+        return False
+    return path.endswith(".md")
+
+
+def _clean(text: str) -> str:
+    text = _MARKER.sub("", text)
+    text = _WIKILINK.sub(r"\1", text)
+    text = _MDLINK.sub(r"\1", text)
+    text = text.replace("**", "").replace("`", "")
+    text = re.sub(r"\s+", " ", text).strip(" -—·")
+    stripped = _TRAILING_PARENS.sub("", text)
+    text = stripped if len(stripped) >= 12 else text
+    return text if len(text) <= TEXT_MAX else text[: TEXT_MAX - 1].rstrip() + "…"
+
+
+def claims_added(vault: Path, base: str, head: str = "HEAD") -> list[Claim]:
+    claims: list[Claim] = []
+    for path, line in _added_lines(vault, base, head, "knowledge-base"):
+        stripped = line.strip()
+        if not _is_claim_note(path) or not re.match(r"^(?:[-*+]|\d+\.)\s+\S", stripped):
+            continue
+        body = re.sub(r"^(?:[-*+]|\d+\.)\s+", "", stripped)
+        if not _WIKILINK.sub("", body).strip(" ,·|-"):
+            continue  # a bare link list on a front page
+        marker = _MARKER.search(body)
+        if marker is None and not _CITATION.search(body):
+            continue
+        claims.append(Claim(marker.group(1) if marker else "verified", _clean(body), path[: -len(".md")]))
+    return claims
+
+
+def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[str]:
+    out = []
+    for _, line in _added_lines(vault, base, head, "knowledge-base/review-queue.md"):
+        if line.startswith("### "):
+            title = re.sub(r"^###\s+(?:\[?\d{4}-\d{2}-\d{2}\]?\s*[—–:-]?\s*)?", "", line).strip()
+            out.append(title if len(title) <= TEXT_MAX else title[: TEXT_MAX - 1] + "…")
+    return out
+
+
+def _items_at(vault: Path, head: str, day: str) -> list | None:
+    text = subprocess.run(
+        ["git", "-C", str(vault), "show", f"{head}:action-items/action-items-{day}.md"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if text.returncode != 0:
+        return None
+    # Only checkbox lines are items; Today's Focus, meetings and run notes are bullets too.
+    return [i for i in parse_lines(text.stdout.splitlines()) if _CHECKBOX.match(i.raw_line)]
+
+
+def _key(item) -> str:  # noqa: ANN001 — ActionItem
+    return item.short_prefix or item.title
+
+
+def _title(item) -> str:  # noqa: ANN001 — ActionItem
+    """The item's bold title, without the ``— why`` tail the list line carries."""
+    title = item.title.split(" — ")[0].strip(" *")
+    return title if len(title) <= TEXT_MAX else title[: TEXT_MAX - 1] + "…"
+
+
+def item_changes(vault: Path, day: str, head: str = "HEAD") -> tuple[list[ItemChange], int]:
+    """Today's list against yesterday's, as Scout's run note counts them: (changes, carried)."""
+    today = _items_at(vault, head, day)
+    if today is None:
+        return [], 0
+    yesterday = _items_at(vault, head, (date.fromisoformat(day) - timedelta(days=1)).isoformat()) or []
+    before = {_key(i): i for i in yesterday}
+    changes: list[ItemChange] = []
+    carried = 0
+    for item in today:
+        prev = before.get(_key(item))
+        if prev is None:
+            if item.status != "done":
+                changes.append(ItemChange("new", item.priority, _title(item)))
+        elif item.status == "done" and prev.status != "done":
+            changes.append(ItemChange("done", prev.priority or item.priority, _title(item)))
+        elif item.status != "done" and item.priority and prev.priority and item.priority != prev.priority:
+            changes.append(ItemChange("moved", item.priority, _title(item)))
+            carried += 1
+        elif item.status != "done":
+            carried += 1
+    return changes, carried
+
+
+def commits_between(vault: Path, base: str, head: str = "HEAD") -> list[Commit]:
+    log = _git(vault, "log", "--reverse", "--numstat", "--format=@@%h%x00%ct%x00%s", f"{base}..{head}")
+    commits: list[Commit] = []
+    for chunk in log.split("@@")[1:]:
+        header, *rows = chunk.strip("\n").split("\n")
+        sha, ct, subject = header.split("\x00", 2)
+        stats = [r.split("\t") for r in rows if r.count("\t") >= 2]
+        insertions = sum(int(row[0]) for row in stats if row[0].isdigit())
+        commits.append(Commit(sha, subject, len(stats), insertions, float(ct)))
+    return commits
+
+
+def commit_before(vault: Path, ts: float) -> str:
+    """The newest commit older than ``ts``: the vault as it stood when the run began."""
+    sha = _git(vault, "rev-list", "-1", f"--before={int(ts)}", "HEAD").strip()
+    return sha or _git(vault, "rev-list", "--max-parents=0", "HEAD").strip().splitlines()[0]

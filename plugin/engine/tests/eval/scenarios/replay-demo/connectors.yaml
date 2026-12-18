@@ -4,7 +4,8 @@
 # - GitHub: the export streaming PR example-org/api#57 merged;
 # - Linear: PROJ-1240 (retire the nightly PDF job) moved to Done, with Sam's comment;
 # - Calendar and Gmail: the weekly sync happened, and its notes say the row cap goes to 200,000;
-# - Linear: PROJ-1241, closed an hour after the sync, says Sam set the cap to 100,000. The two disagree.
+# - Linear: PROJ-1241, closed an hour after the sync, says (in its title, which a run sees in
+#   list_issues) that the cap is set to 100,000 rows. The two disagree.
 # Every persona ends in a quiet default, so an unforeseen query reads as "nothing new".
 
 gh:

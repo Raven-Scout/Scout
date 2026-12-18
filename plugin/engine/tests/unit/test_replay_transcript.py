@@ -68,3 +68,8 @@ def test_target_of_is_short_and_never_a_path() -> None:
         "example-org/api#57"
     )
     assert "/" not in target_of(ToolUse(0, "mcp__x__read", {"id": "/Users/alex/secret"}, None, False))
+
+
+def test_search_query_is_never_shown() -> None:
+    use = ToolUse(0, "mcp__claude_ai_Slack__slack_search_public_and_private", {"query": "from:priya budget"}, None, False)
+    assert target_of(use) == "search public and private"
