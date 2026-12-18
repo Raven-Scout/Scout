@@ -657,6 +657,14 @@ def test_no_letter_case_of_the_path_opens_it(gated: Path) -> None:
     assert '"deny"' in through_the_shell(gated, "Read", {"file_path": str(shouted)}, "Read")
 
 
+def test_a_cwd_in_the_tool_input_does_not_let_a_link_outside_the_vault_through(gated: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "link.md").symlink_to(gated / NOTE)
+    given = {"file_path": str(outside / "link.md"), "cwd": str(outside)}
+    assert '"deny"' in through_the_shell(gated, "Read", given, "Read")
+
+
 def test_an_accepted_note_and_the_rest_of_the_vault_stay_readable(gated: Path) -> None:
     accept_by_hand(gated, NOTE)
     (gated / OTHERS).parent.mkdir()

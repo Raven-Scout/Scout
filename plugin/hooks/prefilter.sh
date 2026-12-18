@@ -675,11 +675,35 @@ restricts() {
 has_agent_notes() { [ -d "$1/knowledge-base/from-agents" ]; }
 
 # has_agent_notes for the session of payload $p; with no cwd in it, for this process's own, as the gate goes by.
+# Where each_vault cannot tell which "cwd" is the top-level one, every cwd the payload names is checked: when
+# none of their vaults holds agents' notes, the session's does not either. Anything else unclear starts Python.
 agent_notes_here() {
     case "$p" in
-    *'"cwd"'*) each_vault has_agent_notes ;;
-    *) find_vault && has_agent_notes "$d" ;;
+    *'"cwd"'*) ;;
+    *)
+        find_vault && has_agent_notes "$d"
+        return
+        ;;
     esac
+    if [ -n "$SCOUT_DATA_DIR" ] || claude_code_cwd; then
+        each_vault has_agent_notes
+        return
+    fi
+    tool grep
+    cws=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)') || return 0
+    while IFS= read -r cw; do
+        [ "${#cw}" -le 4096 ] || return 0
+        cw="${cw#\"cwd\"}"
+        cw="${cw#*:}"
+        cw="${cw#"${cw%%[![:space:]]*}"}"
+        case "$cw" in \"*\") ;; *) return 0 ;; esac
+        cw="${cw#\"}"
+        cw="${cw%\"}"
+        cwd_vault has_agent_notes && return 0
+    done <<EOF
+$cws
+EOF
+    return 1
 }
 
 # Runs the restrict_tools gate ($@) on payload $p and ends the filter. The gate always exits 0 (its
