@@ -521,6 +521,10 @@ def list_main(
     """`scoutctl session list` — a human table (or JSON rows) from the written index."""
     import sys
 
+    invalid = [state for state in states if state not in STATES]
+    if invalid:
+        print(f"session list: invalid state {invalid[0]!r}; choose from: {', '.join(STATES)}", file=sys.stderr)
+        return 2
     try:
         payload = _load_index_dict()
     except (OSError, json.JSONDecodeError) as exc:
