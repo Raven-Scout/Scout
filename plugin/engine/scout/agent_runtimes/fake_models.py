@@ -24,7 +24,9 @@ from typing import Any
 
 from scout.agent_runtimes.fake_anthropic import ScriptedTurn
 
-__all__ = ["FakeGemini", "FakeResponses", "ScriptedTurn"]
+__all__ = ["LOOPBACK_HOSTS", "FakeGemini", "FakeResponses", "ScriptedTurn"]
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _as_text(value: object) -> str:
@@ -36,7 +38,10 @@ class _Fake:
 
     name = "fake-model"
 
-    def __init__(self, script: Iterable[ScriptedTurn]) -> None:
+    def __init__(self, script: Iterable[ScriptedTurn], *, host: str = "127.0.0.1") -> None:
+        if host not in LOOPBACK_HOSTS:
+            raise ValueError(f"fake model server only binds loopback, not {host!r}")
+        self._host = host
         self._script = list(script)
         self._issued: list[str] = []
         self._results: dict[str, str] = {}
@@ -82,10 +87,11 @@ class _Fake:
                 self.wfile.flush()
                 self.close_connection = True
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = ThreadingHTTPServer((self._host, 0), Handler)
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, name=self.name, daemon=True).start()
-        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        url_host = f"[{self._host}]" if ":" in self._host else self._host
+        self.base_url = f"http://{url_host}:{self._server.server_address[1]}"
         return self.base_url
 
     def stop(self) -> None:
@@ -196,6 +202,36 @@ class FakeGemini(_Fake):
 
     name = "fake-gemini"
 
+    def __init__(self, script: Iterable[ScriptedTurn], *, host: str = "127.0.0.1") -> None:
+        super().__init__(script, host=host)
+        self._declared_tools: list[dict[str, Any]] = []
+
+    @property
+    def declared_tools(self) -> list[dict[str, Any]]:
+        """Normalized ``functionDeclarations`` captured from the client's first request carrying tools."""
+        with self._lock:
+            return [dict(t) for t in self._declared_tools]
+
+    @staticmethod
+    def _extract_declared_tools(raw_tools: Iterable[Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for tool in raw_tools:
+            if not isinstance(tool, dict):
+                continue
+            for decl in tool.get("functionDeclarations") or []:
+                if not isinstance(decl, dict) or not isinstance(decl.get("name"), str):
+                    continue
+                params = decl.get("parameters")
+                if not isinstance(params, dict):
+                    raw_schema = decl.get("parametersJsonSchema")
+                    params = raw_schema if isinstance(raw_schema, dict) else {}
+                props = params.get("properties")
+                args = sorted(str(k) for k in props) if isinstance(props, dict) else []
+                req = params.get("required")
+                required = sorted(str(r) for r in req) if isinstance(req, list) else []
+                out.append({"name": decl["name"], "args": args, "required": required})
+        return out
+
     def _answer(self, path: str, body: Mapping[str, Any]) -> tuple[str, list[bytes]]:
         route = path.split("?", 1)[0]
         if route.endswith(":countTokens"):
@@ -203,21 +239,33 @@ class FakeGemini(_Fake):
         if not (route.endswith(":streamGenerateContent") or route.endswith(":generateContent")):
             return "application/json", [b"{}"]
         offered: set[str] = set()
-        for tool in body.get("tools") or []:
+        raw_tools = body.get("tools") or []
+        extracted = self._extract_declared_tools(raw_tools) if isinstance(raw_tools, list) else []
+        for tool in raw_tools:
             if isinstance(tool, dict):
                 offered |= {str(d.get("name")) for d in tool.get("functionDeclarations") or [] if isinstance(d, dict)}
         with self._lock:
-            by_name: dict[str, str] = {}
+            if not self._declared_tools and extracted:
+                self._declared_tools = extracted
+            seen_by_name: dict[str, int] = {}
+            issued_by_name: dict[str, list[str]] = {}
             for i, issued_id in enumerate(self._issued):
-                by_name.setdefault(self._script[i].tool_name, issued_id)
+                issued_by_name.setdefault(self._script[i].tool_name, []).append(issued_id)
             for content in body.get("contents") or []:
                 for given in content.get("parts") or [] if isinstance(content, dict) else []:
                     resp = given.get("functionResponse") if isinstance(given, dict) else None
-                    if isinstance(resp, dict):
-                        rid = resp.get("id")
-                        self._record(
-                            rid if rid in self._issued else by_name.get(str(resp.get("name"))), resp.get("response")
-                        )
+                    if not isinstance(resp, dict):
+                        continue
+                    rid = resp.get("id")
+                    if isinstance(rid, str) and rid in self._issued:
+                        target_id: str | None = rid
+                    else:
+                        target_name = str(resp.get("name"))
+                        idx = seen_by_name.get(target_name, 0)
+                        seen_by_name[target_name] = idx + 1
+                        candidates = issued_by_name.get(target_name, [])
+                        target_id = candidates[idx] if idx < len(candidates) else None
+                    self._record(target_id, resp.get("response"))
             turn = self._next_turn(offered)
         if turn is not None:
             call_id, scripted = turn

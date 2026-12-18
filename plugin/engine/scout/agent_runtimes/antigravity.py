@@ -299,8 +299,30 @@ class Antigravity:
         return RuntimeAuth(signed_in=None, mode="login", detail=f"agy -p /usage exited {res.returncode}")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
-        """The declared set until the free probe (2E) can prove the hook capabilities for a version."""
-        return DECLARED_CAPABILITIES
+        """``DECLARED_CAPABILITIES`` plus proven hook capabilities from a fresh local probe cache (plan 2E.2).
+
+        Never spawns a subprocess: reads ``.scout-state/agent-runtime-probes.json`` only.
+        """
+        del binary
+        from scout.agent_runtimes import agy_probe
+
+        cached = agy_probe.read_cache(vault, self.id)
+        if cached is None:
+            return DECLARED_CAPABILITIES
+        if not agy_probe.is_fresh(
+            cached,
+            version=version,
+            plugin_root=agy_probe.default_plugin_root(),
+            scoutctl=agy_probe.default_scoutctl(),
+        ):
+            return DECLARED_CAPABILITIES
+        proven: set[Capability] = set()
+        for name in cached.proven:
+            try:
+                proven.add(Capability(name))
+            except ValueError:
+                return DECLARED_CAPABILITIES
+        return DECLARED_CAPABILITIES | frozenset(proven)
 
     # -- models -------------------------------------------------------------------
 

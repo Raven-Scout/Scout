@@ -5425,6 +5425,51 @@ def _register_agent_runtime() -> None:
         if not as_json:
             typer.echo(f"ok: {report.runtime} {report.version or ''} (Tier {report.tier or '-'})".rstrip())
 
+    @agent_runtime_app.command("probe")
+    def cli_agent_runtime_probe(
+        runtime: str = typer.Argument("antigravity", help="Runtime id to probe (antigravity)."),
+        binary: Path | None = typer.Option(None, "--bin", "--binary", help="Path to the runtime binary."),
+        real_login: bool = typer.Option(
+            False, "--real-login", help="Run the owner-approved real-login canary probe (refused in CI)."
+        ),
+        failure_modes: bool = typer.Option(
+            False, "--failure-modes", help="Also re-measure findings §1.4's hook failure-mode table."
+        ),
+        no_cache: bool = typer.Option(False, "--no-cache", help="Force a fresh probe instead of reading the cache."),
+        json_out: bool = typer.Option(False, "--json", help="Emit probe result as JSON."),
+    ) -> None:
+        """Run the local conformance probe for an agent runtime (plan 2E.2/2E.3). Exit 0 on pass, 3 on fail."""
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.agent_runtimes import agy_probe
+        from scout.agent_runtimes import registry as _rt_registry
+
+        if runtime != "antigravity":
+            typer.echo(f"[scout:agent-runtime] probe isn't supported for {runtime!r} (only 'antigravity')", err=True)
+            raise typer.Exit(2)
+        vault = _paths.data_dir()
+        adapter = _rt_registry.get(runtime)
+        found = adapter.locate(binary)
+        if found is None:
+            res = agy_probe.AgyProbeResult(False, f"{adapter.display_name} isn't installed", None, {})
+        elif real_login:
+            res = agy_probe.probe_real_login(found, vault)
+        elif not no_cache and not failure_modes:
+            res = agy_probe.cached_probe(vault, found)
+        else:
+            res = agy_probe.probe(found, vault, check_failure_modes=failure_modes)
+            if not failure_modes or res.ok:
+                agy_probe.write_cache(vault, res)
+        if json_out:
+            typer.echo(_json.dumps(res.to_json(), indent=2, sort_keys=True))
+        else:
+            word = "pass" if res.ok else "FAIL"
+            typer.echo(f"{word}: {res.reason}")
+            for k, v in sorted(res.rows.items()):
+                typer.echo(f"  {k}: {v}")
+        raise typer.Exit(0 if res.ok else 3)
+
     home_app = typer.Typer(help="A runtime's per-run HOME (agy keeps its sessions under $HOME).")
     agent_runtime_app.add_typer(home_app, name="home")
 

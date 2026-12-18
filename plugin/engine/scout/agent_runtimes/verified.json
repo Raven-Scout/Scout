@@ -1,0 +1,16 @@
+{
+  "generated_by": "python -m scout.scripts.verified_runtimes",
+  "runtimes": {
+    "antigravity": {
+      "entries": [],
+      "real_login": {
+        "note": "Requires owner OK per run.",
+        "status": "pending"
+      }
+    },
+    "claude-code": {
+      "entries": []
+    }
+  },
+  "schema_version": 1
+}

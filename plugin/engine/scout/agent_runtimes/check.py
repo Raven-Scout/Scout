@@ -122,6 +122,11 @@ def evaluate(
             )
 
         caps = runtime.capabilities(vault, found, version)
+        if tier_for(caps) not in (Tier.F, Tier.L) and runtime.id == "antigravity":
+            from scout.agent_runtimes import agy_probe
+
+            agy_probe.cached_probe(vault, found, version=version)
+            caps = runtime.capabilities(vault, found, version)
         tier = tier_for(caps)
         if tier not in (Tier.F, Tier.L):
             return _report(
