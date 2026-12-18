@@ -10,6 +10,7 @@ on:
     branches: [main, "migrate/**"]
     paths:
       - "plugin/**"
+      - "hosted-plugin/**"
       - ".claude-plugin/**"
       - "scripts/**"
       - "apps/macos/Scout.xcodeproj/project.pbxproj"
