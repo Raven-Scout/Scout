@@ -26,6 +26,13 @@ _SEND = re.compile(r"(?:^|_)(?:send|post|reply|create|update|save|add|delete)(?:
 _CONNECTORS = ("slack", "linear", "calendar", "github", "gmail", "granola", "drive", "notion", "jira")
 
 
+def claim_class(tag: str, sources: int) -> str:
+    """How a claim is counted on the end line: the run's marker, else by the sources its line cites."""
+    if tag != "cited":
+        return tag
+    return "2+ sources" if sources >= 2 else "1 source"
+
+
 @dataclass(frozen=True)
 class RunWindow:
     run_id: str
@@ -76,7 +83,9 @@ def run_windows(vault: Path) -> list[RunWindow]:
         steps = tuple(
             (str(r.get("step")), t)
             for r in group
-            if r.get("event") == "start" and r.get("step") not in ("run", "session") and (t := _ts(r.get("ts"))) is not None
+            if r.get("event") == "start"
+            and r.get("step") not in ("run", "session")
+            and (t := _ts(r.get("ts"))) is not None
         )
         windows.append(
             RunWindow(
@@ -116,7 +125,11 @@ def _times(uses: Sequence[ToolUse], window: RunWindow, calls: Sequence[dict[str,
 
 
 def _last_write(uses: Sequence[ToolUse], times: Sequence[float], suffix: str) -> float | None:
-    hits = [t for u, t in zip(uses, times, strict=True) if u.name in _WRITE_TOOLS and str(u.input.get("file_path", "")).endswith(suffix)]
+    hits = [
+        t
+        for u, t in zip(uses, times, strict=True)
+        if u.name in _WRITE_TOOLS and str(u.input.get("file_path", "")).endswith(suffix)
+    ]
     return hits[-1] if hits else None
 
 
@@ -168,18 +181,24 @@ def derive(
     claims = vault_diff.claims_added(vault, base, head)
     for claim in claims:
         ts = _last_write(uses, times, claim.note + ".md") or fallback
-        add(ts, "claim", {"tag": claim.tag, "text": claim.text, "note": claim.note})
-    for text in vault_diff.queue_added(vault, base, head):
-        add(_last_write(uses, times, "knowledge-base/review-queue.md") or fallback, "queue", {"text": text})
+        add(ts, "claim", {"tag": claim.tag, "text": claim.text, "note": claim.note, "sources": claim.sources})
+    queue = vault_diff.queue_added(vault, base, head)
+    for entry in queue:
+        data = {"text": entry.text, **({"tag": entry.tag} if entry.tag else {})}
+        add(_last_write(uses, times, "knowledge-base/review-queue.md") or fallback, "queue", data)
     changes, carried = vault_diff.item_changes(vault, day, head)
     items_at = _last_write(uses, times, f"action-items/action-items-{day}.md") or fallback
     for change in changes:
         add(items_at, "item", {"change": change.change, "priority": change.priority, "title": change.title})
     for commit in commits:
-        add(commit.ts, "commit", {"sha": commit.sha, "subject": commit.subject, "files": commit.files, "insertions": commit.insertions})
+        add(
+            commit.ts,
+            "commit",
+            {"sha": commit.sha, "subject": commit.subject, "files": commit.files, "insertions": commit.insertions},
+        )
 
     events = [e for _, _, e in sorted(timed, key=lambda x: (x[0], x[1]))]
-    tags = Counter(c.tag for c in claims)
+    tags = Counter(claim_class(c.tag, c.sources) for c in claims)
     changed = Counter(c.change for c in changes)
     head_event = ReplayEvent(0.0, "run", {"mode": window.mode, "date": day, "label": label})
     end_event = ReplayEvent(
@@ -190,6 +209,7 @@ def derive(
             "connectors": len(reads),
             "reads": sum(reads.values()),
             "claims": dict(sorted(tags.items())),
+            "queue": len(queue),
             "items": {"new": changed["new"], "done": changed["done"], "moved": changed["moved"], "carried": carried},
             "commits": len(commits),
         },
@@ -205,7 +225,11 @@ def derive_eval_result(result_dir: Path) -> list[ReplayEvent]:
         raise LookupError(f"no finished run in {result_dir}")
     stream = result_dir / "stream.jsonl"
     uses = parse_tool_uses(stream.read_text(encoding="utf-8").splitlines()) if stream.is_file() else []
-    meta = json.loads((result_dir / "meta.json").read_text(encoding="utf-8")) if (result_dir / "meta.json").is_file() else {}
+    meta = (
+        json.loads((result_dir / "meta.json").read_text(encoding="utf-8"))
+        if (result_dir / "meta.json").is_file()
+        else {}
+    )
     return derive(
         uses, vault, windows[-1], label=EVAL_LABEL, calls=_jsonl(result_dir / "calls.jsonl"), day=meta.get("today")
     )
@@ -234,6 +258,8 @@ def derive_latest_run(vault: Path, run_id: str | None = None, *, home: Path | No
         if transcript is None or not transcript.is_file():
             inside = [p for p in folder.glob("*.jsonl") if window.start - 60 <= p.stat().st_mtime <= window.end + 600]
             transcript = max(inside, key=lambda p: p.stat().st_mtime) if inside else None
-        uses = parse_tool_uses(transcript.read_text(encoding="utf-8", errors="replace").splitlines()) if transcript else []
+        uses = (
+            parse_tool_uses(transcript.read_text(encoding="utf-8", errors="replace").splitlines()) if transcript else []
+        )
         return derive(uses, vault, window, label=vault.name)
     raise LookupError("no finished run with a commit")

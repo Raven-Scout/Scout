@@ -65,12 +65,16 @@ def parse_tool_uses(lines: Iterable[str]) -> list[ToolUse]:
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     raw = block.get("input")
-                    pending.append((str(block.get("id", "")), str(block.get("name", "")), raw if isinstance(raw, dict) else {}, ts))
+                    pending.append(
+                        (str(block.get("id", "")), str(block.get("name", "")), raw if isinstance(raw, dict) else {}, ts)
+                    )
         elif entry.get("type") == "user":
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
                     errors.add(str(block.get("tool_use_id", "")))
-    return [ToolUse(i, name, inp, ts, bool(uid) and uid in errors, uid) for i, (uid, name, inp, ts) in enumerate(pending)]
+    return [
+        ToolUse(i, name, inp, ts, bool(uid) and uid in errors, uid) for i, (uid, name, inp, ts) in enumerate(pending)
+    ]
 
 
 def connector_of(use: ToolUse) -> str | None:

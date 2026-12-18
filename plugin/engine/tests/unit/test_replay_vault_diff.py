@@ -3,7 +3,16 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from scout.replay.vault_diff import Claim, ItemChange, claims_added, commits_between, item_changes, queue_added
+from scout.replay.vault_diff import (
+    Claim,
+    ItemChange,
+    QueueEntry,
+    claims_added,
+    commits_between,
+    count_sources,
+    item_changes,
+    queue_added,
+)
 
 ENV = {
     "GIT_AUTHOR_NAME": "Alex Example",
@@ -40,7 +49,7 @@ def _vault(tmp_path: Path) -> tuple[Path, str]:
     return vault, _commit(vault, "fixture")
 
 
-def test_claim_markers_and_verified(tmp_path: Path) -> None:
+def test_claim_markers_and_cited_sources(tmp_path: Path) -> None:
     vault, base = _vault(tmp_path)
     _write(
         vault,
@@ -53,9 +62,9 @@ def test_claim_markers_and_verified(tmp_path: Path) -> None:
     _commit(vault, "run")
     note = "knowledge-base/projects/widgets/knowledge/limits"
     assert claims_added(vault, base) == [
-        Claim("verified", "The export streaming PR merged", note),
-        Claim("contradicted", "500 widgets per workspace, per the tracker", note),
-        Claim("single-source", "Priya owns the rollout notes.", note),
+        Claim("cited", "The export streaming PR merged", note, 1),
+        Claim("contradicted", "500 widgets per workspace, per the tracker", note, 1),
+        Claim("single-source", "Priya owns the rollout notes.", note, 0),
     ]
 
 
@@ -64,16 +73,39 @@ def test_non_claim_bullets_ignored(tmp_path: Path) -> None:
     _write(vault, "knowledge-base/session-log/2026-12.md", "- Ran a consolidation (PROJ-1).\n")
     _write(vault, "knowledge-base/sources/2026-12/notes.md", "- Notes said 200,000 rows (PROJ-2).\n")
     _write(vault, "knowledge-base/review-queue.md", "- Two sources disagree (PROJ-3).\n")
-    _write(vault, "knowledge-base/projects/widgets/widgets.md", "- [[limits]] · [[people/sam]]\n- Launch soon, no citation.\n")
+    _write(
+        vault,
+        "knowledge-base/projects/widgets/widgets.md",
+        "- [[limits]] · [[people/sam]]\n- Launch soon, no citation.\n",
+    )
     _commit(vault, "run")
     assert claims_added(vault, base) == []
 
 
 def test_queue_entries(tmp_path: Path) -> None:
     vault, base = _vault(tmp_path)
-    _write(vault, "knowledge-base/review-queue.md", "# Review queue\n\n### 2026-12-18 — Export row cap: 100,000 or 200,000?\n")
+    _write(
+        vault,
+        "knowledge-base/review-queue.md",
+        "# Review queue\n\n### 2026-12-18 — Export row cap: 100,000 or 200,000?\n"
+        "**Claim:** the notes say 200,000; PROJ-1241 says 100,000 [contradicted]\n\n"
+        "### 2026-12-18 — Who owns the runbook?\n",
+    )
     _commit(vault, "run")
-    assert queue_added(vault, base) == ["Export row cap: 100,000 or 200,000?"]
+    assert queue_added(vault, base) == [
+        QueueEntry("Export row cap: 100,000 or 200,000?", "contradicted"),
+        QueueEntry("Who owns the runbook?", None),
+    ]
+
+
+def test_count_sources() -> None:
+    assert count_sources("merged ([example-org/api#57](https://github.com/example-org/api/pull/57))") == 1
+    assert (
+        count_sources("[[people/sam|Sam]] closed [PROJ-1241](https://linear.app/x/issue/PROJ-1241). See [[exports]]")
+        == 2
+    )
+    assert count_sources("api#40 and https://github.com/example-org/api/pull/57 and example-org/api#40") == 2
+    assert count_sources("[[people/priya|Priya]] said so") == 0
 
 
 def test_item_changes_vs_yesterday(tmp_path: Path) -> None:
@@ -109,4 +141,9 @@ def test_commits_between(tmp_path: Path) -> None:
     _write(vault, "b.md", "three\n")
     _commit(vault, "consolidation [08:00]: two notes")
     (commit,) = commits_between(vault, base)
-    assert (len(commit.sha), commit.subject, commit.files, commit.insertions) == (7, "consolidation [08:00]: two notes", 2, 3)
+    assert (len(commit.sha), commit.subject, commit.files, commit.insertions) == (
+        7,
+        "consolidation [08:00]: two notes",
+        2,
+        3,
+    )

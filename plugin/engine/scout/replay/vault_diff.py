@@ -1,9 +1,10 @@
 """What a run wrote, read from the vault's git: claims, review-queue entries, item changes, commits.
 
 A claim is an added bullet in a knowledge-base note that carries a verification marker or cites a
-source (design §Decisions 1). Scout's own convention (phases/core/kb-management.md, Verification
-Levels) is that an unmarked claim was verified from two or more live sources during the run, so a
-cited, unmarked bullet replays as ``verified``. Anything else the run added is not a claim.
+source (design §Decisions 1). The replay says only what the line itself shows: the run's marker if it
+wrote one (``[contradicted]``, ``[single-source]`` …), otherwise how many distinct sources the line
+cites. It never infers "verified" from a missing marker: a run can write a conflict without one.
+Anything else the run added is not a claim.
 """
 
 from __future__ import annotations
@@ -19,7 +20,9 @@ from scout.action_items.parser import parse_lines
 MARKERS = ("contradicted", "single-source", "unverified", "stale", "speculative")
 _MARKER = re.compile(r"\[(" + "|".join(MARKERS) + r")\]")
 _CLAIM_DIRS = ("projects", "people", "topics", "personal")
-_CITATION = re.compile(r"\[\[|\b[A-Z][A-Z0-9]+-\d+\b|https?://|\bper\b|#\d+\b")
+_URL = re.compile(r"https?://[^\s)\]>]+")
+_KEY = re.compile(r"\b(?:[\w.-]+/[\w.-]+#\d+|[A-Z][A-Z0-9]+-\d+)\b")
+_NOTE_LINK = re.compile(r"\[\[([^\]|#]+)")
 _WIKILINK = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
 _MDLINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _TRAILING_PARENS = re.compile(r"\s*\([^()]*\)\.?\s*$")
@@ -29,9 +32,16 @@ _CHECKBOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
 
 @dataclass(frozen=True)
 class Claim:
-    tag: str
+    tag: str  # the run's marker, or "cited"
     text: str
     note: str
+    sources: int = 0  # distinct sources the line cites: URLs, ticket/PR keys, links to notes (not people)
+
+
+@dataclass(frozen=True)
+class QueueEntry:
+    text: str
+    tag: str | None  # the marker the run wrote in the entry, if any
 
 
 @dataclass(frozen=True)
@@ -98,19 +108,39 @@ def claims_added(vault: Path, base: str, head: str = "HEAD") -> list[Claim]:
         if not _WIKILINK.sub("", body).strip(" ,·|-"):
             continue  # a bare link list on a front page
         marker = _MARKER.search(body)
-        if marker is None and not _CITATION.search(body):
+        sources = count_sources(body)
+        if marker is None and sources == 0:
             continue
-        claims.append(Claim(marker.group(1) if marker else "verified", _clean(body), path[: -len(".md")]))
+        claims.append(Claim(marker.group(1) if marker else "cited", _clean(body), path[: -len(".md")], sources))
     return claims
 
 
-def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[str]:
-    out = []
+def _same(key: str, url: str) -> bool:
+    """Is ``key`` (``PROJ-1`` or ``org/repo#57``) the thing ``url`` points at?"""
+    if "#" in key:
+        repo, number = key.split("#", 1)
+        return repo in url and re.search(rf"/{number}(?:\D|$)", url) is not None
+    return key in url
+
+
+def count_sources(text: str) -> int:
+    """Distinct sources a line cites. A link to a person is not a source; a ticket inside a URL counts once."""
+    urls = set(_URL.findall(text))
+    rest = _URL.sub(" ", text)
+    keys = {k for k in _KEY.findall(rest) if not any(_same(k, u) for u in urls)}
+    notes = {n.strip() for n in _NOTE_LINK.findall(rest) if not n.strip().startswith("people/")}
+    return len(urls) + len(keys) + len(notes)
+
+
+def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[QueueEntry]:
+    entries: list[tuple[str, str | None]] = []
     for _, line in _added_lines(vault, base, head, "knowledge-base/review-queue.md"):
         if line.startswith("### "):
             title = re.sub(r"^###\s+(?:\[?\d{4}-\d{2}-\d{2}\]?\s*[—–:-]?\s*)?", "", line).strip()
-            out.append(title if len(title) <= TEXT_MAX else title[: TEXT_MAX - 1] + "…")
-    return out
+            entries.append((title if len(title) <= TEXT_MAX else title[: TEXT_MAX - 1] + "…", None))
+        elif entries and entries[-1][1] is None and (marker := _MARKER.search(line)):
+            entries[-1] = (entries[-1][0], marker.group(1))
+    return [QueueEntry(text, tag) for text, tag in entries]
 
 
 def _items_at(vault: Path, head: str, day: str) -> list | None:

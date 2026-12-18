@@ -64,12 +64,14 @@ def test_connector_of(name: str, inp: dict, want: str | None) -> None:
 
 def test_target_of_is_short_and_never_a_path() -> None:
     assert target_of(ToolUse(0, "mcp__linear__get_issue", {"id": "PROJ-1241"}, None, False)) == "PROJ-1241"
-    assert target_of(ToolUse(0, "Bash", {"command": "gh pr view 57 --repo example-org/api --json state"}, None, False)) == (
-        "example-org/api#57"
-    )
+    assert target_of(
+        ToolUse(0, "Bash", {"command": "gh pr view 57 --repo example-org/api --json state"}, None, False)
+    ) == ("example-org/api#57")
     assert "/" not in target_of(ToolUse(0, "mcp__x__read", {"id": "/Users/alex/secret"}, None, False))
 
 
 def test_search_query_is_never_shown() -> None:
-    use = ToolUse(0, "mcp__claude_ai_Slack__slack_search_public_and_private", {"query": "from:priya budget"}, None, False)
+    use = ToolUse(
+        0, "mcp__claude_ai_Slack__slack_search_public_and_private", {"query": "from:priya budget"}, None, False
+    )
     assert target_of(use) == "search public and private"

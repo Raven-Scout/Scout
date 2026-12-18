@@ -56,7 +56,9 @@ def _run_events(vault: Path, run_id: str, start: float, end: float) -> None:
 
 
 def _use(uid: str, name: str, inp: dict) -> str:
-    return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}})
+    return json.dumps(
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}}
+    )
 
 
 def _vault(tmp_path: Path, *, commit: bool = True) -> Path:
@@ -112,7 +114,9 @@ def test_derive_orders_and_times_events(tmp_path: Path) -> None:
     kinds = [(e.t, e.kind) for e in events]
     assert kinds[0] == (0.0, "run") and kinds[-1] == (100.0, "end")
     assert [e.t for e in events] == sorted(e.t for e in events)
-    read = next(e for e in events if e.kind == "read" and e.data["connector"] == "linear" and e.data["what"] == "PROJ-1207")
+    read = next(
+        e for e in events if e.kind == "read" and e.data["connector"] == "linear" and e.data["what"] == "PROJ-1207"
+    )
     assert read.t == 10.0
     claims = [e for e in events if e.kind == "claim"]
     assert [c.data["tag"] for c in claims] == ["contradicted", "contradicted"]
