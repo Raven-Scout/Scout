@@ -80,10 +80,9 @@ The two sources disagree. The question is in the [[knowledge-base/review-queue|r
 ```
 
 Duet sees only what you allow: each agent has its own token and its own privacy view, and every read is logged with
-its name. Scout's side has been in releases since v0.18.28. Duet itself is Anthropic's research preview, with a
-waitlist for US Pro, Max and Ultra plans; any other client that takes a custom MCP connector works too. You run the
-server yourself, on your Mac through Tailscale Funnel or on a small host, and add it to Claude as a custom connector:
-[the setup guide](docs/mcp-server.md).
+its name. Scout's side has been in releases since v0.18.28. Duet itself is Anthropic's research preview; any other
+client that takes a custom MCP connector works too. You run the server yourself, on your Mac through Tailscale Funnel
+or on a small host, and add it to Claude as a custom connector: [the setup guide](docs/mcp-server.md).
 [How it fits together](#one-vault-across-your-agents-and-devices).
 
 ## The Lab: research you steer
