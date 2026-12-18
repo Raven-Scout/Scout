@@ -20,6 +20,7 @@ Each morning you also get a short, sourced list of what needs you, and in the **
 [**Download for Mac**](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg) ·
 [Website](https://raven-scout.github.io/Scout/) ·
 [Quick start](#quick-start) ·
+[Claude Duet](#claude-duet-your-vault-on-your-phone) ·
 [Query it from your agents](#one-vault-across-your-agents-and-devices) ·
 [The Lab](#the-lab-research-you-steer) ·
 [How it works](#how-it-works) ·
@@ -31,7 +32,9 @@ Each morning you also get a short, sourced list of what needs you, and in the **
 
 <img src="docs/assets/scout-demo.svg" alt="Illustration of a Scout morning briefing: three action items, tagged verified, single-source and contradicted, with the sources behind each" width="820">
 
-<sub>Illustration of a morning briefing. Names and items are invented.</sub>
+<sub>An illustration, not a screenshot, with invented names and items. In a real vault the confidence tags sit on
+knowledge-base notes, as in the <a href="#claude-duet-your-vault-on-your-phone">real output below</a>, and each item
+links to its note.</sub>
 
 </div>
 
@@ -48,10 +51,39 @@ instructions, with every such change listed in the app for you to check or undo.
 > Scout runs on **your own Claude Code sign-in**, with no separate API key, no Scout account and no Scout server.
 > It needs a paid Claude plan; each run counts against your plan's usage like any other Claude Code session.
 
-> [!TIP]
-> **Preview: one vault, across your agents and devices.** Claude Duet, an always-on agent on the web and your phone, now
-> reads your Scout vault and proposes changes to it over MCP, with its own privacy view. The server is in releases since
-> v0.18.28; you host it yourself. [See how it works](#one-vault-across-your-agents-and-devices).
+## Claude Duet: your vault on your phone
+
+Scout writes on your machine. Claude Duet, an always-on agent on the web and your phone, reads what it wrote. From a
+chat you can search the vault, open a note, follow its links and ask what changed since yesterday. Duet can also
+propose an edit, a new fact or a change to an action item. A proposal waits in its inbox and changes nothing until
+you accept it with `scoutctl inbox review`.
+
+This is what Duet gets back when it opens a note. It is real `scoutctl query` output, the same verbs the MCP server
+serves, run against the demo vault that [`docs/demo/build-demo-vault.sh`](docs/demo/build-demo-vault.sh) builds. The
+note's names and numbers are invented.
+
+```console
+$ scoutctl query get catalog-quota --as duet --text
+knowledge-base/projects/widgets/knowledge/catalog-quota.md
+last_updated: 2026-12-17T08:00:00+00:00  last_verified: None
+
+# Catalog quota
+
+The widget catalog needs a per-workspace limit before general availability. [[people/priya|Priya]] asked for one on 2026-12-16.
+
+## Current limit
+
+- 500 widgets per workspace, per the tracker (PROJ-1207). [contradicted]
+- 1,000 widgets per workspace, per [[people/sam|Sam]]'s reply in the launch thread on 2026-12-16. [contradicted]
+
+The two sources disagree. The question is in the [[knowledge-base/review-queue|review queue]] until Alex decides.
+```
+
+Duet sees only what you allow: each agent has its own token and its own privacy view, and every read is logged with
+its name. Scout's side has been in releases since v0.18.28. Duet itself is Anthropic's research preview; any other
+client that takes a custom MCP connector works too. You run the server yourself, on your Mac through Tailscale Funnel
+or on a small host, and add it to Claude as a custom connector: [the setup guide](docs/mcp-server.md).
+[How it fits together](#one-vault-across-your-agents-and-devices).
 
 ## The Lab: research you steer
 
@@ -260,10 +292,12 @@ The query interface comes in two forms over the same verbs. `scoutctl query` is 
 versioned JSON and stable exit codes. `scoutctl mcp serve` offers the same verbs as a remote MCP server you run
 yourself, added to Claude as a custom connector, with one token per agent. There's still no Scout server: you host it.
 
-> [!IMPORTANT]
-> **Status: released, self-hosted.** The query CLI and the MCP server are in releases since v0.18.28. Set them up with
-> [docs/query-cli.md](docs/query-cli.md) and [docs/mcp-server.md](docs/mcp-server.md). There is no hosted Scout yet:
-> you run the server yourself, somewhere your agents can reach.
+> [!NOTE]
+> **Status: released, self-hosted.** The query CLI, the MCP server, browsing and proposals are in every release since
+> v0.18.28. Setting it up takes a few steps: [`docs/mcp-server.md`](docs/mcp-server.md) for the server and Duet,
+> [`docs/query-cli.md`](docs/query-cli.md) for the CLI. The server runs from an engine of its own, which
+> `/scout-update` and the app don't update; after an upgrade, run its setup script again, and
+> `scoutctl bootstrap doctor` warns while the two differ.
 
 ## How it works
 
@@ -311,14 +345,18 @@ deletes. The roster lives in [`plugin/engine/scout/connectors.yaml`](plugin/engi
 
 ### Runtimes
 
-Scout runs on Claude Code. Other agents are planned, but none of them is supported yet:
+Scout's scheduled runs run on Claude Code. Other agents can read the vault today, but none of them runs Scout yet.
 
-- **Planned:** Google's Antigravity CLI first, then OpenAI's Codex CLI and Google's Gemini CLI, which will start as
-  previews.
-- **Planned:** hosted agents such as Grok Bot reading a filtered copy of your notes.
+| Agent | Reads your vault | Runs Scout's scheduled runs |
+|---|---|---|
+| **Claude Code** | Yes | Yes |
+| **Claude Duet** (Anthropic's research preview) | Yes, over MCP, and proposes changes | No: it reads the vault, it doesn't keep it |
+| **Antigravity CLI** | Yes, with `scoutctl query` | Not yet. The adapter is in releases, but every run is refused until a run's own copy of agy can sign in ([#911](https://github.com/Raven-Scout/Scout/pull/911), draft). It will start with research runs only. |
+| **Codex CLI, Gemini CLI** | Yes, with `scoutctl query` | Not yet. Their adapters and Scout's gates for them are on `main`, unregistered; registering them as previews is [#889](https://github.com/Raven-Scout/Scout/pull/889), draft. |
+| **Any other agent that runs a command** | Yes, with `scoutctl query` | No |
 
-Claude Duet already reads your vault and proposes changes to it, in preview. It reads Scout's knowledge base rather
-than running Scout's scheduled runs: see [One vault, across your agents and devices](#one-vault-across-your-agents-and-devices).
+`scoutctl query` gives any of them the same read verbs as Duet, as versioned JSON, through the same privacy views. The
+evidence behind each row is in [`docs/runtimes.md`](docs/runtimes.md).
 
 ### Commands
 
