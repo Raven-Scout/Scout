@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -8,12 +9,15 @@ from pathlib import Path
 
 import pytest
 
+from scout.first_run.mine import mine
 from scout.first_run.model import MineContext
 from scout.first_run.sources import git as git_source
 from scout.first_run.sources.git import discover_repos, mine_git
+from scout.sessions.cli_home import encode_dirname
 
 ME = "alex@example.com"
 OTHER = "sam@example.com"
+BOT = "agent-bot@example.com"
 
 
 def _ctx(vault: Path | None = None) -> MineContext:
@@ -232,3 +236,64 @@ def test_expired_deadline_runs_no_git(monkeypatch: pytest.MonkeyPatch) -> None:
     assert git_source._todo_items(repo, expired, "app") == []
     assert discover_repos(expired, [repo]) == []
     assert calls == []
+
+
+def _session(cwd: Path, prompt: str) -> None:
+    proj = Path.home() / ".claude" / "projects" / encode_dirname(str(cwd))
+    proj.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    row = {"type": "user", "cwd": str(cwd), "timestamp": stamp, "message": {"role": "user", "content": prompt}}
+    (proj / "22222222-2222-2222-2222-222222222222.jsonl").write_text(json.dumps(row) + "\n")
+
+
+def test_a_worktree_is_one_project_named_after_its_main_repo() -> None:
+    home = Path.home()
+    app = _repo(home / "code" / "app")
+    _commit(app, "x.py", "x = 1\n", days_ago=3)
+    wt = home / "wt" / "app-feature"
+    _git(app, "worktree", "add", "-q", "-b", "feature", str(wt))
+    _commit(wt, "cli.py", "# TODO: wire the flag\n", days_ago=0)
+    (wt / "TODO.md").write_text("- [ ] write the docs\n")
+    _session(wt, "finish the feature branch work")
+
+    result = mine(_ctx())
+
+    kinds = {i.kind for i in result.items}
+    assert {"session_ask", "todo", "branch", "checkbox"} <= kinds
+    assert {i.project for i in result.items} == {"app"}
+
+
+def test_repo_name_of_a_bare_common_dir_drops_the_suffix() -> None:
+    bare = Path.home() / "srv" / "tool.git"
+    bare.mkdir(parents=True)
+    _git(bare, "init", "-q", "--bare")
+    assert git_source.repo_name(bare) == "tool"
+    plain = _repo(Path.home() / "code" / "plain")
+    assert git_source.repo_name(plain) == "plain"
+    assert git_source.repo_name(Path.home() / "not-a-repo") == "not-a-repo"
+
+
+def test_a_session_repo_qualifies_on_anyones_commit_across_branches() -> None:
+    home = Path.home()
+    agent = _repo(home / "elsewhere" / "agent-made")
+    _commit(agent, "a.py", "a = 1\n", who=BOT, days_ago=5)
+    _git(agent, "checkout", "-q", "-b", "feat/bot")
+    _commit(agent, "b.py", "b = 1\n", who=BOT, days_ago=1, msg="bot work")
+    _git(agent, "checkout", "-q", "main")
+    theirs = _repo(home / "code" / "theirs")
+    _commit(theirs, "x.py", "x = 1\n", who=OTHER, days_ago=1)
+
+    repos = discover_repos(_ctx(), [agent])
+
+    assert [r.name for r in repos] == ["agent-made"]  # the code-dir repo with only others' commits stays out
+    branches = [i for i in mine_git(_ctx(), repos).items if i.kind == "branch"]
+    assert len(branches) == 1 and "feat/bot" in branches[0].text
+
+
+def test_a_code_dir_repo_counts_the_users_commit_on_any_branch() -> None:
+    side = _repo(Path.home() / "code" / "side")
+    _commit(side, "a.py", "a = 1\n", days_ago=60)
+    _git(side, "checkout", "-q", "-b", "feat/side")
+    _commit(side, "b.py", "b = 1\n", days_ago=2)
+    _git(side, "checkout", "-q", "main")
+    assert [r.name for r in discover_repos(_ctx(), [])] == ["side"]

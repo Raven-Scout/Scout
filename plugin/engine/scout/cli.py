@@ -8143,7 +8143,9 @@ def try_cmd(
     vault: Path | None = typer.Option(
         None, "--vault", help="Folder to write the seed Scout folder to. Default: the same one `setup` uses."
     ),
-    days: int = typer.Option(14, "--days", min=1, max=90, help="Session and repo window, in days."),
+    days: int = typer.Option(
+        14, "--days", min=1, max=90, help="Session window, in days (repos: always 30, notes: always 60)."
+    ),
     local_only: bool = typer.Option(False, "--local-only", help="Rank locally; never call Claude."),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Print exactly what Claude would receive, then stop: no model call, nothing written."
@@ -8158,7 +8160,9 @@ def try_cmd(
 
     home = Path.home()
     opts = TryOptions(
-        vault=(vault.expanduser() if vault is not None else _paths.default_vault(home)),
+        # Resolved exactly as `setup` resolves it: --vault, else SCOUT_DATA_DIR, else the vault around the working
+        # directory, else ~/Scout. So `try` previews an installed vault instead of seeding a second one.
+        vault=_paths.data_dir(vault.expanduser() if vault is not None else None),
         home=home,
         claude_home=home / ".claude",
         days=days,

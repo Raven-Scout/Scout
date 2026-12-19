@@ -244,6 +244,32 @@ def test_try_on_installed_vault_is_preview(fake_ask: list[int]) -> None:
     assert sorted(p.name for p in vault.iterdir()) == ["scout-config.yaml"]
 
 
+def test_try_default_vault_is_setups_scout_data_dir(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_home(Path.home())
+    installed = Path.home() / "vaults" / "work"
+    installed.mkdir(parents=True)
+    cfg = installed / "scout-config.yaml"
+    cfg.write_text("user:\n  name: Alex\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(installed))
+    monkeypatch.chdir(Path.home())
+    result = runner.invoke(cli.app, ["try"])
+    assert result.exit_code == 0, result.output
+    assert "preview" in result.stdout and "~/vaults/work" in result.stdout
+    assert sorted(p.name for p in installed.iterdir()) == ["scout-config.yaml"]
+    assert not (Path.home() / "Scout").exists()
+
+
+def test_try_default_vault_without_scout_data_dir_is_home_scout(
+    fake_ask: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_home(Path.home())
+    monkeypatch.delenv("SCOUT_DATA_DIR", raising=False)
+    monkeypatch.chdir(Path.home())
+    result = runner.invoke(cli.app, ["try", "--local-only"])
+    assert result.exit_code == 0, result.output
+    assert (Path.home() / "Scout" / ".scout-try.json").is_file()
+
+
 def test_try_on_foreign_folder_asks_for_an_empty_one(fake_ask: list[int]) -> None:
     _fake_home(Path.home())
     vault = Path.home() / "Docs"

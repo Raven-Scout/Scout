@@ -1,7 +1,8 @@
 """Local git repositories as ``scoutctl try`` items: the user's own recent TODOs and unmerged branches.
 
 Repos come from the working directories of recent Claude Code sessions plus a few conventional code
-folders under the home directory. Only repos with a commit by the user in the last 30 days count.
+folders under the home directory. Only repos with a commit in the last 30 days count: anyone's for a
+session's repo, the user's own for one found in a code folder. TODOs count only when the user added them.
 Every git call is bounded (5 s) and read-only; a repo that misbehaves is skipped, never fatal.
 """
 
@@ -103,25 +104,57 @@ def _scan_candidates(ctx: MineContext) -> list[Path]:
     return found
 
 
-def _last_commit(repo: Path, ctx: MineContext) -> float | None:
-    """Unix time of the user's newest commit in the window (any author when no email is configured)."""
-    args = ["log", "-1", "--format=%ct", _since(ctx)]
-    email = _email(repo, ctx)
+def _stamp(out: str | None) -> float | None:
+    return float(out.strip()) if out is not None and out.strip().isdigit() else None
+
+
+def _last_commit(repo: Path, ctx: MineContext, *, mine_only: bool) -> float | None:
+    """Unix time of the newest commit in the window on any local branch (or HEAD), or None.
+
+    ``mine_only`` counts only the user's commits (any author when no email is configured). A repo a recent session
+    ran in qualifies on anyone's commit: agents commit under a bot identity and squash merges land under a noreply
+    address, so the user's own address would hide most of them.
+    """
+    args = ["log", "-1", "--format=%ct", _since(ctx), "--branches", "HEAD"]
+    email = _email(repo, ctx) if mine_only else ""
     if email:
         args += _author(email)
-    out = _git(repo, *args, deadline=ctx.deadline)
-    if out is None or not out.strip().isdigit():
-        return None
-    return float(out.strip())
+    return _stamp(_git(repo, *args, deadline=ctx.deadline))
+
+
+def _common_dir(repo: Path, deadline: float | None) -> Path | None:
+    out = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=deadline)
+    return Path(out.strip()) if out and out.strip() else None
+
+
+def repo_name(repo: Path, deadline: float | None = None) -> str:
+    """The repository's own name, the same for every checkout of it.
+
+    A linked worktree (``.claude/worktrees/<random>``, ``~/.scout-worktrees/x``) is named after its main repo, as
+    the sessions source names it: the parent of a ``.git`` common dir, or a bare common dir minus ``.git``. Falls
+    back to the folder name when git can't say.
+    """
+    common = _common_dir(repo, deadline)
+    if common is not None:
+        name = common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
+        if name:
+            return name
+    return repo.name
 
 
 def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
-    """Repo toplevels the user committed to in the last 30 days, most recently committed first, at most 25."""
+    """Repo toplevels with a commit in the last 30 days, most recently committed first, at most 25.
+
+    ``extra_roots`` (the working directories of recent sessions) qualify on anyone's commit; a repo found only by
+    scanning the code folders needs one of the user's own. Several checkouts of one repository count once, as the
+    one whose HEAD moved last.
+    """
     if shutil.which("git") is None:
         return []
+    from_sessions = len(extra_roots)
     seen: set[Path] = set()
-    best: dict[Path, tuple[float, Path]] = {}  # git common dir -> newest checkout of that repository
-    for root in [*extra_roots, *_scan_candidates(ctx)]:
+    best: dict[Path, tuple[float, float, Path]] = {}  # git common dir -> (last commit, HEAD time, checkout)
+    for n, root in enumerate([*extra_roots, *_scan_candidates(ctx)]):
         if time.monotonic() > ctx.deadline:
             break
         try:
@@ -138,15 +171,18 @@ def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
         seen.add(repo)
         if _excluded(repo, ctx.vault):
             continue
-        last = _last_commit(repo, ctx)
+        last = _last_commit(repo, ctx, mine_only=n >= from_sessions)
         if last is None:
             continue
-        common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=ctx.deadline)
-        key = Path(common.strip()).resolve() if common and common.strip() else repo
-        if key not in best or last > best[key][0]:
-            best[key] = (last, repo)
+        head = _stamp(_git(repo, "log", "-1", "--format=%ct", "HEAD", deadline=ctx.deadline)) or 0.0
+        common = _common_dir(repo, ctx.deadline)
+        key = common.resolve() if common is not None else repo
+        kept_last, kept_head, kept = best.get(key, (last, head, repo))
+        if head > kept_head:
+            kept_head, kept = head, repo
+        best[key] = (max(last, kept_last), kept_head, kept)
     ranked = sorted(best.values(), key=lambda t: t[0], reverse=True)
-    return [repo for _, repo in ranked[:MAX_REPOS]]
+    return [repo for _, _, repo in ranked[:MAX_REPOS]]
 
 
 def _shown(path: Path, ctx: MineContext) -> str:
@@ -302,7 +338,7 @@ def mine_git(ctx: MineContext, repos: list[Path]) -> SourceReport:
     for repo in repos:
         if time.monotonic() > ctx.deadline:
             break
-        name = clip(redact(repo.name, home=ctx.home), 80)
+        name = clip(redact(repo_name(repo, ctx.deadline), home=ctx.home), 80)
         items += _todo_items(repo, ctx, name)
         items += _branch_items(repo, ctx, name)
     items.sort(key=lambda i: i.at, reverse=True)

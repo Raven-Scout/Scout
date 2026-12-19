@@ -43,7 +43,8 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
         # One argument per line, so a split argument shows up as two lines.
         f"printf '%s\\n' \"$@\" >> '{log}'\n"
         # `try` can be told to fail, to show the installer carries on.
-        '[ "$1" = try ] && exit "${STUB_TRY_EXIT:-0}"\n'
+        # STUB_TRY_STDIN names a file that receives whatever `try` could read on its stdin.
+        '[ "$1" = try ] && { [ -z "${STUB_TRY_STDIN:-}" ] || cat > "$STUB_TRY_STDIN"; exit "${STUB_TRY_EXIT:-0}"; }\n'
         "exit 0\n"
         "STUB\n"
         'chmod +x "$d/scoutctl"\n',
@@ -254,11 +255,17 @@ def test_the_default_manifest_url_is_the_latest_release_asset():
 
 
 def _install_curl_pipe(
-    tmp_path, *args: str, stdout_tty: bool = True, probe_ok: bool = True, home_scout: bool = False, **extra: str
+    tmp_path,
+    *args: str,
+    stdout_tty: bool = True,
+    probe_ok: bool = True,
+    home_scout: bool = False,
+    stdin: str = "",
+    **extra: str,
 ):
-    """Run install.sh the way ``curl | bash`` at a terminal does: stdin is a pipe, stdout is a pseudo-terminal
-    (or a pipe, ``stdout_tty=False``), and ``SCOUT_TTY_DEVICE`` points at that terminal (or at nothing, ``probe_ok=False``).
-    Returns the stubs' call log and the installer's stdout."""
+    """Run install.sh the way ``curl | bash`` at a terminal does: stdin is a pipe (holding ``stdin``), stdout is a
+    pseudo-terminal (or a pipe, ``stdout_tty=False``), and ``SCOUT_TTY_DEVICE`` points at that terminal (or at
+    nothing, ``probe_ok=False``). Returns the stubs' call log and the installer's stdout."""
     env, log = _world(tmp_path)
     master, slave = pty.openpty()
     env["SCOUT_TTY_DEVICE"] = os.ttyname(slave) if probe_ok else str(tmp_path / "no-such-terminal")
@@ -283,7 +290,7 @@ def _install_curl_pipe(
         done = subprocess.run(
             ["bash", str(INSTALL_SH), *args],
             env=env,
-            input="",
+            input=stdin,
             stdout=slave if stdout_tty else subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -313,13 +320,38 @@ def test_installer_runs_try_before_setup_when_interactive(tmp_path):
         ({"home_scout": True}, ()),
         ({"stdout_tty": False}, ()),
         ({"probe_ok": False}, ()),
+        ({"SCOUT_DATA_DIR": "/somewhere/else"}, ()),
+        ({}, ("--vault", "/somewhere/else")),
+        ({}, ("--vault=/somewhere/else",)),
     ],
-    ids=["env-skip", "yes", "vault-exists", "stdout-is-a-pipe", "no-terminal-to-open"],
+    ids=[
+        "env-skip",
+        "yes",
+        "vault-exists",
+        "stdout-is-a-pipe",
+        "no-terminal-to-open",
+        "scout-data-dir-set",
+        "vault-flag",
+        "vault-flag-equals",
+    ],
 )
 def test_installer_skips_try_when_it_should(tmp_path, kwargs, args):
     calls, _ = _install_curl_pipe(tmp_path, *args, **kwargs)
     assert calls[0] == "setup"
     assert "try" not in calls
+
+
+def test_try_gets_no_stdin(tmp_path):
+    # Under `curl | bash` the rest of the script is on stdin; try must never be able to read it.
+    seen = tmp_path / "try-stdin.txt"
+    calls, _ = _install_curl_pipe(tmp_path, stdin="echo the rest of install.sh\n", STUB_TRY_STDIN=str(seen))
+    assert calls[0] == "try"
+    assert seen.read_text() == ""
+
+
+def test_the_header_says_any_value_of_scout_skip_try_skips():
+    header = INSTALL_SH.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+    assert "SCOUT_SKIP_TRY set to any non-empty value" in header
 
 
 def test_a_failing_try_never_stops_setup(tmp_path):

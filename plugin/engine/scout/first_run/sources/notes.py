@@ -17,7 +17,7 @@ from pathlib import Path
 
 from scout.first_run.model import Item, Kind, MineContext, SourceReport
 from scout.first_run.redact import clip, redact
-from scout.first_run.sources.git import _shown
+from scout.first_run.sources.git import _shown, repo_name
 from scout.first_run.sources.sessions import _excluded
 
 NOTES_DAYS = 60
@@ -119,7 +119,8 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     dirs += [("notes", ctx.home.joinpath(*parts)) for parts in _NOTE_DIRS]
     files: list[tuple[str, Path]] = [("claude-memory", f) for f in _claude_memory(ctx)]
     for repo in repo_roots:
-        files += [(_clean(repo.name, ctx), repo / name) for name in _REPO_FILES]
+        project = _clean(repo_name(repo, ctx.deadline), ctx)  # a worktree is its main repo, as in the git source
+        files += [(project, repo / name) for name in _REPO_FILES]
 
     cands: list[tuple[str, Path]] = []
     for project, d in dirs:
