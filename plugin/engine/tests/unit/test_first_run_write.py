@@ -341,8 +341,8 @@ def test_render_project_caps_threads_and_neutralises() -> None:
 
 
 def test_inline_strips_control_and_bidi_characters() -> None:
-    out = write._inline("ok\x1b]0;pwned\x07 \x1b[2J‮evil⁦x⁩\x85")
-    assert not re.search(r"[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]", out)
+    out = write._inline("ok\x1b]0;pwned\x07 \x1b[2J\u202eevil\u2066x\u2069\x85")
+    assert not re.search(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", out)
     assert "ok" in out and "evil" in out
 
 

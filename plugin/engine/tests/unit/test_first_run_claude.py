@@ -210,11 +210,11 @@ def test_parse_reply_fenced_and_braces() -> None:
         claude.parse_reply("Use {curly} braces, then {more} of them.", {"n1"})
 
 
-CONTROL = r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]"
+CONTROL = r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]"
 
 
 def test_claudes_reply_loses_control_and_bidi_characters() -> None:
-    nasty = "Ship \x1b]0;pwned\x07it\x1b[31m now‮ ⁧x⁩"
+    nasty = "Ship \x1b]0;pwned\x07it\x1b[31m now\u202e \u2067x\u2069"
     reply = _reply(
         focus=[{"title": nasty, "body": nasty, "ids": ["n1"]}], todo=[], watching=[], summaries={"app": nasty}
     )

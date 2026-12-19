@@ -142,9 +142,9 @@ def test_emails_still_masked_with_an_alphabetic_tld() -> None:
 
 
 def test_control_and_bidi_characters_are_stripped() -> None:
-    nasty = "title\x1b]0;pwned\x07 \x1b[31mred\x1b[0m ‮evil‬ ⁦iso⁩ \x00nul\x7f\x9bcsi"
+    nasty = "title\x1b]0;pwned\x07 \x1b[31mred\x1b[0m \u202eevil\u202c \u2066iso\u2069 \x00nul\x7f\x9bcsi"
     out = redact(nasty, home=HOME)
-    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]", out)
+    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", out)
     assert "pwned" in out and "red" in out and "evil" in out
     assert redact("tab\tand\nnewline", home=HOME) == "tab\tand\nnewline"
 

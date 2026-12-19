@@ -29,7 +29,7 @@ _PROVIDER_KEYS = re.compile(
 )
 # Terminal escapes (ESC, OSC, CSI and every other C0/C1 control) and bidi overrides, which could rewrite the user's
 # terminal or disguise text in the vault. Tab and newline stay: clip() collapses them where they don't belong.
-_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 # password: correct horse battery staple — a passphrase can hold spaces, so the value runs to the end of the clause.
 _PASSWORD_VALUE = re.compile(
     r"""(?ix)
