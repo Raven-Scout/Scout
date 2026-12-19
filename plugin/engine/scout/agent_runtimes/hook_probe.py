@@ -45,7 +45,7 @@ from types import ModuleType
 from typing import Any
 
 from scout.agent_runtimes import antigravity_gate, codex_gate, gemini_gate
-from scout.agent_runtimes.antigravity import Antigravity
+from scout.agent_runtimes.antigravity import RUN_HOME_ENV, Antigravity
 from scout.agent_runtimes.base import GateContext, RunRequest
 from scout.agent_runtimes.codex import Codex
 from scout.agent_runtimes.fake_anthropic import ScriptedTurn
@@ -191,7 +191,8 @@ def probe_env(spec: Spec, home: Path, vault: Path, base_url: str, base: Mapping[
     if spec.runtime == "codex":
         env.update(CODEX_HOME=str(home / ".codex"), SCOUT_PROBE_KEY=DUMMY_KEY)
     elif spec.runtime == "antigravity":
-        env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY)
+        # A run's updater switch and file token store (plan 2C.5): no Keychain prompt in a throwaway HOME.
+        env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY, **RUN_HOME_ENV)
     else:
         env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY, GEMINI_CLI_NO_RELAUNCH="true")
     return env

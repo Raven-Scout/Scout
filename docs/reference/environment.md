@@ -56,6 +56,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_INSTALL_NO_UV` | user | unset (uses uv when available) | When non-empty, install-venv.sh skips uv and builds the engine venv with python3 and pip. | `scripts/install-venv.sh` |
 | `SCOUT_INTEGRITY` | runner | — | Result of the post-run `scoutctl sandbox verify` check (clean, restored, unrestored, error, unchecked); run-outcome writes it to the ledger row. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_KB_BACKEND` | user, test | the vault's `kb.backend` value, else `files` | Which KB backend to use (`files` or `relate`), over the `kb.backend` setting in scout-config.yaml. | `engine/scout/kb/backend.py` |
+| `SCOUT_KB_BROKER_RUN` | engine | unset (a call the run made itself, or not a run's) | The run a `scoutctl kb` call is made for when the run's broker runs it outside the sandbox (`broker` when the broker has no run id): the kb audit line (`.scout-logs/kb-reads.jsonl`) records it as `run`, and `--repo`/`--kb-root` are refused. | `engine/scout/kb/read_log.py` |
 | `SCOUT_KB_GRAPH_CONTEXT` | user, test | the vault's `kb.precompute_graph_context` value (off) | Switches precomputing `graph_context` in session-context.json on or off, over `kb.precompute_graph_context`. | `engine/scout/scripts/session_context_kb.py` |
 | `SCOUT_LAB_EXPERIMENT_DIR` | engine | — | Resolved path of the lab experiment's folder, passed to the sandboxed experiment script. | `engine/scout/lab/runner.py` |
 | `SCOUT_LAB_METER` | engine | unset (model calls are refused outside an experiment) | Socket path of the lab meter, which `scoutctl lab experiment call` uses to make metered model calls from inside an experiment. | `engine/scout/lab/meter.py` |
@@ -170,6 +171,7 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `DOCKER_CONFIG` | Docker's config folder: the run gates protect its `config.json`. |
 | `DO_NOT_TRACK` | Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry. |
 | `GH_CONFIG_DIR` | Where the GitHub CLI keeps its config and logins: the run gates protect it. |
+| `GIT_CONFIG_COUNT` | How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the count a host's git environment already sets, so it can add the fetch's stall limit after them. |
 | `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GIT_CONFIG_SYSTEM` | git's system config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GNUPGHOME` | GnuPG's folder of keys: the run gates protect it. |

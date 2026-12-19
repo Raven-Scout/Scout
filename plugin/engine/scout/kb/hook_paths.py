@@ -75,9 +75,11 @@ Protected (each with the form name a deny and the audit row use):
   could plant a link there, or one at a missing ``Scout`` folder, could aim that write anywhere the owner can write,
   and one that could edit its ``index.json`` could swap the weights an approved revision is recorded with. Reading it
   stays allowed (an experiment's own sandbox allows back only the revisions it names);
-- ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/`` and
+- ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/``,
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
-  temporary files, its lock and each pull's throwaway repository).
+  temporary files, its lock and each pull's throwaway repository), ``.scout-state/research-pull.json`` (whether
+  research from Agnes comes home on the tick, and how the last pull went), the research pull's two locks beside it
+  and ``.scout-cache/research-history.json`` (whether the vault's history holds a note).
 
 :func:`protected_specs` is the list as built (before resolving and case-folding), for the OS write sandbox
 (Phase 1c); :func:`protected_roots` is it normalised for matching.
@@ -218,9 +220,18 @@ TELEGRAM_INBOUND_DIRNAME = "telegram-inbound"
 AGENT_TEXT = "the agents' inbox copies"
 AGENT_TEXT_DIR = (".scout-inbox", "agents")
 # Agents' observations the owner accepted (#550 V4b2): only `scoutctl inbox review` writes them, so what promote
-# publishes is what the owner accepted. A run reads them (marked [from-agent]) but never creates, edits or moves one.
+# publishes is what the owner accepted. A run reads the accepted ones (marked [from-agent]) but never creates, edits
+# or moves one. An agent's note the owner hasn't accepted is in the same folder, and a run doesn't read it
+# (UNACCEPTED_NOTES; UNACCEPTED_GIT is git printing one).
 AGENT_NOTES = "agents' accepted notes"
 AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
+UNACCEPTED_NOTES = "agents' notes the owner hasn't accepted"
+UNACCEPTED_GIT = "a git patch that may hold agents' notes the owner hasn't accepted"
+# The owner's snapshot of the note graph (scout.kb.relate_backend): the title and text of every note, unaccepted ones
+# included. A run has its own, without them. ``full-current.json`` beside it only names the current one.
+OWNER_SNAPSHOT = "the owner's note graph snapshot"
+RELATE_DIR = (".scout-cache", "relate")
+_OWNER_SNAPSHOT_FILE = re.compile(r"(?:\.tmp-)?full-(?!current\.json$).*", re.IGNORECASE)
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 # A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
@@ -243,6 +254,13 @@ AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
+# Files another program runs as its first commands: sqlite3's (`.sqliterc`; `~/.config/sqlite3/sqliterc` in newer
+# ones) may hold `.shell` or `.read`, which the gate refuses on its command line (#911 review, round 3).
+TOOL_STARTUP = (".sqliterc",)
+TOOL_STARTUP_DIRS = ((".config", "sqlite3"),)
+# Where those files sit under a folder a run may point the tool at (sqlite3 reads `$XDG_CONFIG_HOME/sqlite3/sqliterc`):
+# a write to a path ending in one is a startup-file write wherever it is (#911 review, round 5).
+TOOL_STARTUP_TAILS = (("sqlite3", "sqliterc"),)
 
 # The vault files bootstrap installs and the runners execute (scout.scripts.bootstrap: _CAT1_TEMPLATES but the
 # .gitignore, _CAT1B_RUNNERS, and the scripts in _CAT1_FILES_FROM_PLUGIN). Copied so the hook needn't import
@@ -704,6 +722,55 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
     return [p for i, p in enumerate(out) if p not in out[:i]]
 
 
+# An agent CLI's sign-in, kept as a file in its home, by runtime (plan 2C.5): agy's refresh token, cloud-platform
+# scope, written by `scoutctl agent-runtime signin` into the run template and carried into each run's clone. One of
+# Scout's secrets to the hook layer everywhere (:func:`secret_read`), in every run, every copy of it (the account's,
+# the template's, each run home's): the gate refuses the usual ways a run's tools could read, copy or write it
+# (AGENT_HOMES denies the writes). The kernel denies reads and writes of every copy but the run home's own (other
+# run homes as a whole, to every run): agy itself must read that one, and writes it when it refreshes, and the
+# kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
+# copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
+# says so.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+
+
+# How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
+MAX_LISTED_RUN_HOMES = 64
+
+
+def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[Path]:
+    """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes`, in each runtime's run template under each
+    of them (``<home>/.scout-agent-homes/<runtime>/template``), and in every run home there now
+    (``…/<runtime>/runs/<id>``): another run's clone, an overlapping run's or one a killed run left until the next
+    prepare reaps it, is a secret to every run's tools (#911 review, round 2, B1). This list is the hook's second
+    line only: the real control for other runs' copies is the kernel's deny of every run home's files to a run that
+    isn't its own (``sandbox.profile.run_home_read_rules``). With the run sandbox off, a run home made after the call
+    is judged, and every one past the first :data:`MAX_LISTED_RUN_HOMES` (sorted by name), is not listed here
+    (#911 review, round 3). Without ``own_home``, for the kernel: neither ``$HOME``'s when
+    ``$HOME`` isn't the account's nor any run home's (a run home's own copy is the one its agy must read; the others
+    are denied there as a whole folder)."""
+    env_home = Path(env.get("HOME") or Path.home())
+    every = homes(env)
+    folders = [home for home in every if own_home or home != env_home or len(every) == 1]
+    out: list[Path] = []
+    for runtime_id, rels in AGENT_TOKEN_FILES.items():
+        # The template is under the account's home (run_home.root); named under each home, as every per-user path
+        # is, so a $HOME spelled another way than the account's adds no rule of its own.
+        bases = [*folders, *(home / AGENT_HOMES_DIR / runtime_id / "template" for home in every)]
+        if own_home:
+            bases += [run for home in every for run in _run_homes(home / AGENT_HOMES_DIR / runtime_id / "runs")]
+        out += [base / rel for base in bases for rel in rels]
+    return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+def _run_homes(runs: Path) -> list[Path]:
+    try:
+        names = sorted(os.listdir(runs))
+    except OSError:
+        return []  # none yet, or not this account's to list
+    return [runs / name for name in names[:MAX_LISTED_RUN_HOMES]]
+
+
 def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
     """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
     owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
@@ -761,6 +828,11 @@ def protected_specs(
         add(vault / ".scout-state" / "delegate-mirrors.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / "delegate-scan", DELEGATE_STATE, tree=True)
         add(vault / ".scout-state" / "delegate-inbox", DELEGATE_STATE, tree=True)
+        # Whether research from Agnes comes home on the tick (scout.repo_research): the owner's switch.
+        add(vault / ".scout-state" / "research-pull.json", DELEGATE_STATE, tree=False)
+        add(vault / ".scout-state" / "research-pull.lock", DELEGATE_STATE, tree=False)
+        add(vault / ".scout-state" / "research-pull-state.lock", DELEGATE_STATE, tree=False)
+        add(vault / ".scout-cache" / "research-history.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / TELEGRAM_INBOUND_DIRNAME, TELEGRAM_INBOUND, tree=True)
         add(vault.joinpath(*AGENT_TEXT_DIR), AGENT_TEXT, tree=True)
         add(vault.joinpath(*AGENT_NOTES_DIR), AGENT_NOTES, tree=True)
@@ -782,6 +854,7 @@ def protected_specs(
         add(env["GIT_CONFIG_GLOBAL"], USER_GIT_CONFIG, tree=False)
     if env.get("XDG_CONFIG_HOME"):
         add(Path(env["XDG_CONFIG_HOME"]) / "git", USER_GIT_CONFIG, tree=True)
+        add(Path(env["XDG_CONFIG_HOME"]) / "sqlite3", STARTUP, tree=True)
     for home in user_homes:
         add(home / ".config" / "git", USER_GIT_CONFIG, tree=True)
     for base in claude_dirs(env):
@@ -804,8 +877,10 @@ def protected_specs(
     for folder in owner_state_folders(env):
         add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
-        for name in SHELL_STARTUP:
+        for name in (*SHELL_STARTUP, *TOOL_STARTUP):
             add(home / name, STARTUP, tree=False)
+        for parts in TOOL_STARTUP_DIRS:
+            add(home.joinpath(*parts), STARTUP, tree=True)
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
         add(home / "Library" / "Python", PYTHON_STARTUP, tree=True)  # macOS: ~/Library/Python/X.Y/lib/python/…
         add(home / ".local" / "lib", PYTHON_STARTUP, tree=True)  # elsewhere: ~/.local/lib/pythonX.Y/site-packages
@@ -1055,7 +1130,10 @@ def protected_write(
     ``file_tool``: also refuse a regular file with more than one hard link (another name may be a protected file).
     """
     env = os.environ if env is None else env
-    found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
+    keys = {canon(target, env), spelled(target, env)}
+    found = _match(keys, protected_roots(vault, env))
+    if found is None and any(tuple(Path(k).parts[-2:]) in TOOL_STARTUP_TAILS for k in keys):
+        found = STARTUP
     if found is None:
         found = _engine_git_write(target, env)
     if found is None:
@@ -1482,8 +1560,10 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
-    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
+    sign-in files (:func:`agent_token_files`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 
 # The owner's credential stores, under each of :func:`homes`: a run reads none of them. Its pushes and clones go
@@ -1992,8 +2072,9 @@ def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
 def glob_options(command: str) -> bool:
     """Whether ``command`` may change the shell's glob options (see :func:`secret_glob`). The run's shell has none
     of them on: no GLOB_DOTS, EXTENDED_GLOB, KSH_GLOB or BARE_GLOB_QUAL."""
-    from scout.kb.live_run import _mask_quoted, _quoted_spans
+    from scout.kb.live_run import _mask_quoted, _quoted_spans, zsh_ended_tests
 
+    command = zsh_ended_tests(command)[0]  # `if [[ -n x ]] setopt globdots`
     masked = _mask_quoted(command)
     quoted = _quoted_spans(command)
     if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
@@ -2140,6 +2221,28 @@ def holds_agent_text(target: str | Path, vault: Path, env: Mapping[str, str] | N
     return any(_under(root, key) for root in _agent_text_roots(vault, env) for key in keys)
 
 
+def owner_snapshot_read(
+    target: str | Path, vault: Path, env: Mapping[str, str] | None = None, *, covers: bool = False
+) -> str | None:
+    """:data:`OWNER_SNAPSHOT` when reading ``target`` reads one: the file, or the folder while it holds one; with
+    ``covers`` (every file below ``target`` is read) a folder above that one too. Else None."""
+    env = os.environ if env is None else env
+    folder = vault.joinpath(*RELATE_DIR)
+    roots = {canon(folder, env), spelled(folder, env)}
+    for key in (canon(target, env), spelled(target, env)):
+        for root in roots:
+            if _under(key, root) and key != root:
+                if _OWNER_SNAPSHOT_FILE.fullmatch(key[len(root) + 1 :].split("/")[0]):
+                    return OWNER_SNAPSHOT
+            elif key == root or (covers and _under(root, key)):
+                try:
+                    if any(_OWNER_SNAPSHOT_FILE.fullmatch(name) for name in os.listdir(folder)):
+                        return OWNER_SNAPSHOT
+                except OSError:
+                    continue
+    return None
+
+
 def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
     """:data:`SECRETS` or :data:`CREDENTIALS` when a folder searched from ``target`` takes in one of them (Scout's
     secrets first: ``~`` holds both), else None."""
@@ -2182,9 +2285,11 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     "delegate-mirrors.json",
     "delegate-scan",
     "delegate-inbox",
+    "research-pull.json",
     "LaunchAgents",
     *AGENT_DIRS,
     *SHELL_STARTUP,
+    *TOOL_STARTUP,
     *sorted(
         {r.rsplit("/", 1)[-1] for r in RUNNER_FILES} - {"scoutctl", "git-safe-commit.sh"},
     ),

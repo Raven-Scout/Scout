@@ -719,10 +719,12 @@ def _link_key(target: str) -> str:
 
 def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
     """One note's ``[[wikilinks]]``: the notes it links to and the notes that link to it, among the
-    notes this reader sees. A link to a note it can't see, or to none, comes back as ``unresolved``."""
+    notes this reader sees. A link to a note it can't see, or to none, comes back as ``unresolved``; one
+    to an agent's note the owner hasn't accepted, only for a reader who sees that note."""
     from scout.kb.lint_rules import wikilink_targets
     from scout.kb.read import search as kb_search
     from scout.kb.read import visible_files
+    from scout.kb.unaccepted import names_one, unaccepted_keys
 
     if not 1 <= limit <= MAX_LINKS:
         raise QueryError("bad_limit", f"--limit takes 1 to {MAX_LINKS}", 2)
@@ -743,6 +745,7 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
 
     outgoing: list[dict[str, Any]] = []
     unresolved: list[str] = []
+    hidden = unaccepted_keys(vault, reader)
     seen: set[str] = set()
     labels: dict[str, Mapping[str, Any]] = {rel: label.to_json()}
     for target in wikilink_targets(body):
@@ -752,7 +755,8 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
         seen.add(key)
         hits = by_key.get(key)
         if not hits:
-            unresolved.append(target)
+            if not names_one(target, hidden):
+                unresolved.append(target)
             continue
         path, lab = kb_first(hits)
         outgoing.append({"target": target, "path": path, "private": lab.visibility == "private"})
