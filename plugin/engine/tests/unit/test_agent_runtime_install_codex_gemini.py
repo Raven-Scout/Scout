@@ -66,7 +66,8 @@ def test_install_writes_scouts_hooks_into_a_private_template_without_the_cli(rid
     report = _install(rid, base)
     template = run_home.template_dir(rid, base)
     path = _file(rid, base)
-    assert report.changed == [f"wrote Scout's hooks into {CASES[rid][0]}"]
+    made = [f"made {rel}, empty" for rel in run_home.XDG_FOLDERS]  # every run home starts with them (#906 review)
+    assert report.changed == [*made, f"wrote Scout's hooks into {CASES[rid][0]}"]
     assert json.loads(path.read_text())["hooks"] == _expected(rid, template)
     assert os.stat(template).st_mode & 0o777 == 0o700 and os.stat(path).st_mode & 0o777 == 0o600
     assert _install(rid, base, check=True).drift == []
@@ -172,3 +173,20 @@ def test_the_cli_installs_and_checks(rid: str, monkeypatch: pytest.MonkeyPatch) 
     checked = runner.invoke(app, ["agent-runtime", "install", rid, "--check", "--json"])
     assert checked.exit_code == 0, checked.output
     assert json.loads(checked.output.strip().splitlines()[-1])["drift"] == []
+
+
+@pytest.mark.parametrize("rid", sorted(CASES))
+def test_signin_is_agys_and_says_how_codex_and_gemini_sign_in(rid: str, tmp_path: Path) -> None:
+    """`agent-runtime signin` (#911) starts agy in the template; codex and gemini have their own steps (#889)."""
+    install.install(rid, binary=None, scoutctl=SCOUTCTL)
+    started: list[object] = []
+
+    def _start(*a: object, **_k: object) -> int:
+        started.append(a)
+        return 0
+
+    with pytest.raises(install.InstallError) as e:
+        install.signin(rid, binary=tmp_path / rid, interactive=_start, tty=True)
+    assert run_home.SIGN_IN[rid] in str(e.value) and not started
+    assert run_home.sign_in_how(rid) == run_home.SIGN_IN[rid]
+    assert run_home.sign_in_how("antigravity") == "run scoutctl agent-runtime signin antigravity"

@@ -14,9 +14,11 @@ from pathlib import Path
 import pytest
 from _pytest.runner import runtestprotocol
 
-# ---- quarantine: bounded reruns for known-flaky tests ------------------------
+from tests._suite_parts import PARTS, part_of
+
+# ---- reruns: quarantined flakes, and CI's one retry of any failed test ----------------
 #
-# pytest-rerunfailures isn't a dependency, so known flakes are retried here.
+# pytest-rerunfailures isn't a dependency, so failed tests are retried here.
 # ``@pytest.mark.flaky(reruns=2, issue="https://github.com/Raven-Scout/Scout/issues/N")``
 # reruns a test whose *call* phase failed — a setup or teardown error is never
 # retried — with fresh function-scoped fixtures, up to ``reruns`` more times.
@@ -25,66 +27,141 @@ from _pytest.runner import runtestprotocol
 # reruns" in the terminal summary with its issue, so a quarantined test that
 # starts failing more often stays visible. Remove the marker when the issue is
 # fixed; never add one without an issue.
+#
+# ``--retry-failed-once`` (CI passes it, #921) gives every other test one retry
+# the same way. A test that fails and then passes is a flake: it doesn't fail
+# the run, and it is named under "flaky: failed, then passed on a retry" in the
+# terminal summary, in the JUnit XML (a ``flaky`` property) and, with
+# ``--flaky-report=PATH``, in a Markdown list CI adds to the job's summary, so a
+# new flake is named the day it appears instead of turning a run red at random.
+# A test that fails twice fails the run. Each process retries at most
+# MAX_RETRIES failures, so under pytest-xdist each worker has its own
+# MAX_RETRIES (CI's 8 workers: up to 80 in all): past that the change is
+# broken, not flaky, and retrying would only double a long run. An attempt
+# whose setup or teardown failed too is never retried, so that error is
+# reported rather than dropped with the attempt.
 
 # ---- SCOUT_TEST_NO_KERNEL: the ubuntu legs' view of the macOS sandbox, on a Mac --------
 #
-# The kernel tests (the lab's and the run sandbox's) are gated on
-# ``scout.sandbox.profile.available()``, which is False off macOS; the gate
-# probe's sandbox tests on ``sys.platform == "darwin"`` and
-# ``gate_probe.SANDBOX_EXEC`` existing. With SCOUT_TEST_NO_KERNEL=1 both say no
-# here too, before any test module is imported, so a Mac runs the suite as the
+# The kernel tests (the lab's, the run sandbox's and the gate probe's) are gated
+# on ``scout.sandbox.profile.available()``, which is False off macOS, and the
+# gate probe asks it before it wraps anything (``gate_probe.sandbox_prefix``).
+# With SCOUT_TEST_NO_KERNEL=1 it says no here too, before any test module is
+# imported, so a Mac runs the suite as the
 # ubuntu coverage leg does: every sandbox-exec test skips, and the code under
 # test sees no sandbox-exec. Read once at import; the per-test SCOUT_* scrub
 # below doesn't undo it. Not covered: tests gated on other macOS facts (a
 # case-insensitive disk, /dev/ttys*, launchd's branch, Homebrew git), which still
 # run on a Mac.
 if os.environ.get("SCOUT_TEST_NO_KERNEL") == "1":
-    from pathlib import Path as _Path
-
-    from scout.agent_runtimes import gate_probe as _gate_probe
     from scout.sandbox import profile as _sandbox_profile
 
     _sandbox_profile.available = lambda: False
-    _gate_probe.SANDBOX_EXEC = _Path("/nonexistent/sandbox-exec")
 
 _FLAKY_RERUN_PROPERTY = "quarantined-flaky-rerun"
-# This session's rerun lines. pytest_runtest_logreport gets no config to stash
-# them on, so they're module state, reset per session so an in-process pytest
-# run (pytester) doesn't inherit an earlier session's lines.
+_FLAKY_PASS_PROPERTY = "flaky"  # the test's node id; the next property is why its first try failed
+_FIRST_FAILURE_PROPERTY = "flaky-first-failure"
+MAX_RETRIES = 10
+# This session's lines. pytest_runtest_logreport gets no config to stash them
+# on, so they're module state, reset per session so an in-process pytest run
+# (pytester) doesn't inherit an earlier session's lines.
 _FLAKY_RERUN_LINES: list[str] = []
+_FLAKY_PASSES: list[tuple[str, str]] = []  # (node id, why the first try failed)
+_RETRIES_LEFT = [MAX_RETRIES]  # this process's
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    group = parser.getgroup("scout-flaky", "Scout's retries of failed tests (tests/conftest.py)")
+    group.addoption(
+        "--retry-failed-once",
+        action="store_true",
+        help="run a test whose call failed once more, and name it as flaky if it passes then",
+    )
+    group.addoption("--flaky-report", metavar="PATH", help="write the tests that passed on a retry to PATH (Markdown)")
+    parser.getgroup("scout-parts", "Scout's suite parts (tests/_suite_parts.py)").addoption(
+        "--suite-part",
+        choices=PARTS,
+        help="collect only the test files in this part: the gate tests, or the rest (CI runs each as its own job)",
+    )
+
+
+# ---- --suite-part: the gate tests, or the rest (#933) ---------------------------------
+#
+# CI's Ubuntu legs run the suite as two jobs, one per part; tests/_suite_parts.py
+# says which files are which. A file outside the chosen part is never collected,
+# so neither job pays for collecting the other's tests. Folders are always
+# entered, and a file that isn't a test module is left to pytest.
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    part = config.getoption("suite_part", default=None)
+    if not part or collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
+        return None
+    return True if part_of(collection_path) != part else None
 
 
 def pytest_configure(config: pytest.Config) -> None:
     _FLAKY_RERUN_LINES.clear()
+    _FLAKY_PASSES.clear()
+    _RETRIES_LEFT[0] = MAX_RETRIES
+
+
+def _call_failure(reports: list[pytest.TestReport]) -> str | None:
+    """The first line of the call phase's failure, or None when there is nothing to retry: the call didn't fail
+    (or never ran), or the attempt's teardown failed too. A retry would drop that error with the attempt's reports,
+    so such an attempt is reported as it is."""
+    call = next((r for r in reports if r.when == "call"), None)
+    if call is None or not call.failed or any(r.failed for r in reports if r.when != "call"):
+        return None
+    crash = getattr(call.longrepr, "reprcrash", None)
+    return crash.message.splitlines()[0] if crash and crash.message else "failed"
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> bool | None:
     marker = item.get_closest_marker("flaky")
-    if marker is None:
+    if marker is not None:
+        issue = marker.kwargs.get("issue")
+        if not issue:
+            raise pytest.UsageError(f"{item.nodeid}: @pytest.mark.flaky needs issue=<tracking issue URL>")
+        reruns = max(0, int(marker.kwargs.get("reruns", 2)))
+    elif item.config.getoption("retry_failed_once", default=False):
+        issue, reruns = None, 1
+    else:
         return None
-    issue = marker.kwargs.get("issue")
-    if not issue:
-        raise pytest.UsageError(f"{item.nodeid}: @pytest.mark.flaky needs issue=<tracking issue URL>")
-    reruns = max(0, int(marker.kwargs.get("reruns", 2)))
 
     item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
-    reports = runtestprotocol(item, nextitem=nextitem, log=False)
-    rerun_lines = []
+    # record_property appends to the item, which every attempt shares: each attempt starts from what was there
+    # before the first, so the reports carry only the attempt that's reported.
+    recorded = list(item.user_properties)
+
+    def attempt_once() -> list[pytest.TestReport]:
+        item.user_properties[:] = recorded
+        return runtestprotocol(item, nextitem=nextitem, log=False)
+
+    reports = attempt_once()
+    properties: list[tuple[str, str]] = []
     for attempt in range(1, reruns + 1):
-        call = next((r for r in reports if r.when == "call"), None)
-        if call is None or not call.failed:
+        why = _call_failure(reports)
+        if why is None:
             break
-        crash = getattr(call.longrepr, "reprcrash", None)
-        why = crash.message.splitlines()[0] if crash and crash.message else "failed"
-        rerun_lines.append(f"{item.nodeid} attempt {attempt}/{reruns + 1}: {why} ({issue})")
-        reports = runtestprotocol(item, nextitem=nextitem, log=False)
+        if issue is None:  # the one retry everything gets: while this process has retries left
+            if _RETRIES_LEFT[0] <= 0:
+                break
+            _RETRIES_LEFT[0] -= 1
+            reports = attempt_once()
+            call = next((r for r in reports if r.when == "call"), None)
+            if call is not None and call.passed:
+                properties += [(_FLAKY_PASS_PROPERTY, item.nodeid), (_FIRST_FAILURE_PROPERTY, why[:300])]
+            break
+        properties.append((_FLAKY_RERUN_PROPERTY, f"{item.nodeid} attempt {attempt}/{reruns + 1}: {why} ({issue})"))
+        reports = attempt_once()
     # The lines ride on the reports, not straight into the stash: under
     # pytest-xdist this runs in a worker, whose stash the controller never
-    # prints, while user_properties are serialized back with the report.
+    # prints, while user_properties are serialized back with the report (and
+    # the JUnit XML writes them as the test's properties: it reads them off the
+    # teardown report, the one report every attempt makes).
     for report in reports:
-        if report.when == "call":
-            report.user_properties.extend((_FLAKY_RERUN_PROPERTY, line) for line in rerun_lines)
+        if report.when == "teardown":
+            report.user_properties.extend(properties)
         item.ihook.pytest_runtest_logreport(report=report)
     item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
     return True
@@ -97,14 +174,29 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     for name, value in report.user_properties:
         if name == _FLAKY_RERUN_PROPERTY:
             _FLAKY_RERUN_LINES.append(str(value))
+        elif name == _FLAKY_PASS_PROPERTY:
+            _FLAKY_PASSES.append((str(value), ""))
+        elif name == _FIRST_FAILURE_PROPERTY and _FLAKY_PASSES:
+            _FLAKY_PASSES[-1] = (_FLAKY_PASSES[-1][0], str(value))
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
-    reruns = _FLAKY_RERUN_LINES
-    if reruns:
+    if _FLAKY_RERUN_LINES:
         terminalreporter.section("quarantined flaky reruns", yellow=True)
-        for line in reruns:
+        for line in _FLAKY_RERUN_LINES:
             terminalreporter.line(f"RERUN {line}")
+    if _FLAKY_PASSES:
+        terminalreporter.section("flaky: failed, then passed on a retry", yellow=True)
+        for nodeid, why in _FLAKY_PASSES:
+            terminalreporter.line(f"FLAKY {nodeid}: {why}")
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    path = session.config.getoption("flaky_report", default=None)
+    if not path or hasattr(session.config, "workerinput"):  # an xdist worker: the controller writes it
+        return
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("".join(f"- `{nodeid}`: {why}\n" for nodeid, why in _FLAKY_PASSES), encoding="utf-8")
 
 
 # ---- nothing left in the shared /tmp -------------------------------------------
@@ -176,6 +268,18 @@ def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: No
     monkeypatch.setenv(hook_paths.ACCOUNT_HOME_OVERRIDE, os.environ["HOME"])
     monkeypatch.setattr(hook_paths, "account_home", lambda: Path(os.environ["HOME"]))
     return hook_paths.account_home_from_pwd
+
+
+@pytest.fixture(autouse=True)
+def _patient_gate_git_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate's own git queries (scout.kb.git_read) get a minute in tests, not the hook's 5 s.
+
+    A query that runs out fails, and the gate refuses what it couldn't check, as it should in a run. A loaded
+    macOS CI runner took longer than 5 s to start ``git config`` now and then, and tests of forms the gate allows
+    got a deny (#921). No test here is about that deadline; one that is sets it itself."""
+    from scout.kb import git_read
+
+    monkeypatch.setattr(git_read, "GIT_TIMEOUT_S", 60.0)
 
 
 # The developer's real owner stores that only the owner's own acts write (never a scheduled run, never Scout's

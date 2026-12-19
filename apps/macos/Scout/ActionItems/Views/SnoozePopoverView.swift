@@ -22,6 +22,9 @@ struct SnoozePopoverView: View {
     /// closures at the call sites still match `onCommit` and `onCancel`.
     var now: () -> Date = { .now }
 
+    /// The details panel under this popover is saving: a date picked now would
+    /// be refused, so the dates are off until it returns.
+    @Environment(\.actionItemsSaving) private var saving
     @State private var submitting = false
     @State private var showingCustom = false
     /// Sentinel for "uninitialized" — the picker never reads this value
@@ -130,7 +133,7 @@ struct SnoozePopoverView: View {
                 Button("Snooze") { commitCustom() }
                     .buttonStyle(.dsPrimary)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(submitting || customDate < minimumCustomDate)
+                    .disabled(submitting || saving || customDate < minimumCustomDate)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -172,7 +175,7 @@ struct SnoozePopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit)
-        .disabled(submitting)
+        .disabled(submitting || saving)
     }
 
     /// The date a preset snoozes to, for this popover and the card's

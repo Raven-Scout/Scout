@@ -102,11 +102,7 @@ final class KnowledgeBaseService: ObservableObject {
     /// read by the detached tree build in `buildChildren`.
     private nonisolated static let visibleExtensions: Set<String> = ["md", "yaml", "yml"]
 
-    /// Unsaved editor drafts, kept across navigation (see `KBDraftStore`).
-    let drafts: KBDraftStore
-
-    init(scoutDirectory: URL, fileEvents: any FileSystemEventSource, drafts: KBDraftStore? = nil) {
-        self.drafts = drafts ?? .shared
+    init(scoutDirectory: URL, fileEvents: any FileSystemEventSource) {
         // `contentsOfDirectory(at:)` returns symlink-resolved file URLs, so
         // resolve the root too. Otherwise, when ~/Scout is a symlink, the tree's
         // node URLs (real path) and this root (symlink path) mismatch — breaking
@@ -116,7 +112,6 @@ final class KnowledgeBaseService: ObservableObject {
         self.scoutDirectory = resolved
         self.kbDirectory = resolved.appendingPathComponent("knowledge-base")
         self.fileEvents = fileEvents
-        self.drafts.protectLab(of: resolved)
     }
 
     /// Answers of `isLabPage`, by path; emptied on every reparse.
@@ -162,8 +157,8 @@ final class KnowledgeBaseService: ObservableObject {
         startWatching()
     }
 
-    /// Re-scan immediately — called by the view after a write (create/delete/
-    /// rename) so the tree reflects the change without waiting on FSEvents.
+    /// Re-scan immediately — called after the app writes a note (an undo of
+    /// a save) so the tree reflects it without waiting on FSEvents.
     func reload() { reparse() }
 
     /// Read a file's full text contents, or nil if unreadable.
@@ -647,51 +642,27 @@ final class KnowledgeBaseService: ObservableObject {
             paperwork: paperwork.sorted())
     }
 
-    /// Full-text search across note names and contents (from the index's cached
-    /// text — no disk reads), returning a snippet for the first matching line.
-    /// Capped at 30 hits.
-    func searchContent(_ query: String) -> [KBSearchHit] {
-        Self.searchContent(query, tree: tree, index: index)
+    /// The search box's results (`KBSearch`), from the index's cached text:
+    /// no disk reads.
+    func search(_ query: String) -> KBSearchResults {
+        KBSearch.search(query, tree: tree, index: index)
     }
 
-    /// `searchContent` over a snapshot of the tree and index, so the sidebar
-    /// search can run it off the main actor.
+    /// Every hit of `search`, in the order shown.
+    func searchContent(_ query: String) -> [KBSearchHit] {
+        search(query).all
+    }
+
+    /// `search` over a snapshot of the tree and index, so the search box
+    /// can run it off the main actor.
     nonisolated static func searchContent(_ query: String, tree: [KBNode], index: KBIndex) -> [KBSearchHit] {
-        let q = query.lowercased()
-        guard q.count >= 2 else { return [] }
+        KBSearch.search(query, tree: tree, index: index).all
+    }
 
-        // A query that is exactly a tag (typed, or arrived from a chip click)
-        // matches tag occurrences, not substrings — otherwise `#RELONE` also
-        // reports every `#RELONEX` note, and tags are short enough that the
-        // collisions are common.
-        let tag = KBTag.normalized(query.trimmingCharacters(in: .whitespaces))
-        let matches: (String) -> Bool = if let tag {
-            { KBTag.tags(in: $0).contains(tag) }
-        } else {
-            { $0.lowercased().contains(q) }
-        }
-
-        var hits: [KBSearchHit] = []
-        for file in tree.flatMap(\.allFiles) where file.ext == "md" {
-            // A tag query is about content, so don't let a filename that merely
-            // contains the letters masquerade as a hit.
-            let nameMatch = tag == nil && (file.displayName.lowercased().contains(q)
-                || file.relativePath.lowercased().contains(q))
-            guard let text = index.textByFile[file.relativePath] else {
-                if nameMatch {
-                    hits.append(KBSearchHit(path: file.relativePath, name: file.displayName, snippet: ""))
-                }
-                continue
-            }
-            if let line = text.components(separatedBy: "\n").first(where: matches) {
-                hits.append(KBSearchHit(path: file.relativePath, name: file.displayName,
-                                        snippet: line.trimmingCharacters(in: .whitespaces).prefix(120).description))
-            } else if nameMatch {
-                hits.append(KBSearchHit(path: file.relativePath, name: file.displayName, snippet: ""))
-            }
-            if hits.count >= 30 { break }
-        }
-        return hits
+    /// How many other notes link to `relPath`: the "Linked from" count,
+    /// without the excerpts `backlinks(for:)` reads.
+    func backlinkCount(for relPath: String) -> Int {
+        index.resolvedOut.reduce(0) { $0 + ($1.key != relPath && $1.value.contains(relPath) ? 1 : 0) }
     }
 
     // MARK: - Watching

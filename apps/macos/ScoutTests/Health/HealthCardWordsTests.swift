@@ -20,7 +20,7 @@ private enum W {
     }
 
     static func context(runs: [RunLedgerEntry] = [], mode: ClaudeSignIn.Status.Mode? = nil,
-                        group: HealthGroup = .needsYou) -> HealthPlainWords.Context {
+                        group: HealthGroup = .waiting) -> HealthPlainWords.Context {
         .init(runs: runs, mode: mode, group: group, now: now, calendar: calendar, locale: locale)
     }
 
@@ -73,7 +73,7 @@ struct HealthCardWordsTests {
         "run.integrity_restored", "run.integrity_unchecked",
         "agent_runtime.denied_calls", "agent_runtime.fallback", "agent_runtime.refused",
         "changes.shallow_vault", "changes.unbrokered_attribution", "broker.queue_unsafe", "broker.queue_failed",
-        "engine.review_pending", "engine.push_refused", "engine.dirty", "engine.off_release",
+        "brain.drift", "engine.review_pending", "engine.push_refused", "engine.dirty", "engine.off_release",
         "update.failed", "update.held", "update.sidecars",
         "delegate.inbox_state", "delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_waiting",
         "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
@@ -132,11 +132,18 @@ struct HealthCardWordsTests {
         // A schedule finding of a kind this build doesn't know: not the engine's sentence either.
         let slot = HealthPlainWords.words(for: W.finding("slot.mystery:morning-briefing"), context: W.context())
         #expect(slot.title == "Something in Scout's setup needs a look")
-        // The two closed groups have their own.
-        #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .noAction)).title
+        // The other groups have their own.
+        #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .fyi)).title
                 == "Something happened that clears by itself")
-        #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .upkeep)).title
+        #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .fix)).title
                 == "A clean-up job is waiting")
+        #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .guarded))
+                == HealthCardWords(title: "Scout's safety checks stopped something", line: "Nothing got out. Nothing to do."))
+        #expect(HealthPlainWords.words(for: W.finding("something.new"), context: W.context(group: .broken)).title
+                == "Something in Scout's setup is broken")
+        // A note no table words: its own sentence is under Technical details, never the title (§4.2).
+        #expect(HealthPlainWords.words(for: W.finding("lease.mystery", "note", summary: "A `lease` is held."),
+                                       context: W.context(group: .fyi)).title == HealthPlainWords.noteTitle)
     }
 
     @Test func anUnknownEngineWarningReadsAsAGenericSentenceWithNoButton() {
@@ -212,7 +219,7 @@ struct HealthCardWordsTests {
 
     @Test func aScheduleIsNamedAndItsTimeIsLocal() {
         let silent = HealthPlainWords.words(for: W.finding("slot.fired_silent:morning-briefing", since: "2026-11-16T10:30:00Z"),
-                                            context: W.context(group: .noAction))
+                                            context: W.context(group: .fyi))
         // 10:30 UTC is 5:30 in the morning in New York.
         #expect(silent.title.hasPrefix("Morning briefing ran today at 5:30"))
         #expect(silent.title.hasSuffix(", but didn't record how it finished"))
@@ -256,10 +263,10 @@ struct HealthCardWordsTests {
 
     @Test func failuresAUsageLimitCausedNeedNothing() {
         let finding = W.finding("runs.recurring")
-        let words = HealthPlainWords.words(for: finding, context: W.context(runs: Self.limitRuns, group: .noAction))
+        let words = HealthPlainWords.words(for: finding, context: W.context(runs: Self.limitRuns, group: .fyi))
         #expect(words.title == "A Claude usage limit stopped 2 runs in the last two days")
         #expect(words.line?.hasPrefix("Nothing to do.") == true && words.action == HealthCardAction.none)
-        #expect(HealthPanelModel.group(for: .finding(finding), runs: Self.limitRuns, now: W.now) == .noAction)
+        #expect(HealthPanelModel.group(for: .finding(finding), runs: Self.limitRuns, now: W.now) == .fyi)
     }
 
     @Test func failuresWithAnyOtherCauseNeedALook() {
@@ -269,9 +276,13 @@ struct HealthCardWordsTests {
         let words = HealthPlainWords.words(for: finding, context: W.context(runs: runs))
         #expect(words.title == "2 runs failed in the last two days, with finished runs in between")
         #expect(words.action == .fixWithClaude(findingID: "runs.recurring"))
-        #expect(HealthPanelModel.group(for: .finding(finding), runs: runs, now: W.now) == .needsYou)
+        #expect(HealthPanelModel.group(for: .finding(finding), runs: runs, now: W.now) == .fix)
         // What the run history can't show isn't called harmless.
-        #expect(HealthPanelModel.group(for: .finding(finding), runs: [], now: W.now) == .needsYou)
+        #expect(HealthPanelModel.group(for: .finding(finding), runs: [], now: W.now) == .fix)
+        // An engine that groups it is believed.
+        let grouped = RunHealth.Finding(id: "runs.recurring", severity: "yellow", since: nil, summary: "s", fix: "",
+                                        source: "ledger", group: "fyi")
+        #expect(HealthPanelModel.group(for: .finding(grouped), runs: runs, now: W.now) == .fyi)
         #expect(HealthPlainWords.words(for: finding, context: W.context()).title
                 == "Some runs failed in the last two days, with finished runs in between")
     }
@@ -379,9 +390,81 @@ struct HealthCardWordsTests {
         let model = HealthPanelModel(ledger: W.ledger([]), doctor: doctor, now: W.now)
         let ids = Dictionary(uniqueKeysWithValues: model.cardGroups.map { ($0.group, $0.cards.map(\.id)) })
         // The action list, and the warning no table knows.
-        #expect(ids[.needsYou] == ["issue:warning.1", "issue:warning.3"])
-        #expect(ids[.noAction] == ["issue:warning.0"])
-        #expect(ids[.upkeep] == ["issue:warning.2"])
+        #expect(ids[.waiting] == ["issue:warning.1", "issue:warning.3"])
+        #expect(ids[.fix] == ["issue:warning.2"])
+        #expect(ids[.guarded] == ["issue:warning.0"])
+    }
+
+    /// "They contained words from your notes" only when the engine says so (its cause), never from
+    /// the finding's id alone.
+    @Test func aRefusedPushMentionsYourNotesOnlyWhenTheEngineSaysSo() {
+        let summary = "1 engine push a run asked for in the last 7 days was refused (by check: names 1)."
+        let plain = HealthPlainWords.words(for: W.finding("engine.push_refused", "note", summary: summary),
+                                           context: W.context(group: .guarded))
+        #expect(plain.title == "Scout stopped 1 change to its own code from leaving your Mac")
+        #expect(plain.line == "Nothing was sent. Nothing to do.")
+        let words = HealthPlainWords.words(for: W.finding("engine.push_refused", "note", summary: summary,
+                                                          cause: HealthPlainWords.vaultWordsCause),
+                                           context: W.context(group: .guarded))
+        #expect(words.title == plain.title)
+        #expect(words.line == "They contained words from your notes. Nothing was sent. Nothing to do.")
+
+        // The repeat rule's waiting card, the same way.
+        func waiting(_ cause: String?) -> HealthCardWords {
+            let f = RunHealth.Finding(id: "engine.push_refused", severity: "yellow", since: nil, summary: summary, fix: "",
+                                      source: "state", cause: cause, check: "engine.push_refused", group: "waiting")
+            return HealthPlainWords.words(for: f, context: W.context())
+        }
+        #expect(!waiting(nil).title.contains("your notes"))
+        #expect(waiting("vault_words").title == "A run keeps trying to send Scout's code with words from your notes")
+        #expect(waiting(nil).action == .fixWithClaude(findingID: "engine.push_refused"))
+    }
+
+    /// An engine line no table words yet never becomes a title (spec §4.2): each group has its own
+    /// generic words, and the engine's sentence is under Technical details.
+    @Test func aLineNoTableWordsHasAGenericTitleByGroup() {
+        let note = W.finding("example.status", "note")
+        let fyi = HealthPlainWords.words(for: note, context: W.context(group: .fyi))
+        #expect(fyi.title == HealthPlainWords.noteTitle)
+        #expect(fyi.line == "What it says is under Technical details. Nothing to do.")
+        #expect(HealthCardDetails(card: .finding(note)).parts.map(\.summary) == [W.engineSummary])
+        for group in HealthGroup.allCases {
+            let titles = [
+                HealthPlainWords.words(for: note, context: W.context(group: group)).title,
+                HealthPlainWords.words(for: W.finding("example.problem", "red"), context: W.context(group: group)).title,
+                HealthPlainWords.words(for: .issue(HealthSummary.Issue(id: "note.0", severity: .note, source: .install,
+                                                                         title: W.engineSummary), kind: nil),
+                                       context: W.context(group: group)).title,
+            ]
+            for title in titles { #expect(!title.contains("ENGINE-SUMMARY"), "\(group): \(title)") }
+        }
+        // The note about a Skip schedule the Mac slept through keeps the app's own words.
+        let asleep = W.finding("slot.asleep_skipped:dreaming-evening", "note", cause: RunOutcomeDisplay.asleepSkipCause)
+        #expect(HealthPlainWords.words(for: asleep, context: W.context(group: .fyi)).title
+                == "Evening dreaming skipped a run: the Mac was asleep or off at its time, and it's set to Skip.")
+    }
+
+    /// "Sync now" is the mirror sync: it pulls no suggestions in. The engine sends `investigate` for an
+    /// inbox that failed or stalled, and `sync_delegate` only for the mirror.
+    @Test func onlyTheMirrorOffersSyncNow() {
+        func card(_ id: String, _ action: HealthAction) -> HealthCardAction {
+            let kind = HealthPlainWords.kind(id)
+            let f = RunHealth.Finding(id: id, severity: "yellow", since: nil, summary: "s", fix: "", source: "state",
+                                      check: kind, group: "waiting", action: action)
+            return HealthPlainWords.words(for: HealthPanelModel.Card.finding(f), context: W.context()).action
+        }
+        for id in ["delegate.inbox_failed:alex", "delegate.inbox_stalled:alex"] {
+            #expect(card(id, HealthAction(kind: "investigate")) == .fixWithClaude(findingID: id))
+        }
+        for id in ["delegate.sync_failed:alex", "delegate.sync_stalled:alex"] {
+            #expect(card(id, HealthAction(kind: "sync_delegate", target: "alex")) == .syncDelegate(key: "alex"))
+        }
+        // A doctor line about an inbox (check `delegate.inbox`) keeps its own button too.
+        let issue = HealthSummary.Issue(id: "warning.0", severity: .warning, source: .install,
+                                        title: "delegate inbox alex: the last pull failed",
+                                        action: HealthAction(kind: "investigate"))
+        #expect(HealthPlainWords.words(for: .issue(issue, kind: nil), context: W.context()).action
+                != .syncDelegate(key: "alex"))
     }
 }
 
@@ -393,12 +476,13 @@ struct HealthCardMergeTests {
         let stopped = W.finding("engine.push_refused", "red",
                                 summary: "2 engine pushes a run asked for in the last 7 days were refused or failed (by check: names 2).")
         let model = HealthPanelModel(ledger: W.ledger([stopped, waiting]), doctor: W.greenDoctor, now: W.now)
-        #expect(model.cardGroups.map(\.group) == [.needsYou])
+        #expect(model.cardGroups.map(\.group) == [.waiting])
         let card = try #require(model.cardGroups.first?.cards.first)
         #expect(model.cardGroups.first?.cards.count == 1)
-        #expect(card.id == "merged:ownCode" && card.isProblem)
+        #expect(card.id == "merged:ownCode")
         #expect(card.parts.map(\.id) == ["finding:engine.push_refused", "finding:engine.review_pending"])
-        #expect(model.verdict.sentence.hasSuffix("1 thing needs you."))
+        // One card, counted once on every surface.
+        #expect(model.verdict.sentence == "1 thing waits for you")
 
         let words = HealthPlainWords.words(for: card, context: W.context())
         #expect(words.title == "Scout wants to change its own code: 1 change is waiting for your review")
@@ -414,22 +498,22 @@ struct HealthCardMergeTests {
         let a = W.finding("slot.fired_silent:dreaming-evening", since: "2026-11-15T23:31:00Z")
         let b = W.finding("slot.fired_silent:evening-consolidation", since: "2026-11-16T00:01:00Z")
         let model = HealthPanelModel(ledger: W.ledger([a, b]), doctor: W.greenDoctor, now: W.now)
-        #expect(model.cardGroups.map(\.group) == [.noAction])
+        #expect(model.cardGroups.map(\.group) == [.fyi])
         let card = try #require(model.cardGroups.first?.cards.first)
         #expect(card.id == "merged:unrecorded" && model.cardGroups.first?.cards.count == 1)
-        let words = HealthPlainWords.words(for: card, context: W.context(group: .noAction))
+        let words = HealthPlainWords.words(for: card, context: W.context(group: .fyi))
         #expect(words.title == "Evening dreaming and Evening consolidation ran, but didn't record how they finished")
         #expect(words.line == HealthPlainWords.unrecordedLine && words.action == HealthCardAction.none)
 
         let c = W.finding("slot.fired_silent:morning-briefing")
         let three = HealthPlainWords.words(for: HealthPanelModel.Card.merged(.unrecorded, [.finding(a), .finding(b), .finding(c)]),
-                                           context: W.context(group: .noAction))
+                                           context: W.context(group: .fyi))
         #expect(three.title == "3 scheduled runs ran, but didn't record how they finished")
 
         // One that is broken until the owner acts is never joined to one that isn't.
         let red = W.finding("slot.fired_silent:dreaming-evening", "red")
         let split = HealthPanelModel(ledger: W.ledger([red, b]), doctor: W.greenDoctor, now: W.now)
-        #expect(split.cardGroups.map(\.group) == [.needsYou, .noAction])
+        #expect(split.cardGroups.map(\.group) == [.broken, .fyi])
         #expect(split.cardGroups.flatMap(\.cards).allSatisfy { $0.parts.count == 1 })
     }
 
@@ -438,16 +522,16 @@ struct HealthCardMergeTests {
         let recurring = W.finding("runs.recurring")
         let runs = HealthCardWordsTests.limitRuns
         let words = HealthPlainWords.words(for: HealthPanelModel.Card.merged(.pause, [.finding(paused), .finding(recurring)]),
-                                           context: W.context(runs: runs, group: .noAction))
+                                           context: W.context(runs: runs, group: .fyi))
         #expect(words.title.hasPrefix("Runs are paused until tomorrow at 7:00"))
         #expect(words.line == "Nothing to do. They start again by themselves. The same limit stopped 2 earlier runs.")
         #expect(words.action == HealthCardAction.none)
 
-        // Failures with another cause stay their own card, in "Needs you".
+        // Failures with another cause stay their own card, a quick fix.
         var mixed = runs
         mixed[0] = W.run(outcome: "failed", failureClass: "timeout", finished: "2026-11-15T09:00:00Z")
         let model = HealthPanelModel(ledger: W.ledger([paused, recurring], runs: mixed), doctor: W.greenDoctor, now: W.now)
-        #expect(model.cardGroups.map(\.group) == [.needsYou, .noAction])
+        #expect(model.cardGroups.map(\.group) == [.fix, .fyi])
         #expect(model.cardGroups.flatMap(\.cards).map(\.id) == ["finding:runs.recurring", "finding:runs.paused"])
     }
 
@@ -464,7 +548,7 @@ struct HealthCardMergeTests {
         let merged = HealthPanelModel.merged(cards)
         // Joined at the place of the first; the other card keeps its own.
         #expect(merged.map(\.id) == ["issue:warning.2", "merged:scripts"])
-        let words = HealthPlainWords.words(for: merged[1], context: W.context(group: .upkeep))
+        let words = HealthPlainWords.words(for: merged[1], context: W.context(group: .fix))
         #expect(words.title == "3 helper scripts read your notes without Scout's privacy labels")
         #expect(words.line == HealthPlainWords.nothingToday)
 
@@ -514,7 +598,7 @@ struct HealthCardDetailsTests {
         #expect(part.files == ["scripts/a.py"] && part.fix == W.engineFix)
         #expect(part.engineID == review.id && part.findingID == nil)
         #expect(details.review == review && details.findingID == nil)
-        let words = HealthPlainWords.words(for: issue, kind: "privacy.script-raw-kb-read", context: W.context(group: .upkeep))
+        let words = HealthPlainWords.words(for: issue, kind: "privacy.script-raw-kb-read", context: W.context(group: .fix))
         // The risk is said only inside the details.
         #expect(!W.shown(words).localizedCaseInsensitiveContains("risk"))
         #expect(details.copyText(words: words).contains("High risk: it could send what it reads."))

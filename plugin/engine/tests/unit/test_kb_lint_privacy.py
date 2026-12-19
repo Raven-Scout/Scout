@@ -1795,20 +1795,34 @@ def test_hook_findings_are_logged_without_content(vault: Path) -> None:
 # ----- added lines stay cheap on long files ---------------------------------------------
 
 
-def test_a_one_line_edit_in_a_30k_line_file_is_fast() -> None:
-    import time
+def test_a_one_line_edit_in_a_30k_line_file_is_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The common prefix and suffix are trimmed before difflib sees the file, so a one-line edit hands it one
+    line a side, not 30,000 (SequenceMatcher is quadratic in the worst case). Counted in the lines difflib is
+    given, not seconds."""
+    import difflib
+    from collections.abc import Sequence
+    from typing import Any
 
     from scout.kb.lint_privacy import added_marker_lines
     from scout.kb.lint_rules import added_line_numbers
 
+    compared: list[tuple[int, int]] = []
+
+    class CountedMatcher(difflib.SequenceMatcher[str]):
+        def __init__(
+            self, isjunk: Any = None, a: Sequence[str] = "", b: Sequence[str] = "", autojunk: bool = True
+        ) -> None:
+            compared.append((len(a), len(b)))
+            super().__init__(isjunk, a, b, autojunk)
+
+    monkeypatch.setattr(difflib, "SequenceMatcher", CountedMatcher)
     old_lines = [f"line {i} of the session log" for i in range(30_000)]
     new_lines = list(old_lines)
     new_lines[15_000] = "line 15000 edited %%privacy:allow sam%%"
     old, new = "\n".join(old_lines), "\n".join(new_lines)
-    start = time.perf_counter()
     assert added_line_numbers(old, new) == {15_001}
     assert added_marker_lines(old, new) == [15_001]
-    assert time.perf_counter() - start < 2.0
+    assert compared == [(1, 1), (1, 1)], f"difflib was handed {compared} lines, not the one edited line a side"
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,7 @@ import pytest
 
 from scout.hooks import kb_read_gate as gate
 from scout.kb import live_run
+from scout.kb.file_runners import RUNS_FILES
 from scout.kb.raw_read import SHELL_ONLY, fold, program_name, raw_kb_read
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
 
@@ -130,6 +131,9 @@ def test_a_detach_word_in_any_case_is_denied(vault: Path, command: str) -> None:
 )
 def test_a_recursive_read_from_the_vault_root_in_any_case_is_denied(vault: Path, command: str) -> None:
     reason = _denied(_run(vault, command))
+    if command.startswith("UG "):  # ug, in any case, is refused first: it takes flags from a .ugrep file
+        assert RUNS_FILES in reason
+        return
     assert "skips the privacy labels" in reason or "uses git only in a few read forms" in reason  # grep: off the list
 
 

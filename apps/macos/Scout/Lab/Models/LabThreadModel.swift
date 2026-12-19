@@ -1,17 +1,16 @@
 import Foundation
 
 /// One owner action on the thread page: a thread verb in the header, or an
-/// experiment's action on its line. Task 8 wires them; until then they render
-/// disabled.
+/// experiment's action on its line. While a write is in flight they render disabled.
+/// A proposal has no Edit: the owner changes one by commenting on it.
 nonisolated enum LabVerb: Equatable, Sendable {
-    case approve, edit, reject, pause, resume, close, reopen, veto, stop, open, comment
+    case approve, reject, pause, resume, close, reopen, veto, stop, open, comment
 
-    /// The button's word.
+    /// The button's word. The engine's `reject` reads as Decline.
     var title: String {
         switch self {
         case .approve: return "Approve"
-        case .edit:    return "Edit"
-        case .reject:  return "Reject"
+        case .reject:  return "Decline"
         case .pause:   return "Pause"
         case .resume:  return "Resume"
         case .close:   return "Close"
@@ -42,28 +41,44 @@ nonisolated enum LabThreadModel {
         KBPrivacyBadge.badge(for: KBPrivacyLabel(path: path, visibility: visibility, localOnly: nil, denied: nil))
             == .locked
     }
-    static let formatProblem = "This thread doesn't match the lab format. Scout's lint names each line below."
+    /// What a thread the engine couldn't read cleanly says on its page. The engine's own
+    /// line-numbered list sits under it, behind "Technical details".
+    static let formatProblem = "Part of this thread could not be read."
     /// Under an owner comment Scout hasn't answered yet, so it never seems to vanish.
     static let waiting = "Waiting for the next research run"
+    /// Beside Approve and Decline: there is no Edit, so this is how a proposal changes.
+    static let proposalHint = "To change this proposal, comment on it below. Scout reads your comment before it starts."
 
     // MARK: - Header
 
-    /// "Active · last Nov 21 01:11", or just the status before the first run.
+    /// "Active · last worked on Nov 21", or just the status before the first run.
     static func header(_ doc: LabThreadDocument, summary: LabThreadSummary?) -> String {
         let status = capitalized(doc.status)
         guard let lastRun = summary?.lastRun else { return status }
-        return "\(status) · last \(stampText(lastRun))"
+        let day = LabListModel.monthDayText(lastRun) ?? stampText(lastRun)
+        return "\(status) · last worked on \(day)"
     }
 
     /// The owner's verbs for a thread in `status`. A thread with problems keeps them.
     static func verbs(for status: String) -> [LabVerb] {
         switch status {
-        case "proposed": return [.approve, .edit, .reject]
+        case "proposed": return [.approve, .reject]
         case "active":   return [.pause, .close]
         case "paused":   return [.resume, .close]
         case "closed", "rejected": return [.reopen]
         default:         return []
         }
+    }
+
+    /// The verbs shown as buttons in the header: a proposal's yes and no. Everything else
+    /// (pause, resume, close, reopen) is rare, so it sits in the header's ⋯ menu.
+    static func headerButtons(for status: String) -> [LabVerb] {
+        verbs(for: status).filter { $0 == .approve || $0 == .reject }
+    }
+
+    /// The verbs in the header's ⋯ menu.
+    static func menuVerbs(for status: String) -> [LabVerb] {
+        verbs(for: status).filter { $0 != .approve && $0 != .reject }
     }
 
     /// Whether the owner can comment on a thread in `status`: the engine refuses every
@@ -101,14 +116,14 @@ nonisolated enum LabThreadModel {
         }
     }
 
-    /// The actions on an experiment's line. There is never a Start or "Run now".
+    /// The actions on an experiment's line. There is never a Start or "Run now", and no
+    /// Comment: the thread's one composer, at its foot, can be pointed at an experiment.
     static func experimentActions(_ e: LabExperiment, threadStatus: String, detail: LabRunningDetail?) -> [LabVerb] {
         var actions: [LabVerb] = []
         let live = e.status == "planned" || e.status == "running"
         if live && (threadStatus == "active" || threadStatus == "paused") { actions.append(.veto) }
         if e.status == "running" && detail?.detached == true && detail?.finished != true { actions.append(.stop) }
         actions.append(.open)
-        if canComment(status: threadStatus) { actions.append(.comment) }
         return actions
     }
 
@@ -141,12 +156,11 @@ nonisolated enum LabThreadModel {
 
     // MARK: - Questions
 
-    /// "Open questions (2 of 4 open)": answered and dropped count toward the total.
-    /// nil for a thread with no questions at all, which shows no Open questions section.
+    /// "Still open (2)". nil for a thread with no questions at all, which shows no section.
     static func openQuestionsTitle(_ doc: LabThreadDocument) -> String? {
         let total = doc.open.count + doc.answered.count
         guard total > 0 else { return nil }
-        return "Open questions (\(doc.open.count) of \(total) open)"
+        return "Still open (\(doc.open.count))"
     }
 
     /// "answered 2026-11-20 — <note>" under an answered or dropped question; the date
@@ -157,11 +171,15 @@ nonisolated enum LabThreadModel {
         return line
     }
 
-    /// "Answered (1) · Dropped (1)", the closed questions' disclosure.
+    /// "Answered (1) · Dropped (1)", the closed questions' disclosure. A part with nothing in
+    /// it is left out ("Answered (4)"), so a zero never reads as news.
     static func answeredTitle(_ doc: LabThreadDocument) -> String {
         let answered = doc.answered.filter { $0.status == "answered" }.count
         let dropped = doc.answered.filter { $0.status == "dropped" }.count
-        return "Answered (\(answered)) · Dropped (\(dropped))"
+        let parts = [answered > 0 ? "Answered (\(answered))" : nil, dropped > 0 ? "Dropped (\(dropped))" : nil]
+            .compactMap { $0 }
+        // Neither status is known to the app: still say how many are closed.
+        return parts.isEmpty ? "Closed (\(doc.answered.count))" : parts.joined(separator: " · ")
     }
 
     /// The experiments whose frontmatter names `qid` among their questions.
@@ -175,15 +193,6 @@ nonisolated enum LabThreadModel {
     }
 
     // MARK: - Timeline
-
-    /// "<tag> — <first bullet>", with `**Did:**`-style labels taken out.
-    static func timelineLine(_ t: LabTimelineEntry) -> String {
-        guard let first = t.bullets.first else { return t.tag }
-        let text = first
-            .replacingOccurrences(of: #"\*\*[^*]+:\*\*\s*"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? t.tag : "\(t.tag) — \(text)"
-    }
 
     /// The timeline, newest first. Stamps compare as strings (one zone), with the
     /// `T` form read as a space: raw, "…T09:00" would sort after "… 13:00".
@@ -256,9 +265,9 @@ nonisolated enum LabThreadModel {
         doc.problems.map(problemLine) + [summary?.error].compactMap { $0 }
     }
 
-    // MARK: - Where it stands and latest results
+    // MARK: - What Scout believes now and what changed
 
-    /// How many finished results show before "N older".
+    /// How many entries of "What changed" show before "N older".
     static let latestShown = 8
 
     /// "written 3 days ago · 2 results since"; "undated · …" when the line has no readable date.
@@ -275,18 +284,33 @@ nonisolated enum LabThreadModel {
         return "written \(day) · \(since)"
     }
 
-    /// The feed's newest `latestShown` items, and the rest behind "N older".
-    static func feedSplit(_ doc: LabThreadDocument) -> (shown: [LabFeedItem], older: [LabFeedItem]) {
-        (Array(doc.feed.prefix(latestShown)), Array(doc.feed.dropFirst(latestShown)))
+    /// "What changed"'s newest `latestShown` entries, and the rest behind "N older".
+    static func changesSplit(_ lines: [LabChangeLine]) -> (shown: [LabChangeLine], older: [LabChangeLine]) {
+        (Array(lines.prefix(latestShown)), Array(lines.dropFirst(latestShown)))
     }
 
-    /// "T3 · <title>" (study, experiment), "Q5 answered · <title>", "Run · <title>".
+    /// A result said in words: "Study T3: <title>", "Answered Q5: <title>", "Research run: <title>".
     static func feedLabel(_ item: LabFeedItem) -> String {
-        switch item.kind {
-        case "question": return "\(item.id) answered · \(item.title)"
-        case "run": return "Run · \(item.title)"
-        default: return "\(item.id) · \(item.title)"
+        kindLabel(kind: item.kind, id: item.id, title: item.title)
+    }
+
+    /// A running item said in words: "Study T2: <title>", "Planned study T3: <title>".
+    static func runningLabel(_ item: LabRunningItem) -> String {
+        kindLabel(kind: item.kind, id: item.id, title: item.title)
+    }
+
+    private static func kindLabel(kind: String, id: String, title: String) -> String {
+        let lead: String
+        switch kind {
+        case "question": lead = "Answered \(id)"
+        case "run": lead = "Research run"
+        case "study": lead = "Study \(id)"
+        case "experiment": lead = "Experiment \(id)"
+        case "prereg": lead = "Planned study \(id)"
+        default: lead = id
         }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? lead : "\(lead): \(trimmed)"
     }
 
     /// The KB note a feed item's `ref` names: its file name without `.md` (ruling R11).
@@ -326,7 +350,7 @@ nonisolated enum LabThreadModel {
         return f
     }
 
-    private static func capitalized(_ word: String) -> String {
+    static func capitalized(_ word: String) -> String {
         word.prefix(1).uppercased() + word.dropFirst()
     }
 }

@@ -8,8 +8,10 @@ import SwiftUI
 struct KBOverviewView: View {
     @ObservedObject var service: KnowledgeBaseService
     let onNavigate: (String) -> Void
-    /// A note to select on the map (from a note's "Show on full map").
+    /// A note to select on the map (from a note's "Connections").
     var mapFocus: String? = nil
+    /// With `mapFocus`: show only it and the notes linked to or from it.
+    var mapFocusConnections: Bool = false
     /// Where "New and changed" comes from. Nil where there is no engine to
     /// ask (a view hosted on its own).
     var changes: KBChangesService? = nil
@@ -74,7 +76,8 @@ struct KBOverviewView: View {
                     // (UI audit #76).
                     KnowledgeBaseView.LoadingState()
                 } else {
-                    KBMapWebView(service: service, mode: .vault, focus: mapFocus, onOpen: onNavigate)
+                    KBMapWebView(service: service, mode: .vault, focus: mapFocus,
+                                 focusConnections: mapFocusConnections, onOpen: onNavigate)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             case .health:

@@ -90,13 +90,16 @@ struct TodayNeedsYouSection: View {
         case .changes: state.requestedSidebar = .changes
         case .lab: state.requestedSidebar = .lab
         case .sessions: state.requestedSidebar = .sessions
+        case .agentProposals:
+            // The review sheet over this window; Settings ▸ Engine's Agent copies when the app may review none.
+            if !state.openAgentInboxReview() { HelpActions.showEngineSettings(openSettings) }
         }
     }
 
     /// The rows from the counts the sidebar shows and the health the app holds.
     static func rows(_ state: AppState, now: Date = Date()) -> [TodayNeedsYou.Row] {
         let ledger = state.runLedgerService
-        let paused = TodayNextLine.pause(state, now: now) != nil
+        let paused = TodayRunsSection.pause(state, now: now) != nil
         let lab = state.labService.list?.needsYou
         return TodayNeedsYou.rows(
             healthFindings: TodayNeedsYou.healthNeeds(ledger: ledger.ledger, doctor: state.engineHealth.doctor,
@@ -106,7 +109,9 @@ struct TodayNeedsYouSection: View {
             labProposals: lab?.proposals ?? 0,
             labCloseProposals: lab?.closeProposals ?? 0,
             changes: state.changesNeedsYouCount,
-            engineNeedsAttention: state.engineNeedsAttention)
+            engineNeedsAttention: state.engineNeedsAttention,
+            agentProposals: state.agentInbox.badge,
+            agentInboxCheck: state.agentInbox.needsYouCheck)
     }
 }
 
@@ -318,37 +323,67 @@ struct TodayFocusSection: View {
     }
 }
 
-// MARK: - Next
+// MARK: - Runs
 
-/// "Next: <schedule> · <time>" and the one "Run now" menu.
-struct TodayNextLine: View {
+/// The Runs card: the next run, large, with how long until it and the one "Run now" menu; the
+/// runs after it; and, beside them, the last few runs with how they ended. The whole history
+/// is on Health, one link away.
+struct TodayRunsSection: View {
     @EnvironmentObject var state: AppState
+    /// The two halves sit side by side; below `ControlCenterView.sectionsBesideFrom` they stack.
+    var sideBySide = true
 
-    static let accessibilityIdentifier = "today-next"
+    static let accessibilityIdentifier = "today-runs"
+    /// The next run's line, for the page tests.
+    static let nextIdentifier = "today-next"
 
     var body: some View {
-        // `MinuteTick`: "tomorrow", and a run whose time has just passed.
+        // `MinuteTick`: the countdown, "tomorrow", and a run whose time has just passed.
         Observing(state.scheduleService, state.runLedgerService, state.sessionLogService, MinuteTick.shared) { content }
     }
 
     @ViewBuilder private var content: some View {
-        let next = Self.next(state)
-        VStack(alignment: .leading, spacing: 6) {
+        let runs = Self.runs(state)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                TodaySectionHeader(title: "Runs")
+                Spacer(minLength: 0)
+                Button(ControlCenterView.healthLinkTitle) { state.requestedSidebar = .health }
+                    .buttonStyle(.ds(.link, size: .small))
+                .help("The run history, every run with its details, usage and connectors")
+            }
+            if sideBySide {
+                HStack(alignment: .top, spacing: 24) {
+                    coming(runs).frame(maxWidth: .infinity, alignment: .leading)
+                    Rectangle().fill(DS.Rule.soft).frame(width: 0.5).accessibilityHidden(true)
+                    recent(runs).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                coming(runs)
+                EditorialRule()
+                recent(runs)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorialCard(padding: 16)
+        .accessibilityIdentifier(Self.accessibilityIdentifier)
+    }
+
+    // MARK: Next and later
+
+    @ViewBuilder private func coming(_ runs: TodayRuns) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(next.line)
-                    .dsFont(.headline, .serif)
-                    .foregroundStyle(next.kind == .next || next.kind == .paused ? DS.Ink.p1 : DS.Ink.p3)
-                    .fixedSize(horizontal: false, vertical: true)
+                nextBlock(runs)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier(Self.accessibilityIdentifier)
                 if !state.firingSlotKeys.isEmpty {
                     Text("Starting…")
                         .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p3)
                 }
-                if !next.choices.isEmpty {
+                if !runs.next.choices.isEmpty {
                     Menu("Run now") {
-                        ForEach(next.choices) { choice in
+                        ForEach(runs.next.choices) { choice in
                             Button(choice.name) {
                                 Task { await state.fireNow(slotKey: choice.slotKey) }
                             }
@@ -373,7 +408,102 @@ struct TodayNextLine: View {
                     Spacer(minLength: 0)
                 }
             }
+            if !runs.later.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(runs.laterHeading)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                    ForEach(runs.later) { run in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(run.time)
+                                .font(DS.font(.caption, .mono))
+                                .foregroundStyle(DS.Ink.p3)
+                                .frame(minWidth: 130, alignment: .leading)
+                            Text(run.name)
+                                .font(DS.font(.label))
+                                .foregroundStyle(DS.Ink.p2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
         }
+    }
+
+    /// "Next" over the run's name and "6:30 PM · in 1 h 4 min", and the pause under them while
+    /// one holds; why there is no next run, in one line, otherwise.
+    @ViewBuilder private func nextBlock(_ runs: TodayRuns) -> some View {
+        if let name = runs.nextName, let time = runs.nextTime {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Next")
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+                Text(name)
+                    .dsFont(.title, .serif, weight: .medium)
+                    .foregroundStyle(DS.Ink.p1)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text([time, runs.countdown].compactMap { $0 }.joined(separator: " · "))
+                    .font(DS.font(.body))
+                    .foregroundStyle(DS.Ink.p2)
+                if let note = runs.pauseNote {
+                    Text(note)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Status.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(Self.nextIdentifier)
+        } else {
+            Text(runs.next.line)
+                .dsFont(.headline, .serif)
+                .foregroundStyle(runs.next.kind == .paused ? DS.Ink.p1 : DS.Ink.p3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(Self.nextIdentifier)
+        }
+    }
+
+    // MARK: Recent
+
+    @ViewBuilder private func recent(_ runs: TodayRuns) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Latest runs")
+                .font(DS.font(.caption))
+                .foregroundStyle(DS.Ink.p3)
+            if !runs.historyLoaded {
+                TodayQuietLine(TodaySince.loadingText)
+            } else if runs.recent.isEmpty {
+                TodayQuietLine(TodayRuns.noRecentText)
+            } else {
+                ForEach(runs.recent) { run in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: RunLedgerRow.icon(run.tone))
+                            .font(DS.font(.caption))
+                            .foregroundStyle(RunLedgerRow.color(run.tone))
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                        (Text(run.name).font(DS.font(.label, weight: .medium)).foregroundStyle(DS.Ink.p1)
+                            + Text("  " + run.outcome).font(DS.font(.label))
+                                .foregroundStyle(run.tone == .problem ? DS.Status.err : DS.Ink.p3))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(run.time)
+                            .font(DS.font(.caption, .mono))
+                            .foregroundStyle(DS.Ink.p3)
+                            .fixedSize()
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    static func runs(_ state: AppState, now: Date = Date()) -> TodayRuns {
+        let pause = pause(state, now: now)
+        return TodayRuns.compose(next: next(state, now: now), upcoming: state.scheduleService.upcoming,
+                                 historyLoaded: state.runLedgerService.state != .loading,
+                                 ledgerRuns: state.runLedgerService.ledger?.runs ?? [], pause: pause, now: now)
     }
 
     /// The usage-limit pause, once the run history has been read.

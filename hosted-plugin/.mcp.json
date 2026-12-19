@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "scout": {
+      "type": "http",
+      "url": "https://scout-hosted.example.com/mcp"
+    }
+  }
+}

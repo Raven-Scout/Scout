@@ -1,14 +1,8 @@
 import Foundation
 
 /// Everything the Health page shows, worked out from the run ledger and the
-/// doctor's notes. Pure, so it is tested without a view.
+/// doctor's report. Pure, so it is tested without a view.
 nonisolated struct HealthPanelModel: Equatable, Sendable {
-    nonisolated struct FindingGroup: Equatable, Sendable, Identifiable {
-        let group: RunOutcomeDisplay.Group
-        let findings: [RunHealth.Finding]
-        var id: Int { group.rawValue }
-    }
-
     /// One line per run, already in the owner's words.
     nonisolated struct RunLine: Equatable, Sendable, Identifiable {
         let id: String
@@ -48,15 +42,6 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
             case .finding(let finding): "finding:\(finding.id)"
             case .issue(let issue, _): "issue:\(issue.id)"
             case .merged(let merge, _): "merged:\(merge.rawValue)"
-            }
-        }
-
-        /// Broken until the owner acts: a red finding, or an engine error.
-        var isProblem: Bool {
-            switch self {
-            case .finding(let finding): finding.severity == "red"
-            case .issue(let issue, _): issue.severity == .problem
-            case .merged(_, let parts): parts.contains(where: \.isProblem)
             }
         }
 
@@ -115,93 +100,52 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         var id: Int { group.rawValue }
     }
 
-    enum Filter: String, CaseIterable, Identifiable, Sendable {
-        case all, problems
-        var id: String { rawValue }
-        var title: String { self == .all ? "All runs" : "Needs attention" }
-    }
-
     /// The sentence at the top of the page.
     let verdict: HealthVerdict
-    /// Every card, sorted by who has to act (`HealthGroup`): run findings worst first, then the
-    /// engine's own. A group with no cards is left out.
+    /// Every card, sorted by who has to act (`HealthGroup`): run findings first, then the
+    /// engine's own lines. A group with no cards is left out.
     let cardGroups: [CardGroup]
-    let severity: DoctorReport.Severity?
-    let headline: String
     let summary: String
-    /// Red and yellow findings, worst first (notes go in `everythingElse`).
-    let groups: [FindingGroup]
-    /// The engine's own problems and warnings (doctor install checks), grouped by kind,
-    /// so the page lists what Settings counts (UI audit R1).
-    let engineIssues: [HealthSummary.Issue]
     /// Engine warnings the owner marked reviewed (UI audit R13): listed apart, counted nowhere.
     let reviewedIssues: [HealthSummary.Issue]
     /// The same, as cards the page words like any other.
     let reviewedCards: [Card]
-    /// Run-health notes, then the doctor's informational notes.
-    let everythingElse: [String]
-    let runs: [RunLine]
 
-    /// `doctor` adds the engine's own warnings and its notes; the run findings come from the ledger.
+    /// `doctor` adds the engine's own errors, warnings and notes; the run findings come from the ledger.
     /// `doctorError` is why the engine's own check has no report (nil while it simply hasn't answered).
-    init(ledger: RunLedger?, doctor: DoctorReport? = nil, doctorError: String? = nil, filter: Filter = .all,
-         now: Date = Date()) {
-        let health = ledger?.health
-        let shared = HealthSummary(doctor: doctor, runHealth: .some(health))
-        severity = health.map { _ in shared.severity }
-        headline = Self.headline(runs: health?.severity, shared: shared)
-        let findings = health?.findings ?? []
-        var grouped: [RunOutcomeDisplay.Group: [RunHealth.Finding]] = [:]
-        for finding in findings { grouped[.init(severity: finding.severity), default: []].append(finding) }
-        groups = [RunOutcomeDisplay.Group.red, .yellow].compactMap { g in
-            grouped[g].map { FindingGroup(group: g, findings: $0) }
-        }
-        engineIssues = shared.issues.filter { $0.source == .install && $0.severity != .note }
-        reviewedIssues = shared.reviewed
-        everythingElse = (grouped[.note] ?? []).map(RunOutcomeDisplay.noteLine) + (doctor?.notes ?? [])
+    /// The runs themselves are the page's run history (`RunHistory`); a run's line (`line(_:)`) is
+    /// built only when its day is opened.
+    init(ledger: RunLedger?, doctor: DoctorReport? = nil, doctorError: String? = nil, now: Date = Date()) {
         let entries = ledger?.runs ?? []
+        // The same items, groups and counts Settings, the Doctor window and the menu bar show (§4.6.5).
+        let shared = HealthSummary(doctor: doctor, runHealth: .some(ledger?.health), runs: entries, now: now)
+        reviewedIssues = shared.reviewed
         summary = Self.summary(entries)
-        runs = entries
-            .filter { filter == .all || $0.needsAttention }
-            .map(Self.line)
 
-        let engineIDs = Self.engineIDs(doctor)
-        let findingCards: [Card] = groups.flatMap { group in group.findings.map { Card.finding($0) } }
-        let issueCards: [Card] = engineIssues.map { issue in
-            Card.issue(issue, kind: HealthPlainWords.issueKind(engineID: engineIDs[issue.id], text: issue.title))
-        }
-        let cards = findingCards + issueCards
         var sorted: [HealthGroup: [Card]] = [:]
-        for card in cards { sorted[Self.group(for: card, runs: entries, now: now), default: []].append(card) }
+        for issue in shared.issues { sorted[issue.group, default: []].append(HealthSummary.card(issue)) }
         sorted = sorted.mapValues(Self.merged)
         cardGroups = HealthGroup.allCases.compactMap { g in sorted[g].map { CardGroup(group: g, cards: $0) } }
-        reviewedCards = reviewedIssues.map { issue in
-            Card.issue(issue, kind: HealthPlainWords.issueKind(engineID: issue.review?.id, text: issue.title))
-        }
-        let needsYou = sorted[.needsYou] ?? []
+        reviewedCards = reviewedIssues.map(HealthSummary.card)
         verdict = HealthVerdict.compose(
             ledger: ledger,
             engineCheck: doctor != nil ? .done : doctorError != nil ? .failed : .pending,
-            needsYou: needsYou.count,
-            hasProblem: needsYou.contains(where: \.isProblem),
-            otherCards: sorted.values.reduce(0) { $0 + $1.count } - needsYou.count,
+            broken: shared.issues.first { $0.group == .broken }.map(HealthSummary.plainTitle),
+            waiting: shared.count(.waiting),
+            fixes: shared.count(.fix),
             now: now)
     }
 
-    /// Where a card goes: by its engine kind (`HealthGroup.group(forFindingID:)`), except that anything
-    /// broken until the owner acts is never folded away, whatever the table says. Failures that keep
-    /// coming back are left alone only when the run history shows a Claude usage limit stopped every
-    /// one of them (`runs`, the ledger rows): any other cause, or one that can't be told, needs a look.
+    /// Where a card goes (`HealthGroup`): the engine's group, else the app's fallback table. A merged
+    /// card goes where its first part does; its parts were joined inside one group.
     static func group(for card: Card, runs: [RunLedgerEntry] = [], now: Date = Date()) -> HealthGroup {
-        if card.isProblem { return .needsYou }
         switch card {
         case .finding(let finding):
-            if finding.id == "runs.recurring", !HealthPlainWords.recurringIsUsageLimit(runs, now: now) { return .needsYou }
-            return HealthGroup.group(forFindingID: finding.id)
-        case .issue(let issue, let kind):
-            return HealthGroup.group(forFindingID: kind ?? issue.id)
+            return HealthGroup.of(finding, runs: runs, now: now)
+        case .issue(let issue, _):
+            return issue.group
         case .merged(_, let parts):
-            return parts.first.map { group(for: $0, runs: runs, now: now) } ?? .needsYou
+            return parts.first.map { group(for: $0, runs: runs, now: now) } ?? .waiting
         }
     }
 
@@ -218,35 +162,6 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
             for i in at.dropFirst().reversed() { out.remove(at: i) }
         }
         return out
-    }
-
-    /// The engine's own id for each install warning, keyed by the id `HealthSummary` gives the issue
-    /// (`warning.<its place in the doctor's list>`): the id the engine ranks it under, else the kind
-    /// of the group it stands for. A warning with neither has no entry, so no table knows it.
-    static func engineIDs(_ doctor: DoctorReport?) -> [String: String] {
-        guard let doctor else { return [:] }
-        let ranked = Dictionary(doctor.warningTriage.filter { $0.reviewedAt == nil }.map { ($0.summary, $0.id) },
-                                uniquingKeysWith: { a, _ in a })
-        let grouped = Dictionary(doctor.warningGroups.map { ($0.summary, $0.kind) }, uniquingKeysWith: { a, _ in a })
-        var out: [String: String] = [:]
-        for (i, text) in doctor.warnings.enumerated() {
-            if let id = ranked[text] ?? grouped[text] { out["warning.\(i)"] = id }
-        }
-        return out
-    }
-
-    /// The runs' verdict, then the count every health surface shows: "Scheduled runs need a look · 2 warnings".
-    /// Healthy runs beside engine warnings say both, never a bare "healthy" (R1). When the engine's
-    /// own problem makes the overall verdict worse than the runs' (`HealthSummary.overall`), the
-    /// headline names the engine, as Settings and the Doctor window do: never "Scheduled runs are
-    /// healthy · 1 problem" beside Settings' "Needs attention" (T4 review).
-    static func headline(runs: DoctorReport.Severity?, shared: HealthSummary) -> String {
-        guard let runs else { return RunOutcomeDisplay.overall(nil) }
-        let count = shared.attentionLabel.map { " · \($0)" } ?? ""
-        if shared.overall(doctor: runs) == .red, runs != .red {
-            return "Scout's engine needs attention" + count
-        }
-        return RunOutcomeDisplay.overall(runs) + count
     }
 
     static func summary(_ entries: [RunLedgerEntry]) -> String {

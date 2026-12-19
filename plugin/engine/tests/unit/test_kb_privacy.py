@@ -942,3 +942,62 @@ def test_overlay_for_mirror_builds_the_same_policy_bar_what_no_delegate_reads() 
         got = privacy.policy_from_overlay(mirrored)
         assert got.sync_only is None
         assert {k: got.to_json()[k] for k in _NOT_FOR_DELEGATES[3:]} == {k: default[k] for k in _NOT_FOR_DELEGATES[3:]}
+
+
+FROM = "knowledge-base/from-agents/agnes/2026-12-15-" + "a" * 32 + ".md"
+
+
+@pytest.mark.parametrize(
+    ("rel", "fm", "unaccepted"),
+    [
+        (FROM, "source: delegate:agnes\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n", False),
+        (FROM, "source: delegate:agnes\naccepted_at: '2026-12-15T10:00:00Z'\n", False),
+        (FROM, "source: delegate:agnes\naccepted_at: ''\n", True),
+        (FROM, "accepted_at: '2026-12-15'\n", False),
+        (FROM, "accepted_at: 2026-12-15\n", False),
+        (FROM, "accepted_at: ' 2026-12-15T10:00:00Z '\n", False),
+        (FROM, "accepted_at: '2026-12-15T10:00:00+02:00'\n", False),
+        (FROM, "accepted_at: null\n", True),
+        (FROM, "accepted_at: TBD\n", True),
+        (FROM, "accepted_at: pending\n", True),
+        (FROM, "accepted_at: n/a\n", True),
+        (FROM, "accepted_at: yes\n", True),
+        (FROM, "accepted_at: 20261215\n", True),
+        (FROM, "accepted_at: 1.5\n", True),
+        (FROM, 'accepted_at: "\\u200b"\n', True),
+        (FROM, "accepted_at: not-a-date\n", True),
+        (FROM, "promoted_from: accepted\n", True),
+        (FROM, "promoted_from: delegate:Not An Id\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: '   '\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at:\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: [a]\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: true\n", True),
+        (FROM, "source: delegate:agnes\npromoted_from: ''\n", True),
+        (FROM, "source: delegate:agnes\npromoted_from:\n", True),
+        (FROM, "promoted_from: delegate:agnes\n", False),
+        (FROM, "source: [unclosed\n", True),
+        ("knowledge-base/From-Agents/agnes/x.md", "source: delegate:agnes\n", True),
+        ("knowledge-base/topics/x.md", "source: delegate:agnes\n", False),
+        ("knowledge-base/topics/from-agents/x.md", "source: delegate:agnes\n", False),
+    ],
+)
+def test_a_run_does_not_see_an_unaccepted_note(rel: str, fm: str, unaccepted: bool) -> None:
+    label = classify(rel, f"---\n{fm}---\nBody\n", load_policy(None))
+    assert label.unaccepted is unaccepted and "unaccepted" not in label.to_json()
+    assert visible_to(label, "autonomous") == (not unaccepted)
+    assert visible_to(label, "owner")
+
+
+def test_an_unreadable_note_in_from_agents_is_unaccepted() -> None:
+    label = classify(FROM, None, load_policy(None), unreadable=True)
+    assert label.unaccepted and not visible_to(label, "autonomous") and visible_to(label, "owner")
+
+
+def test_unaccepted_does_not_take_part_in_equality_and_other_readers_are_unchanged() -> None:
+    text = "---\nsource: delegate:agnes\n---\nBody\n"
+    label = classify(FROM, text, load_policy(None))
+    assert label == dataclasses.replace(label, unaccepted=False)
+    assert privacy.holds_unaccepted(FROM, privacy.note_facts(text))
+    assert not privacy.holds_unaccepted(FROM, privacy.note_facts("---\naccepted_at: 2026-12-15\n---\nB\n"))
+    assert not privacy.holds_unaccepted("knowledge-base/topics/x.md", privacy.note_facts(text))

@@ -11,7 +11,7 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 | Runtime | CLI version tested | Tier | Gate probe | Conformance suite | `kb-gate` | Privacy scenario | Needs | Shipped in |
 |---|---|---|---|---|---|---|---|---|
 | Claude Code (`claude-code`) | 2.1.318 | F | passed, 2026-11-16 | not yet built | not yet run through the new path | not yet | paid Claude plan | v0.18.15 |
-| Antigravity CLI (`antigravity`) | 1.5.25 (fake model, not in CI) | D: `check` refuses `tier_too_low` until plan 2E's probe proves its hooks; L at best | fake-model hook probe passed, 2026-12-07, agy 1.5.25 (#899); skipped in CI | not yet (plan 2E) | not yet (no real-model run before the isolation OK, plan decision 11) | not yet | Google AI Pro login; how a run's own home signs in is #911 (draft) | not yet: adapter registered in v0.18.28, every run refused |
+| Antigravity CLI (`antigravity`) | 1.5.25 (fake model, not in CI) | D: `check` refuses `tier_too_low` until plan 2E's probe proves its hooks; L at best | fake-model hook probe passed, 2026-12-07, agy 1.5.25 (#899); skipped in CI | not yet (plan 2E) | not yet (no real-model run before the isolation OK, plan decision 11) | not yet | Google AI Pro login, signed into its run template once with `scoutctl agent-runtime signin antigravity` (#911) | not yet: adapter registered in v0.18.28, every run refused |
 | Codex CLI (`codex`) | 0.172.0 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L at best (no post-tool hook) | fake-model hook probe passed, 2026-11-28, codex 0.172.0 (findings §8.4); skipped in CI | not yet | not yet | not yet | `codex login` into the run template, an API key preferred (see below) | not yet: preview (#889), run home and `install` in place, every run refused |
 | Gemini CLI (`gemini`) | 0.71.1 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L at best (no post-tool hook) | fake-model hook probe passed, 2026-11-28, gemini 0.71.1 (findings §8.4); skipped in CI | not yet | not yet | not yet | paid Gemini API key, Vertex AI or Code Assist Standard/Enterprise, set in the run template (see below) | not yet: preview (#889), run home and `install` in place, every run refused |
 
@@ -28,10 +28,11 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 
 ### Where each row's evidence is
 
-A row may only claim what `main` shows. As of 2026-12-10:
+A row may only claim what `main` shows. As of 2026-12-19:
 
 - **Antigravity CLI:** the adapter, its gate translation, the fake-model probe and `agent-runtime install`
-  are merged (#898, #899, #900, #903, #904, #909). The probe's live run is recorded in #899 and in plan
+  are merged (#898, #899, #900, #903, #904, #909), and so is `agent-runtime signin antigravity`, which signs
+  the run template in from the owner's terminal (#911). The probe's live run is recorded in #899 and in plan
   2C's notes ([plan](./superpowers/plans/2026-11-24-runtime-agnostic-phase2-antigravity.md)). CI has no agy, so
   `test_hook_probe.py`'s live tests skip there and only the stand-in CLI tests run.
 - **Codex CLI and Gemini CLI:** the adapters, gates and fake-model probe are merged; the probe's run on
@@ -52,9 +53,9 @@ A row may only claim what `main` shows. As of 2026-12-10:
   login`. An API key is the safer pick: every run gets a fresh clone and is thrown away, and whether a ChatGPT
   sign-in's refresh token survives that is untested. Gemini CLI, with a sign-in method in the template's
   `.gemini/settings.json` (`security.auth.selectedType`) and its key in that folder's `.env`. Then
-  `scoutctl agent-runtime install <runtime> --check`.
-- **Not on main yet:** #911 (agy's run template signs in). A row changes when it merges, in the same PR, as
-  below.
+  `scoutctl agent-runtime install <runtime> --check`. `agent-runtime signin` is agy's only: for codex and
+  gemini it refuses and prints these steps.
+- A row changes when the PR that makes it true merges, in that same PR, as below.
 
 ## The columns
 

@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from scout.plural import count
-from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
+from scout.run_state import lock_held
 
 SCHEMA_VERSION = 1
 SESSION_LOCK = Path(".scout-logs") / ".scout-session.lock"
@@ -590,7 +590,7 @@ def _gc_result(vault: Path, done: subprocess.CompletedProcess[str], before: Stor
 
 def run(vault: Path, *, dry_run: bool = False, now: float | None = None, gc_timeout_s: float = GC_TIMEOUT_S) -> Report:
     """Do (or, in a dry run, describe) the vault's git upkeep. Raises :class:`MaintenanceError` when refused."""
-    if is_lock_held_by_live_pid(vault / SESSION_LOCK):
+    if lock_held(vault):
         raise RunInProgress("refused: a Scout run holds the vault's lock; try again when it has finished")
     git_dir = _git_common_dir(vault)
     objects = git_dir / "objects"
@@ -833,7 +833,7 @@ def due(vault: Path, *, now: float | None = None, slot_times: Iterable[float] = 
         waited = _since(record.last_failed, clock, min(interval, RETRY_AFTER_S * 2 ** min(record.failures - 1, 16)))
     else:
         waited = _since(record.last_ok, clock, interval)
-    return waited and not is_lock_held_by_live_pid(vault / SESSION_LOCK)
+    return waited and not lock_held(vault)
 
 
 def mark_started(vault: Path, *, now: float | None = None, holds_lock: bool = False) -> None:

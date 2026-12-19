@@ -676,6 +676,11 @@ _SKIP_GUIDES: dict[str, tuple[str, list[str]]] = {
         "Another run held the session lock. Find that run in the ledger and how long it ran.",
         [],
     ),
+    "queued": (
+        "Another run held the session lock, so this run was queued; the schedule tick starts it again once no run "
+        "is going. Find the queued run's own row (`queued_since`) in the ledger, or why it expired.",
+        ["scoutctl run-queue list --json"],
+    ),
     "skipped_budget": (
         "The run was over its budget. Read what scheduled runs used today and this week.",
         ["scoutctl budget usage --json"],

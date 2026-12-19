@@ -269,6 +269,8 @@ def test_runner_token_ceiling_is_skipped_budget(tmp_path: Path, name: str, slot_
     assert not argv_file.exists()
     assert "past its daily token ceiling" in _log(scout_dir)
     assert _outcomes(scout_dir)[-1]["outcome"] == "skipped_budget"
+    # A cap the owner set: the scheduler never offers the slot again (#919).
+    assert _outcomes(scout_dir)[-1]["skip_reason"] == "token_cap"
 
 
 @pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
@@ -434,6 +436,7 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
         for noise in (
             "_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE",
             "SCOUT_AGENT_RUNTIME_FALLBACK", "SCOUT_RUN_LOG",
+            "SCOUT_RUN_ID",  # minted per run (#941)
         ):  # fmt: skip
             env.pop(noise, None)
         env.pop("CLAUDE_OUT")

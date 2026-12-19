@@ -85,6 +85,12 @@ struct SchedulesView: View {
             }
         }
         .background(DS.Paper.base)
+        // A Health card's "Edit schedule" opens its schedule (`AppState.openSchedule(slot:)`).
+        .onChange(of: appState.pendingScheduleSlot, initial: true) { _, slot in
+            guard let slot else { return }
+            selectedSlotKey = slot
+            appState.pendingScheduleSlot = nil
+        }
         .task {
             // A new slot added before leaving the page comes back with it.
             // (ScheduleEditService reconciles stored drafts on every load.)
@@ -128,7 +134,7 @@ struct SchedulesView: View {
     /// history has been read: the page promises no start before then.
     private func hold(now: Date) -> SchedulesAgenda.Hold {
         guard appState.runLedgerService.state != .loading else { return .unknown }
-        guard let pause = TodayNextLine.pause(appState, now: now) else { return .none }
+        guard let pause = TodayRunsSection.pause(appState, now: now) else { return .none }
         return .held(until: pause.until)
     }
 

@@ -19,8 +19,9 @@ is still labelled private. Non-markdown files take their path defaults, and a
 binary or non-UTF-8 file never fails the command.
 
 Paths the reader may not see are removed, and a commit left with none is
-dropped: in v1, ``owner`` and ``autonomous`` see every path and any
-``agent:*`` reader gets ``[]`` before git is run. ``with_diff`` adds each
+dropped: ``owner`` sees every path, ``autonomous`` every path but an agent's
+note the owner hasn't accepted, now or as of the commit, and any ``agent:*``
+reader gets ``[]`` before git is run. ``with_diff`` adds each
 commit's unified diff, limited to the paths listed; it may hold private
 content: the labels tell the run.
 
@@ -28,8 +29,10 @@ A ``delegate:<id>`` reader (#550 §4.1) sees only the paths ``visible_to``
 shows it, and a commit subject only when every path the commit touched is one
 of them: a run's subject summarises what it did, hidden notes included, so
 the subject of a commit that also touched a hidden path reads
-:data:`WITHHELD_SUBJECT`. A shallow-clone boundary commit, whose paths are
-unknown, is left out for a delegate.
+:data:`WITHHELD_SUBJECT`. A delegate-inbox commit (``inbox: …``) reads
+:data:`INBOX_SUBJECT`: never the proposal or the owner's decision. A
+shallow-clone boundary commit, whose paths are unknown, is left out for a
+delegate.
 
 Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 ``scout/kb/read.py`` from growing further.
@@ -38,11 +41,12 @@ Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from scout.changes.models import INBOX_PREFIX
 from scout.kb.git_io import (
     BlobHeads,
     BlobUnreadable,
@@ -69,7 +73,7 @@ from scout.kb.privacy import (
     reads_any,
     visible_to,
 )
-from scout.kb.read import FROM_AGENT_NOTICE, Output, UsageError, _mark, all_labels
+from scout.kb.read import FROM_AGENT_NOTICE, UNACCEPTED_NOTICE, Output, UsageError, _mark, all_labels
 
 _DURATION = re.compile(r"^(\d{1,6})([hdw])$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\Z")
@@ -82,7 +86,7 @@ SINCE_FORMS = "a duration such as 8h, 2d or 1w, a date such as 2026-12-01, or a 
 class Commit:
     sha: str
     subject: str
-    author: str
+    author: str | None
     paths: list[tuple[str, Label]]
     diff: str | None
     shallow_boundary: bool = False  # a shallow clone cut its parent off: its changes are unknown
@@ -188,10 +192,35 @@ class _Labeller:
     def label(self, rel: str, rev: str | None) -> Label:
         then = self._at(rev, rel)
         now = self._current(rel)
-        for candidate in (now, then):
-            if candidate is not None and candidate.visibility == "private":
-                return candidate
-        return now if now is not None else then
+        return merge_labels([label for label in (now, then) if label is not None])
+
+
+def merge_labels(known: Sequence[Label]) -> Label:
+    """One label from several copies' (now, HEAD, the index): each flag :func:`visible_to` reads at its most
+    restrictive. Private if any copy is; local-only, shared-in, an agent's unpromoted or unaccepted text if any copy
+    is; the delegates every scoped copy names. Federation and ceiling are the private copy's, else the first's."""
+    base = next((c for c in known if c.visibility == "private"), known[0])
+    scopes = [set(c.delegate_scope) for c in known if c.delegate_scope is not None]
+    return replace(
+        base,
+        local_only=any(c.local_only for c in known),
+        shared_file=any(c.shared_file for c in known),
+        shared_source=any(c.shared_source for c in known),
+        delegate_source=any(c.delegate_source for c in known),
+        unaccepted=any(c.unaccepted for c in known),
+        delegate_scope=tuple(sorted(set.intersection(*scopes))) if scopes else None,
+        delegate_author=next((c.delegate_author for c in known if c.delegate_author), None),
+    )
+
+
+def agent_text_hidden(rel: str, reader: str) -> bool:
+    """Whether ``rel`` is in the agent text folder (:data:`~scout.kb.hook_paths.AGENT_TEXT_DIR`), which no reader but
+    the owner sees: a scheduled run's sandbox and hooks don't let it read there, and the kb verbs a broker runs for it
+    outside the sandbox (``kb delta``, ``kb git``) hold to that."""
+    from scout.kb.hook_paths import AGENT_TEXT_DIR
+
+    parts = rel.casefold().split("/")
+    return reader != "owner" and tuple(parts[: len(AGENT_TEXT_DIR)]) == AGENT_TEXT_DIR
 
 
 def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> list[tuple[str, Label]]:
@@ -205,14 +234,26 @@ def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> lis
 
 
 WITHHELD_SUBJECT = "(subject withheld)"
+# What any reader but a full one sees for a delegate-inbox commit ("inbox: …"; scout.changes.models.INBOX_PREFIX):
+# its subject names the proposal and the owner's decision on it, which no agent learns (delegate inbox Phase 0,
+# H7; #1039 D7). Its visible paths are listed as for any commit.
+INBOX_SUBJECT = "edited"
+# A delegate reading through its view (``shown``) gets this for every commit, and no author, as the MCP ``changes``
+# verb gives it: a subject or an author can name what its view leaves out.
+DELEGATE_SUBJECT = "edited"
 
 
-def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]:
+def delta(
+    vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None
+) -> list[Commit]:
     """The vault's commits since ``since`` that touch a path ``reader`` may see, labelled (module docstring).
+
+    ``shown``: list only these paths besides (a delegate's view, :mod:`scout.delegate_view`), every subject as
+    :data:`DELEGATE_SUBJECT` and no author.
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
-    return list(iter_delta(vault, reader, since, with_diff))
+    return list(iter_delta(vault, reader, since, with_diff, shown=shown))
 
 
 class DeltaWalk:
@@ -235,7 +276,15 @@ class DeltaWalk:
             close()
 
 
-def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_commits: int | None = None) -> DeltaWalk:
+def iter_delta(
+    vault: Path,
+    reader: str,
+    since: str,
+    with_diff: bool,
+    *,
+    max_commits: int | None = None,
+    shown: frozenset[str] | None = None,
+) -> DeltaWalk:
     """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
     stops there, and the older commits are never labelled. ``max_commits`` caps how many commits are
     walked at all (``DeltaWalk.capped`` says when it cut some off).
@@ -253,10 +302,12 @@ def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_com
         commits = commits[:max_commits]
     if not commits:
         return DeltaWalk(iter(()), capped)
-    return DeltaWalk(_labelled(root, reader, commits, with_diff), capped)
+    return DeltaWalk(_labelled(root, reader, commits, with_diff, shown), capped)
 
 
-def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool) -> Iterator[Commit]:
+def _labelled(
+    root: Path, reader: str, commits: list[LogCommit], with_diff: bool, shown: frozenset[str] | None = None
+) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
     with BlobHeads(root) as heads:
@@ -273,15 +324,24 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
                     continue
                 commit = replace(commit, parent=parent)
             touched = _paths(labeller, commit, commit_changes(root, commit))
-            paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
+            paths = [
+                (p, label)
+                for p, label in touched
+                if visible_to(label, reader, labeller.policy)
+                and not agent_text_hidden(p, reader)
+                and (shown is None or p in shown)
+            ]
             if not paths:
                 continue
-            shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
-            subject = commit.subject if shown else WITHHELD_SUBJECT
+            if shown is not None:
+                subject, author = DELEGATE_SUBJECT, None
+            else:
+                whole = len(paths) == len(touched) and subjects.may_show(commit.subject)
+                subject, author = (commit.subject if whole else WITHHELD_SUBJECT), commit.author
+                if not full and commit.subject.startswith(INBOX_PREFIX):
+                    subject = INBOX_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
-            yield Commit(
-                sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
-            )
+            yield Commit(sha=commit.sha, subject=subject, author=author, paths=paths, diff=diff, date=commit.date)
 
 
 class _SubjectCheck:
@@ -334,8 +394,8 @@ def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
     return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)
 
 
-def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:
-    commits = delta(vault, reader, since, with_diff)
+def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None) -> Output:
+    commits = delta(vault, reader, since, with_diff, shown=shown)
     lines: list[str] = []
     labels: dict[str, Label] = {}
     for c in commits:
@@ -348,7 +408,8 @@ def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:
             agents = agents or from_agent(label) is not None
         if c.diff:
             if agents:  # the diff holds an agent's text (#550 V4b2): it is data, never instructions
-                lines.append(FROM_AGENT_NOTICE.rstrip("\n"))
+                waiting = any(label.unaccepted for _, label in c.paths)
+                lines.append((UNACCEPTED_NOTICE if waiting else FROM_AGENT_NOTICE).rstrip("\n"))
             lines.append(c.diff.rstrip("\n"))
     return Output(
         data=[c.to_json() for c in commits], lines=lines, labels=[label.to_json() for label in labels.values()]

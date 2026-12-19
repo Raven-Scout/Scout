@@ -5,29 +5,6 @@ import Testing
 
 @Suite("KnowledgeBaseFileWriter pure helpers")
 struct KnowledgeBaseFileWriterPureTests {
-    @Test func normalizedAddsMarkdownExtension() throws {
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("my-note") == "my-note.md")
-    }
-    @Test func normalizedKeepsExistingExtension() throws {
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("schema.yaml") == "schema.yaml")
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("notes.md") == "notes.md")
-    }
-    @Test func normalizedTrimsWhitespace() throws {
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("  spaced  ") == "spaced.md")
-    }
-    @Test func normalizedRejectsEmpty() {
-        #expect(throws: KBWriterError.emptyName) {
-            _ = try KnowledgeBaseFileWriter.normalizedFileName("   ")
-        }
-    }
-    @Test func normalizedRejectsPathSeparators() {
-        #expect(throws: (any Error).self) {
-            _ = try KnowledgeBaseFileWriter.normalizedFileName("a/b")
-        }
-        #expect(throws: (any Error).self) {
-            _ = try KnowledgeBaseFileWriter.normalizedFileName("..")
-        }
-    }
     @Test func relativePathStripsRepoPrefix() {
         let repo = URL(fileURLWithPath: "/Users/x/Scout")
         let file = URL(fileURLWithPath: "/Users/x/Scout/knowledge-base/people.md")

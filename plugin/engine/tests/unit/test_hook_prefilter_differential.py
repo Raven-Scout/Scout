@@ -50,6 +50,10 @@ symbolic link in the folder it runs from (``cat kk/top.md`` with ``kk -> knowled
 Python, which resolves links; the old command let it through. The world here has no link in any folder a case runs
 from, so the corpus decides as before; ``test_a_command_naming_a_link_in_its_folder_now_reaches_python`` adds one
 and pins the widening, and ``test_kb_read_gate_clobber_negation_links.py`` holds the spellings.
+
+A fourth: in a vault with a ``knowledge-base/from-agents/`` folder every Read of a run reaches Python
+(``has_agent_notes``), which refuses a note there the owner hasn't accepted. The world here has no such folder, so
+the corpus decides as before; ``test_unaccepted_notes.py`` holds that one.
 """
 
 from __future__ import annotations
@@ -118,7 +122,8 @@ EXPANSION_PATTERN = "|".join(EXPANSION_ALTERNATIVES)
 # recursive copy, archive or compare (`diff -rN . e`, `pax -w .`, `zip -qr - .`). cp, rsync, tar, find, sed,
 # perl and dd were matched already; every other new reader needs a KB name, a glob, a `$` or a cd to get there.
 READER_ALTERNATIVES = (
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar"
+    r"|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
 )
 READER_PATTERN = "|".join(READER_ALTERNATIVES)
@@ -131,6 +136,10 @@ _W = r"(^|[^A-Za-z0-9_.-]|\\[nt])"
 CASE_RULES = (
     _W + r"(xargs|parallel)([^A-Za-z0-9_.-]|$)",
     r"(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items",
+    r"scout-cache[^;&|]*(relate|[*?[])",  # the note graph snapshots: the owner's holds notes a run may not read
+    r"(^|[^a-z])relate/",
+    r"(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)",
+    _W + r"(cd|chdir|pushd|popd)( |\\[nt])+[-+]",  # the directory stack and $OLDPWD: `cd -`, `pushd +1`
     _W + r"scoutctl kb .*(xargs|while |mapfile|readarray)",
     r"(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb ",
     _W + r"(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)",
@@ -140,8 +149,11 @@ CASE_RULES = (
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
     _W + r"g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags"
     r"|shred|dd|sed|perl|curl"
-    r"|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)",
-    _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
+    r"|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?"
+    r"|ipython[0-9.]*"
+    r"|node|nodejs|ruby|php|deno|bun)"
+    r"([^A-Za-z0-9_.-]|$)",
+    _W + r"((ba|z|da|k)?sh(-?[0-9][0-9.]*)?)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
     _W + r"git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n",
     # The decompressing reads of ADDED_ALTERNATIVES (ZGREP, GREP -Z).
@@ -154,12 +166,18 @@ CASE_RULES = (
     _W + r"(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker the write rule doesn't name (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
-    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
+    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak"
+    r"|sqlite3?)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
-    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
-    # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
-    _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
+    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)",
+    # a search or pager that hands what it reads to another program: man, less, more, a grep's --filter and kin,
+    # and the variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
+    _W + r"(man|less|more)([^A-Za-z0-9_.-]|$)",
+    _W + r"[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))",
+    r"(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)",
+    # security, any call: the gate refuses one that changes a keychain or prints what it holds (keychain tests)
+    _W + r"security([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -186,8 +204,8 @@ ADDED_ALTERNATIVES = (
 ADDED_PATTERN = "|".join(ADDED_ALTERNATIVES)
 ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
 # Where the shell looks for a program (PR #840's security review): any mention of PATH, zsh's `path` as a word,
-# `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
-# bare command word may run a file of the run's own, so Python judges each one.
+# `hash`, `rehash`, `commands[…]` and bash's BASH_CMDS (the command tables), and zsh's `emulate`, whose `-c` runs
+# code. After a change a bare command word may run a file of the run's own, so Python judges each one.
 # A builtin that reads a number, or a numeric test: with an `=` anywhere, a value may set PATH as arithmetic
 # (round 3 of #879: `x=PA''TH=1; let x; ls`).
 _ARITH = (
@@ -197,8 +215,9 @@ _ARITH = (
 PATH_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)",
     r"commands\[",
+    r"BASH_(CMDS|ALIASES)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
     f"=.*({_ARITH})|({_ARITH}).*=",
 )
@@ -343,7 +362,26 @@ GNU_REASON = (
     "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed), split and csplit write files too"
     " (copy-extract writes)"
 )
+PYTHON_SUFFIX_REASON = (
+    "macOS installs python3-intel64 and python3.11-intel64, free-threaded builds are python3.13t, Windows-style"
+    " ones pythonw: a python's name may end in t or w and a build suffix (never -config), and ipython runs modules"
+    " too (review rounds 1 and 2 of the K4 archiver fix)"
+)
 TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
+CREDENTIALS_REASON = (
+    "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker,"
+    " ~/.git-credentials) and the owner's keychains (~/Library/Keychains) are read-gated in runs: a command or Read"
+    " that names one goes to Python, spelled from ~ too (`cd; cat .ssh/id_rsa`)"
+)
+CREDENTIALS_ALT = (
+    r"\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Kk][Uu][Bb][Ee]"
+    r"|[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss])|[Gg][Cc][Ll][Oo][Uu][Dd]"
+    r"|[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]"
+)
+SHELL_VERSION_REASON = (
+    "a shell by a versioned name (bash5, zsh-5.9) runs a quoted program or its stdin as bash and zsh do"
+    " (review of #1017, round 6)"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -361,9 +399,43 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         GNU_REASON,
     ),
     ("|unlink|mv|cp|", "|unlink|trash|mv|cp|", TRASH_REASON),
+    (
+        "|python[0-9.]*|pypy[0-9.]*|",
+        "|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?"
+        "|ipython[0-9.]*|",
+        PYTHON_SUFFIX_REASON,
+    ),
+    ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
+    ("((ba|z|da|k)?sh|eval|source)", "((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)", SHELL_VERSION_REASON),
 )
+# A command that runs a shell by a versioned name.
+SHELL_VERSION_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ba|z|da|k)?sh-?[0-9]", re.IGNORECASE)
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
+# A command that runs a python whose name has a d, m, t or w or a build suffix (python3-intel64, python3.13t), one
+# named python3-config, or ipython.
+PYTHON_SUFFIX_WORD = re.compile(
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])((python|pypy)[0-9.]*([dmtw]+[0-9.]*)?-(intel64|arm64|dbg|config)"
+    r"|python[0-9.]*[dmtw]+[0-9.]*|ipython[0-9.]*)([^A-Za-z0-9_.-]|$)"
+)
+# Their forms: before the edit, each stayed in the shell.
+PYTHON_SUFFIX_FORMS = (
+    "python3-intel64 -m zipfile -c x.zip .",
+    "python3.11-intel64 -m tarfile -c x.tar .",
+    "python3.13t -m zipfile -c x.zip .",
+    "pythonw -m zipfile -c x.zip .",
+    "ipython -m zipfile -- -c x.zip .",
+    "python3.7m -m zipfile -c x.zip .",
+    "python3.13td -m zipfile -c x.zip .",
+    # python3-config: Python lets its own flags through, and judges a copy of python by that name as python
+    "python3-config -m zipfile -c x.zip .",
+    "python3-config --prefix",
+    "python3.12-config --includes",
+)
+# Words that only hold a python's name: they stay in the shell.
+NOT_PYTHON_FORMS = ("echo pythonic python3-x python3-configure",)
+# A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
+CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker|kube|git-credentials)|gcloud|keychains", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
 # A command with a grep in it: every one goes to Python now.
@@ -407,6 +479,12 @@ def _intended(case: Case) -> str | None:
         return GNU_REASON
     if case.entry == "kb-read-gate" and TRASH_WORD.search(case.payload):
         return TRASH_REASON
+    if case.entry in ("kb-read-gate", "kb-read-gate-read") and CREDENTIALS_WORD.search(
+        re.sub(r"[\'\"\\\\]", "", case.payload)
+    ):
+        return CREDENTIALS_REASON
+    if case.entry == "kb-read-gate" and SHELL_VERSION_WORD.search(case.payload):
+        return SHELL_VERSION_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
         return NO_CWD_TO_READ
     return None
@@ -946,6 +1024,8 @@ NOT_READERS = (
     "diff -u notes/a.md notes/b.md",
     "join notes/a.md notes/b.md",
     "awk '{print 1}' notes/a.md",
+    "echo pkgbuild-notes.md myxar xar.txt",  # the archivers' names only inside a longer word
+    "echo jarfile aaa hdiutils pkgutil.log",
     # (`unzip -l notes.zip` reaches Python since #822: listing an archive in the vault names its notes, as
     # `find knowledge-base` does.)
 )
@@ -1276,7 +1356,15 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     The new pattern matches what the old one did and what the expansions add, nothing else: no old match
     is lost, and nothing beyond the expansions is gained."""
     known = [form for form, _ in KNOWN_MISSED_FORMS]
-    extra = [*EXPANSION_FORMS, *NOT_EXPANSIONS, *READER_FORMS, *NOT_READERS, *INTERPRETER_FORMS]
+    extra = [
+        *EXPANSION_FORMS,
+        *NOT_EXPANSIONS,
+        *READER_FORMS,
+        *NOT_READERS,
+        *INTERPRETER_FORMS,
+        *PYTHON_SUFFIX_FORMS,
+        *NOT_PYTHON_FORMS,
+    ]
     corpus = list(dict.fromkeys([*DESCRIBED_FORMS, *known, *extra, *_harvested()]))
     assert len(corpus) > 1000
     values = ['"command": ' + json.dumps(c) for c in corpus]
@@ -1290,7 +1378,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     assert old < new  # the widening widened
     # The intended edits move a line only towards Python, and only for a command they are about.
     assert old <= edited, sorted(corpus[n - 1] for n in old - edited)
-    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD)
+    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD, PYTHON_SUFFIX_WORD)
     assert [corpus[n - 1] for n in edited - old if not any(w.search(values[n - 1]) for w in about)] == []
     assert edited - old  # the corpus does hold the aliases
     # The corpus exercises both answers, or the comparison above proves little.
@@ -1522,6 +1610,17 @@ def test_harmless_neighbours_stay_in_the_shell(world: World) -> None:
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_unplaced_folder_and_climbing_script_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """The forms kb-read-gate judges from a folder it can't place, or by where a script word climbs to: `cd -`
+    and the directory stack name no KB path, `$` or `/` (test_kb_read_gate_unplaced_folders.DENY)."""
+    from tests.unit.test_kb_read_gate_unplaced_folders import DENY
+
+    assert [c for c in DENY if not _judged(world, c, shell)] == []
+    for form in ("cd -; cat n.md", "cd - && cat n.md", "pushd +1; cat n.md", "popd -1; cat n.md", "cd +1"):
+        assert _judged(world, form, shell), form
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_reader_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert [c for c in READER_FORMS if not _judged(world, c, shell)] == []
 
@@ -1554,11 +1653,27 @@ def test_harmless_path_neighbours_stay_in_the_shell(world: World) -> None:
 def test_the_reader_alternatives_are_what_sends_the_vault_root_forms(world: World) -> None:
     """Without READER_PATTERN the recursive forms from the vault root would stay in the shell: the alternatives
     are what this change adds, and no other line of the pattern matches them."""
-    root_forms = ["pax -w .", "mkdir -p e; diff -rN . e", "diff --recursive -N . e", "zip -qr - . | cat", "ditto . x"]
+    root_forms = ["pax -w .", "mkdir -p e; diff -rN . e", "diff --recursive -N . e", "zip -qr - . | cat", "ditto . x",
+                  "xar -cf x.xar --compression=none .", "pkgbuild --root . --identifier x --version 1 x.pkg",
+                  "productbuild --root . Applications x.pkg", "pkgutil --flatten . x.pkg",
+                  "hdiutil create -srcfolder . x.dmg", "aa archive -o x.aar", "jar cf x.jar .",
+                  "aa archive -d . -o out.aar",  # macOS's archivers (#911 review, B1)
+                  # sqlite3, whose dot commands read files and run commands no name shows (#911 review, round 3)
+                  'sqlite3 :memory: ".sh cat x"', 'echo ".read x" | sqlite3']  # fmt: skip
     values = ['"command": ' + json.dumps(c) for c in root_forms]
     assert _matching_lines(f"{_pattern(OLD['kb-read-gate'])}|{EXPANSION_PATTERN}", values) == set()
     assert _matching_lines(READER_PATTERN, values) == set(range(1, len(root_forms) + 1))
     assert all(_judged(world, c) for c in root_forms)
+
+
+def test_a_python_with_a_suffix_now_reaches_python(world: World) -> None:
+    values = ['"command": ' + json.dumps(c) for c in PYTHON_SUFFIX_FORMS]
+    assert _matching_lines(f"{_pattern(OLD['kb-read-gate'])}|{NEW_ALTERNATIVES_PATTERN}", values) == set()
+    assert all(_judged(world, c) for c in PYTHON_SUFFIX_FORMS)
+
+
+def test_words_that_only_hold_a_pythons_name_stay_in_the_shell(world: World) -> None:
+    assert [c for c in NOT_PYTHON_FORMS if _judged(world, c)] == []
 
 
 def test_harmless_reader_neighbours_stay_in_the_shell(world: World) -> None:
@@ -1675,6 +1790,29 @@ GH_FORMS = (
     "V='github.com auth'; gh --hostname $V login",
     "gh --hostname ${=V} login",
     "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
+    # gh 2.10x's other writers that name no path: skills, the default repository, the Copilot CLI
+    "gh skill install example-org/skills code-review",
+    "gh skills add example-org/skills code-review",
+    "gh skill update --all",
+    "gh skill publish --tag v1.0.0",
+    "gh Skill Install example-org/skills x",
+    "gh repo set-default example-org/repo",
+    "gh repo set-default --unset",
+    "gh copilot",
+    "gh copilot -p 'summarize this week'",
+    "gh copilot --remove",
+    "G''H copilot",
+    "gh pr list; gh repo set-default origin",
+    # review of #1033: copilot made by a brace list or a glob before the command word
+    "gh -R {x,cop}ilot pr list",
+    "gh --remove {x,cop}ilot pr list",
+    "gh -R {a..c}opilot pr list",
+    "gh -R * pr list",
+    "gh -R [c]opilot pr list",
+    "gh -R *(N) pr list",
+    "gh -R ?opilot(N) pr list",
+    "gh -R **/c* pr list",
+    "gh -R (cop|x)ilot pr list",
 )
 # gh's other calls, and words that only hold the letters, stay in the shell.
 GH_NEIGHBOURS = (
@@ -1722,6 +1860,23 @@ def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_piped_compound_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every shell fed through a compound command the gate must refuse (test_kb_read_gate_piped_compound_pairing):
+    a case pattern, a test's operand or zsh's foreach and `() ( … )` on the pipe's path."""
+    from tests.unit.test_kb_read_gate_piped_compound_pairing import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_command_after_a_test_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every read and write after a `[[ … ]]` the gate must refuse (test_kb_read_gate_command_after_test)."""
+    from tests.unit.test_kb_read_gate_command_after_test import IN_DOUBT, MUST_DENY, WRITES_DENIED
+
+    assert [c for c in [*MUST_DENY, *IN_DOUBT, *WRITES_DENIED] if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
@@ -1729,10 +1884,110 @@ def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) ->
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
 
 
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_9_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-9 forms (arithmetic or `${…}` around `<<`, a `#` after an escaped blank, an unquoted body fed to
+    a shell): the shell must hand each to Python, which refuses it (test_agy_signin_gate)."""
+    from tests.unit.test_agy_signin_gate import ROUND_9
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_9]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_10_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-10 forms (a here-document in a `((` subshell, a `#` inside backticks): each reaches Python."""
+    from tests.unit.test_agy_signin_gate import ROUND_10
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_10]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_11_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-11 forms (a nested backtick's comment, a quote in "$(…)", a `#` in `((…))`, a here-document's `)`
+    in `$(…)`): each reaches Python."""
+    from tests.unit.test_agy_signin_gate import ROUND_11
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_11]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_file_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every search or pager call the gate must refuse for handing files to another program
+    (test_kb_read_gate_file_runners), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_file_runners import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_zsh_repeat_loop_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every zsh `repeat N` loop that feeds a shell the gate must refuse (test_kb_read_gate_zsh_repeat)."""
+    from tests.unit.test_kb_read_gate_zsh_repeat import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_glued_brace_group_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every zsh brace group written without blanks the gate must refuse (test_kb_read_gate_zsh_glued_groups)."""
+    from tests.unit.test_kb_read_gate_zsh_glued_groups import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_substitution_end_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every read after a `$(…)` with a `)` of its own (a case pattern's, a `${…}`'s) that the gate must refuse
+    (test_kb_read_gate_substitution_end), and every read of the notes one prints (…_substitution_output)."""
+    from tests.unit import test_kb_read_gate_substitution_output as output
+    from tests.unit.test_kb_read_gate_substitution_end import BASH_ONLY, CAUTION, MUST_DENY, NESTED, WRITES
+
+    forms = (*MUST_DENY, *BASH_ONLY, *NESTED, *CAUTION, *WRITES, *output.MUST_DENY)
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_procsub_fed_compound_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every compound command fed a process substitution that the gate must refuse
+    (test_kb_read_gate_procsub_compound_feeds), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_procsub_compound_feeds import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_shifted_runner_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every runner whose words the shell may leave out, empty or split that the gate must refuse
+    (test_kb_read_gate_runner_words), most of which name no KB path: one way a word is gone for each runner, and
+    every other shape."""
+    from tests.unit import test_kb_read_gate_runner_words as rows
+
+    n = len(rows.GONE)
+    forms = [*rows.GONE_WORDS[:n], *rows.GONE_WORDS[::n], *rows.GONE_IN_EXEC[::n]]
+    forms += [*rows.PROGRAMS, *rows.OTHER_SHAPES, *rows.RUN_FILES]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_security_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every security call the gate must refuse (test_run_credential_config_writes), none of which names a path."""
+    from tests.unit.test_run_credential_config_writes import SECURITY_MUST_DENY
+
+    assert [c for c in SECURITY_MUST_DENY if not _judged(world, c, shell)] == []
+
+
 def test_the_old_filter_let_gh_settings_writes_through() -> None:
     """What the gh rule is for: before it, a plain `gh alias set` never left the shell. (`gh extension install`
     did already: `install` is a program word of the write rule.)"""
-    plain = [c for c in GH_FORMS if c.startswith(("gh alias", "gh config", "gh auth", "gh ext upgrade"))]
+    plain = [
+        c
+        for c in GH_FORMS
+        if c.startswith(("gh alias", "gh config", "gh auth", "gh ext upgrade", "gh skills add", "gh skill update"))
+        or c.startswith(("gh skill publish", "gh repo set-default", "gh copilot"))
+    ]
     values = ['"command": ' + json.dumps(c) for c in plain]
     assert _matching_lines(_new_pattern(), values) == set()
 
@@ -2042,3 +2297,12 @@ def test_a_payload_that_cannot_be_read_blocks_a_run(tmp_path: Path) -> None:
             timeout=30,  # cat blocking on a closed stdin hung here once; fail instead
         )
         assert out.returncode == 2 and "could not read" in out.stderr, (entry, out)
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_hash_binding_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every command that binds a command name to a file the gate must refuse (test_kb_read_gate_hash_bindings):
+    `hash NAME=PATH`, `hash -p`, `commands[NAME]=`, `hash -d`, `enable -a`/`-f`, most naming no KB path."""
+    from tests.unit.test_kb_read_gate_hash_bindings import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []

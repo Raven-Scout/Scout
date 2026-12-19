@@ -74,7 +74,7 @@ gh search prs --review-requested @me --state open --json number,title,url,reposi
 
 Run `gh pr view N --repo R --json author,headRefName,reviewRequests,isDraft` for each PR to classify it. Don't classify from the title, the author or the search result alone. For buckets 2–3, note who requested it, which repo, how long it's waited (prioritize older), and PR size if available.
 
-**No silent drops.** Every PR in the list ends the run as an action item in its bucket's section, with `owner/repo#N` in its `- Refs:` line. A PR already tracked by an item only needs that ref. If one should not be an item (it merged or closed since the search, say), write `- Skipped review request owner/repo#N — <reason>` under this run's 🪵 Run notes entry. Before committing, `scoutctl action-items check-review-requests` lists any pre-fetched request still unaccounted for (*Review Requests Never Drop* in the action-items phase).
+**No silent drops.** Every PR in the list ends the run as an action item in its bucket's section, with `owner/repo#N` in its `- Refs:` line. A PR already tracked by an item only needs that ref. If one should not be an item (it merged or closed since the search, say), write `- Skipped review request owner/repo#N — <reason>` under this run's 🪵 Run notes entry. Before committing, `scoutctl action-items precommit` (its `review-requests` check) lists any pre-fetched request still unaccounted for (*Review Requests Never Drop* in the action-items phase).
 
 ### PR Action-Item Context
 

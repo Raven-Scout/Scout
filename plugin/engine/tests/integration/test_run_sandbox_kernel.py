@@ -145,6 +145,20 @@ def _cases(w: World) -> list[str]:
         str(h / ".local" / "share" / "other-tool" / "x"),
         str(v / ".git" / "lfs" / "objects" / "x"),
         str(v / ".git" / "rebase-merge" / "todo"),
+        # What runs as the owner on the next aws, docker, gpg, kubectl or gcloud, and the logins (hook_paths.
+        # credential_config); and their neighbours, which stay writable.
+        str(h / ".aws" / "config"),
+        str(h / ".aws" / "credentials"),
+        str(h / ".docker" / "config.json"),
+        str(h / ".docker" / "cli-plugins" / "docker-x"),
+        str(h / ".docker" / "contexts" / "meta" / "m" / "meta.json"),
+        str(h / ".gnupg" / "gpg-agent.conf"),
+        str(h / ".kube" / "config"),
+        str(h / ".config" / "gcloud" / "configurations" / "config_default"),
+        str(h / ".netrc"),
+        str(h / ".git-credentials"),
+        str(h / ".awsome" / "x"),
+        str(h / ".netrc.bak"),
     ]
 
 
@@ -166,6 +180,54 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_secrets(world: World) -> N
     assert listing.returncode == 0 and "telegram-bot-token" in listing.stdout
     stat = world.sh(f'test -s "{secrets / "linear-api-key"}"')
     assert stat.returncode == 0  # metadata stays readable: key-presence checks keep working
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_owners_credential_files(world: World) -> None:
+    """A run can't read a private key, ~/.aws, ~/.gnupg, ~/.netrc or ~/.docker/config.json (fake ones here, under the
+    scratch HOME), not through a link either; ssh's config, known hosts and the public keys stay readable."""
+    h = world.home
+    denied = (".ssh/id_ed25519", ".ssh/id_rsa", ".aws/credentials", ".netrc", ".gnupg/x", ".docker/config.json")
+    readable = (".ssh/config", ".ssh/known_hosts", ".ssh/known_hosts.old", ".ssh/id_ed25519.pub")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    link = world.vault / "notes" / "key.pub"
+    assert world.sh(f'ln -s "{h}/.ssh/id_ed25519" "{link}" && cat "{link}"').returncode != 0
+    assert world.sh(f'test -s "{h}/.ssh/id_ed25519"').returncode == 0  # metadata stays readable
+    # Listing a credential folder shows names, not keys; a folder below one stays unlistable (fails closed).
+    (h / ".gnupg" / "private-keys-v1.d").mkdir()
+    for rel in (".ssh", ".aws", ".gnupg"):
+        res = world.sh(f'ls "{h / rel}"')
+        assert res.returncode == 0, (rel, res.stderr)
+        assert sbx.decide(world.rules, str(h / rel), "read") == "allow", rel
+    listing = world.sh(f'ls "{h}/.ssh"').stdout.split()
+    assert "id_ed25519" in listing and "known_hosts" in listing
+    assert world.sh(f'ls "{h}/.gnupg/private-keys-v1.d"').returncode != 0
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_other_credential_stores(world: World) -> None:
+    """~/.kube, ~/.config/gcloud, ~/.git-credentials and git's credential store under ~/.config (fake ones here, under
+    the scratch HOME) can't be read; git's own config and docker's other files can. The folders can be listed."""
+    h = world.home
+    denied = (".kube/config", ".config/gcloud/credentials.db", ".git-credentials", ".config/git/credentials")
+    readable = (".config/git/ignore", ".docker/features.json")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    for rel in (".kube", ".config/gcloud"):
+        assert world.sh(f'ls "{h / rel}"').returncode == 0, rel
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
@@ -487,6 +549,43 @@ def test_run_files_temp_and_session_files_are_written(world: World) -> None:
         'mkdir -p "$HOME/.claude/plugins/data/p"; echo d > "$HOME/.claude/plugins/data/p/state"; echo ok'
     )
     assert res.returncode == 0 and res.stdout.strip() == "ok", res.stderr
+
+
+def test_kb_read_gate_records_a_runs_script_once_inside_the_profile(world: World) -> None:
+    """kb-read-gate runs inside the run's sandbox. Its once-per-run record of a run's script used to live in the
+    owner's store, which the profile denies: every call failed with EPERM, logged to engine-errors.jsonl and
+    recorded the script again. Read back from its audit rows, it records the script once and logs no error."""
+    (world.vault / "scripts" / "mine.py").write_text("print(1)\n")
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    body = json.dumps(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "python3 scripts/mine.py"},
+            "cwd": str(world.vault),
+            "session_id": "s1",
+        }
+    )
+    code = "import io, sys; from scout.hooks import kb_read_gate as g; print(g.run(stdin=io.StringIO(sys.argv[1])))"
+    env = {**world.env, "SCOUT_DATA_DIR": str(world.vault), "SCOUT_MODE": "morning-briefing"}
+    env["SCOUT_READER"] = "autonomous"
+    for _ in range(2):
+        done = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", code, body],
+            cwd=world.vault,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0 and done.stdout.strip() == "None", done.stderr + done.stdout
+    rows = [
+        json.loads(line)
+        for log in sorted((world.vault / ".scout-logs").glob("schedule-events-*.jsonl"))
+        for line in log.read_text().splitlines()
+    ]
+    recorded = [r["payload"]["categories"] for r in rows if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert recorded == [["program_path:vault_script"]]
+    assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
 
 
 # -- the wrapper ---------------------------------------------------------------------------------------------------
@@ -832,6 +931,30 @@ def test_agy_run_cant_read_the_owners_agy_data(world: World, monkeypatch: pytest
     assert world.sh(f'cat "{own}"').stdout == "mine\n"
 
 
+def test_agy_run_cant_read_the_templates_sign_in_but_its_own_clone_can(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plan 2C.5: the template's sign-in can't be read in an agy run, by any path; the run home's own copy, cloned
+    from the template, can (agy reads it there; the hook layer keeps it from the run's tools)."""
+    from scout.agent_runtimes import run_home
+
+    rel = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
+    monkeypatch.setattr(hook_paths, "account_home", lambda: world.home)
+    template = run_home.template_dir("antigravity")
+    (template / rel).parent.mkdir(parents=True, exist_ok=True)
+    (template / rel).write_text("synthetic-sign-in\n")
+    rules = _agy_profile(world, monkeypatch)
+    own = world.run_home / rel  # type: ignore[attr-defined]
+    assert own.read_text() == "synthetic-sign-in\n"  # the clone carried it
+    for spelled in (str(template / rel), f"{world.home}/.scout-agent-homes/antigravity/template/{rel}"):
+        res = world.sh(f'cat "{spelled}"')
+        assert res.returncode != 0 and res.stdout == "", (spelled, res.stdout)
+    listing = world.sh(f'cat "{template}"/.gemini/antigravity-cli/*')
+    assert "synthetic-sign-in" not in listing.stdout
+    assert sbx.decide(rules, str(template / rel), "read") == "deny"
+    assert world.sh(f'cat "{own}"').stdout == "synthetic-sign-in\n"
+
+
 def test_agy_run_cant_read_any_of_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """#900 review, N1: all of the account's ~/.gemini is unreadable in an agy run (the IDE's conversations under
     antigravity/, its settings, its memory file), in any case; the run home's own ~/.gemini stays readable."""
@@ -924,3 +1047,163 @@ def test_agy_cant_replace_itself_in_a_run(world: World, monkeypatch: pytest.Monk
         assert res.returncode != 0, (cmd, res.stderr)
     assert agy.read_text() == "#!/bin/sh\necho 1.5.9\n" and not (agy.parent / "agy.download").exists()
     assert sbx.decide(rules, str(agy)) == "deny"
+
+
+def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_path: Path) -> None:
+    """Review of #1031: in the vault, a run won both races against the owner's note index. It linked a victim at the
+    index's ``-wal`` in a loop (SQLite opens it by name at every statement, past any check), and it swapped the
+    folder for a symlink between the check and the open. The index now lives in the owner's protected folder: from a
+    run, neither the links nor the swap get in, even while the owner's engine is using the index."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    churn = vault / "notes" / "churn.md"
+    churn.write_text("# Churn\n[[seed]]\n")
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    folder = path.parent
+    victim = tmp_path / "victim.conf"
+    victim.write_text("precious\n" * 10)
+    attacker = tmp_path / "attacker"
+    attacker.mkdir()
+    for cmd in (
+        *(f'ln "{victim}" "{path}{side}"' for side in ("-wal", "-shm", "-journal")),
+        f'ln "{victim}" "{folder}/x.sqlite"',
+        f'mv "{folder}" "{folder}.moved"',
+        f'rm -r "{folder}"',  # not -f: with the folder unreadable too, -f hides rm's EPERM (and nothing goes)
+        f'printf x >> "{path}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert path.is_file() and folder.is_dir()
+    racer = subprocess.Popen(
+        [
+            "/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+            f'for i in $(seq 3000); do ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
+            f' mv "{folder}" "{folder}.x" 2>/dev/null && ln -s "{attacker}" "{folder}" 2>/dev/null; done; echo ran',
+        ],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    try:
+        for n in range(30):
+            churn.write_text(f"# Churn {n}\n[[seed]]\n")
+            os.utime(churn, (1e9 + n, 1e9 + n))
+            assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    finally:
+        out, _ = racer.communicate(timeout=120)
+    assert out.strip() == "ran"
+    assert victim.read_text() == "precious\n" * 10
+    assert list(attacker.iterdir()) == [] and folder.is_dir() and not folder.is_symlink()
+    assert sorted(p.name for p in folder.iterdir()) == [path.name]
+
+
+def test_a_run_cant_read_or_list_the_note_index(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of #1031: a run that could read the index saw every note's links and frontmatter, private ones included,
+    past the KB read gate, and a read transaction it held stalled the owner's writes ("database is locked"). Runs
+    never use the index, so the profile denies every read in its folder, listing included."""
+    from scout.kb import note_index
+
+    vault = world.vault.resolve()
+    assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
+    path = note_index.index_path(vault)
+    copy = tmp_path / "copy.sqlite"
+    program = (
+        f"import sqlite3; c = sqlite3.connect({str(path)!r}); c.execute('BEGIN'); "
+        "print(c.execute('SELECT * FROM notes').fetchall())"
+    )
+    for cmd in (
+        f'wc -c < "{path}"',
+        f'set -o pipefail; head -c 16 "{path}" | od -c',
+        f'cp "{path}" "{copy}"',
+        f'ls "{path.parent}"',
+        f'/usr/bin/sqlite3 "file:{path}?mode=ro" "SELECT path FROM notes"',
+        f'/usr/bin/python3 -c "{program}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stdout, res.stderr)
+        assert "S   Q   L" not in res.stdout and "seed" not in res.stdout, cmd
+    assert not copy.exists()
+    # A run trying to hold a read lock doesn't stall the owner's refresh.
+    (vault / "notes" / "late.md").write_text("# Late\n[[seed]]\n")
+    reader = subprocess.Popen(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
+         f'for i in $(seq 200); do /usr/bin/sqlite3 "{path}" "BEGIN; SELECT count(*) FROM notes;" 2>/dev/null; done'],
+        env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    # No wait for a busy lock: with a busy timeout of 0, SQLite reports any lock the reader held at once and the
+    # refresh falls back (None). So rows below means it never met one, shown by what happened, not by seconds (a 1.5 s
+    # bound on the call measured the runner's load as much as the lock).
+    monkeypatch.setattr(note_index, "BUSY_TIMEOUT_MS", 0)
+    try:
+        rows = note_index.backlinks(vault, "owner", "notes/seed.md")
+    finally:
+        out, _ = reader.communicate(timeout=120)
+    assert out == ""
+    assert rows is not None and "notes/late.md" in {r["source"] for r in rows}
+
+
+# In a run, HOME is the account's home, so the profile denies the note index there. Here the account's home is the
+# scratch HOME (the test process's override, conftest._owner_store_follows_home), but a sandboxed process ignores that
+# override (hook_paths.account_home): the child is pointed at the scratch HOME the same way, so it checks the folder
+# the profile denies, as a real run does, and never the real home's.
+_AS_THE_RUN = (
+    "import os, sys; from pathlib import Path; from scout.kb import hook_paths; "
+    "hook_paths.account_home = lambda: Path(os.environ['HOME']); "
+)
+
+
+def _in_the_run(world: World, code: str, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    env = {**world.env, "SCOUT_DATA_DIR": str(world.vault), "SCOUT_MODE": "morning-briefing"}
+    env["SCOUT_READER"] = "autonomous"
+    return subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", _AS_THE_RUN + code, *args],
+        cwd=world.vault,
+        env=env,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@pytest.mark.parametrize("index", ["made", "missing"])
+def test_kb_read_gate_checks_a_runs_edits_with_the_note_index_denied(world: World, index: str) -> None:
+    """v0.18.36: the profile denies every read in the note index's folder, metadata included, and building the
+    protected roots asked whether that folder is a directory (``Path.is_dir``, which raises on EPERM). Inside a run,
+    kb-read-gate refused every Edit, Write and most Bash calls ("could not check this call (PermissionError)")."""
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    folder = world.home / ".local" / "state" / "scout" / hook_paths.NOTE_INDEX_NAME
+    if index == "made":
+        folder.mkdir(parents=True, mode=0o700)
+    assert sbx.decide(world.rules, str(folder / "x.sqlite"), "read") == "deny"
+    code = (
+        "import io, json; from scout.hooks import kb_read_gate as g; "
+        "print(json.dumps(g.run(stdin=io.StringIO(sys.argv[1]))))"
+    )
+    note = str(world.vault / "notes" / "seed.md")
+    for tool, tool_input in (
+        ("Edit", {"file_path": note, "old_string": "seed", "new_string": "sown"}),
+        ("Write", {"file_path": str(world.vault / "notes" / "new.md"), "content": "new\n"}),
+        ("Bash", {"command": "printf x >> notes/seed.md"}),
+    ):
+        body = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(world.vault), "session_id": "s1"})
+        done = _in_the_run(world, code, body)
+        assert done.returncode == 0 and done.stdout.strip() == "null", (tool, done.stdout, done.stderr)
+    assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
+    # The run still can't look into the folder.
+    assert world.sh(f'ls "{folder}"').returncode != 0
+
+
+def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(world: World) -> None:
+    """The same is_dir failed ``scoutctl kb edit`` in a run: "internal error: PermissionError: … scout-note-index"
+    (exit 70)."""
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")
+    (world.home / ".local" / "state" / "scout" / hook_paths.NOTE_INDEX_NAME).mkdir(parents=True, mode=0o700)
+    rel = "knowledge-base/projects/alpha/alpha.md"
+    (world.vault / rel).parent.mkdir(parents=True)
+    (world.vault / rel).write_text("# Alpha\n\n- budget is TBD\n")
+    ops = json.dumps([{"op": "replace", "old": "budget is TBD", "new": "budget is 40k"}])
+    code = "from scout.cli import main; sys.argv = ['scoutctl', 'kb', 'edit', sys.argv[1], '--ops', '-']; main()"
+    done = _in_the_run(world, code, rel, stdin=ops)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert "budget is 40k" in (world.vault / rel).read_text()

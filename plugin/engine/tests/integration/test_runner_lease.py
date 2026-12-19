@@ -128,7 +128,7 @@ def test_the_lease_is_given_back_when_the_run_fails(vault: Path) -> None:  # noq
 
 
 @pytest.mark.parametrize(
-    ("rc", "finding", "severity"), [("3", "lease.held", "note"), ("4", "lease.unavailable", "yellow")]
+    ("rc", "finding", "severity"), [("3", "lease.held", "note"), ("4", "lease.unavailable", "note")]
 )
 def test_health_shows_a_lease_skip_next_to_the_other_outcomes(
     vault: Path,  # noqa: F811

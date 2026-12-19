@@ -308,12 +308,16 @@ extension FocusContainerWindowTests {
             defer { window.close() }
             let button = try #require(log.button, "Add comment never laid out")
             WindowEvents.click(atTop: button.midY, x: button.midX, in: window)
-            try await settle(400)
+            // The editor takes the keys a turn after the click. Typed after a
+            // fixed wait, the text was lost on a runner slower than that.
+            let took = try await WindowEvents.wait { WindowEvents.editorHasTheKeys(in: window) }
+            try #require(took, "the keys aren't in a comment editor: \(String(describing: window.firstResponder))")
             WindowEvents.type("hi", in: window)
+            // Long enough for the list to take the keys back, if it were to.
             try await settle()
+            #expect(WindowEvents.editorHasTheKeys(in: window),
+                    "the editor lost the keys: \(String(describing: window.firstResponder))")
             let editor = window.firstResponder as? NSTextView
-            #expect(editor?.isEditable == true && editor?.isFieldEditor == false,
-                    "the keys aren't in a comment editor: \(String(describing: window.firstResponder))")
             #expect(editor?.string == "hi",
                     "typing didn't reach the new editor")
             #expect(!log.listFocused, "the list took the keys from the editor")

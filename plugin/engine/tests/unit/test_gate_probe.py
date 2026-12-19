@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from scout.agent_runtimes import gate_probe
 from scout.agent_runtimes.gate_probe import ProbeResult
 from scout.cli import app
+from scout.sandbox import profile as sbx
 
 # The stub posts the first request, then answers the scripted tool call the way a
 # session would: with the gate's deny, with the file's text (no hook), or not at all.
@@ -522,7 +523,7 @@ def test_telemetry_endpoints_dont_refuse() -> None:
     assert gate_probe.endpoint_keys([{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example"}]) == (set(), set())
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or not gate_probe.SANDBOX_EXEC.exists(), reason="macOS sandbox only")
+@pytest.mark.skipif(not sbx.available(), reason="macOS sandbox only")
 def test_the_sandbox_lets_loopback_through_and_nothing_else(tmp_path: Path) -> None:
     import socket
     import subprocess
@@ -552,7 +553,7 @@ def test_the_sandbox_lets_loopback_through_and_nothing_else(tmp_path: Path) -> N
     assert "blocked 127.0.0.1" in out.stdout  # another local service, such as a forwarding daemon
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or not gate_probe.SANDBOX_EXEC.exists(), reason="macOS sandbox only")
+@pytest.mark.skipif(not sbx.available(), reason="macOS sandbox only")
 def test_on_macos_the_probe_runs_inside_the_sandbox(tmp_path: Path) -> None:
     result = gate_probe.probe(_stub(tmp_path, "deny"), plugin_root=_plugin_root(tmp_path))
     assert result.ok and "loopback-only sandbox" in result.reason
@@ -675,7 +676,7 @@ def _logging_server() -> tuple[Any, list[str], int]:
 def test_a_loopback_proxy_and_a_user_mcp_server_get_nothing(
     tmp_path: Path, _isolated_claude_config: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool
 ) -> None:
-    if sandboxed and not (sys.platform == "darwin" and gate_probe.SANDBOX_EXEC.exists()):
+    if sandboxed and not sbx.available():
         pytest.skip("macOS sandbox only")
     srv, hits, port = _logging_server()
     url = f"http://127.0.0.1:{port}"

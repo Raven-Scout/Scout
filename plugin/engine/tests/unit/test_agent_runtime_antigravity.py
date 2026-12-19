@@ -107,6 +107,23 @@ def test_its_data_dir_is_writable_and_its_config_dir_isnt(run_world: tuple[Path,
     assert sbx.decide(rules, str(home / ".gemini/antigravity-cli/settings.json")) == "deny"
 
 
+def test_an_agy_run_reads_its_own_sign_in_and_no_other_runs(run_world: tuple[Path, Path, dict[str, str]]) -> None:
+    """agy reads its own clone's sign-in; another run's home (an overlapping run's, or a killed run's left until the
+    next prepare reaps it) is denied to the kernel as a whole (#911 review, round 2, B1)."""
+    home, vault, env = run_world
+    rel = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
+    other = home.parent / f"{os.getpid()}-{'b' * 12}"
+    for base in (home, other):
+        (base / rel).parent.mkdir(parents=True, exist_ok=True)
+        (base / rel).write_text("synthetic-sign-in\n")
+    rules = sbx.build_rules(vault, env, runtime_paths=Antigravity().sandbox_paths(env), runtime_id="antigravity")
+    assert sbx.decide(rules, str(home / rel), "read") == "allow"
+    for path in (other / rel, other / "notes.txt"):
+        assert sbx.decide(rules, str(path), "read") == "deny", path
+    assert hook_paths.secret_read(other / rel, env) == hook_paths.SECRETS
+    assert hook_paths.secret_read(home / rel, env) == hook_paths.SECRETS  # its tools are denied their own copy too
+
+
 def test_a_run_cant_write_agys_builtin_skills_or_plugins(run_world: tuple[Path, Path, dict[str, str]]) -> None:
     """Jordan, 2026-11-25 (findings §7.1): agy loads builtin/ into every later session's prompt, so a run can't
     write it, while the rest of the data dir (transcripts, the agentapi shim) stays writable."""
@@ -183,8 +200,9 @@ def test_a_run_cant_read_the_owners_agy_data_or_another_runs_home(
 def test_an_agy_profile_has_no_loopback_tcp_and_a_claude_one_is_as_before(
     run_world: tuple[Path, Path, dict[str, str]], world: tuple[Path, Path, dict[str, str]]
 ) -> None:
-    """b2 (findings §7.4.3): no loopback TCP for the whole agy run. Claude runs keep their network rules, and none
-    of the run-home read rules."""
+    """b2 (findings §7.4.3): no loopback TCP for the whole agy run. Claude runs keep their network rules, and of the
+    run-home read rules only the deny of every agy run home (each holds a clone of agy's sign-in: #911 review,
+    round 2, B1)."""
     _h, vault, env = run_world
     agy = sbx.build_profile(vault, env, runtime_paths=Antigravity().sandbox_paths(env), runtime_id="antigravity")
     assert agy.rstrip("\n").endswith(sbx.NO_LOOPBACK)
@@ -192,8 +210,13 @@ def test_an_agy_profile_has_no_loopback_tcp_and_a_claude_one_is_as_before(
     _h2, _v, owner_env = world
     claude = sbx.build_profile(vault, owner_env)
     assert sbx.NO_LOOPBACK not in claude and '"localhost:*"' not in claude and "tcp6" not in claude
-    assert str(run_home.runs_dir("antigravity")) not in claude
-    assert sbx.run_home_read_rules("claude-code", owner_env) == []
+    runs = str(run_home.runs_dir("antigravity"))
+    assert f'(deny file-read-data (subpath "{runs}"))' in claude or runs in claude
+    assert {(r.action, r.op, r.kind) for r in sbx.run_home_read_rules("claude-code", owner_env)} == {
+        ("deny", "file-read-data", "subpath")
+    }
+    assert all(r.path.startswith(runs) or "agent-homes" in r.path for r in sbx.run_home_read_rules(None, owner_env))
+    assert sbx.decide(sbx.build_rules(vault, owner_env), runs + "/1-aaaaaaaaaaaa/x", "read") == "deny"
     # Every run, Claude's too, can't write the per-run homes or their template (a Claude run could rewrite the
     # template's hooks otherwise).
     rules = sbx.build_rules(vault, owner_env)
@@ -286,8 +309,12 @@ def test_golden_argv(tmp_path: Path, agy_home: Path) -> None:
         settings,
     )
     assert launch_.cwd == Path("/v/vault")
-    # The run's own HOME, agy's updater off, and no XDG_* pointing past that HOME (#904 review).
-    assert dict(launch_.env) == {"HOME": str(agy_home), "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+    # The run's own HOME, agy's updater off, its file token store (plan 2C.5), and no XDG_* past that HOME.
+    assert dict(launch_.env) == {
+        "HOME": str(agy_home),
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+    }
     assert launch_.env_unset == ("XDG_*",) and launch_.stdin is None
     full = rt_exec.launch_env(Antigravity(), launch_, {"PATH": "/bin", "XDG_CONFIG_HOME": "/o/.config"})
     assert "XDG_CONFIG_HOME" not in full and full["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1"
@@ -405,6 +432,7 @@ def test_the_runners_keys_never_reach_agy(tmp_path: Path, agy_home: Path) -> Non
         "HOME": str(agy_home),
         "SCOUT_MODE": "dreaming",
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
     }
 
 

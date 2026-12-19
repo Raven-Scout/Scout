@@ -34,7 +34,7 @@ Protected (each with the form name a deny and the audit row use):
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
   brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
-  agent runtimes' sign-in record and when the Claude login ends);
+  agent runtimes' sign-in record, when the Claude login ends, and the note index);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -55,15 +55,31 @@ Protected (each with the form name a deny and the audit row use):
   (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
   Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
   broker;
+- ``the owner's credential files`` (:func:`credential_paths`) are read-gated as Scout's secrets are, and the OS
+  sandbox denies their reads too: ``~/.ssh`` but its config, known hosts and public keys (:data:`SSH_READABLE`),
+  ``~/.aws``, ``~/.gnupg``, ``~/.kube``, ``~/.config/gcloud``, ``~/.netrc``, ``~/.docker/config.json``,
+  ``~/.git-credentials`` and ``~/.config/git/credentials``, and where ``$AWS_CONFIG_FILE``, ``$DOCKER_CONFIG``,
+  ``$GNUPGHOME``, ``$KUBECONFIG`` and the rest move them (:data:`CREDENTIAL_ENV`). A run has network access, so a key
+  it could read it could send. Their writes are protected as ``ssh config`` above, ``git config``, or:
+- ``the owner's cloud, container and signing config`` (:func:`credential_config`): ``~/.aws``, ``~/.gnupg``,
+  ``~/.docker``, ``~/.kube``, ``~/.config/gcloud``, ``~/.netrc`` and ``~/.git-credentials`` (and where their variables
+  move them). What's there runs as the owner on the next ``aws``, ``docker``, ``gpg``, ``kubectl`` or ``gcloud``: an
+  aws ``credential_process``, docker's ``credsStore``/``credHelpers``/``cliPluginsExtraDirs`` and cli-plugins, gpg's
+  ``pinentry-program``, a kubeconfig ``exec`` plugin;
+- ``the owner's keychains``: ``~/Library/Keychains`` (:func:`keychain_dirs`), for the hooks only: a run's Bash
+  command, file tool or inline program that names it neither reads nor writes it. The OS sandbox leaves it alone,
+  as ``security`` (``gh``'s login, Claude Code's interactive login) reads and updates it in its own process;
 - ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
   :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
   supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
   could plant a link there, or one at a missing ``Scout`` folder, could aim that write anywhere the owner can write,
   and one that could edit its ``index.json`` could swap the weights an approved revision is recorded with. Reading it
   stays allowed (an experiment's own sandbox allows back only the revisions it names);
-- ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/`` and
+- ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/``,
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
-  temporary files, its lock and each pull's throwaway repository).
+  temporary files, its lock and each pull's throwaway repository), ``.scout-state/research-pull.json`` (whether
+  research from Agnes comes home on the tick, and how the last pull went), the research pull's two locks beside it
+  and ``.scout-cache/research-history.json`` (whether the vault's history holds a note).
 
 :func:`protected_specs` is the list as built (before resolving and case-folding), for the OS write sandbox
 (Phase 1c); :func:`protected_roots` is it normalised for matching.
@@ -92,7 +108,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -133,8 +149,10 @@ REVIEWED_WARNINGS_NAME = "scout-reviewed-warnings.json"
 # owner's reliance on its own work. Also a protected token, so the name is one no vault folder would carry: a
 # generic `change-map` denied a run's own `knowledge-base/change-map/` notes.
 CHANGES_OWNER_NAME = "scout-change-ledger-owner"
-# Which scripts each recent run has had recorded by kb-read-gate (scout.hooks.kb_read_gate._first_in_run), as hashes:
-# a run that could write it could silence the record of a script it planted. Also a protected token.
+# Which scripts each recent run had had recorded by kb-read-gate, as hashes, up to v0.18.36. No longer written: the
+# hook runs inside the run's sandbox, which denies it this store (every write failed with EPERM), so the gate now
+# reads that back from its own audit rows (scout.hooks.kb_read_gate._first_in_run). Still protected: an older
+# engine's hook reads it, and a run that could write it could silence there the record of a script it planted.
 KB_GATE_SCRIPTS_NAME = "scout-kb-read-gate-scripts.json"
 # A per-run-home runtime's sign-in, as the doctor or `agent-runtime install --check` last found it
 # (scout.agent_runtimes.auth_cache): the runners' check refuses a run it says is signed out, so a run that could write
@@ -144,11 +162,15 @@ AGENT_AUTH_NAME = "scout-agent-auth.json"
 # (scout.claude_auth.record_login_state): health warns from it before the login lapses, so a run that could write it
 # could silence that warning. Also a protected token. Keep in step with claude_auth.LOGIN_STATE_NAME.
 CLAUDE_LOGIN_NAME = "scout-claude-login.json"
+# The note index (scout.kb.note_index, #940): one derived SQLite file per vault, holding private notes' links and the
+# full readers' stored graphs. Outside the vault, so a run can't link, swap or plant the file the owner's engine then
+# opens and writes. Also a protected token.
+NOTE_INDEX_NAME = "scout-note-index"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
-    """Where kb-read-gate keeps KB_GATE_SCRIPTS_NAME: in ``$SCOUT_STATE_DIR`` when the hook's environment sets it to
-    an absolute folder (a test or a replay keeps it out of the owner's real store), else in the owner's
+    """Where kb-read-gate kept KB_GATE_SCRIPTS_NAME up to v0.18.36 (no longer written): in ``$SCOUT_STATE_DIR`` when
+    the hook's environment sets it to an absolute folder (a test or a replay), else in the owner's
     ``$HOME/.local/state/scout/``. Protected either way (engine_roots)."""
     given = env.get("SCOUT_STATE_DIR")
     if given and os.path.isabs(given):
@@ -167,11 +189,18 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
+    NOTE_INDEX_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
 NO_ACCOUNT_HOME = Path("/var/empty")
 SECRETS = "Scout's secrets"
+# The owner's credential files (:func:`credential_paths`): read-gated in runs as Scout's secrets are.
+CREDENTIALS = "the owner's credential files"
+# The owner's keychains (:func:`keychain_dirs`): refused to a run's reads and writes by the hooks only, never the OS
+# sandbox (see :data:`CREDENTIAL_TREES`).
+KEYCHAINS = "the owner's keychains"
+KEYCHAINS_REL: tuple[str, ...] = ("Library", "Keychains")
 # The Lab's model-weights cache (scout.lab.weights.cache_root), relative to a home: written only by the detached
 # experiments' supervisor, unsandboxed, as the owner. Here so both sandboxes and the weights module share one path.
 LAB_WEIGHTS = "the Lab's weights cache"
@@ -191,9 +220,18 @@ TELEGRAM_INBOUND_DIRNAME = "telegram-inbound"
 AGENT_TEXT = "the agents' inbox copies"
 AGENT_TEXT_DIR = (".scout-inbox", "agents")
 # Agents' observations the owner accepted (#550 V4b2): only `scoutctl inbox review` writes them, so what promote
-# publishes is what the owner accepted. A run reads them (marked [from-agent]) but never creates, edits or moves one.
+# publishes is what the owner accepted. A run reads the accepted ones (marked [from-agent]) but never creates, edits
+# or moves one. An agent's note the owner hasn't accepted is in the same folder, and a run doesn't read it
+# (UNACCEPTED_NOTES; UNACCEPTED_GIT is git printing one).
 AGENT_NOTES = "agents' accepted notes"
 AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
+UNACCEPTED_NOTES = "agents' notes the owner hasn't accepted"
+UNACCEPTED_GIT = "a git patch that may hold agents' notes the owner hasn't accepted"
+# The owner's snapshot of the note graph (scout.kb.relate_backend): the title and text of every note, unaccepted ones
+# included. A run has its own, without them. ``full-current.json`` beside it only names the current one.
+OWNER_SNAPSHOT = "the owner's note graph snapshot"
+RELATE_DIR = (".scout-cache", "relate")
+_OWNER_SNAPSHOT_FILE = re.compile(r"(?:\.tmp-)?full-(?!current\.json$).*", re.IGNORECASE)
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 # A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
@@ -216,6 +254,13 @@ AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
+# Files another program runs as its first commands: sqlite3's (`.sqliterc`; `~/.config/sqlite3/sqliterc` in newer
+# ones) may hold `.shell` or `.read`, which the gate refuses on its command line (#911 review, round 3).
+TOOL_STARTUP = (".sqliterc",)
+TOOL_STARTUP_DIRS = ((".config", "sqlite3"),)
+# Where those files sit under a folder a run may point the tool at (sqlite3 reads `$XDG_CONFIG_HOME/sqlite3/sqliterc`):
+# a write to a path ending in one is a startup-file write wherever it is (#911 review, round 5).
+TOOL_STARTUP_TAILS = (("sqlite3", "sqliterc"),)
 
 # The vault files bootstrap installs and the runners execute (scout.scripts.bootstrap: _CAT1_TEMPLATES but the
 # .gitignore, _CAT1B_RUNNERS, and the scripts in _CAT1_FILES_FROM_PLUGIN). Copied so the hook needn't import
@@ -590,7 +635,8 @@ HOOK_ROOTS_BUDGET_S = 4.0
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
     "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
-    "GH_CONFIG_DIR", "XDG_DATA_HOME",
+    "GH_CONFIG_DIR", "XDG_DATA_HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "DOCKER_CONFIG", "GNUPGHOME",
+    "CLOUDSDK_CONFIG", "KUBECONFIG", "SCOUT_DATA_DIR", "TMPDIR",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -619,6 +665,11 @@ def _build_roots(vault: Path | None, env: Mapping[str, str], *, deadline: float 
                 # protecting it would refuse every `2>/dev/null`. The sandbox profile skips devices the same way.
                 continue
             roots.append(Root(key, spec.form, spec.tree))
+    # The hooks only, never the OS sandbox (protected_specs): `security`, which gh's login and Claude Code's
+    # interactive login go through, reads and updates the keychain file in its own process (CREDENTIAL_TREES).
+    for folder in keychain_dirs(env):
+        for key in {canon(folder, env), spelled(folder, env)}:
+            roots.append(Root(key, KEYCHAINS, True))
     return roots
 
 
@@ -669,6 +720,55 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
     if env.get("HF_TOKEN_PATH"):
         out.append(Path(env["HF_TOKEN_PATH"]))
     return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+# An agent CLI's sign-in, kept as a file in its home, by runtime (plan 2C.5): agy's refresh token, cloud-platform
+# scope, written by `scoutctl agent-runtime signin` into the run template and carried into each run's clone. One of
+# Scout's secrets to the hook layer everywhere (:func:`secret_read`), in every run, every copy of it (the account's,
+# the template's, each run home's): the gate refuses the usual ways a run's tools could read, copy or write it
+# (AGENT_HOMES denies the writes). The kernel denies reads and writes of every copy but the run home's own (other
+# run homes as a whole, to every run): agy itself must read that one, and writes it when it refreshes, and the
+# kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
+# copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
+# says so.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+
+
+# How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
+MAX_LISTED_RUN_HOMES = 64
+
+
+def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[Path]:
+    """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes`, in each runtime's run template under each
+    of them (``<home>/.scout-agent-homes/<runtime>/template``), and in every run home there now
+    (``…/<runtime>/runs/<id>``): another run's clone, an overlapping run's or one a killed run left until the next
+    prepare reaps it, is a secret to every run's tools (#911 review, round 2, B1). This list is the hook's second
+    line only: the real control for other runs' copies is the kernel's deny of every run home's files to a run that
+    isn't its own (``sandbox.profile.run_home_read_rules``). With the run sandbox off, a run home made after the call
+    is judged, and every one past the first :data:`MAX_LISTED_RUN_HOMES` (sorted by name), is not listed here
+    (#911 review, round 3). Without ``own_home``, for the kernel: neither ``$HOME``'s when
+    ``$HOME`` isn't the account's nor any run home's (a run home's own copy is the one its agy must read; the others
+    are denied there as a whole folder)."""
+    env_home = Path(env.get("HOME") or Path.home())
+    every = homes(env)
+    folders = [home for home in every if own_home or home != env_home or len(every) == 1]
+    out: list[Path] = []
+    for runtime_id, rels in AGENT_TOKEN_FILES.items():
+        # The template is under the account's home (run_home.root); named under each home, as every per-user path
+        # is, so a $HOME spelled another way than the account's adds no rule of its own.
+        bases = [*folders, *(home / AGENT_HOMES_DIR / runtime_id / "template" for home in every)]
+        if own_home:
+            bases += [run for home in every for run in _run_homes(home / AGENT_HOMES_DIR / runtime_id / "runs")]
+        out += [base / rel for base in bases for rel in rels]
+    return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+def _run_homes(runs: Path) -> list[Path]:
+    try:
+        names = sorted(os.listdir(runs))
+    except OSError:
+        return []  # none yet, or not this account's to list
+    return [runs / name for name in names[:MAX_LISTED_RUN_HOMES]]
 
 
 def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
@@ -728,6 +828,11 @@ def protected_specs(
         add(vault / ".scout-state" / "delegate-mirrors.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / "delegate-scan", DELEGATE_STATE, tree=True)
         add(vault / ".scout-state" / "delegate-inbox", DELEGATE_STATE, tree=True)
+        # Whether research from Agnes comes home on the tick (scout.repo_research): the owner's switch.
+        add(vault / ".scout-state" / "research-pull.json", DELEGATE_STATE, tree=False)
+        add(vault / ".scout-state" / "research-pull.lock", DELEGATE_STATE, tree=False)
+        add(vault / ".scout-state" / "research-pull-state.lock", DELEGATE_STATE, tree=False)
+        add(vault / ".scout-cache" / "research-history.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / TELEGRAM_INBOUND_DIRNAME, TELEGRAM_INBOUND, tree=True)
         add(vault.joinpath(*AGENT_TEXT_DIR), AGENT_TEXT, tree=True)
         add(vault.joinpath(*AGENT_NOTES_DIR), AGENT_NOTES, tree=True)
@@ -749,6 +854,7 @@ def protected_specs(
         add(env["GIT_CONFIG_GLOBAL"], USER_GIT_CONFIG, tree=False)
     if env.get("XDG_CONFIG_HOME"):
         add(Path(env["XDG_CONFIG_HOME"]) / "git", USER_GIT_CONFIG, tree=True)
+        add(Path(env["XDG_CONFIG_HOME"]) / "sqlite3", STARTUP, tree=True)
     for home in user_homes:
         add(home / ".config" / "git", USER_GIT_CONFIG, tree=True)
     for base in claude_dirs(env):
@@ -764,12 +870,17 @@ def protected_specs(
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
         label = OWNER_STATE if owner else ENGINE
-        add(root, label, tree=root.is_dir() or root.suffix == "")
+        # os.path.isdir, not Path.is_dir: the run's profile denies even the metadata of the note index's folder, and
+        # Path.is_dir raises that EPERM, so inside a run the hooks and `scoutctl kb edit` failed on every write
+        # (v0.18.36). Unreadable, a root falls back to its name: the note index has no suffix, so it stays a tree.
+        add(root, label, tree=os.path.isdir(root) or root.suffix == "")
     for folder in owner_state_folders(env):
         add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
-        for name in SHELL_STARTUP:
+        for name in (*SHELL_STARTUP, *TOOL_STARTUP):
             add(home / name, STARTUP, tree=False)
+        for parts in TOOL_STARTUP_DIRS:
+            add(home.joinpath(*parts), STARTUP, tree=True)
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
         add(home / "Library" / "Python", PYTHON_STARTUP, tree=True)  # macOS: ~/Library/Python/X.Y/lib/python/…
         add(home / ".local" / "lib", PYTHON_STARTUP, tree=True)  # elsewhere: ~/.local/lib/pythonX.Y/site-packages
@@ -786,6 +897,8 @@ def protected_specs(
         add(ssh, SSH_CONFIG, tree=True)
     for gh in gh_config_dirs(env):
         add(gh, GH_CONFIG, tree=True)
+    for store, is_tree in credential_config(env, vault):
+        add(store, CREDENTIAL_CONFIG, tree=is_tree)
     for gh in gh_data_dirs(env):
         add(gh, GH_EXTENSIONS, tree=True)
     for folder, form in config_parent_folders(env):
@@ -803,7 +916,8 @@ def protected_specs(
 
 
 # The vault files that choose what the tick and the trigger engine start (scout.schedule, scout.triggers.config).
-SCHEDULE_FILES = ("schedule.yaml", "triggers.yaml")
+# The run queue (scout.run_queue) too: the tick starts the runs it names, outside any run (#936).
+SCHEDULE_FILES = ("schedule.yaml", "triggers.yaml", "run-queue.json", "run-queue.lock")
 _GIT_TIMEOUT_S = 3
 
 
@@ -1016,7 +1130,10 @@ def protected_write(
     ``file_tool``: also refuse a regular file with more than one hard link (another name may be a protected file).
     """
     env = os.environ if env is None else env
-    found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
+    keys = {canon(target, env), spelled(target, env)}
+    found = _match(keys, protected_roots(vault, env))
+    if found is None and any(tuple(Path(k).parts[-2:]) in TOOL_STARTUP_TAILS for k in keys):
+        found = STARTUP
     if found is None:
         found = _engine_git_write(target, env)
     if found is None:
@@ -1443,24 +1560,171 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
-    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
+    sign-in files (:func:`agent_token_files`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    return {key for d in found for key in (canon(d, env), spelled(d, env))}
+
+
+# The owner's credential stores, under each of :func:`homes`: a run reads none of them. Its pushes and clones go
+# through the run broker, outside the sandbox (scout.sandbox.engine_push, engine_clone), so it needs no key; the Lab's
+# sandbox denies the same folders (scout.lab.sandbox.CREDENTIAL_DIRS). ~/.config/gh stays readable: every `gh` call
+# reads hosts.yml. ~/Library/Keychains is not here (the Lab's sandbox denies it): `gh` keeps its login in the login
+# keychain, and the `security` program it calls reads the keychain file in its own process, so a kernel read deny
+# would cut a run's `gh` off from GitHub, and a write deny would fail Claude Code's interactive login when it stores a
+# refreshed token there. The hooks refuse a run's own reads and writes of it instead (KEYCHAINS, keychain_dirs).
+CREDENTIAL_TREES: tuple[str, ...] = (".ssh", ".aws", ".gnupg", ".kube", ".config/gcloud")
+CREDENTIAL_FILES: tuple[str, ...] = (".netrc", ".docker/config.json", ".git-credentials", ".config/git/credentials")
+# What ssh itself reads in ~/.ssh besides the private keys: its config, the host keys it knows (known_hosts,
+# known_hosts.old, known_hosts2) and the public halves. A name directly in the folder, matched whole, case-folded.
+SSH_READABLE = re.compile(r"config|known_hosts[^/]*|[^/]+\.pub")
+# The variables that move a credential store, as (variable, file name in it or "" for the path itself, tree):
+# aws's config and credentials, docker's config folder, gpg's home, gcloud's config folder, kubectl's config files
+# (KUBECONFIG, a list) and git's credential store under $XDG_CONFIG_HOME. Counted only as set in ``env``, as
+# :func:`gh_config_dirs` counts GH_CONFIG_DIR.
+CREDENTIAL_ENV: tuple[tuple[str, str, bool], ...] = (
+    ("AWS_CONFIG_FILE", "", False),
+    ("AWS_SHARED_CREDENTIALS_FILE", "", False),
+    ("DOCKER_CONFIG", "config.json", False),
+    ("GNUPGHOME", "", True),
+    ("CLOUDSDK_CONFIG", "", True),
+    ("KUBECONFIG", "", False),
+    ("XDG_CONFIG_HOME", "git/credentials", False),
+)
+# Where the owner's command-line tools keep what runs as the owner on their next use, besides ~/.ssh (SSH_CONFIG),
+# ~/.config/gh (GH_CONFIG) and git's config (USER_GIT_CONFIG): an aws profile's `credential_process`; docker's
+# `credsStore`, `credHelpers`, `cliPluginsExtraDirs`, its cli-plugins and contexts; gpg's `pinentry-program` and
+# gpg-agent.conf; a kubeconfig user's `exec` plugin; gcloud's config; and the logins in ~/.netrc and
+# ~/.git-credentials. No run writes them: a run reads none of them either (:data:`CREDENTIAL_TREES`), and the
+# tools that write them (`aws configure`, `docker login`, `gpg --import`, `kubectl config`, `gcloud auth`) are the
+# owner's, outside a run.
+CREDENTIAL_CONFIG = "the owner's cloud, container and signing config"
+CREDENTIAL_CONFIG_TREES: tuple[str, ...] = (".aws", ".gnupg", ".docker", ".kube", ".config/gcloud")
+CREDENTIAL_CONFIG_FILES: tuple[str, ...] = (".netrc", ".git-credentials")
+# The variables that move one of them, as in CREDENTIAL_ENV (git's own under $XDG_CONFIG_HOME is USER_GIT_CONFIG).
+CREDENTIAL_CONFIG_ENV: tuple[tuple[str, str, bool], ...] = (
+    ("AWS_CONFIG_FILE", "", False),
+    ("AWS_SHARED_CREDENTIALS_FILE", "", False),
+    ("DOCKER_CONFIG", "", True),
+    ("GNUPGHOME", "", True),
+    ("CLOUDSDK_CONFIG", "", True),
+    ("KUBECONFIG", "", False),
+)
+
+
+def _env_stores(
+    env: Mapping[str, str], table: tuple[tuple[str, str, bool], ...], vault: Path | None = None
+) -> list[tuple[Path, bool]]:
+    """(path, tree) for each variable of ``table`` set in ``env`` to an absolute path (KUBECONFIG: each entry of its
+    list), its links resolved. A relative one names no fixed file and is left out, and so is one that is or holds
+    a folder a run works in (:func:`_store_floor`): protecting ``GNUPGHOME=/tmp`` would refuse the run all of /tmp,
+    and ``GNUPGHOME=<vault>`` every vault write. The per-home paths still stand."""
+    floor = _store_floor(env, vault)
+    out: list[tuple[Path, bool]] = []
+    for var, rel, tree in table:
+        for value in (env.get(var) or "").split(os.pathsep if var == "KUBECONFIG" else "\0"):
+            if not value or not os.path.isabs(value):
+                continue
+            base = _real(value)
+            if not rel and any(base == f or base in f.parents for f in floor):
+                continue
+            out.append((base / rel if rel else base, tree))
+    return out
+
+
+def _real(value: str) -> Path:
+    """``value`` with its links resolved and its leading slashes one (``//tmp`` is /tmp)."""
+    return Path("/" + os.path.realpath(value).lstrip("/"))
+
+
+def _store_floor(env: Mapping[str, str], vault: Path | None = None) -> set[Path]:
+    """The folders a moved credential store may not be or hold: ``/``, ``/Users``, each of :func:`homes`, the vault
+    (``vault``, and ``SCOUT_DATA_DIR``), ``/tmp`` and ``$TMPDIR``, both as written and with links resolved."""
+    spelled_out = ["/", "/Users", "/tmp", "/private/tmp", *map(str, homes(env)), *([str(vault)] if vault else [])]
+    spelled_out += [v for k in ("SCOUT_DATA_DIR", "TMPDIR") if (v := env.get(k) or "") and os.path.isabs(v)]
+    return {p for v in spelled_out for p in (Path("/" + os.path.normpath(v).lstrip("/")), _real(v))}
+
+
+def credential_stores(env: Mapping[str, str], vault: Path | None = None) -> list[tuple[Path, bool]]:
+    """(path, tree) for each of the owner's credential folders and files: :data:`CREDENTIAL_TREES` and
+    :data:`CREDENTIAL_FILES` under each of :func:`homes`, and those :data:`CREDENTIAL_ENV` moves."""
+    out = [(home / rel, True) for home in homes(env) for rel in CREDENTIAL_TREES]
+    out += [(home / rel, False) for home in homes(env) for rel in CREDENTIAL_FILES]
+    return out + _env_stores(env, CREDENTIAL_ENV, vault)
+
+
+def credential_config(env: Mapping[str, str], vault: Path | None = None) -> list[tuple[Path, bool]]:
+    """(path, tree) for each :data:`CREDENTIAL_CONFIG` store: :data:`CREDENTIAL_CONFIG_TREES` and
+    :data:`CREDENTIAL_CONFIG_FILES` under each of :func:`homes`, and those :data:`CREDENTIAL_CONFIG_ENV` moves."""
+    out = [(home / rel, True) for home in homes(env) for rel in CREDENTIAL_CONFIG_TREES]
+    out += [(home / rel, False) for home in homes(env) for rel in CREDENTIAL_CONFIG_FILES]
+    return out + _env_stores(env, CREDENTIAL_CONFIG_ENV, vault)
+
+
+def credential_paths(env: Mapping[str, str]) -> list[Path]:
+    """The owner's credential folders and files (:func:`credential_stores`): never read in a run, but for
+    :data:`SSH_READABLE` in ``~/.ssh``."""
+    return [path for path, _tree in credential_stores(env)]
+
+
+def _credential_roots(env: Mapping[str, str]) -> dict[str, bool]:
+    """Each of :func:`credential_paths`, both spellings, and whether it is a ``~/.ssh`` (where
+    :data:`SSH_READABLE` stays readable)."""
+    ssh = {key for d in ssh_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    return {key: key in ssh for p in credential_paths(env) for key in (canon(p, env), spelled(p, env))}
+
+
+# What ~/Library/Keychains holds, by name: the keychain files (`login.keychain-db`, `metadata.keychain-db`, their
+# `.sb-…` saves), the per-device `<UUID>` folders and the hidden `.fl…` lock files. A path below the folder none of
+# whose names is one of these names no keychain (`cat ~/**/a.md` can't read one), so it stays readable; a keychain in
+# a folder of any name (`backup/login.keychain-db`) is still one (review of #1011, round 2). Writes there are refused
+# all the same (_build_roots).
+KEYCHAIN_ENTRY = re.compile(
+    r"\..*|.*keychain.*|.*\.db(?:[.-].*)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+
+
+def _no_keychain_named(rel: str) -> bool:
+    """Whether no name in ``rel``, a path below ~/Library/Keychains, is a :data:`KEYCHAIN_ENTRY`."""
+    return not any(KEYCHAIN_ENTRY.fullmatch(name) for name in rel.split("/"))
+
+
+def keychain_dirs(env: Mapping[str, str]) -> list[Path]:
+    """``~/Library/Keychains`` under each of :func:`homes`: a run's command, file tool or program that names one
+    neither reads nor changes it (the hooks only; ``security`` and ``gh`` still reach it, see
+    :data:`CREDENTIAL_TREES`)."""
+    return [home.joinpath(*KEYCHAINS_REL) for home in homes(env)]
+
+
+def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], bool]]]:
+    """Every root a run doesn't read, with its label and which name directly below it stays readable."""
+    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
+    out: list[tuple[str, str, Callable[[str], bool]]] = [
+        (root, SECRETS, lambda name: name in readable) for root in sorted(_secret_roots(env))
+    ]
+    out += [
+        (root, CREDENTIALS, (lambda name: SSH_READABLE.fullmatch(name) is not None) if ssh else (lambda _name: False))
+        for root, ssh in sorted(_credential_roots(env).items())
+    ]
+    keychains = {key for d in keychain_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    out += [(root, KEYCHAINS, _no_keychain_named) for root in sorted(keychains)]
+    return out
 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
-    """:data:`SECRETS` when reading ``target`` reads one of Scout's secrets, else None.
+    """:data:`SECRETS` when reading ``target`` reads one of Scout's secrets, :data:`CREDENTIALS` when it reads one of
+    the owner's credential files (:func:`credential_paths`; :data:`SSH_READABLE` excepted), else None.
 
     The Telegram token and chat id are a run's to read, unless the run's send-only broker runs (``SCOUT_RUN_BROKER``
     in the environment Claude Code hands its hooks, which a run can't change). Both spellings are judged, so a link
     named like one of them that points at another secret is still a secret.
     """
     env = os.environ if env is None else env
-    roots = _secret_roots(env)
-    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
+    roots = _read_roots(env)
     for key in (canon(target, env), spelled(target, env)):
-        for root in roots:
-            if _under(key, root) and key[len(root) :].lstrip("/") not in readable:
-                return SECRETS
+        for root, label, readable in roots:
+            if _under(key, root) and not readable(key[len(root) :].lstrip("/")):
+                return label
     return None
 
 
@@ -1591,10 +1855,11 @@ class _OverBudget(Exception):
 def secret_glob(
     pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
 ) -> str | None:
-    """:data:`SECRETS` when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash keeps the next
-    character literal) could name one of Scout's secrets, matched as a pattern against every secrets path rather than
-    against the disk, else None. The disk misses a secret that isn't there yet (``~/.scout-secr*/new-key``), and
-    Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads "not x" (security re-check of #831).
+    """:data:`SECRETS` (:data:`CREDENTIALS`) when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash
+    keeps the next character literal) could name one of Scout's secrets (the owner's credential files), matched as a
+    pattern against every secrets path rather than against the disk, else None. The disk misses a secret that isn't
+    there yet (``~/.scout-secr*/new-key``), and Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads
+    "not x" (security re-check of #831).
 
     Each component is matched as zsh would: ``*``, ``?``, brackets with ``^``/``!`` and POSIX classes, case ignored
     (as the disk does), with no backtracking; ``**`` is any run of folders. A wildcard doesn't match a name's leading
@@ -1605,11 +1870,10 @@ def secret_glob(
     (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read. A match that
     takes longer than :data:`SECRET_GLOB_BUDGET_S` counts as a secret read. With ``covers`` (the read takes in every
     file below what the pattern names: ``grep -r``, the Grep tool), a pattern that names a folder above one counts too
-    (:func:`holds_secrets`)."""
+    (:func:`held_secrets`)."""
     env = os.environ if env is None else env
     if not _MAYBE_GLOB.search(pattern):
         return None
-    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
     spelled_ = os.path.normpath(_expand(pattern, env))
     parts = spelled_.split("/")
 
@@ -1621,9 +1885,9 @@ def secret_glob(
 
     first = next((i for i, p in enumerate(parts) if wild(p)), None)
     if first is None:  # no wildcard left (`x*/..` is gone): the literal spelling is what's left to judge
-        return SECRETS if covers and holds_secrets(spelled_, env) else None
+        return held_secrets(spelled_, env) if covers else None
     resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
-    roots = [r.split("/") for r in _secret_roots(env)]
+    roots = [(r.split("/"), label, ok) for r, label, ok in _read_roots(env)]
     deadline = time.thread_time() + SECRET_GLOB_BUDGET_S
 
     def matches(toks: list[_Token] | None, name: str) -> bool:
@@ -1635,7 +1899,7 @@ def secret_glob(
             return False
         return _fits(toks, name)
 
-    def reaches(p: list[str], r: list[str]) -> bool:
+    def reaches(p: list[str], r: list[str], readable: Callable[[str], bool]) -> bool:
         toks = [tokens(part) for part in p]
         memo: dict[tuple[int, int], bool] = {}
 
@@ -1644,7 +1908,8 @@ def secret_glob(
             if (i, j) in memo:
                 return memo[i, j]
             if j == len(r):  # the secrets path itself, or below it
-                found = not (i == len(p) - 1 and _literal(toks[i]) in readable)
+                name = _literal(toks[i]) if i == len(p) - 1 else None
+                found = not (name is not None and readable(name))
             elif i == len(p):
                 found = covers  # stops above it: names a folder holding the secrets, which only a recursive read reads
             elif p[i] in ("**", "***"):  # any run of folders, dot folders only with the options
@@ -1664,8 +1929,9 @@ def secret_glob(
     try:
         for form in dict.fromkeys([spelled_, resolved]):
             p = _norm(form).split("/")
-            if any(reaches(p, r) for r in roots):
-                return SECRETS
+            for r, label, ok in roots:
+                if reaches(p, r, ok):
+                    return label
     except _OverBudget:
         return SECRETS  # fail closed: a hook that times out allows the call
     return None
@@ -1676,16 +1942,14 @@ def secret_pattern(
 ) -> str | None:
     """:data:`SECRETS` when ``pattern`` (absolute, ``~`` expanded or not; a glob or a plain path, a backslash keeping
     the next character literal) can name one of Scout's secrets: :func:`secret_read` for a plain path, and with
-    ``covers`` :func:`holds_secrets` too; :func:`secret_glob` for a glob."""
+    ``covers`` :func:`held_secrets` too; :func:`secret_glob` for a glob."""
     env = os.environ if env is None else env
     if pattern.startswith("~"):
         pattern = _expand(pattern, env)  # a leading `~` is no wildcard
     if _literal(_glob_tokens(pattern, options)) is None:
         return secret_glob(pattern, env, options=options, covers=covers)
     path = re.sub(r"\\(.)", r"\1", pattern)
-    if secret_read(path, env) is not None or (covers and holds_secrets(path, env)):
-        return SECRETS
-    return None
+    return secret_read(path, env) or (held_secrets(path, env) if covers else None)
 
 
 _GLOB_SPECIAL = re.compile(r"([*?\[\]()|^#~<>{}\\])")
@@ -1808,8 +2072,9 @@ def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
 def glob_options(command: str) -> bool:
     """Whether ``command`` may change the shell's glob options (see :func:`secret_glob`). The run's shell has none
     of them on: no GLOB_DOTS, EXTENDED_GLOB, KSH_GLOB or BARE_GLOB_QUAL."""
-    from scout.kb.live_run import _mask_quoted, _quoted_spans
+    from scout.kb.live_run import _mask_quoted, _quoted_spans, zsh_ended_tests
 
+    command = zsh_ended_tests(command)[0]  # `if [[ -n x ]] setopt globdots`
     masked = _mask_quoted(command)
     quoted = _quoted_spans(command)
     if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
@@ -1956,11 +2221,37 @@ def holds_agent_text(target: str | Path, vault: Path, env: Mapping[str, str] | N
     return any(_under(root, key) for root in _agent_text_roots(vault, env) for key in keys)
 
 
-def holds_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> bool:
-    """Whether a folder searched from ``target`` takes in one of Scout's secrets folders (``~`` does)."""
+def owner_snapshot_read(
+    target: str | Path, vault: Path, env: Mapping[str, str] | None = None, *, covers: bool = False
+) -> str | None:
+    """:data:`OWNER_SNAPSHOT` when reading ``target`` reads one: the file, or the folder while it holds one; with
+    ``covers`` (every file below ``target`` is read) a folder above that one too. Else None."""
+    env = os.environ if env is None else env
+    folder = vault.joinpath(*RELATE_DIR)
+    roots = {canon(folder, env), spelled(folder, env)}
+    for key in (canon(target, env), spelled(target, env)):
+        for root in roots:
+            if _under(key, root) and key != root:
+                if _OWNER_SNAPSHOT_FILE.fullmatch(key[len(root) + 1 :].split("/")[0]):
+                    return OWNER_SNAPSHOT
+            elif key == root or (covers and _under(root, key)):
+                try:
+                    if any(_OWNER_SNAPSHOT_FILE.fullmatch(name) for name in os.listdir(folder)):
+                        return OWNER_SNAPSHOT
+                except OSError:
+                    continue
+    return None
+
+
+def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """:data:`SECRETS` or :data:`CREDENTIALS` when a folder searched from ``target`` takes in one of them (Scout's
+    secrets first: ``~`` holds both), else None."""
     env = os.environ if env is None else env
     keys = {canon(target, env), spelled(target, env)}
-    return any(_under(root, key) for root in _secret_roots(env) for key in keys)
+    for root, label, _readable in _read_roots(env):
+        if any(_under(root, key) for key in keys):
+            return label
+    return None
 
 
 # Names only the protected files carry (no generic word like ``config`` or ``hooks``). A program that writes files
@@ -1985,6 +2276,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
+    NOTE_INDEX_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",
@@ -1993,9 +2285,11 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     "delegate-mirrors.json",
     "delegate-scan",
     "delegate-inbox",
+    "research-pull.json",
     "LaunchAgents",
     *AGENT_DIRS,
     *SHELL_STARTUP,
+    *TOOL_STARTUP,
     *sorted(
         {r.rsplit("/", 1)[-1] for r in RUNNER_FILES} - {"scoutctl", "git-safe-commit.sh"},
     ),
