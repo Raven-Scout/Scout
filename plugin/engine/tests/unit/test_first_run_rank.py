@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from scout.first_run import mine as mine_mod
+from scout.first_run.model import Item, MineContext, SourceReport
+from scout.first_run.rank import ranked, recent, score, top_by_project
+
+NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+
+def _item(kind="todo", project="p", text="t", days=1.0, repeats=1, id="") -> Item:
+    return Item(
+        project=project,
+        kind=kind,  # type: ignore[arg-type]
+        text=text,
+        ref="r",
+        at=NOW - timedelta(days=days),
+        path="/x",
+        repeats=repeats,
+        id=id,
+    )
+
+
+def test_score_orders_by_recency_kind_and_repeats() -> None:
+    assert score(_item("session_open"), NOW) > score(_item("todo"), NOW)
+    assert score(_item(repeats=3), NOW) > score(_item(repeats=1), NOW)
+    assert score(_item(days=1), NOW) > score(_item(days=5), NOW)
+    assert abs(score(_item("todo", days=3), NOW) - 0.5) < 1e-9
+    assert abs(score(_item("todo", days=-2), NOW) - 1.0) < 1e-9  # future dates floor at age 0
+    a, b = _item(text="a"), _item(text="b")
+    assert [i.text for i in ranked([b, a], NOW)] == ["a", "b"]  # ties are stable (text)
+    assert [i.text for i in ranked([a, b], NOW)] == ["a", "b"]
+
+
+def test_top_by_project_caps() -> None:
+    items = [_item(project=f"p{p}", text=f"{p}-{n}", days=p + n * 0.1) for p in range(10) for n in range(5)]
+    out = top_by_project(items, NOW)
+    assert len(out) == 6
+    assert all(len(v) == 3 for _, v in out)
+    assert [name for name, _ in out] == [f"p{i}" for i in range(6)]
+
+
+def test_recent_filters_by_days() -> None:
+    items = [_item(days=1), _item(days=8, text="old")]
+    assert [i.text for i in recent(items, NOW, days=7)] == ["t"]
+
+
+def _ctx(deadline_in: float = 30) -> MineContext:
+    return MineContext(
+        home=Path("/h"),
+        claude_home=Path("/h/.claude"),
+        vault=Path("/h/Scout"),
+        now=NOW,
+        days=14,
+        deadline=time.monotonic() + deadline_in,
+    )
+
+
+def _sessions(ctx):
+    return SourceReport("sessions", [_item("session_open", text="s-new", days=1), _item(text="s-old", days=4)], {})
+
+
+def _patch(monkeypatch, git=None, notes=None) -> None:
+    monkeypatch.setattr(mine_mod, "mine_sessions", _sessions)
+    monkeypatch.setattr(mine_mod, "session_cwds", lambda ctx: [])
+    monkeypatch.setattr(mine_mod, "discover_repos", lambda ctx, extra_roots: [])
+    monkeypatch.setattr(mine_mod, "mine_git", git or (lambda ctx, repos: SourceReport("git", [_item("branch")], {})))
+    monkeypatch.setattr(
+        mine_mod, "mine_notes", notes or (lambda ctx, roots: SourceReport("notes", [_item("note_line")], {}))
+    )
+
+
+def test_mine_assigns_ids_in_ranked_order(monkeypatch) -> None:
+    _patch(monkeypatch)
+    res = mine_mod.mine(_ctx())
+    assert [r.name for r in res.reports] == ["sessions", "git", "notes"]
+    by_text = {i.text: i.id for i in res.items}
+    assert by_text["s-new"] == "s1" and by_text["s-old"] == "s2"
+    assert {i.id for i in res.items} == {"s1", "s2", "g1", "n1"}
+    assert [i.id for i in res.reports[0].items] == ["s1", "s2"]
+
+
+def test_mine_isolates_failing_source(monkeypatch) -> None:
+    def boom(ctx, repos):
+        raise RuntimeError("x")
+
+    _patch(monkeypatch, git=boom)
+    res = mine_mod.mine(_ctx())
+    git_report = res.reports[1]
+    assert git_report.skipped == "error: RuntimeError" and git_report.items == []
+    assert {i.id for i in res.items} == {"s1", "s2", "n1"}
+
+
+def test_mine_respects_deadline(monkeypatch) -> None:
+    def slow(ctx, repos):
+        time.sleep(0.8)
+        return SourceReport("git", [_item("branch")], {})
+
+    _patch(monkeypatch, git=slow)
+    t0 = time.monotonic()
+    res = mine_mod.mine(_ctx(deadline_in=0.2))
+    assert time.monotonic() - t0 < 1.2
+    assert res.reports[1].skipped == "timed out"
+    assert res.reports[1].items == []
+    assert res.reports[2].skipped is None
+
+
+def test_mine_sessions_past_deadline_skips_rest(monkeypatch) -> None:
+    ran: list[str] = []
+
+    def slow_sessions(ctx):
+        time.sleep(0.3)
+        return SourceReport("sessions", [_item("session_open")], {})
+
+    _patch(monkeypatch, git=lambda c, r: ran.append("g") or SourceReport("git", [], {}))
+    monkeypatch.setattr(mine_mod, "mine_sessions", slow_sessions)
+    res = mine_mod.mine(_ctx(deadline_in=0.1))
+    assert ran == []
+    assert [r.skipped for r in res.reports[1:]] == ["timed out", "timed out"]
