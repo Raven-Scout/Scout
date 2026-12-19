@@ -165,10 +165,10 @@ def cli_gates_probe(
         "", "--claude-bin", help="The claude the runners launch (default: as bootstrap finds it)."
     ),
     vault: str | None = typer.Option(
-        None, "--vault", help="Vault whose .scout-state caches the result (default: SCOUT_DATA_DIR / cwd)."
+        None, "--vault", help="Vault the probe checks, as a run of it would (default: SCOUT_DATA_DIR / cwd)."
     ),
     cached: bool = typer.Option(
-        False, "--cached", help="Reuse a fresh matching pass from .scout-state/gate-probe.json."
+        False, "--cached", help="Reuse a fresh matching pass from the owner's gate-probe cache (~/.local/state/scout)."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
     plugin_root: str | None = typer.Option(None, "--plugin-root", hidden=True),

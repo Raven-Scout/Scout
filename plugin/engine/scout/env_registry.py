@@ -968,8 +968,8 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_STATE_DIR",
         (
-            "An absolute folder where kb-read-gate keeps its gate-scripts record, so a test or replay stays out of "
-            "the owner's real state store."
+            "An absolute folder where kb-read-gate kept its gate-scripts record and the runners cache their gate "
+            "probe, so a test, eval or replay stays out of the owner's real state store."
         ),
         default="`~/.local/state/scout/`",
         set_by=("test",),

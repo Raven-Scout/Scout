@@ -415,6 +415,8 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     for label, extra in (("exec", {}), ("direct", {"SCOUT_TEST_OLD_ENGINE": "1"})):
         env = _env(slot_key, HOME=str(home), CLAUDE_OUT=str(tmp_path / label), **extra)
         env["PYTHONPATH"] = str(ENGINE)
+        # The probe cache is an owner store, found from the account database in a run's processes: kept here.
+        env["SCOUT_STATE_DIR"] = str(tmp_path / "owner-state")
         result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stderr + _log(scout_dir)
         seen[label] = _seen(tmp_path / label)

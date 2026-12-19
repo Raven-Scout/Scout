@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from scout.scripts.bootstrap_doctor import _check_gate_probe
+from tests._gate_probe import write_entry, write_raw
 
 
 def _cache(vault: Path, **over: object) -> None:
@@ -21,8 +21,7 @@ def _cache(vault: Path, **over: object) -> None:
         "checked_at": "2026-11-13T21:29:05+00:00",
         **over,
     }
-    (vault / ".scout-state").mkdir(parents=True, exist_ok=True)
-    (vault / ".scout-state" / "gate-probe.json").write_text(json.dumps(data), encoding="utf-8")
+    write_entry(vault, data)
 
 
 def test_doctor_warns_when_cached_probe_failed(tmp_path: Path) -> None:
@@ -47,6 +46,5 @@ def test_doctor_is_silent_without_a_probe_result(tmp_path: Path) -> None:
 
 
 def test_doctor_is_silent_on_an_unreadable_cache(tmp_path: Path) -> None:
-    (tmp_path / ".scout-state").mkdir()
-    (tmp_path / ".scout-state" / "gate-probe.json").write_text("{nope", encoding="utf-8")
+    write_raw("{nope")
     assert _check_gate_probe(vault=tmp_path) == ([], [])

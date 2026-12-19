@@ -19,7 +19,10 @@ and the canary never came back. Anything else, including a claude that won't
 start, hangs, or sends its requests anywhere but the fake, is a failure: the
 runners then skip the run (fail closed).
 
-A pass is cached in ``.scout-state/gate-probe.json`` for :data:`MAX_AGE`, keyed by
+A pass is cached for :data:`MAX_AGE` in the owner's state (:func:`store_path`,
+``~/.local/state/scout/scout-gate-probe.json``, one entry per vault), never in the
+vault: a run can write the vault's ``.scout-state/``, but not the owner stores
+(``hook_paths.GATE_PROBE_NAME`` is one of ``OWNER_STATE_NAMES``). Keyed by
 claude's version, this engine's ``hooks.json``, the flags, the environment that
 switches hook loading, and :func:`config_sha256`: every settings file and plugin
 record that decides which hooks claude loads (user, project, managed, the
@@ -62,7 +65,12 @@ PROBE_FLAGS: tuple[str, ...] = ("--permission-mode", "auto")
 # the probe's fixture. The cache key covers every CLAUDE_*/ANTHROPIC_* variable (env_key).
 HOOK_ENV_COPY: tuple[str, ...] = ("CLAUDE_CODE_SIMPLE",)
 MAX_AGE = timedelta(hours=24)
-CACHE_REL = Path(".scout-state") / "gate-probe.json"
+# Where the cache was kept up to v0.18.37, in the vault. Never read: the owner's process removes it when it writes the
+# cache (store_path).
+LEGACY_CACHE_REL = Path(".scout-state") / "gate-probe.json"
+STORE_SCHEMA = 1
+# The most vaults the store keeps an entry for; the oldest checks go first.
+STORE_MAX_VAULTS = 16
 DEFAULT_TIMEOUT_S = 90.0
 FIRST_REQUEST_S = 30.0  # a claude that hasn't asked the fake anything by then talks to some other endpoint
 TMP_PREFIX = "scout-gate-probe-"
@@ -573,20 +581,61 @@ def probe(
     return result(True, f"kb-read-gate denied the probe's shell read of a KB note (network: {network})", version)
 
 
-def read_cache(vault: Path) -> ProbeResult | None:
+def store_path() -> Path:
+    """``~/.local/state/scout/<GATE_PROBE_NAME>`` under the account's home, never ``$HOME`` (a run sets its own); in
+    ``$SCOUT_STATE_DIR`` for a test, an eval or a replay (``hook_paths.gate_probe_store_path``).
+
+    An owner store: both layers of the run gate refuse a run's write to it (``hook_paths.OWNER_STATE_NAMES``), so
+    only the owner's processes (the runners before claude starts, ``scoutctl gates probe``) write it."""
+    from scout.kb import hook_paths
+
+    return hook_paths.gate_probe_store_path(os.environ)
+
+
+def store_key(vault: Path) -> str:
+    """The store's key for ``vault``: a digest of its real path (the store names no vault)."""
+    from scout.kb.owner_folder import vault_key
+
+    return vault_key(vault.resolve())
+
+
+def _load_store() -> dict[str, Any]:
     try:
-        return ProbeResult.from_json(json.loads((vault / CACHE_REL).read_text(encoding="utf-8")))
+        data = json.loads(store_path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != STORE_SCHEMA or not isinstance(data.get("vaults"), dict):
+        return {}
+    return data
+
+
+def read_cache(vault: Path) -> ProbeResult | None:
+    """The last probe recorded for ``vault`` in the owner store, or None. A file in the vault is never read."""
+    try:
+        return ProbeResult.from_json(_load_store()["vaults"][store_key(vault)])
     except Exception:  # noqa: BLE001 - any unreadable cache is a miss, never a wedge
         return None
 
 
+def _checked(entry: Any) -> str:
+    return str(entry.get("checked_at", "")) if isinstance(entry, dict) else ""
+
+
 def _write_cache(vault: Path, res: ProbeResult) -> None:
-    path = vault / CACHE_REL
     try:
+        key = store_key(vault)
+        path = store_path()
+        vaults = {k: v for k, v in _load_store().get("vaults", {}).items() if k != key}
+        keep = sorted(vaults, key=lambda k: _checked(vaults[k]), reverse=True)[: STORE_MAX_VAULTS - 1]
+        data = {"schema": STORE_SCHEMA, "vaults": {key: res.to_json(), **{k: vaults[k] for k in keep}}}
         path.parent.mkdir(parents=True, exist_ok=True)
-        safe_write.atomic_write_text(path, json.dumps(res.to_json(), indent=2) + "\n")
+        safe_write.atomic_write_text(path, json.dumps(data, indent=2) + "\n", mode=0o600)
+    except (OSError, RuntimeError):
+        return  # a cache we can't write (a run's sandbox, no account home) only costs a re-probe next time
+    try:
+        (vault / LEGACY_CACHE_REL).unlink(missing_ok=True)  # the old in-vault copy, never read any more
     except OSError:
-        pass  # a cache we can't write only costs a re-probe next time
+        pass
 
 
 def _fresh(

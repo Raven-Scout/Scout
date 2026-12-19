@@ -34,7 +34,8 @@ Protected (each with the form name a deny and the audit row use):
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
   brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
-  agent runtimes' sign-in record, when the Claude login ends, and the note index);
+  agent runtimes' sign-in record, when the Claude login ends, the note index, and the runners'
+  last gate probe);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -166,6 +167,10 @@ CLAUDE_LOGIN_NAME = "scout-claude-login.json"
 # full readers' stored graphs. Outside the vault, so a run can't link, swap or plant the file the owner's engine then
 # opens and writes. Also a protected token.
 NOTE_INDEX_NAME = "scout-note-index"
+# The runners' last pre-run gate probe (scout.agent_runtimes.gate_probe): a fresh pass lets the next runs skip
+# re-probing, so it is runtime state only the owner's processes write, never a file in the vault. Also a protected
+# token.
+GATE_PROBE_NAME = "scout-gate-probe.json"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -176,6 +181,17 @@ def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
     if given and os.path.isabs(given):
         return Path(given) / KB_GATE_SCRIPTS_NAME
     return Path(env.get("HOME") or Path.home()) / ".local" / "state" / "scout" / KB_GATE_SCRIPTS_NAME
+
+
+def gate_probe_store_path(env: Mapping[str, str]) -> Path:
+    """Where the runners cache their last gate probe (:data:`GATE_PROBE_NAME`): in ``$SCOUT_STATE_DIR`` when the
+    environment sets it to an absolute folder (a test, an eval or a replay, kept out of the owner's real store), else
+    in ``~/.local/state/scout/`` under the account's home (:func:`account_home`, never ``$HOME``). Protected either way
+    (engine_roots). A run can't choose the next run's: the runner's environment is the owner's."""
+    given = env.get("SCOUT_STATE_DIR")
+    if given and os.path.isabs(given):
+        return Path(given) / GATE_PROBE_NAME
+    return account_home() / ".local" / "state" / "scout" / GATE_PROBE_NAME
 
 
 # Every owner-only file and folder in ~/.local/state/scout/ (see engine_roots), protected under each of homes().
@@ -190,6 +206,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
+    GATE_PROBE_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -620,10 +637,14 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
         # sandbox off for the next run), provider consent, run limits, the run brokers' limits, counts and the
         # Lab's vetoes (a run could lift its own send limit or un-veto its experiment), the reviewed doctor
         # warnings, the changes map's owner rows and run-commit ledger (a run could vouch for its own commits), and
-        # the agent runtimes' sign-in record (a run could block the next runs, or hide a signed-out template).
+        # the agent runtimes' sign-in record (a run could block the next runs, or hide a signed-out template), and
+        # the runners' last gate probe (a cached pass skips the next runs' probe).
         for name in OWNER_STATE_NAMES:
             roots.append(state / name)
     roots.append(kb_gate_scripts_path(env))  # in $SCOUT_STATE_DIR when that's set
+    given = env.get("SCOUT_STATE_DIR")
+    if given and os.path.isabs(given):
+        roots.append(gate_probe_store_path(env))  # else under the homes above
     return roots
 
 
@@ -868,7 +889,9 @@ def protected_specs(
         add(home / AGENT_HOMES_DIR, AGENT_HOMES, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
-        owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
+        # The two that may sit in $SCOUT_STATE_DIR instead carry their own names.
+        in_state_dir = root.name in (KB_GATE_SCRIPTS_NAME, GATE_PROBE_NAME)
+        owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or in_state_dir)
         label = OWNER_STATE if owner else ENGINE
         # os.path.isdir, not Path.is_dir: the run's profile denies even the metadata of the note index's folder, and
         # Path.is_dir raises that EPERM, so inside a run the hooks and `scoutctl kb edit` failed on every write
@@ -2277,6 +2300,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
+    GATE_PROBE_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",
