@@ -7,7 +7,8 @@
 # Flags: --check  (verify preconditions only; make no changes)
 # Anything else goes to `scoutctl setup`, e.g. headless:
 #   curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
-# Environment: SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
+# Environment: SCOUT_SKIP_TRY=1 skips the first look (`scoutctl try`) the installer runs before setup.
+# SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
 # downloads one public file from GitHub Releases. Set it on bash, not curl:
 #   curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -253,4 +254,21 @@ if [ "$(uname -s)" = "Darwin" ]; then
   echo "   Prefer a Mac app? Download Scout.app from https://raven-scout.github.io/Scout/ — it adopts this install."
 fi
 echo
+
+# --- first look ---
+# A first run at a terminal, with no vault yet, shows what Scout finds on this machine before it
+# asks any questions. `scoutctl try` needs no connectors; it never stops the install. SCOUT_SKIP_TRY=1
+# skips it, and so does --yes (a headless install has nobody to look at it).
+run_try=1
+[ -z "${SCOUT_SKIP_TRY:-}" ] || run_try=0
+[ -t 0 ] || run_try=0
+[ ! -e "$HOME/Scout" ] || run_try=0
+for arg in "$@"; do
+  [ "$arg" != "--yes" ] || run_try=0
+done
+if [ "$run_try" = 1 ]; then
+  "$ROOT/.venv/bin/scoutctl" try || true
+  echo
+fi
+
 exec "$ROOT/.venv/bin/scoutctl" setup --managed-by install.sh "$@"

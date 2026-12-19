@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import pty
 import re
 import socket
 import subprocess
@@ -39,6 +41,9 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
         '[ "$1" = --help ] && exit 0\n'
         # One argument per line, so a split argument shows up as two lines.
         f"printf '%s\\n' \"$@\" >> '{log}'\n"
+        # `try` can be told to fail, to show the installer carries on.
+        '[ "$1" = try ] && exit "${STUB_TRY_EXIT:-0}"\n'
+        "exit 0\n"
         "STUB\n"
         'chmod +x "$d/scoutctl"\n',
     )
@@ -245,6 +250,58 @@ def test_the_default_manifest_url_is_the_latest_release_asset():
     text = INSTALL_SH.read_text(encoding="utf-8")
     assert "https://github.com/$MARKETPLACE/releases/latest/download/scout-release.json" in text
     assert "SCOUT_NO_RELEASE_CHECK" in text.split("set -euo pipefail")[0], "the opt-out isn't in the header"
+
+
+def _install_on_terminal(tmp_path, *args: str, tty: bool = True, home_scout: bool = False, **extra: str):
+    """Run install.sh with stdin on a real pseudo-terminal (``tty``) or on /dev/null; returns the call log lines."""
+    env, log = _world(tmp_path)
+    env.update(extra)
+    if home_scout:
+        (Path(env["HOME"]) / "Scout").mkdir()
+    argv = ["bash", str(INSTALL_SH), *args]
+    if tty:
+        master, slave = pty.openpty()
+        try:
+            done = subprocess.run(
+                argv, env=env, stdin=slave, capture_output=True, text=True, timeout=120
+            )
+        finally:
+            os.close(master)
+            os.close(slave)
+    else:
+        done = subprocess.run(
+            argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120
+        )
+    assert done.returncode == 0, done.stderr
+    return log.read_text().splitlines(), done
+
+
+def test_installer_runs_try_before_setup_when_interactive(tmp_path):
+    calls, done = _install_on_terminal(tmp_path)
+    assert calls == ["try", "setup", "--managed-by", "install.sh"]
+    # A blank line separates the briefing from setup's first question.
+    assert "\n\n" in done.stdout.split("Scout plugin + engine installed.")[1]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "args"),
+    [
+        ({"SCOUT_SKIP_TRY": "1"}, ()),
+        ({}, ("--yes",)),
+        ({"home_scout": True}, ()),
+        ({"tty": False}, ()),
+    ],
+    ids=["env-skip", "yes", "vault-exists", "no-terminal"],
+)
+def test_installer_skips_try_with_env_or_yes(tmp_path, kwargs, args):
+    calls, _ = _install_on_terminal(tmp_path, *args, **kwargs)
+    assert "try" not in calls
+    assert calls[0] == "setup"
+
+
+def test_a_failing_try_never_stops_setup(tmp_path):
+    calls, _ = _install_on_terminal(tmp_path, STUB_TRY_EXIT="3")
+    assert calls == ["try", "setup", "--managed-by", "install.sh"]
 
 
 def test_privacy_pages_document_both_opt_outs():

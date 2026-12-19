@@ -148,6 +148,14 @@
   <p>We are not a party to any of it. To understand how your data is handled there, see
   <a href="https://www.anthropic.com/legal/privacy">Anthropic's Privacy Policy</a> and the privacy policy of each
   service you connect.</p>
+  <p><b>Trying Scout before you connect anything.</b> The command <code>scoutctl try</code>, which the installer runs
+  on a first interactive install, needs no connectors. It reads files already on your machine: your Claude Code
+  session history, the commit history and TODO lines of your git repositories, and your Markdown notes. Unless you
+  pass <code>--local-only</code>, it then sends short snippets of what it found to Claude for a first briefing, with
+  keys, tokens, email addresses and your home folder path removed first. It does so through your own Claude Code
+  login, as scheduled runs do, so the same Anthropic terms apply and nothing reaches us. With
+  <code>--local-only</code> nothing leaves your machine, and <code>--dry-run</code> prints the exact text that would
+  be sent without sending it. To skip it in the installer, set <code>SCOUT_SKIP_TRY=1</code>.</p>
 
   <h3 id="version-check">The installer's version check</h3>
   <p>When you run Scout's one-command installer (<code>install.sh</code>), it downloads one small public file,

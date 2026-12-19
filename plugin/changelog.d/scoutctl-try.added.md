@@ -1,0 +1,1 @@
+- `scoutctl try` shows a first briefing with no connectors: it reads your Claude Code sessions, git repos and Markdown notes, ranks what is open, and writes a starter `~/Scout` that `scoutctl setup` then finishes. The installer now runs it first on an interactive first install (`SCOUT_SKIP_TRY=1` skips it), and `--local-only` and `--dry-run` control what is sent to Claude.

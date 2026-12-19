@@ -51,6 +51,28 @@ instructions, with every such change listed in the app for you to check or undo.
 > Scout runs on **your own Claude Code sign-in**, with no separate API key, no Scout account and no Scout server.
 > It needs a paid Claude plan; each run counts against your plan's usage like any other Claude Code session.
 
+## Try it in two minutes
+
+You can see what Scout finds before you install it or connect a single tool. One command reads three things already on your
+Mac: your recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and
+unmerged branches) and your Markdown notes, including Obsidian vaults. It prints a ranked list, then asks Claude for a short
+briefing and writes a starter `~/Scout` folder. It needs [`uv`](https://docs.astral.sh/uv/) and a signed-in Claude Code, and
+no connectors.
+
+```bash
+uvx --from 'git+https://github.com/Raven-Scout/Scout#subdirectory=plugin/engine' scoutctl try
+```
+
+What leaves your machine: short snippets of that list, with keys, tokens, email addresses and your home folder path
+redacted first, go to Claude through your own Claude Code sign-in, the same way Scout's scheduled runs do. Nothing goes to
+Scout. Add `--local-only` and nothing leaves your machine at all. Add `--dry-run` to print the exact text Claude would
+receive, without sending or writing anything. To connect Slack, email, your calendar and the rest, run the installer. It
+finishes the folder `try` wrote instead of starting over:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+```
+
 ## Claude Duet: your vault on your phone
 
 Scout writes on your machine. Claude Duet, an always-on agent on the web and your phone, reads what it wrote. From a

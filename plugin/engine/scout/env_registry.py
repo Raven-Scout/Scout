@@ -938,6 +938,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/agent_runtimes/exec.py",),
     ),
     _v(
+        "SCOUT_SKIP_TRY",
+        (
+            "Any non-empty value stops `install.sh` running `scoutctl try` before `scoutctl setup`. Read by the "
+            "installer (`install.sh` at the repo root), not by the engine."
+        ),
+        default="unset (the installer runs `try` on a first interactive install)",
+        set_by=("user",),
+        where=("engine/scout/first_run/run.py",),
+    ),
+    _v(
         "SCOUT_SKIP_REASON",
         (
             "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap). "

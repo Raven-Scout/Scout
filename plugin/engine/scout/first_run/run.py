@@ -26,6 +26,9 @@ from scout.first_run.write import TargetRefused, TargetState, WriteResult, write
 SCHEMA_VERSION = 1
 DEADLINE_S = 15.0
 DRY_RUN_MARKER = "--- dry run: this is exactly what Claude would receive; nothing was sent or written ---"
+SKIP_INSTALLER_TRY_ENV = "SCOUT_SKIP_TRY"
+"""``install.sh`` reads this, not the engine: set it and the installer doesn't run ``scoutctl try`` first. It is
+named here so the environment registry has a scanned file to point at."""
 INSTALLER = "curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash"
 GIT_DIRS = ("~/code", "~/src", "~/projects", "~/dev", "~/Developer", "~/GitHub", "~/repos", "~/work")
 NOTE_DIRS = ("~/notes", "~/Notes", "~/Documents/Notes", "your Obsidian vaults")
