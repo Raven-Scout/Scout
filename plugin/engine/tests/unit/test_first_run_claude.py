@@ -9,6 +9,7 @@ from scout.action_items import retitle
 from scout.first_run import claude
 from scout.first_run.claude import Briefing, ClaudeUnavailable
 from scout.first_run.model import Item
+from scout.first_run.redact import redact
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 
@@ -48,7 +49,7 @@ def test_parse_reply_validates() -> None:
         "Here you go:\n"
         + _reply(
             focus=focus + [{"title": "Ghost", "body": "b", "ids": ["zz9"]}],
-            todo=[{"title": "Mixed", "body": "b", "ids": ["zz9", "n1"]}],
+            todo=[{"title": "Mixed", "body": "b", "ids": ["zz9", "n9"]}],
             watching=[],
             summaries={"example-org/app": "Two sentences.", "other/unknown": "dropped"},
         )
@@ -57,7 +58,7 @@ def test_parse_reply_validates() -> None:
     b = claude.parse_reply(text, known, projects={"example-org/app"})
     assert len(b.focus) == 5
     assert all(e.item_ids and set(e.item_ids) <= known for e in b.focus)
-    assert b.todo[0].item_ids == ("n1",)
+    assert b.todo[0].item_ids == ("n9",)
     assert b.summaries == {"example-org/app": "Two sentences."}
     assert b.by == "claude"
     with pytest.raises(ValueError):
@@ -71,16 +72,16 @@ def test_parse_reply_clamps_text() -> None:
 
 
 def test_parse_reply_recency_gate() -> None:
-    known = {"n1", "n2"}
+    known = {"n1", "n2", "n3"}
     reply = _reply(
         focus=[{"title": "Old", "body": "b", "ids": ["n1"]}],
         todo=[{"title": "New", "body": "b", "ids": ["n1", "n2"]}],
-        watching=[{"title": "Old watch", "body": "b", "ids": ["n1"]}],
+        watching=[{"title": "Old watch", "body": "b", "ids": ["n3"]}],
     )
     b = claude.parse_reply(reply, known, recent_ids={"n2"})
     assert b.focus == []
     assert b.todo[0].item_ids == ("n1", "n2")
-    assert b.watching[0].item_ids == ("n1",)  # watching is not a daily-file section
+    assert b.watching[0].item_ids == ("n3",)  # watching is not a daily-file section
 
 
 def test_local_briefing_caps_and_recency() -> None:
@@ -157,3 +158,57 @@ def test_ask_uses_login_only_argv(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_retitle_defaults_unchanged() -> None:
     assert retitle.model_argv("sonnet")[-1] == retitle.MAX_BUDGET_USD
     assert retitle.model_argv("sonnet", max_budget_usd="0.50")[-1] == "0.50"
+
+
+def test_sanitize_hostile_title() -> None:
+    hostile = "- [ ] # [[Evil]] [x](https://e) <b>bold</b> `code` a|b"
+    out = claude._sanitize(hostile)
+    for bad in ("[[", "]]", "](", "<", ">", "`", "|"):
+        assert bad not in out
+    assert not out.startswith(("-", "#", "*", ">", "["))
+    assert "Evil" in out
+    assert claude._sanitize("1. > ## --- Do the thing.") == "Do the thing."
+    b = claude.parse_reply(
+        _reply(focus=[{"title": hostile, "body": "- [[Link]] ok", "ids": ["n1"]}], summaries={"p": "# [[X]] fine"}),
+        {"n1"},
+        projects={"p"},
+    )
+    assert "[[" not in b.focus[0].title + b.focus[0].body and b.focus[0].body == "Link ok"
+    assert b.summaries == {"p": "X fine"}
+
+
+def test_prompt_guards_untrusted_text() -> None:
+    assert claude.GUARD in claude.PROMPT
+    assert "<<<ITEMS" in claude.PROMPT and "ITEMS>>>" in claude.PROMPT_END
+
+
+def test_ids_are_cited_once() -> None:
+    reply = _reply(
+        focus=[{"title": "A", "body": "", "ids": ["n1"]}],
+        todo=[{"title": "B", "body": "", "ids": ["n1"]}, {"title": "C", "body": "", "ids": ["n1", "n2"]}],
+        watching=[{"title": "D", "body": "", "ids": ["n2"]}],
+    )
+    b = claude.parse_reply(reply, {"n1", "n2"})
+    assert [e.item_ids for e in b.focus] == [("n1",)]
+    assert [e.item_ids for e in b.todo] == [("n2",)]
+    assert b.watching == []
+
+
+def test_payload_carries_redaction_mask(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    text = redact("deploy with ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", home=tmp_path)
+    out = claude.payload([_item(1, text=text)], NOW)
+    assert "ghp_" not in json.dumps(out)
+    assert "[redacted]" in out[0]["text"]
+
+
+def test_parse_reply_fenced_and_braces() -> None:
+    body = _reply(focus=[{"title": "A", "body": "", "ids": ["n1"]}], todo=[], watching=[])
+    fenced = "```json\n" + body + "\n```"
+    assert claude.parse_reply(fenced, {"n1"}).focus[0].item_ids == ("n1",)
+    with pytest.raises(ValueError):
+        claude.parse_reply("Use {curly} braces, then {more} of them.", {"n1"})
+
+
+def test_timeout_is_reported_by_killed_exit() -> None:
+    with pytest.raises(ClaudeUnavailable, match=r"Claude took longer than 120 s"):
+        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (-15, _result("x"), []))
