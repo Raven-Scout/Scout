@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: December 10, 2026**
+**Last updated: December 19, 2026**
 
 This Privacy Policy explains how the **Scout** project ("Scout", "we", "us", or "the
 project" — the maintainers who publish the [Raven Scout](https://github.com/Raven-Scout)
@@ -132,7 +132,7 @@ each service you connect.
 **Trying Scout before you connect anything.** The command `scoutctl try`, which the installer runs
 on a first interactive install, needs no connectors. It reads files already on your machine: your
 Claude Code session history, the commit history and TODO lines of your git repositories, and your
-Markdown notes. Unless you pass `--local-only`, it then sends short snippets of what it found to Claude
+Markdown notes, and it writes a starter `~/Scout` folder on this machine. Unless you pass `--local-only`, it then sends short snippets of what it found to Claude
 for a first briefing, with keys, tokens, email addresses and your home folder path removed first. It does so
 through your own Claude Code login, as scheduled runs do, so the same Anthropic terms apply and nothing
 reaches us. With `--local-only` nothing leaves your machine, and `--dry-run` prints the exact text that

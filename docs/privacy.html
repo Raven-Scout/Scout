@@ -40,7 +40,7 @@
 
 <main id="main"><div class="wrap"><article class="doc">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: December 10, 2026</p>
+  <p class="updated">Last updated: December 19, 2026</p>
 
   <p>This Privacy Policy explains how the <b>Scout</b> project (&ldquo;Scout&rdquo;, &ldquo;we&rdquo;,
   &ldquo;us&rdquo;, or &ldquo;the project&rdquo; &mdash; the maintainers who publish the
@@ -150,8 +150,8 @@
   service you connect.</p>
   <p><b>Trying Scout before you connect anything.</b> The command <code>scoutctl try</code>, which the installer runs
   on a first interactive install, needs no connectors. It reads files already on your machine: your Claude Code
-  session history, the commit history and TODO lines of your git repositories, and your Markdown notes. Unless you
-  pass <code>--local-only</code>, it then sends short snippets of what it found to Claude for a first briefing, with
+  session history, the commit history and TODO lines of your git repositories, and your Markdown notes, and it writes a
+  starter <code>~/Scout</code> folder on this machine. Unless you pass <code>--local-only</code>, it then sends short snippets of what it found to Claude for a first briefing, with
   keys, tokens, email addresses and your home folder path removed first. It does so through your own Claude Code
   login, as scheduled runs do, so the same Anthropic terms apply and nothing reaches us. With
   <code>--local-only</code> nothing leaves your machine, and <code>--dry-run</code> prints the exact text that would

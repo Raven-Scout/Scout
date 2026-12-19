@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -252,35 +253,56 @@ def test_the_default_manifest_url_is_the_latest_release_asset():
     assert "SCOUT_NO_RELEASE_CHECK" in text.split("set -euo pipefail")[0], "the opt-out isn't in the header"
 
 
-def _install_on_terminal(tmp_path, *args: str, tty: bool = True, home_scout: bool = False, **extra: str):
-    """Run install.sh with stdin on a real pseudo-terminal (``tty``) or on /dev/null; returns the call log lines."""
+def _install_curl_pipe(
+    tmp_path, *args: str, stdout_tty: bool = True, probe_ok: bool = True, home_scout: bool = False, **extra: str
+):
+    """Run install.sh the way ``curl | bash`` at a terminal does: stdin is a pipe, stdout is a pseudo-terminal
+    (or a pipe, ``stdout_tty=False``), and ``SCOUT_TTY_DEVICE`` points at that terminal (or at nothing, ``probe_ok=False``).
+    Returns the stubs' call log and the installer's stdout."""
     env, log = _world(tmp_path)
+    master, slave = pty.openpty()
+    env["SCOUT_TTY_DEVICE"] = os.ttyname(slave) if probe_ok else str(tmp_path / "no-such-terminal")
     env.update(extra)
     if home_scout:
         (Path(env["HOME"]) / "Scout").mkdir()
-    argv = ["bash", str(INSTALL_SH), *args]
-    if tty:
-        master, slave = pty.openpty()
-        try:
-            done = subprocess.run(
-                argv, env=env, stdin=slave, capture_output=True, text=True, timeout=120
-            )
-        finally:
-            os.close(master)
-            os.close(slave)
-    else:
+    seen: list[bytes] = []
+
+    def drain() -> None:
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:  # the slave side closed
+                return
+            if not chunk:
+                return
+            seen.append(chunk)
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    try:
         done = subprocess.run(
-            argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120
+            ["bash", str(INSTALL_SH), *args],
+            env=env,
+            input="",
+            stdout=slave if stdout_tty else subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
         )
+    finally:
+        os.close(slave)
+        reader.join(5)
+        os.close(master)
     assert done.returncode == 0, done.stderr
-    return log.read_text().splitlines(), done
+    out = b"".join(seen).decode(errors="replace").replace("\r\n", "\n") if stdout_tty else done.stdout
+    return log.read_text().splitlines(), out
 
 
 def test_installer_runs_try_before_setup_when_interactive(tmp_path):
-    calls, done = _install_on_terminal(tmp_path)
+    calls, out = _install_curl_pipe(tmp_path)
     assert calls == ["try", "setup", "--managed-by", "install.sh"]
     # A blank line separates the briefing from setup's first question.
-    assert "\n\n" in done.stdout.split("Scout plugin + engine installed.")[1]
+    assert "\n\n" in out.split("Scout plugin + engine installed.")[1]
 
 
 @pytest.mark.parametrize(
@@ -289,19 +311,26 @@ def test_installer_runs_try_before_setup_when_interactive(tmp_path):
         ({"SCOUT_SKIP_TRY": "1"}, ()),
         ({}, ("--yes",)),
         ({"home_scout": True}, ()),
-        ({"tty": False}, ()),
+        ({"stdout_tty": False}, ()),
+        ({"probe_ok": False}, ()),
     ],
-    ids=["env-skip", "yes", "vault-exists", "no-terminal"],
+    ids=["env-skip", "yes", "vault-exists", "stdout-is-a-pipe", "no-terminal-to-open"],
 )
-def test_installer_skips_try_with_env_or_yes(tmp_path, kwargs, args):
-    calls, _ = _install_on_terminal(tmp_path, *args, **kwargs)
-    assert "try" not in calls
+def test_installer_skips_try_when_it_should(tmp_path, kwargs, args):
+    calls, _ = _install_curl_pipe(tmp_path, *args, **kwargs)
     assert calls[0] == "setup"
+    assert "try" not in calls
 
 
 def test_a_failing_try_never_stops_setup(tmp_path):
-    calls, _ = _install_on_terminal(tmp_path, STUB_TRY_EXIT="3")
+    calls, _ = _install_curl_pipe(tmp_path, STUB_TRY_EXIT="3")
     assert calls == ["try", "setup", "--managed-by", "install.sh"]
+
+
+def test_install_sh_still_reads_the_variables_the_registry_says_it_reads():
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    for name in ("SCOUT_SKIP_TRY", "SCOUT_TTY_DEVICE"):
+        assert f"${{{name}:-" in text, f"install.sh no longer reads {name}; fix env_registry.py too"
 
 
 def test_privacy_pages_document_both_opt_outs():

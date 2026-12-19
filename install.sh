@@ -7,7 +7,8 @@
 # Flags: --check  (verify preconditions only; make no changes)
 # Anything else goes to `scoutctl setup`, e.g. headless:
 #   curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
-# Environment: SCOUT_SKIP_TRY=1 skips the first look (`scoutctl try`) the installer runs before setup.
+# Environment: SCOUT_SKIP_TRY=1 skips the first look (`scoutctl try`) the installer runs before setup,
+# when it has a terminal to show it on and no ~/Scout yet.
 # SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
 # downloads one public file from GitHub Releases. Set it on bash, not curl:
 #   curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
@@ -256,12 +257,15 @@ fi
 echo
 
 # --- first look ---
-# A first run at a terminal, with no vault yet, shows what Scout finds on this machine before it
-# asks any questions. `scoutctl try` needs no connectors; it never stops the install. SCOUT_SKIP_TRY=1
-# skips it, and so does --yes (a headless install has nobody to look at it).
+# A first run with a person at the keyboard and no vault yet shows what Scout finds on this machine
+# before it asks any questions. `scoutctl try` needs no connectors and never stops the install.
+# "A person is there" is judged as setup judges it: under `curl | bash` stdin is the pipe, so test that
+# stdout is a terminal and that the controlling terminal (SCOUT_TTY_DEVICE, default /dev/tty; a test seam)
+# can really be opened. SCOUT_SKIP_TRY=1 skips it, and so does --yes (a headless install).
 run_try=1
 [ -z "${SCOUT_SKIP_TRY:-}" ] || run_try=0
-[ -t 0 ] || run_try=0
+[ -t 1 ] || run_try=0
+{ : <"${SCOUT_TTY_DEVICE:-/dev/tty}"; } 2>/dev/null || run_try=0
 [ ! -e "$HOME/Scout" ] || run_try=0
 for arg in "$@"; do
   [ "$arg" != "--yes" ] || run_try=0

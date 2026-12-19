@@ -938,14 +938,45 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/agent_runtimes/exec.py",),
     ),
     _v(
+        "SCOUT_KNOWN_MARKETPLACES",
+        "The `known_marketplaces.json` file `install.sh` checks for a marketplace pointing at another repo.",
+        default="`known_marketplaces.json` under `$CLAUDE_CONFIG_DIR/plugins` (`~/.claude/plugins`)",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_NO_RELEASE_CHECK",
+        "Any non-empty value skips the installer's check of the latest release (`DO_NOT_TRACK=1` does too).",
+        default="unset (the installer checks)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_RELEASE_MANIFEST_URL",
+        "The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub.",
+        default="the latest GitHub release's `scout-release.json`",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
         "SCOUT_SKIP_TRY",
         (
             "Any non-empty value stops `install.sh` running `scoutctl try` before `scoutctl setup`. Read by the "
-            "installer (`install.sh` at the repo root), not by the engine."
+            "installer, not by the engine."
         ),
         default="unset (the installer runs `try` on a first interactive install)",
         set_by=("user",),
-        where=("engine/scout/first_run/run.py",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_TTY_DEVICE",
+        (
+            "The terminal device `install.sh` tries to open before it runs `scoutctl try`; a test points it at a "
+            "pseudo-terminal, or at a missing path to see the skip."
+        ),
+        default="`/dev/tty`",
+        set_by=("test",),
+        where=("install.sh",),
     ),
     _v(
         "SCOUT_SKIP_REASON",
