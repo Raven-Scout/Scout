@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -80,6 +81,22 @@ def test_install_keeps_try_seeds_and_drops_marker(tmp_path: Path) -> None:
     for rel, data in before.items():
         assert after[rel] == data, f"{rel} was overwritten by install"
     assert detect(vault).action is AutoAction.UPGRADE
+    tracked = subprocess.run(["git", "ls-files"], cwd=vault, capture_output=True, text=True, check=True).stdout
+    assert ".scout-try.json" not in tracked.split("\n")
+
+
+def test_interrupted_install_of_a_try_folder_resumes_and_drops_the_marker(tmp_path: Path) -> None:
+    vault = tmp_path / "Scout"
+    _try_write(vault)
+    (vault / ".scout-state").mkdir()
+    (vault / ".scout-state" / "install-incomplete").write_text("")
+    before = _snapshot(vault)
+    assert detect(vault).action is AutoAction.INSTALL  # resuming an interrupted install
+    install(_cfg(vault))
+    assert not (vault / bootstrap.TRY_MARKER).exists()
+    assert not (vault / ".scout-state" / "install-incomplete").exists()
+    after = _snapshot(vault)
+    assert all(after[rel] == data for rel, data in before.items())
 
 
 def test_marker_constants_match() -> None:
