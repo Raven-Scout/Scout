@@ -25,6 +25,7 @@ print the stand-in note there. Synthetic vault and stand-in files only; these te
 
 from __future__ import annotations
 
+import gc
 import shutil
 import subprocess
 import time
@@ -295,24 +296,37 @@ def test_case_pattern_lists_are_found(
 
 
 def _case_roles_seconds(shape: str) -> float:
+    """The fastest of five runs, with the garbage collector off: a collection lands on whichever run allocates past
+    its threshold and costs what the whole test process holds, not this input, and a shared runner's slow moments
+    are noise too. The minimum is the run nothing got in the way of."""
     segments = live_run._segments_with_ops(shape)
     best = float("inf")
-    for _ in range(3):
-        started = time.perf_counter()
-        live_run._case_roles(segments)
-        best = min(best, time.perf_counter() - started)
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            started = time.perf_counter()
+            live_run._case_roles(segments)
+            best = min(best, time.perf_counter() - started)
+    finally:
+        if enabled:
+            gc.enable()
     return best
 
 
 def test_finding_the_pattern_lists_is_linear() -> None:
-    """One pass, nested cases on a stack: four times the patterns or the nesting takes about four times as long, not
-    sixteen. The bound is the growth, not a clock: a shared CI runner is several times slower than a laptop."""
-    for shape in (
-        lambda n: "case x in " + "(esac) :;; " * n + "x) sh;; esac",
-        lambda n: "case x in x) " * (n // 20) + "sh" + ";; esac" * (n // 20),
+    """One pass, nested cases on a stack: ten times the patterns or the nesting takes about ten times as long, not a
+    hundred. The bound is the growth, not a clock (a shared CI runner is several times slower than a laptop), and it
+    sits between the two: 30 times leaves a linear pass three times its growth for noise, and a quadratic one (measured
+    130-140 times) still lands well over it. Each shape's small size takes a few milliseconds on a laptop, so the 10 ms
+    slack, there for a runner's timer and scheduler, is no bigger than what a quadratic pass would add."""
+    for shape, small_n in (
+        (lambda n: "case x in " + "(esac) :;; " * n + "x) sh;; esac", 4000),
+        (lambda n: "case x in x) " * n + "sh" + ";; esac" * n, 2000),
     ):
-        small, large = _case_roles_seconds(shape(10000)), _case_roles_seconds(shape(40000))
-        assert large < 8 * small + 0.05, (small, large)
+        small, large = _case_roles_seconds(shape(small_n)), _case_roles_seconds(shape(10 * small_n))
+        assert large < 30 * small + 0.01, (small, large)
         assert large < 5  # a backstop only
 
 
