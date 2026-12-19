@@ -450,14 +450,15 @@ class KnowledgeGraph:
             pending.append((name, raw_relationships))
 
         self._build_indexes()
-        hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
+        hidden: set[str] = set(unaccepted_keys(labeller.vault, self.reader, labeller.policy))
+        if self.exclude_local_only:
+            hidden |= _local_only_keys(labeller.vault, labeller.policy)
         for name, raw_relationships in pending:
             for rel in raw_relationships or []:
                 target = self._resolve_target(rel.get("target", ""))
                 rel_type = rel.get("type", "")
                 if target not in self.entities and (
                     not self._keeps_dangling
-                    or self.exclude_local_only
                     or names_one(target, hidden)
                     or names_one(self._resolve_wikilink(rel.get("target", "")), hidden)
                 ):
@@ -1010,3 +1011,25 @@ class KnowledgeGraph:
                 seen.add(nxt)
                 queue.append((nxt, new_path))
         return None
+
+
+def _local_only_keys(vault: Path, policy: Policy) -> frozenset[str]:
+    """Every link spelling that names a ``local_only`` markdown note under *vault* (safe on unreadable files)."""
+    from scout.kb.file_walk import Scope, walk
+    from scout.kb.privacy import path_is_local_only
+    from scout.kb.wikilinks import frontmatter_head_info, path_keys_for_md
+
+    root = vault.resolve()
+    keys: set[str] = set()
+    for rel, _st in walk(root, Scope(policy)):
+        if not rel.lower().endswith(".md") or not path_is_local_only(rel, policy):
+            continue
+        try:
+            text = (root / rel).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            keys |= path_keys_for_md(rel, [])
+            continue
+        props, names = frontmatter_head_info(text)
+        heading = [props["title"]] if "title" in props else []
+        keys |= path_keys_for_md(rel, [*names, *heading])
+    return frozenset(keys)

@@ -123,6 +123,7 @@ def build_property_graph(
     schema: str | None = None,
     include_body: bool = False,
     body_scope: str = "knowledge-base/",
+    env: Mapping[str, str] | None = None,
 ) -> PropertyGraph:
     """Compile ``vault`` as seen by ``reader`` into a :class:`PropertyGraph`."""
     from scout.kb.read import all_labels, load_graph
@@ -142,10 +143,13 @@ def build_property_graph(
         }
         return PropertyGraph(meta=empty_meta, nodes={}, edges=[], labels=[], entity_keys={})
 
+    from scout.kb.reader import is_non_anthropic
+
     root = vault.resolve()
-    ont_graph = graph if graph is not None else load_graph(root, reader, kb_root, schema)
+    exclude_lo = is_non_anthropic(env)
+    ont_graph = graph if graph is not None else load_graph(root, reader, kb_root, schema, env=env)
     policy = load_policy(root)
-    file_labels: dict[str, Label] = all_labels(root, policy)
+    file_labels: dict[str, Label] = all_labels(root, policy, persist=not exclude_lo)
 
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
@@ -158,12 +162,14 @@ def build_property_graph(
     stem_candidates: dict[str, set[str]] = defaultdict(set)
 
     for rel, lbl in sorted(file_labels.items()):
-        is_vis = visible_to(lbl, reader, policy)
+        is_vis = visible_to(lbl, reader, policy, exclude_local_only=exclude_lo)
         full_path = root / rel
         if rel.endswith(".md"):
             try:
                 raw_bytes = full_path.read_bytes()
             except OSError:
+                if not is_vis:
+                    hidden_keys.update(path_keys_for_md(rel, []))
                 continue
             if b"\x00" in raw_bytes:
                 continue

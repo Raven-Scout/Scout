@@ -352,3 +352,241 @@ def test_git_show_of_local_only_note_is_denied_to_non_anthropic_runs(vault_with_
     assert _gate(v, "Bash", {"command": "git show HEAD:trading/positions.md"}, env=agy_env) is not None
     assert _gate(v, "Bash", {"command": "git diff HEAD -- trading/positions.md"}, env=agy_env) is not None
     assert _gate(v, "Bash", {"command": "git show HEAD:scripts/tool.py"}, env=agy_env) is None
+
+
+# -- Review #98 regressions (items 1-7) -----------------------------------------------------------------------
+
+
+def _init_git(v: Path) -> dict[str, str]:
+    git_env = {
+        "GIT_AUTHOR_NAME": "A",
+        "GIT_AUTHOR_EMAIL": "a@b",
+        "GIT_COMMITTER_NAME": "A",
+        "GIT_COMMITTER_EMAIL": "a@b",
+    }
+    subprocess.run(["git", "-C", str(v), "init", "-q"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(v), "add", "."], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(v), "commit", "-qm", "seed"], env=git_env, check=True)
+    return git_env
+
+
+def test_whole_repo_unresolved_and_pickaxe_git_reads_denied_non_anthropic(vault_with_local_only: Path) -> None:
+    """Review #98 blocker 1: git reads .git objects directly, bypassing per-file sandbox denies."""
+    v = vault_with_local_only
+    git_env = _init_git(v)
+    (v / "scripts" / "tool.py").write_text("print('updated')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(v), "add", "scripts/tool.py"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(v), "commit", "-qm", "update tool"], env=git_env, check=True)
+
+    agy_env = {"SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_MODE": "research", "SCOUT_READER": "autonomous"}
+    for cmd in (
+        "git log -p -n 2",
+        "git diff HEAD~1 HEAD",
+        "git stash show -p",
+        "git log -S secret -p -n 2",
+        "git log -S secret -p -- knowledge-base/trading/alpha.md",
+        'git log -p -- "$SOME_PATH"',
+        "git log -p -- ':!scripts/tool.py'",
+    ):
+        reason = _gate(v, "Bash", {"command": cmd}, env=agy_env)
+        assert reason is not None and "local-only" in reason.lower(), (cmd, reason)
+
+    # Claude runs retain existing behavior (never rejected with the local-only reason).
+    claude_log = _gate(v, "Bash", {"command": "git log -p -n 2"}, env={})
+    assert claude_log is None or "local-only" not in claude_log.lower()
+    assert _gate(v, "Bash", {"command": "git diff HEAD~1 HEAD"}, env={"SCOUT_AGENT_RUNTIME": "claude-code"}) is None
+
+
+def test_delta_and_pre_session_data_withhold_local_only_and_subjects(
+    vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #98 blocker 2: kb delta and pre_session_data withhold local-only paths and subjects for autonomous."""
+    from scout.kb import delta as kb_delta
+    from scout.scripts import pre_session_data
+
+    v = vault_with_local_only
+    git_env = _init_git(v)
+    # Commit touching a visible file whose subject names a local-only note.
+    (v / "notes" / "open.md").write_text("# Open Note\nupdated after meeting\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(v), "add", "notes/open.md"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(v), "commit", "-qm", "noted Trading Alpha follow-up"], env=git_env, check=True)
+    # Commit touching only a local-only file.
+    (v / "knowledge-base" / "trading" / "alpha.md").write_text(
+        "---\ntype: topic\nname: Trading Alpha\n---\nupdated alpha\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "-C", str(v), "add", "knowledge-base/trading/alpha.md"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(v), "commit", "-qm", "refresh Trading Alpha"], env=git_env, check=True)
+
+    agy_env = {"SCOUT_AGENT_RUNTIME": "antigravity"}
+    commits = kb_delta.delta(v, "autonomous", "2d", with_diff=True, env=agy_env)
+    all_paths = [p for c in commits for p, _ in c.paths]
+    assert "knowledge-base/trading/alpha.md" not in all_paths
+    assert "trading/positions.md" not in all_paths
+    assert "notes/open.md" in all_paths
+    open_commit = next(c for c in commits if any(p == "notes/open.md" for p, _ in c.paths))
+    assert open_commit.subject == kb_delta.WITHHELD_SUBJECT
+
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "antigravity")
+    rows = pre_session_data.get_git_recent(v, since="2d", reader="autonomous")
+    row_paths = [p["path"] for r in rows for p in r["paths"]]
+    assert "knowledge-base/trading/alpha.md" not in row_paths
+    assert "trading/positions.md" not in row_paths
+    assert any(r["subject"] == kb_delta.WITHHELD_SUBJECT for r in rows)
+
+    # Claude run still sees full commit history and subjects.
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    claude_commits = kb_delta.delta(v, "autonomous", "2d", with_diff=False)
+    assert any(p == "knowledge-base/trading/alpha.md" for c in claude_commits for p, _ in c.paths)
+    assert any("Trading Alpha" in c.subject for c in claude_commits)
+
+
+def test_non_anthropic_run_does_not_corrupt_shared_privacy_index(
+    vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #98 blocker 3: unreadable local-only files in an agy run never corrupt privacy-index.json."""
+    import os
+    import time
+
+    v = vault_with_local_only
+    _init_git(v)
+    # Age alpha.md past _RACY_WINDOW_NS so the owner/Claude walk stores it in privacy-index.json.
+    alpha = v / "knowledge-base" / "trading" / "alpha.md"
+    old = time.time() - 10
+    os.utime(alpha, (old, old))
+    # Prime the shared cache as an owner/Claude run.
+    monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    kb_read.visible_files(v, "autonomous")
+    kb_read.load_graph(v, "autonomous")
+    idx_path = v / ".scout-cache" / kb_read.INDEX_FILENAME
+    assert idx_path.is_file()
+    before_bytes = idx_path.read_bytes()
+    before_data = json.loads(before_bytes.decode("utf-8"))
+    assert before_data["files"]["knowledge-base/trading/alpha.md"]["label"]["visibility"] == "normal"
+
+    # Simulate EPERM on the local-only file during a non-Anthropic run (stat still succeeds).
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "antigravity")
+    real_open = open
+
+    def deny_alpha(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(file).name == "alpha.md":
+            raise PermissionError(1, "Operation not permitted", str(file))
+        return real_open(file, *args, **kwargs)
+
+    real_read_head = kb_read.read_head
+
+    def deny_alpha_head(path: Path) -> tuple[str | None, bool]:
+        if path.name == "alpha.md":
+            return "", True
+        return real_read_head(path)
+
+    monkeypatch.setattr("builtins.open", deny_alpha)
+    monkeypatch.setattr(kb_read, "read_head", deny_alpha_head)
+    kb_read.visible_files(v, "autonomous")
+    kb_read.load_graph(v, "autonomous")
+    assert idx_path.read_bytes() == before_bytes
+
+    # Subsequent Claude/owner run still sees alpha.md as normal and in the graph.
+    monkeypatch.undo()
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    labels = {rel: lbl for rel, lbl in kb_read.visible_files(v, "autonomous")}
+    assert labels["knowledge-base/trading/alpha.md"].visibility == "normal"
+    assert "Trading Alpha" in kb_read.load_graph(v, "autonomous").entities
+
+
+def test_fact_check_export_jsonl_and_mcp_env_propagation(vault_with_local_only: Path) -> None:
+    """Review #98 item 4: fact_check/export_jsonl exclude local-only; agy launch_env keeps SCOUT_AGENT_RUNTIME."""
+    import datetime as dt
+
+    from scout.agent_runtimes import exec as rt_exec
+    from scout.agent_runtimes.antigravity import Antigravity
+    from scout.agent_runtimes.base import Launch
+    from scout.kb import export_jsonl, fact_check
+
+    v = vault_with_local_only
+    _init_git(v)
+    today = dt.date.today()
+    agy_env = {"SCOUT_AGENT_RUNTIME": "antigravity"}
+
+    # fact_check_targets excludes local-only notes for non-Anthropic runs.
+    targets_agy = fact_check.fact_check_targets(v, today, "autonomous", env=agy_env)
+    targets_claude = fact_check.fact_check_targets(v, today, "autonomous", env={"SCOUT_AGENT_RUNTIME": "claude-code"})
+    assert all(t.path != "knowledge-base/trading/alpha.md" for t in targets_agy)
+    assert any(t.path == "knowledge-base/topics/public.md" for t in targets_agy)
+    assert any(t.path == "knowledge-base/trading/alpha.md" for t in targets_claude)
+
+    # export_jsonl excludes local-only notes (and keeps hidden_keys populated even on OSError).
+    (v / "knowledge-base" / "topics" / "public.md").write_text(
+        "---\ntype: topic\nname: Public Topic\n---\nsee [[Trading Alpha]] and [[alpha]]\n",
+        encoding="utf-8",
+    )
+    pg_agy = export_jsonl.build_property_graph(v, "autonomous", env=agy_env)
+    assert "knowledge-base/trading/alpha.md" not in pg_agy.nodes
+    assert "knowledge-base/topics/public.md" in pg_agy.nodes
+    assert all(e["dst"] != "knowledge-base/trading/alpha.md" for e in pg_agy.edges)
+
+    # launch_env preserves SCOUT_AGENT_RUNTIME / SCOUT_MODE / SCOUT_READER / SCOUT_DATA_DIR for MCP children.
+    child_env = rt_exec.launch_env(
+        Antigravity(),
+        Launch(argv=("agy",)),
+        {
+            "PATH": "/usr/bin",
+            "SCOUT_AGENT_RUNTIME": "antigravity",
+            "SCOUT_MODE": "research",
+            "SCOUT_READER": "autonomous",
+            "SCOUT_DATA_DIR": str(v),
+            "ANTHROPIC_API_KEY": "should-not-leak",
+        },
+    )
+    assert child_env["SCOUT_AGENT_RUNTIME"] == "antigravity"
+    assert child_env["SCOUT_MODE"] == "research"
+    assert child_env["SCOUT_READER"] == "autonomous"
+    assert child_env["SCOUT_DATA_DIR"] == str(v)
+    assert "ANTHROPIC_API_KEY" not in child_env
+
+
+def test_empty_agent_runtime_fails_closed_in_post_tool_context(vault_with_local_only: Path) -> None:
+    """Review #98 item 5: empty SCOUT_AGENT_RUNTIME fails closed, while unset stays True for Claude."""
+    assert kb_read_gate._has_post_tool_context(vault_with_local_only, {}) is True
+    assert kb_read_gate._has_post_tool_context(vault_with_local_only, {"SCOUT_AGENT_RUNTIME": ""}) is False
+    assert kb_read_gate._has_post_tool_context(vault_with_local_only, {"SCOUT_AGENT_RUNTIME": "   "}) is False
+
+
+def test_claude_runs_not_blocked_by_agy_env_or_conv_checks(vault_with_local_only: Path) -> None:
+    """Review #98 item 6: SCOUT_DATA_DIR/SCOUT_AGENT_RUNTIME and _other_agy_conversation apply only to non-Anthropic."""
+    v = vault_with_local_only
+    home = v.parent / "home"
+    convs = home / ".gemini" / "antigravity-cli" / "conversations"
+    convs.mkdir(parents=True)
+    (convs / "other.pb").write_text("x", encoding="utf-8")
+
+    claude_env = {"HOME": str(home), "SCOUT_MODE": "research", "SCOUT_READER": "autonomous"}
+    agy_env = {**claude_env, "SCOUT_AGENT_RUNTIME": "antigravity"}
+
+    assert _gate(v, "Bash", {"command": "SCOUT_DATA_DIR=/tmp/x scoutctl status"}, env=claude_env) is None
+    assert _gate(v, "Bash", {"command": "SCOUT_DATA_DIR=/tmp/x scoutctl status"}, env=agy_env) is not None
+    assert kb_read_gate._other_agy_conversation(convs / "other.pb", claude_env) is False
+    assert kb_read_gate._other_agy_conversation(convs / "other.pb", agy_env) is True
+
+
+def test_ontology_drops_only_local_only_dangling_targets_for_google(
+    vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #98 item 7: keep harmless dangling links while dropping relationships targeting local-only notes."""
+    v = vault_with_local_only
+    (v / "knowledge-base" / "topics" / "public.md").write_text(
+        "---\n"
+        "type: topic\n"
+        "name: Public Topic\n"
+        "relationships:\n"
+        "  - target: Trading Alpha\n"
+        "    type: relates_to\n"
+        "  - target: Nonexistent Future Entity\n"
+        "    type: relates_to\n"
+        "---\npublic roadmap notes\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "antigravity")
+    g = kb_read.load_graph(v, "autonomous")
+    targets = {r["target"] for r in g.relationships if r["source"] == "Public Topic"}
+    assert "Trading Alpha" not in targets
+    assert "Nonexistent Future Entity" in targets

@@ -213,9 +213,11 @@ def _has_post_tool_context(vault: Path, env: Mapping[str, str]) -> bool:
     from scout.agent_runtimes import gate_probe, registry
     from scout.agent_runtimes.base import Capability
 
+    if registry.ENV_VAR not in env:
+        return True  # unset keeps existing Claude Code runs unchanged
     raw = (env.get(registry.ENV_VAR) or "").strip()
     if not raw:
-        return True  # unset keeps existing Claude Code runs unchanged
+        return False  # empty SCOUT_AGENT_RUNTIME fails closed, matching is_non_anthropic_env
     try:
         rt = registry.get(raw.lower())
     except KeyError:
@@ -326,8 +328,11 @@ def _other_agy_conversation(
     target: str | Path, env: Mapping[str, str], *, conv_id: str | None = None, covers: bool = False
 ) -> bool:
     """Whether *target* reads/lists another Antigravity conversation or brain folder (findings §7.2)."""
+    from scout.agent_runtimes.registry import is_non_anthropic_env
     from scout.kb import hook_paths
 
+    if not is_non_anthropic_env(env):
+        return False
     here = paths.resolve_path(target)
     for base, in_env_home in _agy_conv_roots(env):
         if here == base:
@@ -357,6 +362,10 @@ def _filter_reaches_agy_conv(form: str, env: Mapping[str, str], *, conv_id: str 
     """Whether a Grep/Glob filter *form* reaches another Antigravity conversation/brain sample path."""
     import fnmatch
 
+    from scout.agent_runtimes.registry import is_non_anthropic_env
+
+    if not is_non_anthropic_env(env):
+        return False
     pat = python_glob(form)
     for base, in_env_home in _agy_conv_roots(env):
         other = "__other_conv__" if not in_env_home or conv_id != "__other_conv__" else "__other_conv_2__"
@@ -1739,6 +1748,11 @@ def _decide_bash(
             return f"{GIT_FORM} (a repository whose config runs commands: {found[7:]})"
         if found == "holds:":
             return f"{GIT_FORM} (a repository holding the vault's history)"
+        if non_anthropic and policy is not None and found in ("whole", "unresolved", "kb"):
+            from scout.kb.privacy import dir_covers_local_only
+
+            if (found in ("whole", "unresolved") or read.strict) and dir_covers_local_only(".", policy, vault=vault):
+                return _LOCAL_ONLY_FORM
         if read.strict and found in ("unresolved", "whole", "kb"):
             # `log -S/-G` over the KB, or paths the gate can't bound: it picks commits by a note's text. A full reader
             # (a run's, the owner's) may read every note through `scoutctl kb read` anyway: what the search skips is
@@ -1789,7 +1803,7 @@ def _decide_bash(
 
     embedded: list[str] = []  # the commands git runs for this one (`git rebase -x 'cmd'`): judged below
     escape = (
-        expansion_escape(command)
+        expansion_escape(command, non_anthropic=non_anthropic)
         or run_escape(
             command,
             protect=protect,
@@ -1804,6 +1818,7 @@ def _decide_bash(
             run_path=env.get("PATH"),
             folder=folder,
             makes=makes,
+            non_anthropic=non_anthropic,
         )
         or even_dollar_escape(command)
     )
@@ -2480,15 +2495,18 @@ def _git_tree_reads_kb(
             continue  # a rev (`HEAD~3`, `main`), as git takes a word that names no file
         tree = git_read.tree_path(text, prefix, pathspec=True)
         bounded = included = True
+        if tree is not None and reaches_lo(tree):
+            return _LOCAL_ONLY_FORM
         if tree is not None and reaches(tree):
             if excluded and not foreign and not git_read.WILD.search(tree) and not left_in(tree, excluded):
                 continue  # every KB path below it is excluded
             return "kb"
-        if tree is not None and reaches_lo(tree):
-            return _LOCAL_ONLY_FORM
     if not included and any(_is_exclusion(w) for w in read.pathspecs):
         # Only exclusions: git reads everything else, below its folder (grep, archive) or in the whole tree.
-        if left_in(prefix if read.sub in git_read.PREFER_CWD else "", excluded):
+        base = prefix if read.sub in git_read.PREFER_CWD else ""
+        if covers_lo(base):
+            return _LOCAL_ONLY_FORM
+        if left_in(base, excluded):
             return "kb"
         bounded = True
     if foreign:

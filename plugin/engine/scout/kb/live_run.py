@@ -400,7 +400,9 @@ def _alive(pid: int) -> bool:
 
 # ----- the PreToolUse gate's check: a run's command that hides it's a run ------------
 
-RUN_VARS = ("SCOUT_MODE", "SCOUT_READER", "SCOUT_AGENT_RUNTIME", "SCOUT_DATA_DIR")
+RUN_VARS = ("SCOUT_MODE", "SCOUT_READER")
+_NON_ANTHROPIC_EXTRA_VARS = ("SCOUT_AGENT_RUNTIME", "SCOUT_DATA_DIR")
+_RUN_VARS_NA = RUN_VARS + _NON_ANTHROPIC_EXTRA_VARS
 # What `~` and `$HOME` name, which the gate expands with the run's own HOME: a command that points HOME elsewhere
 # (`HOME=… cmd`, `export HOME=…`, `env HOME=…`, `unset HOME`, `for HOME in …`, `read HOME`) writes where the gate
 # didn't look. Runs don't need it: one `HOME=$HOME` in the last 280 scheduled sessions, which keeps HOME as it is and
@@ -419,13 +421,16 @@ _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # name is v's value), and bash's `${!v:=…}`.
 # git's config variables too (GIT_CONFIG_GLOBAL, which the runner pins, and the -c equivalents), but
 # GIT_CONFIG_NOSYSTEM, which the #607 rule leaves alone.
-_PROTECTED_NAMES = (
+_PROTECTED_NAMES = r"HOME|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|GIT_CONFIG(?!_NOSYSTEM\b)[A-Z0-9_]*"
+_PROTECTED_NAMES_NA = (
     r"HOME|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|SCOUT_AGENT_RUNTIME|SCOUT_DATA_DIR"
     r"|GIT_CONFIG(?!_NOSYSTEM\b)[A-Z0-9_]*"
 )
 _PARAM_ASSIGN = re.compile(rf"\$\{{(?:({_PROTECTED_NAMES})(?:::=|:?=(?!\}}))|\([^)]*P[^)]*\).*?=|!.*?=)")
+_PARAM_ASSIGN_NA = re.compile(rf"\$\{{(?:({_PROTECTED_NAMES_NA})(?:::=|:?=(?!\}}))|\([^)]*P[^)]*\).*?=|!.*?=)")
 # A named file descriptor (`exec {HOME}>/dev/null`): the shell sets the name to the new descriptor's number.
 _NAMED_FD = re.compile(rf"\{{({_PROTECTED_NAMES})\}}\s*(?:[<>]|&>)")
+_NAMED_FD_NA = re.compile(rf"\{{({_PROTECTED_NAMES_NA})\}}\s*(?:[<>]|&>)")
 # An even run of `$` (not escaped) before a quote that holds a backslash: shells read it two ways (expansion_escape).
 _EVEN_DOLLAR_QUOTE = re.compile(r"(?<![$\\])(?:\$\$)+'[^']*\\")
 # Builtins that set or unset the variables they name, and the options whose value is the next word (not a name).
@@ -450,6 +455,7 @@ _NAMERS = {
 # Declarer options whose value is a number: zsh's `typeset -i 10 x`, `-Z 3`, `-L 5`, `-R 5`, `-E 2`, `-F 2`.
 _NUMBER_OPTIONS = "iZLREF"
 _PROTECTED_WORD = re.compile(rf"(?<![A-Za-z0-9_])(?:{_PROTECTED_NAMES})(?![A-Za-z0-9_])")
+_PROTECTED_WORD_NA = re.compile(rf"(?<![A-Za-z0-9_])(?:{_PROTECTED_NAMES_NA})(?![A-Za-z0-9_])")
 _BUILDS_A_NAME = re.compile(r"[$`?*\[{]")
 # An arithmetic assignment (`let`, `(( … ))`): a left side, then `=`, `+=`, `<<=` and the like (not `==`).
 _ARITH_ASSIGN = re.compile(r"([^\s=+\-*/%&|^<>!(),]+)\s*(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)")
@@ -4280,9 +4286,13 @@ def zsh_glued_groups(command: str) -> str:
     return "".join(out)
 
 
+def _active_run_vars() -> tuple[str, ...]:
+    return _RUN_VARS_NA if _STATE.get("non_anthropic") else RUN_VARS
+
+
 def _sets_run_var(token: str) -> bool:
     m = _ASSIGN.match(token)
-    return m is not None and m[1] in RUN_VARS
+    return m is not None and m[1] in _active_run_vars()
 
 
 def _sets_home(token: str) -> bool:
@@ -7194,7 +7204,8 @@ def _literal_value(name: str, segment: str) -> bool:
     ``REPLY``, ``MATCH``, ``PWD``, ``IFS``, ``HOME``, a protected name, ``BASH_COMMAND``, ``RANDOM``, zsh's
     ``path``: :data:`_LITERAL_MANAGED`)."""
     texts = tuple(_STATE["texts"])
-    if name in _LITERAL_IMPLICIT or name in _INPUT_NAMES or _PROTECTED_WHOLE.fullmatch(name):
+    prot_whole = _PROTECTED_WHOLE_NA if _STATE.get("non_anthropic") else _PROTECTED_WHOLE
+    if name in _LITERAL_IMPLICIT or name in _INPUT_NAMES or prot_whole.fullmatch(name):
         return False
     if _LITERAL_MANAGED.fullmatch(name):
         return False
@@ -11940,20 +11951,20 @@ def _child_escape(text: str, depth: int, cwd: str, *, stdin: str | None = None) 
     return _run_escape(text, depth, stdin=stdin, folders=_child_folders(cwd))
 
 
-def expansion_escape(command: str) -> str | None:
+def expansion_escape(command: str, *, non_anthropic: bool = False) -> str | None:
     """The form of a parameter expansion in ``command`` that assigns a name that matters (HOME, XDG_CONFIG_HOME, the
     run's own variables) or one built at run time: ``${HOME:=…}``, ``${HOME::=…}``, ``${(P)v::=…}``. Read on the
     whole text, since the parser splits segments at ``(``, and a nested ``sh -c`` or ``eval`` is a substring of it."""
     from scout.kb import raw_read
 
     command = raw_read.join_continuations(command)  # `${HO\<NL>ME:=x}` is `${HOME:=x}`
-    fd = _NAMED_FD.search(command)
+    fd = (_NAMED_FD_NA if non_anthropic else _NAMED_FD).search(command)
     if fd is not None:
-        return _name_form(fd[1])
-    m = _PARAM_ASSIGN.search(command)
+        return _name_form(fd[1], non_anthropic=non_anthropic)
+    m = (_PARAM_ASSIGN_NA if non_anthropic else _PARAM_ASSIGN).search(command)
     if m is None:
         return None
-    return _name_form(m[1]) if m[1] else HOME_FORM
+    return _name_form(m[1], non_anthropic=non_anthropic) if m[1] else HOME_FORM
 
 
 def even_dollar_escape(command: str) -> str | None:
@@ -11967,9 +11978,10 @@ def even_dollar_escape(command: str) -> str | None:
     return HOME_FORM if _EVEN_DOLLAR_QUOTE.search(command) or _EVEN_DOLLAR_QUOTE.search(joined) else None
 
 
-def _name_form(name: str) -> str | None:
+def _name_form(name: str, *, non_anthropic: bool | None = None) -> str | None:
     """The form a run's change to the variable ``name`` takes, or None when it may change it."""
-    if name in RUN_VARS:
+    rv = (_RUN_VARS_NA if non_anthropic else RUN_VARS) if non_anthropic is not None else _active_run_vars()
+    if name in rv:
         return "env"
     if name == "HOME":
         return HOME_FORM
@@ -12028,8 +12040,9 @@ def _name_escape(words: list[str]) -> str | None:
     if name not in _NAMERS:
         return None
     if name in _STRICT_SETTERS:
+        prot_word = _PROTECTED_WORD_NA if _STATE.get("non_anthropic") else _PROTECTED_WORD
         for arg in args:
-            if _PROTECTED_WORD.search(arg) or (not arg.startswith("-") and _BUILDS_A_NAME.search(arg)):
+            if prot_word.search(arg) or (not arg.startswith("-") and _BUILDS_A_NAME.search(arg)):
                 return HOME_FORM
         return None
     if name == "let":
@@ -15275,10 +15288,10 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         gh_config = _env_gh_config(args, rest)
         return _merge([_words_escape(words, depth, gh_config) for words, _ in variants])
     if name == "unset":
-        return "env" if any(a in RUN_VARS for a in args) else None
+        return "env" if any(a in _active_run_vars() for a in args) else None
     if name in ("export", "declare", "typeset", "local", "readonly"):
         unexport = any(a in ("-n", "+x") or (a.startswith("+") and "x" in a) for a in args)
-        if any(_sets_run_var(a) or (unexport and a in RUN_VARS) for a in args):
+        if any(_sets_run_var(a) or (unexport and a in _active_run_vars()) for a in args):
             return "env"
         if any(_GIT_CONFIG_VAR.match(a) for a in args):
             return GIT_CONFIG_FORM
@@ -15339,6 +15352,7 @@ def run_escape(
     bash: bool = False,
     named: bool = False,
     joins_even: str | None = None,
+    non_anthropic: bool = False,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -15402,6 +15416,7 @@ def run_escape(
             unclosed=False,
             bash=bash,
             named=named,
+            non_anthropic=non_anthropic,
             differs=False,
             bash_scan=0,
             second=0,
@@ -16483,6 +16498,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
 
 # A name a program sets, spelled whole: a protected name, alone or before `=`.
 _PROTECTED_WHOLE = re.compile(rf"(?:{_PROTECTED_NAMES})")
+_PROTECTED_WHOLE_NA = re.compile(rf"(?:{_PROTECTED_NAMES_NA})")
 # What an expansion leaves of a word built at run time: a name (no `/`, `.`, space), so it may name a variable.
 _NAME_LEFT = re.compile(r"[A-Za-z0-9_]*")
 # The programs an unknown one may be, judged as each: git (its hooks, its config), and the ones that write files.
@@ -16491,10 +16507,11 @@ _GUARDED = ("git", "cp", "mv", "ln", "rm", "tee", "install", "rsync", "chmod", "
 
 # The names that matter, for a pattern an unknown program is given (`unset -m 'G*'`, `typeset -m 'H?ME'`).
 _PROTECTED_LIST = (
-    "HOME", "XDG_CONFIG_HOME", "SCOUT_MODE", "SCOUT_READER", "SCOUT_AGENT_RUNTIME", "SCOUT_DATA_DIR",
+    "HOME", "XDG_CONFIG_HOME", "SCOUT_MODE", "SCOUT_READER",
     "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS",
 )  # fmt: skip
+_PROTECTED_LIST_NA = (*_PROTECTED_LIST, *_NON_ANTHROPIC_EXTRA_VARS)
 
 
 _POSIX_CLASSES = {
@@ -16567,7 +16584,7 @@ def _named_pattern(literal_operands: list[str]) -> str | None:
         rx = _zsh_pattern(part)
         if rx is None:
             return HOME_FORM
-        for name in _PROTECTED_LIST:
+        for name in _PROTECTED_LIST_NA if _STATE.get("non_anthropic") else _PROTECTED_LIST:
             if rx.fullmatch(name):
                 return _name_form(name) or HOME_FORM
     return None
@@ -16577,10 +16594,11 @@ def _named_setting(operands: list[str]) -> str | None:
     """The form of an operand that names a variable an unknown program may set (``read HOME``, ``export HOME=x``,
     ``printf -v HOME``): a protected name spelled whole, or a name built at run time (``${:-HO}ME``, ``$n``) that
     may be one. A path (``$HOME/x``) or text with a space (``'fix HOME path'``) names none."""
+    prot_whole = _PROTECTED_WHOLE_NA if _STATE.get("non_anthropic") else _PROTECTED_WHOLE
     for word in operands:
         name = word[2:] if word.startswith("-v") and len(word) > 2 else word.split("=", 1)[0]
         name = re.split(r"[\[?]", name, maxsplit=1)[0]  # `HOME[1,-1]`, zsh's `read 'HOME?prompt'`
-        if _PROTECTED_WHOLE.fullmatch(name):
+        if prot_whole.fullmatch(name):
             return _name_form(name) or HOME_FORM
         if _STATE["defining"] or _STATE["named"]:
             continue  # `"$@"` in a definition: each call is judged with the words it is given
@@ -16589,7 +16607,7 @@ def _named_setting(operands: list[str]) -> str | None:
             if any("$" in v or "`" in v for v in values):
                 return HOME_FORM  # a name the gate can't read: it may be HOME
             for value in values:
-                if _PROTECTED_WHOLE.fullmatch(value.split("=", 1)[0]):
+                if prot_whole.fullmatch(value.split("=", 1)[0]):
                     return _name_form(value.split("=", 1)[0]) or HOME_FORM
     return None
 

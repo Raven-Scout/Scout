@@ -347,7 +347,7 @@ def all_labels(
     policy: Policy,
     globs: Sequence[str] = (),
     *,
-    persist: bool = True,
+    persist: bool | None = None,
     stats: dict[str, os.stat_result] | None = None,
 ) -> dict[str, Label]:
     """Every file a listing of ``vault`` (resolved) keeps → its label, through the privacy index.
@@ -356,15 +356,18 @@ def all_labels(
     callers filter by them. Index entries for paths this walk leaves out are kept.
     ``persist=False`` reads the index but never writes it, for a read-only pass
     that must leave the vault byte-for-byte as it found it (the upgrade's
-    privacy report: repeated upgrades must be idempotent). ``stats``, when given,
+    privacy report: repeated upgrades must be idempotent). When ``persist`` is
+    ``None``, non-Anthropic processes skip writing the index so unreadable
+    local-only files can't overwrite the owner's entries. ``stats``, when given,
     receives each listed file's lstat from the same walk (the note index keys on it).
 
     In one process, one pass per vault at a time (``scoutctl mcp serve`` answers calls
     side by side): when the index is cold, a second caller waits for the first to write
     it and then reads it warm, instead of reading every file again beside it.
     """
+    should_persist = (not is_non_anthropic()) if persist is None else persist
     with _labels_lock(vault), timing.phase("labels"):
-        return _all_labels(vault, policy, globs, persist=persist, stats=stats)
+        return _all_labels(vault, policy, globs, persist=should_persist, stats=stats)
 
 
 def _all_labels(
@@ -540,10 +543,11 @@ class IndexStore:
     anything. A different policy relabels every stored entry from its facts.
     """
 
-    def __init__(self, vault: Path, policy: Policy) -> None:
+    def __init__(self, vault: Path, policy: Policy, *, persist: bool | None = None) -> None:
         self.path = vault / ".scout-cache" / INDEX_FILENAME
         self.vault = vault
         self.policy = policy
+        self.persist = (not is_non_anthropic()) if persist is None else persist
         self.policy_hash = policy_hash(policy)
         old_policy, files = _read_index(self.path)
         self.files: dict[str, Any] = dict(files)
@@ -582,7 +586,11 @@ class IndexStore:
     def put(
         self, rel: str, key: tuple[int, ...], path: Path, facts: NoteFacts | None, frontmatter: dict[str, Any] | None
     ) -> None:
+        from scout.kb.privacy import path_is_local_only
+
         if time.time_ns() - key[0] <= _RACY_WINDOW_NS:  # key[0] is mtime_ns
+            return
+        if not self.persist and path_is_local_only(rel, self.policy):
             return
         entry = self.files.get(rel)
         if facts is None and isinstance(entry, dict) and entry.get("key") == list(key) and not under_from_agents(rel):
@@ -614,7 +622,7 @@ class IndexStore:
             self.dirty = True
 
     def flush(self) -> None:
-        if self.dirty:
+        if self.dirty and self.persist:
             _write_index(self.path, self.policy_hash, self.files)
             self.dirty = False
 
@@ -638,7 +646,7 @@ def visible_files(
     root = vault.resolve()
     policy = load_policy(root)
     exclude_lo = _exclude_local_only(env)
-    labels = all_labels(root, policy, globs)
+    labels = all_labels(root, policy, globs, persist=not exclude_lo)
     return [
         (rel, label)
         for rel, label in sorted(labels.items())
@@ -1048,7 +1056,7 @@ def load_graph(
             cached, snapshot, listing = note_index.load_graph_snapshot(root, reader, vault, str(kb), schema, policy)
             if cached is not None:
                 return cached
-        store = IndexStore(root, policy)
+        store = IndexStore(root, policy, persist=not exclude_lo)
     try:
         graph = KnowledgeGraph(
             schema, str(kb), reader=reader, vault=vault, store=store, listing=listing, exclude_local_only=exclude_lo
