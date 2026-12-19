@@ -4114,7 +4114,9 @@ def _register_connectors() -> None:
             typer.echo(f"{key}\t{c.tier.value}\t{c.display_name}")
 
     @connectors_app.command("show")
-    def cli_connectors_show(key: str) -> None:
+    def cli_connectors_show(
+        key: str = typer.Argument(..., help="Connector key; `scoutctl connectors list` shows them."),
+    ) -> None:
         """Show one connector's full record as JSON."""
         import json as _json
 
@@ -4123,7 +4125,7 @@ def _register_connectors() -> None:
 
         reg = load_registry()
         if key not in reg:
-            raise ConfigError(f"unknown connector: {key}")
+            raise ConfigError(f"unknown connector: {key} (known: {', '.join(sorted(reg.keys()))})")
         c = reg[key]
         record = {
             "key": c.key,
@@ -5833,7 +5835,9 @@ def _register_triggers() -> None:
             typer.echo(f"{t.id}\t{t.source}\t{t.match_type}\t{t.action.kind.value}\t{enabled}\tcap={t.daily_fire_cap}")
 
     @trigger_app.command("show")
-    def cli_trigger_show(trigger_id: str) -> None:
+    def cli_trigger_show(
+        trigger_id: str = typer.Argument(..., help="Trigger id; `scoutctl trigger list` shows them."),
+    ) -> None:
         """Show one trigger's full record (incl. dedup/fire state) as JSON."""
         import json as _json
 
@@ -5844,7 +5848,8 @@ def _register_triggers() -> None:
         _path, triggers = _load_vault_triggers()
         found = next((t for t in (triggers or []) if t.id == trigger_id), None)
         if found is None:
-            typer.echo(f"unknown trigger: {trigger_id}", err=True)
+            known = ", ".join(t.id for t in (triggers or [])) or "none"
+            typer.echo(f"unknown trigger: {trigger_id} (known: {known})", err=True)
             raise typer.Exit(code=1)
         record = _trigger_record(found)
         record["fire_state"] = DedupStore(dedup_path(_paths.data_dir())).state(trigger_id)
