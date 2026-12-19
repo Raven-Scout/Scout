@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from scout.action_items import retitle
+from scout.first_run import claude
+from scout.first_run.claude import Briefing, ClaudeUnavailable
+from scout.first_run.model import Item
+
+NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+
+def _item(n: int, days: float = 1.0, project: str = "example-org/app", kind: str = "todo", text: str = "") -> Item:
+    return Item(
+        project=project,
+        kind=kind,  # type: ignore[arg-type]
+        text=text or f"task number {n}",
+        ref=f"ref-{n}",
+        at=NOW - timedelta(days=days),
+        path=f"/x/{n}",
+        id=f"n{n}",
+    )
+
+
+def _reply(**kw: object) -> str:
+    return json.dumps(kw)
+
+
+def test_payload_is_redacted_and_capped() -> None:
+    items = [_item(i, text="x" * 500) for i in range(100)]
+    items[0] = _item(0, text="[REDACTED] token")
+    out = claude.payload(items, NOW)
+    assert len(out) == 80
+    assert all(len(p["text"]) <= 200 for p in out)
+    assert set(out[0]) == {"id", "project", "kind", "text", "age"}
+    assert "ghp_" not in json.dumps(out)
+    assert claude.payload([_item(1, days=3)], NOW)[0]["age"] == "3d"
+    assert claude.payload([_item(1, days=0.1)], NOW)[0]["age"] == "2h"
+
+
+def test_parse_reply_validates() -> None:
+    known = {f"n{i}" for i in range(1, 12)}
+    focus = [{"title": f"Do {i}", "body": "b", "ids": [f"n{i}"]} for i in range(1, 8)]
+    text = (
+        "Here you go:\n"
+        + _reply(
+            focus=focus + [{"title": "Ghost", "body": "b", "ids": ["zz9"]}],
+            todo=[{"title": "Mixed", "body": "b", "ids": ["zz9", "n1"]}],
+            watching=[],
+            summaries={"example-org/app": "Two sentences.", "other/unknown": "dropped"},
+        )
+        + "\nThanks!"
+    )
+    b = claude.parse_reply(text, known, projects={"example-org/app"})
+    assert len(b.focus) == 5
+    assert all(e.item_ids and set(e.item_ids) <= known for e in b.focus)
+    assert b.todo[0].item_ids == ("n1",)
+    assert b.summaries == {"example-org/app": "Two sentences."}
+    assert b.by == "claude"
+    with pytest.raises(ValueError):
+        claude.parse_reply("I could not help with that.", known)
+
+
+def test_parse_reply_clamps_text() -> None:
+    long = {"title": "t" * 200, "body": "b" * 500, "ids": ["n1"]}
+    b = claude.parse_reply(_reply(focus=[long], todo=[], watching=[]), {"n1"})
+    assert len(b.focus[0].title) <= 80 and len(b.focus[0].body) <= 200
+
+
+def test_parse_reply_recency_gate() -> None:
+    known = {"n1", "n2"}
+    reply = _reply(
+        focus=[{"title": "Old", "body": "b", "ids": ["n1"]}],
+        todo=[{"title": "New", "body": "b", "ids": ["n1", "n2"]}],
+        watching=[{"title": "Old watch", "body": "b", "ids": ["n1"]}],
+    )
+    b = claude.parse_reply(reply, known, recent_ids={"n2"})
+    assert b.focus == []
+    assert b.todo[0].item_ids == ("n1", "n2")
+    assert b.watching[0].item_ids == ("n1",)  # watching is not a daily-file section
+
+
+def test_local_briefing_caps_and_recency() -> None:
+    fresh = [_item(i, days=0.5) for i in range(1, 30)]
+    old = [_item(100 + i, days=20, kind="session_open") for i in range(10)]
+    b = claude.local_briefing(fresh + old, NOW)
+    assert b.by == "local"
+    assert len(b.focus) <= 5 and len(b.todo) <= 10 and len(b.watching) <= 3
+    old_ids = {i.id for i in old}
+    assert not [e for e in b.focus + b.todo if set(e.item_ids) & old_ids]
+    assert b.focus and all(len(e.title) <= 80 and len(e.body) <= 200 for e in b.focus)
+    assert set(b.summaries) <= {i.project for i in fresh + old}
+
+
+def test_local_briefing_empty() -> None:
+    b = claude.local_briefing([], NOW)
+    assert (b.focus, b.todo, b.watching, b.summaries) == ([], [], [], {})
+
+
+def _result(text: str, **kw: object) -> list[dict[str, object]]:
+    return [
+        {"type": "system", "subtype": "init", "apiKeySource": "none"},
+        {"type": "result", "result": text, **kw},
+    ]
+
+
+def _raise(exc: BaseException):  # type: ignore[no-untyped-def]
+    def runner(*a, **k):  # type: ignore[no-untyped-def]
+        raise exc
+
+    return runner
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        _raise(FileNotFoundError("claude")),
+        _raise(retitle.PaidKeyRefused("would bill")),
+        _raise(TimeoutError()),
+        lambda *a, **k: (1, _result("x"), ["boom"]),
+        lambda *a, **k: (0, _result("oops", is_error=True), []),
+        lambda *a, **k: (0, _result("just prose, no json"), []),
+        lambda *a, **k: (0, [{"type": "system", "subtype": "init", "apiKeySource": "none"}], []),
+        lambda *a, **k: (0, [], []),
+    ],
+)
+def test_claude_failures_fall_back(runner) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(ClaudeUnavailable) as e:
+        claude.ask([_item(1)], NOW, runner=runner)
+    assert str(e.value).strip()
+
+
+def test_ask_uses_login_only_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    seen: dict[str, object] = {}
+
+    def spy(argv, text, *, env, cwd, timeout_s):  # type: ignore[no-untyped-def]
+        seen.update(argv=argv, text=text, env=env, cwd=cwd, timeout_s=timeout_s)
+        reply = _reply(focus=[{"title": "Ship it", "body": "b", "ids": ["n1"]}], todo=[], watching=[])
+        return 0, _result(reply), []
+
+    b = claude.ask([_item(1)], NOW, runner=spy)
+    argv = seen["argv"]
+    assert isinstance(argv, list)
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.50"
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    assert argv[argv.index("--tools") + 1] == ""
+    assert "ANTHROPIC_API_KEY" not in seen["env"]  # type: ignore[operator]
+    assert seen["timeout_s"] == 120
+    assert '"n1"' in str(seen["text"]) and claude.PROMPT in str(seen["text"])
+    assert isinstance(b, Briefing) and b.by == "claude" and b.focus[0].item_ids == ("n1",)
+
+
+def test_retitle_defaults_unchanged() -> None:
+    assert retitle.model_argv("sonnet")[-1] == retitle.MAX_BUDGET_USD
+    assert retitle.model_argv("sonnet", max_budget_usd="0.50")[-1] == "0.50"

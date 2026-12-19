@@ -1,0 +1,228 @@
+"""The briefing step of ``scoutctl try``: Claude on the user's own login, or a purely local fallback.
+
+The items arrive already redacted and clipped (see :mod:`scout.first_run.model`), so nothing here re-reads a
+file. Claude's reply is untrusted: it may cite only the item ids it was given, and every source and ref is
+attached later by the engine from the :class:`Item`, never from Claude's words.
+
+The call itself reuses the retitle pass's one-shot machinery (:mod:`scout.action_items.retitle`): API keys,
+base URLs and provider switches are removed from the environment, no settings, hooks, tools or MCP servers
+are loaded, and the call stops before any request unless ``claude`` runs on its own login.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
+
+from scout.action_items import retitle
+from scout.first_run import rank
+from scout.first_run.model import Item
+
+MODEL = "sonnet"
+MAX_BUDGET_USD = "0.50"
+TIMEOUT_S = 120
+PAYLOAD_LIMIT = 80
+TEXT_MAX = 200
+TITLE_MAX = 80
+BODY_MAX = 200
+SUMMARY_MAX = 300
+FOCUS_MAX, TODO_MAX, WATCHING_MAX = 5, 10, 3
+RECENT_DAYS = 7
+
+PROMPT = """You are writing a first briefing for one person from the items below.
+Each item is something found on their own machine: a coding session, a git branch, a to-do or a note line.
+
+Return only a JSON object of this shape, nothing else:
+{"focus": [{"title": "...", "body": "...", "ids": ["s1"]}],
+ "todo": [{"title": "...", "body": "...", "ids": ["g2"]}],
+ "watching": [{"title": "...", "body": "...", "ids": ["n3"]}],
+ "summaries": {"<project>": "one or two sentences"}}
+
+Rules:
+- "focus" is at most 5 entries for today, "todo" at most 10 for soon, "watching" at most 3 with no action yet.
+- Cite items only by the ids given. Every entry needs at least one id.
+- Never invent facts beyond the items.
+- Titles are plain imperative phrases of at most 80 characters; bodies are one sentence of at most 200.
+- "summaries" has at most two sentences per project, and only for projects that appear in the items.
+
+Items:
+"""
+
+
+class ClaudeUnavailable(Exception):
+    """Claude can't be used on the user's login right now; the message is a short human reason."""
+
+
+@dataclass(frozen=True)
+class Entry:
+    title: str
+    body: str
+    item_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Briefing:
+    focus: list[Entry]
+    todo: list[Entry]
+    watching: list[Entry]
+    summaries: dict[str, str]  # project -> at most two sentences
+    by: Literal["claude", "local"]
+
+
+Runner = Callable[..., tuple[int, list[dict[str, object]], list[str]]]
+
+
+def _clip(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def _age(item: Item, now: datetime) -> str:
+    hours = max(0.0, (now - item.at).total_seconds() / 3600)
+    return f"{max(1, int(hours))}h" if hours < 24 else f"{int(hours // 24)}d"
+
+
+def payload(items: list[Item], now: datetime, limit: int = PAYLOAD_LIMIT) -> list[dict[str, str]]:
+    """The best ``limit`` items as the model sees them: id, project, kind, text (clipped), age."""
+    return [
+        {"id": i.id, "project": i.project, "kind": i.kind, "text": _clip(i.text, TEXT_MAX), "age": _age(i, now)}
+        for i in rank.ranked(items, now)[:limit]
+    ]
+
+
+def _json_object(text: str) -> dict[str, object]:
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the reply")
+    raw = json.loads(text[start : end + 1])  # starts with "{": a dict, or a ValueError
+    if not isinstance(raw, dict):
+        raise ValueError("the reply is not a JSON object")
+    return raw
+
+
+def _entries(raw: object, known: set[str], cap: int, eligible: set[str] | None) -> list[Entry]:
+    """Valid entries only: unknown ids dropped, an entry left with none dropped, eligible ids required if given."""
+    out: list[Entry] = []
+    if not isinstance(raw, list):
+        return out
+    for e in raw:
+        if not isinstance(e, dict) or not isinstance(e.get("title"), str) or not e["title"].strip():
+            continue
+        ids = e.get("ids")
+        kept: list[str] = []
+        for i in ids if isinstance(ids, list) else []:
+            if isinstance(i, str) and i in known and i not in kept:
+                kept.append(i)
+        if not kept or (eligible is not None and not eligible & set(kept)):
+            continue
+        body = e.get("body")
+        out.append(
+            Entry(_clip(e["title"], TITLE_MAX), _clip(body, BODY_MAX) if isinstance(body, str) else "", tuple(kept))
+        )
+        if len(out) == cap:
+            break
+    return out
+
+
+def parse_reply(
+    text: str,
+    known_ids: set[str],
+    *,
+    projects: set[str] | None = None,
+    recent_ids: set[str] | None = None,
+) -> Briefing:
+    """Claude's reply as a checked :class:`Briefing`; ``ValueError`` if there is no usable JSON.
+
+    ``recent_ids`` (when given) gates the daily-file sections: a focus or todo entry citing only older items is
+    dropped. ``projects`` names the projects a summary may be for; with none given, no summary is kept.
+    """
+    raw = _json_object(text)
+    if not any(k in raw for k in ("focus", "todo", "watching")):
+        raise ValueError("the reply has no focus, todo or watching list")
+    summaries: dict[str, str] = {}
+    raw_sum = raw.get("summaries")
+    if isinstance(raw_sum, dict):
+        for k, v in raw_sum.items():
+            if isinstance(k, str) and isinstance(v, str) and v.strip() and k in (projects or set()):
+                summaries[k] = _clip(v, SUMMARY_MAX)
+    return Briefing(
+        focus=_entries(raw.get("focus"), known_ids, FOCUS_MAX, recent_ids),
+        todo=_entries(raw.get("todo"), known_ids, TODO_MAX, recent_ids),
+        watching=_entries(raw.get("watching"), known_ids, WATCHING_MAX, None),
+        summaries=summaries,
+        by="claude",
+    )
+
+
+def _entry_for(item: Item) -> Entry:
+    return Entry(
+        _clip(item.text, TITLE_MAX), _clip(f"{item.project}: {item.kind.replace('_', ' ')}", BODY_MAX), (item.id,)
+    )
+
+
+def local_briefing(items: list[Item], now: datetime) -> Briefing:
+    """A briefing with no model: top-ranked recent items fill focus then todo, older ones are watching."""
+    fresh = rank.recent(items, now, days=RECENT_DAYS)
+    fresh_ids = {id(i) for i in fresh}
+    top = rank.ranked(fresh, now)
+    older = rank.ranked([i for i in items if id(i) not in fresh_ids], now)
+    summaries = {}
+    for project, group in rank.top_by_project(items, now):
+        n = sum(1 for i in items if i.project == project)
+        summaries[project] = _clip(f"{n} item{'s' if n != 1 else ''} found. Latest: {group[0].text}", SUMMARY_MAX)
+    return Briefing(
+        focus=[_entry_for(i) for i in top[:FOCUS_MAX]],
+        todo=[_entry_for(i) for i in top[FOCUS_MAX : FOCUS_MAX + TODO_MAX]],
+        watching=[_entry_for(i) for i in older[:WATCHING_MAX]],
+        summaries=summaries,
+        by="local",
+    )
+
+
+def ask(
+    items: list[Item], now: datetime, *, runner: Runner | None = None, env: Mapping[str, str] | None = None
+) -> Briefing:
+    """Ask the user's ``claude`` login for a briefing; ``ClaudeUnavailable`` on any failure (the caller falls back)."""
+    run = runner or retitle._stream_claude
+    sent = payload(items, now)
+    if not sent:
+        raise ClaudeUnavailable("nothing to summarise")
+    known = {p["id"] for p in sent}
+    by_id = {i.id: i for i in items}
+    recent_ids = {i for i in known if by_id[i] in rank.recent([by_id[i]], now, days=RECENT_DAYS)}
+    try:
+        with tempfile.TemporaryDirectory(prefix="scout-try-") as cwd:  # no project CLAUDE.md
+            code, events, other = run(
+                retitle.model_argv(MODEL, max_budget_usd=MAX_BUDGET_USD),
+                PROMPT + json.dumps(sent, ensure_ascii=False, indent=1),
+                env=retitle.model_env(os.environ if env is None else env),
+                cwd=cwd,
+                timeout_s=TIMEOUT_S,
+            )
+    except FileNotFoundError as e:
+        raise ClaudeUnavailable("the claude CLI isn't installed or isn't on PATH") from e
+    except retitle.PaidKeyRefused as e:
+        raise ClaudeUnavailable("claude isn't running on your Claude login (it would bill a key)") from e
+    except subprocess.TimeoutExpired as e:
+        raise ClaudeUnavailable(f"claude took longer than {TIMEOUT_S}s") from e
+    except (OSError, RuntimeError) as e:
+        raise ClaudeUnavailable(f"couldn't run claude: {type(e).__name__}") from e
+    if not any(e.get("type") == "system" and e.get("subtype") == "init" for e in events):
+        raise ClaudeUnavailable("claude sent no init message, so its login couldn't be checked")
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if code != 0 or result is None:
+        raise ClaudeUnavailable(f"claude exited {code}: {' '.join(other)[-120:]}".strip(": "))
+    if result.get("is_error"):
+        raise ClaudeUnavailable(f"claude reported an error: {str(result.get('result'))[:120]}")
+    try:
+        return parse_reply(
+            str(result.get("result", "")), known, projects={i.project for i in items}, recent_ids=recent_ids
+        )
+    except ValueError as e:  # includes json.JSONDecodeError
+        raise ClaudeUnavailable(f"claude's reply wasn't usable ({e})") from e
