@@ -3,9 +3,11 @@
 In a sandboxed scheduled run with a broker (:data:`scout.sandbox.broker.ENV_SOCKET`), a ``kb`` verb in
 :data:`ALLOWED` is not run in the run's process: :func:`hand_over` (called by ``_kb_run`` in ``scout/cli.py``, the
 one place every kb verb passes) sends the verb and its arguments to the broker, prints the broker's reply and exits
-with its code. The broker (:func:`run_verb`), outside the sandbox, runs the same ``scoutctl kb`` command in a fresh
-process, so the run's sandbox can later deny what the verb reads (the vault's git folder, the notes) without
-taking the verb from the run.
+with its code. The broker (:func:`run_verb`) runs the same ``scoutctl kb`` command in a fresh process, inside the
+run's own tightened profile (:data:`scout.sandbox.broker.KB_PROFILE`, the exact text the run gets before the
+note-read rules are added after it). So the run's sandbox can deny what the verb reads (the vault's git folder, the
+notes) without taking the verb from the run, and the verb reads nothing else the run couldn't: a secret, the agent
+text folder, a file a note was swapped for a link to.
 
 What the broker holds fixed, whatever the request says:
 
@@ -22,7 +24,8 @@ What the broker holds fixed, whatever the request says:
 - **the code**: the command is today's ``scoutctl kb`` with today's labels, denials and audit line, which also
   records the run (``run`` in ``kb-reads.jsonl``, from :data:`ENV_RUN`).
 
-- **the process**: ``python -P -m scout kb …`` in the vault, so nothing in the vault is imported; with no
+- **the process**: ``python -P -m scout kb …`` in the vault, under the run's profile (no profile: refused), so
+  nothing in the vault is imported; with no
   ``GIT_*`` variable of the broker's, no system or global git config, no git hooks or fsmonitor
   (:func:`command_env`); killed with every child on a timeout.
 
@@ -44,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from scout.kb.read_log import ENV_RUN  # the run a broker's kb command is for: its audit line records it
+from scout.sandbox import backend
 
 MAX_REPLY_BYTES = 8 << 20  # stdout and stderr together; a reply over it is refused, never cut
 MAX_ARGS = 256
@@ -277,18 +281,41 @@ def command_env(env: Mapping[str, str], vault: Path, run_id: str | None) -> dict
     return out
 
 
+def verb_name(path: Any) -> str:
+    """``kb <verb>`` for a request's path, for the broker's messages; ``kb`` when the path isn't one."""
+    ok = isinstance(path, list) and 0 < len(path) <= 2 and all(isinstance(p, str) and p.isprintable() for p in path)
+    return " ".join(["kb", *path])[:60] if ok else "kb"
+
+
 def run_verb(
-    vault: Path, env: Mapping[str, str], req: Mapping[str, Any], run_id: str | None, *, timeout: float = TIMEOUT_S
+    vault: Path,
+    env: Mapping[str, str],
+    req: Mapping[str, Any],
+    run_id: str | None,
+    *,
+    profile: Path | None,
+    timeout: float = TIMEOUT_S,
 ) -> Result:
-    """Run the request's kb verb as ``scoutctl kb`` would, outside the sandbox (module docstring)."""
+    """Run the request's kb verb as ``scoutctl kb`` would, inside the sandbox ``profile`` (the run's own tightened
+    profile, :data:`scout.sandbox.broker.KB_PROFILE`), so it reads nothing the run couldn't but what the note-read
+    rules added after that profile deny. A missing profile, or no sandbox to run it in, refuses the call. ``None``
+    runs it bare: only for tests on a vault of fixtures, never what the broker passes."""
     path, argv, stdin = req.get("path"), req.get("argv"), req.get("stdin")
     why = _refusal(path, argv, stdin)
     if why is not None:
-        return Result(2, stderr=f"kb refused by the run broker: {why}\n".encode())
+        return Result(2, stderr=f"{verb_name(path)} refused by the run broker: {why}\n".encode())
     assert isinstance(path, list) and isinstance(argv, list)
     from scout._spawn import python_module_argv
 
     cmd = python_module_argv("scout", "kb", *path, *argv)  # -P: the vault, its cwd, is never on sys.path
+    if profile is not None:
+        try:
+            if not profile.is_file():
+                raise backend.SandboxUnavailable(f"no profile at {profile.name}")
+            cmd = backend.current().wrap_file(str(profile), cmd)
+        except backend.SandboxUnavailable as e:
+            why = f"{verb_name(path)} refused by the run broker: it can't run it in the run's sandbox ({e})\n"
+            return Result(2, stderr=why.encode())
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
@@ -377,7 +404,12 @@ def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None) -> int | No
     if data is not None and len(data) > MAX_STDIN_BYTES:
         print(f"kb {' '.join(path)}: input over the {MAX_STDIN_BYTES} bytes a broker takes", file=sys.stderr)
         return 2
-    stdin = None if data is None else data.decode("utf-8", "replace")  # as the verb decodes it: bad UTF-8 is checked
+    try:
+        stdin = None if data is None else data.decode("utf-8")
+    except UnicodeDecodeError:
+        # Refused rather than replaced: `edit --ops -` would write U+FFFD into the note.
+        print(f"kb {' '.join(path)}: its input isn't UTF-8 text", file=sys.stderr)
+        return 2
     req = {"v": broker.PROTOCOL, "verb": "kb", "path": list(path), "argv": argv, "stdin": stdin}
     try:
         reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=TIMEOUT_S + 30, cap=MAX_REPLY_BYTES)

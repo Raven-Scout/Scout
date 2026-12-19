@@ -21,7 +21,7 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,6 +29,14 @@ from scout import safe_write
 
 LOG_NAME = "kb-reads.jsonl"
 ENV_RUN = "SCOUT_KB_BROKER_RUN"  # scout.sandbox.kb_broker.ENV_RUN: the run a broker's kb call is for
+
+
+def brokered(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this ``scoutctl kb`` call is one a run's broker runs (:data:`ENV_RUN` set): its options may not name a
+    file or a vault of the caller's choosing."""
+    return bool((os.environ if env is None else env).get(ENV_RUN))
+
+
 LOG_FIELDS = (
     "ts",
     "reader",

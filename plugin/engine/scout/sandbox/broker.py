@@ -69,6 +69,10 @@ from scout.lab.model import ModelRef
 PROTOCOL = 1
 ENV_SOCKET = "SCOUT_RUN_BROKER"
 SOCKET_NAME = "b.sock"
+# The profile the broker runs each kb call under (scout.sandbox.kb_broker): the run's own tightened profile, the text
+# `broker profile` prints for the run, saved beside the socket where the run can't write. One text for both, so the
+# broker's kb calls read nothing the run itself couldn't.
+KB_PROFILE = "kb.sb"
 QUEUE_DIR = Path(".scout-state") / "broker-queue"
 FAILED_DIR = "failed"
 VERBS = ("commit", "telegram", "experiment", "experiment-status", "engine_push", "engine_clone", "kb")
@@ -1255,6 +1259,9 @@ class Broker:
     started_at: float = field(default_factory=time.time)  # a run's clone must be made after this (engine_push)
     # Held by `serve`'s worker for the clone or push it is answering: one at a time per run, never queued.
     engine_slot: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    # The run's tightened profile the kb verb runs under (KB_PROFILE in the broker's folder, set by `serve`); None
+    # refuses the verb: a kb call never runs outside the run's sandbox rules.
+    kb_profile: Path | None = None
     # Taken by `serve`'s worker for each kb call it is answering (scout.sandbox.kb_broker.SLOTS at once).
     kb_slots: threading.BoundedSemaphore = field(
         default_factory=lambda: threading.BoundedSemaphore(_kb_slot_count()), repr=False, compare=False
@@ -1291,11 +1298,15 @@ class Broker:
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
 
     def kb(self, req: Mapping[str, Any]) -> Reply:
-        """A sandboxed run's ``scoutctl kb`` call, run outside the sandbox (:mod:`scout.sandbox.kb_broker`). Never
-        queued: a read has no use after the session."""
+        """A sandboxed run's ``scoutctl kb`` call, run by the broker under the run's own profile
+        (:mod:`scout.sandbox.kb_broker`). Never queued: a read has no use after the session."""
         from scout.sandbox import kb_broker
 
-        result = kb_broker.run_verb(self.vault, self.env, req, self.run_id)
+        if self.kb_profile is None:
+            name = kb_broker.verb_name(req.get("path"))
+            why = f"{name} refused by the run broker: it has no profile to run it under\n"
+            return Reply(EXIT_REFUSED, why, kind=REFUSED)
+        result = kb_broker.run_verb(self.vault, self.env, req, self.run_id, profile=self.kb_profile)
         return Reply(result.exit, out_bytes=result.stdout, err_bytes=result.stderr)
 
     def experiment_status(self, req: Mapping[str, Any]) -> Reply:
@@ -1574,6 +1585,8 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
     _check_dir(broker_dir)
     os.environ["SCOUT_DATA_DIR"] = str(vault)  # notify_telegram's duplicate guard finds the vault by it
     broker = broker or Broker.for_vault(vault, run_id=broker_dir.name)
+    if broker.kb_profile is None:
+        broker.kb_profile = broker_dir / KB_PROFILE  # written by `broker profile`; until then kb calls are refused
     if broker.run_id and _RUN_ID.match(broker.run_id):
         register_run(broker.env, broker.run_id, pid=os.getpid(), folder=broker_dir)
     sweep_stale(broker_dir.parent, keep=broker_dir.name)
@@ -2875,7 +2888,27 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
     err = sbx.self_test(text) or python_starts(text, vault, env)
     if err is not None:
         raise BrokerError(f"the tightened profile failed its self-test: {err}")
+    save_kb_profile(broker_dir, text)
     return text
+
+
+def save_kb_profile(broker_dir: Path, text: str) -> None:
+    """Save ``text``, the run's tightened profile, as the broker's :data:`KB_PROFILE`: written to a new file and
+    renamed into place, owner-only, in the broker's own 0700 folder, which the run's profile denies it writing. A
+    profile there already is replaced (a retry of ``broker profile``). :class:`BrokerError` if it can't be saved: the
+    run then keeps the 1c profile, as for any other broker failure."""
+    tmp = broker_dir / f".{KB_PROFILE}.{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, text.encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, broker_dir / KB_PROFILE)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise BrokerError(f"the profile for the broker's kb calls couldn't be saved: {e.strerror or e}") from e
 
 
 PYTHON_START_TIMEOUT_S = 30.0
