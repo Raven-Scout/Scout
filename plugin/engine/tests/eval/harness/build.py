@@ -32,6 +32,7 @@ from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 import scout
+from scout.repo_research import HISTORY_CACHE_REL
 from scout.scripts.bootstrap import BootstrapConfig, install
 
 from .arms import ArmSpec, apply_arm
@@ -220,6 +221,8 @@ def build_vault(
     # Install makes its own repo (#433): an undated commit and a kb-lint hook. Drop it, so
     # the fixture's history is the one dated commit below, the same for every checkout arm.
     shutil.rmtree(dest / ".git", ignore_errors=True)
+    # What install's health check cached about that repository's history goes with it.
+    (dest / HISTORY_CACHE_REL).unlink(missing_ok=True)
     _git(dest, env, "init", "-q", "-b", "main")
     # No detached auto-maintenance: its .git/maintenance.lock outlives the commit and races a caller's rmtree.
     _git(dest, env, "config", "maintenance.auto", "false")

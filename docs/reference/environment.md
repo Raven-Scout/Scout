@@ -170,6 +170,7 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `DOCKER_CONFIG` | Docker's config folder: the run gates protect its `config.json`. |
 | `DO_NOT_TRACK` | Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry. |
 | `GH_CONFIG_DIR` | Where the GitHub CLI keeps its config and logins: the run gates protect it. |
+| `GIT_CONFIG_COUNT` | How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the count a host's git environment already sets, so it can add the fetch's stall limit after them. |
 | `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GIT_CONFIG_SYSTEM` | git's system config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GNUPGHOME` | GnuPG's folder of keys: the run gates protect it. |
