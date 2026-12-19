@@ -41,6 +41,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -599,9 +600,38 @@ def store_key(vault: Path) -> str:
     return vault_key(vault.resolve())
 
 
+_STATE_PARTS = (".local", "state", "scout")
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+
+
+def _store_folder() -> tuple[Path, tuple[str, ...]]:
+    """(a trusted base, the folders below it) that :func:`store_path`'s folder is reached by, each opened with no
+    link followed (``safe_write.nofollow_dir``): ``~/.local/state/scout`` from the account's home, or an absolute
+    ``$SCOUT_STATE_DIR`` as it is."""
+    from scout.kb import hook_paths
+
+    path = store_path()
+    home = hook_paths.account_home()
+    if path.parent == home.joinpath(*_STATE_PARTS):
+        return home, _STATE_PARTS
+    return path.parent, ()
+
+
+def _read_store_text() -> str:
+    base, parts = _store_folder()
+    with safe_write.nofollow_dir(base, parts) as fd:
+        if fd is None:
+            raise FileNotFoundError(store_path())
+        handle = os.open(store_path().name, _READ_FLAGS, dir_fd=fd)
+    with os.fdopen(handle, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise safe_write.UnsafeFileError(store_path(), "something that isn't a regular file", refused="read")
+        return f.read().decode("utf-8")
+
+
 def _load_store() -> dict[str, Any]:
     try:
-        data = json.loads(store_path().read_text(encoding="utf-8"))
+        data = json.loads(_read_store_text())
     except (OSError, UnicodeDecodeError, ValueError):
         return {}
     if not isinstance(data, dict) or data.get("schema") != STORE_SCHEMA or not isinstance(data.get("vaults"), dict):
@@ -622,20 +652,32 @@ def _checked(entry: Any) -> str:
 
 
 def _write_cache(vault: Path, res: ProbeResult) -> None:
+    """Record ``res`` as ``vault``'s last probe, then remove the old in-vault copy.
+
+    Read, change, replace, with no lock: two runners writing at once (two vaults' runs starting together) can drop
+    the other's entry, and a lost or stale entry only ever costs a re-probe (:func:`_fresh` trusts nothing else).
+    The replace itself is atomic, so a reader sees one whole store or the other."""
     try:
         key = store_key(vault)
-        path = store_path()
         vaults = {k: v for k, v in _load_store().get("vaults", {}).items() if k != key}
         keep = sorted(vaults, key=lambda k: _checked(vaults[k]), reverse=True)[: STORE_MAX_VAULTS - 1]
         data = {"schema": STORE_SCHEMA, "vaults": {key: res.to_json(), **{k: vaults[k] for k in keep}}}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        safe_write.atomic_write_text(path, json.dumps(data, indent=2) + "\n", mode=0o600)
+        base, parts = _store_folder()
+        with safe_write.nofollow_dir(base, parts, create=True, mode=0o700) as fd:
+            if fd is None:  # pragma: no cover - create=True makes it or raises
+                raise FileNotFoundError(base)
+            safe_write.atomic_write_bytes_at(
+                fd, store_path().name, (json.dumps(data, indent=2) + "\n").encode(), mode=0o600
+            )
     except (OSError, RuntimeError):
         return  # a cache we can't write (a run's sandbox, no account home) only costs a re-probe next time
     try:
-        (vault / LEGACY_CACHE_REL).unlink(missing_ok=True)  # the old in-vault copy, never read any more
+        # The vault's .scout-state is a folder a run can write: reached with no link followed, the old name removed.
+        with safe_write.nofollow_dir(vault, (LEGACY_CACHE_REL.parent.name,)) as fd:
+            if fd is not None:
+                os.unlink(LEGACY_CACHE_REL.name, dir_fd=fd)
     except OSError:
-        pass
+        pass  # missing, or not ours to remove: it is never read either way
 
 
 def _fresh(

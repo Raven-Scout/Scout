@@ -53,3 +53,13 @@ def write_raw(text: str) -> None:
     path = gate_probe.store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def runner_state_env(tmp_path: Path) -> dict[str, str]:
+    """The environment a test adds when it starts a runner (or any scheduled-run process) on the real engine.
+
+    A run's processes find the owner stores from the account database, never from ``$HOME`` or the test override
+    (``hook_paths.account_home``), so without this the runners' gate-probe cache lands in the developer's real
+    ``~/.local/state/scout``. ``$SCOUT_STATE_DIR`` keeps it in the test's folder (the eval harness sets it too,
+    ``tests/eval/harness/runner_env.py``)."""
+    return {"SCOUT_STATE_DIR": str(tmp_path / "owner-state")}

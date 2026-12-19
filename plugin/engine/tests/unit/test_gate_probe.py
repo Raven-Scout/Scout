@@ -321,6 +321,70 @@ def test_an_unwritable_store_costs_only_a_reprobe(tmp_path: Path) -> None:
     assert legacy.exists()  # left alone when the owner store couldn't be written
 
 
+@pytest.mark.parametrize("link", [".local", ".local/state", ".local/state/scout"])
+def test_a_link_on_the_way_to_the_store_is_never_followed(tmp_path: Path, link: str) -> None:
+    """Each folder from the account's home down is opened with no link followed: nothing lands where a link points."""
+    from scout.kb import hook_paths
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    at = hook_paths.account_home() / link
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(elsewhere)
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok  # only costs a re-probe
+    assert list(elsewhere.rglob("*")) == []
+    assert gate_probe.read_cache(vault) is None
+
+
+def test_missing_state_folders_are_made_owner_only(tmp_path: Path) -> None:
+    from scout.kb import hook_paths
+
+    state = hook_paths.account_home() / ".local" / "state" / "scout"
+    assert not state.exists()
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root)
+    for folder in (state, state.parent, state.parent.parent):
+        assert folder.stat().st_mode & 0o777 == 0o700, folder
+
+
+@pytest.mark.parametrize("kind", ["link", "fifo"])
+def test_a_store_that_isnt_a_regular_file_is_never_read(tmp_path: Path, kind: str) -> None:
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    claude = _stub(tmp_path, "deny")
+    gate_probe.cached_probe(vault, claude, plugin_root=root)
+    store = gate_probe.store_path()
+    good = tmp_path / "good.json"
+    store.replace(good)
+    if kind == "link":
+        store.symlink_to(good)  # a pass that would match, behind a link
+    else:
+        os.mkfifo(store)
+    assert gate_probe.read_cache(vault) is None
+
+
+def test_the_legacy_copy_is_removed_only_through_a_real_folder(tmp_path: Path) -> None:
+    """A run can replace the vault's .scout-state with a link: the old name is then left, and nothing it points at
+    is removed."""
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    (vault / ".scout-state").rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / gate_probe.LEGACY_CACHE_REL.name
+    victim.write_text("keep")
+    (vault / ".scout-state").symlink_to(elsewhere)
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok
+    assert victim.read_text() == "keep"
+    assert gate_probe.read_cache(vault) is not None
+
+
+def test_a_vault_without_a_state_folder_writes_the_store(tmp_path: Path) -> None:
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    (vault / ".scout-state").rmdir()
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok
+    assert gate_probe.read_cache(vault) is not None
+
+
 def test_a_legacy_path_that_cant_be_removed_is_left(tmp_path: Path) -> None:
     vault, root = _vault(tmp_path), _plugin_root(tmp_path)
     (vault / gate_probe.LEGACY_CACHE_REL).mkdir()
