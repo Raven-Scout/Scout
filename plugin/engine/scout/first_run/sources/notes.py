@@ -32,10 +32,11 @@ _REPO_FILES = ("TODO.md", "IDEAS.md", "ROADMAP.md", "BACKLOG.md", "NEXT.md")
 _BULLET = r"(?:[-*+]|\d+[.)])"
 _CHECKBOX = re.compile(rf"^\s*(?:>\s*)*{_BULLET}\s+\[([ xX])\]\s*(.*)$")
 _CALLOUT = re.compile(r"^\s*>\s*\[!(?:todo|task)\][-+]?\s*(.*)$", re.IGNORECASE)
-_TODO = re.compile(r"\b(?:TODO|FIXME)\b\s*:\s*(\S.*)$")
-_NEXT = re.compile(rf"^\s*(?:{_BULLET}\s+)?(?:next(?: up)?|up next)\s*:\s*(\S.*)$", re.IGNORECASE)
-_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
-_NEXT_HEADING = re.compile(r"^(?:next(?: up)?|up next|to-?do|todos?|backlog|later)\b", re.IGNORECASE)
+_LEAD = rf"^\s*(?:>\s*)*(?:{_BULLET}\s+)?"
+_TODO = re.compile(_LEAD + r"(?:TODO|FIXME)\b\s*:\s*(\S.*)$")
+_NEXT = re.compile(_LEAD + r"(?:next(?: up)?|up next|ideas?)\s*:\s*(\S.*)$", re.IGNORECASE)
+_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+_NEXT_HEADING = re.compile(r"^(?:next(?: up)?|up next|to-?do|todos?|backlog|ideas?)\b", re.IGNORECASE)
 _PLAIN_BULLET = re.compile(rf"^\s*{_BULLET}\s+(\S.*)$")
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
 
@@ -75,6 +76,19 @@ def _claude_memory(ctx: MineContext) -> list[Path]:
     return found
 
 
+def _hidden(path: Path, ctx: MineContext) -> bool:
+    """True for a path under a dot-folder (relative to home), except anything under the Claude home."""
+    for base in (ctx.claude_home, ctx.claude_home.resolve()):
+        if path == base or base in path.parents:
+            return False
+    for home in (ctx.home, ctx.home.resolve()):
+        try:
+            return any(part.startswith(".") for part in path.relative_to(home).parts)
+        except ValueError:
+            continue
+    return any(part.startswith(".") for part in path.parts)
+
+
 def _clean(name: str, ctx: MineContext) -> str:
     return clip(redact(name, home=ctx.home), 80)
 
@@ -94,7 +108,7 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     cands: list[tuple[str, Path]] = []
     for project, d in dirs:
         try:
-            if d.is_dir() and not _excluded(d, ctx.vault):
+            if d.is_dir() and not _hidden(d, ctx) and not _excluded(d, ctx.vault):
                 cands.append((project, d))
         except OSError:
             continue
@@ -107,7 +121,7 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
             final.append((project, d))
     for project, f in files:
         try:
-            if not f.is_file() or _excluded(f.parent, ctx.vault):
+            if not f.is_file() or _hidden(f, ctx) or _excluded(f.parent, ctx.vault):
                 continue
         except OSError:
             continue
@@ -128,6 +142,8 @@ def _markdown_files(root: Path, ctx: MineContext) -> Iterator[Path]:
         yield root
         return
     for current, dirnames, filenames in os.walk(root):
+        if time.monotonic() > ctx.deadline:
+            return
         here = Path(current)
         dirnames[:] = sorted(d for d in dirnames if not _pruned(here / d, ctx))
         for name in sorted(filenames):
@@ -140,6 +156,7 @@ def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
     out: list[tuple[int, Kind, str]] = []
     in_fence = False
     in_section = False
+    level = 0
     bullets = 0
     for number, line in enumerate(text.splitlines(), 1):
         if _FENCE.match(line):
@@ -149,7 +166,11 @@ def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
             continue
         heading = _HEADING.match(line)
         if heading:
-            in_section = bool(_NEXT_HEADING.match(heading.group(1)))
+            depth = len(heading.group(1))
+            if in_section and depth > level:
+                continue  # a sub-heading stays inside the section
+            in_section = bool(_NEXT_HEADING.match(heading.group(2)))
+            level = depth
             bullets = 0
             continue
         found: tuple[Kind, str] | None = None
@@ -160,7 +181,7 @@ def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
                 continue  # a finished box is not an open item, whatever else the line says
         elif m := _CALLOUT.match(line):
             found = ("note_line", m.group(1)) if m.group(1).strip() else None
-        elif m := _TODO.search(line):
+        elif m := _TODO.match(line):
             found = ("note_line", m.group(1))
         elif m := _NEXT.match(line):
             found = ("note_line", m.group(1))

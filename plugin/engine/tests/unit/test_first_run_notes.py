@@ -204,3 +204,59 @@ def test_old_window_is_fixed_60_days_not_ctx_days() -> None:
     _obsidian(vault)
     assert [i.text for i in mine_notes(_ctx(), []).items] == ["forty days old"]
     assert notes_source.NOTES_DAYS == 60
+
+
+def test_idea_lines_sections_and_ideas_md() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "a.md", "Idea: a podcast\n## Ideas\n- tiny tool\n")
+    repo = Path.home() / "code" / "widgets"
+    _write(repo / "IDEAS.md", "- [ ] an idea box\n")
+    _obsidian(vault)
+    texts = {i.text for i in mine_notes(_ctx(), [repo]).items}
+    assert texts == {"a podcast", "tiny tool", "an idea box"}
+
+
+def test_prefix_rules_anchor_to_line_start_and_later_is_not_a_section() -> None:
+    vault = Path.home() / "v"
+    _write(
+        vault / "a.md",
+        "I said TODO: not at start\n- TODO: bullet todo\n> TODO: quoted\n## Later today\n- I met Sam\n",
+    )
+    _obsidian(vault)
+    assert [i.text for i in mine_notes(_ctx(), []).items] == ["bullet todo", "quoted"]
+
+
+def test_next_section_ends_at_equal_or_higher_heading() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "a.md", "## Next\n- one\n### This week\n- two\n## Other\n- three\n# Top\n- four\n")
+    _obsidian(vault)
+    assert sorted(i.text for i in mine_notes(_ctx(), []).items) == ["one", "two"]
+
+
+def test_deadline_passing_mid_walk_stops(monkeypatch) -> None:
+    vault = Path.home() / "v"
+    for n in range(5):
+        (vault / f"d{n}").mkdir(parents=True)
+        (vault / f"d{n}" / "x.txt").write_text("x")
+    _obsidian(vault)
+    ctx = _ctx()
+    visited: list[str] = []
+    real_walk = os.walk
+
+    def walk(root):
+        for step in real_walk(root):
+            visited.append(step[0])
+            monkeypatch.setattr(notes_source.time, "monotonic", lambda: ctx.deadline + 1)
+            yield step
+
+    monkeypatch.setattr(notes_source.os, "walk", walk)
+    mine_notes(ctx, [])
+    assert len(visited) == 1
+
+
+def test_root_under_dot_folder_skipped_but_claude_home_allowed() -> None:
+    home = Path.home()
+    _write(home / ".hidden" / "v" / "a.md", "- [ ] hidden vault\n")
+    _write(home / ".claude" / "CLAUDE.md", "TODO: claude ok\n")
+    _obsidian(home / ".hidden" / "v")
+    assert [i.text for i in mine_notes(_ctx(), []).items] == ["claude ok"]
