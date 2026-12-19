@@ -8,8 +8,8 @@ pathspec of the caller's reaches git as one, so the forms can't grow into a gene
 - :func:`cmd_status`: ``git status --porcelain`` of the named paths (or the vault), each entry labelled.
 - :func:`cmd_diff`: the working tree's diff against the index (``--cached``: the index's against HEAD) for named
   paths.
-- :func:`cmd_show`: a path's content at HEAD, byte for byte, so ``> <path>.restore && mv <path>.restore <path>``
-  restores it.
+- :func:`cmd_show`: a path's content at HEAD, byte for byte, so
+  ``> <path>.restore && mv <path>.restore <path> || rm -f <path>.restore`` restores it.
 
 **Readers.** A path's label is the most private of its labels in the work tree, the index and HEAD (as
 :mod:`scout.kb.delta` labels it). Every path a call would print is judged, not only the paths it names: ``diff``
@@ -33,22 +33,23 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
+import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scout.kb.delta import _Labeller
+from scout.kb.delta import _Labeller, agent_text_hidden, merge_labels
 from scout.kb.git_io import BlobHeads
-from scout.kb.hook_paths import AGENT_TEXT_DIR
 from scout.kb.privacy import Label, load_policy, normalize_rel, reads_any, visible_to
 from scout.kb.read import Output, UsageError, _mark
 
 MAX_DIFF_BYTES = 2 << 20  # a diff over this is refused, never cut: a cut diff applies wrongly
 MAX_SHOW_BYTES = 4 << 20  # a file over this at HEAD is refused, never cut: `> path` would truncate it
 MAX_PATHS = 200
-MAX_FOLDER_FILES = 5000  # an untracked folder with more files below it isn't listed (it can't be judged)
+MAX_FOLDER_ENTRIES = 5000  # an untracked folder with more files and folders below isn't listed (can't be judged)
 _SAFE_C = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 _SAFE_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -102,6 +103,14 @@ def _lexical(vault: Path, root: Path, p: str) -> str | None:
     return None
 
 
+def _folded(rel: str) -> str:
+    """``rel`` as the file system and the vault's aliases may take it: NFC, case-folded, ``knowledge_base`` as
+    ``knowledge-base``. Two spellings that fold the same name one file, only one of them as it is on disk."""
+    folded = unicodedata.normalize("NFC", rel).casefold()
+    head, sep, rest = folded.partition("/")
+    return ("knowledge-base" if head == "knowledge_base" else head) + sep + rest
+
+
 def _rels(vault: Path, root: Path, paths: Sequence[str]) -> list[str]:
     """Each path vault-relative, ``.`` for the vault (``UsageError`` for one outside the vault, one through a symlink,
     which git wouldn't follow and the labels would, or too many)."""
@@ -120,7 +129,9 @@ def _rels(vault: Path, root: Path, paths: Sequence[str]) -> list[str]:
         except ValueError as e:
             raise UsageError(f"not a path in the vault: {p}") from e
         if lexical != rel:
-            raise UsageError(f"not a path in the vault: {p} (it goes through a symlink, or isn't spelled as one)")
+            if lexical is not None and _folded(lexical) == _folded(rel):
+                raise UsageError(f"{p} isn't spelled as it is on disk: give it as {rel}")
+            raise UsageError(f"not a path in the vault: {p} (it goes through a symlink, which git doesn't follow)")
         out.append(rel)
     return out
 
@@ -128,11 +139,6 @@ def _rels(vault: Path, root: Path, paths: Sequence[str]) -> list[str]:
 def _spec(rel: str) -> str:
     """A pathspec that matches ``rel`` and nothing else: no glob or magic of the caller's."""
     return f":(literal){rel}" if rel not in ("", ".") else ":(literal)."
-
-
-def _agent_text(rel: str) -> bool:
-    parts = rel.casefold().split("/")
-    return tuple(parts[: len(AGENT_TEXT_DIR)]) == AGENT_TEXT_DIR
 
 
 class _Labels:
@@ -150,14 +156,11 @@ class _Labels:
         return self.labeller.policy
 
     def label(self, rel: str) -> Label:
-        now_head = self.labeller.label(rel, self.head)
         index = self.labeller._at("", rel)  # the index's copy (``:./rel``); path defaults when it has none
-        known = [now_head, index]
-        label = next((c for c in known if c.visibility == "private"), now_head)
-        return replace(label, unaccepted=any(c.unaccepted for c in known))
+        return merge_labels([self.labeller.label(rel, self.head), index])
 
     def visible(self, rel: str) -> bool:
-        if self.reader != "owner" and _agent_text(rel):
+        if agent_text_hidden(rel, self.reader):
             return False  # the run's sandbox doesn't let it read the agent text folder; nor does this
         return visible_to(self.label(rel), self.reader, self.policy)
 
@@ -243,15 +246,31 @@ def cmd_status(
 
 
 def _files_below(root: Path, folder: str) -> list[str] | None:
-    """The files below an untracked ``folder`` (vault-relative, ending in ``/``), symlinks not followed; None when it
-    holds more than :data:`MAX_FOLDER_FILES` (the entry is then hidden)."""
-    out: list[str] = []
-    for top, dirs, files in os.walk(root / folder):
-        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(top, d))]
-        rel_top = os.path.relpath(top, root).replace(os.sep, "/")
-        out += [f"{rel_top}/{f}" for f in files]
-        if len(out) > MAX_FOLDER_FILES:
+    """The files below an untracked ``folder`` (vault-relative, ending in ``/``), no symlink followed, the folder's
+    own included; None (the entry is then hidden) when the folder is a symlink or not a folder by now, when the walk
+    meets an error, or when it holds more than :data:`MAX_FOLDER_ENTRIES` files and folders."""
+    top = root / folder
+    try:
+        if not stat.S_ISDIR(os.lstat(top).st_mode):
             return None
+    except OSError:
+        return None
+    out: list[str] = []
+    entries = 0
+
+    def stop(err: OSError) -> None:
+        raise err
+
+    try:
+        for here, dirs, files in os.walk(top, onerror=stop):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+            entries += len(dirs) + len(files)
+            if entries > MAX_FOLDER_ENTRIES:
+                return None
+            rel_here = os.path.relpath(here, root).replace(os.sep, "/")
+            out += [f"{rel_here}/{f}" for f in files]
+    except OSError:
+        return None
     return out
 
 

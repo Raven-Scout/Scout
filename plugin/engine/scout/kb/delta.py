@@ -41,7 +41,7 @@ Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -192,9 +192,35 @@ class _Labeller:
     def label(self, rel: str, rev: str | None) -> Label:
         then = self._at(rev, rel)
         now = self._current(rel)
-        known = [label for label in (now, then) if label is not None]
-        label = next((c for c in known if c.visibility == "private"), known[0])
-        return replace(label, unaccepted=any(c.unaccepted for c in known))
+        return merge_labels([label for label in (now, then) if label is not None])
+
+
+def merge_labels(known: Sequence[Label]) -> Label:
+    """One label from several copies' (now, HEAD, the index): each flag :func:`visible_to` reads at its most
+    restrictive. Private if any copy is; local-only, shared-in, an agent's unpromoted or unaccepted text if any copy
+    is; the delegates every scoped copy names. Federation and ceiling are the private copy's, else the first's."""
+    base = next((c for c in known if c.visibility == "private"), known[0])
+    scopes = [set(c.delegate_scope) for c in known if c.delegate_scope is not None]
+    return replace(
+        base,
+        local_only=any(c.local_only for c in known),
+        shared_file=any(c.shared_file for c in known),
+        shared_source=any(c.shared_source for c in known),
+        delegate_source=any(c.delegate_source for c in known),
+        unaccepted=any(c.unaccepted for c in known),
+        delegate_scope=tuple(sorted(set.intersection(*scopes))) if scopes else None,
+        delegate_author=next((c.delegate_author for c in known if c.delegate_author), None),
+    )
+
+
+def agent_text_hidden(rel: str, reader: str) -> bool:
+    """Whether ``rel`` is in the agent text folder (:data:`~scout.kb.hook_paths.AGENT_TEXT_DIR`), which no reader but
+    the owner sees: a scheduled run's sandbox and hooks don't let it read there, and the kb verbs a broker runs for it
+    outside the sandbox (``kb delta``, ``kb git``) hold to that."""
+    from scout.kb.hook_paths import AGENT_TEXT_DIR
+
+    parts = rel.casefold().split("/")
+    return reader != "owner" and tuple(parts[: len(AGENT_TEXT_DIR)]) == AGENT_TEXT_DIR
 
 
 def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> list[tuple[str, Label]]:
@@ -301,7 +327,9 @@ def _labelled(
             paths = [
                 (p, label)
                 for p, label in touched
-                if visible_to(label, reader, labeller.policy) and (shown is None or p in shown)
+                if visible_to(label, reader, labeller.policy)
+                and not agent_text_hidden(p, reader)
+                and (shown is None or p in shown)
             ]
             if not paths:
                 continue

@@ -363,9 +363,37 @@ def test_an_untracked_folder_with_too_many_files_is_hidden(vault: Path, monkeypa
     folder.mkdir()
     for i in range(3):
         (folder / f"{i}.md").write_text("x\n", encoding="utf-8")
-    monkeypatch.setattr(git_meta, "MAX_FOLDER_FILES", 2)
+    monkeypatch.setattr(git_meta, "MAX_FOLDER_ENTRIES", 2)
     rows = git_meta.cmd_status(vault, "owner", [], untracked_all=False).data
     assert "action-items/pile/" not in [r["path"] for r in rows]
+
+
+def test_an_untracked_folder_with_too_many_folders_is_hidden(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = vault / "action-items" / "tree"
+    for name in ("a", "b", "c"):
+        (folder / name).mkdir(parents=True)
+    (folder / "a" / "x.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(git_meta, "MAX_FOLDER_ENTRIES", 3)
+    assert git_meta._files_below(vault, "action-items/tree/") is None
+    monkeypatch.setattr(git_meta, "MAX_FOLDER_ENTRIES", 10)
+    assert git_meta._files_below(vault, "action-items/tree/") == ["action-items/tree/a/x.md"]
+
+
+def test_the_walk_never_follows_a_folder_that_became_a_symlink(vault: Path, tmp_path: Path) -> None:
+    (vault / "action-items" / "swapped").symlink_to(vault / "knowledge-base" / "people")
+    assert git_meta._files_below(vault, "action-items/swapped/") is None
+    assert git_meta._files_below(vault, "action-items/gone/") is None
+
+
+def test_a_walk_error_hides_the_folder(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (vault / "action-items" / "locked" / "inner").mkdir(parents=True)
+
+    def walk(top: Any, onerror: Any = None) -> Any:
+        onerror(PermissionError(13, "Permission denied"))
+        yield from ()
+
+    monkeypatch.setattr(git_meta.os, "walk", walk)
+    assert git_meta._files_below(vault, "action-items/locked/") is None
 
 
 def test_a_scheduled_reader_never_sees_the_agent_text_folder(vault: Path) -> None:
@@ -414,3 +442,60 @@ def test_git_runs_with_no_inherited_git_variables_config_hooks_or_filters(
     assert [r["path"] for r in rows] == [PRIYA]
     assert "more" in git_meta.cmd_diff(vault, "owner", [PRIYA], cached=False).data["diff"]
     assert not marker.exists()
+
+
+def test_a_misspelled_path_is_refused_with_the_spelling_on_disk(vault: Path) -> None:
+    _append(vault, PRIYA, "\nmore\n")
+    for given in ("Knowledge-Base/people/priya.md", "knowledge_base/people/priya.md"):
+        try:
+            rel = git_meta._rels(vault, vault.resolve(), [given])
+        except UsageError as e:
+            assert f"give it as {PRIYA}" in str(e), str(e)
+        else:
+            assert rel == [PRIYA]  # a file system or alias that already gives the spelling on disk
+    nfd = "knowledge-base/people/re\u0301sume\u0301.md"
+    (vault / "knowledge-base" / "people" / "r\u00e9sum\u00e9.md").write_text("x\n", encoding="utf-8")
+    try:
+        git_meta._rels(vault, vault.resolve(), [nfd])
+    except UsageError as e:
+        assert "give it as" in str(e) or "not a path" in str(e)
+
+
+def test_delta_never_shows_the_agent_text_folder_to_a_scheduled_reader(vault: Path) -> None:
+    from scout.kb.delta import cmd_delta
+
+    rel = ".scout-inbox/agents/priya/2026-12-19-note.md"
+    (vault / rel).parent.mkdir(parents=True)
+    (vault / rel).write_text("AGENT-DELTA-TEXT\n", encoding="utf-8")
+    _commit(vault, rel)
+    run = cmd_delta(vault, "autonomous", "1w", True)
+    assert rel not in json.dumps(run.data) and "AGENT-DELTA-TEXT" not in json.dumps(run.data)
+    owner = cmd_delta(vault, "owner", "1w", True)
+    assert rel in json.dumps(owner.data)
+
+
+def test_every_flag_of_the_index_copy_counts(vault: Path) -> None:
+    """A note only the index's copy marks as holding shared-in content (normal, not private): an elsewhere reader gets
+    neither its staged nor its work-tree diff."""
+    original = (vault / PRIYA).read_text(encoding="utf-8")
+    (vault / PRIYA).write_text(original.replace("---\n", "---\nsource: shared:alex\n", 1) + "INDEX-LOCAL\n")
+    git(vault, "add", "--", PRIYA)
+    (vault / PRIYA).write_text(original, encoding="utf-8")
+    for flag in ([], ["--cached"]):
+        r = kb(vault, "diff", *flag, PRIYA, reader="elsewhere")
+        assert r.exit_code == 3 and "INDEX-LOCAL" not in r.output
+
+
+def test_merge_labels_keeps_each_flags_most_restrictive_value() -> None:
+    from scout.kb.delta import merge_labels
+    from scout.kb.privacy import Label
+
+    a = Label(path="n.md", visibility="normal", visibility_source="default", delegate_scope=("x", "y"))
+    b = Label(
+        path="n.md", visibility="normal", visibility_source="default", local_only=True, shared_source=True,
+        delegate_source=True, delegate_scope=("y", "z"), delegate_author="delegate:x", unaccepted=True,
+    )  # fmt: skip
+    m = merge_labels([a, b])
+    assert (m.local_only, m.shared_source, m.delegate_source, m.unaccepted) == (True, True, True, True)
+    assert m.delegate_scope == ("y",) and m.delegate_author == "delegate:x" and m.visibility == "normal"
+    assert merge_labels([a]).delegate_scope == ("x", "y")
