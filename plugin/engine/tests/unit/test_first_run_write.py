@@ -105,6 +105,8 @@ def test_daily_file_parses_and_has_refs(tmp_path: Path) -> None:
     by_title = {i.title.split(" — ")[0]: i for i in tasks}
     refs = " ".join(by_title["Fix the retry loop"].details)
     assert "app/src/x.py:12" in refs
+    todo_refs = " ".join(next(i for t, i in by_title.items() if t.startswith("Why")).details)
+    assert "Refs: session abc · branch feat/login" in todo_refs  # R11: the spec's ` · ` separator
     # item-derived text can't smuggle markdown: the only wikilinks are the renderer's own slugs
     slugs = {"example-org-app", "notes", "docs"}
     assert set(WIKILINK.findall(text)) <= slugs
@@ -293,7 +295,8 @@ def test_marker_shape(tmp_path: Path) -> None:
     for rel, digest in marker["files"].items():
         assert digest == hashlib.sha256((vault / rel).read_bytes()).hexdigest()
     assert MARKER not in marker["files"]
-    assert json.loads(_write(tmp_path / "v2").written and (tmp_path / "v2" / MARKER).read_text())["local_only"] is False
+    _write(tmp_path / "v2")
+    assert json.loads((tmp_path / "v2" / MARKER).read_text())["local_only"] is False
 
 
 def test_render_project_caps_threads_and_neutralises() -> None:
@@ -302,3 +305,121 @@ def test_render_project_caps_threads_and_neutralises() -> None:
     assert text.count("\n- thread ") == 10
     assert "[[" not in text and "`" not in text
     assert "f.md:0" in text and "f.md:14" not in text  # newest first
+
+
+def _crash_on(monkeypatch: pytest.MonkeyPatch, nth: int) -> None:
+    real = write.atomic_write_text
+    calls = {"n": 0}
+
+    def flaky(path: Path | str, text: str, **kw: object) -> None:
+        if Path(path).name != MARKER:
+            calls["n"] += 1
+            if calls["n"] == nth:
+                raise OSError("disk full")
+        real(path, text, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(write, "atomic_write_text", flaky)
+
+
+def _assert_complete(vault: Path, res: WriteResult) -> None:
+    marker = json.loads((vault / MARKER).read_text(encoding="utf-8"))
+    assert res.kept_edited == []
+    assert marker["pending"] == {}
+    expect = {"action-items/action-items-2026-12-19.md", "knowledge-base/projects/projects.md"}
+    expect |= {f"knowledge-base/projects/{s}/{s}.md" for s in ("example-org-app", "notes", "docs")}
+    assert set(marker["files"]) == expect
+    for rel, digest in marker["files"].items():
+        assert digest == hashlib.sha256((vault / rel).read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("nth", [1, 3, 5])
+def test_crash_midway_on_new_folder_recovers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nth: int) -> None:
+    vault = tmp_path / "Scout"
+    with monkeypatch.context() as m:
+        _crash_on(m, nth)
+        with pytest.raises(OSError):
+            _write(vault)
+    assert write.target_state(vault) is TargetState.OURS
+    _assert_complete(vault, _write(vault))
+
+
+def test_crash_midway_on_existing_folder_recovers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "Scout"
+    _write(vault)
+    changed = Briefing(
+        focus=[Entry("Fix the retry loop", "", ("g1",))], todo=[], watching=[], summaries={"notes": "New."}, by="local"
+    )
+    with monkeypatch.context() as m:
+        _crash_on(m, 3)
+        with pytest.raises(OSError):
+            _write(vault, briefing=changed)
+    res = _write(vault, briefing=changed)
+    _assert_complete(vault, res)
+    assert "New." in (vault / "knowledge-base/projects/notes/notes.md").read_text(encoding="utf-8")
+
+
+def test_tampered_marker_paths_are_ignored(tmp_path: Path) -> None:
+    vault = tmp_path / "Scout"
+    _write(vault)
+    victim = tmp_path / "x"
+    victim.write_text("keep", encoding="utf-8")
+    marker = json.loads((vault / MARKER).read_text(encoding="utf-8"))
+    digest = hashlib.sha256(b"keep").hexdigest()
+    marker["files"]["../x"] = digest
+    marker["files"]["/etc/x"] = digest
+    marker["pending"] = {"../x": digest}
+    (vault / MARKER).write_text(json.dumps(marker), encoding="utf-8")
+    _write(vault, now=DAY3)
+    assert victim.read_text(encoding="utf-8") == "keep"
+    files = json.loads((vault / MARKER).read_text(encoding="utf-8"))["files"]
+    assert "../x" not in files and "/etc/x" not in files
+
+
+def test_recorded_file_turned_symlink_is_left_alone(tmp_path: Path) -> None:
+    vault = tmp_path / "Scout"
+    _write(vault)
+    target = tmp_path / "secret.txt"
+    target.write_text("secret", encoding="utf-8")
+    page = vault / "knowledge-base/projects/notes/notes.md"
+    page.unlink()
+    page.symlink_to(target)
+    stale = vault / "knowledge-base/projects/docs/docs.md"
+    stale.unlink()
+    stale.symlink_to(target)
+    keep = [i for i in _items() if i.project not in ("docs",)]
+    res = _write(vault, now=DAY3, items=keep)
+    assert target.read_text(encoding="utf-8") == "secret"
+    assert page.is_symlink() and stale.is_symlink()
+    assert "knowledge-base/projects/notes/notes.md" in res.kept_edited
+    assert "knowledge-base/projects/docs/docs.md" in res.kept_edited
+    assert "knowledge-base/projects/docs/docs.md" not in res.removed
+
+
+def test_edited_stale_file_stays_recorded(tmp_path: Path) -> None:
+    vault = tmp_path / "Scout"
+    _write(vault)
+    docs = vault / "knowledge-base/projects/docs/docs.md"
+    docs.write_text("mine\n", encoding="utf-8")
+    res = _write(vault, now=DAY3, items=[i for i in _items() if i.project != "Docs"])
+    assert docs.read_text(encoding="utf-8") == "mine\n"
+    assert "knowledge-base/projects/docs/docs.md" in res.kept_edited
+    assert "knowledge-base/projects/docs/docs.md" in json.loads((vault / MARKER).read_text())["files"]
+
+
+def test_naive_now_is_rejected_and_caps_hold(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        _write(tmp_path / "a", now=datetime(2026, 12, 18, 12, 0))
+    items = [_item(f"i{n}", "p", "todo", f"task {n}", f"r{n}") for n in range(30)]
+    b = Briefing(
+        focus=[Entry(f"f{n}", "", (f"i{n}",)) for n in range(8)],
+        todo=[Entry(f"t{n}", "", (f"i{n + 8}",)) for n in range(15)],
+        watching=[Entry(f"w{n}", "", (f"i{n + 23}",)) for n in range(6)],
+        summaries={},
+        by="local",
+    )
+    vault = tmp_path / "b"
+    _write(vault, items=items, briefing=b)
+    tasks = [
+        i for i in parse_file(vault / "action-items" / "action-items-2026-12-19.md") if "Run notes" not in i.section
+    ]
+    assert len(tasks) == 5 + 10 + 3

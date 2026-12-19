@@ -34,7 +34,7 @@ FINDER_METADATA = frozenset({".DS_Store", ".localized", "Icon\r"})
 INSTALLED_NAMES = ("scout-config.yaml", ".scout-state")
 GIT_KINDS = frozenset({"todo", "branch"})
 OPEN_THREADS_MAX = 10
-FOCUS_MAX = 5
+FOCUS_MAX, TODO_MAX, WATCHING_MAX = 5, 10, 3
 RESERVED_SLUGS = frozenset({"projects", "index"})  # `projects/projects.md` owns the stem; no index.md, ever
 DEFAULT_SUMMARY = "Seen in your recent work; Scout will fill this in once it runs."
 INDEX_FALLBACK = "Seen in your recent work."
@@ -162,7 +162,7 @@ def _task_lines(
         ref = _inline(item.ref)
         if ref and ref not in refs:
             refs.append(ref)
-    return [line] + ([f"  - Refs: {'; '.join(refs)}"] if refs else [])
+    return [line] + ([f"  - Refs: {' · '.join(refs)}"] if refs else [])
 
 
 def render_daily(
@@ -173,14 +173,15 @@ def render_daily(
     now_local: datetime,
     tz_label: str,
     prefixes: Iterator[str],
+    slugs: dict[str, str] | None = None,
 ) -> str:
     """Today's action-items file. Every section heading is written, empty or not (the layout check wants them)."""
-    slugs = _slug_map({i.project for i in items_by_id.values()})
+    slugs = slugs or _slug_map({i.project for i in items_by_id.values()})
     out = [f"# Action Items — {day.isoformat()}", ""]
     for heading, entries in (
         ("💡 Today's Focus", briefing.focus[:FOCUS_MAX]),
-        ("🟡 To Do", briefing.todo),
-        ("🟢 Watching", briefing.watching),
+        ("🟡 To Do", briefing.todo[:TODO_MAX]),
+        ("🟢 Watching", briefing.watching[:WATCHING_MAX]),
     ):
         out += [f"## {heading}", ""]
         lines = [ln for e in entries for ln in _task_lines(e, items_by_id, slugs, prefixes)]
@@ -269,7 +270,7 @@ def _disk_sha(path: Path) -> str | None:
 
 def _safe_rel(rel: str) -> bool:
     p = PurePosixPath(rel)
-    return bool(rel) and not p.is_absolute() and ".." not in p.parts and "." not in p.parts[:1] and rel != MARKER
+    return bool(rel) and not p.is_absolute() and ".." not in p.parts and rel != MARKER
 
 
 def _load_marker(vault: Path) -> dict[str, object]:
@@ -281,6 +282,13 @@ def _load_marker(vault: Path) -> dict[str, object]:
     if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
         raise TargetRefused(TargetState.FOREIGN, vault)
     return raw
+
+
+def _hashes(raw: object) -> dict[str, str]:
+    """The ``rel -> sha256`` entries of a marker field that are safe relative paths; anything else is ignored."""
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and _safe_rel(k)}
 
 
 def _parents_are_plain(vault: Path, rel: str) -> bool:
@@ -312,11 +320,14 @@ def write_vault(
     tz: tzinfo,
     engine_version: str,
 ) -> WriteResult:
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
     state = target_state(vault)
     if state not in (TargetState.NEW, TargetState.OURS):
         raise TargetRefused(state, vault)
     old_marker = _load_marker(vault) if state is TargetState.OURS else {}
-    old_files = {k: v for k, v in (old_marker.get("files") or {}).items() if _safe_rel(k)}  # type: ignore[attr-defined]
+    files = _hashes(old_marker.get("files"))
+    old_pending = _hashes(old_marker.get("pending"))  # left by a run that crashed between a write and its record
 
     now_local = now.astimezone(tz)
     day = now_local.date()
@@ -329,7 +340,13 @@ def write_vault(
 
     planned: dict[str, str] = {
         f"action-items/action-items-{day.isoformat()}.md": render_daily(
-            briefing, items_by_id, day=day, now_local=now_local, tz_label=tz_label, prefixes=_prefixes()
+            briefing,
+            items_by_id,
+            day=day,
+            now_local=now_local,
+            tz_label=tz_label,
+            prefixes=_prefixes(),
+            slugs=slugs,
         ),
         PROJECTS_INDEX: _render_index(slugs, briefing.summaries),
     }
@@ -338,42 +355,48 @@ def write_vault(
             name, briefing.summaries.get(name), by_project[name], day=day
         )
 
-    for rel in (*planned, *old_files):
+    for rel in (*planned, *files):
         if not _parents_are_plain(vault, rel):
             raise TargetRefused(TargetState.FOREIGN, vault)
 
-    if state is TargetState.NEW:  # claim the folder first, so a crash half-way leaves one a re-run recognises
-        _write_marker(vault, _marker(briefing, reports, now, engine_version, {}, None))
+    # A file is ours when it still holds what we recorded, or what a crashed run was about to record (pending).
+    ours = {rel: {h for h in (files.get(rel), old_pending.get(rel)) if h} for rel in planned}
+    pending = {**old_pending, **{rel: _sha(text) for rel, text in planned.items()}}
 
-    result = WriteResult()
-    files: dict[str, str] = {}
-    for rel in sorted(planned):
-        path = vault / rel
-        recorded = old_files.get(rel)
-        if os.path.lexists(path) and (recorded is None or _disk_sha(path) != recorded):
-            result.kept_edited.append(rel)
-            if recorded is not None:
-                files[rel] = recorded
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, planned[rel])
-        files[rel] = _sha(planned[rel])
-        result.written.append(rel)
-
-    for rel in sorted(old_files.keys() - planned.keys()):
-        path = vault / rel
-        if not os.path.lexists(path):
-            continue
-        if _disk_sha(path) == old_files[rel]:
-            path.unlink()
-            _rmdirs(vault, rel)
-            result.removed.append(rel)
-        else:
-            result.kept_edited.append(rel)
+    def save(created: str | None) -> None:
+        _write_marker(vault, _marker(briefing, reports, now, engine_version, files, created, pending))
 
     prior = old_marker.get("created_at")
     created = prior if isinstance(prior, str) else None
-    _write_marker(vault, _marker(briefing, reports, now, engine_version, files, created))
+    save(created)  # claims a NEW folder, and lists what is about to be written before any of it is
+
+    result = WriteResult()
+    for rel in sorted(planned):
+        path = vault / rel
+        if os.path.lexists(path) and _disk_sha(path) not in ours[rel]:
+            result.kept_edited.append(rel)
+            pending.pop(rel, None)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, planned[rel])
+        files[rel] = pending.pop(rel)
+        result.written.append(rel)
+        save(created)
+
+    for rel in sorted(files.keys() - planned.keys()):
+        path = vault / rel
+        if not os.path.lexists(path):
+            del files[rel]
+        elif _disk_sha(path) == files[rel]:
+            path.unlink()
+            _rmdirs(vault, rel)
+            del files[rel]
+            result.removed.append(rel)
+        else:  # edited: left alone, and still recorded so the folder's origin survives
+            result.kept_edited.append(rel)
+
+    pending.clear()
+    save(created)
     result.kept_edited.sort()
     return result
 
@@ -385,6 +408,7 @@ def _marker(
     engine_version: str,
     files: dict[str, str],
     created_at: str | None,
+    pending: dict[str, str],
 ) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -394,6 +418,7 @@ def _marker(
         "local_only": briefing.by == "local",
         "counts": {r.name: dict(r.counts) for r in reports},
         "files": dict(sorted(files.items())),
+        "pending": dict(sorted(pending.items())),
     }
 
 
