@@ -2658,7 +2658,8 @@ def kb_git_show(
     repo: Path | None = _REPO,
 ) -> None:
     """A file's content at HEAD, byte for byte (`> <path>.restore && mv <path>.restore <path> || rm -f <path>.restore`
-    restores it); its label goes to stderr. Exit 3 = not visible to the reader; 2 = no file at HEAD, too large, or a delegate reader."""
+    restores it); its label goes to stderr. Exit 3 = not visible to the reader; 2 = no file at HEAD, too large, or a
+    delegate reader."""
     args = _kb_args("git-show", dict(locals()))
 
     def body(who: str, vault: Path) -> object:
