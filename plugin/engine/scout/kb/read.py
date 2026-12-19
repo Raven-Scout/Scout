@@ -1039,7 +1039,7 @@ class Output:
     labels: list[Mapping[str, Any]] = field(default_factory=list)
     denied: int = 0
     code: int = 0
-    raw: str | None = None
+    raw: str | bytes | None = None  # bytes: written as they are (kb git show)
     surface: str | None = None
     blocked: bool = False
     notice: list[str] = field(default_factory=list)
