@@ -2232,6 +2232,68 @@ def delegate_inbox_findings(
     return found
 
 
+def research_pull_findings(vault: Path, *, now: datetime | None = None) -> list[Finding]:
+    """Yellow when git would print agents' research notes to a run (the vault's history holds some and the line that
+    hides them is missing), at once when a research pull stopped, and when none has reached Agnes for a day, a
+    day of pulls that only waited included (:mod:`scout.repo_research`). Only the first for a vault that never
+    turned pulling on."""
+    from scout import repo_research as rr
+    from scout.kb import agent_git
+
+    found = []
+    if not agent_git.is_hidden(vault) and rr.history_holds_notes(vault):
+        found.append(
+            Finding(
+                id="research_pull.git_not_hidden",
+                severity="yellow",
+                since=None,
+                summary="Git would print agents' research notes to a scheduled run: the vault's history holds some, "
+                "and .git/info/attributes lacks the line that hides them, so runs' whole-patch git show and diff "
+                "are refused",
+                fix="Run scoutctl repo pull-research: it adds the line, or says what stops it (the schedule tick "
+                "tries every five minutes)",
+                source="git",
+            )
+        )
+    state = rr.load(vault)
+    if state["enabled"] is not True:
+        return found
+    if state["stopped"]:
+        found.append(
+            Finding(
+                id="research_pull.stopped",
+                severity="yellow",
+                since=_parse_ts(state["stopped_at"]),
+                summary="Research pulls from Agnes stopped: "
+                + rr.stopped_summary(str(state["stopped"]), int(state["waiting"] or 0)),
+                fix=rr.stopped_fix(str(state["stopped"]), state["last_error"]),
+                source="state",
+            )
+        )
+        return found
+    reached = [t for t in (_parse_ts(state["last_ok"]), _parse_ts(state["enabled_at"])) if t is not None]
+    now = now or datetime.now(UTC)
+    if reached and now - max(reached) > timedelta(days=1):
+        if state["skipped"]:
+            why = f": every pull since then waited ({rr.skipped_summary(str(state['skipped']))})"
+        elif state["last_error"]:
+            why = f" ({state['last_error']})"
+        else:
+            why = ": no pull has finished"
+        found.append(
+            Finding(
+                id="research_pull.unreachable",
+                severity="yellow",
+                since=max(reached),
+                summary=f"Research hasn't been pulled from Agnes for over a day{why}",
+                fix="See why with: scoutctl repo pull-research (the schedule tick's attempts go to "
+                ".scout-logs/research-pull.log; check scoutctl bootstrap doctor too)",
+                source="state",
+            )
+        )
+    return found
+
+
 def delegate_findings(
     vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
 ) -> list[Finding]:
@@ -3235,7 +3297,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
-    delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
+    delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(

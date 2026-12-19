@@ -135,6 +135,10 @@ _TABLE: dict[str, _Rule] = {
     "delegate.inbox_state": (FIX, INVESTIGATE),
     "delegate.state_unverified": (FIX, INVESTIGATE),
     "delegate.state_unreadable": (FIX, INVESTIGATE),
+    # Research from Agnes (scout.repo_research).
+    "research_pull.stopped": (FIX, INVESTIGATE),
+    "research_pull.unreachable": (FIX, INVESTIGATE),
+    "research_pull.git_not_hidden": (FIX, INVESTIGATE),
     # The schedule.
     "slot.stale": ((BROKEN, FIX), CHECK_AGAIN),
     "slot.never_fired": ((BROKEN, FIX), CHECK_AGAIN),
