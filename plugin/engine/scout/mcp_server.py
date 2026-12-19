@@ -686,9 +686,11 @@ class ScoutMCP:
         lookup = self._authenticate(h.get("authorization"), path_token)
         grant = lookup.grant
         if grant is None:
+            # The store logs why, once each time that changes: never one line per request.
             if lookup.refused == "unavailable":
-                self._log(f"auth refused: the server's accounts can't be read ({lookup.reason})")
                 return Response(503, _rpc_error(None, INVALID_REQUEST, "Scout can't check tokens right now"))
+            if lookup.refused == "unsafe":  # only this token's holder gets here: it says nothing about others
+                return Response(503, _rpc_error(None, INVALID_REQUEST, "this account can't be served right now"))
             if lookup.refused in ("expired", "revoked"):  # who it was is for the log only, never the client
                 self._log(f"auth refused: {lookup.refused} token ({lookup.account}/{lookup.agent})")
             # missing, unknown, expired and revoked get this one answer: it says nothing about which tokens exist

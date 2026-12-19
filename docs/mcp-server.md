@@ -143,7 +143,6 @@ schema_version: 1
 accounts:
   - id: alex                        # lower-case letters, digits and hyphens
     vault: /srv/vaults/alex         # absolute: a clone of delegate:duet's mirror; vaults may not nest
-    reader: agent:group:ops         # optional: narrows delegate:duet for every token of this account
     inboxes:                        # optional: the delegate's inbox clone, so it may propose
       duet: /srv/inboxes/alex-duet
     tokens:                         # each one the mirror's delegate's (one per client)
@@ -161,7 +160,13 @@ refuses every request (503) until it does, rather than keep serving tokens you m
 to a temporary file and rename it over the old one, and check it first with
 `scoutctl mcp check-accounts <file>`, which also says what each token reads. An unknown, expired or
 revoked token gets the same 401; the server's log names the account of an expired or revoked one. Each
-call is audited in its own account's vault, and the server's log names it `account/agent`. Design:
+call is audited in its own account's vault, and the server's log names it `account/agent`.
+
+The file is the server's configuration: it must belong to the user the server runs as (or root), and
+neither it nor its folder may be writable by anyone else, or the server refuses it (`check-accounts` warns).
+The server keeps its logs and caches in each vault's `.scout-logs`, `.scout-cache` and `.scout-state`, and
+serves an account only while those are plain folders (its token gets a 503 otherwise, and the log says
+why, once). Check out each hosted clone with `git config core.symlinks false`. Design:
 `docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
 
 ### B. On your Mac, through Tailscale Funnel (nothing leaves the Mac)

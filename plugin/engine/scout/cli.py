@@ -3500,7 +3500,7 @@ def mcp_serve(
             )
             raise typer.Exit(2)
         try:
-            grants = ma.AccountsFile(accounts_file, os.environ, log=_mcp_log)
+            grants = ma.AccountsFile(accounts_file, os.environ, log=_mcp_log, on_new=_mcp_new_grants)
         except ma.AccountsError as e:
             print(f"scoutctl mcp serve: {e}", file=sys.stderr)
             raise typer.Exit(2) from e
@@ -3533,8 +3533,8 @@ def mcp_serve(
     )
     from scout import mcp_handshake
 
-    # The engine-version handshake (#946): this server's engine against each vault's, in the log; for the doctor
-    # only when it serves the one vault of this machine's owner.
+    # The engine-version handshake (#946): this server's engine against each vault's, in the log (and for each vault
+    # a reload adds, _mcp_new_grants); for the doctor only when it serves the one vault of this machine's owner.
     shakes = [(account, vault, mcp_handshake.handshake(vault)) for account, vault in vaults]
     for account, _vault, shake in shakes:
         label = f"{account}: " if account else ""
@@ -3566,6 +3566,16 @@ def mcp_serve(
 
 def _mcp_log(line: str) -> None:
     print(f"scoutctl mcp serve: {line}", file=sys.stderr, flush=True)
+
+
+def _mcp_new_grants(grants: list[Any]) -> None:
+    """What the grants an accounts file reload added read, and each new vault's version handshake: as at startup."""
+    from scout import mcp_handshake
+
+    for grant in grants:
+        _mcp_log(f"{grant.who} {_mcp_view_line(grant)}")
+    for account, vault in sorted({(g.account, g.vault) for g in grants}):
+        _mcp_log(f"{account}: {mcp_handshake.handshake(vault).summary()}")
 
 
 def _mcp_view_line(grant: Any) -> str:
@@ -3601,10 +3611,13 @@ def mcp_check_accounts(
     from scout import mcp_accounts as ma
 
     try:
-        store = ma.AccountsFile(file, os.environ)
+        store = ma.AccountsFile(file, os.environ, check_owner=False)
     except ma.AccountsError as e:
         print(f"scoutctl mcp check-accounts: {e}", file=sys.stderr)
         raise typer.Exit(2) from e
+    problem = ma.file_problem(file)
+    if problem is not None:  # whoever checks a file may not be the user who serves it: a warning, not a refusal
+        print(f"scoutctl mcp check-accounts: warning: {problem}; a server run as you would refuse it", file=sys.stderr)
     grants = store.grants()
     print(f"{file}: {len({g.account for g in grants})} accounts with tokens, {len(grants)} agents")
     for grant in grants:

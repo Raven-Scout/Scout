@@ -607,6 +607,9 @@ def plain(tmp_path: Path) -> dict[str, Path]:
     _write(nested / "scout-config.yaml", CONFIG)
     mirror(nested)
     out["nested"] = nested
+    for name in ("nested", "one", "two", "other"):  # a mirror's manifest is the one its HEAD commits
+        git(out[name], "init", "-q", "-b", "main")
+        _commit(out[name], "mirror")
     (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
     out["alias"] = tmp_path / "alias"
     return out
@@ -658,10 +661,7 @@ def _bad_cases(plain: dict[str, Path], clone: Path, inside: Path) -> list[tuple[
         (lambda d: tok(d).update(expires="2027-01-01T00:00:00"), "no time zone"),
         (lambda d: tok(d).update(expires="next week"), "isn't an ISO 8601 time"),
         (lambda d: tok(d).update(expires=5), "must be an ISO 8601 time"),
-        (lambda d: acct(d).update(reader=5), "reader must be"),
-        (lambda d: acct(d).update(reader="somebody"), "reader 'somebody'"),
-        (lambda d: acct(d).update(reader="elsewhere"), "would widen the ambient reader delegate:duet"),
-        (lambda d: acct(d).update(reader="owner"), "would widen the ambient reader delegate:duet"),
+        (lambda d: acct(d).update(reader="agent:group:ops"), "unknown reader"),  # a mirror is its delegate's view
         (lambda d: acct(d).update(inboxes=["duet"]), "inboxes must map"),
         (lambda d: acct(d).update(inboxes={"codex": str(clone)}), "has no token in this account"),
         (lambda d: acct(d).update(inboxes={"duet": "inboxes/duet"}), "inbox must be an absolute path"),
@@ -693,9 +693,11 @@ def test_a_bad_accounts_file_is_refused(plain: dict[str, Path], tmp_path: Path) 
         ("[1, 2]", "isn't a delegate mirror's manifest"),
         ('{"generator": "something else", "delegate": "duet"}', "isn't a delegate mirror's manifest"),
         ('{"generator": "scoutctl delegate sync", "delegate": "Duet Bot"}', "names no valid delegate"),
-        ("{not json", "isn't a delegate mirror"),
+        ("{not json", "isn't a delegate mirror's manifest"),
     ):
         _write(plain["two"] / dm.MANIFEST_PATH, manifest)
+        git(plain["two"], "add", dm.MANIFEST_PATH)  # only it: the clone inside two has no commit to add
+        git(plain["two"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "manifest")
         with pytest.raises(ma.AccountsError, match=re.escape(fragment)):
             ma.parse_accounts(yaml.safe_dump(_doc(plain)), "f", {})
     with pytest.raises(ma.AccountsError, match="can't read"):
@@ -726,12 +728,22 @@ def test_a_good_accounts_file_maps_each_token_to_one_grant(plain: dict[str, Path
     assert accounts.lookup("t1", 0.0).grant == grant and accounts.lookup("t2", 0.0).refused == "unknown"
 
 
-def test_a_reader_may_only_narrow_the_mirrors_delegate(plain: dict[str, Path]) -> None:
-    doc = _doc(plain)
-    doc["accounts"][0]["reader"] = "agent:group:ops"
-    grants = ma.parse_accounts(yaml.safe_dump(doc), "f", {"SCOUT_READER": "owner"}).by_agent
-    assert grants[("one", "duet")].env["SCOUT_READER"] == "agent:group:ops"
-    assert grants[("two", "duet")].env["SCOUT_READER"] == "delegate:duet"
+def test_only_the_manifest_head_commits_makes_a_mirror(plain: dict[str, Path]) -> None:
+    text = yaml.safe_dump(_doc(plain))
+    manifest = plain["one"] / dm.MANIFEST_PATH
+    committed = manifest.read_text(encoding="utf-8")
+    manifest.write_text(committed.replace('"duet"', '"codex"'), encoding="utf-8")  # edited, not committed
+    with pytest.raises(ma.AccountsError, match="isn't the one HEAD commits"):
+        ma.parse_accounts(text, "f", {})
+    manifest.unlink()  # deleted, not committed
+    with pytest.raises(ma.AccountsError, match="isn't the one HEAD commits"):
+        ma.parse_accounts(text, "f", {})
+    manifest.write_text(committed, encoding="utf-8")
+    ma.parse_accounts(text, "f", {})
+    git(plain["one"], "rm", "-q", "--cached", dm.MANIFEST_PATH)  # in the tree, but HEAD no longer commits it
+    git(plain["one"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "untrack the manifest")
+    with pytest.raises(ma.AccountsError, match="HEAD commits no"):
+        ma.parse_accounts(text, "f", {})
 
 
 def test_a_whole_vault_is_never_served_even_with_no_reader_set(world: World, tmp_path: Path) -> None:
@@ -830,6 +842,196 @@ def test_one_accounts_stuck_proposal_never_makes_anothers_wait(world: World) -> 
     with srv._turn("alpha"):
         pass
     assert srv._proposal_lock("alpha") is not srv._proposal_lock("bravo")
+
+
+# ----- the state folders and the file's owner -------------------------------------------------------------------
+
+
+def _relink(vault: Path, rel: str, target: Path) -> None:
+    """Make ``vault/rel`` a symlink to ``target`` (``target`` made first), setting aside what was there."""
+    here = vault / rel
+    target.mkdir(parents=True, exist_ok=True)
+    if here.is_dir() and not here.is_symlink():
+        here.rename(here.with_name(here.name + ".aside"))
+    here.parent.mkdir(parents=True, exist_ok=True)
+    here.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("rel", [".scout-logs", ".scout-cache", ".scout-state", ".scout-cache/relate"])
+def test_a_state_folder_that_is_a_symlink_is_refused_at_load(tmp_path: Path, rel: str) -> None:
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    _relink(vaults["alpha"], rel, vaults["bravo"] / rel)
+    with pytest.raises(ma.AccountsError, match=re.escape(f"{rel} is a symlink")):
+        ma.parse_accounts(yaml.safe_dump(accounts_doc(vaults)), "f", {})
+
+
+def test_a_state_folder_must_be_a_folder(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    _write(vaults["alpha"] / ".scout-logs", "not a folder\n")
+    with pytest.raises(ma.AccountsError, match=r"\.scout-logs is not a folder"):
+        ma.parse_accounts(yaml.safe_dump(accounts_doc(vaults)), "f", {})
+    assert ma.state_problem(vaults["bravo"]) is None
+
+
+def test_a_state_folder_link_after_load_refuses_only_that_account(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    file = root / "accounts.yaml"
+    write_accounts(file, accounts_doc(vaults))
+    lines: list[str] = []
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}, log=lines.append), log=lambda _l: None)
+    for account in vaults:  # both write their own read logs
+        assert tool(srv, account, "duet", "get", ref="pricing")["ok"] is True
+    theirs = vaults["bravo"] / ".scout-logs" / "kb-reads.jsonl"
+    before = theirs.read_bytes()
+
+    _relink(vaults["alpha"], ".scout-logs", vaults["bravo"] / ".scout-logs")
+    for _ in range(2):
+        resp = rpc(srv, "tools/call", {"name": "get", "arguments": {"ref": "pricing"}}, tok=token("alpha", "duet"))
+        assert resp.status == 503 and resp.body["error"]["message"] == "this account can't be served right now"
+    assert theirs.read_bytes() == before  # nothing of alpha's
+    assert tool(srv, "bravo", "duet", "get", ref="pricing")["ok"] is True  # every other account is served
+    refused = [line for line in lines if line.startswith("account alpha is refused")]
+    assert refused == ["account alpha is refused until its vault is fixed: .scout-logs is a symlink"]  # once
+
+    (vaults["alpha"] / ".scout-logs").unlink()
+    assert tool(srv, "alpha", "duet", "get", ref="pricing")["ok"] is True
+    assert "account alpha is served again" in lines
+
+
+def test_a_pull_that_brings_a_link_or_another_mirror_refuses_the_account(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    (vaults["alpha"] / ".scout-cache" / "relate").mkdir(parents=True)  # a plain folder at load
+    file = root / "accounts.yaml"
+    write_accounts(file, accounts_doc(vaults))
+    store = ma.AccountsFile(file, {})
+    assert store.authenticate(token("alpha", "duet")).grant is not None
+
+    deep = vaults["alpha"] / ".scout-cache" / "relate" / "store"
+    deep.symlink_to(vaults["bravo"], target_is_directory=True)  # two folders down: only a commit tells
+    git(vaults["alpha"], "add", "-f", ".scout-cache/relate/store")
+    git(vaults["alpha"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "pull")
+    lookup = store.authenticate(token("alpha", "duet"))
+    assert (lookup.grant, lookup.refused, lookup.account) == (None, "unsafe", "alpha")
+    assert lookup.reason == ".scout-cache/relate/store is a symlink"
+    assert store.authenticate(token("bravo", "duet")).grant is not None
+
+    git(vaults["alpha"], "rm", "-q", "--cached", ".scout-cache/relate/store")
+    deep.unlink()
+    mirror(vaults["alpha"], "codex")  # the pull made it another delegate's mirror
+    _commit(vaults["alpha"], "now codex's")
+    lookup = store.authenticate(token("alpha", "duet"))
+    assert lookup.refused == "unsafe" and lookup.reason == "its vault is now codex's mirror, not duet's"
+
+    git(vaults["alpha"], "rm", "-q", dm.MANIFEST_PATH)  # and then no mirror at all
+    git(vaults["alpha"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "no mirror")
+    lookup = store.authenticate(token("alpha", "duet"))
+    assert lookup.refused == "unsafe" and "HEAD commits no" in lookup.reason
+
+
+def test_a_state_folder_that_cant_be_read_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "v"
+    shut = vault / ".scout-cache" / "shut"
+    shut.mkdir(parents=True)
+    shut.chmod(0)
+    try:
+        assert ma.state_problem(vault) == ".scout-cache/shut can't be checked (Permission denied)"
+    finally:
+        shut.chmod(0o700)
+
+    def refuse(path: Any, *a: Any, **kw: Any) -> os.stat_result:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(os, "lstat", refuse)
+    assert ma.state_problem(vault) == ".scout-logs can't be checked (Permission denied)"
+
+
+def test_a_link_in_an_inbox_clone_refuses_the_proposal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key, value in git_env().items():
+        if key.startswith("GIT_"):
+            monkeypatch.setenv(key, value)
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    clone = make_clone(root, "alpha-duet")
+    (clone / "inbox").symlink_to(vaults["bravo"], target_is_directory=True)
+    file = root / "accounts.yaml"
+    write_accounts(file, accounts_doc(vaults, {"alpha": {"duet": clone}}))
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}), log=lambda _l: None)
+    refused = tool(srv, "alpha", "duet", "propose_observation", text="The lighthouse rollout moved a week.")
+    assert refused["ok"] is False and refused["error"]["kind"] == "inbox_folder_unsafe", refused
+    assert not (vaults["bravo"] / "duet").exists()  # nothing written through the link
+
+
+def test_an_accounts_file_someone_else_may_write_is_refused(
+    small: tuple[Path, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file, doc = small
+    file.chmod(0o664)
+    with pytest.raises(ma.AccountsError, match="writable by its group or everyone"):
+        ma.AccountsFile(file, {})
+    result = runner.invoke(app, ["mcp", "check-accounts", str(file)])
+    assert result.exit_code == 0 and "warning: the accounts file" in result.stderr, result.output
+    file.chmod(0o644)
+    folder = file.parent
+    folder.chmod(0o777)
+    try:
+        with pytest.raises(ma.AccountsError, match="its folder .* is writable"):
+            ma.AccountsFile(file, {})
+    finally:
+        folder.chmod(0o700)
+    store = ma.AccountsFile(file, {})
+    file.chmod(0o666)  # on a reload too: every request is refused until it is fixed
+    write_accounts(file, doc)
+    file.chmod(0o666)
+    assert store.authenticate(token("alpha", "duet")).refused == "unavailable"
+    file.chmod(0o600)
+    assert store.authenticate(token("alpha", "duet")).grant is not None
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(file).st_uid + 1 or 1)
+    assert "belongs to uid" in (ma.file_problem(file) or "")
+    assert ma.file_problem(file.parent / "missing.yaml") is None
+
+
+def test_a_broken_file_is_logged_once_not_per_request(small: tuple[Path, dict[str, Any]]) -> None:
+    file, _doc = small
+    lines: list[str] = []
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}, log=lines.append), log=lines.append)
+    write_accounts(file, "accounts: [")
+    for _ in range(3):
+        assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 503
+    assert len([line for line in lines if "no longer loads" in line]) == 1
+    assert not [line for line in lines if line.startswith("auth refused")]
+
+
+def test_a_reload_reports_only_what_it_adds(world: World, small: tuple[Path, dict[str, Any]]) -> None:
+    file, doc = small
+    heard: list[list[str]] = []
+    store = ma.AccountsFile(file, {}, on_new=lambda grants: heard.append([g.who for g in grants]))
+    store.grants()
+    assert heard == []  # nothing new: the startup report covered it
+    doc["accounts"].append(accounts_doc({"charlie": world.vaults["charlie"]})["accounts"][0])
+    write_accounts(file, doc)
+    store.grants()
+    assert heard == [["charlie/duet"]]
+    doc["accounts"][0]["tokens"].pop()  # alpha keeps one token: nothing new
+    write_accounts(file, doc)
+    store.grants()
+    assert heard == [["charlie/duet"]]
+
+
+def test_mcp_serve_reports_accounts_a_reload_adds(
+    small: tuple[Path, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scout import cli
+
+    file, _doc = small
+    cli._mcp_new_grants(ma.AccountsFile(file, {}).grants()[:1])
+    said = capsys.readouterr().err
+    assert "scoutctl mcp serve: alpha/duet reads as delegate:duet" in said
+    assert "scoutctl mcp serve: alpha: engine" in said
 
 
 # ----- the CLI --------------------------------------------------------------------------------------------------

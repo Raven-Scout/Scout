@@ -33,7 +33,7 @@ class Grant:
 
 The reader a call runs as is still decided per call, exactly as now: `reader_for(grant.agent, grant.vault,
 grant.env)`. That reader is a function of the token alone (its account's vault and policy, its agent, and the
-account's reader pin), so a token has exactly one reader scope. A client's word never enters into it.
+mirror's delegate), so a token has exactly one reader scope. A client's word never enters into it.
 
 The store is an interface:
 
@@ -45,8 +45,8 @@ class GrantStore(Protocol):
 @dataclass(frozen=True)
 class Lookup:
     grant: Grant | None
-    refused: str | None = None   # "missing" | "unknown" | "expired" | "revoked" | "unavailable"
-    account: str | None = None   # an expired or revoked token's account, for the server's log only
+    refused: str | None = None   # "missing" | "unknown" | "expired" | "revoked" | "unavailable" | "unsafe"
+    account: str | None = None   # an expired, revoked or unsafe token's account, for the server's log only
 ```
 
 Two implementations ship now, both in `scout/mcp_accounts.py`:
@@ -67,8 +67,7 @@ YAML (JSON is valid YAML), versioned:
 schema_version: 1
 accounts:
   - id: alex                       # lower-case letters, digits, hyphens; at most 40
-    vault: /srv/vaults/alex        # absolute; a delegate mirror clone (holds its manifest)
-    reader: agent:group:ops        # optional: narrows the mirror's delegate for every token of this account
+    vault: /srv/vaults/alex        # absolute; a delegate mirror clone (HEAD commits its manifest)
     inboxes:                       # optional: agent -> its inbox clone, so it may propose
       duet: /srv/inboxes/alex-duet
     tokens:                        # every one for the mirror's delegate
@@ -84,8 +83,9 @@ Only token hashes are kept, as with `--tokens`. Loading refuses (exit 2 at start
 
 - a missing or other `schema_version`, an unknown key, a bad account or agent id, an account id given twice;
 - a vault that isn't absolute, isn't a folder or holds no `scout-config.yaml`;
-- **a vault that isn't a delegate mirror clone**: no readable `.scout-state/delegate-mirror.json` written by
-  `scoutctl delegate sync`, or one that names no valid delegate. A hosted account serves the filtered mirror its
+- **a vault that isn't a delegate mirror clone**: HEAD commits no `.scout-state/delegate-mirror.json` (a plain
+  file, mode 100644) written by `scoutctl delegate sync`, the working tree's differs from it, or it names no valid
+  delegate. An uncommitted manifest is no mirror's. A hosted account serves the filtered mirror its
   owner's Scout pushes, never a whole vault (ported from #1138);
 - a token for any agent but the mirror's delegate: a mirror holds one delegate's view, so any other agent would
   read it as that delegate;
@@ -93,11 +93,31 @@ Only token hashes are kept, as with `--tokens`. Loading refuses (exit 2 at start
   one vault can't pose as another). A search of the outer vault would walk the inner one's notes;
 - a hash that is listed twice anywhere in the file, even under two accounts: one token, one vault;
 - an `expires` without a zone or that doesn't parse;
-- a `reader` that isn't a reader, or that would widen the mirror's delegate (`delegate:<id>`);
+- a vault whose state folders aren't plain (see "The state folders" below);
+- an accounts file, or its folder, owned by anyone but the server's user or root, or writable by its group or
+  everyone: the server re-reads it on every change, so whoever can write it can give any token any vault.
+  `mcp check-accounts` only warns about this, as whoever checks a file may not be the user who serves it;
 - an inbox for an agent the account has no token for, a folder that isn't an inbox clone (the same check as
   `--inbox`), one clone given to two agents, and any clone inside any account's vault or any vault inside a clone.
 
 An account may have no tokens (all its clients cut off at once). A file with no accounts is refused at startup.
+
+There is no per-account `reader`: an account reads its mirror as the mirror's delegate, which already is the
+narrowest view its owner pushed, and `reader_for` takes no narrower reader for a delegate's agent.
+
+### The state folders
+
+The server writes in the vault it serves: the kb read log (`.scout-logs/`), the privacy index and the relate and
+ledger caches (`.scout-cache/`), and reads the mirror manifest (`.scout-state/`). These folders are hardened: the
+server serves an account only while each of them that exists is a real folder with no symlink at any depth. This is checked at load (the file is refused) and on every request (that account's tokens
+get `503` with "this account can't be served right now"; every other account is served as usual). Per request it
+costs a few `lstat`s: the folders are walked again only when one of them, or the clone's `.git/index` or
+`.git/HEAD`, changed, as only a pull or checkout brings the owner's files in. The same check re-reads the mirror
+manifest, so a pull that makes the clone another delegate's mirror, or no mirror, refuses the account until the
+file is reloaded. The log says why once each time it changes, and again when the account is served again.
+
+Hosted clones should be checked out with `core.symlinks=false`, so a committed link is a plain file. A proposal
+is written into the inbox clone by descriptor with no link followed (`inbox_folder_unsafe` otherwise), as before.
 
 ### Unknown, revoked, expired: one answer
 
@@ -116,10 +136,13 @@ them changed, under a lock, before the request is authenticated. Deleting a toke
 removing an account or moving its vault applies to the next request.
 
 A reload that fails (a typo, a half-written file, a check above) **fails closed**: every request gets `503` with a
-JSON-RPC error saying the server's accounts can't be read, until the file loads again. Keeping the old mapping
+JSON-RPC error saying Scout can't check tokens right now, until the file loads again. Keeping the old mapping
 would silently ignore a revocation the operator just tried to write. The failure is logged once per change of the
 file, with the reason. Write the file atomically (write a temp file, then rename); `scoutctl mcp check-accounts
 <file>` checks a file and prints what each token would read, without serving.
+
+A reload that adds an account, an agent or a vault prints the startup report's line for each new grant and runs
+the version handshake against each new vault, as at startup.
 
 Single-vault mode reads its tokens once at startup, as it always has.
 
@@ -138,8 +161,8 @@ Single-vault mode reads its tokens once at startup, as it always has.
 | `self._clone_locks[agent]` | a lock per resolved clone path, made on first use |
 
 A grant's `env` is the server's environment without its own `SCOUT_DATA_DIR`, `SCOUT_READER` and
-`SCOUT_INBOX_DIR`, then `SCOUT_DATA_DIR` set to the account's vault and `SCOUT_READER` to the mirror's delegate (or
-the account's narrower `reader`). The server's own reader no longer caps an account: the mirror's delegate does,
+`SCOUT_INBOX_DIR`, then `SCOUT_DATA_DIR` set to the account's vault and `SCOUT_READER` to the mirror's delegate.
+The server's own reader no longer caps an account: the mirror's delegate does,
 and a process-wide inbox or reader never reaches one (ported from #1138). Nothing in the read path
 falls back to the working directory or `~/Scout`: every verb takes the vault as an argument, and the server never
 calls the vault resolver per request.
@@ -185,7 +208,7 @@ against the grant's vault, never against anything else:
   symlink inside vault A to a note or folder of vault B is never listed, searched or counted.
 - `list` takes folder names only (no `..`, no globs, no hidden parts).
 - `changes` lists the paths a commit touched; it now leaves out a path that is, or lies under, a symlink in the
-  vault, as every other verb does. Before, an owner-view reader saw the symlink's own name (never its target's
+  vault's working tree now (not in the commit), as every other verb does. Before, an owner-view reader saw the symlink's own name (never its target's
   text) in the commit that added it.
 - `links` and `related` resolve names in the vault's own graph: a `[[wikilink]]` in A naming a note that only B has
   stays unresolved and never yields B's path, title or lines.
@@ -202,8 +225,9 @@ Vaults may not overlap (load check above), so "inside vault A" never includes B.
 - The server's log line per call gains the account: `call search alex/duet scope=kb limit=10: ok in 120ms (...)`.
   In single-vault mode it is unchanged (`call search duet ...`). It shows only shaped arguments (scope, limit,
   hops, since, max_bytes), never a query, a ref, a path or a note's text, as now.
-- An expired or revoked token is logged as `auth refused: expired token (<account>/<agent>)` (or `revoked`); a
-  request refused because the accounts file doesn't load, with the reason. A missing or unknown token adds no
+- An expired or revoked token is logged as `auth refused: expired token (<account>/<agent>)` (or `revoked`). A file
+  that doesn't load, and an account refused for its state folders, are logged by the store once each time the
+  reason changes, never once per request. A missing or unknown token adds no
   line beyond the request log's `401` (a scanner would fill the log otherwise, and there is no one to name). A
   reload is logged with the account count; a failed reload with its reason.
 - The startup report prints one line per account and agent with the view its tokens get, as it does per agent now.
@@ -211,7 +235,7 @@ Vaults may not overlap (load check above), so "inside vault A" never includes B.
 ## Handshake and the doctor
 
 In accounts mode the server runs the engine-version handshake against every account's vault at startup and logs
-each. It writes no status file for the doctor: that file describes one vault on the owner's own machine, and a
+each, and against each vault a reload adds. It writes no status file for the doctor: that file describes one vault on the owner's own machine, and a
 hosted multi-account server is neither. Single-vault mode writes it as now.
 
 ## What stays the same
@@ -227,6 +251,9 @@ hosted multi-account server is neither. Single-vault mode writes it as now.
   per-account cap belongs with quotas.
 - `expires` and `revoked` live in the file; the accounts database will own them.
 - Path tokens (`/mcp/<token>`) remain for clients that can't send a header; OAuth replaces them later.
+- A reload checks every account's vault, so a vault that fails a check then (its manifest, its state folders)
+  refuses the whole file until it is fixed or its account removed. Between reloads the per-request check refuses
+  only that account. Telling one account's vault problem from the file's own belongs with the accounts database.
 
 ## Tests
 
@@ -246,7 +273,11 @@ canaries never appear in an answer.
   another account's bearer header: each request reads only its own token's vault.
 - **Tokens**: unknown, expired, revoked, missing and non-bearer get the same `401`; expiry applies without a reload; editing,
   revoking and removing apply on the next request; a broken reload answers `503` until fixed.
-- **Loading**: every refusal listed under "The accounts file".
+- **Loading**: every refusal listed under "The accounts file", an uncommitted or edited manifest, and a file or
+  folder someone else may write.
+- **State folders**: each of them a symlink, or holding one, refused at load; the same after load refuses that
+  account's next request only and nothing is written through it, and the account is served again once fixed. A
+  link in an inbox clone refuses the proposal.
 - **Proposals**: a delegate of A proposes into A's inbox only; B's identically named agent without an inbox
   isn't offered the tools.
 - **Single-vault mode**: the existing `test_mcp_server.py` and `test_mcp_propose.py` pass unchanged.
