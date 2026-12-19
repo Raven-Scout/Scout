@@ -653,8 +653,10 @@ class ScoutMCP:
         self._running: dict[CallKey, Future[tuple[dict[str, Any], int]]] = {}
         self._waiting: dict[CallKey, int] = {}
         self._late: dict[CallKey, tuple[float, tuple[dict[str, Any], int]]] = {}
-        # Proposals one at a time: each writes the inbox clone and pushes it.
-        self._lock = threading.Lock()
+        # Proposals one at a time within an account: each writes the inbox clone and pushes it. One lock per account
+        # (account "" in single-vault mode), made on first use, so one account's slow proposal never makes
+        # another account's wait or answer busy.
+        self._locks: dict[str, threading.Lock] = {}
         self.busy_wait = BUSY_WAIT_S
         self.push_within = PUSH_WITHIN_S
         # One writer per inbox clone: a push rebases the clone, so the next proposal waits for it (only that
@@ -777,16 +779,21 @@ class ScoutMCP:
             }
         raise RpcError(METHOD_NOT_FOUND, f"method {method!r} isn't offered")
 
+    def _proposal_lock(self, account: str) -> threading.Lock:
+        with self._calls:
+            return self._locks.setdefault(account, threading.Lock())
+
     @contextmanager
-    def _turn(self) -> Iterator[None]:
-        """This call's turn at the lock; ``_Busy`` when the call before it is still running after
-        :attr:`busy_wait` seconds (nothing has run, so nothing is audited)."""
-        if not self._lock.acquire(timeout=self.busy_wait):
+    def _turn(self, account: str = "") -> Iterator[None]:
+        """This call's turn at its account's lock; ``_Busy`` when the call before it in that account is still
+        running after :attr:`busy_wait` seconds (nothing has run, so nothing is audited)."""
+        lock = self._proposal_lock(account)
+        if not lock.acquire(timeout=self.busy_wait):
             raise _Busy
         try:
             yield
         finally:
-            self._lock.release()
+            lock.release()
 
     def call(self, grant: Grant, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
         """Run one read verb as ``grant``'s agent on its vault: ``(envelope, exit code)``, audited like
@@ -986,7 +993,7 @@ class ScoutMCP:
         if not clone_lock.acquire(timeout=self.busy_wait):
             raise _Busy
         try:
-            with self._turn():
+            with self._turn(grant.account):
                 try:
                     kind, body = _proposal(name, args)
                     who = aq.reader_for(agent, vault, env)

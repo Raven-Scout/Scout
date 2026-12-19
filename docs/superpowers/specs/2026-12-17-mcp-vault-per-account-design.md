@@ -67,12 +67,12 @@ YAML (JSON is valid YAML), versioned:
 schema_version: 1
 accounts:
   - id: alex                       # lower-case letters, digits, hyphens; at most 40
-    vault: /srv/vaults/alex        # absolute; holds scout-config.yaml
-    reader: elsewhere              # optional: caps every token of this account (narrow only)
+    vault: /srv/vaults/alex        # absolute; a delegate mirror clone (holds its manifest)
+    reader: agent:group:ops        # optional: narrows the mirror's delegate for every token of this account
     inboxes:                       # optional: agent -> its inbox clone, so it may propose
       duet: /srv/inboxes/alex-duet
-    tokens:
-      - agent: claude-ai
+    tokens:                        # every one for the mirror's delegate
+      - agent: duet
         sha256: 3f9a…              # 64 hex digits, from `scoutctl mcp token`
         expires: 2027-03-01T00:00:00Z   # optional, ISO 8601 with a zone
       - agent: duet
@@ -84,12 +84,16 @@ Only token hashes are kept, as with `--tokens`. Loading refuses (exit 2 at start
 
 - a missing or other `schema_version`, an unknown key, a bad account or agent id, an account id given twice;
 - a vault that isn't absolute, isn't a folder or holds no `scout-config.yaml`;
+- **a vault that isn't a delegate mirror clone**: no readable `.scout-state/delegate-mirror.json` written by
+  `scoutctl delegate sync`, or one that names no valid delegate. A hosted account serves the filtered mirror its
+  owner's Scout pushes, never a whole vault (ported from #1138);
+- a token for any agent but the mirror's delegate: a mirror holds one delegate's view, so any other agent would
+  read it as that delegate;
 - **two accounts whose vaults are the same folder, or one inside the other** (resolved, so a symlinked spelling of
   one vault can't pose as another). A search of the outer vault would walk the inner one's notes;
 - a hash that is listed twice anywhere in the file, even under two accounts: one token, one vault;
 - an `expires` without a zone or that doesn't parse;
-- a `reader` that isn't a reader, or that would widen the server's own `SCOUT_READER` (the server's reader caps
-  every account, as it caps every token now);
+- a `reader` that isn't a reader, or that would widen the mirror's delegate (`delegate:<id>`);
 - an inbox for an agent the account has no token for, a folder that isn't an inbox clone (the same check as
   `--inbox`), one clone given to two agents, and any clone inside any account's vault or any vault inside a clone.
 
@@ -133,12 +137,16 @@ Single-vault mode reads its tokens once at startup, as it always has.
 | `self.inboxes[agent]` (where a proposal is written and pushed) | `grant.inbox` |
 | `self._clone_locks[agent]` | a lock per resolved clone path, made on first use |
 
-A grant's `env` is the server's environment with `SCOUT_DATA_DIR` set to the account's vault and, when the account
-has a `reader`, `SCOUT_READER` set to it (checked at load to narrow the server's own). Nothing in the read path
+A grant's `env` is the server's environment without its own `SCOUT_DATA_DIR`, `SCOUT_READER` and
+`SCOUT_INBOX_DIR`, then `SCOUT_DATA_DIR` set to the account's vault and `SCOUT_READER` to the mirror's delegate (or
+the account's narrower `reader`). The server's own reader no longer caps an account: the mirror's delegate does,
+and a process-wide inbox or reader never reaches one (ported from #1138). Nothing in the read path
 falls back to the working directory or `~/Scout`: every verb takes the vault as an argument, and the server never
 calls the vault resolver per request.
 
-The proposal lock (`_lock`, one proposal at a time) stays process-wide: it orders writes, it holds no data.
+The proposal lock is per account (`_locks`, made on first use; account `""` in single-vault mode): proposals
+still go one at a time within an account, but one account's slow push never makes another's wait or answer busy
+(ported from #1138).
 
 ## Caching and its isolation
 
@@ -146,7 +154,7 @@ The server's own caches are keyed by call:
 
 - `_running` (a call in flight, shared by a client's retry), `_waiting` and `_late` (an answer kept for a retry
   after the client gave up) were keyed by `(agent, tool, arguments, reader, policy fingerprint)`. Two accounts
-  can both have an agent called `claude-ai` that reads as `elsewhere` under the same default policy, so that key
+  can both have an agent called `duet` that reads as `delegate:duet` under the same default policy, so that key
   would hand account A's kept answer to account B's identical call. The key becomes
   `(agent, tool, arguments, reader, policy fingerprint, account, vault)`, with the vault resolved. The account
   alone would do today; the vault too means an account whose vault is moved never gets the old vault's answers.

@@ -14,6 +14,11 @@ Two stores answer :meth:`GrantStore.authenticate`:
   whenever the file changes, so a revocation applies to the next request, and a file that no longer loads refuses
   every request (``unavailable``) until it does: keeping the old mapping would ignore the revocation.
 
+An account's vault is always a delegate mirror clone, read as the delegate its manifest names and never as more:
+a hosted server shows each account only what its owner's Scout pushed for that delegate, whatever the server's own
+environment says. Each grant's ``SCOUT_DATA_DIR``, ``SCOUT_READER`` and ``SCOUT_INBOX_DIR`` are the account's own,
+never the process's.
+
 An accounts database or an OAuth sign-in later only has to implement :class:`GrantStore`.
 """
 
@@ -39,6 +44,8 @@ ACCOUNTS_ENV = "SCOUT_MCP_ACCOUNTS"
 SCHEMA_VERSION = 1
 _ACCOUNT_KEYS = frozenset({"id", "vault", "reader", "inboxes", "tokens"})
 _TOKEN_KEYS = frozenset({"agent", "sha256", "expires", "revoked"})
+# A grant's own settings in accounts mode: never taken from the server's environment (:func:`_account_env`).
+PER_ACCOUNT_ENV = ("SCOUT_DATA_DIR", "SCOUT_READER", "SCOUT_INBOX_DIR")
 # What a refused lookup says, in the server's log only: every one of them gets the same 401 (but unavailable: 503).
 REFUSALS = ("missing", "unknown", "expired", "revoked", "unavailable")
 
@@ -46,8 +53,8 @@ REFUSALS = ("missing", "unknown", "expired", "revoked", "unavailable")
 @dataclass(frozen=True)
 class Grant:
     """What one token may read: ``account`` (``""`` in single-vault mode), its ``agent``, the resolved ``vault``,
-    the ``env`` its calls read under (the server's, with ``SCOUT_DATA_DIR`` and any reader cap of the account) and
-    the agent's ``inbox`` clone when it may propose."""
+    the ``env`` its calls read under (single-vault mode: the server's as given; an account: :func:`_account_env`)
+    and the agent's ``inbox`` clone when it may propose."""
 
     account: str
     agent: str
@@ -83,10 +90,12 @@ class GrantStore(Protocol):
         """One grant per (account, agent) with a token, for the startup report."""
 
 
-def _grant_env(env: Mapping[str, str], vault: Path, reader: str | None) -> dict[str, str]:
-    out = {**env, "SCOUT_DATA_DIR": str(vault)}
-    if reader is not None:
-        out["SCOUT_READER"] = reader
+def _account_env(env: Mapping[str, str], vault: Path, reader: str) -> dict[str, str]:
+    """An account's env: the server's without its own vault, reader and inbox (:data:`PER_ACCOUNT_ENV`), then the
+    account's vault and reader. A process-wide ``SCOUT_INBOX_DIR`` or ``SCOUT_READER`` never reaches an account."""
+    out = {k: v for k, v in env.items() if k not in PER_ACCOUNT_ENV}
+    out["SCOUT_DATA_DIR"] = str(vault)
+    out["SCOUT_READER"] = reader
     return out
 
 
@@ -173,6 +182,28 @@ def _expiry(value: Any, where: str) -> float:
     return stamp.timestamp()
 
 
+def _mirror_delegate(vault: Path, where: str) -> str:
+    """The delegate the mirror clone at ``vault`` was built for, from its manifest. ``AccountsError`` when ``vault``
+    isn't a delegate mirror: an account serves the filtered mirror its owner's Scout pushes, never a whole vault."""
+    import json
+
+    from scout.delegate_mirror import MANIFEST_PATH
+
+    try:
+        doc = json.loads((vault / MANIFEST_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise AccountsError(
+            f"{where}: its vault isn't a delegate mirror ({MANIFEST_PATH} can't be read); an account serves the "
+            "filtered mirror its owner's Scout pushes, never a whole vault"
+        ) from e
+    if not isinstance(doc, dict) or doc.get("generator") != "scoutctl delegate sync":
+        raise AccountsError(f"{where}: {MANIFEST_PATH} isn't a delegate mirror's manifest")
+    delegate = doc.get("delegate")
+    if not isinstance(delegate, str) or not is_delegate_id(delegate):
+        raise AccountsError(f"{where}: {MANIFEST_PATH} names no valid delegate")
+    return delegate
+
+
 def _reader_cap(value: Any, env: Mapping[str, str], where: str) -> str:
     import typer
 
@@ -234,7 +265,10 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             if _overlap(vault, theirs):
                 raise AccountsError(f"{where}: its vault and account {other}'s are the same folder or nest")
         vaults[account] = vault
-        reader = _reader_cap(entry["reader"], env, where) if "reader" in entry else None
+        delegate = _mirror_delegate(vault, where)
+        reader = f"delegate:{delegate}"  # the mirror's own delegate: an account's `reader` may only narrow it
+        if "reader" in entry:
+            reader = _reader_cap(entry["reader"], {"SCOUT_READER": reader}, where)
 
         tokens = entry.get("tokens") or []
         if not isinstance(tokens, list):
@@ -250,6 +284,11 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             agent = row.get("agent")
             if not isinstance(agent, str) or not is_delegate_id(agent):
                 raise AccountsError(f"{at}: agent must be an agent id (lower-case letters, digits, hyphens)")
+            if agent != delegate:  # a mirror holds one delegate's view: any other agent would read it as that one
+                raise AccountsError(
+                    f"{at}: a token for {agent}, but this account's vault is {delegate}'s mirror; a mirror serves "
+                    "only the delegate it was built for"
+                )
             digest = row.get("sha256")
             if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
                 raise AccountsError(f"{at}: sha256 must be 64 lower-case hex digits (`scoutctl mcp token` prints it)")
@@ -280,7 +319,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
                 raise AccountsError(f"{where}: {agent}'s inbox is {clones[clone]}'s too; give each its own")
             clones[clone] = f"{account}/{agent}"
             given[agent] = clone
-        env_for = _grant_env(env, vault, reader)
+        env_for = _account_env(env, vault, reader)
         for agent in sorted(agents):
             grants[(account, agent)] = Grant(account, agent, vault, env_for, given.get(agent))
 
@@ -372,6 +411,7 @@ def accounts_path(given: Path | None, env: Mapping[str, str]) -> Path | None:
 
 __all__ = [
     "ACCOUNTS_ENV",
+    "PER_ACCOUNT_ENV",
     "Accounts",
     "AccountsError",
     "AccountsFile",

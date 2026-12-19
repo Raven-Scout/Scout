@@ -1,10 +1,11 @@
 """``scoutctl mcp serve --accounts``: one server, one vault per account, and no way from one to another.
 
-Three made-up vaults (``alpha``, ``bravo``, ``charlie``) whose notes exist and carry a canary word unique to their
-vault. Their configs are byte-identical and both ``alpha`` and ``bravo`` have agents called ``claude-ai`` and
-``duet``, so the same call from the same agent name reads as the same reader under the same policy in both: only
-the account can tell their answers apart. ``alpha`` also holds symlinks into ``bravo`` (a note, a folder, and a
-note ``bravo`` has under the name ``alpha`` links to), and every vault links to names only another vault has.
+Three made-up delegate mirrors of ``duet`` (``alpha``, ``bravo``, ``charlie``) whose notes exist and carry a canary
+word unique to their vault. Their configs are byte-identical and every token is ``duet``'s (``alpha`` and ``bravo``
+have two each, ``duet`` and ``laptop``), so the same call from the same agent reads as the same reader under the
+same policy in every account: only the account can tell their answers apart. ``alpha`` also holds symlinks into
+``bravo`` (a note, a folder, and a note ``bravo`` has under the name ``alpha`` links to), and every vault links to
+names only another vault has.
 
 Every test holds each answer to two rules (:func:`owned_by`): no other vault's canary anywhere in it, and every
 note path in it is a real file of the caller's own vault, reached through no symlink. Design:
@@ -66,21 +67,30 @@ SPECS = {
     "bravo": Spec("BRAVO-CANARY-4402", "harbor", "sam", "lighthouse", "priya"),
     "charlie": Spec("CHARLIE-CANARY-9055", "orchard", "alex", "harbor", "sam"),
 }
-AGENTS = {"alpha": ("claude-ai", "duet"), "bravo": ("claude-ai", "duet"), "charlie": ("claude-ai",)}
-GRANTS = [(account, agent) for account, agents in AGENTS.items() for agent in agents]
+# Every account is a mirror of delegate:duet, so every token is duet's. A token is named by its key: alpha and bravo
+# have two (two clients of one agent), charlie one.
+AGENT = "duet"
+KEYS = {"alpha": ("duet", "laptop"), "bravo": ("duet", "laptop"), "charlie": ("laptop",)}
+GRANTS = [(account, key) for account, keys in KEYS.items() for key in keys]
 # Names of alpha's symlinks into bravo: never listed, searched or read.
 LINKS = ("bravo-pricing", "bravo-kb")
 # Keys whose value is the client's own words, echoed back: never checked as a path.
 ECHOES = frozenset({"ref", "query", "folder", "since", "message"})
 
 
-def token(account: str, agent: str) -> str:
-    return f"scout_{account}-{agent}-token"
+def token(account: str, key: str) -> str:
+    return f"scout_{account}-{key}-token"
 
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def mirror(vault: Path, delegate: str = AGENT) -> None:
+    """Make ``vault`` a delegate mirror clone: the manifest ``scoutctl delegate sync`` writes."""
+    doc = {"schema_version": 1, "generator": "scoutctl delegate sync", "delegate": delegate, "files": 3}
+    _write(vault / dm.MANIFEST_PATH, json.dumps(doc) + "\n")
 
 
 def _commit(vault: Path, subject: str) -> None:
@@ -92,6 +102,7 @@ def build_vault(root: Path, account: str) -> Path:
     s = SPECS[account]
     vault = root / account
     _write(vault / "scout-config.yaml", CONFIG)
+    mirror(vault)
     _write(
         vault / f"knowledge-base/projects/{s.project}/{s.project}.md",
         f"---\nname: {s.project}\ntype: project\nstatus: active\ndelegate_scope: [duet]\n---\n\n"
@@ -137,10 +148,8 @@ def accounts_doc(vaults: dict[str, Path], inboxes: dict[str, dict[str, Path]] | 
         entry: dict[str, Any] = {
             "id": account,
             "vault": str(vault),
-            "tokens": [{"agent": a, "sha256": ms.token_hash(token(account, a))} for a in AGENTS[account]],
+            "tokens": [{"agent": AGENT, "sha256": ms.token_hash(token(account, k))} for k in KEYS[account]],
         }
-        if account == "charlie":
-            entry["reader"] = "elsewhere"
         if inboxes and account in inboxes:
             entry["inboxes"] = {a: str(p) for a, p in inboxes[account].items()}
         accounts.append(entry)
@@ -194,8 +203,8 @@ def rpc(
     return srv.handle("POST", path, h, json.dumps(message).encode())
 
 
-def tool(srv: ms.ScoutMCP, account: str, agent: str, verb: str, **arguments: Any) -> dict[str, Any]:
-    resp = rpc(srv, "tools/call", {"name": verb, "arguments": arguments}, tok=token(account, agent))
+def tool(srv: ms.ScoutMCP, account: str, key: str, verb: str, **arguments: Any) -> dict[str, Any]:
+    resp = rpc(srv, "tools/call", {"name": verb, "arguments": arguments}, tok=token(account, key))
     assert resp.status == 200, resp.body
     result: dict[str, Any] = resp.body["result"]
     assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
@@ -273,11 +282,11 @@ def probes(world: World, account: str) -> Iterator[tuple[str, dict[str, Any]]]:
         yield "list", {"folder": f"../{other}"}
 
 
-@pytest.mark.parametrize(("account", "agent"), GRANTS)
-def test_every_tool_reads_only_its_own_accounts_vault(world: World, account: str, agent: str) -> None:
+@pytest.mark.parametrize(("account", "key"), GRANTS)
+def test_every_tool_reads_only_its_own_accounts_vault(world: World, account: str, key: str) -> None:
     shown: dict[tuple[str, str], dict[str, Any]] = {}
     for verb, args in probes(world, account):
-        answer = tool(world.server, account, agent, verb, **args)
+        answer = tool(world.server, account, key, verb, **args)
         owned_by(answer, account, world.vaults)
         shown[(verb, json.dumps(args, sort_keys=True))] = answer
     me = SPECS[account]
@@ -298,15 +307,15 @@ def test_every_tool_reads_only_its_own_accounts_vault(world: World, account: str
 def test_a_path_outside_the_vault_is_refused_the_same_whether_its_note_exists(world: World) -> None:
     there = world.vaults["bravo"] / "knowledge-base/topics/pricing.md"
     nowhere = world.vaults["bravo"] / "knowledge-base/topics/no-such-note.md"
-    a = tool(world.server, "alpha", "claude-ai", "get", ref=str(there))
-    b = tool(world.server, "alpha", "claude-ai", "get", ref=str(nowhere))
+    a = tool(world.server, "alpha", "laptop", "get", ref=str(there))
+    b = tool(world.server, "alpha", "laptop", "get", ref=str(nowhere))
     assert a["error"]["kind"] == b["error"]["kind"] == "bad_path"
     assert a["error"]["message"].replace(str(there), "X") == b["error"]["message"].replace(str(nowhere), "X")
 
 
 def test_each_account_sees_its_own_note_at_a_path_every_vault_has(world: World) -> None:
     for account in SPECS:
-        got = tool(world.server, account, "claude-ai", "get", ref="knowledge-base/topics/pricing.md")
+        got = tool(world.server, account, "laptop", "get", ref="knowledge-base/topics/pricing.md")
         assert SPECS[account].canary in got["results"]["body"]
         owned_by(got, account, world.vaults)
 
@@ -336,7 +345,7 @@ def test_the_same_call_from_two_accounts_runs_twice_and_each_gets_its_own(
     monkeypatch.setattr(aq, "search", held)
     out: dict[str, dict[str, Any]] = {}
     threads = [
-        threading.Thread(target=lambda a=a: out.__setitem__(a, tool(srv, a, "claude-ai", "search", query="pricing")))
+        threading.Thread(target=lambda a=a: out.__setitem__(a, tool(srv, a, "laptop", "search", query="pricing")))
         for a in ("alpha", "bravo")
     ]
     for t in threads:
@@ -366,19 +375,19 @@ def test_an_answer_kept_for_one_accounts_retry_never_goes_to_another(
 
     monkeypatch.setattr(aq, "search", held)
     srv.call_timeout = 0.05
-    first = tool(srv, "alpha", "claude-ai", "search", query="pricing")
+    first = tool(srv, "alpha", "laptop", "search", query="pricing")
     assert first["error"]["kind"] == "timed_out"
     release.set()
     _until(lambda: any("kept for its retry" in line for line in lines))
-    assert any(line.startswith("call search alpha/claude-ai") for line in lines)
+    assert any(line.startswith("call search alpha/duet") for line in lines)
     srv.call_timeout = ms.CALL_TIMEOUT_S
-    bravo = tool(srv, "bravo", "claude-ai", "search", query="pricing")
+    bravo = tool(srv, "bravo", "laptop", "search", query="pricing")
     assert SPECS["bravo"].canary in json.dumps(bravo)
     owned_by(bravo, "bravo", world.vaults)
-    alpha = tool(srv, "alpha", "claude-ai", "search", query="pricing")  # the kept answer, for its own retry
+    alpha = tool(srv, "alpha", "laptop", "search", query="pricing")  # the kept answer, for its own retry
     assert SPECS["alpha"].canary in json.dumps(alpha)
     assert runs == [world.vaults["alpha"], world.vaults["bravo"]]
-    assert any("call search alpha/claude-ai: the answer kept" in line for line in lines)
+    assert any("call search alpha/duet: the answer kept" in line for line in lines)
 
 
 # ----- concurrent requests, and tokens swapped between requests ---------------------------------------------------
@@ -413,8 +422,8 @@ def test_requests_from_three_accounts_at_once_each_read_their_own_vault(
 ) -> None:
     host, port = http_server
     calls = [
-        (account, agent, verb, args)
-        for account, agent in GRANTS
+        (account, key, verb, args)
+        for account, key in GRANTS
         for verb, args in (
             ("search", {"query": "pricing rollout"}),
             ("get", {"ref": "pricing"}),
@@ -426,14 +435,14 @@ def test_requests_from_three_accounts_at_once_each_read_their_own_vault(
     ] * 3
 
     def one(call: tuple[str, str, str, dict[str, Any]]) -> None:
-        account, agent, verb, args = call
+        account, key, verb, args = call
         conn = http.client.HTTPConnection(host, port, timeout=60)
         try:
-            out = _post(conn, token(account, agent), "tools/call", {"name": verb, "arguments": args})
+            out = _post(conn, token(account, key), "tools/call", {"name": verb, "arguments": args})
         finally:
             conn.close()
         answer = out["result"]["structuredContent"]
-        assert answer["agent"] == agent
+        assert answer["agent"] == AGENT
         owned_by(answer, account, world.vaults)
         if verb in ("search", "get"):
             assert SPECS[account].canary in json.dumps(answer)
@@ -446,21 +455,21 @@ def test_a_token_swapped_mid_session_reads_only_its_own_vault(world: World, http
     host, port = http_server
     conn = http.client.HTTPConnection(host, port, timeout=60)  # one keep-alive connection for every request
     try:
-        steps = [("alpha", "duet"), ("bravo", "duet"), ("alpha", "duet"), ("charlie", "claude-ai"), ("bravo", "duet")]
-        for account, agent in steps:
-            init = _post(conn, token(account, agent), "initialize", {"protocolVersion": ms.PROTOCOL_VERSIONS[0]})
+        steps = [("alpha", "duet"), ("bravo", "duet"), ("alpha", "duet"), ("charlie", "laptop"), ("bravo", "duet")]
+        for account, key in steps:
+            init = _post(conn, token(account, key), "initialize", {"protocolVersion": ms.PROTOCOL_VERSIONS[0]})
             assert ("propose" in init["result"]["instructions"]) is (account == "alpha")  # alpha's duet alone has one
-            got = _post(conn, token(account, agent), "tools/call", {"name": "get", "arguments": {"ref": "pricing"}})
+            got = _post(conn, token(account, key), "tools/call", {"name": "get", "arguments": {"ref": "pricing"}})
             answer = got["result"]["structuredContent"]
             assert SPECS[account].canary in answer["results"]["body"]
             owned_by(answer, account, world.vaults)
         # A path token wins over a bearer header, whatever account the header's token is for: one token, one vault.
         got = _post(
             conn,
-            token("bravo", "claude-ai"),
+            token("bravo", "laptop"),
             "tools/call",
             {"name": "get", "arguments": {"ref": "pricing"}},
-            path=f"{ms.ENDPOINT}/{token('alpha', 'claude-ai')}",
+            path=f"{ms.ENDPOINT}/{token('alpha', 'laptop')}",
         )
         owned_by(got["result"]["structuredContent"], "alpha", world.vaults)
         assert SPECS["alpha"].canary in json.dumps(got)
@@ -495,8 +504,8 @@ def small(world: World, tmp_path: Path) -> tuple[Path, dict[str, Any]]:
 def test_unknown_expired_revoked_and_missing_tokens_all_get_one_answer(small: tuple[Path, dict[str, Any]]) -> None:
     file, doc = small
     alpha = doc["accounts"][0]["tokens"]
-    alpha.append({"agent": "old", "sha256": ms.token_hash("scout_old"), "expires": "2026-01-01T00:00:00Z"})
-    alpha.append({"agent": "gone", "sha256": ms.token_hash("scout_gone"), "revoked": True})
+    alpha.append({"agent": AGENT, "sha256": ms.token_hash("scout_old"), "expires": "2026-01-01T00:00:00Z"})
+    alpha.append({"agent": AGENT, "sha256": ms.token_hash("scout_gone"), "revoked": True})
     write_accounts(file, doc)
     lines: list[str] = []
     srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}), log=lines.append)
@@ -512,23 +521,23 @@ def test_unknown_expired_revoked_and_missing_tokens_all_get_one_answer(small: tu
         (401, json.dumps(answers[0].body), (("WWW-Authenticate", 'Bearer realm="scout"'),))
     }
     assert lines == [
-        "auth refused: expired token (alpha/old)",
-        "auth refused: revoked token (alpha/gone)",
-        "auth refused: expired token (alpha/old)",
+        "auth refused: expired token (alpha/duet)",
+        "auth refused: revoked token (alpha/duet)",
+        "auth refused: expired token (alpha/duet)",
     ]
     assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 200
 
 
 def test_a_token_stops_working_at_its_expiry_without_a_reload(small: tuple[Path, dict[str, Any]]) -> None:
     file, doc = small
-    doc["accounts"][1]["tokens"][0]["expires"] = "2027-01-01T00:00:00+00:00"
+    doc["accounts"][1]["tokens"][1]["expires"] = "2027-01-01T00:00:00+00:00"  # bravo's laptop
     write_accounts(file, doc)
     now = [1798761599.0]  # one second before
     store = ma.AccountsFile(file, {}, clock=lambda: now[0])
-    assert store.authenticate(token("bravo", "claude-ai")).grant is not None
+    assert store.authenticate(token("bravo", "laptop")).grant is not None
     now[0] += 1
-    lookup = store.authenticate(token("bravo", "claude-ai"))
-    assert (lookup.grant, lookup.refused, lookup.account, lookup.agent) == (None, "expired", "bravo", "claude-ai")
+    lookup = store.authenticate(token("bravo", "laptop"))
+    assert (lookup.grant, lookup.refused, lookup.account, lookup.agent) == (None, "expired", "bravo", AGENT)
     assert store.authenticate(token("bravo", "duet")).grant is not None  # only that token
 
 
@@ -538,13 +547,13 @@ def test_an_edit_to_the_accounts_file_applies_to_the_next_request(
     file, doc = small
     lines: list[str] = []
     srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}, log=lines.append), log=lines.append)
-    assert SPECS["alpha"].canary in json.dumps(tool(srv, "alpha", "claude-ai", "get", ref="pricing"))
+    assert SPECS["alpha"].canary in json.dumps(tool(srv, "alpha", "laptop", "get", ref="pricing"))
 
-    doc["accounts"][0]["tokens"][0]["revoked"] = True  # alpha's claude-ai
+    doc["accounts"][0]["tokens"][1]["revoked"] = True  # alpha's laptop
     write_accounts(file, doc)
-    assert rpc(srv, "ping", tok=token("alpha", "claude-ai")).status == 401
+    assert rpc(srv, "ping", tok=token("alpha", "laptop")).status == 401
     assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 200
-    assert "accounts reloaded: 2 accounts" in lines and "auth refused: revoked token (alpha/claude-ai)" in lines
+    assert "accounts reloaded: 2 accounts" in lines and "auth refused: revoked token (alpha/duet)" in lines
 
     del doc["accounts"][0]  # the account is gone: its tokens are unknown
     write_accounts(file, doc)
@@ -553,7 +562,7 @@ def test_an_edit_to_the_accounts_file_applies_to_the_next_request(
 
     doc["accounts"][0]["vault"] = str(world.vaults["charlie"])  # bravo's vault moved: its tokens follow
     write_accounts(file, doc)
-    moved = tool(srv, "bravo", "claude-ai", "get", ref="pricing")
+    moved = tool(srv, "bravo", "laptop", "get", ref="pricing")
     assert SPECS["charlie"].canary in json.dumps(moved) and SPECS["bravo"].canary not in json.dumps(moved)
 
     write_accounts(file, "accounts: [")  # half written: every request is refused until it loads again
@@ -583,15 +592,20 @@ def test_a_reload_without_a_log_still_applies(small: tuple[Path, dict[str, Any]]
 
 @pytest.fixture
 def plain(tmp_path: Path) -> dict[str, Path]:
-    """Vaults with a config only, and a git folder: enough for the loader's checks."""
+    """Mirrors of duet with a config and a manifest only: enough for the loader's checks. ``whole`` is a vault with
+    no manifest (an owner's whole vault), ``other`` a mirror built for another delegate."""
     out = {}
-    for name in ("one", "two"):
+    for name in ("one", "two", "whole", "other"):
         _write(tmp_path / name / "scout-config.yaml", CONFIG)
         out[name] = tmp_path / name
+    for name in ("one", "two"):
+        mirror(out[name])
+    mirror(out["other"], "codex")
     (tmp_path / "loose").mkdir()
     out["loose"] = tmp_path / "loose"
     nested = tmp_path / "one" / "inner"
     _write(nested / "scout-config.yaml", CONFIG)
+    mirror(nested)
     out["nested"] = nested
     (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
     out["alias"] = tmp_path / "alias"
@@ -628,6 +642,8 @@ def _bad_cases(plain: dict[str, Path], clone: Path, inside: Path) -> list[tuple[
         (lambda d: acct(d).update(vault="relative/vault"), "absolute path"),
         (lambda d: acct(d).update(vault=str(plain["one"] / "missing")), "no folder"),
         (lambda d: acct(d).update(vault=str(plain["loose"])), "isn't a Scout vault"),
+        (lambda d: acct(d).update(vault=str(plain["whole"])), "isn't a delegate mirror"),
+        (lambda d: acct(d).update(vault=str(plain["other"])), "this account's vault is codex's mirror"),
         (lambda d: d["accounts"][1].update(vault=str(plain["one"])), "same folder or nest"),
         (lambda d: d["accounts"][1].update(vault=str(plain["nested"])), "same folder or nest"),
         (lambda d: d["accounts"][1].update(vault=str(plain["alias"])), "same folder or nest"),
@@ -644,6 +660,8 @@ def _bad_cases(plain: dict[str, Path], clone: Path, inside: Path) -> list[tuple[
         (lambda d: tok(d).update(expires=5), "must be an ISO 8601 time"),
         (lambda d: acct(d).update(reader=5), "reader must be"),
         (lambda d: acct(d).update(reader="somebody"), "reader 'somebody'"),
+        (lambda d: acct(d).update(reader="elsewhere"), "would widen the ambient reader delegate:duet"),
+        (lambda d: acct(d).update(reader="owner"), "would widen the ambient reader delegate:duet"),
         (lambda d: acct(d).update(inboxes=["duet"]), "inboxes must map"),
         (lambda d: acct(d).update(inboxes={"codex": str(clone)}), "has no token in this account"),
         (lambda d: acct(d).update(inboxes={"duet": "inboxes/duet"}), "inbox must be an absolute path"),
@@ -671,10 +689,15 @@ def test_a_bad_accounts_file_is_refused(plain: dict[str, Path], tmp_path: Path) 
             ma.parse_accounts(yaml.safe_dump(doc), "f", {})
     with pytest.raises(ma.AccountsError, match="isn't YAML"):
         ma.parse_accounts("accounts: [", "f", {})
-    with pytest.raises(ma.AccountsError, match="would widen"):  # the server's own reader caps every account
-        doc = _doc(plain)
-        doc["accounts"][0]["reader"] = "owner"
-        ma.parse_accounts(yaml.safe_dump(doc), "f", {"SCOUT_READER": "elsewhere"})
+    for manifest, fragment in (
+        ("[1, 2]", "isn't a delegate mirror's manifest"),
+        ('{"generator": "something else", "delegate": "duet"}', "isn't a delegate mirror's manifest"),
+        ('{"generator": "scoutctl delegate sync", "delegate": "Duet Bot"}', "names no valid delegate"),
+        ("{not json", "isn't a delegate mirror"),
+    ):
+        _write(plain["two"] / dm.MANIFEST_PATH, manifest)
+        with pytest.raises(ma.AccountsError, match=re.escape(fragment)):
+            ma.parse_accounts(yaml.safe_dump(_doc(plain)), "f", {})
     with pytest.raises(ma.AccountsError, match="can't read"):
         ma.AccountsFile(tmp_path / "missing.yaml", {})
 
@@ -683,18 +706,44 @@ def test_a_good_accounts_file_maps_each_token_to_one_grant(plain: dict[str, Path
     clone = make_clone(tmp_path, "duet")
     text = (
         "schema_version: 1\naccounts:\n"
-        f"  - id: one\n    vault: {plain['one']}\n    reader: elsewhere\n    inboxes:\n      duet: {clone}\n"
+        f"  - id: one\n    vault: {plain['one']}\n    inboxes:\n      duet: {clone}\n"
         f"    tokens:\n      - agent: duet\n        sha256: {ms.token_hash('t1')}\n"
         "        expires: 2999-01-01T00:00:00Z\n"  # YAML reads it as a timestamp
         f"  - id: two\n    vault: {plain['two']}\n    tokens: []\n"
     )
-    accounts = ma.parse_accounts(text, "f", {"PATH": "/usr/bin"})
+    # The server's own vault, reader and inbox never reach an account: it reads its mirror as the mirror's delegate.
+    server_env = {"PATH": "/usr/bin", "SCOUT_READER": "owner", "SCOUT_DATA_DIR": "/srv/own", "SCOUT_INBOX_DIR": "/x"}
+    accounts = ma.parse_accounts(text, "f", server_env)
     (grant,) = accounts.by_agent.values()
     assert (grant.account, grant.agent, grant.vault) == ("one", "duet", plain["one"].resolve())
     assert grant.inbox == clone.resolve()
-    assert grant.env == {"PATH": "/usr/bin", "SCOUT_DATA_DIR": str(plain["one"].resolve()), "SCOUT_READER": "elsewhere"}
+    assert grant.env == {
+        "PATH": "/usr/bin",
+        "SCOUT_DATA_DIR": str(plain["one"].resolve()),
+        "SCOUT_READER": "delegate:duet",
+    }
     assert grant.who == "one/duet" and accounts.accounts == ("one", "two")
     assert accounts.lookup("t1", 0.0).grant == grant and accounts.lookup("t2", 0.0).refused == "unknown"
+
+
+def test_a_reader_may_only_narrow_the_mirrors_delegate(plain: dict[str, Path]) -> None:
+    doc = _doc(plain)
+    doc["accounts"][0]["reader"] = "agent:group:ops"
+    grants = ma.parse_accounts(yaml.safe_dump(doc), "f", {"SCOUT_READER": "owner"}).by_agent
+    assert grants[("one", "duet")].env["SCOUT_READER"] == "agent:group:ops"
+    assert grants[("two", "duet")].env["SCOUT_READER"] == "delegate:duet"
+
+
+def test_a_whole_vault_is_never_served_even_with_no_reader_set(world: World, tmp_path: Path) -> None:
+    whole = tmp_path / "whole"
+    _write(whole / "scout-config.yaml", CONFIG)
+    doc = {"schema_version": 1, "accounts": [{"id": "x", "vault": str(whole), "tokens": []}]}
+    file = tmp_path / "accounts.yaml"
+    write_accounts(file, doc)
+    with pytest.raises(ma.AccountsError, match="isn't a delegate mirror"):
+        ma.AccountsFile(file, {})  # the server's env has no SCOUT_READER: it would have read as the owner
+    result = runner.invoke(app, ["mcp", "check-accounts", str(file)])
+    assert result.exit_code == 2 and "never a whole vault" in result.stderr
 
 
 def test_single_vault_mode_is_one_grant_store_among_others(world: World) -> None:
@@ -770,6 +819,19 @@ def test_a_proposal_goes_only_to_its_own_accounts_inbox(tmp_path: Path, monkeypa
     assert theirs["ok"] is True and len(main_files(bares["bravo"])) == 1 and len(main_files(bares["alpha"])) == 2
 
 
+def test_one_accounts_stuck_proposal_never_makes_anothers_wait(world: World) -> None:
+    srv = ms.ScoutMCP(None, None, {}, grants=world.server.grants, log=lambda _l: None)
+    srv.busy_wait = 0.05
+    with srv._proposal_lock("alpha"):  # alpha's proposal is still pushing
+        with srv._turn("bravo"):  # bravo's goes ahead at once
+            pass
+        with pytest.raises(ms._Busy), srv._turn("alpha"):  # alpha's next one waits for alpha's
+            pass
+    with srv._turn("alpha"):
+        pass
+    assert srv._proposal_lock("alpha") is not srv._proposal_lock("bravo")
+
+
 # ----- the CLI --------------------------------------------------------------------------------------------------
 
 
@@ -794,9 +856,9 @@ def test_mcp_serve_with_accounts_reports_each_token_then_serves(world: World, mo
     monkeypatch.delenv(ms.INBOXES_ENV, raising=False)
     result = runner.invoke(app, ["mcp", "serve", "--accounts", str(world.file)], env={"HOME": str(world.root)})
     assert result.exit_code == 0, result.output
-    assert "alpha/claude-ai reads as elsewhere" in result.stderr
+    assert "alpha/duet reads as delegate:duet" in result.stderr
     assert "alpha/duet reads as delegate:duet, private notes included; proposes to its inbox from" in result.stderr
-    assert "charlie/claude-ai reads as elsewhere" in result.stderr
+    assert "charlie/duet reads as delegate:duet" in result.stderr
     assert "3 account vaults on http://127.0.0.1:9999/mcp" in result.stderr
     assert "alpha: engine" in result.stderr and "bravo: engine" in result.stderr
     assert not list((world.root / ".local/state/scout").glob("mcp-server-*.json"))  # no status file for the doctor
@@ -825,7 +887,7 @@ def test_mcp_serve_with_accounts_takes_no_single_vault_options(world: World, tmp
 def test_mcp_check_accounts_says_what_each_token_reads(world: World, tmp_path: Path) -> None:
     result = runner.invoke(app, ["mcp", "check-accounts", str(world.file)])
     assert result.exit_code == 0, result.output
-    assert "3 accounts with tokens, 5 agents" in result.stdout
+    assert "3 accounts with tokens, 3 agents" in result.stdout
     assert "bravo/duet (" in result.stdout and "reads as delegate:duet" in result.stdout
     bad = tmp_path / "bad.yaml"
     bad.write_text("schema_version: 1\n", encoding="utf-8")

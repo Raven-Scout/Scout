@@ -131,7 +131,10 @@ port 8080 behind HTTPS.
 ### Many vaults on one server: an accounts file
 
 One server can serve several people's vaults, one per account. Each token belongs to one account and
-reads only that account's vault: no tool, cache, link, symlink or proposal reaches another's. Give
+reads only that account's vault: no tool, cache, link, symlink or proposal reaches another's. An account's
+vault is always a delegate mirror clone (what `scoutctl delegate sync` pushes), read as the delegate its
+manifest names, so a server never shows an account more than its owner's Scout pushed, whatever the
+server's own `SCOUT_READER` is. Give
 `scoutctl mcp serve --accounts <file>` (or `SCOUT_MCP_ACCOUNTS=<file>`) instead of `--tokens`, `--inbox`
 and `--repo`:
 
@@ -139,13 +142,13 @@ and `--repo`:
 schema_version: 1
 accounts:
   - id: alex                        # lower-case letters, digits and hyphens
-    vault: /srv/vaults/alex         # absolute; vaults may not be inside one another
-    reader: elsewhere               # optional: caps every token of this account
-    inboxes:                        # optional: an agent's inbox clone, so it may propose
+    vault: /srv/vaults/alex         # absolute: a clone of delegate:duet's mirror; vaults may not nest
+    reader: agent:group:ops         # optional: narrows delegate:duet for every token of this account
+    inboxes:                        # optional: the delegate's inbox clone, so it may propose
       duet: /srv/inboxes/alex-duet
-    tokens:
-      - agent: claude-ai
-        sha256: <hash from `scoutctl mcp token claude-ai`>
+    tokens:                         # each one the mirror's delegate's (one per client)
+      - agent: duet
+        sha256: <hash from `scoutctl mcp token duet`>
         expires: 2027-03-01T00:00:00Z   # optional
       - agent: duet
         sha256: <hash>
