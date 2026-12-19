@@ -11,7 +11,13 @@ home without the owner and without a full ``scoutctl repo sync``:
 - **Git hides the notes first.** Nothing is fetched until git prints no note's text to a scheduled run
   (:func:`scout.kb.agent_git.ensure_hidden`), whether or not a note is waiting.
 - **Like the inbox sync,** the fetch holds no lock, and the replay holds the Repository Writer Lease and then the
-  vault's session lock, waiting for neither (``lease_held``, ``busy``).
+  vault's session lock, waiting for neither (``lease_held``, ``busy``). A HEAD that is detached or in a merge,
+  rebase, cherry-pick or revert makes it wait too (``git_busy``).
+- **One pull at a time, and a bounded one.** :func:`run` holds :data:`PULL_LOCK_REL` for the whole pull and
+  :func:`due` says no while it is held; one pull checks and brings home at most :data:`MAX_PER_PULL` commits, and
+  the next tick's pull goes on from there.
+- **Agnes's commits are replayed as Agnes** (:data:`IDENTITY`): no name or email from the hosted copy reaches the
+  vault's history.
 
 A note arrives unaccepted (no ``accepted_at``, no ``promoted_from``), so a scheduled run can't read it until the
 owner accepts it.
@@ -24,13 +30,15 @@ or off, the tick has git hide the folder once the vault's history holds a note (
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,8 +47,8 @@ import yaml
 
 from scout import delegate_apply as da
 from scout import delegate_inbox_sync as dis
+from scout import events, paths, safe_write
 from scout import repo_sync as rs
-from scout import safe_write
 from scout.kb import agent_git, git_read
 from scout.kb.privacy import (
     classifier_block,
@@ -57,7 +65,14 @@ FOLDER = "knowledge-base/from-agents/agnes/"
 SUBJECT = "inbox: research note from Agnes"
 MAX_NOTE_BYTES = 1_000_000
 LEASE_WHAT = "research-pull"
-_NAME = re.compile(re.escape(FOLDER) + r"\d{4}-\d{2}-\d{2}-[0-9a-f]{32}\.md")
+MAX_PER_PULL = 50
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "Agnes",
+    "GIT_AUTHOR_EMAIL": "noreply@agnes.invalid",
+    "GIT_COMMITTER_NAME": "Agnes",
+    "GIT_COMMITTER_EMAIL": "noreply@agnes.invalid",
+}
+_NAME = re.compile(re.escape(FOLDER) + r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{32}\.md")
 _PROBE = f"{FOLDER}2000-01-01-{'0' * 32}.md"
 _REGULAR = "100644"
 _AUTHOR = "delegate:agnes"
@@ -68,8 +83,8 @@ class PullResult:
     pulled: list[str] = field(default_factory=list)  # the vault commits made, one per research commit
     stopped: str | None = None  # why the pull stopped short of the mirror's tip: what a full sync must settle
     waiting: int = 0  # mirror commits not brought home
-    skipped: str | None = None  # why it waited for the next tick: busy | lease_held | lease_unavailable
-    refusal: str | None = None  # "code: message" of the refusal behind git_not_hidden: it names the owner's fix
+    skipped: str | None = None  # why it waited: busy | git_busy | lease_held | lease_unavailable | running
+    refusal: str | None = None  # "code: message" of the refusal behind the stop, when it names the owner's fix
     notes: list[str] = field(default_factory=list)  # the lease's, such as a stale lease it released
 
     def to_json(self) -> dict[str, Any]:
@@ -138,6 +153,18 @@ def _hidden(vault: Path) -> RepoSyncError | None:
     return RepoSyncError("attributes_undone", "refused: git would print agents' notes to a scheduled run")
 
 
+_IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+
+
+def _git_busy(vault: Path) -> bool:
+    """Whether HEAD is detached, or a merge, rebase, cherry-pick or revert is in progress: the owner is in the
+    middle of something, and a commit on top of it would land on the wrong branch or in the middle of their work."""
+    if rs.git(vault, "symbolic-ref", "-q", "HEAD", check=False).returncode != 0:
+        return True
+    git_dir = Path(rs.git(vault, "rev-parse", "--absolute-git-dir").stdout.strip())
+    return any(os.path.lexists(git_dir / name) for name in _IN_PROGRESS)
+
+
 class _StallBounded:
     """``host``, with its git told to give up on a fetch that stalls (:data:`~scout.delegate_mirror.LOW_SPEED`): the
     pull runs detached from the tick, and a fetch that never ends would otherwise keep its process forever."""
@@ -163,7 +190,8 @@ class _StallBounded:
 def pull(
     vault: Path, host: Host, *, env: Mapping[str, str] | None = None, lease: dis.Lease | None = None
 ) -> PullResult:
-    """Bring home the research commits at the start of what the mirror has that the vault hasn't.
+    """Bring home the research commits at the start of what the mirror has that the vault hasn't, at most
+    :data:`MAX_PER_PULL` of them.
 
     A refusal that needs the owner stops the pull (``stopped``) and leaves the vault as it is; a live run or a held
     lease makes it wait for the next tick (``skipped``). A link that is missing or broken raises
@@ -200,6 +228,8 @@ def pull(
     ready: list[str] = []
     parent = state.last_mirror
     for rev in revs:
+        if len(ready) == MAX_PER_PULL:
+            break
         why = why_not_research(vault, parent, rev)
         if why is None and any(rules.refused(ch.path) for ch in rs.mirror_changes(vault, parent, rev)):
             why = "folder_not_synced"
@@ -225,11 +255,15 @@ def pull(
             if now is None or now.last_mirror != state.last_mirror:
                 result.skipped = "busy"
                 return result
+            if _git_busy(vault):
+                result.skipped = "git_busy"
+                return result
             replayed = rs.Result(action="pull-research")
             try:
-                rs.replay_commits(vault, rules, now, ready, replayed)
+                rs.replay_commits(vault, rules, now, ready, replayed, identity=IDENTITY)
             except RepoSyncError as e:
                 result.stopped = e.code
+                result.refusal = f"{e.code}: {e.message}"
             result.pulled = replayed.replayed
             result.waiting = len(revs) - (revs.index(now.last_mirror) + 1 if now.last_mirror in revs else 0)
     except RepoSyncError as e:
@@ -245,7 +279,9 @@ def pull(
 
 STATE_NAME = "research-pull.json"
 STATE_REL = f".scout-state/{STATE_NAME}"  # the owner's: hook_paths keeps a run from writing it
-HISTORY_CACHE_REL = ".scout-cache/research-history.json"
+PULL_LOCK_REL = ".scout-state/research-pull.lock"  # held by a pull, from start to end
+STATE_LOCK_REL = ".scout-state/research-pull-state.lock"  # held while the state is read, changed and written
+HISTORY_CACHE_REL = ".scout-cache/research-history.json"  # the owner's too: hook_paths keeps a run from writing it
 _STATE: dict[str, Any] = {
     "enabled": False,
     "enabled_at": None,
@@ -254,6 +290,8 @@ _STATE: dict[str, Any] = {
     "stopped": None,  # the last pull's stop reason (PullResult.stopped)
     "waiting": 0,
     "stopped_at": None,  # since when it stops for that reason
+    "skipped": None,  # why the last pull waited for the next tick (PullResult.skipped)
+    "skipped_since": None,  # since when every pull has waited
     "last_error": None,  # what failed: an error's code, or a refusal's code and the owner's fix
     "notes": [],  # the lease's, from the last pull
 }
@@ -262,6 +300,44 @@ TURN_ON = "scoutctl repo pull-research --enable"
 
 def state_path(vault: Path) -> Path:
     return vault / ".scout-state" / STATE_NAME
+
+
+def _on_unsafe(vault: Path) -> safe_write.OnUnsafe:
+    """A link a run put at a lock is removed and made again, never followed, and recorded."""
+    return events.unsafe_file_recorder(
+        paths.logs_dir(vault), kind="research_pull.unsafe_file_replaced", source="repo_research"
+    )
+
+
+@contextlib.contextmanager
+def _locked(vault: Path, rel: str, *, wait: bool) -> Iterator[bool]:
+    """Hold the lock at ``rel``: True when held, False when another process holds it and ``wait`` is off."""
+    path = vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fh = safe_write.open_lock(path, on_unsafe=_on_unsafe(vault))
+    except safe_write.UnsafeFileError as e:
+        raise RepoSyncError("state_unsafe", f"refused: {rel} isn't a plain file ({e.strerror})") from e
+    with fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def running(vault: Path) -> bool:
+    """Whether a pull holds :data:`PULL_LOCK_REL`; True too when the lock can't be opened, so no pull is started
+    beside one that may be going."""
+    try:
+        with _locked(vault, PULL_LOCK_REL, wait=False) as held:
+            return not held
+    except (OSError, RepoSyncError):
+        return True
 
 
 def load(vault: Path) -> dict[str, Any]:
@@ -278,16 +354,17 @@ def load(vault: Path) -> dict[str, Any]:
 
 
 def record(vault: Path, **fields: Any) -> dict[str, Any]:
-    """Set these fields (a datetime as ISO text) and write the state, read again first so a ``--disable`` meanwhile
-    stays."""
+    """Set these fields (a datetime as ISO text) and write the state, all under :data:`STATE_LOCK_REL`, so a
+    ``--disable`` meanwhile stays."""
     unknown = set(fields) - set(_STATE)
     if unknown:
         raise ValueError(f"not a research-pull field: {', '.join(sorted(unknown))}")
-    state = load(vault)
-    state.update({key: value.isoformat() if isinstance(value, dt.datetime) else value for key, value in fields.items()})
-    path = state_path(vault)
-    path.parent.mkdir(exist_ok=True)
-    safe_write.atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o600)
+    with _locked(vault, STATE_LOCK_REL, wait=True):
+        state = load(vault)
+        state.update(
+            {key: value.isoformat() if isinstance(value, dt.datetime) else value for key, value in fields.items()}
+        )
+        safe_write.atomic_write_text(state_path(vault), json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o600)
     return state
 
 
@@ -307,8 +384,8 @@ def due(
     now: dt.datetime | None = None,
     slot_times: list[dt.datetime] | None = None,
 ) -> bool:
-    """Whether the tick should start a pull: the owner turned it on, none started in
-    :data:`~scout.delegate_inbox_sync.SYNC_INTERVAL`, and no slot's time is within
+    """Whether the tick should start a pull: the owner turned it on, none is running (:func:`running`), none
+    started in :data:`~scout.delegate_inbox_sync.SYNC_INTERVAL`, and no slot's time is within
     :data:`~scout.delegate_inbox_sync.SLOT_GUARD` ahead (``slot_times``: the slots' targets, in the tick's zone)."""
     state = load(vault)
     if state["enabled"] is not True:
@@ -317,7 +394,9 @@ def due(
     if any(now <= target <= now + dis.SLOT_GUARD for target in slot_times or []):
         return False
     started = _when(state["last_started"])
-    return started is None or not dt.timedelta(0) <= now - started < dis.SYNC_INTERVAL
+    if started is not None and dt.timedelta(0) <= now - started < dis.SYNC_INTERVAL:
+        return False
+    return not running(vault)
 
 
 def mark_started(vault: Path, *, now: dt.datetime | None = None) -> None:
@@ -426,34 +505,47 @@ def keep_hidden(vault: Path, *, cached: bool = True) -> bool:
 def run(vault: Path, host: Host, *, env: Mapping[str, str] | None = None) -> PullResult:
     """:func:`pull`, with what it found recorded for ``scoutctl health`` and the doctor (:func:`record`).
 
-    Any raised error is recorded by its code, or its type's name (``last_error``), and raised again. A pull that
-    stopped keeps its reason and since when (``stopped_at``), and a refusal to hide git keeps its message, which names
-    the owner's fix."""
+    It holds :data:`PULL_LOCK_REL` throughout; while another pull holds it, nothing is pulled or recorded
+    (``skipped: running``). Any raised error is recorded by its code, or its type's name (``last_error``), clears an
+    older stop, and is raised again. A pull that stopped keeps its reason and since when (``stopped_at``), and a
+    refusal's message, which names the owner's fix. A pull that waited (``skipped``) keeps since when every pull has
+    waited (``skipped_since``), and doesn't count as one that reached Agnes (``last_ok``)."""
     env = os.environ if env is None else env
     rs.headless_gate(env, "Pulling research from Agnes")
-    try:
-        result = pull(vault, host, env=env)
-    except Exception as e:
+    vault = vault.resolve()
+    with _locked(vault, PULL_LOCK_REL, wait=False) as held:
+        if not held:
+            return PullResult(skipped="running")
         try:
-            record(vault, last_error=e.code if isinstance(e, RepoSyncError) else type(e).__name__)
-        except (OSError, ValueError):
-            pass
-        raise
-    now = dt.datetime.now(dt.UTC)
-    before = load(vault)
-    fields: dict[str, Any] = {
-        "stopped": result.stopped,
-        "waiting": result.waiting,
-        "last_error": result.refusal,
-        "notes": result.notes,
-    }
-    if result.stopped is None:
-        fields["stopped_at"] = None
-    elif before["stopped"] != result.stopped or before["stopped_at"] is None:
-        fields["stopped_at"] = now
-    if result.stopped != "git_not_hidden":
-        fields["last_ok"] = now
-    record(vault, **fields)
+            result = pull(vault, host, env=env)
+        except Exception as e:
+            try:
+                record(
+                    vault,
+                    last_error=e.code if isinstance(e, RepoSyncError) else type(e).__name__,
+                    stopped=None,
+                    stopped_at=None,
+                )
+            except (OSError, ValueError, RepoSyncError):
+                pass
+            raise
+        now = dt.datetime.now(dt.UTC)
+        before = load(vault)
+        fields: dict[str, Any] = {
+            "stopped": result.stopped,
+            "waiting": result.waiting,
+            "last_error": result.refusal,
+            "notes": result.notes,
+            "skipped": result.skipped,
+            "skipped_since": (before["skipped_since"] or now) if result.skipped else None,
+        }
+        if result.stopped is None:
+            fields["stopped_at"] = None
+        elif before["stopped"] != result.stopped or before["stopped_at"] is None:
+            fields["stopped_at"] = now
+        if result.stopped != "git_not_hidden" and result.skipped is None:
+            fields["last_ok"] = now
+        record(vault, **fields)
     return result
 
 
@@ -464,6 +556,8 @@ def stopped_summary(stopped: str, waiting: int) -> str:
     wait = f"{count(waiting, 'commit')} in Agnes {'waits' if waiting == 1 else 'wait'} for a full sync"
     if stopped == "folder_not_synced":
         return f"{FOLDER} isn't synced (privacy.sync_only or a Local-Only Path); {wait}"
+    if _replay_stop(stopped):
+        return f"bringing a research note home failed ({stopped}); {wait}"
     return f"at a commit that isn't a research note, or that only a full sync can settle ({stopped}); {wait}"
 
 
@@ -473,9 +567,31 @@ def stopped_fix(stopped: str, last_error: str | None) -> str:
         why = (last_error or "").partition(": ")[2].removeprefix("refused: ").removesuffix(", then sync")
         first = f"{why[:1].upper()}{why[1:]}" if why else "See why with: scoutctl repo pull-research"
         return f"{first}. After that, scoutctl repo sync or the next tick's pull brings the notes home"
+    if _replay_stop(stopped):
+        why = (last_error or "").partition(": ")[2].removeprefix("refused: ")
+        return f"{why[:1].upper()}{why[1:]}" if why else "See why with: scoutctl repo pull-research"
     if stopped == "folder_not_synced":
         return (
             f'Add "{FOLDER}**" to privacy.sync_only in scout-config.yaml and run scoutctl repo sync-only --accept '
             "(or take the folder off the Local-Only Paths), then scoutctl repo sync"
         )
     return "Run scoutctl repo sync: it brings home what Agnes has, and research pulls go on after it"
+
+
+def _replay_stop(stopped: str) -> bool:
+    """Whether the stop came from bringing a note home (the replay's own refusals), not from what the note is."""
+    return stopped.startswith("replay_") or stopped == "git_failed"
+
+
+_SKIP_WORDS = {
+    "busy": "a run or another command held the vault",
+    "git_busy": "HEAD was detached, or a merge, rebase, cherry-pick or revert was in progress",
+    "lease_held": "another writer held the repository on Agnes",
+    "lease_unavailable": "Agnes didn't answer for the repository's writer lease",
+    "running": "an earlier pull was still running",
+}
+
+
+def skipped_summary(skipped: str) -> str:
+    """Why the pulls waited, in words."""
+    return _SKIP_WORDS.get(skipped, skipped)

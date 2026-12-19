@@ -2234,8 +2234,9 @@ def delegate_inbox_findings(
 
 def research_pull_findings(vault: Path, *, now: datetime | None = None) -> list[Finding]:
     """Yellow when git would print agents' research notes to a run (the vault's history holds some and the line that
-    hides them is missing), at once when a research pull stopped, and when none has reached Agnes for a day
-    (:mod:`scout.repo_research`). Only the first for a vault that never turned pulling on."""
+    hides them is missing), at once when a research pull stopped, and when none has reached Agnes for a day, a
+    day of pulls that only waited included (:mod:`scout.repo_research`). Only the first for a vault that never
+    turned pulling on."""
     from scout import repo_research as rr
     from scout.kb import agent_git
 
@@ -2273,7 +2274,12 @@ def research_pull_findings(vault: Path, *, now: datetime | None = None) -> list[
     reached = [t for t in (_parse_ts(state["last_ok"]), _parse_ts(state["enabled_at"])) if t is not None]
     now = now or datetime.now(UTC)
     if reached and now - max(reached) > timedelta(days=1):
-        why = f" ({state['last_error']})" if state["last_error"] else ": no pull has finished"
+        if state["skipped"]:
+            why = f": every pull since then waited ({rr.skipped_summary(str(state['skipped']))})"
+        elif state["last_error"]:
+            why = f" ({state['last_error']})"
+        else:
+            why = ": no pull has finished"
         found.append(
             Finding(
                 id="research_pull.unreachable",

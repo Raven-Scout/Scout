@@ -1608,7 +1608,12 @@ def _replay_message(meta: CommitMeta, rev: str) -> str:
 
 
 def replay_one(
-    vault: Path, rules: LocalOnlyRules, parent: str, rev: str, skipped: list[dict[str, str]] | None = None
+    vault: Path,
+    rules: LocalOnlyRules,
+    parent: str,
+    rev: str,
+    skipped: list[dict[str, str]] | None = None,
+    identity: Mapping[str, str] | None = None,
 ) -> str | None:
     """Apply mirror commit ``rev`` (on ``parent``) to the vault as one commit; its sha, or None if empty.
 
@@ -1618,7 +1623,8 @@ def replay_one(
     three ways; a conflict stops the sync before anything is written, with the
     merge left in ``<path>.proposed-merge``. A file written outside
     ``privacy.sync_only`` is listed in ``skipped``: it can't come home, and the
-    sync's push takes it off the mirror's tip.
+    sync's push takes it off the mirror's tip. ``identity`` (``GIT_AUTHOR_NAME`` and the like) replaces the names
+    and emails the mirror commit carries; its dates are kept.
     """
     head = _head(vault)
     lines: list[str] = []
@@ -1666,7 +1672,7 @@ def replay_one(
         git(vault, "update-index", "-z", "--index-info", env=idx, input="\0".join(lines) + "\0")
         tree = git(vault, "write-tree", env=idx).stdout.strip()
     meta = commit_meta(vault, rev)
-    new = _commit_tree(vault, tree, [head], _replay_message(meta, rev), meta.env())
+    new = _commit_tree(vault, tree, [head], _replay_message(meta, rev), {**meta.env(), **(identity or {})})
     proc = git(vault, "read-tree", "-m", "-u", head, new, check=False)
     if proc.returncode != 0:
         raise RepoSyncError(
@@ -1685,8 +1691,10 @@ def replay_commits(
     revs: Sequence[str],
     result: Result,
     progress: Callable[[str], None] | None = None,
+    identity: Mapping[str, str] | None = None,
 ) -> None:
-    """Bring mirror commits ``revs``, the first on ``state.last_mirror``, home in order, saving the state after each.
+    """Bring mirror commits ``revs``, the first on ``state.last_mirror``, home in order, saving the state after each
+    (``identity``: as :func:`replay_one`'s).
 
     A commit a replay or a landed push already holds is recorded, not replayed again (:func:`_holds_replay`,
     :func:`_holds_push`); the rest go through :func:`replay_one`, into ``result.replayed``.
@@ -1705,7 +1713,7 @@ def replay_commits(
                 for skip in _outside_sync_only(vault, rules, parent, rev)
                 if _blob_at(vault, noted[rev], skip["path"]) != _blob_at(vault, rev, skip["path"])
             )
-        elif (new := replay_one(vault, rules, parent, rev, result.replay_skipped)) is not None:
+        elif (new := replay_one(vault, rules, parent, rev, result.replay_skipped, identity)) is not None:
             result.replayed.append(new)
             state.pairs.append({"laptop": new, "mirror": rev, "kind": "replay"})
             if progress:

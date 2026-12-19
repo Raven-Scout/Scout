@@ -92,6 +92,86 @@ def test_a_fetch_that_stalls_gives_up(pulling: SimpleNamespace, monkeypatch: pyt
     assert all(env[k] == v for k, v in pulling.host.git_env().items() if k != "GIT_CONFIG_COUNT")
 
 
+def _commit_paths_on_mirror(ns: SimpleNamespace, files: dict[str, str], subject: str) -> None:
+    """One commit adding ``files`` by path alone, whatever the file system does with case or odd names."""
+    tmp, host = ns.mirror
+    work = tmp / "agnes-plumbing"
+    subprocess.run(["git", "clone", "-q", str(host.bare), str(work)], check=True, env=git_env())
+    for rel, text in files.items():
+        sha = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"], cwd=work, input=text, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        git(work, "update-index", "--add", "--cacheinfo", f"100644,{sha},{rel}")
+    git(work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", subject)
+    git(work, "push", "-q", "origin", "HEAD:main")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        f"Knowledge-Base/From-Agents/agnes/2026-12-15-{'a' * 32}.md",
+        f"knowledge-base/from-agents/Agnes/2026-12-15-{'a' * 32}.md",
+        f"{FOLDER}\u0662\u0660\u0662\u0666-12-15-{'a' * 32}.md",
+    ],
+)
+def test_a_path_only_like_the_folder_stops_the_pull(pulling: SimpleNamespace, rel: str) -> None:
+    _commit_paths_on_mirror(pulling, {rel: note()}, SUBJECT)
+    head = _head(pulling.vault)
+    result = pull(pulling.vault, pulling.host)
+    assert result.stopped == "not_a_research_path" and result.pulled == [] and _head(pulling.vault) == head
+
+
+def test_a_merge_commit_stops_the_pull(pulling: SimpleNamespace) -> None:
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    work = pulling.mirror[0] / "agnes-side"
+    git(work, "checkout", "-q", "-b", "side")
+    (work / NAME("b")).write_text(note(), encoding="utf-8")
+    git(work, "add", "-A")
+    git(work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", SUBJECT)
+    git(work, "checkout", "-q", "main")
+    git(work, "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", SUBJECT, "side")
+    git(work, "push", "-q", "origin", "HEAD:main")
+    result = pull(pulling.vault, pulling.host)
+    assert result.stopped == "not_one_parent" and len(result.pulled) == 1
+    assert not (pulling.vault / NAME("b")).exists()
+
+
+def test_a_pull_brings_home_at_most_its_cap_and_the_next_goes_on(
+    pulling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout import repo_research as rr
+
+    monkeypatch.setattr(rr, "MAX_PER_PULL", 2)
+    for c in "abc":
+        _commit_on_mirror(*pulling.mirror, {NAME(c): note()}, SUBJECT)
+    first = pull(pulling.vault, pulling.host)
+    assert len(first.pulled) == 2 and first.waiting == 1 and first.stopped is None
+    assert not (pulling.vault / NAME("c")).exists()
+    second = pull(pulling.vault, pulling.host)
+    assert len(second.pulled) == 1 and second.waiting == 0 and (pulling.vault / NAME("c")).exists()
+
+
+def test_notes_come_home_as_agnes_whoever_the_hosted_copy_names(pulling: SimpleNamespace) -> None:
+    tip = _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    assert _bare_git(pulling.host.bare, "log", "-1", "--format=%an %ae", tip).strip() == "Alex alex@example.com"
+    pull(pulling.vault, pulling.host)
+    who = git(pulling.vault, "log", "-1", "--format=%an|%ae|%cn|%ce").strip()
+    assert who == "Agnes|noreply@agnes.invalid|Agnes|noreply@agnes.invalid"
+
+
+@pytest.mark.parametrize("how", ["detached", "merging"])
+def test_a_head_in_the_middle_of_something_makes_the_pull_wait(pulling: SimpleNamespace, how: str) -> None:
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    head = _head(pulling.vault)
+    if how == "detached":
+        git(pulling.vault, "checkout", "-q", "--detach")
+    else:
+        (pulling.vault / ".git" / "MERGE_HEAD").write_text(head + "\n")
+    result = pull(pulling.vault, pulling.host)
+    assert result.skipped == "git_busy" and result.pulled == [] and _head(pulling.vault) == head
+    assert pulling.host.lease is None and not (pulling.vault / NAME("a")).exists()
+
+
 @pytest.mark.parametrize(
     ("edits", "subject"),
     [
@@ -412,3 +492,67 @@ def test_any_error_a_pull_raises_is_recorded_and_reaches_the_doctor(
     assert load(enabled.vault)["last_error"] == "ValueError"
     finding = research_pull_findings(enabled.vault, now=T + timedelta(hours=25))[0]
     assert finding.id == "research_pull.unreachable" and "ValueError" in finding.summary
+
+
+def test_a_running_pull_keeps_another_from_starting_or_recording(enabled: SimpleNamespace) -> None:
+    from scout import repo_research as rr
+
+    _commit_on_mirror(*enabled.mirror, {NAME("a"): note()}, SUBJECT)
+    before = load(enabled.vault)
+    with rr._locked(enabled.vault, rr.PULL_LOCK_REL, wait=False) as held:
+        assert held and not due(enabled.vault)
+        assert rr.run(enabled.vault, enabled.host, env={}).skipped == "running"
+    assert load(enabled.vault) == before and not (enabled.vault / NAME("a")).exists()
+    assert due(enabled.vault)
+
+
+def test_pulls_that_only_wait_reach_the_doctor_after_a_day(enabled: SimpleNamespace) -> None:
+    from scout import repo_research as rr
+    from scout.action_items import retitle
+
+    _commit_on_mirror(*enabled.mirror, {NAME("a"): note()}, SUBJECT)
+    for _ in range(2):
+        with retitle.session_lock(enabled.vault):
+            assert rr.run(enabled.vault, enabled.host, env={}).skipped == "busy"
+    state = load(enabled.vault)
+    assert state["skipped"] == "busy" and state["last_ok"] is None
+    since = datetime.fromisoformat(state["skipped_since"])
+    finding = research_pull_findings(enabled.vault, now=since + timedelta(hours=25))[0]
+    assert finding.id == "research_pull.unreachable" and "a run or another command held the vault" in finding.summary
+    rr.run(enabled.vault, enabled.host, env={})
+    state = load(enabled.vault)
+    assert state["skipped"] is None and state["skipped_since"] is None and state["last_ok"] is not None
+
+
+def test_an_error_after_a_stop_is_what_the_doctor_reports(
+    enabled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout import repo_research as rr
+
+    record(enabled.vault, stopped="not_a_research_path", stopped_at=T, waiting=1, last_ok=T)
+
+    def unreachable(*a: Any, **k: Any) -> None:
+        raise rs.RepoSyncError("unreachable", "Agnes didn't answer")
+
+    monkeypatch.setattr(rr, "pull", unreachable)
+    with pytest.raises(rs.RepoSyncError):
+        rr.run(enabled.vault, enabled.host, env={})
+    ids = [f.id for f in research_pull_findings(enabled.vault, now=T + timedelta(hours=25))]
+    assert ids == ["research_pull.unreachable"]
+
+
+def test_a_replay_refusal_keeps_its_message_for_the_doctor(
+    enabled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout import repo_research as rr
+
+    def dirty(*a: Any, **k: Any) -> None:
+        raise rs.RepoSyncError("replay_dirty", "refused: uncommitted changes here touch files Agnes changed")
+
+    _commit_on_mirror(*enabled.mirror, {NAME("a"): note()}, SUBJECT)
+    monkeypatch.setattr(rs, "replay_commits", dirty)
+    result = rr.run(enabled.vault, enabled.host, env={})
+    assert result.stopped == "replay_dirty" and result.refusal and "uncommitted" in result.refusal
+    finding = next(f for f in research_pull_findings(enabled.vault) if f.id == "research_pull.stopped")
+    assert "bringing a research note home failed" in finding.summary
+    assert finding.fix.startswith("Uncommitted changes here")
