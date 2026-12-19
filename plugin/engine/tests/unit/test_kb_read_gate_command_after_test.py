@@ -14,6 +14,7 @@ runs them in test_hook_prefilter_differential).
 
 from __future__ import annotations
 
+import gc
 import re
 import shutil
 import subprocess
@@ -655,34 +656,50 @@ def test_each_reading_starts_afresh(home: Path) -> None:
     assert len([text for text in live_run.RESOLVED if text.split()[0] == "grep"]) == 3
 
 
+def _ended_tests_seconds(small: str, large: str) -> tuple[float, float]:
+    """Each text's fastest of five runs, the two taken in turn, with the garbage collector off. A collection lands on
+    whichever run allocates past its threshold and costs what the whole test process holds, not this input; a shared
+    runner's slow moments are noise too, and taking the sizes in turn puts a slow stretch on both, not only one. The
+    minimum is the run nothing got in the way of."""
+    best = {small: float("inf"), large: float("inf")}
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            for text in best:
+                started = time.perf_counter()
+                live_run.zsh_ended_tests(text)
+                best[text] = min(best[text], time.perf_counter() - started)
+    finally:
+        if enabled:
+            gc.enable()
+    return best[small], best[large]
+
+
 def test_finding_the_tests_is_linear() -> None:
-    """One pass: four times the text takes about four times as long, not sixteen. The bound is the growth, not a
-    clock: a shared CI runner is several times slower than a laptop."""
-
-    def seconds(text: str) -> float:
-        best = float("inf")
-        for _ in range(3):
-            started = time.perf_counter()
-            live_run.zsh_ended_tests(text)
-            best = min(best, time.perf_counter() - started)
-        return best
-
+    """One pass: ten times the text takes about ten times as long, not a hundred. The bound is the growth, not a
+    clock (a shared CI runner is several times slower than a laptop), and it sits between the two: 30 times leaves a
+    linear pass three times its growth for noise, and a quadratic term that costs even half the linear pass at the
+    small size (measured near 40 times) lands over it. Each shape's small size takes 10-12 ms on a laptop: at 2 ms, a
+    runner's slow stretch took one shape to 36 times (measured ten times, on macOS and Linux, from n to 100n)."""
     shapes = [
-        lambda n: "[[ a ]] b; " * n,
-        lambda n: "[[ a ]] >x >y b; " * n,
-        lambda n: "[[ ( a " * n,
-        lambda n: "[[ a ]] " + ">x " * n,
-        lambda n: "[[ a " + "(" * n + "`" * n,
-        lambda n: '[[ a "$(' * n,
-        lambda n: "case x in " * n + "[[ a ]] b",
-        lambda n: "[[ " + "(" * n + "a" + ")" * n + "]] b",
-        lambda n: "echo ]] " * n + "[[ a ]] b",
-        lambda n: "[[ a \\\n]] \\\nb; " * n,
-        lambda n: "[[ a ]]" + "\\\n" * n + " b",
+        (lambda n: "[[ a ]] b; " * n, 6000),
+        (lambda n: "[[ a ]] >x >y b; " * n, 4500),
+        (lambda n: "[[ ( a " * n, 9000),
+        (lambda n: "[[ a ]] " + ">x " * n, 30000),
+        (lambda n: "[[ a " + "(" * n + "`" * n, 16000),
+        (lambda n: '[[ a "$(' * n, 8000),
+        (lambda n: "case x in " * n + "[[ a ]] b", 16000),
+        (lambda n: "[[ " + "(" * n + "a" + ")" * n + "]] b", 14000),
+        (lambda n: "echo ]] " * n + "[[ a ]] b", 12000),
+        (lambda n: "[[ a \\\n]] \\\nb; " * n, 4500),
+        (lambda n: "[[ a ]]" + "\\\n" * n + " b", 60000),
     ]
-    for shape in shapes:
-        small, large = seconds(shape(2000)), seconds(shape(8000))
-        assert large < 8 * small + 0.05, (shape(1), small, large)
+    for shape, small_n in shapes:
+        small, large = _ended_tests_seconds(shape(small_n), shape(10 * small_n))
+        assert large < 30 * small + 0.01, (shape(1), small, large)
+        assert large < 10  # a backstop only
 
 
 def test_each_text_is_read_for_arithmetic_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
