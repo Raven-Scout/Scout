@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 
 from scout.first_run.model import Item, MineContext, SourceReport
@@ -27,9 +28,20 @@ def _skipped(name: str, reason: str) -> SourceReport:
     return SourceReport(name, [], {}, skipped=reason)
 
 
-def _timed(fn: Callable[[], SourceReport]) -> tuple[SourceReport, float]:
-    report = fn()
-    return report, time.monotonic()
+def _mark_late(report: SourceReport, finished_at: float, ctx: MineContext) -> SourceReport:
+    """A source that finished after the deadline keeps its items but is flagged as timed out."""
+    if finished_at <= ctx.deadline or report.skipped is not None:
+        return report
+    reason = "timed out (partial results)" if report.items else "timed out"
+    return SourceReport(report.name, report.items, report.counts, skipped=reason)
+
+
+def _worker(name: str, fn: Callable[[], SourceReport], out: queue.Queue) -> None:
+    try:
+        result: SourceReport | BaseException = fn()
+    except Exception as exc:  # noqa: BLE001 - reported back, never raised in the thread
+        result = exc
+    out.put((name, result, time.monotonic()))
 
 
 def _finish(name: str, report: SourceReport, ctx: MineContext) -> SourceReport:
@@ -44,43 +56,51 @@ def mine(ctx: MineContext) -> MineResult:
 
     try:
         sessions = mine_sessions(ctx)
-        if time.monotonic() > ctx.deadline and sessions.skipped is None:
-            sessions = SourceReport(sessions.name, sessions.items, sessions.counts, skipped="timed out")
-        reports["sessions"] = sessions
+        reports["sessions"] = _mark_late(sessions, time.monotonic(), ctx)
     except Exception as exc:  # noqa: BLE001 - one source must never take down the run
         reports["sessions"] = _skipped("sessions", f"error: {type(exc).__name__}")
 
     if time.monotonic() > ctx.deadline:
         reports["git"] = _skipped("git", "timed out")
         reports["notes"] = _skipped("notes", "timed out")
-    else:
-        repos: list = []
-        try:
-            repos = discover_repos(ctx, session_cwds(ctx))
-        except Exception as exc:  # noqa: BLE001
-            for name in ("git", "notes"):
-                reports[name] = _skipped(name, f"error: {type(exc).__name__}")
-        if "git" not in reports:
-            executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="try-mine")
-            futures: dict[str, Future] = {
-                "git": executor.submit(_timed, lambda: mine_git(ctx, repos)),
-                "notes": executor.submit(_timed, lambda: mine_notes(ctx, repos)),
-            }
-            wait(list(futures.values()), timeout=max(0.0, ctx.deadline - time.monotonic()))
-            for name, fut in futures.items():
-                if not fut.done():
-                    reports[name] = _skipped(name, "timed out")
-                    continue
-                try:
-                    report, finished_at = fut.result()
-                except Exception as exc:  # noqa: BLE001
-                    reports[name] = _skipped(name, f"error: {type(exc).__name__}")
-                    continue
-                if finished_at > ctx.deadline and report.skipped is None:
-                    report = SourceReport(report.name, report.items, report.counts, skipped="timed out")
-                reports[name] = report
-            executor.shutdown(wait=False, cancel_futures=True)
+        return _result(reports, ctx, started)
 
+    repos: list = []
+    try:
+        repos = discover_repos(ctx, session_cwds(ctx))
+    except Exception as exc:  # noqa: BLE001
+        for name in ("git", "notes"):
+            reports[name] = _skipped(name, f"error: {type(exc).__name__}")
+        return _result(reports, ctx, started)
+    if time.monotonic() > ctx.deadline:  # discovery itself can be slow
+        reports["git"] = _skipped("git", "timed out")
+        reports["notes"] = _skipped("notes", "timed out")
+        return _result(reports, ctx, started)
+
+    # Daemon threads (not a ThreadPoolExecutor): concurrent.futures joins its workers at interpreter
+    # exit, which would keep a hung source alive past the deadline.
+    out: queue.Queue = queue.Queue()
+    jobs = {"git": lambda: mine_git(ctx, repos), "notes": lambda: mine_notes(ctx, repos)}
+    for name, fn in jobs.items():
+        threading.Thread(target=_worker, args=(name, fn, out), name=f"try-mine-{name}", daemon=True).start()
+    while True:
+        remaining = ctx.deadline - time.monotonic()
+        try:
+            name, result, finished_at = out.get(timeout=max(0.0, remaining))
+        except queue.Empty:
+            break
+        if isinstance(result, BaseException):
+            reports[name] = _skipped(name, f"error: {type(result).__name__}")
+        else:
+            reports[name] = _mark_late(result, finished_at, ctx)
+        if "git" in reports and "notes" in reports:
+            break
+    for name in jobs:
+        reports.setdefault(name, _skipped(name, "timed out"))
+    return _result(reports, ctx, started)
+
+
+def _result(reports: dict[str, SourceReport], ctx: MineContext, started: float) -> MineResult:
     ordered = [_finish(name, reports[name], ctx) for name in ("sessions", "git", "notes")]
     items = [item for report in ordered for item in report.items]
     return MineResult(items=items, reports=ordered, elapsed_s=time.monotonic() - started)

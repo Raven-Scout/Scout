@@ -96,12 +96,12 @@ def test_mine_isolates_failing_source(monkeypatch) -> None:
 
 def test_mine_respects_deadline(monkeypatch) -> None:
     def slow(ctx, repos):
-        time.sleep(0.8)
+        time.sleep(1.5)
         return SourceReport("git", [_item("branch")], {})
 
     _patch(monkeypatch, git=slow)
     t0 = time.monotonic()
-    res = mine_mod.mine(_ctx(deadline_in=0.2))
+    res = mine_mod.mine(_ctx(deadline_in=0.5))
     assert time.monotonic() - t0 < 1.2
     assert res.reports[1].skipped == "timed out"
     assert res.reports[1].items == []
@@ -118,5 +118,64 @@ def test_mine_sessions_past_deadline_skips_rest(monkeypatch) -> None:
     _patch(monkeypatch, git=lambda c, r: ran.append("g") or SourceReport("git", [], {}))
     monkeypatch.setattr(mine_mod, "mine_sessions", slow_sessions)
     res = mine_mod.mine(_ctx(deadline_in=0.1))
+    assert ran == []
+    assert [r.skipped for r in res.reports[1:]] == ["timed out", "timed out"]
+
+
+def test_kind_weights_order_todo_checkbox_note() -> None:
+    t, c, n = _item("todo"), _item("checkbox"), _item("note_line")
+    assert score(t, NOW) > score(c, NOW) > score(n, NOW)
+
+
+def test_repeats_clamped() -> None:
+    assert score(_item(repeats=0), NOW) == score(_item(repeats=1), NOW)
+
+
+def test_ranked_total_order_tiebreak() -> None:
+    a = _item(project="b", text="x")
+    b = _item(project="a", text="x")
+    assert [i.project for i in ranked([a, b], NOW)] == ["a", "b"]
+
+
+def test_hung_source_is_daemon_and_does_not_block(monkeypatch) -> None:
+    import threading
+
+    def hung(ctx, repos):
+        time.sleep(3)
+        return SourceReport("git", [], {})
+
+    _patch(monkeypatch, git=hung)
+    t0 = time.monotonic()
+    res = mine_mod.mine(_ctx(deadline_in=0.3))
+    assert time.monotonic() - t0 < 1.0
+    assert res.reports[1].skipped == "timed out"
+    workers = [t for t in threading.enumerate() if t.name == "try-mine-git"]
+    assert workers and all(t.daemon for t in workers)
+
+
+def test_sessions_overrun_flags_partial_or_plain(monkeypatch) -> None:
+    for items, expected in (([_item("session_open")], "timed out (partial results)"), ([], "timed out")):
+
+        def slow(ctx, items=items):
+            time.sleep(0.2)
+            return SourceReport("sessions", list(items), {})
+
+        _patch(monkeypatch)
+        monkeypatch.setattr(mine_mod, "mine_sessions", slow)
+        res = mine_mod.mine(_ctx(deadline_in=0.1))
+        assert res.reports[0].skipped == expected
+        assert len(res.reports[0].items) == len(items)
+
+
+def test_slow_discovery_skips_git_and_notes(monkeypatch) -> None:
+    ran: list[str] = []
+
+    def slow_discover(ctx, extra_roots):
+        time.sleep(0.3)
+        return []
+
+    _patch(monkeypatch, git=lambda c, r: ran.append("g") or SourceReport("git", [], {}))
+    monkeypatch.setattr(mine_mod, "discover_repos", slow_discover)
+    res = mine_mod.mine(_ctx(deadline_in=0.15))
     assert ran == []
     assert [r.skipped for r in res.reports[1:]] == ["timed out", "timed out"]
