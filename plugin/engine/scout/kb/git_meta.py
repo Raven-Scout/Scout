@@ -1,0 +1,257 @@
+"""``scoutctl kb git``: the few read-only git forms a run needs in its vault, narrowed per reader.
+
+A scheduled run reads its vault's git through these and ``kb delta`` rather than running git itself, so its
+sandbox can deny reads of the vault's git folder (spec 2026-12-17 §7). Each form is fixed: no revision, option or
+pathspec of the caller's reaches git as one, so the forms can't grow into a general git.
+
+- :func:`cmd_head`: HEAD's commit and branch.
+- :func:`cmd_status`: ``git status --porcelain`` of the named paths (or the vault), each entry labelled.
+- :func:`cmd_diff`: the working tree's diff against the index (``--cached``: the index's against HEAD) for named
+  paths.
+- :func:`cmd_show`: a path's content at HEAD, byte for byte, so ``> <path>`` restores it.
+
+**Readers.** A path's label is the private one of its label now and at HEAD (as :mod:`scout.kb.delta` labels it).
+``owner`` and ``autonomous`` see every path (``autonomous`` not an agent's note the owner hasn't accepted, as
+:func:`~scout.kb.privacy.visible_to` rules); ``elsewhere`` the paths visible to it. A ``delegate:<id>`` sees in
+``status`` only the paths its view holds and visible to it, and gets no ``diff`` or ``show``: its mirror holds no
+history. An ``agent:*`` reader gets nothing,
+before git is run. ``diff`` and ``show`` print a path's text only when ``kb read`` would show the reader that path:
+a path it can't see is a denial (exit 3) and nothing of the call's text is printed, so these forms are never a way
+around the read rules. The repository's own attributes hold (a ``-diff`` path diffs as binary): the forms never pass
+``--text``, a text conversion or an external diff.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from scout.kb.delta import _Labeller
+from scout.kb.git_io import BlobHeads, git_bytes
+from scout.kb.privacy import Label, load_policy, normalize_rel, reads_any, visible_to
+from scout.kb.read import Output, UsageError, _mark
+
+MAX_DIFF_BYTES = 2 << 20  # a diff over this is refused, never cut: a cut diff applies wrongly
+MAX_SHOW_BYTES = 4 << 20  # a file over this at HEAD is refused, never cut: `> path` would truncate it
+MAX_PATHS = 200
+
+
+@dataclass(frozen=True)
+class StatusEntry:
+    """One ``git status --porcelain`` entry: ``xy`` is git's two letters; ``orig`` a rename's or copy's source."""
+
+    xy: str
+    path: str
+    orig: str | None = None
+
+
+def _repo(vault: Path) -> Path:
+    root = vault.resolve()
+    proc = git_bytes(root, "rev-parse", "--is-inside-work-tree")
+    if proc.returncode != 0 or proc.stdout.strip() != b"true":
+        raise UsageError(f"not a git repository: {vault}")
+    return root
+
+
+def _has_head(root: Path) -> bool:
+    return git_bytes(root, "rev-parse", "--verify", "-q", "HEAD").returncode == 0
+
+
+def _rels(root: Path, paths: Sequence[str]) -> list[str]:
+    """Each path vault-relative (``UsageError`` for one outside the vault, or too many)."""
+    if len(paths) > MAX_PATHS:
+        raise UsageError(f"at most {MAX_PATHS} paths")
+    out: list[str] = []
+    for p in paths:
+        if not p or "\0" in p:
+            raise UsageError("an empty path")
+        try:
+            rel = normalize_rel(root, p)
+        except ValueError as e:
+            raise UsageError(f"not a path in the vault: {p}") from e
+        out.append(rel)
+    return out
+
+
+def _spec(rel: str) -> str:
+    """A pathspec that matches ``rel`` and nothing else: no glob or magic of the caller's."""
+    return f":(literal){rel}" if rel not in ("", ".") else ":(literal)."
+
+
+class _Labels:
+    """Labels for one call: :class:`scout.kb.delta._Labeller` against HEAD (the private one of now and HEAD)."""
+
+    def __init__(self, root: Path, heads: BlobHeads) -> None:
+        self.labeller = _Labeller(root, load_policy(root), heads)
+        self.head = "HEAD" if _has_head(root) else None
+
+    @property
+    def policy(self) -> Any:
+        return self.labeller.policy
+
+    def label(self, rel: str) -> Label:
+        return self.labeller.label(rel, self.head)
+
+    def visible(self, rel: str, reader: str) -> bool:
+        return visible_to(self.label(rel), reader, self.policy)
+
+
+def _denial(reader: str, denied: Sequence[str]) -> Output:
+    rows = [{"path": p, "denied": True, "reason": f"not visible to {reader}"} for p in denied]
+    return Output(data=rows, lines=[json.dumps(r) for r in rows], denied=len(rows), code=3)
+
+
+def cmd_head(vault: Path, reader: str) -> Output:
+    """HEAD's commit (None before the first) and branch (None when detached)."""
+    if not reads_any(reader):
+        return Output(data={"head": None, "branch": None}, lines=[])
+    root = _repo(vault)
+    sha = git_bytes(root, "rev-parse", "--verify", "-q", "HEAD").stdout.decode("ascii", "replace").strip() or None
+    branch = git_bytes(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.decode("utf-8", "replace").strip() or None
+    return Output(data={"head": sha, "branch": branch}, lines=[f"{sha or '(no commits)'} {branch or '(detached)'}"])
+
+
+def parse_status(data: bytes) -> list[StatusEntry]:
+    """``git status --porcelain=v1 -z`` output: ``XY path\\0``, and ``XY path\\0orig\\0`` for a rename or copy."""
+    fields = data.decode("utf-8", "replace").split("\0")
+    out: list[StatusEntry] = []
+    i = 0
+    while i < len(fields):
+        rec = fields[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        xy, path = rec[:2], rec[3:]
+        orig = None
+        if "R" in xy or "C" in xy:
+            orig = fields[i] if i < len(fields) else None
+            i += 1
+        out.append(StatusEntry(xy, path, orig))
+    return out
+
+
+def cmd_status(
+    vault: Path, reader: str, paths: Sequence[str], *, untracked_all: bool, shown: frozenset[str] | None = None
+) -> Output:
+    """``git status --porcelain`` of ``paths`` (the whole vault when none), the entries ``reader`` may see.
+
+    ``shown``: a delegate's view; only its paths are listed. An entry is listed only when every path it names
+    (a rename's both) is visible, so a move out of a hidden folder shows neither end."""
+    if not reads_any(reader):
+        return Output(data=[], lines=[])
+    root = _repo(vault)
+    rels = _rels(root, paths)
+    args = ["status", "--porcelain=v1", "-z", "--renames"]
+    args.append("--untracked-files=all" if untracked_all else "--untracked-files=normal")
+    proc = git_bytes(root, *args, "--", *([_spec(r) for r in rels] or [_spec(".")]))
+    if proc.returncode != 0:
+        raise UsageError(f"git status failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    rows: list[dict[str, Any]] = []
+    lines: list[str] = []
+    labels: list[Any] = []
+    with BlobHeads(root) as heads:
+        lab = _Labels(root, heads)
+        for e in parse_status(proc.stdout):
+            named = [p for p in (e.orig, e.path) if p is not None]
+            if shown is not None and not all(p in shown for p in named):
+                continue
+            pl = {p: lab.label(p) for p in named}
+            if not all(visible_to(label, reader, lab.policy) for label in pl.values()):
+                continue
+            rows.append(
+                {
+                    "xy": e.xy,
+                    "path": e.path,
+                    "orig": e.orig,
+                    "labels": {p: label.to_json() for p, label in pl.items()},
+                }
+            )
+            labels += [label.to_json() for label in pl.values()]
+            where = f"{_mark(pl[e.orig])}{e.orig} -> " if e.orig is not None else ""
+            lines.append(f"{e.xy} {where}{_mark(pl[e.path])}{e.path}")
+    return Output(data=rows, lines=lines, labels=labels)
+
+
+def _gate(root: Path, reader: str, rels: Sequence[str], heads: BlobHeads, what: str) -> tuple[Output | None, _Labels]:
+    """The labels for ``rels``, or the denial to return instead: a delegate (no history), or a path not visible."""
+    from scout.kb.reader import delegate_id
+
+    lab = _Labels(root, heads)
+    if delegate_id(reader) is not None:
+        raise UsageError(f"kb git {what} isn't available to a delegate reader: its mirror holds no history")
+    denied = [r for r in rels if not lab.visible(r, reader)]
+    return (_denial(reader, denied) if denied else None), lab
+
+
+def cmd_diff(vault: Path, reader: str, paths: Sequence[str], *, cached: bool) -> Output:
+    """The unified diff of ``paths``: the working tree against the index, or (``cached``) the index against HEAD.
+
+    Exit 3 with no diff when any path is one ``reader`` may not see. Refused (exit 2) above
+    :data:`MAX_DIFF_BYTES`."""
+    if not paths:
+        raise UsageError("kb git diff takes one or more paths")
+    if not reads_any(reader):
+        return _denial(reader, list(paths))
+    root = _repo(vault)
+    rels = _rels(root, paths)
+    with BlobHeads(root) as heads:
+        denial, lab = _gate(root, reader, rels, heads, "diff")
+        if denial is not None:
+            return denial
+        pl = {r: lab.label(r) for r in rels}
+    args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--relative"]
+    if cached:
+        args.append("--cached")
+    proc = git_bytes(root, *args, "--", *(_spec(r) for r in rels))
+    if proc.returncode != 0:
+        raise UsageError(f"git diff failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    if len(proc.stdout) > MAX_DIFF_BYTES:
+        raise UsageError(
+            f"the diff is {len(proc.stdout)} bytes, over the {MAX_DIFF_BYTES} this prints: diff fewer paths"
+        )
+    text = proc.stdout.decode("utf-8", "replace")
+    labels: list[Mapping[str, Any]] = [label.to_json() for label in pl.values()]
+    return Output(data={"paths": rels, "labels": labels, "diff": text}, raw=text, labels=labels)
+
+
+@dataclass(frozen=True)
+class Shown:
+    """:func:`cmd_show`'s result: the output and the path's label (the CLI says it on stderr, not in the text)."""
+
+    out: Output
+    label: Label | None
+
+
+def cmd_show(vault: Path, reader: str, path: str) -> Shown:
+    """``path``'s content at HEAD, exactly, as text (``> path`` restores it). Exit 3 when ``reader`` may not see it;
+    a path HEAD doesn't have, a file that isn't UTF-8 text, or one over :data:`MAX_SHOW_BYTES` is refused (exit 2)."""
+    if not reads_any(reader):
+        return Shown(_denial(reader, [path]), None)
+    root = _repo(vault)
+    (rel,) = _rels(root, [path])
+    if not _has_head(root):
+        raise UsageError("the vault has no commits yet")
+    with BlobHeads(root) as heads:
+        denial, lab = _gate(root, reader, [rel], heads, "show")
+        if denial is not None:
+            return Shown(denial, None)
+        label = lab.label(rel)
+    spec = f"HEAD:./{rel}"
+    kind = git_bytes(root, "cat-file", "-t", "--end-of-options", spec)
+    if kind.returncode != 0 or kind.stdout.strip() != b"blob":
+        raise UsageError(f"HEAD has no file at {rel}")
+    size = git_bytes(root, "cat-file", "-s", "--end-of-options", spec)
+    if size.returncode != 0 or int(size.stdout.strip() or b"0") > MAX_SHOW_BYTES:
+        raise UsageError(f"{rel} is over the {MAX_SHOW_BYTES} bytes this prints")
+    blob = git_bytes(root, "cat-file", "blob", "--end-of-options", spec)
+    if blob.returncode != 0:
+        raise UsageError(f"can't read {rel} at HEAD")
+    try:
+        text = blob.stdout.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise UsageError(f"{rel} isn't UTF-8 text at HEAD") from e
+    j = label.to_json()
+    return Shown(Output(data={"path": rel, "label": j, "content": text}, raw=text, labels=[j]), label)

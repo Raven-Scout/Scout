@@ -10,8 +10,9 @@ call returned, was denied, or returned as private are counts, not paths, so not
 even a private note's slug reaches the log. A row may carry one more key,
 ``event``, for something that isn't a read: ``privacy.check_unavailable``
 marks an owner's commit the privacy check could not look at (the pre-commit
-hook writes it, from Python or from the shell template). A failure to write it never fails
-the read: it costs a warning on stderr.
+hook writes it, from Python or from the shell template). A call a scheduled run's broker ran
+for it (:mod:`scout.sandbox.kb_broker`) also carries ``run``, the run's id. A failure to write
+it never fails the read: it costs a warning on stderr.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from pathlib import Path
 from scout import safe_write
 
 LOG_NAME = "kb-reads.jsonl"
+ENV_RUN = "SCOUT_KB_BROKER_RUN"  # scout.sandbox.kb_broker.ENV_RUN: the run a broker's kb call is for
 LOG_FIELDS = (
     "ts",
     "reader",
@@ -85,6 +87,9 @@ def log_event(
         row["event"] = event
     if agent is not None:
         row["agent"] = agent
+    run = os.environ.get(ENV_RUN)
+    if run:
+        row["run"] = run[:64]
     path = vault / ".scout-logs" / LOG_NAME
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

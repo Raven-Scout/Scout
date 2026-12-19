@@ -2098,9 +2098,18 @@ def _kb_run(
     opts out, for a body that serves a delegate nothing from the vault's files (a refusal, the policy, a check
     only full readers run) or narrows to the view itself (``kb delta``, which needs the vault's history).
     A ``ViewError`` from ``body`` is the same refusal.
+
+    In a sandboxed run with a broker, a verb in :data:`scout.sandbox.kb_broker.ALLOWED` is sent to the broker, which
+    runs this same command outside the sandbox with the run's reader and vault; nothing is read here.
     """
     import json
     import os
+
+    from scout.sandbox import kb_broker
+
+    handed = kb_broker.hand_over(os.environ)
+    if handed is not None:
+        raise typer.Exit(handed)
 
     from scout.errors import KBError
     from scout.kb.read import Output, UsageError, audit, graph_vault
@@ -2573,6 +2582,85 @@ def kb_delta(
         if view is not None and diff:
             raise UsageError("--diff isn't available to a delegate reader: its mirror holds no history")
         return cmd_delta(vault, who, since, diff, shown=None if view is None else view.paths)
+
+    _kb_run(args, reader, repo, as_json, body, live=True)
+
+
+kb_git_app = typer.Typer(
+    help="Read-only git in the vault, narrowed per reader: HEAD, status, a diff, a file at HEAD. History: `kb delta`."
+)
+kb_app.add_typer(kb_git_app, name="git")
+
+
+@kb_git_app.command("head")
+def kb_git_head(reader: str | None = _R, as_json: bool = _J, repo: Path | None = _REPO) -> None:
+    """HEAD's commit and branch."""
+    args = _kb_args("git-head", dict(locals()))
+    from scout.kb.git_meta import cmd_head
+
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_head(vault, who), live=True)
+
+
+@kb_git_app.command("status")
+def kb_git_status(
+    paths: list[str] | None = typer.Argument(None, help="Paths or folders, vault-relative (default: the vault)."),
+    untracked_all: bool = typer.Option(
+        False, "--untracked-all", "-u", help="List each untracked file, not just its folder (git's -uall)."
+    ),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """`git status --short` of the named paths, each entry labelled; entries the reader can't see are left out."""
+    args = _kb_args("git-status", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from scout.delegate_view import view_for
+        from scout.kb.git_meta import cmd_status
+
+        view = view_for(vault, who)
+        return cmd_status(
+            vault, who, paths or [], untracked_all=untracked_all, shown=None if view is None else view.paths
+        )
+
+    _kb_run(args, reader, repo, as_json, body, live=True)
+
+
+@kb_git_app.command("diff")
+def kb_git_diff(
+    paths: list[str] = typer.Argument(..., help="The paths to diff, vault-relative."),
+    cached: bool = typer.Option(False, "--cached", help="The index against HEAD (what a commit would record)."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """The working tree's diff against the index for the named paths. Exit 3 = a path the reader can't see (no diff);
+    2 = a bad path, a delegate reader, or a diff too large to print."""
+    args = _kb_args("git-diff", dict(locals()))
+    from scout.kb.git_meta import cmd_diff
+
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_diff(vault, who, paths, cached=cached), live=True)
+
+
+@kb_git_app.command("show")
+def kb_git_show(
+    path: str = typer.Argument(..., help="A vault-relative path."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """A file's content at HEAD, exactly (`> <path>` restores it); its label goes to stderr. Exit 3 = not visible to
+    the reader; 2 = not in HEAD, not text, too large, or a delegate reader."""
+    args = _kb_args("git-show", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from scout.kb.git_meta import cmd_show
+        from scout.kb.read import _mark
+
+        shown = cmd_show(vault, who, path)
+        if shown.label is not None and not as_json and _mark(shown.label):
+            print(f"{_mark(shown.label)}{shown.label.path}", file=sys.stderr)
+        return shown.out
 
     _kb_run(args, reader, repo, as_json, body, live=True)
 
