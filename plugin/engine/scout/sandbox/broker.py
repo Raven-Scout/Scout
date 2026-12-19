@@ -2883,13 +2883,20 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
         raise BrokerError(f"the broker didn't answer within {int(SOCKET_WAIT_S)}s")
     try:
         text = sbx.with_broker_rules(base, sbx.broker_rules(vault, broker_dir, env))
+        run_text = text + run_only_rules(vault, env)
     except sbx.ProfileError as e:
         raise BrokerError(str(e)) from e
-    err = sbx.self_test(text) or python_starts(text, vault, env)
+    err = sbx.self_test(run_text) or python_starts(run_text, vault, env)
     if err is not None:
         raise BrokerError(f"the tightened profile failed its self-test: {err}")
-    save_kb_profile(broker_dir, text)
-    return text
+    save_kb_profile(broker_dir, text)  # the broker's kb calls: the run's profile, less the run-only rules
+    return run_text
+
+
+def run_only_rules(vault: Path, env: Mapping[str, str]) -> str:
+    """Rules the run's profile gets after the text saved as :data:`KB_PROFILE`, and the broker's kb calls don't:
+    the reads the broker makes for the run (the note-read rules, spec 2026-12-17 §5). None yet."""
+    return ""
 
 
 def save_kb_profile(broker_dir: Path, text: str) -> None:

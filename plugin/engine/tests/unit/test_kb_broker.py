@@ -810,3 +810,24 @@ def test_a_brokered_edit_through_a_symlink_out_of_the_vault_is_refused(vault: Pa
     (vault / "knowledge-base/people/out.md").symlink_to(outside)
     result = _edit(vault, "knowledge-base/people/out.md", [{"op": "append", "text": "x\n"}])
     assert result.exit != 0 and outside.read_text() == "outside\n"
+
+
+def test_the_saved_profile_never_has_the_run_only_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The note-read rules go after the saved text, on the run's copy alone: a kb call must still read notes."""
+    from scout.sandbox import profile as sbx
+
+    tested: list[str] = []
+    monkeypatch.setattr(broker, "helper_has_client", lambda v: True)
+    monkeypatch.setattr(broker, "wait_for", lambda *a, **k: True)
+    monkeypatch.setattr(sbx, "self_test", lambda text: tested.append(text))
+    monkeypatch.setattr(broker, "python_starts", lambda *a, **k: None)
+    monkeypatch.setattr(sbx, "broker_rules", lambda *a, **k: [])
+    monkeypatch.setattr(broker, "run_only_rules", lambda v, e: ";; RUN-ONLY-SENTINEL\n")
+    text = broker.build_profile(tmp_path, tmp_path, "(version 1)\n(allow default)\n", {})
+    saved = (tmp_path / broker.KB_PROFILE).read_text()
+    assert text == saved + ";; RUN-ONLY-SENTINEL\n" and "RUN-ONLY-SENTINEL" not in saved
+    assert tested == [text]  # the run's whole text is what's self-tested
+
+
+def test_no_run_only_rules_yet(tmp_path: Path) -> None:
+    assert broker.run_only_rules(tmp_path, {}) == ""
