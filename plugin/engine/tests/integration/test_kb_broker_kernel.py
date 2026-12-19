@@ -1,8 +1,9 @@
 """``scoutctl kb`` through the run broker against the real kernel (macOS; spec 2026-12-17 §5.4, §7).
 
 The run brokers' scratch world (:mod:`tests.integration.test_run_brokers_kernel`), plus a rule this test adds to
-the tightened profile: no read of the vault's git folder, made before the rule applies. In-session, git can then
-read nothing, while ``kb delta`` and ``kb git`` keep answering through the broker, which runs outside the sandbox.
+the tightened profile: no read of the vault's git folder, or of a note's content, each made before the rule applies.
+In-session, git and ``cat`` can then read nothing there, while ``kb delta``, ``kb git``, ``kb read``, ``kb search``,
+``kb edit`` and ``kb check-outbound`` keep answering through the broker, which runs outside the sandbox.
 Nothing here touches the real HOME, a live vault or launchd.
 """
 
@@ -55,6 +56,50 @@ echo ok
     assert "?? notes/new.md" in lines and " M notes/seed.md" in lines
     delta = json.loads((world.vault / ".scout-cache-delta.json").read_text())
     assert [c["sha"] for c in delta] == [head]
+
+
+def _deny_note_reads(w: World) -> None:
+    kb = w.vault / "knowledge-base"
+    assert kb.is_dir()
+    w.profile += f"\n(deny file-read-data (subpath {json.dumps(str(kb))}))\n"
+
+
+def _add_notes(w: World) -> None:
+    (w.vault / "scout-config.yaml").write_text("instance_name: Scout\n")  # kb edit writes only in a Scout vault
+    people = w.vault / "knowledge-base" / "people"
+    people.mkdir(parents=True)
+    (people / "sam.md").write_text("---\ntitle: Sam\ntype: person\n---\n\n# Sam\n\nWorks on the KERNEL-PROBE launch.\n")
+    (people / "kit.md").write_text(
+        "---\ntitle: Kit\ntype: person\nvisibility: private\n---\n\n# Kit\n\nPRIVATE-PROBE detail.\n"
+    )
+    w.git("add", "-A")
+    w.git("commit", "-qm", "notes", "--no-verify")
+
+
+def test_kb_reads_edits_and_checks_work_through_the_broker_when_the_run_cant_read_notes(world: World) -> None:
+    _add_notes(world)
+    _deny_note_reads(world)
+    script = """
+set -uo pipefail
+if cat knowledge-base/people/sam.md >/dev/null 2>&1; then echo "cat read a note"; exit 1; fi
+scripts/scoutctl kb read knowledge-base/people/sam.md | grep -q KERNEL-PROBE || exit 10
+scripts/scoutctl kb read knowledge-base/people/kit.md 2>&1 | grep -q '\\[private\\]' || exit 11
+scripts/scoutctl kb search KERNEL-PROBE | grep -q 'knowledge-base/people/sam.md' || exit 12
+scripts/scoutctl kb files --glob 'knowledge-base/**' | grep -q 'people/kit.md' || exit 13
+scripts/scoutctl kb edit knowledge-base/people/sam.md --ops - <<'OPS' || exit 14
+[{"op": "replace", "old": "KERNEL-PROBE launch", "new": "KERNEL-PROBE launch, now shipped"}]
+OPS
+mkdir -p .scout-cache && printf 'Weekly update: all good.\n' > .scout-cache/outbound-draft.md
+scripts/scoutctl kb check-outbound .scout-cache/outbound-draft.md --surface slack || exit 15
+scripts/scoutctl kb check-outbound .scout-cache/no-such-draft.md --surface slack 2>/dev/null; test $? -eq 2 || exit 16
+echo ok
+"""
+    res = world.sh(script)
+    assert res.returncode == 0 and res.stdout.strip().endswith("ok"), (res.returncode, res.stdout, res.stderr)
+    assert "now shipped" in (world.vault / "knowledge-base" / "people" / "sam.md").read_text()
+    rows = [json.loads(line) for line in (world.vault / ".scout-logs" / "kb-reads.jsonl").read_text().splitlines()]
+    reads = [r for r in rows if r.get("command") == "read"]
+    assert reads and all(r.get("run") for r in reads)  # each broker call is logged with the run it was for
 
 
 def test_the_broker_refuses_a_call_naming_another_vault(world: World) -> None:

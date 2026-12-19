@@ -86,6 +86,15 @@ def invoke(*args: str) -> Any:
         (["git", "head"], ["git", "head"], []),
         (["git", "diff", "--cached", PRIYA], ["git", "diff"], ["--cached", "--", PRIYA]),
         (["git", "show", "--", "-odd.md"], ["git", "show"], ["--", "-odd.md"]),
+        (["read", PRIYA, "--lines", "1-3"], ["read"], ["--lines", "1-3", "--", PRIYA]),
+        (["search", "permit", "--glob", "knowledge-base/**", "-i"], ["search"], [
+            "--glob", "knowledge-base/**", "-i", "--", "permit"
+        ]),
+        (["files", "--glob", "knowledge-base/people/*"], ["files"], ["--glob", "knowledge-base/people/*"]),
+        (["neighbors", "Priya", "--depth", "2"], ["neighbors"], ["--depth", "2", "--", "Priya"]),
+        (["check-query", "renew permit", "--surface", "web_query"], ["check-query"], [
+            "--surface", "web_query", "--", "renew permit"
+        ]),
     ],
 )  # fmt: skip
 def test_an_allowed_verb_is_sent_with_its_arguments(
@@ -119,7 +128,7 @@ def test_with_no_broker_answering_the_call_fails_and_nothing_runs_here(
 
 
 def test_a_verb_not_allowed_runs_here_as_before(sent: Sent, vault: Path) -> None:
-    r = runner.invoke(app, ["kb", "read", PRIYA, "--repo", str(vault)], env={broker.ENV_SOCKET: "/tmp/fake.sock"})
+    r = runner.invoke(app, ["kb", "shares", "--repo", str(vault)], env={broker.ENV_SOCKET: "/tmp/fake.sock"})
     assert r.exit_code == 0, r.output
     assert sent.reqs == []
 
@@ -149,7 +158,50 @@ def test_a_verb_that_reads_stdin_sends_it(sent: Sent, monkeypatch: pytest.Monkey
     assert sent.reqs[0]["stdin"] == "ops\n"
     monkeypatch.setattr(kb_broker, "MAX_STDIN_BYTES", 2)
     r = runner.invoke(app, ["kb", "git", "head"], input="ops\n", env={broker.ENV_SOCKET: "/tmp/fake.sock"})
-    assert r.exit_code == 2 and "stdin over 2 bytes" in r.stderr
+    assert r.exit_code == 2 and "input over the 2 bytes a broker takes" in r.stderr
+
+
+def test_edit_sends_its_operations_from_stdin(sent: Sent) -> None:
+    ops = '[{"op": "append", "text": "x"}]\n'
+    r = runner.invoke(app, ["kb", "edit", PRIYA, "--ops", "-"], input=ops, env={broker.ENV_SOCKET: "/tmp/fake.sock"})
+    assert r.exit_code == 0, r.output
+    assert sent.reqs[0]["argv"] == ["--ops", "-", "--", PRIYA] and sent.reqs[0]["stdin"] == ops
+
+
+def test_check_outbound_reads_its_draft_here_and_sends_the_content(sent: Sent, tmp_path: Path) -> None:
+    draft = tmp_path / "draft.md"
+    draft.write_bytes(b"Weekly update\n\xff\n")
+    r = invoke("check-outbound", str(draft), "--surface", "slack")
+    assert r.exit_code == 0, r.output
+    assert sent.reqs[0]["argv"] == ["--surface", "slack", "--", "-"]
+    assert sent.reqs[0]["stdin"] == "Weekly update\n\ufffd\n"  # decoded as the check decodes it
+
+
+def test_check_outbound_of_stdin_sends_stdin(sent: Sent) -> None:
+    r = runner.invoke(
+        app, ["kb", "check-outbound", "-", "--surface", "slack"], input="hello\n",
+        env={broker.ENV_SOCKET: "/tmp/fake.sock"},
+    )  # fmt: skip
+    assert r.exit_code == 0 and sent.reqs[0]["stdin"] == "hello\n"
+
+
+def test_check_outbound_of_a_draft_it_cant_read_sends_nothing(sent: Sent, tmp_path: Path) -> None:
+    r = invoke("check-outbound", str(tmp_path / "missing.md"), "--surface", "slack")
+    assert r.exit_code == 2 and "can't read" in r.stderr and "No such file" in r.stderr
+    assert sent.reqs == []
+
+
+def test_check_outbound_of_a_draft_over_the_cap_sends_nothing(
+    sent: Sent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "big.md").write_text("x" * 10)
+    monkeypatch.setattr(kb_broker, "MAX_STDIN_BYTES", 4)
+    r = invoke("check-outbound", str(tmp_path / "big.md"), "--surface", "slack")
+    assert r.exit_code == 2 and "over the 4 bytes" in r.stderr and sent.reqs == []
+
+
+def test_a_file_verb_takes_one_file() -> None:
+    assert kb_broker._read_file_arg(["--surface", "slack"]) == (["--surface", "slack"], "takes one file")
 
 
 def test_argv_of_refuses_forms_it_cant_spell() -> None:
@@ -172,7 +224,15 @@ def _req(path: list[str], argv: list[str], stdin: str | None = None) -> dict[str
 @pytest.mark.parametrize(
     ("req", "why"),
     [
-        (_req(["read"], [PRIYA]), "not a kb verb the broker runs"),
+        (_req(["export"], []), "not a kb verb the broker runs"),
+        (_req(["share"], ["x"]), "not a kb verb the broker runs"),
+        (_req(["entity"], ["--schema", "/etc/x.yaml", "--", "Priya"]), "--schema is refused"),
+        (_req(["entity"], ["--reader", "--", "--schema", "/etc/x.yaml", "Priya"]), "--schema is refused"),
+        (_req(["check-outbound"], ["--surface", "slack", "--", "/etc/hosts"]), "its file comes as stdin"),
+        (_req(["check-outbound"], ["--surface", "slack", "--", "-"]), "its file comes as stdin"),
+        (_req(["check-outbound"], ["--surface", "slack", "--", "/etc/hosts"], stdin="x"), "reads no stdin"),
+        (_req(["edit"], ["--", PRIYA], stdin="[]"), "this verb reads no stdin"),
+        (_req(["read"], ["--", PRIYA], stdin="x"), "this verb reads no stdin"),
         (_req(["git", "push"], []), "not a kb verb the broker runs"),
         ({**_req(["git", "head"], []), "path": "git head"}, "not a kb verb the broker runs"),
         (_req(["git", "head"], ["--repo", "/elsewhere"]), "--repo is refused"),
@@ -524,3 +584,35 @@ def test_killing_falls_back_to_the_process_when_its_group_is_gone(monkeypatch: p
     monkeypatch.setattr(os, "killpg", gone)
     kb_broker._kill_group(proc)
     assert proc.returncode is not None
+
+
+def test_check_outbound_through_the_broker_answers_as_in_session(vault: Path, tmp_path: Path) -> None:
+    from scout.kb.outbound import cmd_check_outbound
+
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    title = "Sam C"  # sam.md (private) is titled after a person: a draft naming them is held back
+    for text in ("Weekly update: all good.\n", f"Lunch with {title} went well.\n"):
+        draft = tmp_path / "draft.md"
+        draft.write_text(text)
+        here = cmd_check_outbound(vault, "autonomous", str(draft), "slack")
+        req = _req(["check-outbound"], ["--surface", "slack", "--json", "--", "-"], stdin=text)
+        result = kb_broker.run_verb(vault, env, req, "run-1")
+        assert result.exit == here.code and json.loads(result.stdout) == here.data, result.stderr
+
+
+def test_edit_through_the_broker_writes_the_note(vault: Path) -> None:
+    (vault / "scout-config.yaml").exists() or (vault / "scout-config.yaml").write_text("user:\n  name: Alex\n")
+    env = {**os.environ, "SCOUT_MODE": "dreaming", "SCOUT_READER": "autonomous"}
+    ops = json.dumps([{"op": "append", "text": "BROKER-EDIT\n"}])
+    result = kb_broker.run_verb(vault, env, _req(["edit"], ["--ops", "-", "--", PRIYA], stdin=ops), "run-1")
+    assert result.exit == 0, result.stderr
+    assert "BROKER-EDIT" in (vault / PRIYA).read_text()
+
+
+def test_check_outbound_reads_a_draft_from_stdin(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    from scout.kb.outbound import cmd_check_outbound
+
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"all good\n")))
+    assert cmd_check_outbound(vault, "owner", "-", "slack").data == {"ok": True, "lines": []}

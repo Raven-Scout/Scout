@@ -12,9 +12,12 @@ What the broker holds fixed, whatever the request says:
 - **the reader**: the broker's own environment (the wrapper's ``SCOUT_MODE`` and ``SCOUT_READER``), never the
   client's. A request's ``--reader`` may only narrow it, by the same rule as in-session
   (:func:`scout.kb.reader.resolve_reader`);
-- **the vault**: the broker's. ``--repo`` and ``--kb-root`` are refused, however the request spells them: the
-  command's own parser reads the request (:func:`_named_options`), and ``_kb_run`` refuses either in any call the
-  broker runs (:data:`ENV_RUN` set);
+- **the vault**: the broker's. ``--repo``, ``--kb-root`` and ``--schema`` (which names a file) are refused, however
+  the request spells them: the command's own parser reads the request (:func:`_named_options`), and ``_kb_run``
+  refuses ``--repo``/``--kb-root`` in any call the broker runs (:data:`ENV_RUN` set);
+- **the files**: the broker reads no file a request names. A verb that reads a file the caller names (``kb
+  check-outbound <draft>``) has the client read it, inside the sandbox as before, and send its content as stdin,
+  so the broker reads nothing the run couldn't;
 - **the verbs**: only those in :data:`ALLOWED`; every other kb verb runs in the run's process, as before;
 - **the code**: the command is today's ``scoutctl kb`` with today's labels, denials and audit line, which also
   records the run (``run`` in ``kb-reads.jsonl``, from :data:`ENV_RUN`).
@@ -48,24 +51,79 @@ MAX_ARG_CHARS = 4096
 MAX_STDIN_BYTES = 1 << 20
 TIMEOUT_S = 120.0
 SLOTS = 4  # kb calls a broker answers at once; one more is answered busy
-REFUSED_OPTIONS = ("--repo", "--kb-root")
-_REFUSED_PARAMS = ("repo", "kb_root")  # the parameters REFUSED_OPTIONS set, as the command's parser names them
+REFUSED_OPTIONS = ("--repo", "--kb-root", "--schema")
+_REFUSED_PARAMS = (
+    "repo",
+    "kb_root",
+    "schema",
+)  # the parameters REFUSED_OPTIONS set, as the command's parser names them
+STDIN = "-"  # the file argument of a verb whose client sends the file's content instead
 
 
 def _never(_argv: Sequence[str]) -> bool:
     return False
 
 
+def _options(argv: Sequence[str]) -> Sequence[str]:
+    return argv[: list(argv).index("--")] if "--" in argv else argv
+
+
+def _ops_on_stdin(argv: Sequence[str]) -> bool:
+    """``kb edit --ops -``: the operations come on stdin (``--ops`` takes nothing else)."""
+    opts = list(_options(argv))
+    return any(a == "--ops" and opts[i + 1 : i + 2] == [STDIN] for i, a in enumerate(opts))
+
+
+def _file_on_stdin(argv: Sequence[str]) -> bool:
+    """A file verb's request: its one positional argument is :data:`STDIN`, its content the request's stdin."""
+    return "--" in argv and list(argv)[list(argv).index("--") + 1 :] == [STDIN]
+
+
 @dataclass(frozen=True)
 class Verb:
-    """A kb verb the broker runs. ``stdin(argv)``: whether the call reads its standard input (sent along)."""
+    """A kb verb the broker runs. ``stdin(argv)``: whether the call reads its standard input (sent along).
+    ``file``: the verb's one positional argument is a file the caller names; the client reads it and sends its
+    content as stdin, with :data:`STDIN` in its place (the broker reads no file a request names)."""
 
     stdin: Callable[[Sequence[str]], bool] = _never
+    file: bool = False
 
 
-# The kb verbs a sandboxed run's broker runs for it, by their command path below ``kb``.
+# The kb verbs a sandboxed run's broker runs for it, by their command path below ``kb``: the reads, the graph
+# walks, the privacy checks and ``edit`` (spec §5.4). Never one that writes outside the vault or reads a file a
+# request names (``export``, ``share``, ``unshare``, ``install-hook``); those, and every verb not listed, run in the
+# run's process as before.
 ALLOWED: dict[tuple[str, ...], Verb] = {
-    ("delta",): Verb(),
+    **{
+        (v,): Verb()
+        for v in (
+            "backlinks",
+            "check-query",
+            "classify",
+            "delta",
+            "entity",
+            "files",
+            "link-gaps",
+            "name-lookup",
+            "neighbors",
+            "path",
+            "paths",
+            "policy",
+            "query",
+            "read",
+            "related",
+            "resolve",
+            "search",
+            "stat",
+            "stats",
+            "structure",
+            "traverse",
+            "validate",
+            "via",
+        )
+    },
+    ("check-outbound",): Verb(stdin=_file_on_stdin, file=True),
+    ("edit",): Verb(stdin=_ops_on_stdin),
     ("git", "head"): Verb(),
     ("git", "status"): Verb(),
     ("git", "diff"): Verb(),
@@ -170,8 +228,7 @@ def _refusal(path: Any, argv: Any, stdin: Any) -> str | None:
     for a in argv:
         if not isinstance(a, str) or len(a) > MAX_ARG_CHARS or "\0" in a:
             return "bad arguments"
-    options = argv[: argv.index("--")] if "--" in argv else argv
-    for a in options:
+    for a in _options(argv):
         if a.split("=", 1)[0] in REFUSED_OPTIONS:
             return f"{a.split('=', 1)[0]} is refused: a run's kb calls read its own vault"
     named = _named_options(path, argv)
@@ -181,8 +238,11 @@ def _refusal(path: Any, argv: Any, stdin: Any) -> str | None:
         return f"--{named[0].replace('_', '-')} is refused: a run's kb calls read its own vault"
     if stdin is not None and (not isinstance(stdin, str) or len(stdin.encode()) > MAX_STDIN_BYTES):
         return "bad stdin"
-    if stdin is not None and not ALLOWED[tuple(path)].stdin(argv):
+    verb = ALLOWED[tuple(path)]
+    if stdin is not None and not verb.stdin(argv):
         return "this verb reads no stdin"
+    if verb.file and (stdin is None or not _file_on_stdin(argv)):
+        return "its file comes as stdin, never as a path"
     return None
 
 
@@ -267,6 +327,24 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
     proc.wait()
 
 
+def _read_file_arg(argv: list[str]) -> tuple[list[str], bytes | str]:
+    """A file verb's argv with its file argument replaced by :data:`STDIN`, and the file's bytes (read here, in the
+    run's process, as the verb would have read it), or why it can't be read. The verb's error for an unreadable file
+    is the same: its content is never echoed."""
+    if "--" not in argv or len(argv) != argv.index("--") + 2:
+        return argv, "takes one file"
+    name = argv[-1]
+    if name == STDIN:
+        data = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+    else:
+        try:
+            with open(name, "rb") as fh:
+                data = fh.read(MAX_STDIN_BYTES + 1)
+        except OSError as e:
+            return argv, f"can't read {name}: {e.strerror or type(e).__name__}"
+    return [*argv[:-1], STDIN], data
+
+
 def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None) -> int | None:
     """In-session: send this kb call to the run's broker and print its reply. Its exit code, or None when the call
     isn't one the broker runs (not a sandboxed run with a broker, or a verb not in :data:`ALLOWED`)."""
@@ -287,13 +365,19 @@ def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None) -> int | No
     except NotHandedOver as e:  # never run here instead: the broker runs this verb
         print(f"kb: this call can't go through the run broker ({e})", file=sys.stderr)
         return 1
-    stdin = None
-    if verb.stdin(argv):
-        data = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
-        if len(data) > MAX_STDIN_BYTES:
-            print(f"kb: stdin over {MAX_STDIN_BYTES} bytes", file=sys.stderr)
+    if verb.file:
+        argv, data = _read_file_arg(argv)
+        if isinstance(data, str):
+            print(f"kb {' '.join(path)}: {data}", file=sys.stderr)
             return 2
-        stdin = data.decode("utf-8", "replace")
+    elif verb.stdin(argv):
+        data = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+    else:
+        data = None
+    if data is not None and len(data) > MAX_STDIN_BYTES:
+        print(f"kb {' '.join(path)}: input over the {MAX_STDIN_BYTES} bytes a broker takes", file=sys.stderr)
+        return 2
+    stdin = None if data is None else data.decode("utf-8", "replace")  # as the verb decodes it: bad UTF-8 is checked
     req = {"v": broker.PROTOCOL, "verb": "kb", "path": list(path), "argv": argv, "stdin": stdin}
     try:
         reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=TIMEOUT_S + 30, cap=MAX_REPLY_BYTES)
