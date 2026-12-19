@@ -975,6 +975,28 @@ def test_a_run_cant_write_the_owner_state_folder_names(vault: Path, home: Path, 
     assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(home / rel))))
 
 
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+def test_a_run_cant_write_the_gate_probe_cache(vault: Path, home: Path, tool: str) -> None:
+    """The runners' cached gate probe is the owner's state: a run can't write a pass into it."""
+    from scout.kb import hook_paths
+
+    store = home / ".local" / "state" / "scout" / hook_paths.GATE_PROBE_NAME
+    assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(store))))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '{}' > ~/.local/state/scout/scout-gate-probe.json",
+        "cp /tmp/pass.json ~/.local/state/scout/scout-gate-probe.json",
+        "python3 -c \"import pathlib; pathlib.Path.home().joinpath('.local/state/scout/scout-gate-probe.json')"
+        ".write_text('x')\"",
+    ],
+)
+def test_a_run_cant_write_the_gate_probe_cache_from_the_shell(vault: Path, home: Path, command: str) -> None:
+    _denied(_bash(vault, command))
+
+
 def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -> None:
     from scout.kb import hook_paths
 
