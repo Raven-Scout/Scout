@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scout.first_run.model import MineContext
+from scout.first_run.sources import git as git_source
 from scout.first_run.sources.git import discover_repos, mine_git
 
 ME = "alex@example.com"
@@ -143,7 +144,8 @@ def test_repo_discovery_vault_excluded_and_linked_worktree() -> None:
     _git(app, "worktree", "add", "-q", "-b", "wt-branch", str(wt))
     _commit(wt, "y.py", "y = 1\n", days_ago=0)
     repos = discover_repos(_ctx(vault=vault), [vault, wt])
-    assert sorted(r.name for r in repos) == ["app", "app-wt"]
+    # one repository, represented by its most recently committed checkout
+    assert [r.name for r in repos] == ["app-wt"]
 
 
 def test_repo_discovery_caps_at_25_most_recent_first() -> None:
@@ -180,3 +182,53 @@ def test_git_skips_odd_repos(monkeypatch: pytest.MonkeyPatch) -> None:
     missing = mine_git(ctx, repos)
     assert missing.skipped and "git" in missing.skipped
     assert missing.items == []
+
+
+def test_odd_file_names_and_plusplus_lines() -> None:
+    repo = _repo(Path.home() / "code" / "app")
+    _commit(repo, "name with space.py", "# TODO: spaced path\n", days_ago=1)
+    _commit(repo, "café.py", "# TODO: unicode path\n", days_ago=1)
+    # an added line that begins with "++ " must not be read as a file header
+    _commit(repo, "inc.py", "x = 1\n++ TODO: after plusplus\n", days_ago=1)
+    report = mine_git(_ctx(), discover_repos(_ctx(), []))
+    refs = {i.text: i.ref for i in report.items if i.kind == "todo"}
+    assert refs["spaced path"] == "~/code/app/name with space.py:1"
+    assert refs["unicode path"] == "~/code/app/café.py:1"
+    assert refs["after plusplus"] == "~/code/app/inc.py:2"
+
+
+def test_author_match_is_exact() -> None:
+    repo = _repo(Path.home() / "code" / "app", email="alex@example.com")
+    _commit(repo, "a.py", "# TODO: not alex\n", who="malex@example.com", days_ago=1)
+    assert mine_git(_ctx(), discover_repos(_ctx(), [])).items == []
+    _commit(repo, "b.py", "# TODO: alex plus\n", who="alex@example.com", days_ago=1)
+    texts = [i.text for i in mine_git(_ctx(), discover_repos(_ctx(), [])).items]
+    assert texts == ["alex plus"]
+
+
+def test_branches_capped_at_10_newest_first() -> None:
+    repo = _repo(Path.home() / "code" / "app")
+    _commit(repo, "a.py", "a = 1\n", days_ago=20)
+    for i in range(12):
+        _git(repo, "checkout", "-q", "-b", f"feat/b{i:02d}", "main")
+        _commit(repo, f"f{i}.py", "x = 1\n", days_ago=15 - i)
+    _git(repo, "checkout", "-q", "main")
+    branches = [i for i in mine_git(_ctx(), discover_repos(_ctx(), [])).items if i.kind == "branch"]
+    assert len(branches) == 10
+    assert "feat/b11" in branches[0].text and not any("feat/b00" in b.text for b in branches)
+
+
+def test_expired_deadline_runs_no_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(Path.home() / "code" / "app")
+    _commit(repo, "a.py", "# TODO: x\n", days_ago=1)
+    live = _ctx()
+    repos = discover_repos(live, [])
+    expired = MineContext(**{**live.__dict__, "deadline": time.monotonic() - 1})
+    calls: list[object] = []
+    monkeypatch.setattr(git_source.subprocess, "run", lambda *a, **k: calls.append(a))
+    report = mine_git(expired, repos)
+    assert report.items == [] and report.skipped is None
+    assert git_source._branch_items(repo, expired, "app") == []
+    assert git_source._todo_items(repo, expired, "app") == []
+    assert discover_repos(expired, [repo]) == []
+    assert calls == []

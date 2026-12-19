@@ -24,20 +24,36 @@ GIT_DAYS = 30
 MAX_REPOS = 25
 _MAX_COMMITS = 300
 _MAX_TODOS_PER_REPO = 50
+_MAX_BRANCHES_PER_REPO = 10
 _MAX_FILE_BYTES = 2_000_000
 _SKIP_DIRS = {"node_modules", "venv", "site-packages", "target", "build", "dist"}
 _TODO = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s]*(.*)")
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _COMMIT_MARK = "scout-commit-time:"
 _COMMENT_TAIL = re.compile(r"\s*(?:\*/|-->)\s*$")
 
 
-def _git(repo: Path, *args: str) -> str | None:
-    """Stdout of a read-only git command run in ``repo``; None on any failure."""
-    cmd = ["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
+def _git(repo: Path, *args: str, deadline: float | None = None) -> str | None:
+    """Stdout of a read-only git command run in ``repo``; None on any failure.
+
+    The timeout is 5 s, or the time left before ``deadline`` if that is less (no time left: not run).
+    """
+    timeout = 5.0 if deadline is None else min(5.0, deadline - time.monotonic())
+    if timeout <= 0:
+        return None
+    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", str(repo), *args]
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        done = subprocess.run(cmd, timeout=5, capture_output=True, text=True, errors="replace", env=env)
+        done = subprocess.run(
+            cmd,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            stdin=subprocess.DEVNULL,
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
@@ -47,8 +63,18 @@ def _horizon(ctx: MineContext) -> datetime:
     return ctx.now - timedelta(days=GIT_DAYS)
 
 
-def _email(repo: Path) -> str:
-    return (_git(repo, "config", "user.email") or "").strip()
+def _since(ctx: MineContext) -> str:
+    """``--since`` argument: the window start as whole-second UTC."""
+    return "--since=" + _horizon(ctx).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S +0000")
+
+
+def _author(email: str) -> list[str]:
+    """Author filter that matches exactly this address (git's header is ``Name <email>``)."""
+    return ["--extended-regexp", "--author=<" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", email) + ">"]
+
+
+def _email(repo: Path, ctx: MineContext) -> str:
+    return (_git(repo, "config", "user.email", deadline=ctx.deadline) or "").strip()
 
 
 def _scan_candidates(ctx: MineContext) -> list[Path]:
@@ -79,11 +105,11 @@ def _scan_candidates(ctx: MineContext) -> list[Path]:
 
 def _last_commit(repo: Path, ctx: MineContext) -> float | None:
     """Unix time of the user's newest commit in the window (any author when no email is configured)."""
-    args = ["log", "-1", "--format=%ct", f"--since={_horizon(ctx).isoformat()}"]
-    email = _email(repo)
+    args = ["log", "-1", "--format=%ct", _since(ctx)]
+    email = _email(repo, ctx)
     if email:
-        args += ["--fixed-strings", f"--author={email}"]
-    out = _git(repo, *args)
+        args += _author(email)
+    out = _git(repo, *args, deadline=ctx.deadline)
     if out is None or not out.strip().isdigit():
         return None
     return float(out.strip())
@@ -94,7 +120,7 @@ def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
     if shutil.which("git") is None:
         return []
     seen: set[Path] = set()
-    ranked: list[tuple[float, Path]] = []
+    best: dict[Path, tuple[float, Path]] = {}  # git common dir -> newest checkout of that repository
     for root in [*extra_roots, *_scan_candidates(ctx)]:
         if time.monotonic() > ctx.deadline:
             break
@@ -103,7 +129,7 @@ def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
                 continue
         except OSError:
             continue
-        top = _git(root, "rev-parse", "--show-toplevel")
+        top = _git(root, "rev-parse", "--show-toplevel", deadline=ctx.deadline)
         if not top or not top.strip():
             continue
         repo = Path(top.strip()).resolve()
@@ -113,9 +139,13 @@ def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
         if _excluded(repo, ctx.vault):
             continue
         last = _last_commit(repo, ctx)
-        if last is not None:
-            ranked.append((last, repo))
-    ranked.sort(key=lambda t: t[0], reverse=True)
+        if last is None:
+            continue
+        common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=ctx.deadline)
+        key = Path(common.strip()).resolve() if common and common.strip() else repo
+        if key not in best or last > best[key][0]:
+            best[key] = (last, repo)
+    ranked = sorted(best.values(), key=lambda t: t[0], reverse=True)
     return [repo for _, repo in ranked[:MAX_REPOS]]
 
 
@@ -129,12 +159,12 @@ def _shown(path: Path, ctx: MineContext) -> str:
     return redact(str(path), home=ctx.home)
 
 
-def _default_branch(repo: Path) -> str | None:
-    head = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+def _default_branch(repo: Path, ctx: MineContext) -> str | None:
+    head = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", deadline=ctx.deadline)
     if head and head.strip():
         return head.strip()
     for name in ("main", "master"):
-        if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"):
+        if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", deadline=ctx.deadline):
             return name
     return None
 
@@ -144,56 +174,64 @@ def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, in
     out = _git(
         repo,
         "log",
-        f"--since={_horizon(ctx).isoformat()}",
-        "--fixed-strings",
-        f"--author={email}",
+        _since(ctx),
+        *_author(email),
         f"-n{_MAX_COMMITS}",
         "-p",
         "-U0",
         "--no-color",
         "--no-ext-diff",
         f"--format={_COMMIT_MARK}%ct",
+        deadline=ctx.deadline,
     )
     if not out:
         return []
     found: list[tuple[str, int, str, float]] = []
-    when, path, line = 0.0, "", 0
+    when, path, line, old_left, new_left = 0.0, "", 0, 0, 0
     for raw in out.splitlines():
+        if old_left > 0 or new_left > 0:  # inside a hunk body: only +/-/\ lines, never a header
+            if raw.startswith("+"):
+                new_left -= 1
+                m = _TODO.search(raw[1:]) if path else None
+                if m:
+                    text = _COMMENT_TAIL.sub("", m.group(2)).strip() or raw[1:].strip()
+                    found.append((path, line, text, when))
+                line += 1
+            elif raw.startswith("-"):
+                old_left -= 1
+            continue
         if raw.startswith(_COMMIT_MARK):
             when = float(raw[len(_COMMIT_MARK) :] or 0)
             path = ""
         elif raw.startswith("+++ "):
-            path = raw[6:] if raw.startswith("+++ b/") else ""
+            path = raw[6:].rstrip("\t") if raw.startswith("+++ b/") else ""
         elif raw.startswith("@@"):
             m = _HUNK.match(raw)
-            line = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and path and line:
-            m = _TODO.search(raw[1:])
             if m:
-                text = _COMMENT_TAIL.sub("", m.group(2)).strip() or raw[1:].strip()
-                found.append((path, line, text, when))
-            line += 1
+                old_left = int(m.group(1) or 1)
+                line = int(m.group(2))
+                new_left = int(m.group(3) or 1)
     return found
 
 
-def _still_present(repo: Path, rel: str, cache: dict[str, list[str]]) -> list[str]:
+def _still_present(repo: Path, rel: str, cache: dict[str, list[str]], deadline: float) -> list[str]:
     """Lines of ``rel`` at HEAD (empty when the file is gone, binary or huge)."""
     if rel not in cache:
-        body = _git(repo, "show", f"HEAD:{rel}")
+        body = _git(repo, "show", f"HEAD:{rel}", deadline=deadline)
         cache[rel] = body.splitlines() if body is not None and len(body) <= _MAX_FILE_BYTES else []
     return cache[rel]
 
 
 def _todo_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
-    email = _email(repo)
+    email = _email(repo, ctx)
     if not email:
         return []
     items: list[Item] = []
     heads: dict[str, list[str]] = {}
     for rel, _line, text, when in _added_todos(repo, ctx, email):
-        if len(items) >= _MAX_TODOS_PER_REPO:
+        if len(items) >= _MAX_TODOS_PER_REPO or time.monotonic() > ctx.deadline:
             break
-        lines = _still_present(repo, rel, heads)
+        lines = _still_present(repo, rel, heads, ctx.deadline)
         now_at = [n for n, cur in enumerate(lines, 1) if text in cur and _TODO.search(cur)]
         if not now_at:
             continue  # removed or rewritten since
@@ -213,26 +251,30 @@ def _todo_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
 
 
 def _branch_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
-    default = _default_branch(repo)
+    default = _default_branch(repo, ctx)
     if default is None:
         return []
     out = _git(
         repo,
         "for-each-ref",
         "--sort=-committerdate",
+        f"--no-merged={default}",
         "refs/heads",
         "--format=%(refname:short)%09%(committerdate:unix)%09%(subject)",
+        deadline=ctx.deadline,
     )
     if not out:
         return []
     horizon = _horizon(ctx).timestamp()
     items: list[Item] = []
     for row in out.splitlines():
+        if len(items) >= _MAX_BRANCHES_PER_REPO or time.monotonic() > ctx.deadline:
+            break
         branch, _, rest = row.partition("\t")
         stamp, _, subject = rest.partition("\t")
-        if not stamp.isdigit() or float(stamp) < horizon or branch == default.removeprefix("origin/"):
+        if not stamp.isdigit() or float(stamp) < horizon:
             continue
-        count = (_git(repo, "rev-list", "--count", f"{default}..{branch}") or "").strip()
+        count = (_git(repo, "rev-list", "--count", f"{default}..{branch}", deadline=ctx.deadline) or "").strip()
         if not count.isdigit() or int(count) == 0:
             continue
         n = int(count)
