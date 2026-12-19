@@ -48,13 +48,27 @@ def _same(a: Path, b: Path) -> bool:
         return False
 
 
-def _inside(inner: Path, outer: Path) -> bool:
-    """True when ``inner`` is ``outer`` or lies under it (symlinks and filesystem case resolved)."""
+_Key = tuple[int, int]
+
+
+def _key(path: Path, cache: dict[Path, _Key | None]) -> _Key | None:
+    """``(st_dev, st_ino)`` of ``path`` (symlinks followed), or None when it can't be stat'ed. Memoised in ``cache``."""
+    if path not in cache:
+        try:
+            st = path.stat()
+            cache[path] = (st.st_dev, st.st_ino)
+        except OSError:
+            cache[path] = None
+    return cache[path]
+
+
+def _ancestor_keys(path: Path, cache: dict[Path, _Key | None]) -> list[_Key]:
+    """The keys of every folder above ``path`` once symlinks are resolved (filesystem case is the inode's)."""
     try:
-        resolved = inner.resolve()
+        parents = path.resolve().parents
     except OSError:
-        return False
-    return any(_same(p, outer) for p in (resolved, *resolved.parents))
+        return []
+    return [k for p in parents if (k := _key(p, cache)) is not None]
 
 
 def _obsidian_vaults(ctx: MineContext) -> list[Path]:
@@ -97,7 +111,9 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     """(project, root) pairs: directories to walk or single files, de-duplicated and never the Scout vault.
 
     A directory inside another root is dropped (it is walked as part of the outer one), as is a file inside a
-    walked directory.
+    walked directory or one already listed. Paths are compared by inode, so a symlink or a differently-cased
+    spelling of the same folder counts once; each file costs one stat per folder above it (no pairwise checks: a
+    heavy user has hundreds of Claude memory files).
     """
     dirs: list[tuple[str, Path]] = [(_clean(v.name, ctx), v) for v in _obsidian_vaults(ctx)]
     dirs += [("notes", ctx.home.joinpath(*parts)) for parts in _NOTE_DIRS]
@@ -112,21 +128,31 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
                 cands.append((project, d))
         except OSError:
             continue
+    cache: dict[Path, _Key | None] = {}
+    cand_keys = [_key(d, cache) for _, d in cands]
+    all_dirs = {k for k in cand_keys if k is not None}
     final: list[tuple[str, Path]] = []
+    walked: set[_Key] = set()
     for i, (project, d) in enumerate(cands):
-        covered = any(
-            (_same(d, o) and j < i) or (not _same(d, o) and _inside(d, o)) for j, (_, o) in enumerate(cands) if j != i
-        )
-        if not covered:
-            final.append((project, d))
+        k = cand_keys[i]
+        if k is None or k in cand_keys[:i]:
+            continue  # gone, or the same folder as an earlier root
+        if any(a in all_dirs for a in _ancestor_keys(d, cache)):
+            continue  # inside another root, which walks it
+        final.append((project, d))
+        walked.add(k)
+    listed: set[_Key] = set()
     for project, f in files:
         try:
             if not f.is_file() or _hidden(f, ctx) or _excluded(f.parent, ctx.vault):
                 continue
+            st = f.stat()
         except OSError:
             continue
-        if any(_inside(f, r) for _, r in final):
-            continue  # inside a walked directory, or the same file already listed
+        k = (st.st_dev, st.st_ino)
+        if k in listed or any(a in walked for a in _ancestor_keys(f, cache)):
+            continue  # the same file already listed, or inside a walked directory
+        listed.add(k)
         final.append((project, f))
     return final
 

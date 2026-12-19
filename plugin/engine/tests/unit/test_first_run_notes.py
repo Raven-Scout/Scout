@@ -260,3 +260,24 @@ def test_root_under_dot_folder_skipped_but_claude_home_allowed() -> None:
     _write(home / ".claude" / "CLAUDE.md", "TODO: claude ok\n")
     _obsidian(home / ".hidden" / "v")
     assert [i.text for i in mine_notes(_ctx(), []).items] == ["claude ok"]
+
+
+def test_many_memory_files_are_linear_and_counted_once() -> None:
+    home = Path.home()
+    first = _write(home / ".claude" / "projects" / "p0000" / "memory" / "m.md", "- [ ] memory 0\n")
+    for n in range(1, 1000):
+        _write(home / ".claude" / "projects" / f"p{n:04d}" / "memory" / "m.md", f"- [ ] memory {n}\n")
+    # The same file reached twice: ~/.claude/CLAUDE.md is a symlink to p0000's memory file.
+    (home / ".claude" / "CLAUDE.md").symlink_to(first)
+    _write(home / "notes" / "a.md", "- [ ] from notes\n")
+    started = time.monotonic()
+    roots = note_roots(_ctx(), [])
+    elapsed = time.monotonic() - started
+    assert elapsed < 2.0, f"note_roots took {elapsed:.1f} s for 1,000 memory files"
+    paths = [r for _, r in roots]
+    assert len(paths) == 1001  # 1,000 memory files + ~/notes; the CLAUDE.md symlink is p0000's file again
+    assert len({p.resolve() for p in paths}) == len(paths)
+    report = mine_notes(_ctx(), [])
+    texts = [i.text for i in report.items]
+    assert len(texts) == len(set(texts)) == 1001
+    assert report.counts["files"] == 1001
