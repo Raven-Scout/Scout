@@ -211,6 +211,15 @@ def mirror_delegate(vault: Path) -> str:
     owner's Scout pushes, never a whole vault, and an uncommitted manifest is no mirror's."""
     from scout.delegate_mirror import MANIFEST_PATH
 
+    try:  # its own repository: else git would search the folders above it, and a pull would go unseen
+        own = stat.S_ISDIR(os.lstat(vault / ".git").st_mode)
+    except OSError:
+        own = False
+    if not own:
+        raise ValueError(
+            "its vault isn't a clone of its own (.git isn't a folder: a worktree, a separate git dir or no "
+            "repository); an account serves the filtered mirror its owner's Scout pushes, never a whole vault"
+        )
     committed = _committed_manifest(vault)
     if committed is None:
         raise ValueError(
@@ -291,9 +300,11 @@ class _VaultGuard:
         return tuple(_lstat_sig(p) for p in (*(self.vault / n for n in STATE_DIRS), git / "index", git / "HEAD"))
 
     def problem(self) -> str | None:
+        """Why the vault can't be served now, or None. Only a pass is kept: a refusal is checked again on every
+        request, as a pull writes the tree and index before it moves the branch ref, which no key here sees."""
         with self._lock:
             sig = self._signature()
-            if sig != self._sig:
+            if sig != self._sig or self._problem is not None:
                 self._sig, self._problem = sig, self._check()
             return self._problem
 
@@ -439,11 +450,13 @@ def _stat(path: Path) -> _Stat | None:
 
 
 def file_problem(path: Path) -> str | None:
-    """Why the accounts file at ``path`` mustn't be trusted, or None: it, or its folder, belongs to someone other
-    than the server's user (or root), or someone else may write it. The server re-reads it on every change, so
+    """Why the accounts file at ``path`` mustn't be trusted, or None: it, or its folder (both, when ``path`` is a
+    symlink: the link's and its target's), belongs to someone other than the server's user (or root), or someone
+    else may write it. The server re-reads it on every change, so
     whoever can write it can give any token any vault."""
     me = os.geteuid()
-    for what, at in (("the accounts file", path), ("its folder", path.resolve().parent)):
+    folders = dict.fromkeys((path.absolute().parent, path.resolve().parent))  # a link's folder, and its target's
+    for what, at in (("the accounts file", path), *(("its folder", f) for f in folders)):
         try:
             st = os.stat(at)
         except OSError:

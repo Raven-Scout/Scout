@@ -607,7 +607,7 @@ def plain(tmp_path: Path) -> dict[str, Path]:
     _write(nested / "scout-config.yaml", CONFIG)
     mirror(nested)
     out["nested"] = nested
-    for name in ("nested", "one", "two", "other"):  # a mirror's manifest is the one its HEAD commits
+    for name in ("nested", "one", "two", "other", "whole"):  # a mirror's manifest is the one its HEAD commits
         git(out[name], "init", "-q", "-b", "main")
         _commit(out[name], "mirror")
     (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
@@ -749,6 +749,8 @@ def test_only_the_manifest_head_commits_makes_a_mirror(plain: dict[str, Path]) -
 def test_a_whole_vault_is_never_served_even_with_no_reader_set(world: World, tmp_path: Path) -> None:
     whole = tmp_path / "whole"
     _write(whole / "scout-config.yaml", CONFIG)
+    git(whole, "init", "-q", "-b", "main")
+    _commit(whole, "a whole vault")
     doc = {"schema_version": 1, "accounts": [{"id": "x", "vault": str(whole), "tokens": []}]}
     file = tmp_path / "accounts.yaml"
     write_accounts(file, doc)
@@ -930,6 +932,63 @@ def test_a_pull_that_brings_a_link_or_another_mirror_refuses_the_account(tmp_pat
     git(vaults["alpha"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "no mirror")
     lookup = store.authenticate(token("alpha", "duet"))
     assert lookup.refused == "unsafe" and "HEAD commits no" in lookup.reason
+
+
+def test_a_refusal_is_checked_again_on_the_next_request(tmp_path: Path) -> None:
+    """A fast-forward pull writes the tree and index before it moves the branch ref: a request in between sees a
+    manifest HEAD doesn't commit yet, and must not keep that refusal once the ref moves (which no key sees)."""
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    alpha = vaults["alpha"]
+    file = root / "accounts.yaml"
+    write_accounts(file, accounts_doc(vaults))
+    store = ma.AccountsFile(file, {})
+    assert store.authenticate(token("alpha", "duet")).grant is not None
+    doc = json.loads((alpha / dm.MANIFEST_PATH).read_text(encoding="utf-8"))
+    _write(alpha / dm.MANIFEST_PATH, json.dumps({**doc, "files": 4}) + "\n")
+    git(alpha, "add", dm.MANIFEST_PATH)  # the tree and the index: the pull's first half
+    tree = git(alpha, "write-tree").strip()
+    commit = git(alpha, "commit-tree", tree, "-p", "HEAD", "-m", "pull").strip()
+    lookup = store.authenticate(token("alpha", "duet"))
+    assert lookup.refused == "unsafe" and lookup.reason.endswith("isn't the one HEAD commits")
+    git(alpha, "update-ref", "refs/heads/main", commit)  # the second half: only the branch ref moves
+    assert store.authenticate(token("alpha", "duet")).grant is not None
+
+
+def test_a_vault_must_be_a_clone_of_its_own(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    vaults = {a: build_vault(root, a) for a in ("alpha", "bravo")}
+    text = yaml.safe_dump(accounts_doc(vaults))
+    alpha = vaults["alpha"]
+    real = root / "alpha.git-dir"
+    (alpha / ".git").rename(real)
+    (alpha / ".git").write_text(f"gitdir: {real}\n", encoding="utf-8")  # a separate git dir: still a repository
+    assert git(alpha, "rev-parse", "HEAD").strip()
+    with pytest.raises(ma.AccountsError, match=re.escape("isn't a clone of its own (.git isn't a folder")):
+        ma.parse_accounts(text, "f", {})
+    (alpha / ".git").unlink()  # no repository: git would find the one above it
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "alpha/scout-config.yaml", f"alpha/{dm.MANIFEST_PATH}")
+    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "a repository above")
+    with pytest.raises(ma.AccountsError, match=re.escape("isn't a clone of its own")):
+        ma.parse_accounts(text, "f", {})
+
+
+def test_a_symlinked_accounts_file_in_a_folder_others_may_write_is_refused(
+    small: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    file, _doc = small
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    try:
+        link = shared / "accounts.yaml"
+        link.symlink_to(file)
+        assert ma.file_problem(file) is None  # the file itself, in its own folder, is fine
+        with pytest.raises(ma.AccountsError, match="its folder .*shared is writable"):
+            ma.AccountsFile(link, {})
+    finally:
+        shared.chmod(0o700)
 
 
 def test_a_state_folder_that_cant_be_read_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

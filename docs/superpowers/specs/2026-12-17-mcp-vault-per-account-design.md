@@ -83,6 +83,8 @@ Only token hashes are kept, as with `--tokens`. Loading refuses (exit 2 at start
 
 - a missing or other `schema_version`, an unknown key, a bad account or agent id, an account id given twice;
 - a vault that isn't absolute, isn't a folder or holds no `scout-config.yaml`;
+- **a vault that isn't a clone of its own**: its `.git` must be a folder. With a gitfile (a worktree, a separate
+  git dir) the server can't see a pull, and with no `.git` git would read a repository above the vault;
 - **a vault that isn't a delegate mirror clone**: HEAD commits no `.scout-state/delegate-mirror.json` (a plain
   file, mode 100644) written by `scoutctl delegate sync`, the working tree's differs from it, or it names no valid
   delegate. An uncommitted manifest is no mirror's. A hosted account serves the filtered mirror its
@@ -94,7 +96,7 @@ Only token hashes are kept, as with `--tokens`. Loading refuses (exit 2 at start
 - a hash that is listed twice anywhere in the file, even under two accounts: one token, one vault;
 - an `expires` without a zone or that doesn't parse;
 - a vault whose state folders aren't plain (see "The state folders" below);
-- an accounts file, or its folder, owned by anyone but the server's user or root, or writable by its group or
+- an accounts file, or its folder (both the link's and the target's when the file is a symlink), owned by anyone but the server's user or root, or writable by its group or
   everyone: the server re-reads it on every change, so whoever can write it can give any token any vault.
   `mcp check-accounts` only warns about this, as whoever checks a file may not be the user who serves it;
 - an inbox for an agent the account has no token for, a folder that isn't an inbox clone (the same check as
@@ -112,7 +114,9 @@ ledger caches (`.scout-cache/`), and reads the mirror manifest (`.scout-state/`)
 server serves an account only while each of them that exists is a real folder with no symlink at any depth. This is checked at load (the file is refused) and on every request (that account's tokens
 get `503` with "this account can't be served right now"; every other account is served as usual). Per request it
 costs a few `lstat`s: the folders are walked again only when one of them, or the clone's `.git/index` or
-`.git/HEAD`, changed, as only a pull or checkout brings the owner's files in. The same check re-reads the mirror
+`.git/HEAD`, changed, as only a pull or checkout brings the owner's files in. Only a pass is kept: while an account
+is refused it is checked again on every request, since a pull writes the tree and index before it moves the branch
+ref, and a request in between must not keep its refusal once the ref moves. The same check re-reads the mirror
 manifest, so a pull that makes the clone another delegate's mirror, or no mirror, refuses the account until the
 file is reloaded. The log says why once each time it changes, and again when the account is served again.
 
