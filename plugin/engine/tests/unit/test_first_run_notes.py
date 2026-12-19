@@ -71,7 +71,7 @@ def test_extracts_open_items() -> None:
     assert by_text["call Sam"].ref.endswith(":14")
     assert by_text["draft the post"].ref.endswith(":19")
     assert box.at.tzinfo is not None
-    assert report.counts == {"roots": 1, "files": 1, "items": 5}
+    assert report.counts == {"roots": 1, "folders": 1, "files": 1, "items": 5}
 
 
 def test_checkbox_under_next_heading_counted_once() -> None:

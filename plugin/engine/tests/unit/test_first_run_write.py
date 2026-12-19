@@ -173,6 +173,39 @@ def test_slug_collisions_and_reserved_names(tmp_path: Path) -> None:
     assert stems.count("projects") == 1  # bare [[projects]] stays unambiguous
 
 
+def test_only_a_valid_marker_makes_a_folder_ours(tmp_path: Path) -> None:
+    cases = {
+        "valid": ('{"schema_version": 1}', TargetState.OURS),
+        "empty": ("{}", TargetState.FOREIGN),
+        "list": ("[1]", TargetState.FOREIGN),
+        "garbage": ("not json", TargetState.FOREIGN),
+    }
+    for name, (body, state) in cases.items():
+        d = tmp_path / name
+        d.mkdir()
+        (d / MARKER).write_text(body, encoding="utf-8")
+        assert write.target_state(d) is state, body
+        assert write.is_try_marker(d / MARKER) is (state is TargetState.OURS)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / MARKER).symlink_to(tmp_path / "valid" / MARKER)
+    assert write.target_state(linked) is TargetState.FOREIGN
+
+
+def test_every_seeded_page_stem_is_reserved() -> None:
+    templates = Path(__file__).resolve().parents[3] / "templates"
+    assert templates.is_dir()
+    stems = set()
+    for p in templates.rglob("*"):
+        name = p.name.removesuffix(".tmpl")
+        if p.is_file() and name.endswith((".md", ".yaml")):
+            stems.add(name.rsplit(".", 1)[0])
+    assert stems, "no seeded pages found"
+    assert stems <= write.RESERVED_SLUGS, sorted(stems - write.RESERVED_SLUGS)
+    slugs = write._slug_map({"People", "schema", "Session Log"})
+    assert slugs == {"People": "people-2", "schema": "schema-2", "Session Log": "session-log-2"}
+
+
 def test_rerun_keeps_edits_and_removes_stale(tmp_path: Path) -> None:
     vault = tmp_path / "Scout"
     first = _write(vault)
@@ -390,12 +423,17 @@ def test_recorded_file_turned_symlink_is_left_alone(tmp_path: Path) -> None:
     page.unlink()
     page.symlink_to(target)
     stale = vault / "knowledge-base/projects/docs/docs.md"
+    # The stale page's link points at a byte-identical copy, so a check that followed the link would take it for
+    # the recorded file and delete it.
+    twin = tmp_path / "docs-twin.md"
+    twin.write_bytes(stale.read_bytes())
     stale.unlink()
-    stale.symlink_to(target)
-    keep = [i for i in _items() if i.project not in ("docs",)]
+    stale.symlink_to(twin)
+    keep = [i for i in _items() if i.project != "Docs"]
+    assert "docs" not in write._slug_map({i.project for i in keep}).values()  # docs.md is stale, not planned
     res = _write(vault, now=DAY3, items=keep)
     assert target.read_text(encoding="utf-8") == "secret"
-    assert page.is_symlink() and stale.is_symlink()
+    assert twin.read_bytes() and page.is_symlink() and stale.is_symlink()
     assert "knowledge-base/projects/notes/notes.md" in res.kept_edited
     assert "knowledge-base/projects/docs/docs.md" in res.kept_edited
     assert "knowledge-base/projects/docs/docs.md" not in res.removed

@@ -88,8 +88,8 @@ Connect them and Scout keeps this current on a schedule:
 
 Flags: `--local-only` (no model), `--dry-run` (mine, redact and print exactly the
 payload Claude would get; write nothing, call nothing), `--no-write` (print only),
-`--vault PATH` (default: the same default `setup` uses), `--days N` (session and
-repo window), `--json` (one machine-readable result document for the Mac app
+`--vault PATH` (default: the same default `setup` uses), `--days N` (the session
+window; repos always use 30 days and notes 60), `--json` (one machine-readable result document for the Mac app
 follow-up; versioned with `schema_version`).
 
 ## Sources

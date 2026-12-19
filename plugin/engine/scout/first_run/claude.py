@@ -125,6 +125,14 @@ def payload(items: list[Item], now: datetime, limit: int = PAYLOAD_LIMIT) -> lis
     ]
 
 
+def prompt_text(sent: list[dict[str, str]]) -> str:
+    """The whole of what :func:`ask` writes to ``claude``'s stdin for ``sent`` (a :func:`payload`).
+
+    ``--dry-run`` prints this same string, so what it shows can't drift from what is sent.
+    """
+    return PROMPT + json.dumps(sent, ensure_ascii=False, indent=1) + PROMPT_END
+
+
 def _json_object(text: str) -> dict[str, object]:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
@@ -235,7 +243,7 @@ def ask(
         with tempfile.TemporaryDirectory(prefix="scout-try-") as cwd:  # no project CLAUDE.md
             code, events, other = run(
                 retitle.model_argv(MODEL, max_budget_usd=MAX_BUDGET_USD),
-                PROMPT + json.dumps(sent, ensure_ascii=False, indent=1) + PROMPT_END,
+                prompt_text(sent),
                 env=retitle.model_env(os.environ if env is None else env),
                 cwd=cwd,
                 timeout_s=TIMEOUT_S,
@@ -246,11 +254,11 @@ def ask(
         raise ClaudeUnavailable("claude isn't running on your Claude login (it would bill a key)") from e
     except (OSError, RuntimeError) as e:
         raise ClaudeUnavailable(f"couldn't run claude: {type(e).__name__}") from e
+    if code < 0:  # _stream_claude's timer stops the process group: killed by a signal, maybe before init
+        raise ClaudeUnavailable(f"Claude took longer than {TIMEOUT_S} s")
     if not any(e.get("type") == "system" and e.get("subtype") == "init" for e in events):
         raise ClaudeUnavailable("claude sent no init message, so its login couldn't be checked")
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
-    if code < 0:  # _stream_claude's timer stops the process group: killed by a signal
-        raise ClaudeUnavailable(f"Claude took longer than {TIMEOUT_S} s")
     if code != 0 or result is None:
         raise ClaudeUnavailable(f"claude exited {code}: {' '.join(other)[-120:]}".strip(": "))
     if result.get("is_error"):

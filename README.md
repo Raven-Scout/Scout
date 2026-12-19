@@ -57,7 +57,8 @@ You can see what Scout finds before you install it or connect a single tool. One
 Mac: your recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and
 unmerged branches) and your Markdown notes, including Obsidian vaults. It prints a ranked list, then asks Claude for a short
 briefing and writes a starter `~/Scout` folder. It needs [`uv`](https://docs.astral.sh/uv/) and no connectors. The
-briefing uses a signed-in Claude Code; without one, `try` prints the local list only.
+briefing uses a signed-in Claude Code; without one, `try` builds the briefing from the local ranking instead and still
+writes the folder.
 
 ```bash
 uvx --from 'git+https://github.com/Raven-Scout/Scout#subdirectory=plugin/engine' scoutctl try

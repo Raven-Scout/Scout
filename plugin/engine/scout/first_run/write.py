@@ -35,7 +35,27 @@ INSTALLED_NAMES = ("scout-config.yaml", ".scout-state")
 GIT_KINDS = frozenset({"todo", "branch"})
 OPEN_THREADS_MAX = 10
 FOCUS_MAX, TODO_MAX, WATCHING_MAX = 5, 10, 3
-RESERVED_SLUGS = frozenset({"projects", "index"})  # `projects/projects.md` owns the stem; no index.md, ever
+# Page stems a project page must not take: `[[stem]]` links resolve by basename vault-wide, so a project named after
+# a file `scoutctl setup` seeds (plugin/templates) would make those links ambiguous. No index.md, ever.
+RESERVED_SLUGS = frozenset(
+    {
+        "projects",
+        "index",
+        "people",
+        "channels",
+        "topics",
+        "sources",
+        "meetings",
+        "inbox",
+        "knowledge-base",
+        "session-log",
+        "review-queue",
+        "schema",
+        "scout-mistake-audit",
+        "connector-probes",
+        "kb-page-standard",
+    }
+)
 DEFAULT_SUMMARY = "Seen in your recent work; Scout will fill this in once it runs."
 INDEX_FALLBACK = "Seen in your recent work."
 RUN_NOTES = "🪵 Run notes & connector availability"
@@ -74,6 +94,19 @@ class WriteResult:
     removed: list[str] = field(default_factory=list)
 
 
+def is_try_marker(path: Path) -> bool:
+    """True for a real ``try`` marker: a plain file (not a link, copy target or folder) holding a JSON object with a
+    ``schema_version``. A corrupt or hand-made marker doesn't make a folder ``try``'s own (setup relies on this too).
+    """
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and "schema_version" in raw
+
+
 def target_state(vault: Path) -> TargetState:
     if vault.is_symlink():
         return TargetState.FOREIGN
@@ -89,8 +122,7 @@ def target_state(vault: Path) -> TargetState:
         return TargetState.NEW
     if any(n in names for n in INSTALLED_NAMES):
         return TargetState.INSTALLED
-    marker = vault / MARKER
-    if MARKER in names and marker.is_file() and not marker.is_symlink():
+    if MARKER in names and is_try_marker(vault / MARKER):
         return TargetState.OURS
     return TargetState.FOREIGN
 

@@ -228,3 +228,20 @@ def test_claudes_reply_loses_control_and_bidi_characters() -> None:
 def test_timeout_is_reported_by_killed_exit() -> None:
     with pytest.raises(ClaudeUnavailable, match=r"Claude took longer than 120 s"):
         claude.ask([_item(1)], NOW, runner=lambda *a, **k: (-15, _result("x"), []))
+
+
+def test_timeout_before_init_is_still_a_timeout() -> None:
+    with pytest.raises(ClaudeUnavailable, match=r"Claude took longer than 120 s"):
+        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (-15, [], []))
+
+
+def test_ask_sends_exactly_prompt_text() -> None:
+    seen: list[str] = []
+
+    def runner(argv: list[str], stdin: str, **_: object) -> tuple[int, list[dict[str, object]], list[str]]:
+        seen.append(stdin)
+        return 0, _result(_reply(focus=[], todo=[], watching=[])), []
+
+    items = [_item(1), _item(2)]
+    claude.ask(items, NOW, runner=runner)
+    assert seen == [claude.prompt_text(claude.payload(items, NOW))]

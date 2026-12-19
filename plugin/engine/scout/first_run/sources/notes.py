@@ -275,4 +275,9 @@ def mine_notes(ctx: MineContext, repo_roots: list[Path]) -> SourceReport:
             files += 1
             items += _file_items(path, root, project, ctx)
     items.sort(key=lambda i: i.at, reverse=True)
-    return SourceReport(name="notes", items=items, counts={"roots": len(roots), "files": files, "items": len(items)})
+    folders = sum(1 for _, root in roots if root.is_dir())
+    return SourceReport(
+        name="notes",
+        items=items,
+        counts={"roots": len(roots), "folders": folders, "files": files, "items": len(items)},
+    )

@@ -179,6 +179,26 @@ def test_deadline_stops_reading() -> None:
     assert report.items == []
 
 
+def test_deadline_passing_before_the_tail_read_skips_it(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from scout.first_run.sources import sessions as sessions_source
+
+    write_transcript(claude_home(), ENC, "s1", [_user("add retries to the uploader"), _asst("Shall I go on?")])
+    ctx = _ctx()
+    real = sessions_source._sessions
+    tails: list[Path] = []
+
+    def heads_then_expire(c: MineContext):  # type: ignore[no-untyped-def]
+        found = list(real(c))
+        monkeypatch.setattr(sessions_source.time, "monotonic", lambda: ctx.deadline + 1)
+        yield from found
+
+    monkeypatch.setattr(sessions_source, "_sessions", heads_then_expire)
+    monkeypatch.setattr(sessions_source, "_ends_on_question", lambda p, s: tails.append(p) or True)
+    (item,) = mine_sessions(ctx).items
+    assert tails == []
+    assert item.kind == "session_ask"
+
+
 def test_session_cwds_distinct_existing_in_window(tmp_path: Path) -> None:
     real = tmp_path / "proj"
     real.mkdir()

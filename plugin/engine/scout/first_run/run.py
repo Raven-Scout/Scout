@@ -26,10 +26,12 @@ from scout.first_run.write import TargetRefused, TargetState, WriteResult, write
 SCHEMA_VERSION = 1
 DEADLINE_S = 15.0
 DRY_RUN_MARKER = "--- dry run: this is exactly what Claude would receive; nothing was sent or written ---"
+DRY_RUN_EMPTY = "--- dry run: nothing found, so nothing would be sent to Claude; nothing was written ---"
 INSTALLER = "curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash"
 GIT_DIRS = ("~/code", "~/src", "~/projects", "~/dev", "~/Developer", "~/GitHub", "~/repos", "~/work")
 NOTE_DIRS = ("~/notes", "~/Notes", "~/Documents/Notes", "your Obsidian vaults")
 LABEL_WIDTH = 24
+SESSION_KINDS = frozenset({"session_open", "session_ask"})
 
 
 @dataclass
@@ -66,6 +68,10 @@ def _engine_version() -> str:
         return "unknown"
 
 
+def _count(n: int, word: str, plural: str = "") -> str:
+    return f"{n} {word if n == 1 else plural or word + 's'}"
+
+
 def _source_line(report: SourceReport, days: int) -> tuple[str, str]:
     c = report.counts
     if report.skipped:
@@ -73,16 +79,16 @@ def _source_line(report: SourceReport, days: int) -> tuple[str, str]:
         return label, f"skipped: {report.skipped}"
     if report.name == "sessions":
         n, p = c.get("sessions", 0), c.get("projects", 0)
-        return "Claude Code sessions", f"{n} in the last {days} days, across {p} project{'s' if p != 1 else ''}"
+        return "Claude Code sessions", f"{n} in the last {days} days, across {_count(p, 'project')}"
     if report.name == "git":
         return "Git repos", (
             f"{c.get('repos', 0)} committed to in the last 30 days · {c.get('todos', 0)} new TODO/FIXME · "
-            f"{c.get('branches', 0)} open branches"
+            f"{_count(c.get('branches', 0), 'open branch', 'open branches')}"
         )
-    roots = c.get("roots", 0)
     return (
         "Notes",
-        f"{roots} folder{'s' if roots != 1 else ''} · {c.get('items', 0)} open items (checkboxes, TODO lines)",
+        f"{_count(c.get('folders', 0), 'folder')}, {_count(c.get('files', 0), 'file')} · "
+        f"{_count(c.get('items', 0), 'open item')} (checkboxes, TODO lines)",
     )
 
 
@@ -98,7 +104,12 @@ def _print_top(items: list[Item], now: datetime, elapsed: float, home: Path, out
     for name, group in groups:
         for n, item in enumerate(group):
             lead = f"  {name:<14}" if n == 0 else " " * 16
-            print(f"{lead}▸ {item.text} ({_tilde(item.ref, home)}, {_age(item.at, now)})", file=out)
+            age = _age(item.at, now)
+            if item.kind in SESSION_KINDS:  # the ref repeats the prompt, so say where it came from instead
+                asked = f", asked {item.repeats}×" if item.repeats > 1 else ""
+                print(f'{lead}▸ "{item.text}" (session, {age}{asked})', file=out)
+            else:
+                print(f"{lead}▸ {item.text} ({_tilde(item.ref, home)}, {age})", file=out)
 
 
 def _print_nothing_found(home: Path, claude_home: Path, out: TextIO) -> None:
@@ -209,14 +220,18 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
 
     if opts.dry_run:
         payload = claude.payload(items, now)
+        prompt = claude.prompt_text(payload) if payload else None  # with no items, ask() sends nothing at all
         if opts.as_json:
             doc = _json_doc(mined.reports, rank.top_by_project(items, now), None, None, None, None, home)
             doc["dry_run"] = True
             doc["payload"] = payload
+            doc["prompt"] = prompt
             print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
+        elif prompt is None:
+            print(f"\n{DRY_RUN_EMPTY}", file=out)
         else:
             print(f"\n{DRY_RUN_MARKER}", file=out)
-            print(json.dumps(payload, indent=2, ensure_ascii=False), file=out)
+            out.write(prompt)  # byte for byte what ask() writes to claude's stdin
         return 0
 
     briefing: Briefing | None = None

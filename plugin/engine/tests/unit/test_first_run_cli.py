@@ -139,10 +139,92 @@ def test_try_dry_run_prints_payload_writes_nothing(fake_ask: list[int]) -> None:
     result = _invoke("--dry-run")
     assert result.exit_code == 0, result.output
     assert DRY_RUN_MARKER in result.stdout
-    payload = json.loads(result.stdout.split(DRY_RUN_MARKER, 1)[1])
+    sent = result.stdout.split(DRY_RUN_MARKER + "\n", 1)[1]
+    assert sent.startswith(claude_mod.PROMPT) and sent.endswith(claude_mod.PROMPT_END)
+    payload = json.loads(sent[len(claude_mod.PROMPT) : -len(claude_mod.PROMPT_END)])
     assert payload and {"id", "project", "kind", "text", "age"} <= set(payload[0])
     assert fake_ask == []
     assert not (Path.home() / "Scout").exists()
+
+
+def _fixed_items() -> list[Item]:
+    at = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+    return [
+        Item("example-org/app", "session_ask", "finish the uvx install path", 'session "finish"', at, "~/x", 3, "s1"),
+        Item("example-org/app", "todo", "drop the legacy flag", "~/code/app/cli.py:3", at, "~/code/app", 1, "g1"),
+        Item("notes", "checkbox", "book the dentist", "notes/today.md:2", at, "~/notes/today.md", 1, "n1"),
+    ]
+
+
+def _fake_mine(monkeypatch: pytest.MonkeyPatch, items: list[Item], counts: dict[str, int] | None = None) -> None:
+    from scout.first_run.mine import MineResult
+    from scout.first_run.model import SourceReport
+
+    reports = [
+        SourceReport("sessions", [i for i in items if i.kind.startswith("session")], {"sessions": 3, "projects": 1}),
+        SourceReport("git", [i for i in items if i.kind == "todo"], {"repos": 1, "todos": 1, "branches": 1}),
+        SourceReport("notes", [i for i in items if i.kind == "checkbox"], counts or {}),
+    ]
+    monkeypatch.setattr(run_mod, "mine", lambda ctx: MineResult(items=items, reports=reports, elapsed_s=0.1))
+
+
+def _opts(**kw: Any) -> run_mod.TryOptions:
+    home = Path.home()
+    base: dict[str, Any] = {
+        "vault": home / "Scout",
+        "home": home,
+        "claude_home": home / ".claude",
+        "now": datetime(2026, 12, 18, 11, 0, tzinfo=UTC),
+    }
+    return run_mod.TryOptions(**{**base, **kw})
+
+
+def test_dry_run_text_is_exactly_what_ask_sends(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    items = _fixed_items()
+    _fake_mine(monkeypatch, items)
+    out = io.StringIO()
+    assert run_mod.run_try(_opts(dry_run=True), out) == 0
+    shown = out.getvalue().split(DRY_RUN_MARKER + "\n", 1)[1]
+
+    sent: list[str] = []
+
+    def recorder(argv: list[str], stdin: str, **_: object) -> tuple[int, list[dict[str, object]], list[str]]:
+        sent.append(stdin)
+        return -15, [], []
+
+    with pytest.raises(ClaudeUnavailable):
+        claude_mod.ask(items, datetime(2026, 12, 18, 11, 0, tzinfo=UTC), runner=recorder)
+    assert sent == [shown]
+
+    out = io.StringIO()
+    run_mod.run_try(_opts(dry_run=True, as_json=True), out)
+    assert json.loads(out.getvalue())["prompt"] == shown
+
+
+def test_dry_run_with_nothing_found_says_nothing_would_be_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    _fake_mine(monkeypatch, [])
+    out = io.StringIO()
+    run_mod.run_try(_opts(dry_run=True), out)
+    assert run_mod.DRY_RUN_EMPTY in out.getvalue() and DRY_RUN_MARKER not in out.getvalue()
+
+
+def test_source_lines_count_folders_and_files_and_say_one_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    items = _fixed_items()
+    _fake_mine(monkeypatch, items, {"roots": 659, "folders": 3, "files": 656, "items": 1})
+    out = io.StringIO()
+    run_mod.run_try(_opts(no_write=True, local_only=True), out)
+    text = out.getvalue()
+    assert "3 folders, 656 files · 1 open item (checkboxes, TODO lines)" in text
+    assert "1 open branch\n" in text
+    session_line = next(ln for ln in text.splitlines() if "finish the uvx install path" in ln and "▸" in ln)
+    assert session_line.endswith('▸ "finish the uvx install path" (session, 2 h ago, asked 3×)')
+    assert session_line.count("finish") == 1
 
 
 def test_try_no_write_prints_only(fake_ask: list[int]) -> None:

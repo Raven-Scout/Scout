@@ -246,10 +246,12 @@ def mine_sessions(ctx: MineContext) -> SourceReport:
     items: list[Item] = []
     for members in groups.values():
         session, prompt = max(members, key=lambda m: m[0].at)
-        try:
-            is_open = _ends_on_question(session.path, session.path.stat().st_size)
-        except OSError:
-            is_open = False
+        is_open = False  # past the deadline the tail isn't read: the session counts as an ask
+        if time.monotonic() <= ctx.deadline:
+            try:
+                is_open = _ends_on_question(session.path, session.path.stat().st_size)
+            except OSError:
+                pass
         text = clip(redact(prompt, home=ctx.home))
         items.append(
             Item(

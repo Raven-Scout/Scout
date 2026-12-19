@@ -7,7 +7,6 @@ decodes ``result_dict`` and never parses the human text.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -70,14 +69,7 @@ def _is_try_folder(vault: Path) -> bool:
     """True only for a folder `scoutctl try` seeded: a real, valid marker file (not a copy, link or directory)."""
     from scout.first_run.write import TargetState, target_state
 
-    if target_state(vault) is not TargetState.OURS:
-        return False
-    # target_state only checks the marker is a plain file; a corrupt or hand-made one must not count.
-    try:
-        marker = json.loads((vault / ".scout-try.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(marker, dict) and "schema_version" in marker
+    return target_state(vault) is TargetState.OURS  # OURS needs a valid marker (write.is_try_marker)
 
 
 def detect(vault: Path) -> Plan:
