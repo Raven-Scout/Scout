@@ -566,6 +566,16 @@ def test_a_continued_line_is_joined(command: str, joined: str) -> None:
     assert live_run._joined_lines(command) == joined
 
 
+def test_a_judged_command_leaves_no_reading_behind(home: Path) -> None:
+    """A command with an even run is judged again with each other reading of it; once it is judged, the reading in
+    force is the plain one again, so what reads lines next (here, outside any command) is not read as the last
+    reading left it. Before, ``joins_even`` stayed at the last reading ("glue"), and the joins above came out
+    differently on an xdist worker that had judged such a command first."""
+    assert _run(home, f"echo a{_B * 2}\necho b") is None  # judged three times, "glue" last
+    assert live_run._STATE["joins_even"] == ""
+    assert live_run._joined_lines("a;\\\\\n b") == "a;\\\\ \n b"
+
+
 @pytest.mark.parametrize("end", ["\n", " x"])
 def test_a_run_of_backslashes_is_read_once(end: str) -> None:
     """Only the run's first backslash starts a match, with a line end after it or not, so a long run is read through

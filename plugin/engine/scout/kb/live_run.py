@@ -15380,6 +15380,7 @@ def run_escape(
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
+    joins_before = _STATE["joins_even"]  # put back once judged: the caller's reading, "" outside any command
     if outer:
         _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER = (
             protect, secret, kb_read, git_read, embedded, None if named else command_word, folder
@@ -15637,6 +15638,7 @@ def run_escape(
         if outer:
             _PROTECT = _SECRET = _KB_READ = _GIT_READ = _EMBEDDED = _COMMAND_WORD = _FOLDER = None
             _STATE["bash"] = False
+            _STATE["joins_even"] = joins_before
 
 
 def _expanding_bodies(text: str, depth: int) -> list[str | None]:
