@@ -5430,7 +5430,10 @@ def _register_agent_runtime() -> None:
         runtime: str = typer.Argument("antigravity", help="Runtime id to probe (antigravity)."),
         binary: Path | None = typer.Option(None, "--bin", "--binary", help="Path to the runtime binary."),
         real_login: bool = typer.Option(
-            False, "--real-login", help="Run the owner-approved real-login canary probe (refused in CI)."
+            False,
+            "--real-login",
+            hidden=True,
+            help="Not yet wired (owner-approved real-login runner isn't built yet).",
         ),
         failure_modes: bool = typer.Option(
             False, "--failure-modes", help="Also re-measure findings §1.4's hook failure-mode table."
@@ -5438,7 +5441,7 @@ def _register_agent_runtime() -> None:
         no_cache: bool = typer.Option(False, "--no-cache", help="Force a fresh probe instead of reading the cache."),
         json_out: bool = typer.Option(False, "--json", help="Emit probe result as JSON."),
     ) -> None:
-        """Run the local conformance probe for an agent runtime (plan 2E.2/2E.3). Exit 0 on pass, 3 on fail."""
+        """Run the local conformance probe for an agent runtime (plan 2E.2). Exit 0 on pass, 3 on fail."""
         import json as _json
 
         from scout import paths as _paths
@@ -5448,6 +5451,7 @@ def _register_agent_runtime() -> None:
         if runtime != "antigravity":
             typer.echo(f"[scout:agent-runtime] probe isn't supported for {runtime!r} (only 'antigravity')", err=True)
             raise typer.Exit(2)
+        _engine_owner_only("run the agent-runtime conformance probe")
         vault = _paths.data_dir()
         adapter = _rt_registry.get(runtime)
         found = adapter.locate(binary)
@@ -5459,8 +5463,7 @@ def _register_agent_runtime() -> None:
             res = agy_probe.cached_probe(vault, found)
         else:
             res = agy_probe.probe(found, vault, check_failure_modes=failure_modes)
-            if not failure_modes or res.ok:
-                agy_probe.write_cache(vault, res)
+            agy_probe.write_cache(res)
         if json_out:
             typer.echo(_json.dumps(res.to_json(), indent=2, sort_keys=True))
         else:

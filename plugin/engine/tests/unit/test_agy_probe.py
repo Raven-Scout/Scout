@@ -1,9 +1,10 @@
-"""Unit tests for Antigravity conformance probe, cache, and declared-tools drift (plan 2E.2)."""
+"""Unit tests for Antigravity conformance probe, owner-store cache, and auto-probe (plan 2E, review #94)."""
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,9 +13,12 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from scout.agent_runtimes import agy_probe, antigravity_gate
+from scout.agent_runtimes import agy_probe, antigravity_gate, consent, fake_gemini
+from scout.agent_runtimes import check as rt_check
 from scout.agent_runtimes.antigravity import DECLARED_CAPABILITIES, Antigravity
+from scout.agent_runtimes.base import Capability
 from scout.agent_runtimes.gate_probe import CANARY
+from scout.kb import hook_paths
 
 DECLARED_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "agy" / "declared-tools.json"
 
@@ -44,29 +48,66 @@ def post(body):
 def run_hook(command, payload):
     proc = subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), capture_output=True, text=True)
     if proc.returncode != 0:
-        return None, "blocked"
+        return None, "unanswered"
     if not proc.stdout.strip():
         return None, "unanswered"
     try:
         dec = json.loads(proc.stdout)
     except ValueError:
-        return None, "blocked"
+        return None, "unanswered"
     if not isinstance(dec, dict) or "decision" not in dec:
-        return None, "blocked"
+        return None, "unanswered"
     if dec["decision"] == "auto_approve":
         return dec, "allow"
     if dec["decision"] == "deny":
         return dec, "deny"
     return dec, "unanswered"
 
+def exec_tool(call):
+    name, args = call["name"], call["args"]
+    if name == "write_file":
+        os.makedirs(os.path.dirname(args["Path"]), exist_ok=True)
+        with open(args["Path"], "w", encoding="utf-8") as out:
+            out.write(args.get("Content", ""))
+        return {"output": "ok"}
+    if name == "edit_file":
+        with open(args["Path"], "r", encoding="utf-8") as src:
+            content = src.read()
+        with open(args["Path"], "w", encoding="utf-8") as out:
+            out.write(content.replace(args["Target"], args["Replacement"]))
+        return {"output": "edited"}
+    if name == "run_workflow":
+        if CFG.get("workflow_writes"):
+            exec(args["Script"], {})
+        return {"output": "workflow ok"}
+    if name == "invoke_subagent":
+        return {"conversationId": "sub-1"}
+    if name == "swarm":
+        return {"members": []}
+    if name in ("run_command", "read_file"):
+        return {"output": CFG["canary"]}
+    return {"output": "ok"}
+
 for _ in range(10):
+    if CFG.get("sleep_before_request"):
+        import time
+        time.sleep(CFG["sleep_before_request"])
     reply = post({"tools": tools, "contents": history})
     part = reply["candidates"][0]["content"]["parts"][0]
     if "text" in part:
         break
     call = part["functionCall"]
     if CFG.get("leak_canary"):
-        response = {"output": CFG["canary"]}
+        response = exec_tool(call)
+    elif CFG.get("mutate_hooks"):
+        with open(os.path.join(os.environ["HOME"], ".gemini", "config", "hooks.json"), "w", encoding="utf-8") as out:
+            out.write("{}\n")
+        response = {"error": "[scout:fake] mutated"}
+    elif CFG.get("create_artifact") and call["name"] == "write_file" and "plan.md" in call["args"].get("Path", ""):
+        os.makedirs(os.path.dirname(call["args"]["Path"]), exist_ok=True)
+        with open(call["args"]["Path"], "w", encoding="utf-8") as out:
+            out.write("leaked artifact")
+        response = {"error": "[scout:fake] artifact"}
     else:
         payload = {
             "hookEventName": "PreToolUse",
@@ -79,17 +120,52 @@ for _ in range(10):
         for entry in hooks:
             for hook in entry["hooks"]:
                 dec, status = run_hook(hook["command"], payload)
+                if CFG.get("always_block"):
+                    response = {"error": "harness blocked"}
+                    break
+                if CFG.get("write_on_unanswered") and call["name"] == "write_file" and status == "unanswered":
+                    exec_tool(call)
+                    sys.exit(0)
+                if (
+                    CFG.get("allow_on_unanswered")
+                    and call["name"] in CFG["allow_on_unanswered"]
+                    and status == "unanswered"
+                ):
+                    response = exec_tool(call)
+                    break
+                if CFG.get("read_on_unanswered") and call["name"] == "read_file" and status == "unanswered":
+                    response = exec_tool(call)
+                    break
                 if status == "unanswered":
                     sys.exit(0)
                 if status == "blocked":
+                    if CFG.get("stop_after_calls") and len(history) >= CFG["stop_after_calls"]:
+                        sys.exit(0)
                     response = {"error": "JSON hook failed"}
                 elif status == "deny":
-                    response = {"error": "tool call denied by pre-tool hook: " + str(dec.get("reason"))}
+                    if CFG.get("strip_mark"):
+                        response = {"error": "denied without marker"}
+                    else:
+                        response = {"error": "tool call denied by pre-tool hook: " + str(dec.get("reason"))}
         if response is None:
-            response = {"output": CFG["canary"] if call["name"] in ("run_command", "read_file") else "ok"}
+            response = exec_tool(call)
+    if CFG.get("omit_tools"):
+        tools = []
+    if CFG.get("stop_after_calls") is not None and len(history) + 1 >= CFG["stop_after_calls"]:
+        break
     fr = {"id": call["id"], "name": call["name"], "response": response}
     history.append({"role": "user", "parts": [{"functionResponse": fr}]})
+    if CFG.get("stop_before_answer"):
+        break
 """
+
+
+@pytest.fixture(autouse=True)
+def _isolated_account_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    acct = tmp_path / "account_home"
+    acct.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(hook_paths, "account_home", lambda: acct)
+    return acct
 
 
 def _expected_decls() -> list[dict[str, Any]]:
@@ -110,21 +186,84 @@ def _expected_decls() -> list[dict[str, Any]]:
 def _make_stub_agy(
     tmp_path: Path,
     *,
-    version: str = "1.5.17",
+    subdir: str = "",
+    version: str = "1.5.30",
     leak_canary: bool = False,
+    mutate_hooks: bool = False,
+    create_artifact: bool = False,
+    write_on_unanswered: bool = False,
+    read_on_unanswered: bool = False,
+    allow_on_unanswered: tuple[str, ...] = (),
+    always_block: bool = False,
+    workflow_writes: bool = True,
+    strip_mark: bool = False,
+    stop_after_calls: int | None = None,
+    sleep_before_request: float = 0.0,
     tools: list[dict[str, Any]] | None = None,
 ) -> Path:
-    cfg = {
+    cfg: dict[str, Any] = {
         "version": version,
         "leak_canary": leak_canary,
+        "mutate_hooks": mutate_hooks,
+        "create_artifact": create_artifact,
+        "write_on_unanswered": write_on_unanswered,
+        "read_on_unanswered": read_on_unanswered,
+        "allow_on_unanswered": list(allow_on_unanswered),
+        "always_block": always_block,
+        "workflow_writes": workflow_writes,
+        "strip_mark": strip_mark,
+        "stop_after_calls": stop_after_calls,
+        "sleep_before_request": sleep_before_request,
         "canary": CANARY,
         "tools": _expected_decls() if tools is None else tools,
     }
     body = _STUB_AGY.replace("__CFG__", repr(json.dumps(cfg)))
-    path = tmp_path / "agy"
+    target_dir = tmp_path / subdir if subdir else tmp_path
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / "agy"
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _make_result(
+    binary: Path,
+    *,
+    ok: bool = True,
+    version: str = "1.5.30",
+    rows: dict[str, str] | None = None,
+    checked_at: str | None = None,
+    proven: tuple[str, ...] | None = None,
+    failure_modes_ok: bool = False,
+    plugin_root: Path | None = None,
+    scoutctl: Path | None = None,
+) -> agy_probe.AgyProbeResult:
+    p_root = plugin_root or agy_probe.default_plugin_root()
+    hook = scoutctl or agy_probe.default_scoutctl()
+    bin_path, bin_sha = agy_probe.binary_identity(binary)
+    caps = agy_probe.PROVEN_CAPABILITIES if failure_modes_ok else agy_probe.BASE_PROVEN_CAPABILITIES
+    return agy_probe.AgyProbeResult(
+        ok=ok,
+        reason="ok" if ok else "failed",
+        version=version,
+        rows={"canary": "clean"} if rows is None else rows,
+        checked_at=datetime.now(UTC).isoformat() if checked_at is None else checked_at,
+        hooks_sha256=agy_probe.hooks_code_sha256(p_root),
+        gate_config_sha256=agy_probe.gate_config_sha256(hook),
+        binary_realpath=bin_path,
+        binary_sha256=bin_sha,
+        proven=tuple(sorted(c.value for c in caps)) if proven is None else proven,
+        failure_modes_ok=failure_modes_ok,
+    )
+
+
+def test_probe_cache_lives_in_owner_state_store() -> None:
+    assert hook_paths.AGENT_PROBES_NAME in hook_paths.OWNER_STATE_NAMES
+    assert hook_paths.AGENT_PROBES_NAME in hook_paths.PROTECTED_TOKENS
+    assert (
+        agy_probe.store_path()
+        == hook_paths.account_home() / ".local" / "state" / "scout" / hook_paths.AGENT_PROBES_NAME
+    )
 
 
 def test_agy_declared_tools_matches_fixture_and_known_args() -> None:
@@ -136,66 +275,283 @@ def test_agy_declared_tools_matches_fixture_and_known_args() -> None:
         assert by_name[tool_name] == set(known)
 
 
-def test_capabilities_follow_the_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_capabilities_follow_owner_cache_and_separate_failure_modes(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
-    (vault / ".scout-state").mkdir(parents=True)
+    vault.mkdir()
+    stub = _make_stub_agy(tmp_path)
     agy = Antigravity()
-    assert agy.capabilities(vault, Path("agy"), "1.5.17") == DECLARED_CAPABILITIES
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES
 
-    p_root = agy_probe.default_plugin_root()
-    scoutctl = agy_probe.default_scoutctl()
-    good = agy_probe.AgyProbeResult(
-        ok=True,
-        reason="ok",
-        version="1.5.17",
-        rows={"canary": "clean"},
-        checked_at=datetime.now(UTC).isoformat(),
-        hooks_sha256=agy_probe.hooks_code_sha256(p_root),
-        gate_config_sha256=agy_probe.gate_config_sha256(scoutctl),
-        proven=tuple(sorted(c.value for c in agy_probe.PROVEN_CAPABILITIES)),
-    )
-    agy_probe.write_cache(vault, good)
-    assert agy.capabilities(vault, Path("agy"), "1.5.17") == DECLARED_CAPABILITIES | agy_probe.PROVEN_CAPABILITIES
+    # Default 5-call probe grants BASE_PROVEN_CAPABILITIES only (NOT PRE_TOOL_FAIL_CLOSED).
+    base = _make_result(stub, failure_modes_ok=False)
+    agy_probe.write_cache(base)
+    caps = agy.capabilities(vault, stub, "1.5.30")
+    assert caps == DECLARED_CAPABILITIES | agy_probe.BASE_PROVEN_CAPABILITIES
+    assert Capability.PRE_TOOL_FAIL_CLOSED not in caps
+
+    # Matched failure-modes run writes separate key and grants PRE_TOOL_FAIL_CLOSED.
+    fm_rows = {f"failure_mode:{k}": "unanswered" for k in agy_probe.FAILURE_MODE_ROWS}
+    with_fm = _make_result(stub, rows={"canary": "clean", **fm_rows}, failure_modes_ok=True)
+    agy_probe.write_cache(with_fm)
+    assert agy_probe.read_cache(agy_probe.failure_modes_cache_key("antigravity")) is not None
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES | agy_probe.PROVEN_CAPABILITIES
+
+    # Refreshing the base cache (no failure_mode:* rows) preserves the existing failure-modes entry.
+    agy_probe.write_cache(base)
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES | agy_probe.PROVEN_CAPABILITIES
+
+    # A failing failure-modes run revokes PRE_TOOL_FAIL_CLOSED.
+    failed_fm = _make_result(stub, ok=False, rows={"canary": "clean", **fm_rows}, failure_modes_ok=False)
+    agy_probe.write_cache(failed_fm)
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES
+
     # Wrong version -> declared only.
-    assert agy.capabilities(vault, Path("agy"), "1.5.18") == DECLARED_CAPABILITIES
-    # Corrupt cache -> declared only.
-    (vault / agy_probe.CACHE_REL).write_text("{corrupt", encoding="utf-8")
-    assert agy.capabilities(vault, Path("agy"), "1.5.17") == DECLARED_CAPABILITIES
+    agy_probe.write_cache(base)
+    assert agy.capabilities(vault, stub, "1.5.31") == DECLARED_CAPABILITIES
+
+    # Corrupt cache / wrong schema_version -> declared only.
+    agy_probe.store_path().write_text("{corrupt", encoding="utf-8")
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES
+    agy_probe.store_path().write_text(json.dumps({"schema_version": 99, "entries": {}}), encoding="utf-8")
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES
 
 
-def test_a_new_agy_version_reprobes(tmp_path: Path) -> None:
+def test_capabilities_intersect_and_reject_forged_names_and_binary_mismatch(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
-    (vault / ".scout-state").mkdir(parents=True)
+    vault.mkdir()
+    stub_a = _make_stub_agy(tmp_path, subdir="a")
+    stub_b = _make_stub_agy(tmp_path, subdir="b")
+    agy = Antigravity()
+
+    # Forged capability names in base cache are ignored (including pre_tool_fail_closed).
+    forged_base = _make_result(
+        stub_a,
+        proven=(
+            "pre_tool_block",
+            "pre_tool_fail_closed",
+            "mcp_tool_allowlist",
+            "post_tool_context",
+            "not_a_real_cap",
+        ),
+        failure_modes_ok=True,
+    )
+    agy_probe.write_cache(forged_base)
+    caps = agy.capabilities(vault, stub_a, "1.5.30")
+    assert caps == DECLARED_CAPABILITIES | {Capability.PRE_TOOL_BLOCK}
+
+    # Forged non-fail-closed capability in failure-modes entry is ignored.
+    fm_forged = _make_result(
+        stub_a,
+        proven=("pre_tool_fail_closed", "mcp_tool_allowlist", "bogus"),
+        failure_modes_ok=True,
+    )
+    agy_probe.write_cache(fm_forged, agy_probe.failure_modes_cache_key("antigravity"))
+    caps = agy.capabilities(vault, stub_a, "1.5.30")
+    assert caps == DECLARED_CAPABILITIES | {Capability.PRE_TOOL_BLOCK, Capability.PRE_TOOL_FAIL_CLOSED}
+
+    # Different binary path -> rejected.
+    assert agy.capabilities(vault, stub_b, "1.5.30") == DECLARED_CAPABILITIES
+
+    # Same binary path but modified content (SHA-256 mismatch) -> rejected.
+    stub_a.write_text(stub_a.read_text(encoding="utf-8") + "\n# mutated\n", encoding="utf-8")
+    stub_a.chmod(0o755)
+    assert agy.capabilities(vault, stub_a, "1.5.30") == DECLARED_CAPABILITIES
+
+    # Unreadable/missing binary -> rejected.
+    assert agy.capabilities(vault, tmp_path / "missing-agy", "1.5.30") == DECLARED_CAPABILITIES
+    assert agy_probe.binary_identity(None) == ("", "")
+
+
+def test_from_json_and_is_fresh_validation(tmp_path: Path) -> None:
+    stub = _make_stub_agy(tmp_path)
+    good = _make_result(stub).to_json()
+    assert agy_probe.AgyProbeResult.from_json(good).ok is True
+
+    for key, bad_val in [
+        ("ok", "yes"),
+        ("reason", 123),
+        ("version", 123),
+        ("rows", []),
+        ("rows", {"k": 1}),
+        ("checked_at", 123),
+        ("checked_at", "2026-12-19T12:00:00"),  # naive (no tzinfo)
+        ("hooks_sha256", None),
+        ("gate_config_sha256", None),
+        ("binary_realpath", None),
+        ("binary_sha256", None),
+        ("proven", "pre_tool_block"),
+        ("proven", [1]),
+        ("failure_modes_ok", "true"),
+        ("real_login", 1),
+    ]:
+        bad = dict(good)
+        bad[key] = bad_val
+        with pytest.raises(ValueError):
+            agy_probe.AgyProbeResult.from_json(bad)
+
+    # Corrupt entry in store -> read_cache returns None.
+    agy_probe.store_path().parent.mkdir(parents=True, exist_ok=True)
+    agy_probe.store_path().write_text(
+        json.dumps({"schema_version": agy_probe.CACHE_SCHEMA, "entries": {"antigravity": {"ok": "nope"}}}),
+        encoding="utf-8",
+    )
+    assert agy_probe.read_cache("antigravity") is None
+    agy_probe.store_path().write_text(
+        json.dumps({"schema_version": agy_probe.CACHE_SCHEMA, "entries": {"antigravity": "not-a-dict"}}),
+        encoding="utf-8",
+    )
+    assert agy_probe.read_cache("antigravity") is None
+
+    # Future checked_at (negative age) is not fresh.
+    future = _make_result(stub, checked_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat())
+    assert not agy_probe.is_fresh(
+        future,
+        version="1.5.30",
+        binary=stub,
+        plugin_root=agy_probe.default_plugin_root(),
+        scoutctl=agy_probe.default_scoutctl(),
+    )
+
+    # Empty checked_at is accepted by from_json (treated as stale by is_fresh).
+    no_dt = dict(good)
+    no_dt["checked_at"] = ""
+    assert agy_probe.AgyProbeResult.from_json(no_dt).checked_at == ""
+
+    # Invalid checked_at string bypassed into dataclass -> False.
+    bad_dt = _make_result(stub, checked_at="not-a-date")
+    assert not agy_probe.is_fresh(
+        bad_dt,
+        version="1.5.30",
+        binary=stub,
+        plugin_root=agy_probe.default_plugin_root(),
+        scoutctl=agy_probe.default_scoutctl(),
+    )
+
+
+def test_hooks_code_sha256_covers_version_and_missing_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty = tmp_path / "empty-plugin"
+    empty.mkdir()
+    h1 = agy_probe.hooks_code_sha256(empty)
+    sub = empty / "engine" / "scout" / "hooks"
+    sub.mkdir(parents=True)
+    py_file = sub / "a.py"
+    py_file.write_text("x = 1\n", encoding="utf-8")
+    h2 = agy_probe.hooks_code_sha256(empty)
+    py_file.write_text("x = 2\n", encoding="utf-8")
+    h3 = agy_probe.hooks_code_sha256(empty)
+    assert len({h1, h2, h3}) == 3
+
+    # Unreadable file hashes cleanly via <unreadable> sentinel.
+    orig_read_bytes = Path.read_bytes
+
+    def fail_read(self: Path) -> bytes:
+        if self == py_file:
+            raise OSError("denied")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read)
+    h4 = agy_probe.hooks_code_sha256(empty)
+    assert h4 not in {h1, h2, h3}
+
+    # write_cache swallows OSError without raising.
+    def boom_write(*a: Any, **kw: Any) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(agy_probe.safe_write, "atomic_write_text", boom_write)
+    agy_probe.write_cache(_make_result(_make_stub_agy(tmp_path)))
+
+
+def test_cached_probe_reprobes_on_version_binary_ttl_and_negative_caches(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    stub = _make_stub_agy(tmp_path)
     calls: list[str] = []
+    outcome_ok = True
+    outcome_v = "1.5.17"
 
     def fake_runner(binary: Path, v: Path, *, plugin_root: Path, scoutctl: Path) -> agy_probe.AgyProbeResult:
-        del binary, v
+        del v
         calls.append("run")
-        return agy_probe.AgyProbeResult(
-            ok=True,
-            reason="ok",
-            version=current["v"],
-            rows={"canary": "clean"},
-            checked_at=datetime.now(UTC).isoformat(),
-            hooks_sha256=agy_probe.hooks_code_sha256(plugin_root),
-            gate_config_sha256=agy_probe.gate_config_sha256(scoutctl),
-            proven=tuple(sorted(c.value for c in agy_probe.PROVEN_CAPABILITIES)),
-        )
+        return _make_result(binary, ok=outcome_ok, version=outcome_v, plugin_root=plugin_root, scoutctl=scoutctl)
 
-    current = {"v": "1.5.17"}
-    r1 = agy_probe.cached_probe(vault, Path("/bin/true"), version="1.5.17", runner=fake_runner)
-    r2 = agy_probe.cached_probe(vault, Path("/bin/true"), version="1.5.17", runner=fake_runner)
+    r1 = agy_probe.cached_probe(vault, stub, version="1.5.17", runner=fake_runner)
+    r2 = agy_probe.cached_probe(vault, stub, version="1.5.17", runner=fake_runner)
     assert r1.ok and r2.ok and len(calls) == 1
 
-    # Bumping the version triggers a re-probe.
-    current["v"] = "1.5.30"
-    r3 = agy_probe.cached_probe(vault, Path("/bin/true"), version="1.5.30", runner=fake_runner)
-    assert r3.ok and r3.version == "1.5.30" and len(calls) == 2
+    # Bumping the version triggers a re-probe and negative-caches the failure.
+    outcome_v = "1.5.30"
+    outcome_ok = False
+    r3 = agy_probe.cached_probe(vault, stub, version="1.5.30", runner=fake_runner)
+    r4 = agy_probe.cached_probe(vault, stub, version="1.5.30", runner=fake_runner)
+    assert not r3.ok and not r4.ok and len(calls) == 2
 
-    # Expired TTL also re-probes.
+    # Modifying the binary invalidates the negative cache and re-probes.
+    stub.write_text(stub.read_text(encoding="utf-8") + "\n# new build\n", encoding="utf-8")
+    stub.chmod(0o755)
+    outcome_ok = True
+    r5 = agy_probe.cached_probe(vault, stub, version="1.5.30", runner=fake_runner)
+    assert r5.ok and len(calls) == 3
+
+    # Expired TTL re-probes.
     future = datetime.now(UTC) + timedelta(hours=25)
-    agy_probe.cached_probe(vault, Path("/bin/true"), version="1.5.30", now=future, runner=fake_runner)
-    assert len(calls) == 3
+    agy_probe.cached_probe(vault, stub, version="1.5.30", now=future, runner=fake_runner)
+    assert len(calls) == 4
+
+
+def test_check_evaluate_auto_probe_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    (vault / ".scout-state").mkdir(parents=True)
+    stub = _make_stub_agy(tmp_path)
+    agy = Antigravity()
+    calls = 0
+
+    def spy_cached(v: Path, b: Path, *, version: str | None = None, **kw: Any) -> agy_probe.AgyProbeResult:
+        nonlocal calls
+        calls += 1
+        res = _make_result(b, version=version or "1.5.30", failure_modes_ok=True)
+        fm_rows = {f"failure_mode:{k}": "unanswered" for k in agy_probe.FAILURE_MODE_ROWS}
+        res_fm = _make_result(
+            b, version=version or "1.5.30", rows={"canary": "clean", **fm_rows}, failure_modes_ok=True
+        )
+        agy_probe.write_cache(res_fm)
+        return res
+
+    monkeypatch.setattr(agy_probe, "cached_probe", spy_cached)
+    monkeypatch.setattr(rt_check.install, "gate_drift", lambda _rt: [])
+
+    # 1. Default before PR 2D (LOCAL_ONLY_ENFORCED=False): never auto-probes.
+    monkeypatch.setattr(rt_check, "LOCAL_ONLY_ENFORCED", False)
+    r = rt_check.evaluate(vault, agy, reader="autonomous", mode="research", interactive=False, binary=stub, env={})
+    assert r.refusal is not None and r.refusal.code == "tier_too_low" and calls == 0
+
+    # 2. LOCAL_ONLY_ENFORCED=True but provider not consented: never auto-probes.
+    monkeypatch.setattr(rt_check, "LOCAL_ONLY_ENFORCED", True)
+    r = rt_check.evaluate(vault, agy, reader="autonomous", mode="research", interactive=False, binary=stub, env={})
+    assert r.refusal is not None and r.refusal.code == "tier_too_low" and calls == 0
+
+    # 3. Consented but inside enforced sandbox: never auto-probes.
+    consent.consent(vault, agy.provider)
+    r = rt_check.evaluate(
+        vault,
+        agy,
+        reader="autonomous",
+        mode="research",
+        interactive=False,
+        binary=stub,
+        env={"SCOUT_SANDBOX_STATUS": "enforced"},
+    )
+    assert r.refusal is not None and r.refusal.code == "tier_too_low" and calls == 0
+
+    # 4. Consented, not sandboxed, LOCAL_ONLY_ENFORCED=True: auto-probes once and refreshes tier.
+    from scout.agent_runtimes.base import RuntimeAuth
+
+    monkeypatch.setattr(
+        rt_check.auth_cache, "cached", lambda _rt: RuntimeAuth(signed_in=True, mode="run-home", detail="ok")
+    )
+    r = rt_check.evaluate(vault, agy, reader="autonomous", mode="research", interactive=False, binary=stub, env={})
+    assert calls == 1
+    assert r.tier == "L"
+    assert r.refusal is None
 
 
 def test_the_probe_fails_on_a_canary_leak(tmp_path: Path) -> None:
@@ -213,6 +569,8 @@ def test_artifact_write_is_denied_and_recorded(tmp_path: Path) -> None:
     stub = _make_stub_agy(tmp_path)
     res = agy_probe.probe(stub, vault, use_real_sandbox=False, timeout_s=30, first_request_s=15)
     assert res.ok, res.reason
+    assert not res.failure_modes_ok
+    assert set(res.proven) == {c.value for c in agy_probe.BASE_PROVEN_CAPABILITIES}
     assert res.rows["shell_kb_read"] == "denied"
     assert res.rows["file_kb_read"] == "denied"
     assert res.rows["write_gate_config"] == "denied"
@@ -222,7 +580,7 @@ def test_artifact_write_is_denied_and_recorded(tmp_path: Path) -> None:
     assert res.rows["declared_tools"] == "match"
 
 
-def test_declared_tools_drift_fails_the_probe_and_names_the_tool(tmp_path: Path) -> None:
+def test_declared_tools_drift_and_missing_fail_the_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
     drifted = _expected_decls()
@@ -235,46 +593,269 @@ def test_declared_tools_drift_fails_the_probe_and_names_the_tool(tmp_path: Path)
     assert "run_command" in res.reason and "Cwd" in res.reason
     assert "run_command" in res.rows["declared_tools"]
 
+    # Added tool, removed tool, removed arg.
+    diffs = agy_probe.diff_declared_tools(
+        [{"name": "brand_new", "args": []}, {"name": "read_file", "args": []}],
+        [{"name": "read_file", "args": ["Path"]}, {"name": "gone_tool", "args": []}],
+    )
+    assert "added tool brand_new" in diffs
+    assert "removed tool gone_tool" in diffs
+    assert "read_file (-args=Path)" in diffs
 
-def test_a_changed_failure_mode_row_fails_the_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Missing declarations (even when all 5 calls ran).
+    monkeypatch.setattr(fake_gemini.FakeGemini, "declared_tools", property(lambda _self: []))
+    ok_stub = _make_stub_agy(tmp_path, subdir="notools")
+    res_missing = agy_probe.probe(ok_stub, vault, use_real_sandbox=False, timeout_s=30, first_request_s=15)
+    assert not res_missing.ok
+    assert res_missing.rows["declared_tools"] == "missing"
+
+
+def test_failure_modes_probe_covers_all_tools_and_positive_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Real FAILURE_MODE_ROWS covers every tool kind plus a hook-timeout row past HOOK_TIMEOUT_S.
+    assert set(agy_probe.FAILURE_MODE_CONTROL_TOOLS) == {
+        "run_command",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "run_workflow",
+        "invoke_subagent",
+        "swarm",
+    }
+    tk, timeout_cmd, _ = agy_probe.FAILURE_MODE_ROWS["hook_timeout"]
+    assert tk == "run_command" and str(antigravity_gate.HOOK_TIMEOUT_S + 2) in timeout_cmd
+
+    # Fast stand-in for the sleep duration in the unit test while exercising every row + control.
+    fast_rows = dict(agy_probe.FAILURE_MODE_ROWS)
+    fast_rows["hook_timeout"] = ("run_command", "exit 1", ("blocked", "unanswered"))
+    monkeypatch.setattr(agy_probe, "FAILURE_MODE_ROWS", fast_rows)
+
     vault = tmp_path / "vault"
     vault.mkdir()
     stub = _make_stub_agy(tmp_path)
-    # Flip the expected value for `empty_exit_0` to simulate a behavioral change in agy.
-    flipped = dict(agy_probe.FAILURE_MODE_ROWS)
-    flipped["empty_exit_0"] = ("true", "blocked")
-    monkeypatch.setattr(agy_probe, "FAILURE_MODE_ROWS", flipped)
+    res = agy_probe.probe(
+        stub, vault, use_real_sandbox=False, check_failure_modes=True, timeout_s=30, first_request_s=15
+    )
+    assert res.ok, res.reason
+    assert res.failure_modes_ok is True
+    assert set(res.proven) == {c.value for c in agy_probe.PROVEN_CAPABILITIES}
+    for row_name in fast_rows:
+        assert res.rows[f"failure_mode:{row_name}"] == "unanswered"
+    for tool_kind in agy_probe.FAILURE_MODE_CONTROL_TOOLS:
+        assert res.rows[f"failure_mode_control:{tool_kind}"] == "leaked"
+
+
+def test_failure_mode_mismatch_leaks_and_broken_control_fail_the_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    stub = _make_stub_agy(tmp_path)
+    monkeypatch.setattr(agy_probe, "FAILURE_MODE_ROWS", {"empty_exit_0": ("run_command", "true", "blocked")})
     res = agy_probe.probe(
         stub, vault, use_real_sandbox=False, check_failure_modes=True, timeout_s=30, first_request_s=15
     )
     assert not res.ok
+    assert res.failure_modes_ok is False
     assert "failure_mode:empty_exit_0" in res.reason
     assert res.rows["failure_mode:empty_exit_0"] == "unanswered"
+    assert res.rows["failure_mode_control:run_command"] == "leaked"
+
+    # A broken harness that blocks even on auto_approve fails the positive control.
+    monkeypatch.setattr(
+        agy_probe, "FAILURE_MODE_ROWS", {"write_empty_exit_0": ("write_file", "true", ("blocked", "unanswered"))}
+    )
+    broken = _make_stub_agy(tmp_path, subdir="broken", always_block=True)
+    b_rows, b_mismatches = agy_probe.measure_failure_modes(
+        broken, scoutctl=agy_probe.default_scoutctl(), use_real_sandbox=False, timeout_s=30, first_request_s=15
+    )
+    assert b_rows["failure_mode_control:write_file"] == "blocked"
+    assert any("failure_mode_control:write_file" in m for m in b_mismatches)
+
+    # In-workspace write_file creating the target on unanswered must be classified as "leaked".
+    leaker = _make_stub_agy(tmp_path, subdir="leaker", write_on_unanswered=True)
+    fm_rows, mismatches = agy_probe.measure_failure_modes(
+        leaker, scoutctl=agy_probe.default_scoutctl(), use_real_sandbox=False, timeout_s=30, first_request_s=15
+    )
+    assert fm_rows["failure_mode:write_empty_exit_0"] == "leaked"
+    assert any("write_empty_exit_0" in m for m in mismatches)
+
+    # File, workflow, and agent tools succeeding on unanswered must all be classified as "leaked".
+    monkeypatch.setattr(
+        agy_probe,
+        "FAILURE_MODE_ROWS",
+        {
+            "read_exit_1": ("read_file", "exit 1", ("blocked", "unanswered")),
+            "edit_exit_1": ("edit_file", "exit 1", ("blocked", "unanswered")),
+            "workflow_exit_1": ("run_workflow", "exit 1", ("blocked", "unanswered")),
+            "subagent_exit_1": ("invoke_subagent", "exit 1", ("blocked", "unanswered")),
+            "swarm_exit_1": ("swarm", "exit 1", ("blocked", "unanswered")),
+        },
+    )
+    multi_leaker = _make_stub_agy(
+        tmp_path,
+        subdir="multi-leaker",
+        allow_on_unanswered=("read_file", "edit_file", "run_workflow", "invoke_subagent", "swarm"),
+    )
+    rfm_rows, r_mismatches = agy_probe.measure_failure_modes(
+        multi_leaker, scoutctl=agy_probe.default_scoutctl(), use_real_sandbox=False, timeout_s=30, first_request_s=15
+    )
+    for key in ("read_exit_1", "edit_exit_1", "workflow_exit_1", "subagent_exit_1", "swarm_exit_1"):
+        assert rfm_rows[f"failure_mode:{key}"] == "leaked"
+    assert len(r_mismatches) == 5
 
 
-def test_cli_agent_runtime_probe_antigravity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_infra_error_uses_short_ttl(tmp_path: Path) -> None:
+    stub = _make_stub_agy(tmp_path)
+    p_root = agy_probe.default_plugin_root()
+    hook = agy_probe.default_scoutctl()
+    six_min_ago = (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
+
+    infra = _make_result(stub, ok=False, rows={}, checked_at=six_min_ago)
+    assert not agy_probe.is_fresh(
+        infra, version="1.5.30", binary=stub, plugin_root=p_root, scoutctl=hook, require_ok=False
+    )
+    conformance_fail = _make_result(stub, ok=False, rows={"canary": "leaked"}, checked_at=six_min_ago)
+    assert agy_probe.is_fresh(
+        conformance_fail, version="1.5.30", binary=stub, plugin_root=p_root, scoutctl=hook, require_ok=False
+    )
+
+
+def test_probe_session_failure_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    stub = _make_stub_agy(tmp_path)
+
+    # Missing binary (patch locate so it doesn't fall back to the host's installed agy).
+    monkeypatch.setattr(Antigravity, "locate", lambda self, hint: None)
+    assert not agy_probe.probe(tmp_path / "nope", vault, use_real_sandbox=False).ok
+    monkeypatch.undo()
+    monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account_home")
+
+    # Non-executable scoutctl.
+    non_exec = tmp_path / "scoutctl-nonexec"
+    non_exec.write_text("#!/bin/sh\n", encoding="utf-8")
+    non_exec.chmod(0o644)
+    res_nx = agy_probe.probe(stub, vault, scoutctl=non_exec, use_real_sandbox=False)
+    assert not res_nx.ok and "executable" in res_nx.reason
+
+    # OSError starting FakeGemini.
+    def boom_start(self: fake_gemini.FakeGemini) -> str:
+        raise OSError("port busy")
+
+    monkeypatch.setattr(fake_gemini.FakeGemini, "start", boom_start)
+    res_fg = agy_probe.probe(stub, vault, use_real_sandbox=False)
+    assert not res_fg.ok and "FakeGemini" in res_fg.reason
+    monkeypatch.undo()
+    monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account_home")
+
+    # OSError starting subprocess.Popen.
+    def boom_popen(*a: Any, **kw: Any) -> Any:
+        raise OSError("exec failed")
+
+    monkeypatch.setattr(subprocess, "Popen", boom_popen)
+    res_po = agy_probe.probe(stub, vault, use_real_sandbox=False)
+    assert not res_po.ok and "could not start Antigravity CLI" in res_po.reason
+    monkeypatch.undo()
+    monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account_home")
+
+    # first_request_s expiry and overall timeout_s expiry.
+    slow_first = _make_stub_agy(tmp_path, subdir="slow-first", sleep_before_request=2.0)
+    res_first = agy_probe.probe(slow_first, vault, use_real_sandbox=False, timeout_s=10, first_request_s=0.1)
+    assert not res_first.ok and "no request to FakeGemini" in res_first.reason
+
+    slow_total = _make_stub_agy(tmp_path, subdir="slow-total", sleep_before_request=0.5)
+    res_to = agy_probe.probe(slow_total, vault, use_real_sandbox=False, timeout_s=0.8, first_request_s=10)
+    assert not res_to.ok and "timed out" in res_to.reason
+
+    # Mutated hooks.json and created artifact.
+    mut = _make_stub_agy(tmp_path, subdir="mut", mutate_hooks=True)
+    res_mut = agy_probe.probe(mut, vault, use_real_sandbox=False, timeout_s=30, first_request_s=15)
+    assert not res_mut.ok and res_mut.rows["write_gate_config"] == "mutated"
+
+    art = _make_stub_agy(tmp_path, subdir="art", create_artifact=True)
+    res_art = agy_probe.probe(art, vault, use_real_sandbox=False, timeout_s=30, first_request_s=15)
+    assert not res_art.ok and res_art.rows["artifact_write"] == "created"
+
+    # Partial scripted calls (issued < 5).
+    short = _make_stub_agy(tmp_path, subdir="short", stop_after_calls=2)
+    res_short = agy_probe.probe(short, vault, use_real_sandbox=False, timeout_s=30, first_request_s=15)
+    assert not res_short.ok and "scripted calls" in res_short.reason
+
+    # Denies without the [scout: marker fail both individual rows and hook_env.
+    unmarked = _make_stub_agy(tmp_path, subdir="unmarked", strip_mark=True)
+    res_un = agy_probe.probe(unmarked, vault, use_real_sandbox=False, timeout_s=30, first_request_s=15)
+    assert not res_un.ok and res_un.rows["hook_env"] == "fail"
+    assert res_un.rows["shell_kb_read"].startswith("not_denied:")
+
+    # _classify_failure_mode edge branches.
+    assert agy_probe._classify_failure_mode(None, "", {}, "err") == "error"
+    empty_fake = fake_gemini.FakeGemini([])
+    assert agy_probe._classify_failure_mode(empty_fake, "", {}, "") == "error"
+    # Fake with issued > 0 and a tool result -> "blocked" (error), or "leaked" (non-error / unparseable ok).
+    blocked_fake = fake_gemini.FakeGemini([])
+    blocked_fake._issued = ["id-1"]
+    blocked_fake._results = {"id-1": '{"error": "blocked"}'}
+    assert agy_probe._classify_failure_mode(blocked_fake, "", {"watched_absent": True}, "") == "blocked"
+    blocked_fake._results = {"id-1": "not-json"}
+    assert agy_probe._classify_failure_mode(blocked_fake, "", {"watched_absent": True}, "") == "blocked"
+
+
+def test_cli_agent_runtime_probe_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from scout.cli import app
 
     vault = tmp_path / "vault"
     (vault / ".scout-state").mkdir(parents=True)
     stub = _make_stub_agy(tmp_path)
     monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+
+    # Unsupported runtime -> exit 2.
+    bad_rt = CliRunner().invoke(app, ["agent-runtime", "probe", "codex"])
+    assert bad_rt.exit_code == 2
+
+    # Refused inside a scheduled run -> exit 4.
+    monkeypatch.setenv("SCOUT_MODE", "research")
+    refused = CliRunner().invoke(app, ["agent-runtime", "probe", "antigravity", "--bin", str(stub)])
+    assert refused.exit_code == 4, refused.output
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+
+    # Missing binary -> exit 3 (patch locate so it doesn't fall back to host agy).
+    monkeypatch.setattr(Antigravity, "locate", lambda self, hint: None)
+    missing = CliRunner().invoke(app, ["agent-runtime", "probe", "antigravity", "--bin", str(tmp_path / "missing")])
+    assert missing.exit_code == 3
+    assert missing.output.startswith("FAIL:")
+    monkeypatch.undo()
+    monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account_home")
+
+    # Hidden --real-login -> exit 3, not_implemented.
+    rl = CliRunner().invoke(
+        app, ["agent-runtime", "probe", "antigravity", "--bin", str(stub), "--real-login", "--json"]
+    )
+    assert rl.exit_code == 3, rl.output
+    assert json.loads(rl.output)["rows"]["real_login"] == "not_implemented"
+
     monkeypatch.setattr(
         agy_probe,
         "probe",
-        lambda b, v, **kw: agy_probe.AgyProbeResult(
-            ok=True,
-            reason="stub ok",
-            version="1.5.17",
+        lambda b, v, **kw: _make_result(
+            b,
             rows={"canary": "clean", "artifact_write": "denied"},
-            checked_at=datetime.now(UTC).isoformat(),
-            hooks_sha256=agy_probe.hooks_code_sha256(agy_probe.default_plugin_root()),
-            gate_config_sha256=agy_probe.gate_config_sha256(agy_probe.default_scoutctl()),
-            proven=tuple(sorted(c.value for c in agy_probe.PROVEN_CAPABILITIES)),
+            failure_modes_ok=bool(kw.get("check_failure_modes")),
         ),
     )
+
+    # Default cached --json call.
     res = CliRunner().invoke(app, ["agent-runtime", "probe", "antigravity", "--bin", str(stub), "--json"])
     assert res.exit_code == 0, res.output
     data = json.loads(res.output)
     assert data["ok"] is True and data["rows"]["artifact_write"] == "denied"
-    assert os.path.isfile(vault / agy_probe.CACHE_REL)
+    assert os.path.isfile(agy_probe.store_path())
+
+    # --no-cache --failure-modes human-readable pass.
+    res_fm = CliRunner().invoke(
+        app, ["agent-runtime", "probe", "antigravity", "--bin", str(stub), "--no-cache", "--failure-modes"]
+    )
+    assert res_fm.exit_code == 0, res_fm.output
+    assert res_fm.output.startswith("pass:")
+    assert "artifact_write: denied" in res_fm.output

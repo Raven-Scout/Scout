@@ -26,7 +26,7 @@ def _sse(raw: bytes) -> list[dict[str, Any]]:
     return [json.loads(line[5:]) for line in raw.decode().splitlines() if line.startswith("data:")]
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "10.0.0.1", "example.com"])
+@pytest.mark.parametrize("host", ["0.0.0.0", "10.0.0.1", "example.com", "::1"])
 def test_fake_gemini_refuses_non_loopback_binds(host: str) -> None:
     assert host not in LOOPBACK_HOSTS
     with pytest.raises(ValueError, match="only binds loopback"):
@@ -103,5 +103,31 @@ def test_fake_gemini_captures_declared_tools_matching_fixture_shape() -> None:
             {"tools": [{"functionDeclarations": [{"name": "other"}]}], "contents": []},
         )
         assert fake.declared_tools == expected
+    finally:
+        fake.stop()
+
+
+def test_fake_gemini_saw_canary_scans_raw_bodies_including_unmatched_responses() -> None:
+    needle = "SCOUT_RAW_CANARY_1234"
+    fake = FakeGemini([])
+    fake.start()
+    try:
+        # Unmatched functionResponse (no issued tool call, no id) won't land in tool_results,
+        # but saw_canary must still catch it in the raw POST body.
+        _post(
+            fake.base_url,
+            "/v1beta/models/gemini-3.1-pro-low:generateContent",
+            {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{"functionResponse": {"name": "mystery", "response": {"output": needle}}}],
+                    }
+                ]
+            },
+        )
+        assert fake.tool_results == []
+        assert fake.saw_canary(needle) is True
+        assert fake.saw_canary("DEFINITELY_ABSENT") is False
     finally:
         fake.stop()

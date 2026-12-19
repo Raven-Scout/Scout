@@ -176,8 +176,11 @@ def to_gate_payload(raw: bytes) -> GatePayload:
     elif name == "write_file":
         calls = [call("Write", {"file_path": path(), "content": string("Content")})]
     elif name == "edit_file":
-        if "Edits" in args and args["Edits"] is not None:
-            raw_edits = args["Edits"]
+        has_single = "Target" in args and "Replacement" in args
+        raw_edits = args.get("Edits")
+        if raw_edits is not None and not (raw_edits == [] and has_single):
+            if args.get("Target") is not None or args.get("Replacement") is not None:
+                raise ValueError("edit_file cannot mix Edits with Target or Replacement")
             if not isinstance(raw_edits, list) or not raw_edits:
                 raise ValueError("edit_file's Edits must be a non-empty list")
             edits: list[dict[str, Any]] = []

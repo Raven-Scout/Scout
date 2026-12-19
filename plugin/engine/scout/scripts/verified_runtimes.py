@@ -76,13 +76,38 @@ def load_verified(path: Path = VERIFIED_PATH) -> dict[str, Any]:
     return dict(json.loads(path.read_text(encoding="utf-8")))
 
 
+def _records_from_doc(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Extract normalized probe records from an existing ``verified.json`` document."""
+    records: list[dict[str, Any]] = []
+    for rt_name, bucket in (doc.get("runtimes") or {}).items():
+        for entry in bucket.get("entries") or ():
+            records.append({**entry, "runtime": rt_name})
+        rl = bucket.get("real_login")
+        if isinstance(rl, dict) and rl.get("status") not in (None, "pending"):
+            records.append(
+                {
+                    "runtime": rt_name,
+                    "real_login": True,
+                    "ok": rl.get("status") == "pass",
+                    "version": rl.get("version"),
+                    "checked_at": rl.get("checked_at") or "",
+                    "hooks_sha256": rl.get("hooks_sha256") or "",
+                    "rows": {"real_login": rl.get("status")},
+                }
+            )
+    return records
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=GENERATED_BY)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="Write verified.json.")
+    mode.add_argument("--write", action="store_true", help="Write verified.json (preserving existing entries).")
     mode.add_argument("--check", action="store_true", help="Exit 1 if verified.json differs from generated output.")
     parser.add_argument(
         "--probe-file", action="append", default=[], type=Path, help="Probe result JSON file to include."
+    )
+    parser.add_argument(
+        "--replace", action="store_true", help="With --write, replace existing entries instead of merging."
     )
     parser.add_argument(
         "--out", type=Path, default=VERIFIED_PATH, help="Target path (default: agent_runtimes/verified.json)."
@@ -97,18 +122,32 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise ValueError(f"{pf}: expected a JSON object")
 
-    rendered = render_verified_json(records)
     if args.check:
-        current = args.out.read_text(encoding="utf-8") if args.out.is_file() else ""
+        if not args.out.is_file():
+            print(f"drift: {args.out} is missing; regenerate with `{GENERATED_BY} --write`", file=sys.stderr)
+            return 1
+        current = args.out.read_text(encoding="utf-8")
+        rendered = render_verified_json(records if args.probe_file else _records_from_doc(json.loads(current)))
         if current != rendered:
             print(f"drift: {args.out} is out of date; regenerate with `{GENERATED_BY} --write`", file=sys.stderr)
             return 1
         return 0
     if args.write:
+        merged = records
+        if not args.replace and args.out.is_file():
+            existing = _records_from_doc(json.loads(args.out.read_text(encoding="utf-8")))
+            seen = {json.dumps(_normalize_entry(r), sort_keys=True) for r in existing}
+            merged = list(existing)
+            for rec in records:
+                key = json.dumps(_normalize_entry(rec), sort_keys=True)
+                if key not in seen:
+                    merged.append(rec)
+                    seen.add(key)
+        rendered = render_verified_json(merged)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(rendered, encoding="utf-8")
         return 0
-    sys.stdout.write(rendered)
+    sys.stdout.write(render_verified_json(records))
     return 0
 
 

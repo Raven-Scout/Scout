@@ -162,6 +162,7 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `ANTHROPIC_API_KEY` | Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`). |
 | `AWS_CONFIG_FILE` | The AWS CLI's config file: the run gates protect the file it names. |
 | `AWS_SHARED_CREDENTIALS_FILE` | The AWS CLI's credentials file: the run gates protect the file it names. |
+| `CI` | Set by CI runners; `agy_probe.probe_real_login` refuses to run a real-login canary probe when set. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that inherits it uses it instead of the stored login; the lab meter passes it through. |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`. |
 | `CLAUDE_PLUGIN_ROOT` | The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a script in it counts as the plugin's own. |

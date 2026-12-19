@@ -239,6 +239,50 @@ def test_edit_file_with_edits_translates_to_multiedit_and_enforces_write_gate(va
         assert reason is not None and reason.startswith("[scout:")
 
 
+@pytest.mark.parametrize("edits_val", [[], None], ids=["empty-list", "null"])
+def test_edit_file_with_empty_or_null_edits_falls_through_to_single_edit(
+    edits_val: Any, vault: Path, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    env = _env(vault, home, run=True)
+    ok_raw = _raw(
+        "edit_file",
+        {"Path": str(vault / "inbox" / "x.md"), "Edits": edits_val, "Target": "old", "Replacement": "new"},
+        cwd=str(vault),
+    )
+    gp = gate.to_gate_payload(ok_raw)
+    assert gp.tool_kind == "edit"
+    assert gp.claude_payload["tool_name"] == "Edit"
+    assert gp.claude_payload["tool_input"] == {
+        "file_path": str(vault / "inbox" / "x.md"),
+        "old_string": "old",
+        "new_string": "new",
+        "replace_all": True,
+    }
+    assert pre_tool.decide("antigravity", gate, ok_raw, env) is None
+    bad_raw = _raw(
+        "edit_file",
+        {"Path": str(home / CONFIG_DIR_REL / "hooks.json"), "Edits": edits_val, "Target": "old", "Replacement": "new"},
+        cwd=str(vault),
+    )
+    reason = pre_tool.decide("antigravity", gate, bad_raw, env)
+    assert reason is not None and reason.startswith("[scout:")
+
+
+def test_edit_file_mixing_non_empty_edits_with_target_or_replacement_is_rejected(vault: Path, tmp_path: Path) -> None:
+    env = _env(vault, tmp_path / "home", run=True)
+    for extra in ({"Target": "t"}, {"Replacement": "r"}, {"Target": "t", "Replacement": "r"}):
+        raw = _raw(
+            "edit_file",
+            {"Path": str(vault / "inbox" / "x.md"), "Edits": [{"Target": "a", "Replacement": "b"}], **extra},
+            cwd=str(vault),
+        )
+        with pytest.raises(ValueError, match="mix Edits"):
+            gate.to_gate_payload(raw)
+        with pytest.raises(ValueError, match="mix Edits"):
+            pre_tool.decide("antigravity", gate, raw, env)
+
+
 @pytest.mark.parametrize(
     "bad_edits",
     [

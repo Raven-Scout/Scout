@@ -299,29 +299,44 @@ class Antigravity:
         return RuntimeAuth(signed_in=None, mode="login", detail=f"agy -p /usage exited {res.returncode}")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
-        """``DECLARED_CAPABILITIES`` plus proven hook capabilities from a fresh local probe cache (plan 2E.2).
+        """``DECLARED_CAPABILITIES`` plus proven hook capabilities from a fresh owner-store probe cache (plan 2E).
 
-        Never spawns a subprocess: reads ``.scout-state/agent-runtime-probes.json`` only.
+        Never spawns a subprocess: reads ``~/.local/state/scout/scout-agent-runtime-probes.json`` only,
+        verifies the probed binary identity, and intersects cached names against
+        ``BASE_PROVEN_CAPABILITIES`` (base entry) and ``FAIL_CLOSED_CAPABILITIES`` (separate
+        ``<id>:failure_modes`` entry), never trusting arbitrary capability names.
         """
-        del binary
+        del vault
         from scout.agent_runtimes import agy_probe
 
-        cached = agy_probe.read_cache(vault, self.id)
-        if cached is None:
-            return DECLARED_CAPABILITIES
-        if not agy_probe.is_fresh(
-            cached,
-            version=version,
-            plugin_root=agy_probe.default_plugin_root(),
-            scoutctl=agy_probe.default_scoutctl(),
+        p_root = agy_probe.default_plugin_root()
+        scoutctl = agy_probe.default_scoutctl()
+        cached = agy_probe.read_cache(self.id)
+        if cached is None or not agy_probe.is_fresh(
+            cached, version=version, binary=binary, plugin_root=p_root, scoutctl=scoutctl
         ):
             return DECLARED_CAPABILITIES
         proven: set[Capability] = set()
         for name in cached.proven:
             try:
-                proven.add(Capability(name))
+                cap = Capability(name)
             except ValueError:
-                return DECLARED_CAPABILITIES
+                continue
+            if cap in agy_probe.BASE_PROVEN_CAPABILITIES:
+                proven.add(cap)
+        fm_cached = agy_probe.read_cache(agy_probe.failure_modes_cache_key(self.id))
+        if (
+            fm_cached is not None
+            and fm_cached.failure_modes_ok
+            and agy_probe.is_fresh(fm_cached, version=version, binary=binary, plugin_root=p_root, scoutctl=scoutctl)
+        ):
+            for name in fm_cached.proven:
+                try:
+                    cap = Capability(name)
+                except ValueError:
+                    continue
+                if cap in agy_probe.FAIL_CLOSED_CAPABILITIES:
+                    proven.add(cap)
         return DECLARED_CAPABILITIES | frozenset(proven)
 
     # -- models -------------------------------------------------------------------

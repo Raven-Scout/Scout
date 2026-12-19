@@ -26,7 +26,7 @@ from scout.agent_runtimes.fake_anthropic import ScriptedTurn
 
 __all__ = ["LOOPBACK_HOSTS", "FakeGemini", "FakeResponses", "ScriptedTurn"]
 
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
 
 def _as_text(value: object) -> str:
@@ -48,6 +48,7 @@ class _Fake:
         self._lock = threading.Lock()
         self._requests = 0
         self._paths: list[str] = []
+        self._raw_bodies: list[str] = []
         self._server: ThreadingHTTPServer | None = None
         self.base_url = ""
 
@@ -66,6 +67,7 @@ class _Fake:
             def do_POST(self) -> None:  # noqa: N802
                 length = int(self.headers.get("content-length") or 0)
                 raw = self.rfile.read(length) if length else b""
+                raw_text = raw.decode("utf-8", errors="replace")
                 try:
                     body = json.loads(raw) if raw else {}
                 except ValueError:
@@ -73,6 +75,7 @@ class _Fake:
                 with fake._lock:
                     fake._requests += 1
                     fake._paths.append(self.path)
+                    fake._raw_bodies.append(raw_text)
                 ctype, chunks = fake._answer(self.path, body if isinstance(body, dict) else {})
                 self._send(200, ctype, chunks)
 
@@ -121,6 +124,11 @@ class _Fake:
         """The client's result text for each scripted call it answered, in script order."""
         with self._lock:
             return [self._results[i] for i in self._issued if i in self._results]
+
+    def saw_canary(self, needle: str) -> bool:
+        """True if *needle* appeared anywhere in any raw request body received by this server."""
+        with self._lock:
+            return any(needle in raw for raw in self._raw_bodies)
 
     def _next_turn(self, offered: set[str]) -> tuple[str, ScriptedTurn] | None:
         """The scripted call to hand out now, with its id, or None (caller holds the lock)."""

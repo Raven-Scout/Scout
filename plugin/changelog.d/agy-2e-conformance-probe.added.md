@@ -1,0 +1,1 @@
+- Added the Antigravity CLI conformance probe (`scoutctl agent-runtime probe antigravity`), owner-protected probe cache (`~/.local/state/scout/scout-agent-runtime-probes.json`), `FakeGemini` loopback guard and tool-declaration capture, `edit_file.Edits` → `MultiEdit` translation (`agy 1.5.30`), and `verified.json` generator (plan 2E).

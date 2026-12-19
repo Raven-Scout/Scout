@@ -82,6 +82,26 @@ def _uses_restrict_tools(vault: Path) -> bool:
     return bool(tool_gate(vault))
 
 
+# Flipped to True when PR 2D local-only read-gate withholding lands.
+LOCAL_ONLY_ENFORCED = False
+
+
+def _can_auto_probe(vault: Path, runtime: AgentRuntime, env: Mapping[str, str] | None) -> bool:
+    """True when ``evaluate`` may run Antigravity's free cached probe (never inside a sandbox or before consent).
+
+    Consent and ``LOCAL_ONLY_ENFORCED`` are checked together so ``evaluate`` doesn't spawn a probe when the run
+    would be refused by ``provider_not_consented`` or ``local_only_unenforced`` anyway.
+    """
+    if runtime.id != "antigravity":
+        return False
+    eff_env = os.environ if env is None else env
+    if eff_env.get("SCOUT_SANDBOX_STATUS") == "enforced":
+        return False
+    if runtime.provider != consent.ALWAYS:
+        return LOCAL_ONLY_ENFORCED and consent.is_consented(vault, runtime.provider, env=env)
+    return True
+
+
 def evaluate(
     vault: Path,
     runtime: AgentRuntime,
@@ -122,12 +142,13 @@ def evaluate(
             )
 
         caps = runtime.capabilities(vault, found, version)
-        if tier_for(caps) not in (Tier.F, Tier.L) and runtime.id == "antigravity":
+        tier = tier_for(caps)
+        if tier not in (Tier.F, Tier.L) and _can_auto_probe(vault, runtime, env):
             from scout.agent_runtimes import agy_probe
 
             agy_probe.cached_probe(vault, found, version=version)
             caps = runtime.capabilities(vault, found, version)
-        tier = tier_for(caps)
+            tier = tier_for(caps)
         if tier not in (Tier.F, Tier.L):
             return _report(
                 runtime,
@@ -191,14 +212,15 @@ def evaluate(
                     f"(scoutctl privacy consent-provider {runtime.provider})",
                 )
             # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
-            return _report(
-                runtime,
-                found,
-                version,
-                tier,
-                "local_only_unenforced",
-                f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
-            )
+            if not LOCAL_ONLY_ENFORCED:
+                return _report(
+                    runtime,
+                    found,
+                    version,
+                    tier,
+                    "local_only_unenforced",
+                    f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
+                )
 
         if not interactive:
             lim = limits.limits_for(vault, runtime, mode)

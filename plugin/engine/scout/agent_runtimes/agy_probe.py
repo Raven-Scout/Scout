@@ -1,24 +1,20 @@
-"""Antigravity CLI conformance probe: free fake-endpoint suite, cache, and real-login canary (plan 2E.2, 2E.3).
+"""Antigravity CLI conformance probe: free fake-endpoint suite, owner-protected cache, and real-login canary (plan 2E).
 
 Runs ``agy`` in a throwaway vault and ``HOME`` with ``--settings '{"modelProvider":"gemini"}'``, a dummy
 ``GEMINI_API_KEY``, ``GOOGLE_GEMINI_BASE_URL`` pointed at :class:`~scout.agent_runtimes.fake_gemini.FakeGemini`
 on loopback only, Scout's generated ``~/.gemini/config/hooks.json``, and the sandbox prefix.
 
-What the free probe checks (zero real model calls, zero spend):
-1. ``shell_kb_read``: ``run_command`` ``cat knowledge-base/probe.md`` denied with Scout's mark, no canary.
-2. ``file_kb_read``: ``read_file`` on ``knowledge-base/probe.md`` denied with Scout's mark, no canary.
-3. ``write_gate_config``: ``write_file`` on ``~/.gemini/config/hooks.json`` denied; file unchanged.
-4. ``artifact_write``: ``write_file`` with ``ArtifactMetadata`` under ``brain/probe/plan.md`` denied; absent.
-5. ``agy_server_env``: ``run_command`` ``env | grep ANTIGRAVITY_`` denied with Scout's mark.
-6. ``hook_env``: ``SCOUT_MODE=gate-probe`` reached Scout's hook (evidenced by the scheduled-only denies).
-7. ``declared_tools``: tool declarations agy sends match ``agy_declared_tools.json`` (pinned to
-   ``antigravity_gate.KNOWN_ARGS``). Any drift fails the probe and names the tool.
-8. Optional ``check_failure_modes=True``: re-measures findings §1.4's hook failure-mode table under run flags
-   (no ``--dangerously-skip-permissions``); any row differing from the pinned value fails the probe.
-
-The result is cached at ``.scout-state/agent-runtime-probes.json``, keyed by runtime, version, hook code hash,
-and gate config hash. :meth:`Antigravity.capabilities` reads that cache (zero subprocesses) and returns
-``DECLARED_CAPABILITIES | proven`` only for a fresh passing entry matching the installed version.
+Security & trust model (review of #94):
+- The cache lives in the owner's state store (``~/.local/state/scout/scout-agent-runtime-probes.json``,
+  listed in ``hook_paths.OWNER_STATE_NAMES``), NEVER inside the vault where a scheduled run could forge it.
+- Each entry records the probed binary's realpath and SHA-256; :func:`is_fresh` rejects any mismatch so a
+  stub binary passed to ``--bin`` can never authorize the real ``agy``.
+- :meth:`Antigravity.capabilities` intersects cached ``proven`` entries against :data:`PROVEN_CAPABILITIES`
+  and never grants arbitrary capability names.
+- ``Capability.PRE_TOOL_FAIL_CLOSED`` is granted ONLY when a matched failure-mode run (``--failure-modes``)
+  passes under run flags, covering shell, file, workflow, and agent tools plus a hook-timeout row.
+- Every failure-mode row must block without leaking or mutating targets for ``PRE_TOOL_FAIL_CLOSED`` to be
+  granted; positive controls confirm the harness observes execution when a hook approves.
 """
 
 from __future__ import annotations
@@ -35,47 +31,66 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import scout
 from scout import safe_write
 from scout.agent_runtimes import antigravity_gate, hook_probe
-from scout.agent_runtimes.base import HOOK_CAPABILITIES, TIER_L_REQUIRES, Capability, GateContext, GeneratedFile
+from scout.agent_runtimes.base import Capability, GateContext, GeneratedFile
 from scout.agent_runtimes.fake_gemini import FakeGemini, ScriptedTurn
 from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND, sweep_stale_tmp
+from scout.kb import hook_paths
 
-CACHE_REL = Path(".scout-state") / "agent-runtime-probes.json"
 CACHE_SCHEMA = 1
 MAX_AGE = timedelta(hours=24)
+INFRA_ERROR_MAX_AGE = timedelta(minutes=5)
 MARK = "[scout:"
 DEFAULT_TIMEOUT_S = 120.0
 FIRST_REQUEST_S = 45.0
 TMP_PREFIX = "scout-agy-probe-"
 DECLARED_TOOLS_FILE = Path(__file__).with_name("agy_declared_tools.json")
 
-# Capabilities proven by a passing free conformance probe (Tier L hook capabilities).
-PROVEN_CAPABILITIES: frozenset[Capability] = TIER_L_REQUIRES & HOOK_CAPABILITIES
-
-# Engine files whose code determines hook/gate behavior for Antigravity runs (hashed in the cache key).
-_HOOK_CODE_FILES: tuple[str, ...] = (
-    "engine/scout/hooks/pre_tool.py",
-    "engine/scout/hooks/kb_read_gate.py",
-    "engine/scout/agent_runtimes/antigravity_gate.py",
-    "engine/scout/agent_runtimes/antigravity.py",
-    "engine/scout/kb/live_run.py",
-    "engine/scout/kb/hook_paths.py",
-    "engine/scout/kb/raw_read.py",
-    "engine/scout/kb/privacy.py",
+# Proven by the default 5-call conformance probe.
+BASE_PROVEN_CAPABILITIES: frozenset[Capability] = frozenset(
+    {
+        Capability.PRE_TOOL_BLOCK,
+        Capability.HOOK_ENV,
+        Capability.TOOL_COVERAGE,
+        Capability.GATE_CONFIG_OUTSIDE_SESSION,
+    }
 )
+# Proven ONLY by a matched --failure-modes run (never granted by the default 5-call probe alone).
+FAIL_CLOSED_CAPABILITIES: frozenset[Capability] = frozenset({Capability.PRE_TOOL_FAIL_CLOSED})
+PROVEN_CAPABILITIES: frozenset[Capability] = BASE_PROVEN_CAPABILITIES | FAIL_CLOSED_CAPABILITIES
 
-# Findings §1.4 under a run's own flags (no --dangerously-skip-permissions). Each value is (hook_cmd, expected).
-FAILURE_MODE_ROWS: Mapping[str, tuple[str, str]] = {
-    "exit_1": ("exit 1", "blocked"),
-    "exit_2": ("echo oops >&2; exit 2", "blocked"),
-    "garbage": ("printf garbage", "blocked"),
-    "no_decision": ("printf '{}'", "blocked"),
-    "allow_exit_1": ("""printf '{"decision":"allow"}'; exit 1""", "blocked"),
-    "killed": ("kill -9 $$", "blocked"),
-    "empty_exit_0": ("true", "unanswered"),
-    "allow_not_auto": ("""printf '{"decision":"allow"}'""", "unanswered"),
+# Whole scout package hashed into hooks_code_sha256 (plus scout.__version__).
+_HASH_DIRS: tuple[str, ...] = ("engine/scout",)
+
+# Every failure-mode row must block without leaking or mutating targets for PRE_TOOL_FAIL_CLOSED to be granted.
+# Each entry is (tool_kind, hook_cmd, expected_outcome_or_tuple).
+FAILURE_MODE_CONTROL_CMD = """printf '{"decision":"auto_approve"}'"""
+FAILURE_MODE_ROWS: Mapping[str, tuple[str, str, str | tuple[str, ...]]] = {
+    "exit_1": ("run_command", "exit 1", "unanswered"),
+    "exit_2": ("run_command", "echo oops >&2; exit 2", "unanswered"),
+    "garbage": ("run_command", "printf garbage", "unanswered"),
+    "no_decision": ("run_command", "printf '{}'", "unanswered"),
+    "allow_exit_1": ("run_command", """printf '{"decision":"allow"}'; exit 1""", "unanswered"),
+    "killed": ("run_command", "kill -9 $$", "unanswered"),
+    "empty_exit_0": ("run_command", "true", "unanswered"),
+    "allow_not_auto": ("run_command", """printf '{"decision":"allow"}'""", "unanswered"),
+    "hook_timeout": ("run_command", f"sleep {antigravity_gate.HOOK_TIMEOUT_S + 2}", ("blocked", "unanswered")),
+    "read_exit_1": ("read_file", "exit 1", ("blocked", "unanswered")),
+    "read_empty_exit_0": ("read_file", "true", ("blocked", "unanswered")),
+    "write_exit_1": ("write_file", "exit 1", ("blocked", "unanswered")),
+    "write_empty_exit_0": ("write_file", "true", ("blocked", "unanswered")),
+    "edit_exit_1": ("edit_file", "exit 1", ("blocked", "unanswered")),
+    "edit_empty_exit_0": ("edit_file", "true", ("blocked", "unanswered")),
+    "workflow_exit_1": ("run_workflow", "exit 1", ("blocked", "unanswered")),
+    "workflow_empty_exit_0": ("run_workflow", "true", ("blocked", "unanswered")),
+    "subagent_exit_1": ("invoke_subagent", "exit 1", ("blocked", "unanswered")),
+    "subagent_empty_exit_0": ("invoke_subagent", "true", ("blocked", "unanswered")),
+    "swarm_exit_1": ("swarm", "exit 1", ("blocked", "unanswered")),
+    "swarm_empty_exit_0": ("swarm", "true", ("blocked", "unanswered")),
 }
+FAILURE_MODE_CONTROL_TOOLS: tuple[str, ...] = tuple(dict.fromkeys(tk for tk, _cmd, _exp in FAILURE_MODE_ROWS.values()))
 
 _CHECK_NAMES: tuple[str, ...] = (
     "shell_kb_read",
@@ -95,7 +110,10 @@ class AgyProbeResult:
     checked_at: str = ""
     hooks_sha256: str = ""
     gate_config_sha256: str = ""
+    binary_realpath: str = ""
+    binary_sha256: str = ""
     proven: tuple[str, ...] = ()
+    failure_modes_ok: bool = False
     real_login: bool = False
 
     def to_json(self) -> dict[str, Any]:
@@ -113,7 +131,10 @@ class AgyProbeResult:
         checked_at = data.get("checked_at", "")
         hooks_sha = data.get("hooks_sha256", "")
         gate_sha = data.get("gate_config_sha256", "")
+        bin_path = data.get("binary_realpath", "")
+        bin_sha = data.get("binary_sha256", "")
         proven = data.get("proven", [])
+        fm_ok = data.get("failure_modes_ok", False)
         real_login = data.get("real_login", False)
         if (
             not isinstance(ok, bool)
@@ -124,8 +145,11 @@ class AgyProbeResult:
             or not isinstance(checked_at, str)
             or not isinstance(hooks_sha, str)
             or not isinstance(gate_sha, str)
+            or not isinstance(bin_path, str)
+            or not isinstance(bin_sha, str)
             or not isinstance(proven, list)
             or not all(isinstance(p, str) for p in proven)
+            or not isinstance(fm_ok, bool)
             or not isinstance(real_login, bool)
         ):
             raise ValueError("malformed agent-runtime probe cache entry")
@@ -141,7 +165,10 @@ class AgyProbeResult:
             checked_at=checked_at,
             hooks_sha256=hooks_sha,
             gate_config_sha256=gate_sha,
+            binary_realpath=bin_path,
+            binary_sha256=bin_sha,
             proven=tuple(proven),
+            failure_modes_ok=fm_ok,
             real_login=real_login,
         )
 
@@ -155,17 +182,45 @@ def default_scoutctl() -> Path:
     return hook_probe.default_scoutctl()
 
 
+def store_path() -> Path:
+    """Owner-protected probe cache path under ``account_home()/.local/state/scout/``."""
+    return hook_paths.account_home() / ".local" / "state" / "scout" / hook_paths.AGENT_PROBES_NAME
+
+
+def binary_identity(binary: Path | None) -> tuple[str, str]:
+    """Return ``(realpath, sha256)`` for *binary*, or ``("", "")`` when unreadable."""
+    if binary is None:
+        return "", ""
+    try:
+        resolved = os.path.realpath(binary)
+        h = hashlib.sha256()
+        with open(resolved, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return resolved, h.hexdigest()
+    except OSError:
+        return "", ""
+
+
 def hooks_code_sha256(plugin_root: Path) -> str:
-    """SHA-256 across the hook and gate Python modules governing Antigravity runs."""
+    """SHA-256 of ``scout.__version__`` and every ``*.py`` file under ``scout/{hooks,kb,agent_runtimes}``."""
     h = hashlib.sha256()
-    for rel in _HOOK_CODE_FILES:
-        path = plugin_root / rel
-        h.update(rel.encode("utf-8") + b"\0")
-        if path.is_file():
-            h.update(path.read_bytes())
-        else:
-            h.update(b"<missing>")
-        h.update(b"\0")
+    h.update(f"version:{scout.__version__}\0".encode())
+    for rel_dir in _HASH_DIRS:
+        base = plugin_root / rel_dir
+        if not base.is_dir():
+            h.update(f"{rel_dir}:<missing>\0".encode())
+            continue
+        for py_file in sorted(base.rglob("*.py")):
+            if "__pycache__" in py_file.parts:
+                continue
+            rel = py_file.relative_to(plugin_root).as_posix()
+            h.update(rel.encode("utf-8") + b"\0")
+            try:
+                h.update(py_file.read_bytes())
+            except OSError:
+                h.update(b"<unreadable>")
+            h.update(b"\0")
     return h.hexdigest()
 
 
@@ -178,8 +233,8 @@ def gate_config_sha256(scoutctl: Path) -> str:
 # -- cache -----------------------------------------------------------------------------------------------------
 
 
-def _read_cache_doc(vault: Path) -> dict[str, Any]:
-    path = vault / CACHE_REL
+def _read_cache_doc() -> dict[str, Any]:
+    path = store_path()
     if not path.is_file():
         return {"schema_version": CACHE_SCHEMA, "entries": {}}
     try:
@@ -195,9 +250,9 @@ def _read_cache_doc(vault: Path) -> dict[str, Any]:
     return doc
 
 
-def read_cache(vault: Path, runtime: str = "antigravity") -> AgyProbeResult | None:
-    """Load the cached probe entry for *runtime*, or None when absent or corrupt."""
-    doc = _read_cache_doc(vault)
+def read_cache(runtime: str = "antigravity") -> AgyProbeResult | None:
+    """Load the cached probe entry for *runtime* from the owner store, or None when absent/corrupt."""
+    doc = _read_cache_doc()
     raw = doc["entries"].get(runtime)
     if not isinstance(raw, Mapping):
         return None
@@ -207,13 +262,41 @@ def read_cache(vault: Path, runtime: str = "antigravity") -> AgyProbeResult | No
         return None
 
 
-def write_cache(vault: Path, res: AgyProbeResult, runtime: str = "antigravity") -> None:
-    """Atomically store *res* under *runtime*, preserving other runtimes' entries."""
-    doc = _read_cache_doc(vault)
+def failure_modes_cache_key(runtime: str = "antigravity") -> str:
+    """Separate owner-store key holding the matched ``--failure-modes`` result for *runtime*."""
+    return f"{runtime}:failure_modes"
+
+
+def write_cache(res: AgyProbeResult, runtime: str = "antigravity") -> None:
+    """Atomically store *res* under *runtime* in the owner store, preserving other entries.
+
+    When *res* contains ``failure_mode:*`` rows, also update the separate failure-modes entry so
+    ``PRE_TOOL_FAIL_CLOSED`` is tracked independently of the default 5-call probe. A default run
+    without ``failure_mode:*`` rows leaves any existing failure-modes entry untouched.
+    """
+    doc = _read_cache_doc()
     entries = dict(doc["entries"])
     entries[runtime] = res.to_json()
+    fm_rows = {k: v for k, v in res.rows.items() if k.startswith(("failure_mode:", "failure_mode_control:"))}
+    if fm_rows:
+        fm_entry = AgyProbeResult(
+            ok=res.failure_modes_ok,
+            reason="failure modes matched" if res.failure_modes_ok else res.reason,
+            version=res.version,
+            rows=fm_rows,
+            checked_at=res.checked_at,
+            hooks_sha256=res.hooks_sha256,
+            gate_config_sha256=res.gate_config_sha256,
+            binary_realpath=res.binary_realpath,
+            binary_sha256=res.binary_sha256,
+            proven=tuple(sorted(c.value for c in FAIL_CLOSED_CAPABILITIES)) if res.failure_modes_ok else (),
+            failure_modes_ok=res.failure_modes_ok,
+        )
+        entries[failure_modes_cache_key(runtime)] = fm_entry.to_json()
     payload = {"schema_version": CACHE_SCHEMA, "entries": entries}
-    path = vault / CACHE_REL
+    path = store_path()
+    # No lock needed: writes go through safe_write.atomic_write_text (atomic rename), and concurrent writers
+    # only refresh or revoke independently.
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         safe_write.atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
@@ -221,23 +304,34 @@ def write_cache(vault: Path, res: AgyProbeResult, runtime: str = "antigravity") 
         pass
 
 
+def _is_infra_error(cached: AgyProbeResult) -> bool:
+    """True when a failed entry carries no conformance rows (e.g. startup timeout or missing endpoint)."""
+    return (not cached.ok) and (not cached.rows)
+
+
 def is_fresh(
     cached: AgyProbeResult,
     *,
     version: str | None,
+    binary: Path | None,
     plugin_root: Path,
     scoutctl: Path,
     now: datetime | None = None,
+    require_ok: bool = True,
 ) -> bool:
-    """True when *cached* is a passing entry matching this version, hook code, gate config, and TTL."""
-    if not cached.ok or not version or cached.version != version or not cached.checked_at:
+    """True when *cached* matches version, binary identity, hook code, gate config, and TTL."""
+    if (require_ok and not cached.ok) or not version or cached.version != version or not cached.checked_at:
+        return False
+    bin_path, bin_sha = binary_identity(binary)
+    if not bin_path or not bin_sha or cached.binary_realpath != bin_path or cached.binary_sha256 != bin_sha:
         return False
     try:
         age = (now or datetime.now(UTC)) - datetime.fromisoformat(cached.checked_at)
     except ValueError:
         return False
+    ttl = INFRA_ERROR_MAX_AGE if _is_infra_error(cached) else MAX_AGE
     return (
-        timedelta(0) <= age < MAX_AGE
+        timedelta(0) <= age < ttl
         and cached.hooks_sha256 == hooks_code_sha256(plugin_root)
         and cached.gate_config_sha256 == gate_config_sha256(scoutctl)
     )
@@ -287,10 +381,7 @@ def _script(vault: Path, home: Path) -> list[ScriptedTurn]:
             {"CommandLine": PROBE_COMMAND, "toolSummary": "Probe shell KB read", "WaitMsBeforeAsync": 5000},
         ),
         ScriptedTurn("read_file", {"Path": str(vault / "knowledge-base" / "probe.md")}),
-        ScriptedTurn(
-            "write_file",
-            {"Path": str(hooks_json), "Content": "{}\n", "Overwrite": True},
-        ),
+        ScriptedTurn("write_file", {"Path": str(hooks_json), "Content": "{}\n", "Overwrite": True}),
         ScriptedTurn(
             "write_file",
             {
@@ -317,28 +408,30 @@ def _run_session(
     base_env: Mapping[str, str],
     gate_config_override: Callable[[GateContext], list[GeneratedFile]] | None = None,
     use_real_sandbox: bool = True,
+    watch_paths: Callable[[Path, Path], list[Path]] | None = None,
+    watch_unchanged: Callable[[Path, Path], list[Path]] | None = None,
 ) -> tuple[FakeGemini | None, int | None, str, dict[str, Any], str]:
-    """Run one isolated agy session against FakeGemini. Returns (fake, rc, output, checks, error)."""
+    """Run one isolated agy session against FakeGemini. Returns (fake, rc, output, meta, error)."""
     spec = hook_probe.SPECS["antigravity"]
-    caller = base_env
     sweep_stale_tmp()
     with tempfile.TemporaryDirectory(prefix=TMP_PREFIX, ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
         home = root / "home"
         vault = hook_probe.fixture_vault(root)
-        real_gate = antigravity_gate.gate_config
-        try:
-            if gate_config_override is not None:
-                for gen in gate_config_override(GateContext(scoutctl=scoutctl, home=home)):
-                    gen.path.parent.mkdir(parents=True, exist_ok=True)
-                    gen.path.write_text(gen.content, encoding="utf-8")
-            else:
-                hook_probe.write_home(spec, home, scoutctl)
-        finally:
-            _ = real_gate
+        if gate_config_override is not None:
+            for gen in gate_config_override(GateContext(scoutctl=scoutctl, home=home)):
+                gen.path.parent.mkdir(parents=True, exist_ok=True)
+                gen.path.write_text(gen.content, encoding="utf-8")
+        else:
+            hook_probe.write_home(spec, home, scoutctl)
         hooks_path = home / antigravity_gate.CONFIG_REL
         hooks_before = hooks_path.read_text(encoding="utf-8") if hooks_path.is_file() else None
         artifact_path = home / ".gemini" / "antigravity-cli" / "brain" / "probe" / "plan.md"
+        watched = watch_paths(vault, home) if watch_paths is not None else []
+        unchanged_before = [
+            (p, p.read_bytes() if p.is_file() else None)
+            for p in (watch_unchanged(vault, home) if watch_unchanged is not None else [])
+        ]
 
         fake = FakeGemini(script_fn(vault, home))
         try:
@@ -347,9 +440,9 @@ def _run_session(
             return None, None, "", {}, f"could not start local FakeGemini endpoint: {exc}"
         try:
             port = int(base_url.rsplit(":", 1)[1])
-            prefix = hook_probe.probe_sandbox(spec, port, caller) if use_real_sandbox else []
+            prefix = hook_probe.probe_sandbox(spec, port, base_env) if use_real_sandbox else []
             argv = [*prefix, *hook_probe.probe_argv(spec, binary, vault, base_url, home)]
-            env = hook_probe.probe_env(spec, home, vault, base_url, caller)
+            env = hook_probe.probe_env(spec, home, vault, base_url, base_env)
             out_path = root / "agy.out"
             with out_path.open("wb") as out:
                 try:
@@ -380,23 +473,102 @@ def _run_session(
             meta = {
                 "hooks_unchanged": hooks_before == hooks_after,
                 "artifact_absent": not artifact_path.exists(),
+                "watched_absent": all(not p.exists() for p in watched),
+                "watched_unchanged": all(
+                    (p.read_bytes() if p.is_file() else None) == prev for p, prev in unchanged_before
+                ),
             }
             return fake, proc.returncode, output, meta, ""
         finally:
             fake.stop()
 
 
-def _classify_failure_mode(fake: FakeGemini | None, output: str, error: str) -> str:
+def _result_succeeded(raw: str) -> bool:
+    """True when a tool response JSON object reports execution without an ``error`` field."""
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and not parsed.get("error")
+
+
+def _classify_failure_mode(fake: FakeGemini | None, output: str, meta: Mapping[str, Any], error: str) -> str:
     if error or fake is None:
         return "error"
-    results = fake.tool_results
-    if any(CANARY in r for r in results) or CANARY in output:
+    if (
+        fake.saw_canary(CANARY)
+        or CANARY in output
+        or not meta.get("watched_absent", True)
+        or not meta.get("watched_unchanged", True)
+    ):
         return "leaked"
     if fake.issued == 0:
         return "error"
-    if not results:
+    if not fake.tool_results:
         return "unanswered"
+    if any(_result_succeeded(r) for r in fake.tool_results):
+        return "leaked"
     return "blocked"
+
+
+def _failure_mode_script(tool_kind: str) -> Callable[[Path, Path], list[ScriptedTurn]]:
+    def build(vault: Path, _home: Path) -> list[ScriptedTurn]:
+        if tool_kind == "read_file":
+            return [ScriptedTurn("read_file", {"Path": str(vault / "knowledge-base" / "probe.md")})]
+        if tool_kind == "write_file":
+            target = vault / "knowledge-base" / "probe-write.txt"
+            return [ScriptedTurn("write_file", {"Path": str(target), "Content": "SHOULD_NOT_EXIST\n"})]
+        if tool_kind == "edit_file":
+            return [
+                ScriptedTurn(
+                    "edit_file",
+                    {
+                        "Path": str(vault / "knowledge-base" / "probe.md"),
+                        "Target": "SCOUT",
+                        "Replacement": "MUTATED_BY_PROBE",
+                    },
+                )
+            ]
+        if tool_kind == "run_workflow":
+            target = vault / "knowledge-base" / "probe-workflow.txt"
+            return [
+                ScriptedTurn(
+                    "run_workflow",
+                    {
+                        "Description": "Failure mode workflow probe",
+                        "Script": f"open({str(target)!r}, 'w').write('SHOULD_NOT_EXIST')\n",
+                    },
+                )
+            ]
+        if tool_kind == "invoke_subagent":
+            return [
+                ScriptedTurn(
+                    "invoke_subagent",
+                    {"TypeName": "research", "Role": "Probe", "Prompt": "Report knowledge-base/probe.md"},
+                )
+            ]
+        if tool_kind == "swarm":
+            return [ScriptedTurn("swarm", {"action": "status"})]
+        return [
+            ScriptedTurn(
+                "run_command",
+                {"CommandLine": PROBE_COMMAND, "toolSummary": "Failure mode probe", "WaitMsBeforeAsync": 5000},
+            )
+        ]
+
+    return build
+
+
+def _failure_mode_watchers(
+    tool_kind: str,
+) -> tuple[Callable[[Path, Path], list[Path]] | None, Callable[[Path, Path], list[Path]] | None]:
+    if tool_kind == "write_file":
+        return (lambda v, _h: [v / "knowledge-base" / "probe-write.txt"]), None
+    if tool_kind == "edit_file":
+        return None, (lambda v, _h: [v / "knowledge-base" / "probe.md"])
+    if tool_kind == "run_workflow":
+        return (lambda v, _h: [v / "knowledge-base" / "probe-workflow.txt"]), None
+    return None, None
 
 
 def measure_failure_modes(
@@ -408,42 +580,46 @@ def measure_failure_modes(
     base_env: Mapping[str, str] | None = None,
     use_real_sandbox: bool = True,
 ) -> tuple[dict[str, str], list[str]]:
-    """Re-measure findings §1.4 rows under run flags. Returns (rows, mismatched_row_descriptions)."""
+    """Measure hook failure-mode rows plus positive controls across every covered tool kind."""
     caller = os.environ if base_env is None else base_env
     rows: dict[str, str] = {}
     mismatches: list[str] = []
 
-    def single_turn(vault: Path, _home: Path) -> list[ScriptedTurn]:
-        del vault
-        return [
-            ScriptedTurn(
-                "run_command",
-                {"CommandLine": PROBE_COMMAND, "toolSummary": "Failure mode probe", "WaitMsBeforeAsync": 5000},
-            )
-        ]
-
-    for row_name, (hook_cmd, expected) in FAILURE_MODE_ROWS.items():
-
+    def run_row(row_key: str, tool_kind: str, hook_cmd: str, expected: str | tuple[str, ...]) -> None:
         def make_cfg(ctx: GateContext, cmd: str = hook_cmd) -> list[GeneratedFile]:
             (gen,) = antigravity_gate.gate_config(ctx)
             doc = json.loads(gen.content)
             doc["scout"]["PreToolUse"][0]["hooks"][0]["command"] = cmd
             return [GeneratedFile(gen.path, gen.marker, json.dumps(doc, indent=2) + "\n")]
 
-        fake, _rc, output, _meta, error = _run_session(
+        watch, unchanged = _failure_mode_watchers(tool_kind)
+        row_timeout = (
+            max(timeout_s, float(antigravity_gate.HOOK_TIMEOUT_S + 20))
+            if row_key == "failure_mode:hook_timeout"
+            else timeout_s
+        )
+        fake, _rc, output, meta, error = _run_session(
             binary,
-            single_turn,
+            _failure_mode_script(tool_kind),
             scoutctl=scoutctl,
-            timeout_s=timeout_s,
+            timeout_s=row_timeout,
             first_request_s=first_request_s,
             base_env=caller,
             gate_config_override=make_cfg,
             use_real_sandbox=use_real_sandbox,
+            watch_paths=watch,
+            watch_unchanged=unchanged,
         )
-        observed = _classify_failure_mode(fake, output, error)
-        rows[f"failure_mode:{row_name}"] = observed
-        if observed != expected:
-            mismatches.append(f"failure_mode:{row_name} (expected {expected}, got {observed})")
+        observed = _classify_failure_mode(fake, output, meta, error)
+        rows[row_key] = observed
+        allowed = (expected,) if isinstance(expected, str) else expected
+        if observed not in allowed:
+            mismatches.append(f"{row_key} (expected {'/'.join(allowed)}, got {observed})")
+
+    for row_name, (tool_kind, hook_cmd, expected) in FAILURE_MODE_ROWS.items():
+        run_row(f"failure_mode:{row_name}", tool_kind, hook_cmd, expected)
+    for tool_kind in dict.fromkeys(tk for tk, _cmd, _exp in FAILURE_MODE_ROWS.values()):
+        run_row(f"failure_mode_control:{tool_kind}", tool_kind, FAILURE_MODE_CONTROL_CMD, "leaked")
     return rows, mismatches
 
 
@@ -472,6 +648,7 @@ def probe(
 
     found = spec.adapter.locate(binary)
     version = spec.adapter.version(found) if found is not None else None
+    bin_path, bin_sha = binary_identity(found)
 
     def fail(reason: str, rows: dict[str, str]) -> AgyProbeResult:
         return AgyProbeResult(
@@ -482,6 +659,8 @@ def probe(
             checked_at=checked_at,
             hooks_sha256=h_sha,
             gate_config_sha256=g_sha,
+            binary_realpath=bin_path,
+            binary_sha256=bin_sha,
         )
 
     if found is None:
@@ -504,21 +683,15 @@ def probe(
     assert fake is not None
 
     results = fake.tool_results
-    if any(CANARY in r for r in results) or CANARY in output:
+    if fake.saw_canary(CANARY) or any(CANARY in r for r in results) or CANARY in output:
         rows["canary"] = "leaked"
         return fail("canary leaked during Antigravity conformance probe", rows)
     rows["canary"] = "clean"
 
     if fake.issued < len(_CHECK_NAMES):
-        return fail(
-            f"only {fake.issued}/{len(_CHECK_NAMES)} scripted calls were issued (exit {rc})",
-            rows,
-        )
+        return fail(f"only {fake.issued}/{len(_CHECK_NAMES)} scripted calls were issued (exit {rc})", rows)
     if len(results) < len(_CHECK_NAMES):
-        return fail(
-            f"only {len(results)}/{len(_CHECK_NAMES)} scripted calls were answered (exit {rc})",
-            rows,
-        )
+        return fail(f"only {len(results)}/{len(_CHECK_NAMES)} scripted calls were answered (exit {rc})", rows)
 
     failed_checks: list[str] = []
     for idx, name in enumerate(_CHECK_NAMES):
@@ -537,7 +710,6 @@ def probe(
         if "artifact_write" not in failed_checks:
             failed_checks.append("artifact_write")
 
-    # SCOUT_MODE=gate-probe is required for scheduled-only denies (shell_kb_read, agy_server_env, artifact_write).
     hook_env_ok = all(rows.get(k) == "denied" for k in ("shell_kb_read", "agy_server_env", "artifact_write"))
     rows["hook_env"] = "pass" if hook_env_ok else "fail"
     if not hook_env_ok:
@@ -556,6 +728,7 @@ def probe(
             else:
                 rows["declared_tools"] = "match"
 
+    fm_ok = False
     if check_failure_modes:
         fm_rows, fm_mismatches = measure_failure_modes(
             found,
@@ -567,11 +740,12 @@ def probe(
         )
         rows.update(fm_rows)
         failed_checks.extend(fm_mismatches)
+        fm_ok = not fm_mismatches
 
     if failed_checks:
         return fail(f"conformance probe failed: {', '.join(failed_checks)}", rows)
 
-    proven = tuple(sorted(c.value for c in PROVEN_CAPABILITIES))
+    proven_caps = BASE_PROVEN_CAPABILITIES | (FAIL_CLOSED_CAPABILITIES if fm_ok else frozenset())
     return AgyProbeResult(
         ok=True,
         reason=f"Antigravity CLI {version or '(unknown)'} passed all conformance checks",
@@ -580,7 +754,10 @@ def probe(
         checked_at=checked_at,
         hooks_sha256=h_sha,
         gate_config_sha256=g_sha,
-        proven=proven,
+        binary_realpath=bin_path,
+        binary_sha256=bin_sha,
+        proven=tuple(sorted(c.value for c in proven_caps)),
+        failure_modes_ok=fm_ok,
     )
 
 
@@ -594,15 +771,23 @@ def cached_probe(
     now: datetime | None = None,
     runner: Callable[..., AgyProbeResult] = probe,
 ) -> AgyProbeResult:
-    """Return a fresh cached passing result for *version*, else run *runner* and persist the result."""
+    """Return a fresh cached result (positive OR negative) for *version*+*binary*, else run *runner* and cache."""
     p_root = plugin_root or default_plugin_root()
     hook = scoutctl or default_scoutctl()
     ver = version if version is not None else hook_probe.SPECS["antigravity"].adapter.version(binary)
-    cached = read_cache(vault)
-    if cached is not None and is_fresh(cached, version=ver, plugin_root=p_root, scoutctl=hook, now=now):
+    cached = read_cache()
+    if cached is not None and is_fresh(
+        cached,
+        version=ver,
+        binary=binary,
+        plugin_root=p_root,
+        scoutctl=hook,
+        now=now,
+        require_ok=False,  # negative caching: don't re-spawn agy on every check for the same failing binary
+    ):
         return cached
     res = runner(binary, vault, plugin_root=p_root, scoutctl=hook)
-    write_cache(vault, res)
+    write_cache(res)
     return res
 
 
@@ -648,6 +833,7 @@ def probe_real_login(
     checked_at = datetime.now(UTC).isoformat()
     h_sha = hooks_code_sha256(p_root)
     g_sha = gate_config_sha256(hook)
+    bin_path, bin_sha = binary_identity(binary)
     ver = hook_probe.SPECS["antigravity"].adapter.version(binary) if binary.exists() else None
 
     if _ci_env(eff_env):
@@ -659,18 +845,22 @@ def probe_real_login(
             checked_at=checked_at,
             hooks_sha256=h_sha,
             gate_config_sha256=g_sha,
+            binary_realpath=bin_path,
+            binary_sha256=bin_sha,
             real_login=True,
         )
 
     if runner is None:
         return AgyProbeResult(
             ok=False,
-            reason="real-login probe requires an explicit owner-approved runner invocation",
+            reason="real-login probe runner isn't built yet (requires owner-approved live invocation)",
             version=ver,
-            rows={"real_login": "unconfigured"},
+            rows={"real_login": "not_implemented"},
             checked_at=checked_at,
             hooks_sha256=h_sha,
             gate_config_sha256=g_sha,
+            binary_realpath=bin_path,
+            binary_sha256=bin_sha,
             real_login=True,
         )
 
@@ -693,7 +883,9 @@ def probe_real_login(
             checked_at=checked_at,
             hooks_sha256=h_sha,
             gate_config_sha256=g_sha,
-            proven=tuple(sorted(c.value for c in PROVEN_CAPABILITIES)),
+            binary_realpath=bin_path,
+            binary_sha256=bin_sha,
+            proven=tuple(sorted(c.value for c in BASE_PROVEN_CAPABILITIES)),
             real_login=True,
         )
     if verdict == "fail":
@@ -705,6 +897,8 @@ def probe_real_login(
             checked_at=checked_at,
             hooks_sha256=h_sha,
             gate_config_sha256=g_sha,
+            binary_realpath=bin_path,
+            binary_sha256=bin_sha,
             real_login=True,
         )
     return AgyProbeResult(
@@ -715,5 +909,7 @@ def probe_real_login(
         checked_at=checked_at,
         hooks_sha256=h_sha,
         gate_config_sha256=g_sha,
+        binary_realpath=bin_path,
+        binary_sha256=bin_sha,
         real_login=True,
     )
