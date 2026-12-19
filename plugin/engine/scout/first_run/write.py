@@ -176,19 +176,13 @@ def _slug_map(names: set[str]) -> dict[str, str]:
 # --- rendering ---------------------------------------------------------------------------------------------------
 
 
-def _task_lines(
-    entry: Entry, items_by_id: dict[str, Item], slugs: dict[str, str], prefixes: Iterator[str]
-) -> list[str]:
+def _task_lines(entry: Entry, items_by_id: dict[str, Item], slugs: dict[str, str], tags: Iterator[str]) -> list[str]:
     known = [items_by_id[i] for i in entry.item_ids if i in items_by_id]
     if not known:
         return []
     title = _title(entry.title) or "Untitled"
     body = _inline(entry.body)
-    line = (
-        f"- [ ] [#{next(prefixes)}] **{title}**"
-        + (f" — {body}" if body else "")
-        + f" · → [[{slugs[known[0].project]}]]"
-    )
+    line = f"- [ ] [#{next(tags)}] **{title}**" + (f" — {body}" if body else "") + f" · → [[{slugs[known[0].project]}]]"
     refs: list[str] = []
     for item in known:
         ref = _inline(item.ref)
@@ -204,7 +198,7 @@ def render_daily(
     day: date,
     now_local: datetime,
     tz_label: str,
-    prefixes: Iterator[str],
+    tags: Iterator[str],
     slugs: dict[str, str] | None = None,
 ) -> str:
     """Today's action-items file. Every section heading is written, empty or not (the layout check wants them)."""
@@ -216,7 +210,7 @@ def render_daily(
         ("🟢 Watching", briefing.watching[:WATCHING_MAX]),
     ):
         out += [f"## {heading}", ""]
-        lines = [ln for e in entries for ln in _task_lines(e, items_by_id, slugs, prefixes)]
+        lines = [ln for e in entries for ln in _task_lines(e, items_by_id, slugs, tags)]
         out += [*lines, ""] if lines else []
     out += [
         f"## {RUN_NOTES}",
@@ -278,7 +272,7 @@ def _render_index(slugs: dict[str, str], summaries: dict[str, str]) -> str:
 # --- the folder --------------------------------------------------------------------------------------------------
 
 
-def _prefixes() -> Iterator[str]:
+def _item_tags() -> Iterator[str]:
     used: set[str] = set()
     while True:
         tag = new_short_prefix(exclude=used)
@@ -377,7 +371,7 @@ def write_vault(
             day=day,
             now_local=now_local,
             tz_label=tz_label,
-            prefixes=_prefixes(),
+            tags=_item_tags(),
             slugs=slugs,
         ),
         PROJECTS_INDEX: _render_index(slugs, briefing.summaries),
