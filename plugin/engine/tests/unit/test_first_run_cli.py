@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from scout import cli
 from scout.first_run import claude as claude_mod
+from scout.first_run import run as run_mod
 from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
 from scout.first_run.model import Item
 from scout.first_run.run import DRY_RUN_MARKER
@@ -108,7 +109,9 @@ def test_try_end_to_end_writes_vault(fake_ask: list[int]) -> None:
     out = result.stdout
     assert "Claude Code sessions" in out and "Git repos" in out and "Notes" in out
     assert "scoutctl setup" in out and INSTALLER in out
-    assert fake_ask == [fake_ask[0]] and fake_ask[0] > 0
+    assert len(fake_ask) == 1 and fake_ask[0] > 0
+    assert "Finish the install path" in out and "written by Claude" in out
+    assert "~/" in out.split("Your briefing", 1)[1]
 
 
 def test_try_local_only_never_calls_claude(fake_ask: list[int]) -> None:
@@ -146,6 +149,73 @@ def test_try_no_write_prints_only(fake_ask: list[int]) -> None:
     _fake_home(Path.home())
     result = _invoke("--no-write")
     assert result.exit_code == 0, result.output
+    assert not (Path.home() / "Scout").exists()
+    assert "--no-write: nothing was written." in result.stdout
+    assert "Finish the install path" in result.stdout
+
+
+def test_try_json_with_claude_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(items: list[Item], now: datetime, **_: object) -> Briefing:
+        raise ClaudeUnavailable("claude isn't logged in.")
+
+    monkeypatch.setattr(claude_mod, "ask", _boom)
+    _fake_home(Path.home())
+    result = _invoke("--json")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["briefing_by"] == "local"
+    assert doc["claude_skipped"] == "claude isn't logged in."
+    assert doc["briefing"]["focus"]
+    assert str(Path.home()) not in result.stdout
+
+
+def test_try_json_dry_run_is_one_document(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    result = _invoke("--json", "--dry-run")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["dry_run"] is True and doc["payload"]
+    assert not (Path.home() / "Scout").exists()
+
+
+def test_try_json_carries_briefing(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    doc = json.loads(_invoke("--json", "--no-write").stdout)
+    assert doc["briefing"]["focus"][0]["title"] == "Finish the install path"
+    assert doc["briefing"]["focus"][0]["refs"]
+
+
+def test_try_preview_on_installed_still_asks_and_shows_briefing(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    vault = Path.home() / "Scout"
+    vault.mkdir()
+    (vault / "scout-config.yaml").write_text("user: {}\n")
+    result = _invoke()
+    assert len(fake_ask) == 1
+    assert "Finish the install path" in result.stdout
+
+
+def test_try_write_oserror_is_one_line(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    def _deny(*a: object, **k: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(run_mod, "write_vault", _deny)
+    _fake_home(Path.home())
+    result = _invoke()
+    assert result.exit_code == 1
+    assert "Couldn't write to ~/Scout: Permission denied" in result.stdout
+    assert "Traceback" not in result.output
+
+
+def test_try_ctrl_c_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _interrupt(items: list[Item], now: datetime, **_: object) -> Briefing:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(claude_mod, "ask", _interrupt)
+    _fake_home(Path.home())
+    result = _invoke()
+    assert result.exit_code == 130
+    assert "Stopped." in result.output
     assert not (Path.home() / "Scout").exists()
 
 

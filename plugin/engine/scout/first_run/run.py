@@ -7,6 +7,7 @@ modules. Nothing here reads the plugin root: ``try`` has to work from a bare ``u
 from __future__ import annotations
 
 import json
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ from typing import TextIO
 
 from scout import config
 from scout.first_run import claude, rank
-from scout.first_run.claude import Briefing, ClaudeUnavailable
+from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
 from scout.first_run.mine import mine
 from scout.first_run.model import Item, MineContext, SourceReport
 from scout.first_run.write import TargetRefused, TargetState, WriteResult, write_vault
@@ -121,6 +122,7 @@ def _json_doc(
     result: WriteResult | None,
     skipped: str | None,
     refused: TargetState | None,
+    home: Path,
 ) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -129,7 +131,8 @@ def _json_doc(
             {
                 "project": name,
                 "items": [
-                    {"id": i.id, "kind": i.kind, "text": i.text, "ref": i.ref, "at": i.at.isoformat()} for i in group
+                    {"id": i.id, "kind": i.kind, "text": i.text, "ref": _tilde(i.ref, home), "at": i.at.isoformat()}
+                    for i in group
                 ],
             }
             for name, group in top
@@ -142,7 +145,45 @@ def _json_doc(
     }
 
 
+def _briefing_view(briefing: Briefing, items_by_id: dict[str, Item], home: Path) -> dict[str, list[dict[str, object]]]:
+    def entries(group: list[Entry]) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for e in group:
+            refs: list[str] = []
+            for iid in e.item_ids:
+                item = items_by_id.get(iid)
+                ref = _tilde(item.ref, home) if item else ""
+                if ref and ref not in refs:
+                    refs.append(ref)
+            out.append({"title": e.title, "body": e.body, "refs": refs})
+        return out
+
+    return {"focus": entries(briefing.focus), "todo": entries(briefing.todo), "watching": entries(briefing.watching)}
+
+
+def _print_briefing(view: dict[str, list[dict[str, object]]], by: str, out: TextIO) -> None:
+    who = "written by Claude" if by == "claude" else "the local ranking, no model involved"
+    print(f"\nYour briefing ({who})", file=out)
+    for heading, key in (("Today's focus", "focus"), ("To do", "todo"), ("Watching", "watching")):
+        if not view[key]:
+            continue
+        print(f"  {heading}", file=out)
+        for e in view[key]:
+            body = f": {e['body']}" if e["body"] else ""
+            print(f"    - {e['title']}{body}", file=out)
+            if e["refs"]:
+                print(f"      {' · '.join(str(r) for r in e['refs'])}", file=out)  # type: ignore[attr-defined]
+
+
 def run_try(opts: TryOptions, out: TextIO) -> int:
+    try:
+        return _run_try(opts, out)
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        return 130
+
+
+def _run_try(opts: TryOptions, out: TextIO) -> int:
     now = opts.now or datetime.now(UTC)
     home = opts.home
     text = not opts.as_json
@@ -169,7 +210,7 @@ def run_try(opts: TryOptions, out: TextIO) -> int:
     if opts.dry_run:
         payload = claude.payload(items, now)
         if opts.as_json:
-            doc = _json_doc(mined.reports, rank.top_by_project(items, now), None, None, None, None)
+            doc = _json_doc(mined.reports, rank.top_by_project(items, now), None, None, None, None, home)
             doc["dry_run"] = True
             doc["payload"] = payload
             print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
@@ -180,7 +221,11 @@ def run_try(opts: TryOptions, out: TextIO) -> int:
 
     briefing: Briefing | None = None
     skipped: str | None = None
-    if items and not opts.local_only:
+    if not items:
+        skipped = "nothing to summarise"
+        if text:
+            print(f"\nClaude step skipped: {skipped}.", file=out)
+    elif not opts.local_only:
         if text:
             print("\nWriting your briefing with Claude (short, redacted snippets; --local-only skips this)…", file=out)
         started = time.monotonic()
@@ -191,9 +236,13 @@ def run_try(opts: TryOptions, out: TextIO) -> int:
         except ClaudeUnavailable as exc:
             skipped = str(exc)
             if text:
-                print(f"Claude step skipped: {skipped}. Writing the local briefing.", file=out)
+                print(f"Claude step skipped: {skipped.rstrip('.')}. Writing the local briefing.", file=out)
     if briefing is None:
         briefing = claude.local_briefing(items, now)
+    items_by_id = {i.id: i for i in items}
+    view = _briefing_view(briefing, items_by_id, home)
+    if text:
+        _print_briefing(view, briefing.by, out)
 
     result: WriteResult | None = None
     refused: TargetState | None = None
@@ -205,9 +254,16 @@ def run_try(opts: TryOptions, out: TextIO) -> int:
             )
         except TargetRefused as exc:
             refused = exc.state
+        except OSError as exc:
+            print(
+                f"Couldn't write to {_tilde(opts.vault, home)}: {exc.strerror or exc}",
+                file=sys.stderr if opts.as_json else out,
+            )
+            return 1
 
     if opts.as_json:
-        doc = _json_doc(mined.reports, rank.top_by_project(items, now), briefing, result, skipped, refused)
+        doc = _json_doc(mined.reports, rank.top_by_project(items, now), briefing, result, skipped, refused, home)
+        doc["briefing"] = view
         print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
         return 0
 
