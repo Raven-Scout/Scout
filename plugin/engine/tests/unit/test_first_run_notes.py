@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from scout.first_run.model import MineContext
+from scout.first_run.sources import notes as notes_source
+from scout.first_run.sources.notes import mine_notes, note_roots
+
+
+def _ctx(deadline_in: float = 60) -> MineContext:
+    return MineContext(
+        home=Path.home(),
+        claude_home=Path.home() / ".claude",
+        vault=Path.home() / "Scout",
+        now=datetime.now(tz=UTC),
+        days=14,
+        deadline=time.monotonic() + deadline_in,
+    )
+
+
+def _obsidian(*vaults: Path) -> None:
+    cfg = Path.home() / "Library" / "Application Support" / "obsidian" / "obsidian.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        json.dumps({"vaults": {f"id{n}": {"path": str(v), "ts": 1, "open": True} for n, v in enumerate(vaults)}})
+    )
+
+
+def _write(path: Path, text: str, *, days_ago: float = 1) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    stamp = time.time() - days_ago * 86400
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_extracts_open_items() -> None:
+    vault = Path.home() / "Alex Vault"
+    lines = ["filler"] * 11 + [
+        "- [ ] book the dentist",  # line 12
+        "- [x] done thing",
+        "TODO: call Sam",
+        "Next: ship it",
+        "> [!todo] renew domain",
+        "",
+        "## Next",
+        "- draft the post",
+        "",
+        "## Other",
+        "- not an item",
+    ]
+    _write(vault / "Daily" / "2026-12-17.md", "\n".join(lines))
+    _obsidian(vault)
+
+    report = mine_notes(_ctx(), [])
+
+    assert report.name == "notes"
+    by_text = {i.text: i for i in report.items}
+    assert set(by_text) == {"book the dentist", "call Sam", "ship it", "renew domain", "draft the post"}
+    box = by_text["book the dentist"]
+    assert box.kind == "checkbox"
+    assert box.project == "Alex Vault"
+    assert box.ref == "Alex Vault/Daily/2026-12-17.md:12"
+    assert box.path == "~/Alex Vault/Daily/2026-12-17.md"
+    assert by_text["call Sam"].kind == "note_line"
+    assert by_text["call Sam"].ref.endswith(":14")
+    assert by_text["draft the post"].ref.endswith(":19")
+    assert box.at.tzinfo is not None
+    assert report.counts == {"roots": 1, "files": 1, "items": 5}
+
+
+def test_checkbox_under_next_heading_counted_once() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "a.md", "## Next\n- [ ] one\n- two\n")
+    _obsidian(vault)
+    items = mine_notes(_ctx(), []).items
+    assert sorted((i.text, i.kind) for i in items) == [("one", "checkbox"), ("two", "note_line")]
+
+
+def test_code_fences_ignored() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "a.md", "```\n- [ ] in code\nTODO: in code\n```\n- [ ] real\n")
+    _obsidian(vault)
+    assert [i.text for i in mine_notes(_ctx(), []).items] == ["real"]
+
+
+def test_obsidian_json_roots() -> None:
+    vault = Path.home() / "Vault One"
+    vault.mkdir()
+    gone = Path.home() / "missing-vault"
+    _obsidian(vault, gone)
+    assert note_roots(_ctx(), []) == [("Vault One", vault)]
+
+
+def test_obsidian_json_malformed_does_not_crash() -> None:
+    cfg = Path.home() / "Library" / "Application Support" / "obsidian" / "obsidian.json"
+    cfg.parent.mkdir(parents=True)
+    for bad in ("{not json", json.dumps({"vaults": []}), json.dumps({"vaults": {"a": "x", "b": {"path": 3}}}), "[]"):
+        cfg.write_text(bad)
+        assert note_roots(_ctx(), []) == []
+    assert mine_notes(_ctx(), []).items == []
+
+
+def test_conventional_folders_and_claude_memory_and_repo_files() -> None:
+    home = Path.home()
+    _write(home / "notes" / "a.md", "- [ ] from notes\n")
+    _write(home / "Documents" / "Notes" / "b.md", "- [ ] from documents notes\n")
+    _write(home / ".claude" / "CLAUDE.md", "TODO: global rule\n")
+    _write(home / ".claude" / "projects" / "p1" / "memory" / "MEMORY.md", "- [ ] remember this\n")
+    repo = home / "code" / "widgets"
+    _write(repo / "TODO.md", "- [ ] ship widgets\n")
+    _write(repo / "README.md", "- [ ] not a root file\n")
+
+    report = mine_notes(_ctx(), [repo])
+
+    by_text = {i.text: i for i in report.items}
+    assert set(by_text) == {
+        "from notes",
+        "from documents notes",
+        "global rule",
+        "remember this",
+        "ship widgets",
+    }
+    assert by_text["from notes"].project == "notes"
+    assert by_text["from documents notes"].project == "notes"
+    assert by_text["global rule"].project == "claude-memory"
+    assert by_text["remember this"].project == "claude-memory"
+    assert by_text["ship widgets"].project == "widgets"
+    assert by_text["ship widgets"].ref == "~/code/widgets/TODO.md:1"
+    assert by_text["ship widgets"].path == "~/code/widgets/TODO.md"
+
+
+def test_skips_and_caps() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "keep.md", "- [ ] keep\n")
+    for skipped in ("archive", ".trash", ".obsidian", "node_modules", "templates", "Archive"):
+        _write(vault / skipped / "x.md", f"- [ ] skip {skipped}\n")
+    _write(vault / "old.md", "- [ ] too old\n", days_ago=61)
+    _write(vault / "big.md", "- [ ] big\n" + "x" * 2_000_000)
+    _write(vault / "other-config" / "scout-config.yaml", "x: 1\n")
+    _write(vault / "other-config" / "n.md", "- [ ] in config folder\n")
+    _obsidian(vault)
+
+    report = mine_notes(_ctx(), [])
+
+    assert [i.text for i in report.items] == ["keep"]
+
+
+def test_target_vault_never_mined() -> None:
+    home = Path.home()
+    scout = home / "Scout"
+    _write(scout / "n.md", "- [ ] scout vault item\n")
+    _write(home / "notes" / "Scout" / "n.md", "- [ ] nested scout\n")  # not the vault: just a folder named Scout
+    _obsidian(scout)
+    texts = [i.text for i in mine_notes(_ctx(), []).items]
+    assert "scout vault item" not in texts
+    assert texts == ["nested scout"]
+
+    # A folder with scout-config.yaml as a root is excluded as well.
+    other = home / "Documents" / "Notes"
+    _write(other / "scout-config.yaml", "x: 1\n")
+    _write(other / "n.md", "- [ ] nope\n")
+    assert "nope" not in [i.text for i in mine_notes(_ctx(), []).items]
+
+
+def test_vault_inside_notes_mined_once() -> None:
+    home = Path.home()
+    vault = home / "notes" / "vault"
+    _write(vault / "a.md", "- [ ] once\n")
+    _obsidian(vault)
+    roots = note_roots(_ctx(), [])
+    assert [r for _, r in roots] == [home / "notes"]
+    assert [i.text for i in mine_notes(_ctx(), []).items] == ["once"]
+
+
+def test_redacts_text_and_ref() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "a.md", "- [ ] mail alex@example.com about token=abc123secret\n")
+    _obsidian(vault)
+    (item,) = mine_notes(_ctx(), []).items
+    assert "alex@example.com" not in item.text
+    assert "abc123secret" not in item.text
+
+
+def test_file_cap_and_deadline(monkeypatch) -> None:
+    vault = Path.home() / "v"
+    for n in range(6):
+        _write(vault / f"n{n}.md", f"- [ ] item {n}\n")
+    _obsidian(vault)
+    monkeypatch.setattr(notes_source, "MAX_FILES", 3)
+    report = mine_notes(_ctx(), [])
+    assert report.counts["files"] == 3
+    monkeypatch.setattr(notes_source, "MAX_FILES", 2000)
+    assert mine_notes(_ctx(deadline_in=-1), []).items == []
+
+
+def test_old_window_is_fixed_60_days_not_ctx_days() -> None:
+    vault = Path.home() / "v"
+    _write(vault / "a.md", "- [ ] forty days old\n", days_ago=40)
+    _obsidian(vault)
+    assert [i.text for i in mine_notes(_ctx(), []).items] == ["forty days old"]
+    assert notes_source.NOTES_DAYS == 60
