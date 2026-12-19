@@ -41,7 +41,6 @@ import plistlib
 import re
 import shutil
 import signal
-import stat
 import subprocess
 import tempfile
 import time
@@ -601,7 +600,6 @@ def store_key(vault: Path) -> str:
 
 
 _STATE_PARTS = (".local", "state", "scout")
-_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def _store_folder() -> tuple[Path, tuple[str, ...]]:
@@ -622,10 +620,8 @@ def _read_store_text() -> str:
     with safe_write.nofollow_dir(base, parts) as fd:
         if fd is None:
             raise FileNotFoundError(store_path())
-        handle = os.open(store_path().name, _READ_FLAGS, dir_fd=fd)
-    with os.fdopen(handle, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise safe_write.UnsafeFileError(store_path(), "something that isn't a regular file", refused="read")
+        f = safe_write.open_read(store_path().name, dir_fd=fd)  # no link followed, a regular file only
+    with f:
         return f.read().decode("utf-8")
 
 
