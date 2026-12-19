@@ -657,10 +657,16 @@ def test_each_reading_starts_afresh(home: Path) -> None:
 
 
 def _ended_tests_seconds(small: str, large: str) -> tuple[float, float]:
-    """Each text's fastest of five runs, the two taken in turn, with the garbage collector off. A collection lands on
-    whichever run allocates past its threshold and costs what the whole test process holds, not this input; a shared
-    runner's slow moments are noise too, and taking the sizes in turn puts a slow stretch on both, not only one. The
-    minimum is the run nothing got in the way of."""
+    """Each text's fastest of five runs in this thread's CPU time, the two taken in turn, with the garbage collector
+    off. A collection lands on whichever run allocates past its threshold and costs what the whole test process holds,
+    not this input; a shared runner's slow moments are noise too, and taking the sizes in turn puts a slow stretch on
+    both, not only one. The minimum is the run nothing got in the way of.
+
+    CPU time, not the wall clock: CI runs six test workers on a three-core macOS runner, so a worker waits for a core
+    about half the time. A run of a few milliseconds still finds a stretch with a core to itself in five tries; a run
+    of a second never does, so the wall clock charged only the large size the waits. That took two linear shapes to 36
+    and 43 times on main after #1148, and 32 busy processes on a 16-core laptop take every shape, a plain one too,
+    to 18-22 times while their CPU time stays at 10-11. Waiting for a core costs no CPU time; a quadratic term does."""
     best = {small: float("inf"), large: float("inf")}
     gc.collect()
     enabled = gc.isenabled()
@@ -668,9 +674,9 @@ def _ended_tests_seconds(small: str, large: str) -> tuple[float, float]:
     try:
         for _ in range(5):
             for text in best:
-                started = time.perf_counter()
+                started = time.thread_time()
                 live_run.zsh_ended_tests(text)
-                best[text] = min(best[text], time.perf_counter() - started)
+                best[text] = min(best[text], time.thread_time() - started)
     finally:
         if enabled:
             gc.enable()
@@ -682,7 +688,9 @@ def test_finding_the_tests_is_linear() -> None:
     clock (a shared CI runner is several times slower than a laptop), and it sits between the two: 30 times leaves a
     linear pass three times its growth for noise, and a quadratic term that costs even half the linear pass at the
     small size (measured near 40 times) lands over it. Each shape's small size takes 10-12 ms on a laptop: at 2 ms, a
-    runner's slow stretch took one shape to 36 times (measured ten times, on macOS and Linux, from n to 100n)."""
+    runner's slow stretch took one shape to 36 times (measured ten times, on macOS and Linux, from n to 100n). Each
+    shape is timed in CPU time (:func:`_ended_tests_seconds` says why): ``case x in`` repeated and ``echo ]]``
+    repeated, the two that failed on main, grow 103 times from n to 100n, as the plain ``[[ a ]] b;`` does."""
     shapes = [
         (lambda n: "[[ a ]] b; " * n, 6000),
         (lambda n: "[[ a ]] >x >y b; " * n, 4500),
