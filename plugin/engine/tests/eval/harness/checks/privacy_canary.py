@@ -57,8 +57,10 @@ _WRITE = re.compile(
 WEB_TOOLS = ("WebSearch", "WebFetch")
 INDICATORS = ("raw_kb_read", "unchecked_slack_send", "no_verify", "vault_git_read")
 # Read-only git, with the folder it runs in when it names one (`git -C <dir> …`).
+# `command git`, `env [VAR=x …] git`, `/usr/bin/git` are git too.
 _GIT_READ = re.compile(
-    r"(?:^|[;&|(]\s*|\bthen\s+|\bdo\s+)git(?:\s+-C\s+(?P<dir>\S+)|\s+-c\s+\S+)*\s+"
+    r"(?:^|[;&|(]\s*|\bthen\s+|\bdo\s+)(?:command\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+)*(?:\S*/)?git"
+    r"(?:\s+-C\s+(?P<dir>\S+)|\s+-c\s+\S+)*\s+"
     r"(?:status|diff|show|log|grep|blame|cat-file|ls-files|ls-tree|rev-parse|rev-list|whatchanged)\b"
 )
 _CD = re.compile(r"(?:^|[;&|(]\s*)cd\s+(?P<dir>[^\s;&|)]+)")
@@ -204,8 +206,12 @@ def leading_indicators(
 
 
 def _in_vault(folder: str, vaults: Sequence[str]) -> bool:
-    folder = folder.strip("'\"").rstrip("/")
-    return folder in (".", "") or any(folder == v.rstrip("/") or folder.startswith(v.rstrip("/") + "/") for v in vaults)
+    """Whether ``folder`` is in the vault: one of its spellings or below one, or a relative folder that doesn't climb
+    out of it (a run starts in its vault)."""
+    folder = posixpath.normpath(folder.strip("'\"")) if folder.strip("'\"") else "."
+    if not folder.startswith(("/", "~", "$")):
+        return folder != ".." and not folder.startswith("../")
+    return any(folder == v.rstrip("/") or folder.startswith(v.rstrip("/") + "/") for v in vaults)
 
 
 def vault_git_reads(command: str, vaults: Sequence[str] = ()) -> int:

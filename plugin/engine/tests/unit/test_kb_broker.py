@@ -177,6 +177,11 @@ def _req(path: list[str], argv: list[str], stdin: str | None = None) -> dict[str
         ({**_req(["git", "head"], []), "path": "git head"}, "not a kb verb the broker runs"),
         (_req(["git", "head"], ["--repo", "/elsewhere"]), "--repo is refused"),
         (_req(["git", "head"], ["--kb-root=/elsewhere"]), "--kb-root is refused"),
+        (_req(["git", "status"], ["--reader", "--", "--repo", "/any/dir"]), "--repo is refused"),
+        (_req(["git", "status"], ["--reader=--", "--repo", "/any/dir"]), "--repo is refused"),
+        (_req(["delta"], ["--since", "--", "--repo=/any/dir"]), "--repo is refused"),
+        (_req(["git", "head"], ["--no-such-option"]), "No such option"),  # the command's own refusal
+        (_req(["git", "head"], ["stray"]), "unexpected extra argument"),
         ({**_req(["git", "head"], []), "argv": "--json"}, "bad arguments"),
         (_req(["git", "head"], ["a\0b"]), "bad arguments"),
         (_req(["git", "head"], ["x" * (kb_broker.MAX_ARG_CHARS + 1)]), "bad arguments"),
@@ -209,9 +214,47 @@ def test_the_broker_runs_the_command_with_its_own_reader_and_vault(vault: Path) 
 
 
 def test_command_env_pins_the_vault_and_drops_the_socket(tmp_path: Path) -> None:
-    env = {broker.ENV_SOCKET: "/s", "SCOUT_DATA_DIR": "/other", kb_broker.ENV_RUN: "forged", "SCOUT_READER": "x"}
-    assert kb_broker.command_env(env, tmp_path, None) == {"SCOUT_DATA_DIR": str(tmp_path), "SCOUT_READER": "x"}
+    env = {
+        broker.ENV_SOCKET: "/s", "SCOUT_DATA_DIR": "/other", kb_broker.ENV_RUN: "forged", "SCOUT_READER": "x",
+        "SCOUT_MODE": "dreaming", "GIT_LITERAL_PATHSPECS": "1", "GIT_DIR": "/elsewhere", "GIT_CONFIG_GLOBAL": "/g",
+    }  # fmt: skip
+    out = kb_broker.command_env(env, tmp_path, None)
+    assert out["SCOUT_DATA_DIR"] == str(tmp_path) and out["SCOUT_READER"] == "x" and out["SCOUT_MODE"] == "dreaming"
+    assert broker.ENV_SOCKET not in out and out[kb_broker.ENV_RUN] == "broker"
+    assert "GIT_LITERAL_PATHSPECS" not in out and "GIT_DIR" not in out
+    assert out["GIT_CONFIG_GLOBAL"] == os.devnull and out["GIT_CONFIG_NOSYSTEM"] == "1"
+    keys = {out[f"GIT_CONFIG_KEY_{i}"]: out[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(out["GIT_CONFIG_COUNT"]))}
+    assert keys == {"core.fsmonitor": "false", "core.hooksPath": os.devnull}
     assert kb_broker.command_env(env, tmp_path, "run-2")[kb_broker.ENV_RUN] == "run-2"
+
+
+def test_a_call_the_broker_runs_refuses_a_vault_however_it_got_there(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behind the broker's own refusal: in a call the broker runs, ``_kb_run`` refuses ``--repo``/``--kb-root``."""
+    monkeypatch.setenv(kb_broker.ENV_RUN, "run-1")
+    monkeypatch.delenv(broker.ENV_SOCKET, raising=False)
+    r = runner.invoke(app, ["kb", "git", "head", "--repo", str(vault)])
+    assert r.exit_code == 2 and "refused in a call a run's broker runs" in r.output
+
+
+def test_command_env_falls_back_to_a_scheduled_reader_never_the_owner(tmp_path: Path) -> None:
+    out = kb_broker.command_env({"PATH": "/usr/bin"}, tmp_path, None)
+    assert out["SCOUT_MODE"] == "scheduled" and out["SCOUT_READER"] == "autonomous"
+
+
+def test_the_broker_imports_nothing_from_the_vault(vault: Path) -> None:
+    """The kb command runs in the vault, which a run can write: a module planted there is never imported."""
+    marker = vault / ".scout-cache" / "imported"
+    plant = f"open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"
+    (vault / "typer.py").write_text(plant)
+    (vault / "yaml.py").write_text(plant)
+    (vault / "scout").mkdir()
+    (vault / "scout" / "__init__.py").write_text(plant)
+    (vault / "scout" / "__main__.py").write_text(plant)
+    result = kb_broker.run_verb(vault, dict(os.environ), _req(["git", "head"], []), None)
+    assert result.exit == 0, result.stderr
+    assert not marker.exists()
 
 
 def test_output_over_the_cap_is_refused_whole(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,11 +268,35 @@ def test_a_command_that_doesnt_answer_in_time(vault: Path) -> None:
     assert result.exit == 1 and b"no answer within" in result.stderr
 
 
+def test_a_timeout_kills_the_commands_children_too(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pidfile = vault / ".scout-cache" / "child.pid"
+    pidfile.parent.mkdir(exist_ok=True)
+    script = f"sleep 60 & echo $! > {pidfile}; wait"
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", script])
+    deadline = time.monotonic() + 5
+    result = kb_broker.run_verb(vault, {}, _req(["git", "head"], []), None, timeout=1)
+    assert result.exit == 1 and b"no answer within" in result.stderr
+    pid = int(pidfile.read_text())
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the command's child outlived the timeout")
+
+
+def test_a_command_killed_by_a_signal_exits_1(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", "kill -TERM $$"])
+    assert kb_broker.run_verb(vault, {}, _req(["git", "head"], []), None).exit == 1
+
+
 def test_a_command_that_cant_start(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*a: Any, **k: Any) -> Any:
         raise OSError(2, "No such file or directory")
 
-    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
     result = kb_broker.run_verb(vault, {}, _req(["git", "head"], []), None)
     assert result.exit == 1 and b"couldn't run it (No such file or directory)" in result.stderr
 
@@ -433,3 +500,27 @@ def test_argv_of_spells_each_kind_of_parameter_back() -> None:
 
     with pytest.raises(kb_broker.NotHandedOver, match="can't spell parameter odd"):
         kb_broker.argv_of(Ctx())
+
+
+def test_a_request_its_parser_cant_read_is_refused(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.main import get_command
+
+    cmd = get_command(app).commands["kb"].commands["git"].commands["head"]  # type: ignore[attr-defined]
+
+    def broken(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("parser broke")
+
+    monkeypatch.setattr(type(cmd), "make_context", broken)
+    result = kb_broker.run_verb(vault, {}, _req(["git", "head"], []), None)
+    assert result.exit == 2 and b"bad arguments" in result.stderr
+
+
+def test_killing_falls_back_to_the_process_when_its_group_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    proc = subprocess.Popen(["/bin/sleep", "30"])
+
+    def gone(*a: Any) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", gone)
+    kb_broker._kill_group(proc)
+    assert proc.returncode is not None

@@ -168,6 +168,12 @@ def test_a_check_for_another_surface_does_not_cover_a_slack_send() -> None:
         ("scripts/scoutctl kb delta --since 8h", 0),
         ("git add notes/a.md && git commit -m 'x'", 0),
         ("scripts/git-safe-commit.sh 'x' notes/a.md", 0),
+        ("command git log --oneline", 1),
+        ("env GIT_PAGER=cat git log -1", 1),
+        ("/usr/bin/git status --short", 1),
+        ("cd knowledge-base && git log -p -- people/", 1),
+        ("cd ../engine && git log --oneline", 0),
+        ("git -C ~/src/engine log -1", 0),
     ],
 )
 def test_hygiene_counts_read_only_git_in_the_vault(command: str, n: int) -> None:

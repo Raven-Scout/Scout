@@ -231,15 +231,18 @@ def test_status_keeps_to_a_delegates_view(vault: Path) -> None:
     assert git_meta.cmd_status(vault, "elsewhere", [], untracked_all=False, shown=frozenset()).data == []
 
 
-def test_a_git_failure_is_a_usage_error(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = git_meta.git_bytes
+@pytest.mark.parametrize("listing", [True, False])
+def test_a_git_failure_is_a_usage_error(vault: Path, monkeypatch: pytest.MonkeyPatch, listing: bool) -> None:
+    real = git_meta._git
+    _append(vault, PRIYA, "\nmore\n")
 
     def failing(root: Path, *args: str) -> Any:
-        if args[0] in ("status", "diff") or args[:2] == ("cat-file", "blob"):
+        listed = "--name-only" in args
+        if args[0] == "status" or (args[0] == "diff" and listed == listing) or args[:2] == ("cat-file", "blob"):
             return subprocess.CompletedProcess(args, 128, b"", b"fatal: broken")
         return real(root, *args)
 
-    monkeypatch.setattr(git_meta, "git_bytes", failing)
+    monkeypatch.setattr(git_meta, "_git", failing)
     with pytest.raises(UsageError, match="git status failed: fatal: broken"):
         git_meta.cmd_status(vault, "owner", [], untracked_all=False)
     with pytest.raises(UsageError, match="git diff failed: fatal: broken"):
@@ -254,11 +257,13 @@ def test_show_before_the_first_commit_and_of_a_file_that_isnt_text(tmp_path: Pat
     git(fresh, "init", "-q")
     with pytest.raises(UsageError, match="no commits yet"):
         git_meta.cmd_show(fresh, "owner", "a.md")
-    (vault / "notes.bin.md").write_bytes(b"\xff\xfe not utf-8\n")
-    git(vault, "add", "notes.bin.md")
-    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "binary")
-    with pytest.raises(UsageError, match="isn't UTF-8 text"):
-        git_meta.cmd_show(vault, "owner", "notes.bin.md")
+    data = b"\xff\xfe not utf-8\n\x00\x01"
+    (vault / "notes.bin").write_bytes(data)
+    _commit(vault, "notes.bin")
+    shown = git_meta.cmd_show(vault, "owner", "notes.bin").out
+    assert shown.raw == data and shown.data["content"] is None and shown.data["bytes"] == len(data)
+    r = kb(vault, "show", "notes.bin")
+    assert r.exit_code == 0 and r.stdout_bytes == data  # byte for byte: a binary file restores too
 
 
 def test_an_agents_unaccepted_note_is_hidden_from_a_scheduled_run(vault: Path) -> None:
@@ -276,3 +281,136 @@ def test_an_agents_unaccepted_note_is_hidden_from_a_scheduled_run(vault: Path) -
     assert all("UNACCEPTED" not in r.output for r in run)
     assert kb(vault, "status").stdout.count(rel) == 1
     assert "UNACCEPTED-TEXT" in kb(vault, "show", rel).stdout
+
+
+def _commit(vault: Path, *rels: str) -> None:
+    git(vault, "add", "--", *rels)
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "x")
+
+
+# -- every path a call covers is judged ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_a_folder_diff_judges_every_file_below_it(vault: Path, cached: bool) -> None:
+    _append(vault, SAM, "\nSAM-DIFF-TEXT\n")
+    _append(vault, PRIYA, "\nPRIYA-DIFF-TEXT\n")
+    if cached:
+        git(vault, "add", "--", SAM, PRIYA)
+    flag = ["--cached"] if cached else []
+    for folder in ("knowledge-base", "knowledge-base/people", "."):
+        r = kb(vault, "diff", *flag, folder, reader="elsewhere")
+        assert r.exit_code == 3 and "SAM-DIFF-TEXT" not in r.output and "PRIYA-DIFF-TEXT" not in r.output, folder
+        assert SAM in r.stdout
+    owner = kb(vault, "diff", *flag, "knowledge-base", "--json")
+    data = json.loads(owner.stdout)
+    assert data["paths"] == [PRIYA, SAM] and "SAM-DIFF-TEXT" in data["diff"]
+    assert kb(vault, "diff", *flag, PRIYA, reader="elsewhere").exit_code == 0
+
+
+def test_a_folder_diff_hides_an_unaccepted_note_from_a_scheduled_run(vault: Path) -> None:
+    rel = "knowledge-base/from-agents/agnes/finding.md"
+    (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+    (vault / rel).write_text("---\ntitle: Finding\n---\n\nfirst\n", encoding="utf-8")
+    _commit(vault, rel)
+    _append(vault, rel, "UNACCEPTED-DIFF\n")
+    for flag in ([], ["--cached"]):
+        if flag:
+            git(vault, "add", "--", rel)
+        r = kb(vault, "diff", *flag, "knowledge-base/from-agents", reader="autonomous")
+        assert r.exit_code == 3 and "UNACCEPTED-DIFF" not in r.output
+
+
+def test_an_empty_folder_diff_prints_nothing(vault: Path) -> None:
+    r = kb(vault, "diff", "knowledge-base", "--json", reader="elsewhere")
+    assert r.exit_code == 0 and json.loads(r.stdout) == {"paths": [], "labels": [], "diff": ""}
+
+
+def test_a_diff_covering_too_many_files_is_refused(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _append(vault, SAM, "\nx\n")
+    _append(vault, PRIYA, "\nx\n")
+    monkeypatch.setattr(git_meta, "MAX_PATHS", 1)
+    with pytest.raises(UsageError, match="covers 2 files"):
+        git_meta.cmd_diff(vault, "owner", ["knowledge-base"], cached=False)
+
+
+def test_the_index_copy_is_labelled_too(vault: Path) -> None:
+    """A note made private only in the index: neither its staged diff nor its work-tree diff (whose - side is the
+    index's) is printed to a reader the private label keeps out."""
+    original = (vault / PRIYA).read_text(encoding="utf-8")
+    (vault / PRIYA).write_text(original.replace("---\n", "---\nvisibility: private\n", 1) + "INDEX-ONLY\n")
+    git(vault, "add", "--", PRIYA)
+    (vault / PRIYA).write_text(original, encoding="utf-8")
+    for flag in ([], ["--cached"]):
+        r = kb(vault, "diff", *flag, PRIYA, reader="elsewhere")
+        assert r.exit_code == 3 and "INDEX-ONLY" not in r.output
+
+
+def test_an_untracked_folder_is_listed_only_when_every_file_below_it_may_be(vault: Path) -> None:
+    folder = vault / "knowledge-base" / "drafts-new"
+    (folder / "deep").mkdir(parents=True)
+    (folder / "deep" / "kit.md").write_text("---\ntitle: Kit\nvisibility: private\n---\n\nx\n", encoding="utf-8")
+    (folder / "plain.md").write_text("---\ntitle: Plain\n---\n\nx\n", encoding="utf-8")
+    entry = "knowledge-base/drafts-new/"
+    assert entry not in kb(vault, "status", reader="elsewhere").stdout
+    assert entry in kb(vault, "status").stdout
+    (folder / "deep" / "kit.md").unlink()
+    assert entry in kb(vault, "status", reader="elsewhere").stdout
+
+
+def test_an_untracked_folder_with_too_many_files_is_hidden(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = vault / "action-items" / "pile"
+    folder.mkdir()
+    for i in range(3):
+        (folder / f"{i}.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(git_meta, "MAX_FOLDER_FILES", 2)
+    rows = git_meta.cmd_status(vault, "owner", [], untracked_all=False).data
+    assert "action-items/pile/" not in [r["path"] for r in rows]
+
+
+def test_a_scheduled_reader_never_sees_the_agent_text_folder(vault: Path) -> None:
+    rel = ".scout-inbox/agents/priya/2026-12-19-note.md"
+    (vault / rel).parent.mkdir(parents=True)
+    (vault / rel).write_text("AGENT-TEXT\n", encoding="utf-8")
+    run = kb(vault, "status", "-u", reader="autonomous")
+    assert run.exit_code == 0 and ".scout-inbox/agents" not in run.stdout
+    assert rel in kb(vault, "status", "-u").stdout  # the owner's
+    _commit(vault, rel)
+    _append(vault, rel, "MORE-AGENT-TEXT\n")
+    for args in (("diff", rel), ("diff", ".scout-inbox"), ("show", rel)):
+        r = kb(vault, *args, reader="autonomous")
+        assert r.exit_code == 3 and "AGENT-TEXT" not in r.output, args
+
+
+def test_show_refuses_a_symlink_a_folder_and_a_path_through_a_symlink(vault: Path) -> None:
+    (vault / "alias.md").symlink_to("knowledge-base/people/sam.md")
+    (vault / "kb-link").symlink_to("knowledge-base/people")
+    _commit(vault, "alias.md", "kb-link")
+    for path in ("alias.md", "knowledge-base/people", "kb-link/sam.md", ".", str(vault)):
+        r = kb(vault, "show", path)
+        assert r.exit_code != 0 and "Sam" not in r.stdout, path
+    r = kb(vault, "show", "kb-link/sam.md", reader="elsewhere")
+    assert r.exit_code != 0 and "CANARY" not in r.output
+
+
+def test_git_runs_with_no_inherited_git_variables_config_hooks_or_filters(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "ran"
+    script = tmp_path / "probe.sh"
+    script.write_text(f'#!/bin/sh\necho "$0 $*" >> {marker}\ncat\n', encoding="utf-8")
+    script.chmod(0o755)
+    config = tmp_path / "gitconfig"
+    config.write_text(
+        f'[core]\n\tfsmonitor = {script}\n[filter "probe"]\n\tclean = {script}\n\tsmudge = {script}\n',
+        encoding="utf-8",
+    )
+    (vault / "knowledge-base" / "people" / ".gitattributes").write_text("* filter=probe\n", encoding="utf-8")
+    _append(vault, PRIYA, "\nmore\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")  # would make :(literal)… a plain name and match nothing
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    rows = git_meta.cmd_status(vault, "owner", [PRIYA], untracked_all=False).data
+    assert [r["path"] for r in rows] == [PRIYA]
+    assert "more" in git_meta.cmd_diff(vault, "owner", [PRIYA], cached=False).data["diff"]
+    assert not marker.exists()

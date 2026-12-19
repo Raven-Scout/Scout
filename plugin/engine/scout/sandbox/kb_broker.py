@@ -12,10 +12,16 @@ What the broker holds fixed, whatever the request says:
 - **the reader**: the broker's own environment (the wrapper's ``SCOUT_MODE`` and ``SCOUT_READER``), never the
   client's. A request's ``--reader`` may only narrow it, by the same rule as in-session
   (:func:`scout.kb.reader.resolve_reader`);
-- **the vault**: the broker's. ``--repo`` and ``--kb-root`` are refused;
+- **the vault**: the broker's. ``--repo`` and ``--kb-root`` are refused, however the request spells them: the
+  command's own parser reads the request (:func:`_named_options`), and ``_kb_run`` refuses either in any call the
+  broker runs (:data:`ENV_RUN` set);
 - **the verbs**: only those in :data:`ALLOWED`; every other kb verb runs in the run's process, as before;
 - **the code**: the command is today's ``scoutctl kb`` with today's labels, denials and audit line, which also
   records the run (``run`` in ``kb-reads.jsonl``, from :data:`ENV_RUN`).
+
+- **the process**: ``python -P -m scout kb …`` in the vault, so nothing in the vault is imported; with no
+  ``GIT_*`` variable of the broker's, no system or global git config, no git hooks or fsmonitor
+  (:func:`command_env`); killed with every child on a timeout.
 
 A reply carries the command's output whole, up to :data:`MAX_REPLY_BYTES` (refused above, never cut), as bytes after
 the reply's JSON line. With no broker answering, the client fails (exit 1) and never runs the verb itself.
@@ -24,6 +30,7 @@ the reply's JSON line. With no broker answering, the client fails (exit 1) and n
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,6 +49,7 @@ MAX_STDIN_BYTES = 1 << 20
 TIMEOUT_S = 120.0
 SLOTS = 4  # kb calls a broker answers at once; one more is answered busy
 REFUSED_OPTIONS = ("--repo", "--kb-root")
+_REFUSED_PARAMS = ("repo", "kb_root")  # the parameters REFUSED_OPTIONS set, as the command's parser names them
 
 
 def _never(_argv: Sequence[str]) -> bool:
@@ -67,6 +75,11 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
 
 class NotHandedOver(Exception):
     """The call can't be sent as it was given (an argument this module can't spell back)."""
+
+
+def served(env: Mapping[str, str]) -> bool:
+    """Whether this ``scoutctl kb`` call is one a run's broker runs (:func:`command_env` set :data:`ENV_RUN`)."""
+    return bool(env.get(ENV_RUN))
 
 
 def wanted(env: Mapping[str, str]) -> bool:
@@ -131,6 +144,23 @@ def argv_of(ctx: Any) -> tuple[tuple[str, ...], list[str]]:
     return path, ([*opts, "--", *positional] if positional else opts)
 
 
+def _named_options(path: Sequence[str], argv: Sequence[str]) -> list[str] | None:
+    """The refused parameters the request's argv sets, read by the command's own parser (an option may take ``--`` as
+    its value, so a scan for the words alone can be led astray), or None when the parser refuses the argv."""
+    from typer.main import get_command
+
+    from scout.cli import app
+
+    cmd: Any = get_command(app)
+    try:
+        for word in ("kb", *path):
+            cmd = cmd.commands[word]
+        ctx = cmd.make_context("kb", list(argv), resilient_parsing=True)
+    except Exception:  # noqa: BLE001 - any parse failure refuses the request
+        return None
+    return [n for n in _REFUSED_PARAMS if ctx.params.get(n) is not None]
+
+
 def _refusal(path: Any, argv: Any, stdin: Any) -> str | None:
     """Why the broker won't run this kb request, or None."""
     if not isinstance(path, list) or not all(isinstance(w, str) for w in path) or tuple(path) not in ALLOWED:
@@ -144,6 +174,11 @@ def _refusal(path: Any, argv: Any, stdin: Any) -> str | None:
     for a in options:
         if a.split("=", 1)[0] in REFUSED_OPTIONS:
             return f"{a.split('=', 1)[0]} is refused: a run's kb calls read its own vault"
+    named = _named_options(path, argv)
+    if named is None:
+        return "bad arguments"
+    if named:
+        return f"--{named[0].replace('_', '-')} is refused: a run's kb calls read its own vault"
     if stdin is not None and (not isinstance(stdin, str) or len(stdin.encode()) > MAX_STDIN_BYTES):
         return "bad stdin"
     if stdin is not None and not ALLOWED[tuple(path)].stdin(argv):
@@ -161,13 +196,24 @@ class Result:
 
 
 def command_env(env: Mapping[str, str], vault: Path, run_id: str | None) -> dict[str, str]:
-    """The kb command's environment: the broker's own (its reader), the broker's vault, the run, no broker socket."""
+    """The kb command's environment: the broker's own (its reader; a scheduled run's when it names none, never the
+    owner), the broker's vault, the run, no broker socket, and git without the broker's ``GIT_*`` variables, its
+    system or global config, hooks or fsmonitor."""
+    from scout.kb.git_meta import git_env
     from scout.sandbox import broker
 
-    out = {k: v for k, v in env.items() if k not in (broker.ENV_SOCKET, ENV_RUN)}
+    out = git_env({k: v for k, v in env.items() if k not in (broker.ENV_SOCKET, ENV_RUN)})
+    out.setdefault("SCOUT_MODE", "scheduled")
+    out.setdefault("SCOUT_READER", "autonomous")
+    out.update(
+        GIT_CONFIG_COUNT="2",
+        GIT_CONFIG_KEY_0="core.fsmonitor",
+        GIT_CONFIG_VALUE_0="false",
+        GIT_CONFIG_KEY_1="core.hooksPath",
+        GIT_CONFIG_VALUE_1=os.devnull,
+    )
     out["SCOUT_DATA_DIR"] = str(vault)
-    if run_id:
-        out[ENV_RUN] = run_id
+    out[ENV_RUN] = run_id or "broker"  # always set: it also tells _kb_run a broker runs the call (no --repo)
     return out
 
 
@@ -180,24 +226,27 @@ def run_verb(
     if why is not None:
         return Result(2, stderr=f"kb refused by the run broker: {why}\n".encode())
     assert isinstance(path, list) and isinstance(argv, list)
-    cmd = [sys.executable, "-m", "scout", "kb", *path, *argv]
+    from scout._spawn import python_module_argv
+
+    cmd = python_module_argv("scout", "kb", *path, *argv)  # -P: the vault, its cwd, is never on sys.path
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=vault,
                 env=command_env(env, vault, run_id),
-                input=stdin.encode() if isinstance(stdin, str) else None,
-                stdin=None if isinstance(stdin, str) else subprocess.DEVNULL,
+                stdin=subprocess.PIPE if isinstance(stdin, str) else subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
-                timeout=timeout,
-                check=False,
+                start_new_session=True,  # its own process group: a timeout kills git children too
             )
-        except subprocess.TimeoutExpired:
-            return Result(1, stderr=f"kb {' '.join(path)}: no answer within {timeout:.0f} s\n".encode())
         except OSError as e:
             return Result(1, stderr=f"kb {' '.join(path)}: the broker couldn't run it ({e.strerror or e})\n".encode())
+        try:
+            proc.communicate(stdin.encode() if isinstance(stdin, str) else None, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            return Result(1, stderr=f"kb {' '.join(path)}: no answer within {timeout:.0f} s\n".encode())
         size = out.seek(0, os.SEEK_END) + err.seek(0, os.SEEK_END)
         if size > MAX_REPLY_BYTES:
             return Result(
@@ -207,7 +256,15 @@ def run_verb(
             )
         out.seek(0)
         err.seek(0)
-        return Result(proc.returncode, out.read(), err.read())
+        return Result(proc.returncode if proc.returncode >= 0 else 1, out.read(), err.read())  # a signal: 1
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        proc.kill()
+    proc.wait()
 
 
 def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None) -> int | None:

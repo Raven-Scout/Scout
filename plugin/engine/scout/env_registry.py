@@ -302,8 +302,9 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_KB_BROKER_RUN",
         (
-            "The run a `scoutctl kb` call is made for when the run's broker runs it outside the sandbox: the kb audit "
-            "line (`.scout-logs/kb-reads.jsonl`) records it as `run`."
+            "The run a `scoutctl kb` call is made for when the run's broker runs it outside the sandbox (`broker` when "
+            "the broker has no run id): the kb audit line (`.scout-logs/kb-reads.jsonl`) records it as `run`, and "
+            "`--repo`/`--kb-root` are refused."
         ),
         default="unset (a call the run made itself, or not a run's)",
         set_by=("engine",),

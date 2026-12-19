@@ -37,8 +37,13 @@ echo new > notes/new.md
 scripts/scoutctl kb git head || exit 10
 scripts/scoutctl kb git status -u notes/ || exit 11
 scripts/scoutctl kb git diff notes/seed.md | grep -q '^+changed$' || exit 12
-scripts/scoutctl kb git show notes/seed.md > notes/seed.md || exit 13
+scripts/scoutctl kb git show notes/seed.md > notes/seed.md.restore && mv notes/seed.md.restore notes/seed.md || exit 13
 test "$(cat notes/seed.md)" = seed || exit 14
+echo kept > notes/seed.md
+# a show that fails (no such file at HEAD) leaves the file as it was: only the .restore copy is written
+scripts/scoutctl kb git show notes/gone.md > notes/seed.md.restore 2>/dev/null && mv notes/seed.md.restore notes/seed.md
+test "$(cat notes/seed.md)" = kept || exit 16
+rm -f notes/seed.md.restore
 scripts/scoutctl kb delta --since 1w --json > .scout-cache-delta.json || exit 15
 echo ok
 """

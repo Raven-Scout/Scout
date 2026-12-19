@@ -2110,6 +2110,10 @@ def _kb_run(
     handed = kb_broker.hand_over(os.environ)
     if handed is not None:
         raise typer.Exit(handed)
+    if kb_broker.served(os.environ) and (repo is not None or kb_root is not None):
+        # a call a run's broker runs reads the broker's vault, however its arguments were spelled
+        print("kb: --repo and --kb-root are refused in a call a run's broker runs", file=sys.stderr)
+        raise typer.Exit(2)
 
     from scout.errors import KBError
     from scout.kb.read import Output, UsageError, audit, graph_vault
@@ -2166,6 +2170,10 @@ def _kb_run(
         print(line, file=sys.stderr if as_json else sys.stdout)
     if as_json:
         print(json.dumps(out.data, indent=2, default=str))
+    elif isinstance(out.raw, bytes):
+        sys.stdout.flush()
+        sys.stdout.buffer.write(out.raw)
+        sys.stdout.flush()
     elif out.raw is not None:
         sys.stdout.write(out.raw)
     else:
@@ -2649,8 +2657,8 @@ def kb_git_show(
     as_json: bool = _J,
     repo: Path | None = _REPO,
 ) -> None:
-    """A file's content at HEAD, exactly (`> <path>` restores it); its label goes to stderr. Exit 3 = not visible to
-    the reader; 2 = not in HEAD, not text, too large, or a delegate reader."""
+    """A file's content at HEAD, byte for byte (`> <path>.restore && mv <path>.restore <path>` restores it); its label
+    goes to stderr. Exit 3 = not visible to the reader; 2 = no file at HEAD, too large, or a delegate reader."""
     args = _kb_args("git-show", dict(locals()))
 
     def body(who: str, vault: Path) -> object:

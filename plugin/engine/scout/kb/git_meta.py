@@ -8,9 +8,14 @@ pathspec of the caller's reaches git as one, so the forms can't grow into a gene
 - :func:`cmd_status`: ``git status --porcelain`` of the named paths (or the vault), each entry labelled.
 - :func:`cmd_diff`: the working tree's diff against the index (``--cached``: the index's against HEAD) for named
   paths.
-- :func:`cmd_show`: a path's content at HEAD, byte for byte, so ``> <path>`` restores it.
+- :func:`cmd_show`: a path's content at HEAD, byte for byte, so ``> <path>.restore && mv <path>.restore <path>``
+  restores it.
 
-**Readers.** A path's label is the private one of its label now and at HEAD (as :mod:`scout.kb.delta` labels it).
+**Readers.** A path's label is the most private of its labels in the work tree, the index and HEAD (as
+:mod:`scout.kb.delta` labels it). Every path a call would print is judged, not only the paths it names: ``diff``
+lists the files it covers first (a folder's every file) and diffs exactly those, ``status`` lists an untracked folder
+only when every file below it may be listed. A scheduled reader never sees the agent text folder
+(:data:`~scout.kb.hook_paths.AGENT_TEXT_DIR`), which its sandbox doesn't let it read.
 ``owner`` and ``autonomous`` see every path (``autonomous`` not an agent's note the owner hasn't accepted, as
 :func:`~scout.kb.privacy.visible_to` rules); ``elsewhere`` the paths visible to it. A ``delegate:<id>`` sees in
 ``status`` only the paths its view holds and visible to it, and gets no ``diff`` or ``show``: its mirror holds no
@@ -19,24 +24,50 @@ before git is run. ``diff`` and ``show`` print a path's text only when ``kb read
 a path it can't see is a denial (exit 3) and nothing of the call's text is printed, so these forms are never a way
 around the read rules. The repository's own attributes hold (a ``-diff`` path diffs as binary): the forms never pass
 ``--text``, a text conversion or an external diff.
+
+**git.** Every call runs with no system or global git config, no inherited ``GIT_*`` variable, no hooks and no
+fsmonitor (:func:`_git`).
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from scout.kb.delta import _Labeller
-from scout.kb.git_io import BlobHeads, git_bytes
+from scout.kb.git_io import BlobHeads
+from scout.kb.hook_paths import AGENT_TEXT_DIR
 from scout.kb.privacy import Label, load_policy, normalize_rel, reads_any, visible_to
 from scout.kb.read import Output, UsageError, _mark
 
 MAX_DIFF_BYTES = 2 << 20  # a diff over this is refused, never cut: a cut diff applies wrongly
 MAX_SHOW_BYTES = 4 << 20  # a file over this at HEAD is refused, never cut: `> path` would truncate it
 MAX_PATHS = 200
+MAX_FOLDER_FILES = 5000  # an untracked folder with more files below it isn't listed (it can't be judged)
+_SAFE_C = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+_SAFE_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_ATTR_NOSYSTEM": "1",
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_OPTIONAL_LOCKS": "0",
+}
+
+
+def git_env(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` with no ``GIT_*`` variable of its own (one could turn the literal pathspecs into plain names, or pick
+    another repository) and :data:`_SAFE_ENV`: no system or global config, so no filter or attributes file of it."""
+    return {**{k: v for k, v in env.items() if not k.startswith("GIT_")}, **_SAFE_ENV}
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(["git", *_SAFE_C, *args], cwd=root, env=git_env(os.environ), capture_output=True, check=False)
 
 
 @dataclass(frozen=True)
@@ -50,28 +81,46 @@ class StatusEntry:
 
 def _repo(vault: Path) -> Path:
     root = vault.resolve()
-    proc = git_bytes(root, "rev-parse", "--is-inside-work-tree")
+    proc = _git(root, "rev-parse", "--is-inside-work-tree")
     if proc.returncode != 0 or proc.stdout.strip() != b"true":
         raise UsageError(f"not a git repository: {vault}")
     return root
 
 
 def _has_head(root: Path) -> bool:
-    return git_bytes(root, "rev-parse", "--verify", "-q", "HEAD").returncode == 0
+    return _git(root, "rev-parse", "--verify", "-q", "HEAD").returncode == 0
 
 
-def _rels(root: Path, paths: Sequence[str]) -> list[str]:
-    """Each path vault-relative (``UsageError`` for one outside the vault, or too many)."""
+def _lexical(vault: Path, root: Path, p: str) -> str | None:
+    """``p`` vault-relative by its spelling alone (no symlink followed), or None when it doesn't start in the vault."""
+    lex = os.path.normpath(p if os.path.isabs(p) else os.path.join(root, p))
+    for base in (str(root), os.path.normpath(os.path.abspath(vault))):
+        if lex == base:
+            return "."
+        if lex.startswith(base + os.sep):
+            return lex[len(base) + 1 :].replace(os.sep, "/")
+    return None
+
+
+def _rels(vault: Path, root: Path, paths: Sequence[str]) -> list[str]:
+    """Each path vault-relative, ``.`` for the vault (``UsageError`` for one outside the vault, one through a symlink,
+    which git wouldn't follow and the labels would, or too many)."""
     if len(paths) > MAX_PATHS:
         raise UsageError(f"at most {MAX_PATHS} paths")
     out: list[str] = []
     for p in paths:
         if not p or "\0" in p:
             raise UsageError("an empty path")
+        lexical = _lexical(vault, root, p)
+        if lexical == ".":
+            out.append(".")
+            continue
         try:
             rel = normalize_rel(root, p)
         except ValueError as e:
             raise UsageError(f"not a path in the vault: {p}") from e
+        if lexical != rel:
+            raise UsageError(f"not a path in the vault: {p} (it goes through a symlink, or isn't spelled as one)")
         out.append(rel)
     return out
 
@@ -81,22 +130,36 @@ def _spec(rel: str) -> str:
     return f":(literal){rel}" if rel not in ("", ".") else ":(literal)."
 
 
-class _Labels:
-    """Labels for one call: :class:`scout.kb.delta._Labeller` against HEAD (the private one of now and HEAD)."""
+def _agent_text(rel: str) -> bool:
+    parts = rel.casefold().split("/")
+    return tuple(parts[: len(AGENT_TEXT_DIR)]) == AGENT_TEXT_DIR
 
-    def __init__(self, root: Path, heads: BlobHeads) -> None:
+
+class _Labels:
+    """Labels for one call: :class:`scout.kb.delta._Labeller` against HEAD, plus the index's copy: the most private
+    of the work tree's, the index's and HEAD's. ``head`` is the commit HEAD named when the call began."""
+
+    def __init__(self, root: Path, heads: BlobHeads, reader: str) -> None:
         self.labeller = _Labeller(root, load_policy(root), heads)
-        self.head = "HEAD" if _has_head(root) else None
+        self.reader = reader
+        sha = _git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.decode("ascii", "replace").strip()
+        self.head = sha or None
 
     @property
     def policy(self) -> Any:
         return self.labeller.policy
 
     def label(self, rel: str) -> Label:
-        return self.labeller.label(rel, self.head)
+        now_head = self.labeller.label(rel, self.head)
+        index = self.labeller._at("", rel)  # the index's copy (``:./rel``); path defaults when it has none
+        known = [now_head, index]
+        label = next((c for c in known if c.visibility == "private"), now_head)
+        return replace(label, unaccepted=any(c.unaccepted for c in known))
 
-    def visible(self, rel: str, reader: str) -> bool:
-        return visible_to(self.label(rel), reader, self.policy)
+    def visible(self, rel: str) -> bool:
+        if self.reader != "owner" and _agent_text(rel):
+            return False  # the run's sandbox doesn't let it read the agent text folder; nor does this
+        return visible_to(self.label(rel), self.reader, self.policy)
 
 
 def _denial(reader: str, denied: Sequence[str]) -> Output:
@@ -109,8 +172,8 @@ def cmd_head(vault: Path, reader: str) -> Output:
     if not reads_any(reader):
         return Output(data={"head": None, "branch": None}, lines=[])
     root = _repo(vault)
-    sha = git_bytes(root, "rev-parse", "--verify", "-q", "HEAD").stdout.decode("ascii", "replace").strip() or None
-    branch = git_bytes(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.decode("utf-8", "replace").strip() or None
+    sha = _git(root, "rev-parse", "--verify", "-q", "HEAD").stdout.decode("ascii", "replace").strip() or None
+    branch = _git(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.decode("utf-8", "replace").strip() or None
     return Output(data={"head": sha, "branch": branch}, lines=[f"{sha or '(no commits)'} {branch or '(detached)'}"])
 
 
@@ -143,24 +206,28 @@ def cmd_status(
     if not reads_any(reader):
         return Output(data=[], lines=[])
     root = _repo(vault)
-    rels = _rels(root, paths)
+    rels = _rels(vault, root, paths)
     args = ["status", "--porcelain=v1", "-z", "--renames"]
     args.append("--untracked-files=all" if untracked_all else "--untracked-files=normal")
-    proc = git_bytes(root, *args, "--", *([_spec(r) for r in rels] or [_spec(".")]))
+    proc = _git(root, *args, "--", *([_spec(r) for r in rels] or [_spec(".")]))
     if proc.returncode != 0:
         raise UsageError(f"git status failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
     rows: list[dict[str, Any]] = []
     lines: list[str] = []
     labels: list[Any] = []
     with BlobHeads(root) as heads:
-        lab = _Labels(root, heads)
+        lab = _Labels(root, heads, reader)
         for e in parse_status(proc.stdout):
             named = [p for p in (e.orig, e.path) if p is not None]
-            if shown is not None and not all(p in shown for p in named):
+            folders = [_files_below(root, p) for p in named if p.endswith("/")]
+            if any(f is None for f in folders):
+                continue  # too many files below it to judge
+            judged = [p for p in named if not p.endswith("/")] + [f for fs in folders for f in fs or []]
+            if shown is not None and not all(p in shown for p in judged):
+                continue
+            if not all(lab.visible(p) for p in judged):
                 continue
             pl = {p: lab.label(p) for p in named}
-            if not all(visible_to(label, reader, lab.policy) for label in pl.values()):
-                continue
             rows.append(
                 {
                     "xy": e.xy,
@@ -175,14 +242,27 @@ def cmd_status(
     return Output(data=rows, lines=lines, labels=labels)
 
 
+def _files_below(root: Path, folder: str) -> list[str] | None:
+    """The files below an untracked ``folder`` (vault-relative, ending in ``/``), symlinks not followed; None when it
+    holds more than :data:`MAX_FOLDER_FILES` (the entry is then hidden)."""
+    out: list[str] = []
+    for top, dirs, files in os.walk(root / folder):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(top, d))]
+        rel_top = os.path.relpath(top, root).replace(os.sep, "/")
+        out += [f"{rel_top}/{f}" for f in files]
+        if len(out) > MAX_FOLDER_FILES:
+            return None
+    return out
+
+
 def _gate(root: Path, reader: str, rels: Sequence[str], heads: BlobHeads, what: str) -> tuple[Output | None, _Labels]:
     """The labels for ``rels``, or the denial to return instead: a delegate (no history), or a path not visible."""
     from scout.kb.reader import delegate_id
 
-    lab = _Labels(root, heads)
+    lab = _Labels(root, heads, reader)
     if delegate_id(reader) is not None:
         raise UsageError(f"kb git {what} isn't available to a delegate reader: its mirror holds no history")
-    denied = [r for r in rels if not lab.visible(r, reader)]
+    denied = [r for r in rels if not lab.visible(r)]
     return (_denial(reader, denied) if denied else None), lab
 
 
@@ -196,16 +276,25 @@ def cmd_diff(vault: Path, reader: str, paths: Sequence[str], *, cached: bool) ->
     if not reads_any(reader):
         return _denial(reader, list(paths))
     root = _repo(vault)
-    rels = _rels(root, paths)
+    rels = _rels(vault, root, paths)
+    which = ["--cached"] if cached else []
+    # The files the diff covers, a folder's every one and both ends of a move: each is judged, and the diff names
+    # exactly these, never the folder (a file added to it meanwhile isn't diffed unjudged).
+    listed = _git(root, "diff", "--no-renames", "--name-only", "-z", *which, "--", *(_spec(r) for r in rels))
+    if listed.returncode != 0:
+        raise UsageError(f"git diff failed: {listed.stderr.decode('utf-8', 'replace').strip()}")
+    files = sorted({f for f in listed.stdout.decode("utf-8", "replace").split("\0") if f})
+    if len(files) > MAX_PATHS:
+        raise UsageError(f"the diff covers {len(files)} files, over the {MAX_PATHS} this prints: name fewer")
     with BlobHeads(root) as heads:
-        denial, lab = _gate(root, reader, rels, heads, "diff")
+        denial, lab = _gate(root, reader, [*rels, *(f for f in files if f not in rels)], heads, "diff")
         if denial is not None:
             return denial
-        pl = {r: lab.label(r) for r in rels}
-    args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--relative"]
-    if cached:
-        args.append("--cached")
-    proc = git_bytes(root, *args, "--", *(_spec(r) for r in rels))
+        pl = {f: lab.label(f) for f in files}
+    if not files:
+        return Output(data={"paths": [], "labels": [], "diff": ""}, raw="", labels=[])
+    args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", *which]
+    proc = _git(root, *args, "--", *(_spec(f) for f in files))
     if proc.returncode != 0:
         raise UsageError(f"git diff failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
     if len(proc.stdout) > MAX_DIFF_BYTES:
@@ -214,7 +303,7 @@ def cmd_diff(vault: Path, reader: str, paths: Sequence[str], *, cached: bool) ->
         )
     text = proc.stdout.decode("utf-8", "replace")
     labels: list[Mapping[str, Any]] = [label.to_json() for label in pl.values()]
-    return Output(data={"paths": rels, "labels": labels, "diff": text}, raw=text, labels=labels)
+    return Output(data={"paths": files, "labels": labels, "diff": text}, raw=text, labels=labels)
 
 
 @dataclass(frozen=True)
@@ -226,12 +315,15 @@ class Shown:
 
 
 def cmd_show(vault: Path, reader: str, path: str) -> Shown:
-    """``path``'s content at HEAD, exactly, as text (``> path`` restores it). Exit 3 when ``reader`` may not see it;
-    a path HEAD doesn't have, a file that isn't UTF-8 text, or one over :data:`MAX_SHOW_BYTES` is refused (exit 2)."""
+    """``path``'s content at HEAD, byte for byte (``> path.restore && mv path.restore path`` restores it). Exit 3 when
+    ``reader`` may not see it; a path HEAD has no file at (a folder, a symlink, a submodule) or a file over
+    :data:`MAX_SHOW_BYTES` is refused (exit 2). ``--json`` gives the content as text, or None when it isn't UTF-8."""
     if not reads_any(reader):
         return Shown(_denial(reader, [path]), None)
     root = _repo(vault)
-    (rel,) = _rels(root, [path])
+    (rel,) = _rels(vault, root, [path])
+    if rel == ".":
+        raise UsageError("HEAD has no file at .")
     if not _has_head(root):
         raise UsageError("the vault has no commits yet")
     with BlobHeads(root) as heads:
@@ -239,19 +331,23 @@ def cmd_show(vault: Path, reader: str, path: str) -> Shown:
         if denial is not None:
             return Shown(denial, None)
         label = lab.label(rel)
-    spec = f"HEAD:./{rel}"
-    kind = git_bytes(root, "cat-file", "-t", "--end-of-options", spec)
-    if kind.returncode != 0 or kind.stdout.strip() != b"blob":
+        head = lab.head  # the commit the label was judged at, so the blob is the one judged
+    entry = _git(root, "ls-tree", "-z", "--full-tree", head or "HEAD", "--", _spec(rel)).stdout.split(b"\0")[0]
+    meta, _, name = entry.partition(b"\t")
+    fields = meta.split()
+    if name.decode("utf-8", "replace") != rel or len(fields) != 3 or fields[0] not in (b"100644", b"100755"):
         raise UsageError(f"HEAD has no file at {rel}")
-    size = git_bytes(root, "cat-file", "-s", "--end-of-options", spec)
+    oid = fields[2].decode("ascii")
+    size = _git(root, "cat-file", "-s", oid)
     if size.returncode != 0 or int(size.stdout.strip() or b"0") > MAX_SHOW_BYTES:
         raise UsageError(f"{rel} is over the {MAX_SHOW_BYTES} bytes this prints")
-    blob = git_bytes(root, "cat-file", "blob", "--end-of-options", spec)
+    blob = _git(root, "cat-file", "blob", oid)
     if blob.returncode != 0:
         raise UsageError(f"can't read {rel} at HEAD")
     try:
-        text = blob.stdout.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise UsageError(f"{rel} isn't UTF-8 text at HEAD") from e
+        text: str | None = blob.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
     j = label.to_json()
-    return Shown(Output(data={"path": rel, "label": j, "content": text}, raw=text, labels=[j]), label)
+    data = {"path": rel, "label": j, "content": text, "bytes": len(blob.stdout)}
+    return Shown(Output(data=data, raw=blob.stdout, labels=[j]), label)
