@@ -6806,6 +6806,18 @@ def _register_bootstrap() -> None:
     # accepted, hidden, so a script that passes it keeps working.
     _SKIP_CLAUDE_HELP = "Deprecated and ignored: bootstrap never starts Claude."
 
+    # One help string per option repeated across the bootstrap commands, so
+    # the four --help texts cannot drift apart (#1129). The connector-input
+    # wording matches setup_wizard._INPUTS, which asks for the same values.
+    _INSTANCE_NAME_HELP = "Name for this Scout instance (recorded in scout-config.yaml)."
+    _USER_NAME_HELP = "Your name (recorded in scout-config.yaml)."
+    _USER_EMAIL_HELP = "Your email address (recorded in scout-config.yaml)."
+    _PLATFORM_HELP = "Platform to install for: macos | linux."
+    _NO_JOBS_HELP = "Skip installing the scheduled jobs (launchd/cron)."
+    _USER_SLACK_ID_HELP = "Your Slack member ID (Slack → your profile → ⋮ → Copy member ID)."
+    _GITHUB_USERNAME_HELP = "Your GitHub username."
+    _GITHUB_REPOS_HELP = "GitHub repos to watch (owner/repo, comma-separated)."
+
     def _warn_skip_claude(skip_claude: bool) -> None:
         if skip_claude:
             typer.echo("note: --skip-claude is deprecated and does nothing (bootstrap never starts Claude)", err=True)
@@ -6903,14 +6915,14 @@ def _register_bootstrap() -> None:
 
     @bootstrap_app.command("install")
     def cli_bootstrap_install(
-        instance_name: str = typer.Option("Scout", "--instance-name"),
-        user_name: str = typer.Option(..., "--user-name"),
-        user_email: str = typer.Option(..., "--user-email"),
+        instance_name: str = typer.Option("Scout", "--instance-name", help=_INSTANCE_NAME_HELP),
+        user_name: str = typer.Option(..., "--user-name", help=_USER_NAME_HELP),
+        user_email: str = typer.Option(..., "--user-email", help=_USER_EMAIL_HELP),
         timezone: str = typer.Option(
             "", "--timezone", help="IANA zone override. Default: follow the computer's own timezone."
         ),
-        platform: str = typer.Option("macos", "--platform"),
-        skip_jobs: bool = typer.Option(False, "--no-jobs"),
+        platform: str = typer.Option("macos", "--platform", help=_PLATFORM_HELP),
+        skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
         # Per-connector inputs collected by /scout-setup. Mirroring the
@@ -6919,9 +6931,9 @@ def _register_bootstrap() -> None:
         # claude_bin / Slack ID / etc. instead of falling back to the
         # template defaults (which is what triggered the "regen ships
         # placeholders" bug).
-        user_slack_id: str = typer.Option("", "--user-slack-id"),
-        github_username: str = typer.Option("", "--github-username"),
-        github_repos: str = typer.Option("", "--github-repos"),
+        user_slack_id: str = typer.Option("", "--user-slack-id", help=_USER_SLACK_ID_HELP),
+        github_username: str = typer.Option("", "--github-username", help=_GITHUB_USERNAME_HELP),
+        github_repos: str = typer.Option("", "--github-repos", help=_GITHUB_REPOS_HELP),
         claude_bin: str = typer.Option(
             "", "--claude-bin", help="Path to the claude CLI. Default: auto-detect (PATH, ~/.local/bin, Homebrew)."
         ),
@@ -6975,7 +6987,7 @@ def _register_bootstrap() -> None:
 
     @bootstrap_app.command("upgrade")
     def cli_bootstrap_upgrade(
-        skip_jobs: bool = typer.Option(False, "--no-jobs"),
+        skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         managed_by: str = typer.Option("preserve", "--managed-by", help=_MANAGED_BY_HELP),
         json_out: bool = typer.Option(False, "--json", help="Emit the BootstrapResult JSON (consumed by Scout.app)."),
@@ -7244,12 +7256,12 @@ def _register_bootstrap() -> None:
 
     @bootstrap_app.command("migrate-legacy")
     def cli_bootstrap_migrate_legacy(
-        user_name: str = typer.Option(..., "--user-name"),
-        user_email: str = typer.Option(..., "--user-email"),
-        instance_name: str = typer.Option("Scout", "--instance-name"),
-        user_slack_id: str = typer.Option("", "--user-slack-id"),
-        github_username: str = typer.Option("", "--github-username"),
-        github_repos: str = typer.Option("", "--github-repos"),
+        user_name: str = typer.Option(..., "--user-name", help=_USER_NAME_HELP),
+        user_email: str = typer.Option(..., "--user-email", help=_USER_EMAIL_HELP),
+        instance_name: str = typer.Option("Scout", "--instance-name", help=_INSTANCE_NAME_HELP),
+        user_slack_id: str = typer.Option("", "--user-slack-id", help=_USER_SLACK_ID_HELP),
+        github_username: str = typer.Option("", "--github-username", help=_GITHUB_USERNAME_HELP),
+        github_repos: str = typer.Option("", "--github-repos", help=_GITHUB_REPOS_HELP),
         claude_bin: str = typer.Option(
             "", "--claude-bin", help="Path to the claude CLI. Default: auto-detect (PATH, ~/.local/bin, Homebrew)."
         ),
@@ -7257,7 +7269,7 @@ def _register_bootstrap() -> None:
             "", "--timezone", help="IANA zone override. Default: follow the computer's own timezone."
         ),
         max_budget: str = typer.Option("5.00", "--max-budget", help=_MAX_BUDGET_HELP),
-        platform: str = typer.Option("macos", "--platform"),
+        platform: str = typer.Option("macos", "--platform", help=_PLATFORM_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
         skip_jobs: bool = typer.Option(
             True,
@@ -7335,18 +7347,18 @@ def _register_bootstrap() -> None:
         ctx: typer.Context,
         user_name: str = typer.Option("", "--user-name", help="Required for install / migrate-legacy."),
         user_email: str = typer.Option("", "--user-email", help="Required for install / migrate-legacy."),
-        instance_name: str = typer.Option("Scout", "--instance-name"),
+        instance_name: str = typer.Option("Scout", "--instance-name", help=_INSTANCE_NAME_HELP),
         timezone: str = typer.Option(
             "", "--timezone", help="IANA zone override. Default: follow the computer's own timezone."
         ),
         platform_: str = typer.Option("auto", "--platform", help="macos | linux | auto (from uname)"),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
-        user_slack_id: str = typer.Option("", "--user-slack-id"),
-        github_username: str = typer.Option("", "--github-username"),
-        github_repos: str = typer.Option("", "--github-repos"),
+        user_slack_id: str = typer.Option("", "--user-slack-id", help=_USER_SLACK_ID_HELP),
+        github_username: str = typer.Option("", "--github-username", help=_GITHUB_USERNAME_HELP),
+        github_repos: str = typer.Option("", "--github-repos", help=_GITHUB_REPOS_HELP),
         claude_bin: str = typer.Option("auto", "--claude-bin", help="Absolute path, or auto (`command -v claude`)"),
         max_budget: str = typer.Option("5.00", "--max-budget", help=_MAX_BUDGET_HELP),
-        skip_jobs: bool = typer.Option(False, "--no-jobs"),
+        skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         managed_by: str = typer.Option("preserve", "--managed-by", help=_MANAGED_BY_HELP),
         interactive: bool | None = typer.Option(
@@ -7946,7 +7958,7 @@ def self_update_run_cmd(
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Say what would happen; fetch nothing, record nothing."),
     force: bool = typer.Option(False, "--force", help="Skip the scheduled gate and retry a target that kept failing."),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the attempt's outcome as JSON."),
     detach: bool = typer.Option(
         False,
         "--detach",
@@ -8002,7 +8014,9 @@ def self_update_run_cmd(
 
 
 @self_update_app.command("check")
-def self_update_check(json_out: bool = typer.Option(False, "--json")) -> None:
+def self_update_check(
+    json_out: bool = typer.Option(False, "--json", help="Print the installed-vs-available status as JSON."),
+) -> None:
     """Report installed-vs-available plugin version (read-only)."""
     import dataclasses as _dc
     import json as _json
