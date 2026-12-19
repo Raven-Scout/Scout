@@ -138,6 +138,28 @@ def _hidden(vault: Path) -> RepoSyncError | None:
     return RepoSyncError("attributes_undone", "refused: git would print agents' notes to a scheduled run")
 
 
+class _StallBounded:
+    """``host``, with its git told to give up on a fetch that stalls (:data:`~scout.delegate_mirror.LOW_SPEED`): the
+    pull runs detached from the tick, and a fetch that never ends would otherwise keep its process forever."""
+
+    def __init__(self, host: Host) -> None:
+        self._host = host
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._host, name)
+
+    def git_env(self) -> dict[str, str]:
+        from scout.delegate_mirror import LOW_SPEED
+
+        env = dict(self._host.git_env())
+        n = int(env.get("GIT_CONFIG_COUNT", "0"))
+        for i, (key, value) in enumerate((("http.lowSpeedLimit", LOW_SPEED[0]), ("http.lowSpeedTime", LOW_SPEED[1]))):
+            env[f"GIT_CONFIG_KEY_{n + i}"] = key
+            env[f"GIT_CONFIG_VALUE_{n + i}"] = value
+        env["GIT_CONFIG_COUNT"] = str(n + 2)
+        return env
+
+
 def pull(
     vault: Path, host: Host, *, env: Mapping[str, str] | None = None, lease: dis.Lease | None = None
 ) -> PullResult:
@@ -169,7 +191,7 @@ def pull(
         result.stopped = "folder_not_synced"
         return result
 
-    remote = rs.fetch_remote(vault, host, status.clone_url)
+    remote = rs.fetch_remote(vault, _StallBounded(host), status.clone_url)
     if rs._rev(vault, state.last_mirror) is None or not rs._is_ancestor(vault, state.last_mirror, remote):
         result.stopped = "mirror_diverged"
         return result

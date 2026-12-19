@@ -75,6 +75,23 @@ def test_a_research_commit_comes_home_and_nothing_goes_up(pulling: SimpleNamespa
     assert git(pulling.vault, "log", "-1", "--format=%s").strip() == SUBJECT
 
 
+def test_a_fetch_that_stalls_gives_up(pulling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, str]] = []
+    fetch = rs.fetch_remote
+
+    def watching(vault: Path, host: Any, clone_url: str) -> str:
+        seen.append(host.git_env())
+        return fetch(vault, host, clone_url)
+
+    monkeypatch.setattr(rs, "fetch_remote", watching)
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    assert len(pull(pulling.vault, pulling.host).pulled) == 1
+    env = seen[0]
+    config = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert config["http.lowSpeedLimit"] == "1000" and config["http.lowSpeedTime"] == "60"
+    assert all(env[k] == v for k, v in pulling.host.git_env().items() if k != "GIT_CONFIG_COUNT")
+
+
 @pytest.mark.parametrize(
     ("edits", "subject"),
     [
