@@ -8138,6 +8138,39 @@ def setup_cmd(
     raise typer.Exit(code=run_setup(opts, prompter, default_deps(claude_bin)))
 
 
+@app.command("try")
+def try_cmd(
+    vault: Path | None = typer.Option(
+        None, "--vault", help="Folder to write the seed Scout folder to. Default: the same one `setup` uses."
+    ),
+    days: int = typer.Option(14, "--days", min=1, max=90, help="Session and repo window, in days."),
+    local_only: bool = typer.Option(False, "--local-only", help="Rank locally; never call Claude."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print exactly what Claude would receive, then stop: no model call, nothing written."
+    ),
+    no_write: bool = typer.Option(False, "--no-write", help="Print the result; write no folder."),
+    as_json: bool = typer.Option(False, "--json", help="Print one JSON result document and nothing else."),
+) -> None:
+    """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    from scout import paths as _paths
+    from scout.first_run import claude as _claude
+    from scout.first_run.run import TryOptions, run_try
+
+    home = Path.home()
+    opts = TryOptions(
+        vault=(vault.expanduser() if vault is not None else _paths.default_vault(home)),
+        home=home,
+        claude_home=home / ".claude",
+        days=days,
+        local_only=local_only,
+        dry_run=dry_run,
+        no_write=no_write,
+        as_json=as_json,
+        ask=_claude.ask,
+    )
+    raise typer.Exit(code=run_try(opts, sys.stdout))
+
+
 def _register_repo() -> None:
     repo_app = typer.Typer(
         help="Sync this vault with your Agnes Personal Knowledge Repository; local-only paths stay on this computer."

@@ -1,0 +1,240 @@
+"""``scoutctl try``: the command end to end, on a fake home. No real home, no real ``claude``."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from scout import cli
+from scout.first_run import claude as claude_mod
+from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
+from scout.first_run.model import Item
+from scout.first_run.run import DRY_RUN_MARKER
+
+runner = CliRunner()
+
+CWD = "/Users/alex/code/example-repo"
+INSTALLER = "curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash"
+PKG = Path(__file__).resolve().parents[2] / "scout" / "first_run"
+BANNED = ("scout.scripts.bootstrap", "scout.scripts.phase_assembly", "scout.engine_checkout")
+
+
+def _git(repo: Path, *args: str) -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Alex",
+        "GIT_AUTHOR_EMAIL": "alex@example.com",
+        "GIT_COMMITTER_NAME": "Alex",
+        "GIT_COMMITTER_EMAIL": "alex@example.com",
+    }
+    subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True)
+
+
+def _fake_home(home: Path) -> None:
+    """One transcript, one repo with a fresh TODO, one note."""
+    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    proj = home / ".claude" / "projects" / "-Users-alex-code-example-repo"
+    proj.mkdir(parents=True)
+    rows = [
+        {
+            "type": "user",
+            "cwd": CWD,
+            "timestamp": stamp,
+            "message": {"role": "user", "content": "finish the uvx install path"},
+        },
+        {
+            "type": "assistant",
+            "cwd": CWD,
+            "timestamp": stamp,
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "Want me to start with the docs?"}]},
+        },
+    ]
+    (proj / "11111111-1111-1111-1111-111111111111.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    repo = home / "code" / "app"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "alex@example.com")
+    (repo / "cli.py").write_text("# TODO: drop the legacy flag\n")
+    _git(repo, "add", "cli.py")
+    _git(repo, "commit", "-q", "-m", "change")
+    notes = home / "notes"
+    notes.mkdir()
+    (notes / "today.md").write_text("# Today\n- [ ] book the dentist\n")
+
+
+def _briefing(items: list[Item]) -> Briefing:
+    return Briefing(
+        focus=[Entry("Finish the install path", "It is half done.", (items[0].id,))],
+        todo=[],
+        watching=[],
+        summaries={},
+        by="claude",
+    )
+
+
+@pytest.fixture
+def fake_ask(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+
+    def _ask(items: list[Item], now: datetime, **_: object) -> Briefing:
+        calls.append(len(items))
+        return _briefing(items)
+
+    monkeypatch.setattr(claude_mod, "ask", _ask)
+    return calls
+
+
+def _invoke(*args: str, vault: Path | None = None) -> Any:
+    target = vault or Path.home() / "Scout"
+    return runner.invoke(cli.app, ["try", "--vault", str(target), *args])
+
+
+def test_try_end_to_end_writes_vault(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    result = _invoke()
+    assert result.exit_code == 0, result.output
+    vault = Path.home() / "Scout"
+    assert list((vault / "action-items").glob("action-items-*.md"))
+    assert list((vault / "knowledge-base" / "projects").glob("*/*.md"))
+    out = result.stdout
+    assert "Claude Code sessions" in out and "Git repos" in out and "Notes" in out
+    assert "scoutctl setup" in out and INSTALLER in out
+    assert fake_ask == [fake_ask[0]] and fake_ask[0] > 0
+
+
+def test_try_local_only_never_calls_claude(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    result = _invoke("--local-only")
+    assert result.exit_code == 0, result.output
+    assert fake_ask == []
+    assert (Path.home() / "Scout" / ".scout-try.json").exists()
+
+
+def test_try_claude_unavailable_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(items: list[Item], now: datetime, **_: object) -> Briefing:
+        raise ClaudeUnavailable("the claude CLI isn't installed")
+
+    monkeypatch.setattr(claude_mod, "ask", _boom)
+    _fake_home(Path.home())
+    result = _invoke()
+    assert result.exit_code == 0, result.output
+    assert "Claude step skipped: the claude CLI isn't installed. Writing the local briefing." in result.stdout
+    assert list((Path.home() / "Scout" / "action-items").glob("action-items-*.md"))
+
+
+def test_try_dry_run_prints_payload_writes_nothing(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    result = _invoke("--dry-run")
+    assert result.exit_code == 0, result.output
+    assert DRY_RUN_MARKER in result.stdout
+    payload = json.loads(result.stdout.split(DRY_RUN_MARKER, 1)[1])
+    assert payload and {"id", "project", "kind", "text", "age"} <= set(payload[0])
+    assert fake_ask == []
+    assert not (Path.home() / "Scout").exists()
+
+
+def test_try_no_write_prints_only(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    result = _invoke("--no-write")
+    assert result.exit_code == 0, result.output
+    assert not (Path.home() / "Scout").exists()
+
+
+def test_try_json_is_one_document(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    result = _invoke("--json")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["schema_version"] == 1
+    assert doc["briefing_by"] == "claude"
+    assert doc["claude_skipped"] is None
+    assert {s["name"] for s in doc["sources"]} == {"sessions", "git", "notes"}
+    assert doc["top"] and doc["written"]
+
+
+def test_try_on_installed_vault_is_preview(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    vault = Path.home() / "Scout"
+    vault.mkdir()
+    cfg = vault / "scout-config.yaml"
+    cfg.write_text("user:\n  name: Alex\n")
+    result = _invoke()
+    assert result.exit_code == 0, result.output
+    assert "preview" in result.stdout
+    assert cfg.read_text() == "user:\n  name: Alex\n"
+    assert sorted(p.name for p in vault.iterdir()) == ["scout-config.yaml"]
+
+
+def test_try_on_foreign_folder_asks_for_an_empty_one(fake_ask: list[int]) -> None:
+    _fake_home(Path.home())
+    vault = Path.home() / "Docs"
+    vault.mkdir()
+    (vault / "thesis.md").write_text("mine")
+    result = _invoke(vault=vault)
+    assert result.exit_code == 0, result.output
+    assert "--vault" in result.stdout and "empty" in result.stdout
+    assert sorted(p.name for p in vault.iterdir()) == ["thesis.md"]
+
+
+def test_try_with_nothing_found(fake_ask: list[int]) -> None:
+    result = _invoke()
+    assert result.exit_code == 0, result.output
+    assert fake_ask == []
+    assert "~/.claude/projects" in result.stdout and "~/code" in result.stdout and "~/notes" in result.stdout
+    daily = list((Path.home() / "Scout" / "action-items").glob("action-items-*.md"))
+    assert len(daily) == 1
+    assert "Run notes & connector availability" in daily[0].read_text()
+
+
+def test_try_rejects_bad_days() -> None:
+    assert _invoke("--days", "0").exit_code == 2
+    assert _invoke("--days", "91").exit_code == 2
+
+
+def _modules() -> list[Path]:
+    return sorted(PKG.rglob("*.py"))
+
+
+def test_first_run_never_touches_plugin_root() -> None:
+    """(a) static: no banned import, no plugin-root name or string anywhere in scout/first_run."""
+    assert _modules()
+    for path in _modules():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                names = [base] + [f"{base}.{a.name}" for a in node.names]
+            else:
+                names = []
+            for name in names:
+                assert not name.startswith(BANNED), f"{path.name} imports {name}"
+            if isinstance(node, ast.Name):
+                assert node.id != "plugin_root", f"{path.name} uses plugin_root"
+            if isinstance(node, ast.Attribute):
+                assert node.attr != "plugin_root", f"{path.name} uses .plugin_root"
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert "CLAUDE_PLUGIN_ROOT" not in node.value and "plugin_root" not in node.value, path.name
+
+
+def test_first_run_imports_never_load_plugin_root_modules() -> None:
+    """(b) dynamic: a fresh interpreter importing the command's modules loads none of the banned ones."""
+    code = (
+        "import sys, json;"
+        "import scout.first_run.run, scout.first_run.claude, scout.first_run.write;"
+        "print(json.dumps(sorted(sys.modules)))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    loaded = json.loads(out.strip().splitlines()[-1])
+    hit = [m for m in loaded if m.startswith(BANNED)]
+    assert hit == []
