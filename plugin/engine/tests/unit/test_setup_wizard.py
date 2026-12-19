@@ -327,6 +327,18 @@ def test_invoke_scoutctl_returns_the_exit_code():
     assert sw.invoke_scoutctl(["no-such-command"]) == 2
 
 
+def test_connectors_help_does_not_contain_stale_version_notes():
+    from typer.testing import CliRunner
+    from scout.cli import app
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["connectors", "--help"])
+    assert result.exit_code == 0
+    assert "read-only" not in result.output
+    assert "v0.4" not in result.output
+    assert "The connector roster" in result.output
+
+
 def test_cli_setup_yes_wires_flags_into_options_and_runs(monkeypatch, tmp_path):
     """The rest of `setup_cmd`'s body (the --vault override, building SetupOptions,
     and the final exit-code-from-run_setup path) isn't reached by the
