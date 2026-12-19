@@ -15,6 +15,7 @@ from typing import Any
 from scout import doctor_items, health_groups
 from scout.plural import noun
 from scout.scripts.bootstrap import (
+    TRY_MARKER,
     BootstrapConfig,
     InstallResult,
     MigrateLegacyResult,
@@ -32,6 +33,9 @@ from scout.scripts.bootstrap_lock import LockBusyError
 from scout.scripts.install_cron import CrontabApplyError
 
 RESULT_SCHEMA_VERSION = 1
+
+# The plan reason for a folder `scoutctl try` seeded; `scoutctl setup` keys its "finishing it" line on it.
+TRY_FOLDER_REASON = "finishing the folder scoutctl try started"
 
 # Finder leaves these behind just from opening/viewing a folder — they don't
 # count as user content when deciding whether a vault directory is "empty".
@@ -78,6 +82,8 @@ def detect(vault: Path) -> Plan:
         )
     if install_incomplete(vault):
         return Plan(AutoAction.INSTALL, "resuming an interrupted install")
+    if (vault / TRY_MARKER).exists() and not _vault_exists(vault):
+        return Plan(AutoAction.INSTALL, TRY_FOLDER_REASON)
     if _is_legacy_vault(vault):
         return Plan(AutoAction.MIGRATE_LEGACY, ".scout-state/ present without scout-config.yaml (pre-Plan-8 vault)")
     if _vault_exists(vault):

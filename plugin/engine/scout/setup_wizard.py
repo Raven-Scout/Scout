@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Protocol, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from scout.scripts.bootstrap_auto import AutoAction, Plan
+from scout.scripts.bootstrap_auto import TRY_FOLDER_REASON, AutoAction, Plan
 from scout.scripts.budget_check import DEFAULT_DAILY_BUDGET_USD
 from scout.scripts.connector_detect import Detection, DetectStatus
 from scout.scripts.engine_pointer import EnginePointer
@@ -683,6 +683,8 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
             upgrade_argv.append("--no-jobs")
         return deps.invoke([*upgrade_argv, *_auto_update_flag(opts.auto_update)])
     install_managed_by = opts.managed_by or "claude-code"
+    if plan.reason == TRY_FOLDER_REASON:
+        p.say(f"Found the Scout folder `scoutctl try` started in {opts.vault}; finishing it.")
     try:
         answers = _gather(opts, p, deps, install_managed_by)
     except NoTerminal:
