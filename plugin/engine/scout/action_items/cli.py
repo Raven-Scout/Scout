@@ -36,6 +36,7 @@ def cli_mark_done(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Mark a task done (or reopen it with --undo)."""
     from scout.action_items.mark_done import mark_done
 
     if (subject is None) == (by_id is None):
@@ -76,6 +77,7 @@ def cli_snooze(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Snooze a task until a date."""
     from scout.action_items.snooze import snooze
 
     if (subject is None) == (by_id is None):
@@ -122,6 +124,7 @@ def cli_add_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Add a comment beneath a task."""
     from scout.action_items.add_comment import add_comment
 
     if (subject is None) == (by_id is None):
@@ -154,6 +157,7 @@ def cli_delete_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Delete a comment from a task."""
     from scout.action_items.delete_comment import delete_comment
 
     if (subject is None) == (by_id is None):
@@ -193,6 +197,7 @@ def cli_edit_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Replace the text of a comment on a task."""
     from scout.action_items.edit_comment import edit_comment
 
     if (subject is None) == (by_id is None):
@@ -225,6 +230,7 @@ def cli_edit_comment(
 def cli_render(
     path: Path | None = typer.Argument(None),
 ) -> None:
+    """Render a daily action-items file as the HTML dashboard."""
     from scout import paths
     from scout.action_items.render import render
 
@@ -371,6 +377,7 @@ def cli_list(
     json_out: bool = typer.Option(False, "--json"),
     with_plan: bool = typer.Option(False, "--with-plan", help="With --json: add each item's estimate/block/actual."),
 ) -> None:
+    """List the tasks in a daily file, as text or JSON."""
     from scout import paths
     from scout.action_items.list import PRIORITY_ALIASES, format_items, list_items
 
