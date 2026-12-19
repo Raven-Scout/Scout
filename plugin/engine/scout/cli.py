@@ -8120,26 +8120,28 @@ def tui() -> None:
 @app.command("setup")
 def setup_cmd(
     vault: Path | None = typer.Option(None, "--vault", help="Vault folder. Default: $SCOUT_DATA_DIR or ~/Scout."),
-    instance_name: str = typer.Option("", "--instance-name"),
+    instance_name: str = typer.Option("", "--instance-name", help="Name of the Scout instance."),
     name: str = typer.Option("", "--name", help="Your name (commits, the KB)."),
     email: str = typer.Option("", "--email", help="Your email (git config)."),
     timezone: str = typer.Option("", "--timezone", help="IANA zone to pin. Default: follow the computer."),
     connectors: str | None = typer.Option(None, "--connectors", help="Comma-separated. Default: detect."),
-    slack_id: str = typer.Option("", "--slack-id"),
-    github_username: str = typer.Option("", "--github-username"),
-    github_repos: str = typer.Option("", "--github-repos"),
+    slack_id: str = typer.Option("", "--slack-id", help="Your Slack member ID."),
+    github_username: str = typer.Option("", "--github-username", help="Your GitHub username."),
+    github_repos: str = typer.Option("", "--github-repos", help="GitHub repositories to watch"),
     max_budget: str = typer.Option("", "--max-budget", help="USD per session. Default 5.00."),
     daily_budget: str = typer.Option(
         "", "--daily-budget", help="USD per day: the budget the budget check gates on. Default: $50."
     ),
-    first_run: bool | None = typer.Option(None, "--first-run/--no-first-run"),
+    first_run: bool | None = typer.Option(
+        None, "--first-run/--no-first-run", help="Run the first briefing immediately after setup."
+    ),
     managed_by: str = typer.Option(
         "",
         "--managed-by",
         help="install.sh passes install.sh. Recorded on a fresh install or a vault with no recorded manager; "
         "an existing vault keeps its own (change it with `scoutctl bootstrap upgrade --managed-by`).",
     ),
-    claude_bin: str = typer.Option("", "--claude-bin"),
+    claude_bin: str = typer.Option("", "--claude-bin", help="Path to the Claude CLI executable."),
     yes: bool = typer.Option(False, "--yes", help="Ask nothing; take the flags and defaults."),
     auto_update: bool | None = typer.Option(
         None,
