@@ -14,12 +14,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from scout.first_run.model import Item, MineContext, SourceReport
 from scout.first_run.redact import clip, redact
 from scout.sessions.cli_home import encode_dirname, project_path_from_dirname, transcript_paths
-from scout.sessions.transcript import read_transcript_head
 
 _HEAD_PROMPTS = 20
 _HEAD_BYTES = 512 * 1024
@@ -36,6 +35,7 @@ class _Session:
     at: datetime
     cwd: Path
     project: str
+    prompt: str | None
 
 
 _UUID_FILE = re.compile(r"[0-9A-Fa-f-]{8,40}\.jsonl")
@@ -58,7 +58,7 @@ def _display_path(path: Path, ctx: MineContext) -> str:
     for part in parts:
         if _UUID_FILE.fullmatch(part):
             shown.append(part)
-        elif part.startswith(enc_home):
+        elif part == enc_home or part.startswith(enc_home + "-"):
             shown.append("-~" + part[len(enc_home) :])
         elif part == path.parent.name:
             shown.append(part if re.fullmatch(r"[A-Za-z0-9-]+", part) else redact(part, home=ctx.home))
@@ -80,18 +80,17 @@ def _content(obj: dict[str, Any]) -> Any:
     return msg.get("content") if isinstance(msg, dict) else obj.get("content")
 
 
-def _text_of(content: Any) -> str:
-    """The text of a string or the text blocks of a block list; tool results and junk are ignored."""
+def _texts_of(content: Any) -> list[str]:
+    """The text of a string, or of each text block of a block list; tool results and junk are ignored."""
     if isinstance(content, str):
-        return content
+        return [content]
     if isinstance(content, list):
-        parts = [
+        return [
             b["text"]
             for b in content
             if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
         ]
-        return "\n".join(parts)
-    return ""
+    return []
 
 
 def _is_real_prompt(text: str) -> bool:
@@ -99,25 +98,45 @@ def _is_real_prompt(text: str) -> bool:
     return len(text) >= _MIN_PROMPT_CHARS and not text.startswith(("/", "<"))
 
 
-def _first_prompt(path: Path) -> str | None:
-    """The first real user prompt among the first 20 user prompts of the head, else None."""
+def _skip_rest_of_line(f: BinaryIO, read: int) -> int:
+    """Consume the remainder of an over-long line in chunks, stopping at the byte budget. Returns bytes read."""
+    while read < _HEAD_BYTES:
+        chunk = f.readline(_LINE_CAP)
+        read += len(chunk)
+        if not chunk or chunk.endswith(b"\n"):
+            break
+    return read
+
+
+def _scan_head(path: Path) -> tuple[str | None, str | None]:
+    """(recorded cwd, first real user prompt) from a bounded head read: <= 512 KB, <= 20 user prompts."""
+    cwd: str | None = None
+    prompt: str | None = None
     seen = read = 0
     with path.open("rb") as f:
-        while seen < _HEAD_PROMPTS and read < _HEAD_BYTES:
+        while seen < _HEAD_PROMPTS and read < _HEAD_BYTES and (cwd is None or prompt is None):
             raw = f.readline(_LINE_CAP)
             if not raw:
                 break
             read += len(raw)
+            if not raw.endswith(b"\n") and len(raw) >= _LINE_CAP:
+                read = _skip_rest_of_line(f, read)
+                continue  # an over-long row is never parsed
             obj = _row(raw)
-            if obj is None or obj.get("type") not in ("user", "human") or obj.get("isMeta") is True:
+            if obj is None:
                 continue
-            text = _text_of(_content(obj))
-            if not text.strip():
+            if cwd is None and isinstance(obj.get("cwd"), str) and obj["cwd"]:
+                cwd = obj["cwd"]
+            if prompt is not None or obj.get("type") not in ("user", "human"):
+                continue
+            if obj.get("isMeta") is True or obj.get("isSidechain") is True:
+                continue
+            texts = [t for t in _texts_of(_content(obj)) if t.strip()]
+            if not texts:
                 continue
             seen += 1
-            if _is_real_prompt(text):
-                return text.strip()
-    return None
+            prompt = next((t.strip() for t in texts if _is_real_prompt(t)), None)
+    return cwd, prompt
 
 
 def _ends_on_question(path: Path, size: int) -> bool:
@@ -146,20 +165,44 @@ def _ends_on_question(path: Path, size: int) -> bool:
 
 
 def _excluded(cwd: Path, vault: Path) -> bool:
+    """True for the Scout vault, anything under it, and anything under a directory with scout-config.yaml."""
     try:
-        if cwd == vault or cwd.resolve() == vault.resolve():
-            return True
-        return (cwd / "scout-config.yaml").exists()
+        resolved = cwd.resolve()
+        vaults = {vault, vault.resolve()}
+        for d in (cwd, resolved, *resolved.parents):
+            if d in vaults or (d / "scout-config.yaml").exists():
+                return True
     except OSError:
         return False
+    return False
+
+
+def _repo_name(cwd: Path) -> str:
+    """The repository a directory belongs to: a worktree reports its main repo, no git means the dir name."""
+    try:
+        for d in (cwd, *cwd.parents):
+            dot_git = d / ".git"
+            if dot_git.is_dir():
+                return d.name
+            if dot_git.is_file():
+                with dot_git.open("rb") as f:
+                    first = f.readline(2048).decode("utf-8", "replace").strip()
+                if first.startswith("gitdir:"):
+                    for anc in Path(first.removeprefix("gitdir:").strip()).parents:
+                        if anc.name == ".git":
+                            return anc.parent.name or d.name
+                return d.name
+    except OSError:
+        pass
+    return cwd.name or "(unknown)"
 
 
 def _sessions(ctx: MineContext) -> Iterator[_Session]:
-    """In-window, non-subagent, non-Scout-vault transcripts, newest first. Stops at the deadline."""
+    """In-window, non-sidechain, non-Scout-vault transcripts, newest first. Stops at the deadline."""
     horizon = ctx.now.timestamp() - ctx.days * 86400
     found: list[tuple[float, Path]] = []
     for path in transcript_paths(ctx.claude_home).values():
-        if "subagents" in path.parts:
+        if path.name.startswith("agent-") or "subagents" in path.parts:
             continue
         try:
             mtime = path.stat().st_mtime
@@ -171,11 +214,16 @@ def _sessions(ctx: MineContext) -> Iterator[_Session]:
     for mtime, path in found:
         if time.monotonic() > ctx.deadline:
             return
-        head = read_transcript_head(path)
-        cwd = Path(head.recorded_cwd or project_path_from_dirname(path.parent.name))
+        try:
+            recorded, prompt = _scan_head(path)
+        except OSError:
+            continue
+        cwd = Path(recorded or project_path_from_dirname(path.parent.name))
         if _excluded(cwd, ctx.vault):
             continue
-        yield _Session(path=path, at=datetime.fromtimestamp(mtime, tz=UTC), cwd=cwd, project=cwd.name or "(unknown)")
+        yield _Session(
+            path=path, at=datetime.fromtimestamp(mtime, tz=UTC), cwd=cwd, project=_repo_name(cwd), prompt=prompt
+        )
 
 
 def session_cwds(ctx: MineContext) -> list[Path]:
@@ -194,12 +242,8 @@ def _repeat_key(project: str, prompt: str) -> tuple[str, str]:
 def mine_sessions(ctx: MineContext) -> SourceReport:
     groups: dict[tuple[str, str], list[tuple[_Session, str]]] = {}
     for s in _sessions(ctx):
-        try:
-            prompt = _first_prompt(s.path)
-        except OSError:
-            continue
-        if prompt is not None:
-            groups.setdefault(_repeat_key(s.project, prompt), []).append((s, prompt))
+        if s.prompt is not None:
+            groups.setdefault(_repeat_key(s.project, s.prompt), []).append((s, s.prompt))
 
     items: list[Item] = []
     for members in groups.values():

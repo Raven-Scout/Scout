@@ -196,3 +196,81 @@ def test_missing_claude_home_is_empty() -> None:
     report = mine_sessions(_ctx())
     assert report.items == []
     assert report.counts == {"sessions": 0, "projects": 0}
+
+
+def test_vault_subdirs_and_worktrees_are_excluded() -> None:
+    vault = Path.home() / "Scout"
+    sub = vault / "knowledge-base"
+    wt = vault / ".claude" / "worktrees" / "x"
+    wt.mkdir(parents=True)
+    sub.mkdir(exist_ok=True)
+    marked = Path.home() / "elsewhere"
+    (marked / "deep" / "er").mkdir(parents=True)
+    (marked / "scout-config.yaml").write_text("x: 1\n")
+    write_transcript(claude_home(), "-a", "s1", [_user("subdir prompt is long enough", str(sub))])
+    write_transcript(claude_home(), "-b", "s2", [_user("worktree prompt is long enough", str(wt))])
+    write_transcript(claude_home(), "-c", "s3", [_user("nested prompt is long enough", str(marked / "deep" / "er"))])
+    assert mine_sessions(_ctx(vault=vault)).items == []
+
+
+def test_wrapper_blocks_are_dropped_per_block() -> None:
+    blocks = [
+        {"type": "text", "text": "<ide_opened_file>The user opened foo.py</ide_opened_file>"},
+        {"type": "text", "text": "<system-reminder>be brief and nice</system-reminder>"},
+        {"type": "text", "text": "refactor the config loader"},
+    ]
+    write_transcript(claude_home(), ENC, "s1", [_user(blocks)])
+    assert [i.text for i in mine_sessions(_ctx()).items] == ["refactor the config loader"]
+
+
+def test_giant_first_line_does_not_stall_head_scan() -> None:
+    p = claude_home() / "projects" / ENC / "s1.jsonl"
+    p.parent.mkdir(parents=True)
+    giant = json.dumps({"type": "progress", "data": "x" * 3_000_000})
+    p.write_text(giant + "\n" + json.dumps(_user("a prompt after the giant row")) + "\n")
+    assert len(mine_sessions(_ctx()).items) <= 1  # skipped cleanly (3 MB row exhausts the byte budget) or mined
+    p.unlink()
+    big = json.dumps({"type": "progress", "data": "y" * 100_000})
+    p.write_text(big + "\n" + json.dumps(_user("prompt after a big row")) + "\n")
+    assert [i.text for i in mine_sessions(_ctx()).items] == ["prompt after a big row"]
+
+
+def test_cwd_comes_from_head_rows_not_dirname() -> None:
+    real = Path.home() / "my-repo-name"
+    real.mkdir()
+    write_transcript(claude_home(), "-lossy-dir", "s1", [_user("prompt that is long enough", str(real))])
+    assert session_cwds(_ctx()) == [real]
+
+
+def test_worktree_sessions_report_main_repo(tmp_path: Path) -> None:
+    repo = tmp_path / "main-repo"
+    (repo / ".git" / "worktrees" / "x").mkdir(parents=True)
+    wt = tmp_path / "wt-x"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {repo}/.git/worktrees/x\n")
+    sub = repo / "pkg"
+    sub.mkdir()
+    write_transcript(claude_home(), "-a", "s1", [_user("first ask from the main checkout", str(sub))])
+    write_transcript(claude_home(), "-b", "s2", [_user("second ask from a worktree here", str(wt))])
+    report = mine_sessions(_ctx())
+    assert {i.project for i in report.items} == {"main-repo"}
+    assert report.counts["projects"] == 1
+    assert set(session_cwds(_ctx())) == {sub, wt}
+
+
+def test_sidechain_files_and_rows_are_skipped() -> None:
+    write_transcript(claude_home(), ENC, "agent-abc123", [_user("a sidechain prompt long enough")])
+    side = {**_user("a sidechain row prompt long enough"), "isSidechain": True}
+    write_transcript(claude_home(), ENC, "s1", [side, _user("the real ask is this one")])
+    assert [i.text for i in mine_sessions(_ctx()).items] == ["the real ask is this one"]
+
+
+def test_display_path_does_not_match_longer_username(tmp_path: Path) -> None:
+    from scout.first_run.sources.sessions import _display_path
+
+    home = tmp_path / "Users" / "alex"
+    ctx = MineContext(
+        home=home, claude_home=home / ".claude", vault=home / "Scout", now=datetime.now(tz=UTC), days=1, deadline=0
+    )
+    other = tmp_path / "Users" / "alexander" / ".claude" / "projects" / "-x" / "s1.jsonl"
+    assert "~" not in _display_path(other, ctx)
