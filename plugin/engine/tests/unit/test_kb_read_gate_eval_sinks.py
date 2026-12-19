@@ -638,9 +638,9 @@ def test_a_long_test_is_read_in_linear_time() -> None:
     taken in turn so a busy moment on a shared CI runner slows both, with the garbage collector off (a collection
     costs what the whole test process holds, not this input). The bound, 30 times, leaves a linear pass three times
     its growth for noise, and a quadratic term that costs even half the linear pass at the small size (measured near
-    40 times) lands over it. The small text takes about 2 ms on a laptop, so the 10 ms slack, there for a runner's
-    timer and scheduler, is no bigger than what a quadratic pass would add."""
-    texts = {size: "[ " * size for size in (150000, 1500000)}
+    40 times) lands over it. The small text takes about 10 ms on a laptop: at 2 ms, a runner's slow stretch can
+    outweigh the 10 ms slack."""
+    texts = {size: "[ " * size for size in (800000, 8000000)}
     best = dict.fromkeys(texts, float("inf"))
     gc.collect()
     enabled = gc.isenabled()
@@ -654,7 +654,7 @@ def test_a_long_test_is_read_in_linear_time() -> None:
     finally:
         if enabled:
             gc.enable()
-    small, large = best[150000], best[1500000]
+    small, large = best[800000], best[8000000]
     assert large < 30 * small + 0.01, (small, large)
     assert large < 30  # a backstop for a hang only
 
