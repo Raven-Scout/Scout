@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -207,6 +208,21 @@ def test_parse_reply_fenced_and_braces() -> None:
     assert claude.parse_reply(fenced, {"n1"}).focus[0].item_ids == ("n1",)
     with pytest.raises(ValueError):
         claude.parse_reply("Use {curly} braces, then {more} of them.", {"n1"})
+
+
+CONTROL = r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]"
+
+
+def test_claudes_reply_loses_control_and_bidi_characters() -> None:
+    nasty = "Ship \x1b]0;pwned\x07it\x1b[31m now‮ ⁧x⁩"
+    reply = _reply(
+        focus=[{"title": nasty, "body": nasty, "ids": ["n1"]}], todo=[], watching=[], summaries={"app": nasty}
+    )
+    b = claude.parse_reply(reply, {"n1"}, projects={"app"})
+    for text in (b.focus[0].title, b.focus[0].body, b.summaries["app"]):
+        assert not re.search(CONTROL, text), repr(text)
+        assert "Ship" in text and "now" in text
+    assert not re.search(CONTROL, claude._sanitize(nasty))
 
 
 def test_timeout_is_reported_by_killed_exit() -> None:

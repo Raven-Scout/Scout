@@ -9,6 +9,7 @@ from pathlib import Path
 from scout.first_run.model import MineContext
 from scout.first_run.sources import notes as notes_source
 from scout.first_run.sources.notes import mine_notes, note_roots
+from scout.sessions.cli_home import encode_dirname
 
 
 def _ctx(deadline_in: float = 60) -> MineContext:
@@ -260,6 +261,15 @@ def test_root_under_dot_folder_skipped_but_claude_home_allowed() -> None:
     _write(home / ".claude" / "CLAUDE.md", "TODO: claude ok\n")
     _obsidian(home / ".hidden" / "v")
     assert [i.text for i in mine_notes(_ctx(), []).items] == ["claude ok"]
+
+
+def test_memory_refs_never_spell_the_encoded_home() -> None:
+    home = Path.home()
+    encoded = encode_dirname(str(home / "code" / "app"))
+    _write(home / ".claude" / "projects" / encoded / "memory" / "MEMORY.md", "- [ ] remember this\n")
+    (item,) = mine_notes(_ctx(), []).items
+    assert item.ref == "~/.claude/projects/-~-code-app/memory/MEMORY.md:1"
+    assert encode_dirname(str(home)) not in item.ref + item.path
 
 
 def test_many_memory_files_are_linear_and_counted_once() -> None:

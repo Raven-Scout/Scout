@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from scout.redact import redact_secrets
+from scout.sessions.cli_home import encode_dirname
 
 _MASK = "[redacted]"
 
@@ -26,17 +27,31 @@ _PROVIDER_KEYS = re.compile(
     r"|\b[spr]k_(?:live|test)_[A-Za-z0-9]{10,}"
     r"|\bnpm_[A-Za-z0-9]{20,}"
 )
-# password=..., "api_key": "...", token: ... (value quoted or bare).
+# Terminal escapes (ESC, OSC, CSI and every other C0/C1 control) and bidi overrides, which could rewrite the user's
+# terminal or disguise text in the vault. Tab and newline stay: clip() collapses them where they don't belong.
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+# password: correct horse battery staple — a passphrase can hold spaces, so the value runs to the end of the clause.
+_PASSWORD_VALUE = re.compile(
+    r"""(?ix)
+    ((?<![a-z0-9])(?:[a-z0-9]*[_-])?(?:pass(?:word|wd|phrase)?|pwd)s?["']?[ \t]*[:=][ \t]*)
+    (?:"[^"\n]*"|'[^'\n]*'|[^\n,;]*[^\s,;])
+    """
+)
+# "api_key": "...", token: ... (value quoted or bare).
 _KEY_VALUE = re.compile(
     r"""(?ix)
-    ((?:pass(?:word|wd)?|secret[_-]?key|private[_-]?key|secret|token|api[_-]?key|access[_-]?key|auth|credential)s?["']?\s*[:=]\s*)
+    ((?:secret[_-]?key|private[_-]?key|secret|token|api[_-]?key|access[_-]?key|auth|credential)s?["']?\s*[:=]\s*)
     (?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&]+)
     """
 )
+_AUTH_HEADER = re.compile(r"(?i)(\bauthorization:[ \t]*(?:basic|digest|token|bearer)[ \t]+)\S+")
+_CLI_USER = re.compile(r"((?:^|\s)(?:-u|--user)(?:[ \t]+|=)[^\s:]+:)\S+")  # curl -u alex:pw — the user part stays
 _URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@", re.IGNORECASE)
 _URL_TAIL = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s?#]*)[?#]\S*", re.IGNORECASE)
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# An alphabetic top-level domain, so a package pin (react@18.2.0) is not an address.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _OS_HOME = re.compile(r"(/Users|/home)/(?!<user>)[^/\s]+")
+_HOME_END = r"(?=/|\s|$|[\"'),:;])"
 _OPAQUE = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{32,}(?![A-Za-z0-9+/=_-])")
 
 
@@ -60,19 +75,40 @@ def _looks_opaque(token: str) -> bool:
     return len(token) >= 32 and " " not in token and classes >= 2
 
 
+def strip_controls(text: str) -> str:
+    """``text`` without terminal control sequences' bytes (C0/C1 controls except tab and newline) or bidi controls."""
+    return _CONTROLS.sub("", text)
+
+
+def mask_encoded_home(text: str, *, home: Path) -> str:
+    """Claude Code's encoded project-dir form of the home (``-Users-alex-code-app``) as ``-~`` (``-~-code-app``).
+
+    The encoded form spells the username, as the plain path does.
+    """
+    encoded = encode_dirname(str(home).rstrip("/"))
+    if not encoded.strip("-"):
+        return text
+    return re.sub(re.escape(encoded) + r"(?=[-/]|\s|$|[\"'),:;])", "-~", text)
+
+
 def redact(text: str, *, home: Path) -> str:
-    """``text`` with secrets, emails and the user's home path masked."""
+    """``text`` with control characters stripped and secrets, emails and the user's home path masked."""
+    text = strip_controls(text)
     text = redact_secrets(text)
     text = _PEM.sub(_MASK, text)
     text = _JWT.sub(_MASK, text)
     text = _PROVIDER_KEYS.sub(_MASK, text)
+    text = _AUTH_HEADER.sub(rf"\1{_MASK}", text)
+    text = _CLI_USER.sub(rf"\1{_MASK}", text)
     text = _URL_USERINFO.sub(rf"\1{_MASK}@", text)
     text = _URL_TAIL.sub(r"\1", text)
+    text = _PASSWORD_VALUE.sub(rf"\1{_MASK}", text)
     text = _KEY_VALUE.sub(rf"\1{_MASK}", text)
     text = _EMAIL.sub("[email]", text)
     home_str = str(home).rstrip("/")
     if home_str:
-        text = re.sub(re.escape(home_str) + r"(?=/|\s|$|[\"'),:;])", "~", text)
+        text = re.sub(re.escape(home_str) + _HOME_END, "~", text)
+    text = mask_encoded_home(text, home=home)
     text = _OS_HOME.sub(lambda m: f"{m.group(1)}/<user>", text)
     text = _OPAQUE.sub(lambda m: _MASK if _looks_opaque(m.group(0)) else m.group(0), text)
     return text.replace("<redacted>", _MASK)

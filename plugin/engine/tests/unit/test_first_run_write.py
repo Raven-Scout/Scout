@@ -307,6 +307,12 @@ def test_render_project_caps_threads_and_neutralises() -> None:
     assert "f.md:0" in text and "f.md:14" not in text  # newest first
 
 
+def test_inline_strips_control_and_bidi_characters() -> None:
+    out = write._inline("ok\x1b]0;pwned\x07 \x1b[2J‮evil⁦x⁩\x85")
+    assert not re.search(r"[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]", out)
+    assert "ok" in out and "evil" in out
+
+
 def _crash_on(monkeypatch: pytest.MonkeyPatch, nth: int) -> None:
     real = write.atomic_write_text
     calls = {"n": 0}

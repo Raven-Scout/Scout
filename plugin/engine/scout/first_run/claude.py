@@ -23,6 +23,7 @@ from typing import Literal
 from scout.action_items import retitle
 from scout.first_run import rank
 from scout.first_run.model import Item
+from scout.first_run.redact import strip_controls
 
 MODEL = "sonnet"
 MAX_BUDGET_USD = "0.50"
@@ -92,7 +93,9 @@ _LEAD_RE = re.compile(r"^\s*(?:-\s*\[[ xX]?\]|[-*+#>]+|\d+[.)])\s*")
 
 
 def _sanitize(text: str) -> str:
-    """Plain text only: no wikilinks, links, HTML, code ticks, table bars or leading list/heading/quote markers."""
+    """Plain text only: no control or bidi characters, wikilinks, links, HTML, code ticks, table bars or leading
+    list/heading/quote markers."""
+    text = strip_controls(text)
     prev = None
     while prev != text:
         prev, text = text, _LEAD_RE.sub("", text)

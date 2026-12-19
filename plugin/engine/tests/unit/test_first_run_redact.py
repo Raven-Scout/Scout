@@ -39,6 +39,16 @@ SECRETS = [
     ("json_api_key", '{"api_key": "abcdef123456xyz"}', "abcdef123456xyz"),
     ("url_creds", "git clone https://alex:pw@example.com/x?token=1#f", "alex:pw"),
     ("opaque", "val Qm9sdDEyMzQ1Njc4OWFiY2RlZkdISUpLTE1O end", "Qm9sdDEyMzQ1Njc4OWFiY2RlZkdISUpLTE1O"),
+    ("basic_auth", "Authorization: Basic YWxleDpodW50ZXIy end", "YWxleDpodW50ZXIy"),
+    ("token_auth", "authorization: Token tk9q8w7e6r end", "tk9q8w7e6r"),
+    ("digest_auth", "Proxy-Authorization: Digest dg5f4d3s2a end", "dg5f4d3s2a"),
+    ("curl_u", "curl -u alex:hunter2pass https://x", "hunter2pass"),
+    ("curl_user", "curl --user alex:hunter2pass https://x", "hunter2pass"),
+    ("curl_user_eq", "curl --user=alex:hunter2pass https://x", "hunter2pass"),
+    ("password_phrase", "password: correct horse battery staple", "horse battery staple"),
+    ("passphrase", "passphrase: s3cret value", "s3cret"),
+    ("pwd", "db pwd=letmein99 now", "letmein99"),
+    ("db_password", "DB_PASSWORD=multi word secret, next", "word secret"),
 ]
 
 
@@ -96,6 +106,54 @@ def test_ordinary_text_untouched() -> None:
     slug = "refactor-the-session-loader-for-clarity"
     assert len(slug) >= 32
     assert redact(slug, home=HOME) == slug
+
+
+def test_password_masks_to_the_end_of_the_clause_only() -> None:
+    assert redact("password: correct horse battery staple", home=HOME) == "password: [redacted]"
+    assert redact("password=a b c, user=alex; then go", home=HOME) == "password=[redacted], user=alex; then go"
+    assert redact("password:\nnext line stays", home=HOME).endswith("next line stays")
+
+
+def test_curl_user_keeps_the_user_part() -> None:
+    assert redact("curl -u alex:hunter2pass https://x", home=HOME) == "curl -u alex:[redacted] https://x"
+
+
+def test_auth_header_keeps_the_scheme() -> None:
+    assert redact("Authorization: Basic YWxleDpodW50ZXIy", home=HOME) == "Authorization: Basic [redacted]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pin react@18.2.0 for now",
+        "npm i lodash@4.17.21",
+        "bump @types/node@20.1.0",
+        "the bypass: lane is fine",
+        "run pip install foo==1.2",
+    ],
+)
+def test_versions_and_near_misses_survive(text: str) -> None:
+    assert redact(text, home=HOME) == text
+
+
+def test_emails_still_masked_with_an_alphabetic_tld() -> None:
+    assert redact("mail priya@example-org.co.uk soon", home=HOME) == "mail [email] soon"
+    assert redact("x alex.b+tag@mail.example.com y", home=HOME) == "x [email] y"
+
+
+def test_control_and_bidi_characters_are_stripped() -> None:
+    nasty = "title\x1b]0;pwned\x07 \x1b[31mred\x1b[0m ‮evil‬ ⁦iso⁩ \x00nul\x7f\x9bcsi"
+    out = redact(nasty, home=HOME)
+    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]", out)
+    assert "pwned" in out and "red" in out and "evil" in out
+    assert redact("tab\tand\nnewline", home=HOME) == "tab\tand\nnewline"
+
+
+def test_encoded_home_in_claude_project_dirs_is_masked() -> None:
+    ref = "~/.claude/projects/-Users-alex-code-app/memory/x.md"
+    assert redact(ref, home=HOME) == "~/.claude/projects/-~-code-app/memory/x.md"
+    assert redact("dir -Users-alex here", home=HOME) == "dir -~ here"
+    assert redact("dir -Users-alexander-code", home=HOME) == "dir -Users-alexander-code"
 
 
 def test_clip() -> None:

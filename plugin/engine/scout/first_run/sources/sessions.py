@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from scout.first_run.model import Item, MineContext, SourceReport
-from scout.first_run.redact import clip, redact
-from scout.sessions.cli_home import encode_dirname, project_path_from_dirname, transcript_paths
+from scout.first_run.redact import clip, mask_encoded_home, redact
+from scout.sessions.cli_home import project_path_from_dirname, transcript_paths
 
 _HEAD_PROMPTS = 20
 _HEAD_BYTES = 512 * 1024
@@ -49,7 +49,6 @@ def _display_path(path: Path, ctx: MineContext) -> str:
     secrets; the encoded home prefix (which spells the username) becomes ``~``. Every other
     component still goes through :func:`redact`.
     """
-    enc_home = encode_dirname(str(ctx.home))
     try:
         parts = ["~", *path.relative_to(ctx.home).parts]
     except ValueError:
@@ -58,10 +57,9 @@ def _display_path(path: Path, ctx: MineContext) -> str:
     for part in parts:
         if _UUID_FILE.fullmatch(part):
             shown.append(part)
-        elif part == enc_home or part.startswith(enc_home + "-"):
-            shown.append("-~" + part[len(enc_home) :])
         elif part == path.parent.name:
-            shown.append(part if re.fullmatch(r"[A-Za-z0-9-]+", part) else redact(part, home=ctx.home))
+            masked = mask_encoded_home(part, home=ctx.home)
+            shown.append(masked if re.fullmatch(r"[A-Za-z0-9~-]+", masked) else redact(part, home=ctx.home))
         else:
             shown.append(redact(part, home=ctx.home))
     return "/".join(shown).replace("//", "/")
