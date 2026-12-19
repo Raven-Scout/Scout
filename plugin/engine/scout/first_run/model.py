@@ -1,0 +1,44 @@
+"""The shared data model every ``scoutctl try`` source produces and the ranker consumes.
+
+An :class:`Item` is already redacted and clipped when it is built: the source readers are the only
+code that ever sees raw text.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+Kind = Literal["session_open", "session_ask", "branch", "todo", "checkbox", "note_line"]
+
+
+@dataclass(frozen=True)
+class Item:
+    project: str
+    kind: Kind
+    text: str
+    ref: str
+    at: datetime  # timezone-aware, UTC
+    path: str
+    repeats: int = 1
+    id: str = ""  # assigned by mine()
+
+
+@dataclass
+class SourceReport:
+    name: str
+    items: list[Item]
+    counts: dict[str, int]
+    skipped: str | None = None
+
+
+@dataclass(frozen=True)
+class MineContext:
+    home: Path
+    claude_home: Path
+    vault: Path
+    now: datetime
+    days: int
+    deadline: float  # a time.monotonic() value; sources stop reading files once it has passed
