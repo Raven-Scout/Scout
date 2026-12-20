@@ -814,7 +814,8 @@ kb-read-gate)
 # PreToolUse, Read. $r: a reader that is neither the owner nor `autonomous` (an agent:* or
 # delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
 # ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker, ~/.git-credentials,
-# ~/.config/git/credentials), the owner's keychains or the delegate inbox. Python starts for a run when $s; for a
+# ~/.config/git/credentials), the owner's keychains, another agent CLI's folder (~/.codex, ~/.gemini, ~/.agents,
+# ~/.grok, ~/.cursor) or the delegate inbox. Python starts for a run when $s; for a
 # delegate reader always (#550); for another $r reader when the payload names a KB path; for a run also in a vault
 # that holds agents' notes (has_agent_notes), since a link or the cwd may lead to one the payload doesn't name.
 kb-read-gate-read)
@@ -829,6 +830,7 @@ kb-read-gate-read)
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
     case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]* | *.[Kk][Uu][Bb][Ee]* | *.[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd]* | *[Gg][Cc][Ll][Oo][Uu][Dd]* | *[Gg][Ii][Tt]/[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]*) s=1 ;; esac
     case "$p" in *[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]*) s=1 ;; esac
+    case "$p" in *.[Cc][Oo][Dd][Ee][Xx]* | *.[Gg][Ee][Mm][Ii][Nn][Ii]* | *.[Aa][Gg][Ee][Nn][Tt][Ss]* | *.[Gg][Rr][Oo][Kk]* | *.[Cc][Uu][Rr][Ss][Oo][Rr]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
     if [ -z "$s" ] && [ -z "$r" ]; then
