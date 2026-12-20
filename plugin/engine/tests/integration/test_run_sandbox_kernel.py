@@ -236,7 +236,7 @@ _AGENT_CLI_FILES = (
     ".gemini/oauth_creds.json",
     ".gemini/.env",
     ".gemini/antigravity/conversations/c0.pb",
-    ".agents/skills/s/SKILL.md",
+    ".agents/hooks.json",
     ".grok/user-settings.json",
     ".cursor/mcp.json",
 )
@@ -267,6 +267,18 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_other_agent_clis_folders(w
         assert world.sh(f'ls "{h / name}"').returncode != 0, name
     assert world.sh(f'test -s "{h}/.codex/auth.json"').returncode == 0  # metadata stays readable
     assert world.sh(f'cat "{h}/.claude/settings.json"').stdout == "{}\n"  # its own ~/.claude is as before
+    # The shared skills folder stays readable, as Claude Code reads a skill linked into ~/.claude/skills.
+    skill = h / ".agents" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("a skill\n")
+    (h / ".claude" / "skills").mkdir()
+    (h / ".claude" / "skills" / "s").symlink_to(skill.parent)
+    for cmd in (f'cat "{h}/.claude/skills/s/SKILL.md"', f'cat "{skill}"', f'ls "{h}/.agents/skills"'):
+        res = world.sh(cmd)
+        assert res.returncode == 0 and res.stderr == "", (cmd, res.stderr)
+    assert world.sh(f'cat "{h}/.claude/skills/s/SKILL.md"').stdout == "a skill\n"
+    assert sbx.decide(world.rules, str(skill), "read") == "allow"
+    assert "fake-sign-in" not in world.sh(f'cat "{h}/.agents/skills/../hooks.json"').stdout
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
@@ -1040,6 +1052,16 @@ def test_agy_run_cant_read_other_agent_clis_folders(world: World, monkeypatch: p
     own = own_home / ".gemini" / "config" / "hooks.json"
     assert world.sh(f'cat "{own}"').stdout == "{}\n"
     assert sbx.decide(rules, str(own), "read") == "allow"
+    # Its run home's shared skills folder (where Scout's agy skills are linked in) stays readable; the rest of
+    # .agents there doesn't.
+    skill = own_home / ".agents" / "skills" / "scout-x" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("a skill\n")
+    (own_home / ".agents" / "hooks.json").write_text("fake-sign-in\n")
+    assert world.sh(f'cat "{skill}"').stdout == "a skill\n"
+    assert sbx.decide(rules, str(skill), "read") == "allow"
+    res = world.sh(f'cat "{own_home}/.agents/hooks.json"')
+    assert res.returncode != 0 and res.stdout == "", res.stdout
 
 
 def test_agy_run_cant_write_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

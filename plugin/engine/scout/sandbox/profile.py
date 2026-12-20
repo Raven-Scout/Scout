@@ -330,7 +330,9 @@ def agent_dir_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list
     which a run never needs. The one exception is a per-run-home runtime's own run home, where its CLI reads its
     ``hook_paths.RUN_HOME_AGENT_DIRS`` (agy's ``~/.gemini``: its config, its data folder and its sign-in) as
     :func:`run_home_read_rules` allows; another runtime's folders there stay denied. The account's copy of the
-    sign-in and the template's stay denied as well (``hook_paths.agent_token_files``)."""
+    sign-in and the template's stay denied as well (``hook_paths.agent_token_files``). The shared skills folder
+    (``hook_paths.AGENT_DIRS_READABLE``: ``~/.agents/skills``) is read back in every home, and a folder a variable
+    moves one to (``hook_paths.AGENT_DIRS_ENV``: ``$CODEX_HOME``) is denied too."""
     from scout.agent_runtimes import run_home
 
     own = _run_home(runtime_id, env) if runtime_id and run_home.uses_run_home(runtime_id) else None
@@ -342,6 +344,13 @@ def agent_dir_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list
             if mine and name.casefold() in own_tops:
                 continue
             rules += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(home / name), env)]
+            rules += [
+                Rule("allow", "file-read-data", "subpath", form)
+                for sub in hook_paths.AGENT_DIRS_READABLE.get(name, ())
+                for form in _forms(str(home / name / sub), env)
+            ]
+    for moved in hook_paths.agent_env_dirs(env):
+        rules += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(moved), env)]
     return rules
 
 

@@ -5169,8 +5169,13 @@ _SECRET_WORDS = re.compile(
 # round 2).
 _GEMINI_FOLDER = re.compile(r"(?<![\w.-])\.gemini(?![\w.-])", re.IGNORECASE)
 # And the other agent CLIs' folders (hook_paths.AGENT_CLI_DATA) by the same rule: a home folder spelled too, or run
-# from a folder whose one is protected (a home). `.gemini` is the check above.
-_AGENT_FOLDER = re.compile(r"(?<![\w.-])\.(?:codex|agents|grok|cursor)(?![\w.-])", re.IGNORECASE)
+# from a folder whose one is protected (a home). `.gemini` is the check above. Only as a path part: after a `/`, a
+# `\`, a `~` or a quote, and never a method (`db.cursor()`). The shared skills folder (`.agents/skills`, read back in
+# hook_paths.AGENT_DIRS_READABLE) is none.
+_AGENT_FOLDER = re.compile(
+    r"(?<=[/\\~'\"`])\.(?:codex|grok|cursor|agents(?![/\\]+skills(?![\w.-])))(?![\w.-])(?!\s*\()",
+    re.IGNORECASE,
+)
 _HOME_REFERENCE = re.compile(
     r"~|\bHOME\b|home(?:dir)?\s*\(|expanduser|getpwuid|pw_dir|USERPROFILE|/Users/|/home/|/var/root\b",
     re.IGNORECASE,

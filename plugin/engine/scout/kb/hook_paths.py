@@ -271,6 +271,12 @@ AGENT_CLI_DATA = "other agent CLIs' folders"
 # The one exception, by per-run-home runtime: the folders its CLI keeps under the run's own HOME (agy's ~/.gemini:
 # its config, data folder and sign-in), which that run reads, in that run home only. Both layers use this list.
 RUN_HOME_AGENT_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
+# What stays readable inside them, in every home, by folder: the shared skills folder (`npx skills` keeps the
+# skills there and links them into ~/.claude/skills, and agy's run home links Scout's in). Skills hold no secrets,
+# and writes there stay protected (AGENT_DIRS). Both layers use this list.
+AGENT_DIRS_READABLE: Mapping[str, tuple[str, ...]] = {".agents": ("skills",)}
+# The variables that move one of them, as in CREDENTIAL_ENV: Codex's home. Counted only as set in ``env``.
+AGENT_DIRS_ENV: tuple[tuple[str, str, bool], ...] = (("CODEX_HOME", "", True),)
 # The agent CLIs' per-run homes and their templates (scout.agent_runtimes.run_home): only the runner, outside any
 # run, makes and removes them, and only install makes a template. An agy run writes only its own home's data folder,
 # a kernel carve-out for that run alone (scout.sandbox.profile).
@@ -1747,9 +1753,22 @@ def agent_cli_dirs(env: Mapping[str, str]) -> list[Path]:
         runs = account_home() / AGENT_HOMES_DIR / runtime_id / "runs"
         if canon(env_home.parent, env) == canon(runs, env):
             mine.update(name.casefold() for name in names)
-    return [
+    out = [
         home / name for home in homes(env) for name in AGENT_DIRS if not (name.casefold() in mine and home == env_home)
     ]
+    return out + agent_env_dirs(env)
+
+
+def agent_env_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Where :data:`AGENT_DIRS_ENV` moves an agent CLI's folder, when set in ``env`` to an absolute path that is no
+    folder a run works in (:func:`_env_stores`)."""
+    return [path for path, _tree in _env_stores(env, AGENT_DIRS_ENV)]
+
+
+def _agent_dir_readable(root: Path) -> Callable[[str], bool]:
+    """Which paths below ``root``, one of :func:`agent_cli_dirs`, stay readable (:data:`AGENT_DIRS_READABLE`)."""
+    names = {n.casefold() for n in AGENT_DIRS_READABLE.get(root.name.casefold(), ())}
+    return lambda rest: rest.split("/", 1)[0] in names
 
 
 def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], bool]]]:
@@ -1762,8 +1781,8 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
         (root, CREDENTIALS, (lambda name: SSH_READABLE.fullmatch(name) is not None) if ssh else (lambda _name: False))
         for root, ssh in sorted(_credential_roots(env).items())
     ]
-    agent_dirs = {key for d in agent_cli_dirs(env) for key in (canon(d, env), spelled(d, env))}
-    out += [(root, AGENT_CLI_DATA, lambda _name: False) for root in sorted(agent_dirs)]
+    agent_dirs = {key: _agent_dir_readable(d) for d in agent_cli_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    out += [(root, AGENT_CLI_DATA, readable_below) for root, readable_below in sorted(agent_dirs.items())]
     keychains = {key for d in keychain_dirs(env) for key in (canon(d, env), spelled(d, env))}
     out += [(root, KEYCHAINS, _no_keychain_named) for root in sorted(keychains)]
     return out

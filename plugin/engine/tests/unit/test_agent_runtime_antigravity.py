@@ -208,12 +208,14 @@ def test_an_agy_run_keeps_its_own_gemini_but_reads_no_other_agent_clis_folder(
     signin = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
     for rel in (".gemini/config/hooks.json", ".gemini/antigravity-cli/brain/c1/t.jsonl", signin):
         assert sbx.decide(rules, str(home / rel), "read") == "allow", rel
-    others = (".codex/auth.json", ".codex/sessions/s.jsonl", ".agents/skills/s/SKILL.md", ".grok/x", ".cursor/x")
+    others = (".codex/auth.json", ".codex/sessions/s.jsonl", ".agents/hooks.json", ".grok/x", ".cursor/x")
     for base in (home, account):
         for rel in others:
             assert sbx.decide(rules, str(base / rel), "read") == "deny", (base, rel)
     for rel in (".gemini/oauth_creds.json", ".gemini/.env", ".gemini/antigravity/conversations/c0.pb", signin):
         assert sbx.decide(rules, str(account / rel), "read") == "deny", rel
+    for base in (home, account):  # the shared skills folder (Scout's agy skills are linked into the run home's)
+        assert sbx.decide(rules, str(base / ".agents/skills/scout-x/SKILL.md"), "read") == "allow", base
     own = [r.path for r in sbx.agent_dir_read_rules("antigravity", env) if r.path.startswith(str(home))]
     assert own and not any(".gemini" in p for p in own)
     # With a HOME that isn't one of its run homes, nothing is left readable.

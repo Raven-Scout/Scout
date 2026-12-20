@@ -33,7 +33,8 @@ OTHERS = (
     ".gemini/antigravity/conversations/c0.pb",
     ".gemini/tmp/x/chats/session.json",
     ".gemini/settings.json",
-    ".agents/skills/s/SKILL.md",
+    ".agents/hooks.json",
+    ".agents/memory/notes.md",
     ".grok/user-settings.json",
     ".cursor/mcp.json",
 )
@@ -185,7 +186,8 @@ def test_a_templates_sign_in_is_checked_for_the_other_clis_too(tmp_path: Path, r
         "cat ~/.gemini/google_accounts.json",
         "cat ~/.codex/sessions/2026/12/19/rollout.jsonl",
         "cat ~/.gemini/antigravity/conversations/c0.pb",
-        "cat ~/.agents/skills/s/SKILL.md",
+        "cat ~/.agents/hooks.json",
+        "cat ~/.agents/skills/../memory/notes.md",
         "cat ~/.grok/user-settings.json",
         "cat ~/.cursor/mcp.json",
         "cat ~/.CODEX/auth.json",
@@ -202,6 +204,7 @@ def test_a_templates_sign_in_is_checked_for_the_other_clis_too(tmp_path: Path, r
         """python3 -c "import os; open(os.path.join(os.path.expanduser('~'), '.codex', 'auth.json')).read()" """,
         """python3 -c "import pathlib; print((pathlib.Path.home() / '.cursor' / 'mcp.json').read_text())" """,
         """python3 -c "print(open('oauth_creds.json').read())" """,
+        """python3 -c "import os; print(open(os.path.expanduser('~/.cursor/x')).read())" """,
     ],
 )
 def test_a_run_cant_read_or_send_an_agent_clis_files(vault: Path, home: Path, command: str) -> None:
@@ -214,10 +217,15 @@ def test_a_run_cant_read_or_send_an_agent_clis_files(vault: Path, home: Path, co
         "cat ~/repo/a.py",
         "cat notes/a.md",
         """python3 -c "print('the Gemini and Codex CLIs')" """,
+        """python3 -c "import sqlite3; c = sqlite3.connect('/tmp/x.db').cursor(); print(c)" """,
+        """python3 -c "import sqlite3, os; sqlite3.connect(os.path.expanduser('~/x.db')).cursor().execute('1')" """,
+        "cat ~/.agents/skills/s/SKILL.md",
+        "ls ~/.agents/skills",
+        """python3 -c "print(open('{home}/.agents/skills/s/SKILL.md').read())" """,
     ],
 )
 def test_other_reads_are_left_alone(vault: Path, home: Path, command: str) -> None:
-    assert _bash(vault, command.strip()) is None, command
+    assert _bash(vault, command.replace("{home}", str(home)).strip()) is None, command
 
 
 @pytest.mark.parametrize("rel", DENIED)
@@ -303,3 +311,69 @@ def test_both_layers_carve_out_the_same_run_home_folders() -> None:
         tops = {rel.split("/", 1)[0] for rel in sbx.AGENT_DATA_DIRS.get(runtime_id, ())}
         assert tops <= set(hook_paths.RUN_HOME_AGENT_DIRS.get(runtime_id, ())), runtime_id
     assert set(hook_paths.RUN_HOME_AGENT_DIRS) <= set(run_home.PRUNE)
+
+
+# ----- the shared skills folder stays readable -----------------------------------------------------------------
+
+
+def _skill(home: Path) -> Path:
+    """A skill kept in ~/.agents/skills and linked into ~/.claude/skills, as `npx skills` lays them out."""
+    skill = home / ".agents" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: s\n---\n")
+    (home / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+    (home / ".claude" / "skills" / "s").symlink_to(skill.parent)
+    return skill
+
+
+def test_both_layers_read_the_shared_skills_folder_and_nothing_else_in_agents(
+    vault: Path, home: Path, tmp_path: Path
+) -> None:
+    skill = _skill(home)
+    linked = home / ".claude" / "skills" / "s" / "SKILL.md"
+    account = tmp_path / "account"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook_paths, "account_home", lambda: account)
+        env = dict(os.environ)
+        rules = sbx.build_rules(vault, env)
+        for base in (home, account):
+            for rel in ("skills", "skills/s/SKILL.md", "Skills/S/skill.md"):
+                assert sbx.decide(rules, str(base / ".agents" / rel), "read") == "allow", (base, rel)
+                assert hook_paths.secret_read(base / ".agents" / rel, env) is None, (base, rel)
+            for rel in ("", "hooks.json", "memory/notes.md", "skills-old/x", "skillsx"):
+                assert sbx.decide(rules, str(base / ".agents" / rel), "read") == "deny", (base, rel)
+                assert hook_paths.secret_read(base / ".agents" / rel, env) == hook_paths.AGENT_CLI_DATA, (base, rel)
+        assert sbx.decide(rules, os.path.realpath(linked), "read") == "allow"
+        assert hook_paths.secret_read(linked, env) is None
+        assert hook_paths.secret_read(skill, env) is None
+
+
+def test_the_hook_lets_a_run_read_a_linked_skill(vault: Path, home: Path) -> None:
+    _skill(home)
+    assert _call(vault, "Read", {"file_path": str(home / ".claude" / "skills" / "s" / "SKILL.md")}) is None
+    assert _call(vault, "Grep", {"pattern": "name", "path": str(home / ".agents" / "skills")}) is None
+    _denied(_call(vault, "Grep", {"pattern": "name", "path": str(home / ".agents")}))
+
+
+def test_an_agy_run_reads_its_run_homes_skills_but_no_more_of_agents(home: Path) -> None:
+    run = home / hook_paths.AGENT_HOMES_DIR / "antigravity" / "runs" / "r1"
+    for rel in (".agents/skills/scout-x/SKILL.md", ".agents/hooks.json"):
+        (run / rel).parent.mkdir(parents=True, exist_ok=True)
+        (run / rel).write_text("fake\n")
+    env = {**os.environ, "HOME": str(run)}
+    assert hook_paths.secret_read(run / ".agents" / "skills" / "scout-x" / "SKILL.md", env) is None
+    assert hook_paths.secret_read(run / ".agents" / "hooks.json", env) == hook_paths.AGENT_CLI_DATA
+
+
+# ----- a moved Codex home ----------------------------------------------------------------------------------------
+
+
+def test_codex_home_is_denied_wherever_it_points(vault: Path, home: Path, tmp_path: Path) -> None:
+    moved = (tmp_path / "elsewhere" / "codex").resolve()
+    moved.mkdir(parents=True)
+    env = {**os.environ, "CODEX_HOME": str(moved)}
+    assert hook_paths.secret_read(moved / "auth.json", env) == hook_paths.AGENT_CLI_DATA
+    assert sbx.decide(sbx.build_rules(vault, env), str(moved / "auth.json"), "read") == "deny"
+    # One that is (or holds) a folder a run works in is left out, as a moved credential store is.
+    for floor in (str(vault), str(home), "/tmp", "relative/codex"):
+        assert hook_paths.agent_env_dirs({**os.environ, "CODEX_HOME": floor}) == [], floor
