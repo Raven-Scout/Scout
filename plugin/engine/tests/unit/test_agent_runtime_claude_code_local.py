@@ -78,6 +78,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("SCOUT_MODEL", raising=False)
     # Only a run that reads no claude.ai connectors may leave Claude Code (check's mode_needs_connectors).
     monkeypatch.setenv("SCOUT_RUN_TYPE", "research")
+    # The runner runs a scheduled run's check outside the sandbox, with the sandbox's status for the run exported
+    # (#889); test_a_scheduled_run_outside_the_sandbox_is_refused takes it away.
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     return v
 
 
@@ -102,7 +105,7 @@ def proven(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_it_is_registered_beside_claude_code() -> None:
-    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local")
+    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "codex", "gemini")
     adapter = registry.get("claude-code-local")
     assert isinstance(adapter, AgentRuntime) and isinstance(adapter, ClaudeCodeLocal)
     assert (adapter.id, adapter.provider) == ("claude-code-local", "local")
@@ -318,6 +321,18 @@ def test_a_consented_run_with_the_server_up_is_allowed(proven: None, vault: Path
     assert _check(vault, ClaudeCodeLocal()) is None
 
 
+def test_a_scheduled_run_outside_the_sandbox_is_refused(
+    proven: None, vault: Path, server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#889's rule holds for a local runtime too: it is Claude Code, but on a model Anthropic doesn't serve."""
+    _configure(vault, endpoint=server)
+    consent.consent(vault, "local")
+    monkeypatch.delenv("SCOUT_SANDBOX_STATUS")
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "sandbox_not_enforced"
+    assert _check(vault, ClaudeCodeLocal(), interactive=True) is None
+
+
 def test_a_stopped_server_skips_the_run(proven: None, vault: Path, closed_port: str) -> None:
     _configure(vault, endpoint=closed_port)
     consent.consent(vault, "local")
@@ -447,6 +462,6 @@ def test_a_slot_can_name_the_runtime_and_its_model(vault: Path) -> None:
 
     assert validate_runtime("claude-code-local", where="slot 'x'") == "claude-code-local"
     with registered(DummyRuntime("dummy")):  # the registry still takes test runtimes beside the two built in
-        assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "dummy")
+        assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "codex", "dummy", "gemini")
     resolved = resolve_model_for(vault, None, "claude-code-local", environ={"SCOUT_MODEL": "qwen3:30b"})
     assert (resolved.model, resolved.source) == ("qwen3:30b", "env")
