@@ -1091,6 +1091,14 @@ REGISTRY: tuple[EnvVar, ...] = (
 
 EXTERNAL: dict[str, str] = {
     "ANTHROPIC_API_KEY": "Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`).",
+    "ANTHROPIC_AUTH_TOKEN": (
+        "A Claude Code bearer token. A `claude-code-local` session must not carry it: the local runtime removes it "
+        "and refuses to start one that has it (`agent_runtimes/local_endpoint.py`)."
+    ),
+    "ANTHROPIC_BASE_URL": (
+        "Where Claude Code sends its model requests. The `claude-code-local` runtime sets it to the vault's "
+        "loopback model server and refuses any other address (`agent_runtimes/local_endpoint.py`)."
+    ),
     "AWS_CONFIG_FILE": "The AWS CLI's config file: the run gates protect the file it names.",
     "AWS_SHARED_CREDENTIALS_FILE": "The AWS CLI's credentials file: the run gates protect the file it names.",
     "CLAUDE_CODE_OAUTH_TOKEN": (
