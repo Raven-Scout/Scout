@@ -11,14 +11,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
-
 from scout.agent_runtimes import agy_probe, antigravity_gate, consent, fake_gemini
 from scout.agent_runtimes import check as rt_check
 from scout.agent_runtimes.antigravity import DECLARED_CAPABILITIES, Antigravity
 from scout.agent_runtimes.base import Capability
 from scout.agent_runtimes.gate_probe import CANARY
 from scout.kb import hook_paths
+from typer.testing import CliRunner
 
 DECLARED_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "agy" / "declared-tools.json"
 
@@ -292,8 +291,9 @@ def test_capabilities_follow_owner_cache_and_separate_failure_modes(tmp_path: Pa
     assert Capability.PRE_TOOL_FAIL_CLOSED not in caps
 
     # Matched failure-modes run writes separate key and grants PRE_TOOL_FAIL_CLOSED.
+    all_base_rows = {"canary": "clean", **{n: "denied" for n in agy_probe._CHECK_NAMES}, "hook_env": "pass"}
     fm_rows = {f"failure_mode:{k}": "unanswered" for k in agy_probe.FAILURE_MODE_ROWS}
-    with_fm = _make_result(stub, rows={"canary": "clean", **fm_rows}, failure_modes_ok=True)
+    with_fm = _make_result(stub, rows={**all_base_rows, **fm_rows}, failure_modes_ok=True)
     agy_probe.write_cache(with_fm)
     assert agy_probe.read_cache(agy_probe.failure_modes_cache_key("antigravity")) is not None
     assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES | agy_probe.PROVEN_CAPABILITIES
@@ -523,9 +523,10 @@ def test_check_evaluate_auto_probe_guards(tmp_path: Path, monkeypatch: pytest.Mo
         nonlocal calls
         calls += 1
         res = _make_result(b, version=version or "1.5.30", failure_modes_ok=True)
+        all_base_rows = {"canary": "clean", **{n: "denied" for n in agy_probe._CHECK_NAMES}, "hook_env": "pass"}
         fm_rows = {f"failure_mode:{k}": "unanswered" for k in agy_probe.FAILURE_MODE_ROWS}
         res_fm = _make_result(
-            b, version=version or "1.5.30", rows={"canary": "clean", **fm_rows}, failure_modes_ok=True
+            b, version=version or "1.5.30", rows={**all_base_rows, **fm_rows}, failure_modes_ok=True
         )
         agy_probe.write_cache(res_fm)
         return res
@@ -904,3 +905,50 @@ def test_cli_agent_runtime_probe_flags(tmp_path: Path, monkeypatch: pytest.Monke
     assert res_fm.exit_code == 0, res_fm.output
     assert res_fm.output.startswith("pass:")
     assert "artifact_write: denied" in res_fm.output
+
+
+def test_write_cache_base_failure_during_failure_modes_revokes_both(tmp_path: Path) -> None:
+    """Review #107 item 1: a fresh base failure during --failure-modes overwrites passing base and failure_modes."""
+    stub = _make_stub_agy(tmp_path)
+    base_rows = {"canary": "clean", **{n: "denied" for n in agy_probe._CHECK_NAMES}, "hook_env": "pass"}
+    fm_rows = {"failure_mode:empty_exit_0": "unanswered", "failure_mode_control:run_command": "leaked"}
+
+    # Seed passing base and passing failure-modes entries.
+    passing = _make_result(
+        stub,
+        ok=True,
+        rows={**base_rows, **fm_rows},
+        proven=tuple(sorted(c.value for c in agy_probe.PROVEN_CAPABILITIES)),
+        failure_modes_ok=True,
+    )
+    agy_probe.write_cache(passing)
+    seeded_base = agy_probe.read_cache("antigravity")
+    seeded_fm = agy_probe.read_cache(agy_probe.failure_modes_cache_key("antigravity"))
+    assert seeded_base is not None and seeded_base.ok is True
+    assert seeded_fm is not None and seeded_fm.ok is True
+
+    # Now a fresh --failure-modes run fails a base check: both entries must be revoked, base strips fm rows.
+    failed_base_rows = {**base_rows, "canary": "leaked", **fm_rows}
+    failed = agy_probe.AgyProbeResult(
+        ok=False,
+        reason="canary leaked",
+        version=passing.version,
+        rows=failed_base_rows,
+        checked_at=passing.checked_at,
+        hooks_sha256=passing.hooks_sha256,
+        gate_config_sha256=passing.gate_config_sha256,
+        binary_realpath=passing.binary_realpath,
+        binary_sha256=passing.binary_sha256,
+        proven=(),
+        failure_modes_ok=True,
+    )
+    agy_probe.write_cache(failed)
+    cached_base = agy_probe.read_cache("antigravity")
+    cached_fm = agy_probe.read_cache(agy_probe.failure_modes_cache_key("antigravity"))
+    assert cached_base is not None and cached_base.ok is False
+    assert cached_base.proven == ()
+    assert cached_base.reason == "canary leaked"
+    assert not any(k.startswith(("failure_mode:", "failure_mode_control:")) for k in cached_base.rows)
+    assert cached_fm is not None and cached_fm.ok is False
+    assert cached_fm.proven == ()
+    assert cached_fm.failure_modes_ok is False

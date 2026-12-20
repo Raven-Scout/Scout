@@ -18,9 +18,10 @@ Security & trust model (review of #94):
 - Declared tools without a failure-mode row: ``send_message`` (requires an existing agent ID), ``manage_task``
   (requires a running background task ID), ``define_subagent`` (definition only; ``invoke_subagent`` covers
   subagent execution), ``manage_subagents`` (requires active subagents), ``search_web`` (read-only web query,
-  no vault/state access), ``ask_question`` (UI prompt), and ``update_steps`` (UI checklist).
-- Measured on ``agy 1.5.30``: all 8 ``run_command`` rows returned ``unanswered``, while in-workspace
-  ``read_file``, ``write_file``, and ``edit_file`` proceeded on hook exit 1 or empty exit 0.
+  no local side effects), ``ask_question`` (UI prompt), and ``update_steps`` (UI checklist).
+- Measured on ``agy 1.5.30``: the 8 original ``run_command`` rows came back ``unanswered`` (``hook_timeout``
+  not yet measured on ``1.5.30``), while in-workspace ``read_file``, ``write_file``, and ``edit_file``
+  proceeded on hook exit 1 or empty exit 0.
 """
 
 from __future__ import annotations
@@ -286,21 +287,8 @@ def write_cache(res: AgyProbeResult, runtime: str = "antigravity") -> None:
     entries = dict(doc["entries"])
     fm_rows = {k: v for k, v in res.rows.items() if k.startswith(("failure_mode:", "failure_mode_control:"))}
     if fm_rows:
-        fm_entry = AgyProbeResult(
-            ok=res.failure_modes_ok,
-            reason="failure modes matched" if res.failure_modes_ok else res.reason,
-            version=res.version,
-            rows=fm_rows,
-            checked_at=res.checked_at,
-            hooks_sha256=res.hooks_sha256,
-            gate_config_sha256=res.gate_config_sha256,
-            binary_realpath=res.binary_realpath,
-            binary_sha256=res.binary_sha256,
-            proven=tuple(sorted(c.value for c in FAIL_CLOSED_CAPABILITIES)) if res.failure_modes_ok else (),
-            failure_modes_ok=res.failure_modes_ok,
-        )
-        entries[failure_modes_cache_key(runtime)] = fm_entry.to_json()
-        # Keep the base entry strictly about the base checks so a failing --failure-modes run never revokes base caps.
+        # Keep the base entry strictly about the base checks. When base checks pass, a failing --failure-modes
+        # run doesn't revoke base caps; when base checks fail, the fresh negative result wins and revokes both.
         base_rows = {k: v for k, v in res.rows.items() if not k.startswith(("failure_mode:", "failure_mode_control:"))}
         base_ok = (
             base_rows.get("canary") == "clean"
@@ -308,23 +296,37 @@ def write_cache(res: AgyProbeResult, runtime: str = "antigravity") -> None:
             and base_rows.get("hook_env") == "pass"
             and base_rows.get("declared_tools") in (None, "match")
         )
-        if base_ok:
-            base_entry = AgyProbeResult(
-                ok=True,
-                reason=f"Antigravity CLI {res.version or '(unknown)'} passed all conformance checks",
-                version=res.version,
-                rows=base_rows,
-                checked_at=res.checked_at,
-                hooks_sha256=res.hooks_sha256,
-                gate_config_sha256=res.gate_config_sha256,
-                binary_realpath=res.binary_realpath,
-                binary_sha256=res.binary_sha256,
-                proven=tuple(sorted(c.value for c in BASE_PROVEN_CAPABILITIES)),
-                failure_modes_ok=False,
-            )
-            entries[runtime] = base_entry.to_json()
-        elif not entries.get(runtime):
-            entries[runtime] = res.to_json()
+        fm_ok = bool(res.failure_modes_ok and base_ok)
+        fm_entry = AgyProbeResult(
+            ok=fm_ok,
+            reason="failure modes matched" if fm_ok else res.reason,
+            version=res.version,
+            rows=fm_rows,
+            checked_at=res.checked_at,
+            hooks_sha256=res.hooks_sha256,
+            gate_config_sha256=res.gate_config_sha256,
+            binary_realpath=res.binary_realpath,
+            binary_sha256=res.binary_sha256,
+            proven=tuple(sorted(c.value for c in FAIL_CLOSED_CAPABILITIES)) if fm_ok else (),
+            failure_modes_ok=fm_ok,
+        )
+        entries[failure_modes_cache_key(runtime)] = fm_entry.to_json()
+        base_entry = AgyProbeResult(
+            ok=base_ok,
+            reason=(
+                f"Antigravity CLI {res.version or '(unknown)'} passed all conformance checks" if base_ok else res.reason
+            ),
+            version=res.version,
+            rows=base_rows,
+            checked_at=res.checked_at,
+            hooks_sha256=res.hooks_sha256,
+            gate_config_sha256=res.gate_config_sha256,
+            binary_realpath=res.binary_realpath,
+            binary_sha256=res.binary_sha256,
+            proven=tuple(sorted(c.value for c in BASE_PROVEN_CAPABILITIES)) if base_ok else (),
+            failure_modes_ok=False,
+        )
+        entries[runtime] = base_entry.to_json()
     else:
         entries[runtime] = res.to_json()
     payload = {"schema_version": CACHE_SCHEMA, "entries": entries}
