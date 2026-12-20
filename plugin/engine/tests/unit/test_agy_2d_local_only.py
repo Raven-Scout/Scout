@@ -776,3 +776,46 @@ def test_git_meta_withholds_local_only_for_google(vault_with_local_only: Path, m
     monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
     claude_status = [e["path"] for e in git_meta.cmd_status(v, "autonomous", [], untracked_all=True).data]
     assert "knowledge-base/trading/alpha.md" in claude_status
+
+
+# -- Review #109 regressions (items 1-2) ----------------------------------------------------------------------
+
+
+def test_claude_name_only_git_verdicts_unchanged(vault_with_local_only: Path) -> None:
+    """Review #109 item 1: name-only collection stays non-Anthropic only so Claude matches main."""
+    v = vault_with_local_only
+    agy_env = {"SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_MODE": "research", "SCOUT_READER": "autonomous"}
+    claude_envs: tuple[dict[str, str], ...] = ({}, {"SCOUT_AGENT_RUNTIME": "claude-code"})
+    # Outside a git repository: matches main (existing KB shell-read denial, never local-only).
+    for env in claude_envs:
+        r_stat = _gate(v, "Bash", {"command": "git diff --stat knowledge-base/topics/public.md /tmp/b"}, env=env)
+        assert r_stat is not None and "Scheduled runs don't read knowledge-base/" in r_stat
+    _init_git(v)
+    many = "{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q}{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q}"  # 289 alternatives (> 256)
+    for env in claude_envs:
+        # Matches main: git-form denial (not KB read / local-only), and >256 alternatives stays allowed.
+        r_ni = _gate(
+            v, "Bash", {"command": "git diff --no-index --stat knowledge-base/topics/public.md /tmp/b"}, env=env
+        )
+        assert r_ni is not None and "git form not allowed" in r_ni
+        assert _gate(v, "Bash", {"command": f"git status -- {many}"}, env=env) is None
+    assert (
+        _gate(v, "Bash", {"command": "git diff --no-index --stat knowledge-base/topics/public.md /tmp/b"}, env=agy_env)
+        is not None
+    )
+
+
+def test_more_name_and_subject_git_commands_denied_for_google(vault_with_local_only: Path) -> None:
+    """Review #109 item 2: shortlog, rev-list --objects, cherry -v, and show-branch are gated for agy."""
+    v = vault_with_local_only
+    _init_git(v)
+    agy_env = {"SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_MODE": "research", "SCOUT_READER": "autonomous"}
+    for cmd in ("git shortlog", "git rev-list --objects --all", "git cherry -v", "git show-branch"):
+        reason = _gate(v, "Bash", {"command": cmd}, env=agy_env)
+        assert reason is not None and ("kb delta" in reason or "kb git status" in reason), (cmd, reason)
+        for c_env in ({}, {"SCOUT_AGENT_RUNTIME": "claude-code"}):
+            c_reason = _gate(v, "Bash", {"command": cmd}, env=c_env)
+            if cmd == "git shortlog":
+                assert c_reason is None
+            else:
+                assert c_reason is not None and "git form not allowed" in c_reason

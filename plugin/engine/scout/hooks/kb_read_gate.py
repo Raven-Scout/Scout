@@ -2371,7 +2371,7 @@ def _git_tree_reads_kb(
                 return dir_covers_local_only(".", policy, vault=vault)
             return path_is_local_only(rest, policy) or dir_covers_local_only(rest, policy, vault=vault)
 
-        if read.sub in ("log", "reflog", "show"):
+        if read.sub in ("log", "reflog", "show", "shortlog", "rev-list", "cherry", "show-branch"):
             return _LOCAL_ONLY_GIT_FORM if dir_covers_local_only(".", policy, vault=vault) else None
         if read.sub in (
             "status",

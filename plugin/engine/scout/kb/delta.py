@@ -402,7 +402,9 @@ def _hidden_scanner(root: Path, reader: str, labeller: _Labeller, *, exclude_loc
         except FileNotFoundError:
             continue
         except OSError:
-            raise  # fail closed: _SubjectCheck hides subjects when a hidden note can't be read
+            if exclude_local_only:
+                raise  # fail closed: _SubjectCheck hides subjects when a hidden note can't be read
+            continue
         notes.append(note_from_text(rel, decode_head(head)))
     return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)
 

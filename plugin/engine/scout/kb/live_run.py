@@ -7572,6 +7572,10 @@ _NAME_ONLY_GIT_SUBS = frozenset(
         "log",
         "reflog",
         "show",
+        "shortlog",
+        "rev-list",
+        "cherry",
+        "show-branch",
         "diff",
         "diff-tree",
         "diff-index",
@@ -7649,7 +7653,7 @@ def _git_read(words: list[str], cwd: str, oldpwd: str | None = None) -> str | No
             vault_ok=commit and bool(engine), engine=engine,
             files=git_allow.commit_files(rest) if engine or commit else [], cloned=list(_STATE["engine_clones"]),
         )  # fmt: skip
-        if sub in _NAME_ONLY_GIT_SUBS:
+        if sub in _NAME_ONLY_GIT_SUBS and _STATE.get("non_anthropic"):
             git_read._collect(sub, rest, read)
             read.unbounded = "cwd" if sub in ("ls-files", "ls-tree") else "repo"
     elif stripped.fed:  # `… | xargs git cat-file -p`: its objects or paths come from stdin, which the gate can't see
