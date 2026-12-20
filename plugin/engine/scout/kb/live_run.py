@@ -5160,7 +5160,7 @@ _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
 # whole word only (not `antigravity-client`: round 2).
 _SECRET_WORDS = re.compile(
     r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH"
-    r"|antigravity-oauth-token|(?<![\w-])antigravity-cli(?![\w-])",
+    r"|antigravity-oauth-token|(?<![\w-])antigravity-cli(?![\w-])|(?<![\w.-])(?:oauth_creds|google_accounts)\.json\b",
     re.IGNORECASE,
 )
 # And `.gemini`, the folder above it, as a folder name (`~/.gemini`, `'.gemini'`; not the model's name in prose
@@ -5168,6 +5168,14 @@ _SECRET_WORDS = re.compile(
 # (a run home): a relative `.gemini/…` under the vault, or a URL's path, isn't the sign-in's folder (#911 review,
 # round 2).
 _GEMINI_FOLDER = re.compile(r"(?<![\w.-])\.gemini(?![\w.-])", re.IGNORECASE)
+# And the other agent CLIs' folders (hook_paths.AGENT_CLI_DATA) by the same rule: a home folder spelled too, or run
+# from a folder whose one is protected (a home). `.gemini` is the check above. Only as a path part: after a `/`, a
+# `\`, a `~` or a quote, and never a method (`db.cursor()`). The shared skills folder (`.agents/skills`, read back in
+# hook_paths.AGENT_DIRS_READABLE) is none.
+_AGENT_FOLDER = re.compile(
+    r"(?<=[/\\~'\"`])\.(?:codex|grok|cursor|agents(?![/\\]+skills(?![\w.-])))(?![\w.-])(?!\s*\()",
+    re.IGNORECASE,
+)
 _HOME_REFERENCE = re.compile(
     r"~|\bHOME\b|home(?:dir)?\s*\(|expanduser|getpwuid|pw_dir|USERPROFILE|/Users/|/home/|/var/root\b",
     re.IGNORECASE,
@@ -5542,6 +5550,9 @@ def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] 
             _HOME_REFERENCE.search(joined) or _SECRET(cwd + ".gemini", True) is not None  # from a home: relative
         ):
             return hook_paths.SECRETS
+        for m in _AGENT_FOLDER.finditer(joined):
+            if _HOME_REFERENCE.search(joined) or _SECRET(cwd + m[0], True) is not None:  # from a home: relative
+                return hook_paths.AGENT_CLI_DATA
         for m in _CREDENTIAL_WORDS.finditer(joined):
             if not (m[0].casefold() == ".ssh" and _SSH_READABLE_AFTER.match(joined[m.end() : m.end() + 256])):
                 return hook_paths.CREDENTIALS

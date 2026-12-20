@@ -157,7 +157,8 @@ class Gemini:
         The vault is ``SCOUT_DATA_DIR``, which every runner exports before it builds the profile; without it this
         raises, so the profile fails and the run is skipped. ``~/.gemini`` is protected whole and nothing is carved
         out of it: gemini writes ``tmp/``, ``history/`` and ``projects.json`` there on start (findings §8.2), and
-        which of those a run may write is the macOS spike in findings §8.3, not a guess."""
+        which of those a run may write is the macOS spike in findings §8.3, not a guess. No run reads ``~/.gemini``
+        either (``profile.agent_dir_read_rules``), so gemini needs a read carve-out of its own before it can run."""
         from scout.kb import hook_paths
 
         data = env.get("SCOUT_DATA_DIR")
