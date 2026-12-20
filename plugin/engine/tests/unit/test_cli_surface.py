@@ -184,6 +184,8 @@ def test_connectors_show_unknown_key_is_a_config_error() -> None:
     assert result.exit_code != 0
     assert isinstance(result.exception, ConfigError)
     assert "unknown connector: not-a-connector" in str(result.exception)
+    assert "(known: " in str(result.exception)
+    assert "github" in str(result.exception)
 
 
 def test_connectors_reload_reports_success() -> None:

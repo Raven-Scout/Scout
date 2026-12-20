@@ -1,0 +1,1 @@
+- `scoutctl connectors show` and `scoutctl trigger show` now name the known connector keys or trigger ids when given an unknown one, and their argument help points at the matching `list` command (#1100).
