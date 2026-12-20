@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from scout.agent_runtimes import exec as rt_exec
-from scout.agent_runtimes import registry
+from scout.agent_runtimes import install, registry, run_home
 from scout.agent_runtimes.base import (
     HOOK_CAPABILITIES,
     AgentRuntime,
@@ -19,7 +20,7 @@ from scout.agent_runtimes.base import (
     RunRequest,
     caps_own_spend,
 )
-from scout.agent_runtimes.gemini import ALIASES, DECLARED_CAPABILITIES, MARKER_WORDS, Gemini, env_files
+from scout.agent_runtimes.gemini import ALIASES, DECLARED_CAPABILITIES, DEFAULT_MODEL, MARKER_WORDS, Gemini, env_files
 from scout.errors import ConfigError
 from scout.kb import hook_paths
 from scout.sandbox import launch
@@ -60,9 +61,29 @@ def _req(binary: Path, **kw: object) -> RunRequest:
         reader="autonomous",
         binary=binary,
         timeout_s=2700,
+        home=_RUN_HOME.get("home"),
     )
     base.update(kw)
     return RunRequest(**base)  # type: ignore[arg-type]
+
+
+# The run home every request gets unless a test passes its own: a run of gemini never starts without one (#889).
+_RUN_HOME: dict[str, Path] = {}
+
+
+def _make_run_home(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A gemini run home under the account's home (the per-test HOME, conftest), from a template install made."""
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    install.install("gemini", binary=None)
+    return run_home.prepare("gemini", owner_pid=os.getpid())
+
+
+@pytest.fixture(autouse=True)
+def _a_run_home(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    home = _make_run_home(monkeypatch)
+    _RUN_HOME["home"] = home
+    yield home
+    _RUN_HOME.clear()
 
 
 def test_who_it_is() -> None:
@@ -80,12 +101,25 @@ def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
     assert g.capabilities(Path("/v"), Path("/bin/true"), "0.71.1") == DECLARED_CAPABILITIES
 
 
-def test_it_isnt_registered_yet() -> None:
-    assert "gemini" not in registry.ids()
-    with pytest.raises(KeyError):
-        registry.get("gemini")
-    with pytest.raises(NotImplementedError):
-        Gemini().default_model()
+def test_it_is_registered_as_preview_with_its_clis_own_default_model() -> None:
+    """Registered as preview; the default is Gemini CLI's own routing."""
+    assert "gemini" in registry.ids()
+    assert isinstance(registry.get("gemini"), Gemini)
+    assert "gemini" not in registry.ANTHROPIC_RUNTIMES
+    assert Gemini().default_model() == DEFAULT_MODEL == "auto"
+    assert Gemini().validate_model(DEFAULT_MODEL, where="x") == DEFAULT_MODEL
+
+
+def test_registered_is_not_allowed_every_run_is_refused_until_a_probe_proves_its_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.agent_runtimes import check as rt_check
+
+    adapter = registry.get("gemini")
+    monkeypatch.setattr(adapter, "locate", lambda binary=None: Path("/bin/true"))
+    monkeypatch.setattr(adapter, "version", lambda binary: "0.71.1")
+    report = rt_check.evaluate(tmp_path, adapter, reader="autonomous", mode=None, interactive=True)
+    assert report.refusal is not None and report.refusal.code == "tier_too_low"
 
 
 def test_golden_argv(tmp_path: Path) -> None:
@@ -103,7 +137,9 @@ def test_golden_argv(tmp_path: Path) -> None:
         "--model=gemini-3-pro",
     )
     assert launch_.cwd == Path("/v/vault")
-    assert dict(launch_.env) == {} and launch_.env_unset == () and launch_.stdin is None
+    env = {k: v for k, v in launch_.env.items() if k not in ("GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR")}
+    assert env == {"HOME": str(_RUN_HOME["home"])}
+    assert launch_.env_unset == ("XDG_*",) and launch_.stdin is None
     assert "4.00" not in launch_.argv
 
 
@@ -131,7 +167,9 @@ def test_the_runners_keys_never_reach_gemini(tmp_path: Path) -> None:
         "OPENAI_API_KEY": "o",
     }
     env = rt_exec.launch_env(g, g.headless_argv(_req(_fake(tmp_path, "exit 0"))), base)
-    assert env == {"PATH": "/usr/bin", "HOME": "/h", "SCOUT_MODE": "dreaming"}
+    env.pop("GIT_CONFIG_GLOBAL", None)  # the owner's git config, when the test's account home has one
+    env.pop("GH_CONFIG_DIR", None)
+    assert env == {"PATH": "/usr/bin", "HOME": str(_RUN_HOME["home"]), "SCOUT_MODE": "dreaming"}
 
 
 @pytest.mark.parametrize(
@@ -220,11 +258,43 @@ def test_without_the_vault_its_sandbox_paths_refuse(world: tuple[Path, Path, dic
         Gemini().sandbox_paths(env)
 
 
-def test_auth_is_unknown_without_starting_gemini(tmp_path: Path) -> None:
+def test_auth_is_told_from_the_templates_files_without_starting_gemini(tmp_path: Path) -> None:
+    import json
+    import shutil
+
     log = tmp_path / "ran"
-    auth = Gemini().auth_status(_fake(tmp_path, f"touch {log}"))
-    assert auth.signed_in is None and auth.mode == "key"
+    binary = _fake(tmp_path, f"touch {log}")
+    settings = run_home.template_dir("gemini") / ".gemini" / "settings.json"
+    # As install writes it: Scout's hooks, no sign-in method yet, so gemini would exit 41.
+    auth = Gemini().auth_status(binary)
+    assert auth.signed_in is False and "selectedType" in auth.detail and auth.mode == "per-run home"
+    # The owner picked one: only a run can tell whether its key works.
+    loaded = json.loads(settings.read_text())
+    settings.write_text(json.dumps({**loaded, "security": {"auth": {"selectedType": "gemini-api-key"}}}))
+    auth = Gemini().auth_status(binary)
+    assert auth.signed_in is None and "gemini-api-key" in auth.detail
+    # No template at all is signed out.
+    run_home.remove(_RUN_HOME["home"], "gemini")
+    shutil.rmtree(run_home.template_dir("gemini"))
+    auth = Gemini().auth_status(binary)
+    assert auth.signed_in is False and "install gemini" in auth.detail
     assert not log.exists()
+
+
+def test_a_run_never_starts_with_the_owners_home(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="needs its own HOME"):
+        Gemini().headless_argv(_req(_fake(tmp_path, "exit 0"), home=None))
+    with pytest.raises(ConfigError, match="needs its own HOME"):
+        Gemini().headless_argv(_req(_fake(tmp_path, "exit 0"), home=tmp_path))
+
+
+def test_a_runs_home_is_its_own_and_xdg_is_unset(tmp_path: Path) -> None:
+    g = Gemini()
+    launch_ = g.headless_argv(_req(_fake(tmp_path, "exit 0")))
+    base = {"PATH": "/usr/bin", "HOME": "/h", "XDG_CONFIG_HOME": "/h/.config", "GEMINI_API_KEY": "k"}
+    env = rt_exec.launch_env(g, launch_, base)
+    assert env["HOME"] == str(_RUN_HOME["home"]) and "XDG_CONFIG_HOME" not in env and "GEMINI_API_KEY" not in env
+    assert g.run_argv(_req(_fake(tmp_path, "exit 0"))) == launch_.argv
 
 
 def test_locate_prefers_the_hint_then_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

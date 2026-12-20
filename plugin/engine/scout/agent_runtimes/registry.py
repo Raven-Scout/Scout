@@ -2,6 +2,7 @@
 
 Phase 1 registered only ``claude-code``. Phase 2B adds ``antigravity``: registered is not
 allowed, since ``check`` refuses a runtime until a probe proves its hooks (spec §8.3 rule 4).
+``codex`` and ``gemini`` join as preview the same way: their fake-model probe exists (#843), so they can be probed.
 A runtime joins only once it can be probed (spec §14 Q11), so this list stays short on purpose.
 """
 
@@ -38,8 +39,25 @@ def _antigravity() -> AgentRuntime:
     return Antigravity()
 
 
+def _codex() -> AgentRuntime:
+    from scout.agent_runtimes.codex import Codex
+
+    return Codex()
+
+
+def _gemini() -> AgentRuntime:
+    from scout.agent_runtimes.gemini import Gemini
+
+    return Gemini()
+
+
 # id -> factory, so importing the registry doesn't import every adapter.
-_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {BUILTIN_DEFAULT: _claude_code, "antigravity": _antigravity}
+_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {
+    BUILTIN_DEFAULT: _claude_code,
+    "antigravity": _antigravity,
+    "codex": _codex,
+    "gemini": _gemini,
+}
 _INSTANCES: dict[str, AgentRuntime] = {}
 
 

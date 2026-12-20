@@ -297,6 +297,36 @@ def test_a_crashing_template_check_does_not_break_the_doctor(
     assert any("could not check dummy's run template: kaboom" in n for n in report.notes)
 
 
+def test_inside_a_run_a_run_home_runtimes_template_isnt_checked(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run can't read any run template (#889 review, B1), so a doctor inside one says so and checks the rest."""
+
+    def unreadable(**_k: object) -> list[str]:
+        raise AssertionError("a run's doctor read a run template")
+
+    assert all(doc._uses_run_home(r) for r in ("codex", "gemini", "antigravity"))
+    assert not doc._uses_run_home("claude-code")
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
+    monkeypatch.setattr(doc, "_uses_run_home", lambda runtime: runtime == "dummy")
+    monkeypatch.setattr(doc, "_check_runtime_install", unreadable)
+    monkeypatch.setattr(doc, "_check_runtime_auth", unreadable)
+    monkeypatch.setattr(doc, "_check_runtime_modes", lambda **_k: ["dummy has no kinds of run"])
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        _schedule(vault, ("other", "dummy"))
+        report = _doctor(vault, tmp_path / "home")
+    assert "dummy's run template isn't checked inside a run, which can't read it" in report.notes
+    assert any("dummy has no kinds of run" in w for w in report.warnings)
+
+    def boom(**_k: object) -> list[str]:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(doc, "_check_runtime_modes", boom)
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        report = _doctor(vault, tmp_path / "home")
+    assert any("could not check which kinds of run dummy has: kaboom" in n for n in report.notes)
+
+
 def test_a_connector_slot_on_another_runtime_is_a_warning(vault: Path, tmp_path: Path) -> None:
     """Plan 2C: a briefing slot on a runtime that isn't Anthropic's is refused at every run, so the doctor says why."""
     briefing = SLOT.replace("type: dreaming", "type: briefing").replace("run-dreaming.sh", "run-scout.sh")

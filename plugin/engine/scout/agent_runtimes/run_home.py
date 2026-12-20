@@ -4,7 +4,9 @@ agy keeps every conversation, transcript and its local server's state in ``$HOME
 no variable moves that folder (a′ isn't honoured in 1.5.17, findings §7.4.3). A run started with the owner's
 ``HOME`` could read, rename or delete the owner's own conversations through that server or the files. So each
 scheduled agy run gets a ``HOME`` of its own: an APFS clone of a template made outside any run, with no
-conversation in it, removed when the runner exits.
+conversation in it, removed when the runner exits. Codex CLI and Gemini CLI runs get one the same way (#889): both
+keep their sign-in, sessions and transcripts under ``$HOME`` (``~/.codex``, ``~/.gemini``), so a run started with the
+owner's ``HOME`` would read the owner's sessions and use the owner's own config.
 
 Where they live: ``~/.scout-agent-homes/<runtime>/template`` and ``…/runs/<owner pid>-<random>``, under the
 account's home (:func:`scout.kb.hook_paths.account_home`, never ``$HOME``), outside every temp dir (so the run
@@ -59,6 +61,19 @@ PRUNE: Mapping[str, tuple[str, ...]] = {
         # What the owner typed in `agent-runtime signin`'s session (plan 2C.5).
         ".gemini/antigravity-cli/history.jsonl",
     ),
+    # Codex keeps its sessions, their index and its log under CODEX_HOME (a run's is ``<home>/.codex``). Nothing
+    # starts in the template (codex needs no first start), so these are there only if the owner ran codex in it.
+    "codex": (
+        ".codex/sessions",
+        ".codex/archived_sessions",
+        ".codex/history.jsonl",
+        ".codex/log",
+    ),
+    # Gemini CLI keeps chat checkpoints and transcripts in tmp/ and shell history in history/ (findings §8.2).
+    "gemini": (
+        ".gemini/tmp",
+        ".gemini/history",
+    ),
 }
 # Removed from each clone, never from the template: what agy's updater writes even with auto-update off
 # (`update_status.json`, `update.lock`; 2C.4 v2 spike, agy 1.5.26). The template's is the owner's to see
@@ -75,7 +90,37 @@ FORBIDDEN: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity
 # profile judges the real paths. Only these: the last 50 scheduled runs used git locally (identity only) and gh for
 # reads, and nothing of ssh, npm or uv (coordinator's replay corpus, 2026-12-07). Jordan chose the same GitHub
 # access as Claude runs (2026-12-08).
-ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {"antigravity": ("git", "gh")}
+ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {
+    "antigravity": ("git", "gh"),
+    # The same as agy's: Jordan decided codex and gemini runs get git and gh config by default (2026-12-19, #889).
+    "codex": ("git", "gh"),
+    "gemini": ("git", "gh"),
+}
+# How the owner signs a runtime's template in, by registered id, for the doctor's and health's fix; a runtime with
+# none here can't be signed in yet (agy: findings §7.4.5).
+SIGN_IN: Mapping[str, str] = {
+    # `install` after a sign-in, before `--check`: it removes what the sign-in left in the template (codex's log or
+    # history, a PRUNE entry `--check` would count as drift, and skip recording the sign-in for) and makes the
+    # sign-in files readable by the owner only.
+    "codex": (
+        "sign the template in once with your ChatGPT account: CODEX_HOME=~/.scout-agent-homes/codex/template/.codex "
+        "codex login (an API key works too: see docs/runtimes.md), then scoutctl agent-runtime install codex, then "
+        "scoutctl agent-runtime install codex --check"
+    ),
+    "gemini": (
+        "sign the template in once: a sign-in method in ~/.scout-agent-homes/gemini/template/.gemini/settings.json "
+        "and its key in that folder's .env (see docs/runtimes.md), then scoutctl agent-runtime install gemini, then "
+        "scoutctl agent-runtime install gemini --check"
+    ),
+}
+
+
+def sign_in_how(runtime_id: str) -> str:
+    """How the owner signs ``runtime_id``'s template in, lower case and without a full stop: :data:`SIGN_IN`'s steps,
+    else ``scoutctl agent-runtime signin`` (agy's, plan 2C.5)."""
+    return SIGN_IN.get(runtime_id) or f"run scoutctl agent-runtime signin {runtime_id}"
+
+
 _GIT_CONFIG = ".gitconfig"  # git's own, read before the config folder's git/config
 # The XDG config and data folders every run home starts with, empty and private (#906 review). The run sandbox
 # protects ~/.config and ~/.local/share (and $XDG_CONFIG_HOME, $XDG_DATA_HOME) by name, so a run can't make them in
@@ -351,6 +396,10 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
                 f"the {runtime_id} template has a link agy would write through ({links[0]}): "
                 f"scoutctl agent-runtime install {runtime_id} --check"
             )
+        # A sign-in file that is a link, has another name or others can read: the CLI (a run, or the doctor's
+        # sign-in check, which runs unsandboxed) would read or refresh it outside the clone (#889 review, B1).
+        if problems := _sign_in_problems(runtime_id, dest):
+            raise RunHomeError(problems[0])
         prune(dest, runtime_id, clone=True)
         make_xdg_folders(dest)  # a template an older install made has none (#906 review)
         return check(dest, runtime_id, base)
@@ -363,6 +412,12 @@ def _clone_links(runtime_id: str, home: Path) -> list[str]:
     from scout.agent_runtimes import install
 
     return install.links(runtime_id, home)
+
+
+def _sign_in_problems(runtime_id: str, home: Path) -> list[str]:
+    from scout.agent_runtimes import install
+
+    return install.sign_in_file_problems(runtime_id, home)[1]
 
 
 def remove(path: Path | str, runtime_id: str, base: Path | None = None) -> None:
@@ -420,7 +475,9 @@ def from_env(runtime_id: str, env: Mapping[str, str], base: Path | None = None) 
 __all__ = [
     "ACCOUNT_CONFIG",
     "CLONE_PRUNE",
+    "SIGN_IN",
     "ENV",
+    "sign_in_how",
     "FORBIDDEN",
     "PRUNE",
     "account_config_env",
