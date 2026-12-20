@@ -4077,9 +4077,7 @@ def _read_text_arg(path: str | Path) -> str:
 
 def _register_connectors() -> None:
     """scoutctl connectors — roster operations."""
-    connectors_app = typer.Typer(
-        help="The connector roster: list, inspect, detect and set up connectors."
-    )
+    connectors_app = typer.Typer(help="The connector roster: list, inspect, detect and set up connectors.")
     app.add_typer(connectors_app, name="connectors")
 
     @connectors_app.command("list")

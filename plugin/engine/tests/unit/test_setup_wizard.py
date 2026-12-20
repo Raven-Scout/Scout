@@ -329,6 +329,7 @@ def test_invoke_scoutctl_returns_the_exit_code():
 
 def test_connectors_help_does_not_contain_stale_version_notes():
     from typer.testing import CliRunner
+
     from scout.cli import app
 
     runner = CliRunner()
