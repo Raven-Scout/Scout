@@ -1416,10 +1416,10 @@ def dir_covers_local_only(rel_dir: str, policy: Policy, vault: Path | None = Non
     if vault is not None:
         base = vault if rel_dir == "." else vault / rel_dir
         if base.is_dir():
-            for root, dirs, files in os.walk(base, followlinks=False):
+            for root, dirs, filenames in os.walk(base, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if d != ".git")
                 root_path = Path(root)
-                for name in files:
+                for name in filenames:
                     try:
                         rel = (root_path / name).relative_to(vault).as_posix()
                     except ValueError:

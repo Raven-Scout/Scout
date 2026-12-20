@@ -299,7 +299,11 @@ def get_git_recent(
     if not reads_any(who) or not (scout_dir / ".git").exists():
         return []
     try:
-        commits = delta(scout_dir, who, since, with_diff=False, env=env)
+        commits = (
+            delta(scout_dir, who, since, with_diff=False)
+            if env is None
+            else delta(scout_dir, who, since, with_diff=False, env=env)
+        )
     except Exception:
         return []
     rows: list[dict[str, Any]] = []
