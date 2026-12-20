@@ -122,7 +122,7 @@ def _frontmatter(text: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def odd_visibility_notes(vault: Path, *, persist: bool = True) -> list[str]:
+def odd_visibility_notes(vault: Path, *, persist: bool | None = None) -> list[str]:
     """Vault-relative paths of notes whose ``visibility:`` is set to anything but ``normal``/``private``.
 
     Sorted. A note whose frontmatter doesn't parse isn't listed (kb-lint
@@ -209,7 +209,7 @@ def set_private(vault: Path, path: str | Path) -> tuple[Outcome, str]:
 # ----- (b) private links in shared files ---------------------------------------------
 
 
-def private_links_in_shared(vault: Path, *, persist: bool = True) -> list[tuple[str, list[int]]]:
+def private_links_in_shared(vault: Path, *, persist: bool | None = None) -> list[tuple[str, list[int]]]:
     """``(shared file, 1-based line numbers)`` for every shared file that links or names a private note.
 
     Same matcher as kb-lint (``outbound.find_mentions``, ``%%privacy:allow%%``
@@ -484,7 +484,7 @@ class MigrationReport:
         return out
 
 
-def report(vault: Path, *, persist: bool = True) -> MigrationReport:
+def report(vault: Path, *, persist: bool | None = None) -> MigrationReport:
     """(a), (b) and (c) for ``vault``. Read-only for notes and config.
 
     ``persist=False`` also leaves the privacy index (``.scout-cache/``) alone,

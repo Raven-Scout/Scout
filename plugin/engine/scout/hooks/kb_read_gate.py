@@ -102,6 +102,7 @@ GATE = "kb-read-gate"
 MAX_SCRIPT_TEXT = 256 * 1024
 MARK = f"[scout:{GATE}]"
 _LOCAL_ONLY_FORM = "local-only"
+_LOCAL_ONLY_GIT_FORM = "local-only-git"
 _OTHER_AGY_CONV_FORM = "other-agy-conversation"
 # Claude Code's file-writing tools: a run's write into hook or agent config is denied (scout.kb.hook_paths).
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
@@ -188,6 +189,13 @@ def _deny_run_env() -> str:
 
 def _deny_local_only() -> str:
     return f"{MARK} Local-only paths are withheld from non-Anthropic runs, so this run can't read them (spec §8.4)."
+
+
+def _deny_local_only_git() -> str:
+    return (
+        f"{MARK} A scheduled run on this runtime can't inspect local-only paths or commit subjects with raw git. "
+        "Use `scoutctl kb delta` or `scoutctl kb git status` instead."
+    )
 
 
 def _deny_local_only_search(tool: str) -> str:
@@ -1736,8 +1744,8 @@ def _decide_bash(
         found = _git_reads_kb(
             read, where, vault, env, resolve, text_of, names_vault, policy=(policy if non_anthropic else None)
         )
-        if found == _LOCAL_ONLY_FORM:
-            return _LOCAL_ONLY_FORM
+        if found in (_LOCAL_ONLY_FORM, _LOCAL_ONLY_GIT_FORM):
+            return found
         if _git_prints_unaccepted(read, found, vault, reader, text_of, agents=agents):
             return hook_paths.UNACCEPTED_GIT
         if found == "outside":
@@ -1748,11 +1756,11 @@ def _decide_bash(
             return f"{GIT_FORM} (a repository whose config runs commands: {found[7:]})"
         if found == "holds:":
             return f"{GIT_FORM} (a repository holding the vault's history)"
-        if non_anthropic and policy is not None and found in ("whole", "unresolved", "kb"):
+        if non_anthropic and policy is not None and found in ("whole", "unresolved"):
             from scout.kb.privacy import dir_covers_local_only
 
-            if (found in ("whole", "unresolved") or read.strict) and dir_covers_local_only(".", policy, vault=vault):
-                return _LOCAL_ONLY_FORM
+            if dir_covers_local_only(".", policy, vault=vault):
+                return _LOCAL_ONLY_GIT_FORM
         if read.strict and found in ("unresolved", "whole", "kb"):
             # `log -S/-G` over the KB, or paths the gate can't bound: it picks commits by a note's text. A full reader
             # (a run's, the owner's) may read every note through `scoutctl kb read` anyway: what the search skips is
@@ -1830,6 +1838,8 @@ def _decide_bash(
         return _deny_bash()
     if escape == _LOCAL_ONLY_FORM:
         return _deny_local_only()
+    if escape == _LOCAL_ONLY_GIT_FORM:
+        return _deny_local_only_git()
     if escape == UNRESOLVED_READ:
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
@@ -2029,7 +2039,7 @@ def _git_reads_kb(
     found = _git_tree_reads_kb(read, where, vault, env, resolve, text_of, policy=policy)
     if read.vault_only:
         return None if found is None else "outside"  # None: the vault's repository, for sure
-    if found in ("kb", "holds:", _LOCAL_ONLY_FORM) or (found or "").startswith("config:"):
+    if found in ("kb", "holds:", _LOCAL_ONLY_FORM, _LOCAL_ONLY_GIT_FORM) or (found or "").startswith("config:"):
         return found
     if not read.reads:
         return None
@@ -2331,7 +2341,67 @@ def _git_tree_reads_kb(
             # it: a folder above the KB, a wildcard or no path at all is any repository's ordinary use.
             foreign, vault_at = True, ""
     if not read.reads:
-        return None  # the call reads no tree (`git status`): only its repository's config was in question
+        if policy is None or foreign:
+            return None  # the call reads no tree (`git status`): only its repository's config was in question
+        from scout.kb.privacy import dir_covers_local_only, path_is_local_only
+
+        vault_at_cf = (vault_at or "").casefold()
+        top_in_cf = None if top_in is None else top_in.casefold()
+        prefix_na = git_read.rel_to(repo[0], here) or ""
+
+        def _to_v(tree: str) -> str | None:
+            t = tree.casefold()
+            if top_in_cf is not None:
+                return (top_in_cf + "/" + t).strip("/") if top_in_cf else t
+            if not vault_at_cf:
+                return t
+            return "" if t == vault_at_cf else (t[len(vault_at_cf) + 1 :] if t.startswith(vault_at_cf + "/") else None)
+
+        def _cov_lo(tree: str) -> bool:
+            rest = _to_v(tree)
+            if rest is None:
+                return False
+            return dir_covers_local_only(rest or ".", policy, vault=vault)
+
+        def _reach_lo(tree: str) -> bool:
+            rest = _to_v(tree)
+            if rest is None:
+                return False
+            if not rest:
+                return dir_covers_local_only(".", policy, vault=vault)
+            return path_is_local_only(rest, policy) or dir_covers_local_only(rest, policy, vault=vault)
+
+        if read.sub in ("log", "reflog", "show"):
+            return _LOCAL_ONLY_GIT_FORM if dir_covers_local_only(".", policy, vault=vault) else None
+        if read.sub in (
+            "status",
+            "diff",
+            "diff-tree",
+            "diff-index",
+            "diff-files",
+            "whatchanged",
+            "ls-files",
+            "ls-tree",
+        ):
+            bounded_na = False
+            for word, sure in [*((w, True) for w in read.pathspecs), *((w, False) for w in read.maybe_paths)]:
+                text = text_of(word)
+                if text is None:
+                    return _LOCAL_ONLY_GIT_FORM
+                if sure and _is_exclusion(text):
+                    continue
+                on_disk = os.path.lexists(here / _expand_home(text, env))
+                tree = git_read.tree_path(text, prefix_na, pathspec=True)
+                if tree is not None and _reach_lo(tree):
+                    return _LOCAL_ONLY_GIT_FORM
+                if not sure and not (git_read.WILD.search(text) or on_disk):
+                    continue
+                bounded_na = True
+            if bounded_na:
+                return None
+            check_base = prefix_na if read.sub in ("ls-files", "ls-tree") else ""
+            return _LOCAL_ONLY_GIT_FORM if _cov_lo(check_base) else None
+        return None
     vault_at = (vault_at or "").casefold()
     top_in = None if top_in is None else top_in.casefold()
 
@@ -2475,6 +2545,8 @@ def _git_tree_reads_kb(
                 return "kb"
             if any(in_lo(place) for place in places):
                 return _LOCAL_ONLY_FORM
+        elif policy is not None and not foreign and covers_lo(""):
+            return _LOCAL_ONLY_GIT_FORM
     excluded: list[str] = []
     included = False
     for word in read.pathspecs:  # the exclusions first: `-- . ':!knowledge-base' …` reads what they leave

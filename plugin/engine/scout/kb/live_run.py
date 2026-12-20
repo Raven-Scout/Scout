@@ -7567,6 +7567,23 @@ def _unplaced_tail(given: str, path: str, where: str) -> str | None:
 _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE")
 
 
+_NAME_ONLY_GIT_SUBS = frozenset(
+    {
+        "log",
+        "reflog",
+        "show",
+        "diff",
+        "diff-tree",
+        "diff-index",
+        "diff-files",
+        "whatchanged",
+        "status",
+        "ls-files",
+        "ls-tree",
+    }
+)
+
+
 def _git_read(words: list[str], cwd: str, oldpwd: str | None = None) -> str | None:
     """Ask _GIT_READ about a git call that prints file contents (scout.kb.git_read.parse), once for each folder
     it can run in: the shell's (``cd``, ``env -C``), then each ``-C`` in turn, with the command's own variables,
@@ -7632,6 +7649,9 @@ def _git_read(words: list[str], cwd: str, oldpwd: str | None = None) -> str | No
             vault_ok=commit and bool(engine), engine=engine,
             files=git_allow.commit_files(rest) if engine or commit else [], cloned=list(_STATE["engine_clones"]),
         )  # fmt: skip
+        if sub in _NAME_ONLY_GIT_SUBS:
+            git_read._collect(sub, rest, read)
+            read.unbounded = "cwd" if sub in ("ls-files", "ls-tree") else "repo"
     elif stripped.fed:  # `… | xargs git cat-file -p`: its objects or paths come from stdin, which the gate can't see
         read.trees, read.pathspecs, read.maybe_paths, read.files, read.no_index = [SUBST], [], [], [], False
     start = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])

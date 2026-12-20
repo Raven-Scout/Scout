@@ -123,11 +123,16 @@ def _import_relate() -> Any:
     return relate
 
 
-def reader_slot(reader: str) -> str:
+def reader_slot(reader: str, *, exclude_local_only: bool | None = None) -> str:
     """Map a resolved ``reader`` to its isolated snapshot slot name."""
+    from scout.kb.reader import is_non_anthropic
+
+    ex_lo = is_non_anthropic() if exclude_local_only is None else exclude_local_only
     if reader == "owner":
-        return "full"
-    if reader in ("autonomous", ELSEWHERE_READER):
+        return "full_no_local_only" if ex_lo else "full"
+    if reader == "autonomous":
+        return "autonomous_no_local_only" if ex_lo else "autonomous"
+    if reader == ELSEWHERE_READER:
         return reader
     did = delegate_id(reader)
     if did is not None:
@@ -144,8 +149,12 @@ def vault_fingerprint(
     kb_root: str | None = None,
     schema: str | None = None,
     include_body: bool = True,
+    exclude_local_only: bool | None = None,
 ) -> str:
     """Fast stat-keyed digest of the vault's visible/plumbing-filtered files and policy."""
+    from scout.kb.reader import is_non_anthropic
+
+    ex_lo = is_non_anthropic() if exclude_local_only is None else exclude_local_only
     h = hashlib.sha256()
     header = json.dumps(
         {
@@ -156,6 +165,7 @@ def vault_fingerprint(
             "kb_root": str(Path(kb_root).resolve()) if kb_root else "",
             "schema": str(Path(schema).resolve()) if schema else "",
             "include_body": include_body,
+            "exclude_local_only": ex_lo,
         },
         sort_keys=True,
     ).encode("utf-8")
@@ -333,7 +343,10 @@ class RelateBackend:
         """Return ``(store_path, pointer_meta)``, rebuilding atomically when missing or stale."""
         relate_mod = self._relate()
         # Delegate --kb-root / --schema refusal runs through load_graph before touching files
-        slot = reader_slot(self._reader)
+        from scout.kb.reader import is_non_anthropic
+
+        ex_lo = is_non_anthropic()
+        slot = reader_slot(self._reader, exclude_local_only=ex_lo)
         policy = load_policy(self._vault)
         fp = vault_fingerprint(
             self._vault,
@@ -341,6 +354,7 @@ class RelateBackend:
             kb_root=self._kb_root,
             schema=self._schema,
             include_body=self._include_body,
+            exclude_local_only=ex_lo,
         )
         cdir = self._cache_dir()
         pointer_path = cdir / f"{slot}-current.json"

@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
-
 from scout.agent_runtimes import consent
 from scout.agent_runtimes.base import TIER_F_REQUIRES, Capability
 from scout.hooks import kb_read_gate, pre_tool
@@ -17,6 +15,8 @@ from scout.kb import read as kb_read
 from scout.kb.backend import FilesBackend
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
+from typer.testing import CliRunner
+
 from tests._agent_runtimes import DummyRuntime, registered
 
 
@@ -309,9 +309,17 @@ def test_an_unreadable_note_counts_as_withheld(vault_with_local_only: Path, monk
             raise PermissionError(1, "Operation not permitted", str(self))
         return real_open(self, *args, **kwargs)
 
+    real_read_no_follow = kb_read.read_no_follow
+
+    def deny_no_follow(root: Path, rel: str) -> bytes:
+        if rel.endswith("public.md"):
+            raise PermissionError(1, "Operation not permitted", str(root / rel))
+        return real_read_no_follow(root, rel)
+
     monkeypatch.setattr(Path, "read_text", deny_text)
     monkeypatch.setattr(Path, "read_bytes", deny_bytes)
     monkeypatch.setattr(Path, "open", deny_open)
+    monkeypatch.setattr(kb_read, "read_no_follow", deny_no_follow)
     with pytest.raises(kb_read.Denied):
         kb_read.read_file(v, "autonomous", "knowledge-base/topics/public.md")
     # Note content / error never leaks through cmd_stat or load_graph either.
@@ -590,3 +598,181 @@ def test_ontology_drops_only_local_only_dangling_targets_for_google(
     targets = {r["target"] for r in g.relationships if r["source"] == "Public Topic"}
     assert "Trading Alpha" not in targets
     assert "Nonexistent Future Entity" in targets
+
+
+# -- Review #105 regressions + origin/main git_meta integration -----------------------------------------------
+
+
+def test_outbound_and_lint_privacy_preserve_shared_index_on_eperm(
+    vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #105 item 1: outbound.private_terms and lint_privacy don't persist EPERM local-only notes."""
+    import os
+    import time
+
+    from scout.kb import lint_privacy, outbound, privacy
+    from scout.scripts import privacy_migrate
+
+    v = vault_with_local_only
+    (v / "drafts").mkdir(parents=True, exist_ok=True)
+    (v / "drafts" / "out.md").write_text("# Draft\nhello\n", encoding="utf-8")
+    _init_git(v)
+    alpha = v / "knowledge-base" / "trading" / "alpha.md"
+    old = time.time() - 10
+    os.utime(alpha, (old, old))
+    monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    kb_read.visible_files(v, "autonomous")
+    idx_path = v / ".scout-cache" / kb_read.INDEX_FILENAME
+    before_bytes = idx_path.read_bytes()
+
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "antigravity")
+    real_read_head = kb_read.read_head
+
+    def deny_alpha_head(path: Path) -> tuple[str | None, bool]:
+        if path.name == "alpha.md":
+            return "", True
+        return real_read_head(path)
+
+    monkeypatch.setattr(kb_read, "read_head", deny_alpha_head)
+    outbound.private_terms(v, privacy.load_policy(v))
+    lint_privacy.privacy_report(v)
+    privacy_migrate.odd_visibility_notes(v)
+    assert idx_path.read_bytes() == before_bytes
+
+
+def test_relate_backend_isolates_non_anthropic_snapshots(
+    vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #105 item 2: RelateDB slot and fingerprint differ between Claude and non-Anthropic runs."""
+    from scout.kb import privacy, relate_backend
+
+    v = vault_with_local_only
+    policy = privacy.load_policy(v)
+    monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    claude_slot = relate_backend.reader_slot("autonomous")
+    claude_owner = relate_backend.reader_slot("owner")
+    claude_fp = relate_backend.vault_fingerprint(v, policy)
+
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "antigravity")
+    agy_slot = relate_backend.reader_slot("autonomous")
+    agy_owner = relate_backend.reader_slot("owner")
+    agy_fp = relate_backend.vault_fingerprint(v, policy)
+
+    assert claude_slot != agy_slot
+    assert claude_owner != agy_owner
+    assert claude_fp != agy_fp
+
+
+def test_delta_subject_scanner_fails_closed_on_unreadable_hidden_note(vault_with_local_only: Path) -> None:
+    """Review #105 item 3: EPERM on a hidden/local-only note hides commit subjects instead of skipping terms."""
+    from scout.kb import delta as kb_delta
+
+    v = vault_with_local_only
+    git_env = _init_git(v)
+    (v / "notes" / "open.md").write_text("# Open Note\nupdated\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(v), "add", "notes/open.md"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(v), "commit", "-qm", "benign-looking subject"], env=git_env, check=True)
+
+    real_open = Path.open
+
+    def deny_alpha_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "alpha.md":
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_open(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "open", deny_alpha_open)
+        commits = kb_delta.delta(v, "autonomous", "2d", with_diff=False, env={"SCOUT_AGENT_RUNTIME": "antigravity"})
+    open_commit = next(c for c in commits if any(p == "notes/open.md" for p, _ in c.paths))
+    assert open_commit.subject == kb_delta.WITHHELD_SUBJECT
+
+
+def test_name_only_git_commands_and_pickaxe_reason_non_anthropic(vault_with_local_only: Path) -> None:
+    """Review #105 items 4 & 6: name-only git output gated for agy; non-local-only pickaxe uses pickaxe reason."""
+    v = vault_with_local_only
+    _init_git(v)
+    agy_env = {"SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_MODE": "research", "SCOUT_READER": "autonomous"}
+    for cmd in (
+        "git log",
+        "git log --oneline -n 5",
+        "git log --stat -n 2",
+        "git log --name-only -n 2",
+        "git log --name-status -n 2",
+        "git reflog -n 5",
+        "git show --stat HEAD",
+        "git ls-files",
+        "git ls-tree -r HEAD",
+        "git status",
+        "git diff --stat",
+    ):
+        reason = _gate(v, "Bash", {"command": cmd}, env=agy_env)
+        assert reason is not None and ("kb delta" in reason or "kb git status" in reason), (cmd, reason)
+
+    # Scoped to a non-local-only directory stays allowed.
+    assert _gate(v, "Bash", {"command": "git ls-files scripts/"}, env=agy_env) is None
+    # Claude runs keep full existing access.
+    assert _gate(v, "Bash", {"command": "git status"}, env={}) is None
+    assert _gate(v, "Bash", {"command": "git log --oneline -n 2"}, env={}) is None
+
+    # Item 6: pickaxe on a non-local-only KB note does NOT blame local-only withholding.
+    pickaxe_pub = _gate(v, "Bash", {"command": "git log -S foo -p -- knowledge-base/topics/public.md"}, env=agy_env)
+    assert pickaxe_pub is None or "local-only" not in pickaxe_pub.lower()
+    pickaxe_lo = _gate(v, "Bash", {"command": "git log -S foo -p -- knowledge-base/trading/alpha.md"}, env=agy_env)
+    assert pickaxe_lo is not None and "local-only" in pickaxe_lo.lower()
+
+
+def test_run_start_drops_stale_session_context_for_non_anthropic(vault_with_local_only: Path) -> None:
+    """Review #105 item 5: non-Anthropic runs never reuse a prior session-context.json on timeout/failure."""
+    from scout import run_start
+
+    v = vault_with_local_only
+    cache = v / ".scout-cache" / "session-context.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text('{"from":"claude"}', encoding="utf-8")
+
+    # Claude run leaves it untouched on timeout.
+    run_start.prepare(
+        v,
+        runner="scout",
+        mode="briefing",
+        runtime="claude-code",
+        claude_bin="claude",
+        sign_in=lambda **_kw: ("ok", "ok"),
+        hooks=lambda *_a, **_kw: [run_start.HookResult("pre_session_data", "timed_out")],
+    )
+    assert cache.is_file()
+
+    # Non-Anthropic run drops it before hooks and on non-ok pre_session_data.
+    run_start.prepare(
+        v,
+        runner="scout",
+        mode="briefing",
+        runtime="antigravity",
+        claude_bin="agy",
+        sign_in=lambda **_kw: ("other_runtime", "skipped"),
+        hooks=lambda *_a, **_kw: [run_start.HookResult("pre_session_data", "timed_out")],
+    )
+    assert not cache.exists()
+
+
+def test_git_meta_withholds_local_only_for_google(vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Integration with origin/main #1147 kb/git_meta.py."""
+    from scout.kb import git_meta
+
+    v = vault_with_local_only
+    _init_git(v)
+    (v / "knowledge-base" / "trading" / "alpha.md").write_text(
+        "---\ntype: topic\nname: Trading Alpha\n---\nmodified alpha\n", encoding="utf-8"
+    )
+    (v / "scripts" / "tool.py").write_text("print('modified')\n", encoding="utf-8")
+
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "antigravity")
+    status_paths = [e["path"] for e in git_meta.cmd_status(v, "autonomous", [], untracked_all=True).data]
+    assert "knowledge-base/trading/alpha.md" not in status_paths
+    assert "scripts/tool.py" in status_paths
+    assert git_meta.cmd_diff(v, "autonomous", ["knowledge-base/trading/alpha.md"], cached=False).denied == 1
+    assert git_meta.cmd_show(v, "autonomous", "knowledge-base/trading/alpha.md").out.denied == 1
+
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    claude_status = [e["path"] for e in git_meta.cmd_status(v, "autonomous", [], untracked_all=True).data]
+    assert "knowledge-base/trading/alpha.md" in claude_status

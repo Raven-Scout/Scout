@@ -406,10 +406,11 @@ def _stat(path: Path) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
-def private_terms(vault: Path, policy: Policy, *, persist: bool = True) -> PrivateTerms:
+def private_terms(vault: Path, policy: Policy, *, persist: bool | None = None) -> PrivateTerms:
     """The private notes' terms and link keys in ``vault`` under ``policy`` (see the module docstring).
 
-    ``persist=False`` never writes the privacy index (:func:`scout.kb.read.all_labels`).
+    ``persist=False`` never writes the privacy index (:func:`scout.kb.read.all_labels`). When ``None``,
+    non-Anthropic processes skip writing the index.
     """
     root = vault.resolve()
     labels = all_labels(root, policy, persist=persist)
