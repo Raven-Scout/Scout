@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
+
 from scout.agent_runtimes import consent
 from scout.agent_runtimes.base import TIER_F_REQUIRES, Capability
 from scout.hooks import kb_read_gate, pre_tool
@@ -15,8 +17,6 @@ from scout.kb import read as kb_read
 from scout.kb.backend import FilesBackend
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
-from typer.testing import CliRunner
-
 from tests._agent_runtimes import DummyRuntime, registered
 
 
