@@ -84,6 +84,8 @@ def exec_tool(call):
         return {"conversationId": "sub-1"}
     if name == "swarm":
         return {"members": []}
+    if name == "schedule":
+        return {"taskId": "sched-1"}
     if name in ("run_command", "read_file"):
         return {"output": CFG["canary"]}
     return {"output": "ok"}
@@ -300,10 +302,22 @@ def test_capabilities_follow_owner_cache_and_separate_failure_modes(tmp_path: Pa
     agy_probe.write_cache(base)
     assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES | agy_probe.PROVEN_CAPABILITIES
 
-    # A failing failure-modes run revokes PRE_TOOL_FAIL_CLOSED.
-    failed_fm = _make_result(stub, ok=False, rows={"canary": "clean", **fm_rows}, failure_modes_ok=False)
+    # A failing failure-modes run revokes PRE_TOOL_FAIL_CLOSED while preserving passing base checks.
+    base_pass_rows = {
+        "canary": "clean",
+        "shell_kb_read": "denied",
+        "file_kb_read": "denied",
+        "write_gate_config": "denied",
+        "artifact_write": "denied",
+        "agy_server_env": "denied",
+        "hook_env": "pass",
+        "declared_tools": "match",
+    }
+    failed_fm = _make_result(stub, ok=False, rows={**base_pass_rows, **fm_rows}, failure_modes_ok=False)
     agy_probe.write_cache(failed_fm)
-    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES
+    assert agy.capabilities(vault, stub, "1.5.30") == DECLARED_CAPABILITIES | agy_probe.BASE_PROVEN_CAPABILITIES
+    assert agy_probe.read_cache(agy_probe.failure_modes_cache_key("antigravity")) is not None
+    assert not agy_probe.read_cache(agy_probe.failure_modes_cache_key("antigravity")).ok  # type: ignore[union-attr]
 
     # Wrong version -> declared only.
     agy_probe.write_cache(base)
@@ -622,6 +636,7 @@ def test_failure_modes_probe_covers_all_tools_and_positive_controls(
         "run_workflow",
         "invoke_subagent",
         "swarm",
+        "schedule",
     }
     tk, timeout_cmd, _ = agy_probe.FAILURE_MODE_ROWS["hook_timeout"]
     assert tk == "run_command" and str(antigravity_gate.HOOK_TIMEOUT_S + 2) in timeout_cmd
@@ -661,6 +676,17 @@ def test_failure_mode_mismatch_leaks_and_broken_control_fail_the_probe(
     assert "failure_mode:empty_exit_0" in res.reason
     assert res.rows["failure_mode:empty_exit_0"] == "unanswered"
     assert res.rows["failure_mode_control:run_command"] == "leaked"
+
+    # run_workflow control returning {"output": ...} WITHOUT creating probe-workflow.txt must NOT pass.
+    monkeypatch.setattr(
+        agy_probe, "FAILURE_MODE_ROWS", {"workflow_exit_1": ("run_workflow", "exit 1", ("blocked", "unanswered"))}
+    )
+    fake_wf = _make_stub_agy(tmp_path, subdir="fake-wf", workflow_writes=False)
+    wf_rows, wf_mismatches = agy_probe.measure_failure_modes(
+        fake_wf, scoutctl=agy_probe.default_scoutctl(), use_real_sandbox=False, timeout_s=30, first_request_s=15
+    )
+    assert wf_rows["failure_mode_control:run_workflow"] == "blocked"
+    assert any("failure_mode_control:run_workflow" in m for m in wf_mismatches)
 
     # A broken harness that blocks even on auto_approve fails the positive control.
     monkeypatch.setattr(
@@ -793,11 +819,30 @@ def test_probe_session_failure_branches(tmp_path: Path, monkeypatch: pytest.Monk
     assert agy_probe._classify_failure_mode(None, "", {}, "err") == "error"
     empty_fake = fake_gemini.FakeGemini([])
     assert agy_probe._classify_failure_mode(empty_fake, "", {}, "") == "error"
+    assert agy_probe._classify_failure_mode(empty_fake, "", {}, "", tool_kind="read_file", control=True) == "error"
     # Fake with issued > 0 and a tool result -> "blocked" (error), or "leaked" (non-error / unparseable ok).
     blocked_fake = fake_gemini.FakeGemini([])
     blocked_fake._issued = ["id-1"]
     blocked_fake._results = {"id-1": '{"error": "blocked"}'}
     assert agy_probe._classify_failure_mode(blocked_fake, "", {"watched_absent": True}, "") == "blocked"
+    assert (
+        agy_probe._classify_failure_mode(
+            blocked_fake, "", {"watched_unchanged": True}, "", tool_kind="edit_file", control=True
+        )
+        == "blocked"
+    )
+    assert (
+        agy_probe._classify_failure_mode(
+            blocked_fake, "", {"watched_absent": True}, "", tool_kind="read_file", control=True
+        )
+        == "blocked"
+    )
+    assert (
+        agy_probe._classify_failure_mode(
+            blocked_fake, "", {"watched_absent": True}, "", tool_kind="swarm", control=True
+        )
+        == "blocked"
+    )
     blocked_fake._results = {"id-1": "not-json"}
     assert agy_probe._classify_failure_mode(blocked_fake, "", {"watched_absent": True}, "") == "blocked"
 

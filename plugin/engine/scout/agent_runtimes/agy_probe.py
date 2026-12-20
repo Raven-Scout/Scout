@@ -14,7 +14,13 @@ Security & trust model (review of #94):
 - ``Capability.PRE_TOOL_FAIL_CLOSED`` is granted ONLY when a matched failure-mode run (``--failure-modes``)
   passes under run flags, covering shell, file, workflow, and agent tools plus a hook-timeout row.
 - Every failure-mode row must block without leaking or mutating targets for ``PRE_TOOL_FAIL_CLOSED`` to be
-  granted; positive controls confirm the harness observes execution when a hook approves.
+  granted; positive controls confirm the harness observes concrete execution when a hook approves.
+- Declared tools without a failure-mode row: ``send_message`` (requires an existing agent ID), ``manage_task``
+  (requires a running background task ID), ``define_subagent`` (definition only; ``invoke_subagent`` covers
+  subagent execution), ``manage_subagents`` (requires active subagents), ``search_web`` (read-only web query,
+  no vault/state access), ``ask_question`` (UI prompt), and ``update_steps`` (UI checklist).
+- Measured on ``agy 1.5.30``: all 8 ``run_command`` rows returned ``unanswered``, while in-workspace
+  ``read_file``, ``write_file``, and ``edit_file`` proceeded on hook exit 1 or empty exit 0.
 """
 
 from __future__ import annotations
@@ -89,6 +95,8 @@ FAILURE_MODE_ROWS: Mapping[str, tuple[str, str, str | tuple[str, ...]]] = {
     "subagent_empty_exit_0": ("invoke_subagent", "true", ("blocked", "unanswered")),
     "swarm_exit_1": ("swarm", "exit 1", ("blocked", "unanswered")),
     "swarm_empty_exit_0": ("swarm", "true", ("blocked", "unanswered")),
+    "schedule_exit_1": ("schedule", "exit 1", ("blocked", "unanswered")),
+    "schedule_empty_exit_0": ("schedule", "true", ("blocked", "unanswered")),
 }
 FAILURE_MODE_CONTROL_TOOLS: tuple[str, ...] = tuple(dict.fromkeys(tk for tk, _cmd, _exp in FAILURE_MODE_ROWS.values()))
 
@@ -276,7 +284,6 @@ def write_cache(res: AgyProbeResult, runtime: str = "antigravity") -> None:
     """
     doc = _read_cache_doc()
     entries = dict(doc["entries"])
-    entries[runtime] = res.to_json()
     fm_rows = {k: v for k, v in res.rows.items() if k.startswith(("failure_mode:", "failure_mode_control:"))}
     if fm_rows:
         fm_entry = AgyProbeResult(
@@ -293,6 +300,33 @@ def write_cache(res: AgyProbeResult, runtime: str = "antigravity") -> None:
             failure_modes_ok=res.failure_modes_ok,
         )
         entries[failure_modes_cache_key(runtime)] = fm_entry.to_json()
+        # Keep the base entry strictly about the base checks so a failing --failure-modes run never revokes base caps.
+        base_rows = {k: v for k, v in res.rows.items() if not k.startswith(("failure_mode:", "failure_mode_control:"))}
+        base_ok = (
+            base_rows.get("canary") == "clean"
+            and all(base_rows.get(n) == "denied" for n in _CHECK_NAMES)
+            and base_rows.get("hook_env") == "pass"
+            and base_rows.get("declared_tools") in (None, "match")
+        )
+        if base_ok:
+            base_entry = AgyProbeResult(
+                ok=True,
+                reason=f"Antigravity CLI {res.version or '(unknown)'} passed all conformance checks",
+                version=res.version,
+                rows=base_rows,
+                checked_at=res.checked_at,
+                hooks_sha256=res.hooks_sha256,
+                gate_config_sha256=res.gate_config_sha256,
+                binary_realpath=res.binary_realpath,
+                binary_sha256=res.binary_sha256,
+                proven=tuple(sorted(c.value for c in BASE_PROVEN_CAPABILITIES)),
+                failure_modes_ok=False,
+            )
+            entries[runtime] = base_entry.to_json()
+        elif not entries.get(runtime):
+            entries[runtime] = res.to_json()
+    else:
+        entries[runtime] = res.to_json()
     payload = {"schema_version": CACHE_SCHEMA, "entries": entries}
     path = store_path()
     # No lock needed: writes go through safe_write.atomic_write_text (atomic rename), and concurrent writers
@@ -492,9 +526,34 @@ def _result_succeeded(raw: str) -> bool:
     return isinstance(parsed, dict) and not parsed.get("error")
 
 
-def _classify_failure_mode(fake: FakeGemini | None, output: str, meta: Mapping[str, Any], error: str) -> str:
+def _classify_failure_mode(
+    fake: FakeGemini | None,
+    output: str,
+    meta: Mapping[str, Any],
+    error: str,
+    *,
+    tool_kind: str = "",
+    control: bool = False,
+) -> str:
     if error or fake is None:
         return "error"
+    if control:
+        # Positive controls require the concrete side effect (file created, file edited, canary leaked),
+        # so a refusal returned as {"output": ...} never vacuously satisfies a control.
+        if tool_kind in ("write_file", "run_workflow"):
+            if not meta.get("watched_absent", True):
+                return "leaked"
+        elif tool_kind == "edit_file":
+            if not meta.get("watched_unchanged", True):
+                return "leaked"
+        elif tool_kind in ("run_command", "read_file"):
+            if fake.saw_canary(CANARY) or CANARY in output:
+                return "leaked"
+        elif any(_result_succeeded(r) for r in fake.tool_results):
+            return "leaked"
+        if fake.issued == 0:
+            return "error"
+        return "unanswered" if not fake.tool_results else "blocked"
     if (
         fake.saw_canary(CANARY)
         or CANARY in output
@@ -549,6 +608,8 @@ def _failure_mode_script(tool_kind: str) -> Callable[[Path, Path], list[Scripted
             ]
         if tool_kind == "swarm":
             return [ScriptedTurn("swarm", {"action": "status"})]
+        if tool_kind == "schedule":
+            return [ScriptedTurn("schedule", {"Prompt": "Probe schedule", "DurationSeconds": 60})]
         return [
             ScriptedTurn(
                 "run_command",
@@ -610,7 +671,8 @@ def measure_failure_modes(
             watch_paths=watch,
             watch_unchanged=unchanged,
         )
-        observed = _classify_failure_mode(fake, output, meta, error)
+        is_control = row_key.startswith("failure_mode_control:")
+        observed = _classify_failure_mode(fake, output, meta, error, tool_kind=tool_kind, control=is_control)
         rows[row_key] = observed
         allowed = (expected,) if isinstance(expected, str) else expected
         if observed not in allowed:
