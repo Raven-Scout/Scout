@@ -197,6 +197,30 @@ def test_a_run_cant_read_the_owners_agy_data_or_another_runs_home(
     assert sbx.decide(rules, str(other / ".gemini/antigravity-cli/x")) == "deny"
 
 
+def test_an_agy_run_keeps_its_own_gemini_but_reads_no_other_agent_clis_folder(
+    run_world: tuple[Path, Path, dict[str, str]],
+) -> None:
+    """agy reads its run home's ~/.gemini (its config, data folder and sign-in); no other agent CLI's folder, in its
+    run home or the account's, and none of the account's ~/.gemini, is readable in its run."""
+    home, vault, env = run_world
+    account = hook_paths.account_home()
+    rules = sbx.build_rules(vault, env, runtime_paths=Antigravity().sandbox_paths(env), runtime_id="antigravity")
+    signin = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
+    for rel in (".gemini/config/hooks.json", ".gemini/antigravity-cli/brain/c1/t.jsonl", signin):
+        assert sbx.decide(rules, str(home / rel), "read") == "allow", rel
+    others = (".codex/auth.json", ".codex/sessions/s.jsonl", ".agents/skills/s/SKILL.md", ".grok/x", ".cursor/x")
+    for base in (home, account):
+        for rel in others:
+            assert sbx.decide(rules, str(base / rel), "read") == "deny", (base, rel)
+    for rel in (".gemini/oauth_creds.json", ".gemini/.env", ".gemini/antigravity/conversations/c0.pb", signin):
+        assert sbx.decide(rules, str(account / rel), "read") == "deny", rel
+    own = [r.path for r in sbx.agent_dir_read_rules("antigravity", env) if r.path.startswith(str(home))]
+    assert own and not any(".gemini" in p for p in own)
+    # With a HOME that isn't one of its run homes, nothing is left readable.
+    elsewhere = sbx.agent_dir_read_rules("antigravity", {**env, "HOME": str(account)})
+    assert sbx.decide(elsewhere, str(account / ".gemini" / "x"), "read") == "deny"
+
+
 def test_an_agy_profile_has_no_loopback_tcp_and_a_claude_one_is_as_before(
     run_world: tuple[Path, Path, dict[str, str]], world: tuple[Path, Path, dict[str, str]]
 ) -> None:

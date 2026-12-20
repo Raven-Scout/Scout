@@ -141,7 +141,9 @@ class Codex:
         """Nothing yet. ``~/.codex`` is protected whole (``hook_paths.AGENT_DIRS``), and no carve-out is listed for
         ``codex`` in ``profile.AGENT_DATA_DIRS``: codex keeps state databases and ``auth.json`` at the top of
         ``~/.codex``, next to ``config.toml`` and ``hooks.json``, so which folders a run must write is the macOS spike
-        in findings §8.3, not a guess. Until then a sandboxed codex run fails closed when it writes there."""
+        in findings §8.3, not a guess. Until then a sandboxed codex run fails closed when it writes there, and when it
+        reads there too: no run reads ``~/.codex`` (``profile.agent_dir_read_rules``), so codex needs a read
+        carve-out of its own before it can run."""
         return SandboxPaths()
 
     # -- the binary ---------------------------------------------------------------

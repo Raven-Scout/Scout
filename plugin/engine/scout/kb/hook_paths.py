@@ -263,6 +263,14 @@ ANYWHERE = "a write the gate can't place"  # an option or variable it can't see 
 UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
+# Those folders under each home (:func:`agent_cli_dirs`): the other agent CLIs' sign-ins, sessions, transcripts and
+# config. A run reads none of them, as it reads none of the owner's credential files: the hooks refuse its tools'
+# reads, and the OS sandbox every process's (scout.sandbox.profile.agent_dir_read_rules), but an agy run's own run
+# home's ~/.gemini, which agy itself reads.
+AGENT_CLI_DATA = "other agent CLIs' folders"
+# The one exception, by per-run-home runtime: the folders its CLI keeps under the run's own HOME (agy's ~/.gemini:
+# its config, data folder and sign-in), which that run reads, in that run home only. Both layers use this list.
+RUN_HOME_AGENT_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
 # The agent CLIs' per-run homes and their templates (scout.agent_runtimes.run_home): only the runner, outside any
 # run, makes and removes them, and only install makes a template. An agy run writes only its own home's data folder,
 # a kernel carve-out for that run alone (scout.sandbox.profile).
@@ -752,7 +760,16 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
 # kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
 # copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
 # says so.
-AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+# The other CLIs' sign-ins are listed the same way, by the id their runtime has or will have: Codex's `auth.json`
+# (an API key or a refresh token) and the Gemini CLI's OAuth credentials, account list and `.env` (which may hold an
+# API key). A run reads none of their folders at all (AGENT_CLI_DATA); naming the files here makes each one of
+# Scout's secrets too, in every copy, and has `scoutctl agent-runtime` check a template's copy once that runtime
+# gets one.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {
+    "antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",),
+    "codex": (".codex/auth.json",),
+    "gemini": (".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/.env"),
+}
 
 
 # How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
@@ -1719,6 +1736,22 @@ def keychain_dirs(env: Mapping[str, str]) -> list[Path]:
     return [home.joinpath(*KEYCHAINS_REL) for home in homes(env)]
 
 
+def agent_cli_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Each :data:`AGENT_DIRS` folder under each of :func:`homes` (:data:`AGENT_CLI_DATA`): never read in a run. When
+    ``$HOME`` is a run home (a folder directly in a runtime's ``.scout-agent-homes/<runtime>/runs``), that runtime's
+    :data:`RUN_HOME_AGENT_DIRS` in it are left out: the run's own, as the OS sandbox leaves them (its sign-in there
+    is still one of Scout's secrets, :func:`agent_token_files`)."""
+    env_home = Path(env.get("HOME") or Path.home())
+    mine: set[str] = set()
+    for runtime_id, names in RUN_HOME_AGENT_DIRS.items():
+        runs = account_home() / AGENT_HOMES_DIR / runtime_id / "runs"
+        if canon(env_home.parent, env) == canon(runs, env):
+            mine.update(name.casefold() for name in names)
+    return [
+        home / name for home in homes(env) for name in AGENT_DIRS if not (name.casefold() in mine and home == env_home)
+    ]
+
+
 def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], bool]]]:
     """Every root a run doesn't read, with its label and which name directly below it stays readable."""
     readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
@@ -1729,6 +1762,8 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
         (root, CREDENTIALS, (lambda name: SSH_READABLE.fullmatch(name) is not None) if ssh else (lambda _name: False))
         for root, ssh in sorted(_credential_roots(env).items())
     ]
+    agent_dirs = {key for d in agent_cli_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    out += [(root, AGENT_CLI_DATA, lambda _name: False) for root in sorted(agent_dirs)]
     keychains = {key for d in keychain_dirs(env) for key in (canon(d, env), spelled(d, env))}
     out += [(root, KEYCHAINS, _no_keychain_named) for root in sorted(keychains)]
     return out
@@ -1736,7 +1771,8 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
     """:data:`SECRETS` when reading ``target`` reads one of Scout's secrets, :data:`CREDENTIALS` when it reads one of
-    the owner's credential files (:func:`credential_paths`; :data:`SSH_READABLE` excepted), else None.
+    the owner's credential files (:func:`credential_paths`; :data:`SSH_READABLE` excepted), :data:`AGENT_CLI_DATA`
+    when it reads in another agent CLI's folder (:func:`agent_cli_dirs`), :data:`KEYCHAINS` for a keychain, else None.
 
     The Telegram token and chat id are a run's to read, unless the run's send-only broker runs (``SCOUT_RUN_BROKER``
     in the environment Claude Code hands its hooks, which a run can't change). Both spellings are judged, so a link
@@ -2267,8 +2303,8 @@ def owner_snapshot_read(
 
 
 def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
-    """:data:`SECRETS` or :data:`CREDENTIALS` when a folder searched from ``target`` takes in one of them (Scout's
-    secrets first: ``~`` holds both), else None."""
+    """:data:`SECRETS`, :data:`CREDENTIALS` or another read root's label (:func:`_read_roots`) when a folder searched
+    from ``target`` takes in one of them (Scout's secrets first: ``~`` holds them all), else None."""
     env = os.environ if env is None else env
     keys = {canon(target, env), spelled(target, env)}
     for root, label, _readable in _read_roots(env):
