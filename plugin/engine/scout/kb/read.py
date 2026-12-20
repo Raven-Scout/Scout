@@ -84,6 +84,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -126,7 +127,7 @@ from scout.kb.privacy import (
     under_from_agents,
     visible_to,
 )
-from scout.kb.read_log import log_event
+from scout.kb.read_log import brokered, log_event
 from scout.kb.reader import delegate_id
 from scout.kb.search_prefilter import may_match, required_literals
 from scout.plural import count
@@ -911,6 +912,36 @@ def search(
 # ----- read -------------------------------------------------------------------------
 
 
+_NO_FOLLOW = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+
+
+def read_no_follow(root: Path, rel: str) -> bytes:
+    """The bytes of ``rel`` (vault-relative, as :func:`normalize_rel` gives it), opened one name at a time from
+    ``root`` without following a symlink, and read only if it is a regular file with one link. A file or folder
+    swapped for a symlink, or a hard link, since the path was checked raises :class:`OSError` instead of being read:
+    the label is the path's, so what is read must be the path's own file."""
+    fd = os.open(root, _NO_FOLLOW | getattr(os, "O_DIRECTORY", 0))
+    try:
+        parts = rel.split("/")
+        for part in parts[:-1]:
+            nxt = os.open(part, _NO_FOLLOW | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        f = os.open(parts[-1], _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
+    finally:
+        os.close(fd)
+    try:
+        st = os.fstat(f)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(0, "a hard link or a file that isn't a regular one")
+        chunks = []
+        while chunk := os.read(f, 1 << 16):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(f)
+
+
 def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
     """``(label, bytes)`` of one vault file.
 
@@ -938,7 +969,7 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
             raise Denied(reader)
         raise UsageError(f"no such file: {rel}")
     try:
-        data = target.read_bytes()
+        data = read_no_follow(root, rel)
     except OSError as e:
         if not full:
             raise Denied(reader) from e
@@ -974,6 +1005,8 @@ def load_graph(vault: Path, reader: str, kb_root: str | None = None, schema: str
     """
     if delegate_id(reader) is not None and (kb_root is not None or schema is not None):
         raise UsageError("--kb-root and --schema aren't available to a delegate reader")
+    if schema is not None and brokered():
+        raise UsageError("--schema is refused in a call a run's broker runs: it reads the vault's own schema")
     kb = Path(kb_root) if kb_root else vault / "knowledge-base"
     if schema is None:
         own = kb / "ontology" / "schema.yaml"
@@ -1543,6 +1576,8 @@ def _cmd_path(graph: KnowledgeGraph, source: str, target: str, hops: int | None)
 def _open_cmd_backend(vault: Path, reader: str, kb_root: str | None = None, schema: str | None = None) -> Any:
     if delegate_id(reader) is not None and (kb_root is not None or schema is not None):
         raise UsageError("--kb-root and --schema aren't available to a delegate reader")
+    if schema is not None and brokered():
+        raise UsageError("--schema is refused in a call a run's broker runs: it reads the vault's own schema")
     from scout.kb.backend import open_backend
 
     return open_backend(vault, reader, kb_root=kb_root, schema=schema)

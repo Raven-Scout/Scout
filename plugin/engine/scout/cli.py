@@ -2686,7 +2686,7 @@ _SURFACE_HELP = "Where the text goes: a surface id from `kb policy` (slack, web_
 
 @kb_app.command("check-outbound")
 def kb_check_outbound(
-    file: str = typer.Argument(..., help="The draft to check (e.g. .scout-cache/outbound-draft.md)."),
+    file: str = typer.Argument(..., help="The draft to check (e.g. .scout-cache/outbound-draft.md); - for stdin."),
     surface: str = typer.Option(..., "--surface", help=_SURFACE_HELP),
     reader: str | None = _R,
     as_json: bool = typer.Option(False, "--json", help='Print {"ok": bool, "lines": [...]}.'),

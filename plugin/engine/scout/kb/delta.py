@@ -213,16 +213,6 @@ def merge_labels(known: Sequence[Label]) -> Label:
     )
 
 
-def agent_text_hidden(rel: str, reader: str) -> bool:
-    """Whether ``rel`` is in the agent text folder (:data:`~scout.kb.hook_paths.AGENT_TEXT_DIR`), which no reader but
-    the owner sees: a scheduled run's sandbox and hooks don't let it read there, and the kb verbs a broker runs for it
-    outside the sandbox (``kb delta``, ``kb git``) hold to that."""
-    from scout.kb.hook_paths import AGENT_TEXT_DIR
-
-    parts = rel.casefold().split("/")
-    return reader != "owner" and tuple(parts[: len(AGENT_TEXT_DIR)]) == AGENT_TEXT_DIR
-
-
 def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> list[tuple[str, Label]]:
     out: dict[str, Label] = {}
     for ch in changes:
@@ -327,9 +317,7 @@ def _labelled(
             paths = [
                 (p, label)
                 for p, label in touched
-                if visible_to(label, reader, labeller.policy)
-                and not agent_text_hidden(p, reader)
-                and (shown is None or p in shown)
+                if visible_to(label, reader, labeller.policy) and (shown is None or p in shown)
             ]
             if not paths:
                 continue
