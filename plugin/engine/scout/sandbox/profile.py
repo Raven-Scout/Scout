@@ -128,10 +128,16 @@ ANYWHERE_SUFFIXES: tuple[str, ...] = (
 # runtime may carve out only these exact data folders there, by its registered id, each relative to every home
 # (review of #806): its adapter can't choose, or a carve-out could re-open ~/.codex/hooks or ~/.gemini/settings.json.
 AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli",)}
-# What a per-run-home runtime's runs can't read under the account's own home, by registered id: all of the account's
-# ~/.gemini, not only agy's data folder (#900 review, N1). The IDE keeps its conversations in ~/.gemini/antigravity,
-# and agy itself reads only its run home's ~/.gemini ($HOME), never the account's.
-ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
+# What a per-run-home runtime's runs can't read under the account's own home: every agent CLI's folder
+# (hook_paths.AGENT_DIRS), not only the runtime's own, and Claude Code's (~/.claude, ~/.claude.json; and
+# $CLAUDE_CONFIG_DIR, from hook_paths.claude_dirs) (#900 review, N1; #889 review, S1). Each holds that CLI's sign-in,
+# sessions and transcripts (the IDE keeps its conversations in ~/.gemini/antigravity), and a run's CLI reads only its
+# run home's folder ($HOME), never the account's. The one read allowed back is the engine the hooks run, when it is
+# installed under a Claude Code plugins folder: a run's hooks start it from there (_engine_read_backs).
+ACCOUNT_READ_DENY: tuple[str, ...] = (*hook_paths.AGENT_DIRS, ".claude", ".claude.json")
+# Files next to ~/.claude.json with its name as their start (Claude Code's .claude.json.backup.<n>, a lock): each is a
+# copy of it, so they are denied by that prefix too (#889 re-review, N4).
+ACCOUNT_READ_DENY_PREFIXES: tuple[str, ...] = (".claude.json",)
 # A runtime that runs in a per-run HOME (scout.agent_runtimes.run_home) gets its data-folder carve-out under that
 # home only, never under the account's: a profile built with HOME set to anything else carves out nothing, so the
 # adapter's writable path is refused and the run is skipped (findings §7.4.5). Its runs also can't read the
@@ -296,18 +302,75 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
     }
 
 
+def _engine_plugin_root(start: Path | None = None) -> Path | None:
+    """The plugin folder this engine ships in: the nearest folder above this file (or ``start``) that holds the
+    plugin manifest (``.claude-plugin/plugin.json``), whether the package runs from the checkout
+    (``<plugin>/engine/scout``) or is installed into the plugin's venv (``<plugin>/.venv/lib/…/site-packages/scout``);
+    None when there is none."""
+    for parent in (start or Path(__file__)).resolve().parents:
+        if (parent / ".claude-plugin" / "plugin.json").is_file():
+            return parent
+    return None
+
+
+def _claude_read_denies(env: Mapping[str, str], keep: Sequence[Path]) -> list[Path]:
+    """Claude Code's folders a per-run-home run may not read: ``~/.claude`` under each of ``homes``, and
+    ``$CLAUDE_CONFIG_DIR`` unless it is unset, relative, a home, ``/``, a temp folder or the vault (the floor a moved
+    credential store has, ``hook_paths._store_floor``), or is or holds one of ``keep`` (the run home) or the vault
+    (``SCOUT_DATA_DIR``): a deny that
+    broad, placed after the run home's allow, would keep the run from its own files (#889 re-review, N3)."""
+    dirs = [home / ".claude" for home in hook_paths.homes(env)]
+    moved = env.get("CLAUDE_CONFIG_DIR") or ""
+    if not moved or not os.path.isabs(moved):
+        return dirs
+    floor = hook_paths._store_floor(env)
+    forms = {Path("/" + os.path.normpath(moved).lstrip("/")), Path(os.path.realpath(moved))}
+    if forms & floor:
+        return dirs
+    vault = env.get("SCOUT_DATA_DIR") or ""
+    kept = [os.path.realpath(k) for k in [*keep, *([Path(vault)] if os.path.isabs(vault) else [])]]
+    if any(_under(k, str(form)) for k in kept for form in forms):
+        return dirs
+    return [*dirs, Path(moved)]
+
+
+def _engine_read_backs(env: Mapping[str, str], claude: Sequence[Path]) -> list[str]:
+    """The engine the hooks run (``hook_paths.engine_roots``: the package, its venv, ``$CLAUDE_PLUGIN_ROOT``) and the
+    plugin it ships in (:func:`_engine_plugin_root`), each where it lies strictly under a ``plugins`` folder of one
+    of ``claude`` (where Claude Code installs plugins): what a per-run-home run reads back from Claude Code's denied
+    folders, so its hooks can start (#889 re-review, N2). Resolved; folders only."""
+    plugins = [os.path.realpath(c / "plugins") for c in claude]
+    root = _engine_plugin_root()
+    out: list[str] = []
+    for path in [*hook_paths.engine_roots(env), *([root] if root is not None else [])]:
+        real = os.path.realpath(path)
+        if not os.path.isdir(real) or real in out:
+            continue
+        if any(_under(real, p) and real.casefold() != p.casefold() for p in plugins):
+            out.append(real)
+    return out
+
+
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
     """No reads in any per-run-home runtime's run homes (each holds a clone of that CLI's sign-in: #911 review, round
-    2, B1), for every run. For a per-run-home runtime: its own home excepted, and none in the account's own agent
-    folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the CLI's
-    and the IDE's)."""
+    2, B1) or in its run template (which holds the sign-in every clone is made from: #889 review, B1), for every run.
+    For a per-run-home runtime: its own home excepted, and none in the account's own agent folders or Claude Code's
+    (:data:`ACCOUNT_READ_DENY` under the account home, and ``$CLAUDE_CONFIG_DIR``), but for the plugin this engine
+    ships in when it is installed there (:func:`_engine_plugin_root`)."""
     from scout.agent_runtimes import run_home
 
     account = hook_paths.account_home()
     if account == hook_paths.NO_ACCOUNT_HOME:
         return []  # with no account home there is no run home either, so the carve-out check refuses the profile
-    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    # Only `agent-runtime install` and `home prepare` read a template, outside every run; a run's own check reads its
+    # clone instead (check.evaluate).
     rules = [
+        Rule("deny", "file-read-data", "subpath", f)
+        for rt in run_home.PRUNE
+        for f in _forms(str(run_home.template_dir(rt)), env)
+    ]
+    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    rules += [
         Rule("deny", "file-read-data", "subpath", f) for rt in every for f in _forms(str(run_home.runs_dir(rt)), env)
     ]
     if not runtime_id or not run_home.uses_run_home(runtime_id):
@@ -316,11 +379,16 @@ def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[
     own = _run_home(runtime_id, env)
     if own is not None:
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
+    claude = _claude_read_denies(env, [own] if own is not None else [])
+    denied = [account / rel for rel in ACCOUNT_READ_DENY]
+    denied += [d for d in claude if d not in denied]
+    rules += [Rule("deny", "file-read-data", "subpath", f) for d in denied for f in _forms(str(d), env)]
     rules += [
-        Rule("deny", "file-read-data", "subpath", f)
-        for rel in ACCOUNT_READ_DENY.get(runtime_id, ())
-        for f in _forms(str(account / rel), env)
+        Rule("deny", "file-read-data", "regex", f"^{_rx_escape(form)}/{_rx_any_case(prefix)}[^/]*(/.*)?$")
+        for prefix in ACCOUNT_READ_DENY_PREFIXES
+        for form in _forms(str(account), env)
     ]
+    rules += [Rule("allow", "file-read-data", "subpath", path) for path in _engine_read_backs(env, claude)]
     return rules
 
 
@@ -595,6 +663,11 @@ def _rx_escape(path: str) -> str:
     if '"' in path:
         raise ProfileError(f"a git dir path SBPL can't carry in a regex: {path!r}")
     return "".join("\\" + c if c in _RX_META else c for c in path)
+
+
+def _rx_any_case(name: str) -> str:
+    """``name`` as an SBPL regex that matches it in any case (the kernel's regexes are case-sensitive; APFS isn't)."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.lower() != c.upper() else _rx_escape(c) for c in name)
 
 
 def _check_path(path: str) -> None:

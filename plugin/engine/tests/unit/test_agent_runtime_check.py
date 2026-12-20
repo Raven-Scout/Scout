@@ -21,6 +21,11 @@ NOW = datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
 @pytest.fixture
 def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # The runner runs a scheduled run's check before the run, outside the sandbox, with the sandbox's status for the
+    # run exported (SCOUT_SANDBOX_STATUS); test_agent_runtime_codex_gemini_hardening.py's
+    # test_a_scheduled_run_outside_the_sandbox_is_refused takes it away.
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
+    monkeypatch.delenv("SCOUT_AGENT_HOME", raising=False)
     v = tmp_path / "Scout"
     (v / ".scout-state").mkdir(parents=True)
     (v / ".scout-logs").mkdir()

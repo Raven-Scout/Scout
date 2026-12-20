@@ -1605,10 +1605,18 @@ TELEGRAM_SECRETS = ("telegram-bot-token", "telegram-chat-id")
 BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
+def agent_templates(env: Mapping[str, str]) -> list[Path]:
+    """Each agent runtime's run template (``<home>/.scout-agent-homes/<runtime>/template``, by the ids in
+    :data:`AGENT_TOKEN_FILES`) under each of :func:`homes`. It holds the sign-in every clone is made from, so no run
+    reads any of it, in either layer (#889 review, B1): only ``agent-runtime install`` and ``home prepare``, outside
+    every run, do. A run's CLI reads its own clone (``sandbox.profile.run_home_read_rules``)."""
+    return [home / AGENT_HOMES_DIR / runtime_id / "template" for home in homes(env) for runtime_id in AGENT_TOKEN_FILES]
+
+
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
-    sign-in files (:func:`agent_token_files`), both spellings."""
-    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`), the agent CLIs'
+    sign-in files (:func:`agent_token_files`) and their run templates (:func:`agent_templates`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env), *agent_templates(env)]
     return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 
