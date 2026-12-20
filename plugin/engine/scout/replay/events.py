@@ -45,7 +45,9 @@ def to_lines(events: Sequence[ReplayEvent]) -> list[str]:
 
 def write_events(path: Path, events: Sequence[ReplayEvent]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(to_lines(events)) + "\n", encoding="utf-8")
+    from scout import safe_write
+
+    safe_write.atomic_write_text(path, "\n".join(to_lines(events)) + "\n")
 
 
 def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:

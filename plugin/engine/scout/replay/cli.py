@@ -28,11 +28,12 @@ SVG = typer.Option(None, "--svg", help="Write the replay as an animated SVG here
 
 
 def _out(events: list, seconds: float, svg: Path | None) -> None:
+    from scout import safe_write
     from scout.replay.render import play, to_svg
 
     if svg is not None:
         svg.parent.mkdir(parents=True, exist_ok=True)
-        svg.write_text(to_svg(events, seconds=seconds), encoding="utf-8")
+        safe_write.atomic_write_text(svg, to_svg(events, seconds=seconds))
         typer.echo(f"wrote {svg}")
         return
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
