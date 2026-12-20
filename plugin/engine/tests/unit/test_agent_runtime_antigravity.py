@@ -796,8 +796,11 @@ def test_usage_auth_runs_with_a_runs_env_in_an_empty_folder(tmp_path: Path, monk
 
 
 def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each refusal in turn: unproven hooks, hooks not installed, no consent, local-only paths it can't yet withhold."""
+    """Each refusal in turn: unproven hooks, hooks not installed, no consent, no run sandbox, local-only paths it
+    can't yet withhold."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("SCOUT_SANDBOX_STATUS", raising=False)
+    monkeypatch.delenv("SCOUT_AGENT_HOME", raising=False)
     vault = tmp_path / "Scout"
     (vault / ".scout-state").mkdir(parents=True)
     a = Antigravity()
@@ -823,5 +826,9 @@ def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest
     assert refusal is not None and refusal.code == "provider_not_consented"
 
     consent.consent(vault, "google")
+    refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
+    assert refusal is not None and refusal.code == "sandbox_not_enforced"  # only inside the run sandbox (#889)
+
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
     assert refusal is not None and refusal.code == "local_only_unenforced"  # lifted by 2D

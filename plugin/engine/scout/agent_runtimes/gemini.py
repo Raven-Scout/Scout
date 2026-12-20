@@ -214,7 +214,8 @@ class Gemini:
             loaded = json.loads(settings.read_text(encoding="utf-8")) if not settings.is_symlink() else None
         except (OSError, UnicodeDecodeError, ValueError):
             loaded = None
-        auth = loaded.get("security", {}).get("auth", {}) if isinstance(loaded, dict) else {}
+        security = loaded.get("security") if isinstance(loaded, dict) else None
+        auth = security.get("auth") if isinstance(security, dict) else None
         method = auth.get("selectedType") if isinstance(auth, dict) else None
         if not isinstance(method, str) or not method:
             return RuntimeAuth(signed_in=False, mode=RUN_HOME_AUTH_MODE, detail=RUN_HOME_NO_METHOD)

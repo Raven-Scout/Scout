@@ -14,8 +14,10 @@ judge Claude's:
   in a scheduled run.
 
 Gemini also loads ``.env`` files from the vault, every folder above it and the home folder, and one there can
-send the next run elsewhere (findings §8.2). A run can't write them (the sandbox); :func:`extra_deny` also
-denies a run's file tools and spelled shell paths that read or write them.
+send the next run elsewhere (findings §8.2). A run can't write them (the sandbox). The run home's own
+``.gemini/.env`` may hold the run's key, so it is one of Scout's secrets by path (``hook_paths.AGENT_TOKEN_FILES``):
+the read gate judges a glob, a recursive search or a ``read_many_files`` include against it as it does any secret.
+:func:`extra_deny`'s check of a spelled ``.env`` in a shell command or a file tool's path is a second line only.
 
 The reply: ``{"decision": "deny", "reason": …}`` with exit 0 blocks. Gemini lets a call through on exit 1, on
 empty output, on garbage, a kill or a timeout, so an allow prints ``{}`` (no decision: Gemini's own policy
@@ -210,6 +212,18 @@ def hooks_block(scoutctl: Path) -> dict[str, Any]:
 # folder, ``agent-runtime install gemini``) Scout owns that whole key; every other setting (the sign-in's
 # ``security.auth``) is the owner's and kept.
 HOOK_KEY = "hooks"
+# The other settings.json values Scout manages in a run template (#889 review, S3), by their path in the file: hooks
+# on (``hooksConfig.enabled: false`` would turn Scout's hook off with the key still in place, so the whole
+# ``hooksConfig`` is Scout's), and the telemetry, usage statistics and self-update the gate probe turns off
+# (``hook_probe.write_home``; a test pins the two together). ``install`` writes them, every other setting kept, and
+# ``install --check`` and the runners' check (``install.gate_drift``) count any other value as drift.
+MANAGED_SETTINGS: Mapping[tuple[str, ...], Any] = {
+    ("hooksConfig",): {"enabled": True},
+    ("telemetry", "enabled"): False,
+    ("privacy", "usageStatisticsEnabled"): False,
+    ("general", "disableAutoUpdate"): True,
+    ("general", "disableUpdateNag"): True,
+}
 
 
 def gate_config(ctx: GateContext) -> list[GeneratedFile]:

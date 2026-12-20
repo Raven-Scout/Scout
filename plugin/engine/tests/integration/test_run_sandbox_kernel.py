@@ -943,6 +943,7 @@ def test_agy_run_cant_read_the_templates_sign_in_but_its_own_clone_can(
     template = run_home.template_dir("antigravity")
     (template / rel).parent.mkdir(parents=True, exist_ok=True)
     (template / rel).write_text("synthetic-sign-in\n")
+    (template / rel).chmod(0o600)  # as `agent-runtime signin` leaves it: a clone refuses one others can read
     rules = _agy_profile(world, monkeypatch)
     own = world.run_home / rel  # type: ignore[attr-defined]
     assert own.read_text() == "synthetic-sign-in\n"  # the clone carried it

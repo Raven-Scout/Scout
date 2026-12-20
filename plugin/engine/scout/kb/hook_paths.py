@@ -752,7 +752,16 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
 # kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
 # copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
 # says so.
-AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+# The other CLIs' sign-ins are listed the same way, by the id their runtime has or will have: Codex's `auth.json`
+# (an API key or a refresh token) and the Gemini CLI's OAuth credentials, account list and `.env` (which may hold an
+# API key). A run reads none of their folders at all (AGENT_CLI_DATA); naming the files here makes each one of
+# Scout's secrets too, in every copy, and has `scoutctl agent-runtime` check a template's copy once that runtime
+# gets one.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {
+    "antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",),
+    "codex": (".codex/auth.json",),
+    "gemini": (".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/.env"),
+}
 
 
 # How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
@@ -1582,10 +1591,18 @@ TELEGRAM_SECRETS = ("telegram-bot-token", "telegram-chat-id")
 BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
+def agent_templates(env: Mapping[str, str]) -> list[Path]:
+    """Each agent runtime's run template (``<home>/.scout-agent-homes/<runtime>/template``, by the ids in
+    :data:`AGENT_TOKEN_FILES`) under each of :func:`homes`. It holds the sign-in every clone is made from, so no run
+    reads any of it, in either layer (#889 review, B1): only ``agent-runtime install`` and ``home prepare``, outside
+    every run, do. A run's CLI reads its own clone (``sandbox.profile.run_home_read_rules``)."""
+    return [home / AGENT_HOMES_DIR / runtime_id / "template" for home in homes(env) for runtime_id in AGENT_TOKEN_FILES]
+
+
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
-    sign-in files (:func:`agent_token_files`), both spellings."""
-    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`), the agent CLIs'
+    sign-in files (:func:`agent_token_files`) and their run templates (:func:`agent_templates`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env), *agent_templates(env)]
     return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 

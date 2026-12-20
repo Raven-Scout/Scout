@@ -9,6 +9,9 @@
   runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
+- ``vault_agent_config``: a runtime whose CLI would load a hook or settings file from the vault beside its run
+  home's (:data:`VAULT_CONFIG`: Codex's ``.codex/config.toml`` and ``hooks.json``, Gemini CLI's
+  ``.gemini/settings.json``). Scout writes none of them there.
 - ``signed_out``: a non-Anthropic runtime whose runs start in a clone of its template, and the sign-in the doctor
   or ``agent-runtime install --check`` last recorded for that template says it is signed out (rule 4c,
   :mod:`scout.agent_runtimes.auth_cache`). It only reads the record: no record, or a stale one, isn't a refusal,
@@ -17,6 +20,8 @@
   and the runtime has neither ``pre_tool_block`` nor ``mcp_tool_allowlist`` (rule 1).
 - ``provider_not_consented``: the runtime's provider isn't one the owner consented
   to (rule 3, §8.4).
+- ``sandbox_not_enforced``: a scheduled run of a non-Anthropic runtime outside Scout's run sandbox
+  (``SCOUT_SANDBOX_STATUS`` isn't ``enforced``). The runners skip it first, and ``exec`` refuses it too.
 - ``local_only_unenforced``: a non-Anthropic run on the vault, before the read gate
   can keep local-only paths from it (§8.4; lifted in Phase 2).
 - ``token_ceiling``: the runtime used its daily token ceiling (§8.6). The runner
@@ -47,13 +52,21 @@ REFUSAL_CODES = (
     "mode_needs_connectors",
     "version_unverified",
     "tier_too_low",
+    "vault_agent_config",
     "signed_out",
     "restrict_tools_unenforceable",
     "provider_not_consented",
+    "sandbox_not_enforced",
     "local_only_unenforced",
     "token_ceiling",
     "check_failed",
 )
+# The vault files a runtime's CLI would load as project config beside its run home's (install.VAULT_HOOK_FILES),
+# by registered id: a run of it on a vault holding one is refused (``vault_agent_config``).
+VAULT_CONFIG: Mapping[str, tuple[str, ...]] = {
+    "codex": (".codex/config.toml", ".codex/hooks.json"),
+    "gemini": (".gemini/settings.json",),
+}
 
 
 @dataclass(frozen=True)
@@ -97,6 +110,7 @@ def evaluate(
     version: str | None = None
     tier: Tier | None = None
     found: Path | None = None
+    environ = os.environ if env is None else env
     try:
         # The skills' preamble runs inside the host CLI. For a runtime that hosts them (Claude Code)
         # that is the session already running, and its hooks are its own (hooks.json, G4).
@@ -106,7 +120,7 @@ def evaluate(
         # First, because it needs nothing installed: a slot that needs Claude Code's connectors is refused on any
         # other runtime, so the reason the owner sees is the slot's runtime, not a missing binary.
         if not interactive and runtime.provider != consent.ALWAYS:
-            run_type = (os.environ if env is None else env).get("SCOUT_RUN_TYPE") or None
+            run_type = environ.get("SCOUT_RUN_TYPE") or None
             kind = limits.proven_kind(vault, mode, run_type)
             if kind not in limits.CONNECTOR_FREE_KINDS:
                 reason = needs_connectors(runtime, mode, kind)
@@ -136,7 +150,9 @@ def evaluate(
 
         # Rule 4b (plan 2C.4): a runtime whose runs start in a clone of its template loads Scout's gate from the
         # template's hook config. Tier F says the hook *can* block; this says it is the hook this engine writes.
-        if run_home.uses_run_home(runtime.id) and (drift := install.gate_drift(runtime.id)):
+        # With the run's own home named (SCOUT_AGENT_HOME: the runners prepare it first), that clone is what is
+        # compared: it is what the run loads, and inside the run sandbox the template can't be read (#889 review, B1).
+        if run_home.uses_run_home(runtime.id) and (drift := _gate_drift(runtime.id, environ)):
             return _report(
                 runtime,
                 found,
@@ -145,6 +161,20 @@ def evaluate(
                 "version_unverified",
                 f"Scout's hooks for {runtime.display_name} aren't installed as Scout wrote them ({drift[0]}); "
                 f"run scoutctl agent-runtime install {runtime.id}",
+            )
+
+        # A hook or settings file in the vault the CLI would load as project config (#889 review, S3): Gemini CLI
+        # reads the vault's .gemini/settings.json and Codex its .codex/config.toml and hooks.json, beside the run
+        # home's, and either can change which hooks run. Scout writes none of them, so each is the owner's to remove.
+        if held := [rel for rel in VAULT_CONFIG.get(runtime.id, ()) if rel in install.vault_hook_files(vault)]:
+            return _report(
+                runtime,
+                found,
+                version,
+                tier,
+                "vault_agent_config",
+                f"the vault has {held[0]}, which {runtime.display_name} would load beside Scout's hooks; "
+                f"Scout writes none there, so a run on this vault is refused until it is removed",
             )
 
         # Rule 4c (#904 review): the template's recorded sign-in. Only the record: this check runs before every run
@@ -186,6 +216,18 @@ def evaluate(
                     f"the owner hasn't consented to sending this vault to {runtime.provider} "
                     f"(scoutctl privacy consent-provider {runtime.provider})",
                 )
+            # Another vendor's CLI runs only inside Scout's run sandbox (#889 review, S4): the runners skip such a run
+            # (skipped_sandbox) and exec refuses it too; this is the refusal rule's own line.
+            if not interactive and environ.get("SCOUT_SANDBOX_STATUS") != "enforced":
+                return _report(
+                    runtime,
+                    found,
+                    version,
+                    tier,
+                    "sandbox_not_enforced",
+                    f"{runtime.display_name} runs only inside Scout's run sandbox, and this run isn't in one "
+                    "(SCOUT_SANDBOX_STATUS isn't enforced; scoutctl sandbox status)",
+                )
             # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
             return _report(
                 runtime,
@@ -204,6 +246,18 @@ def evaluate(
         why = f"the check couldn't run: {type(e).__name__}: {e}"
         return _report(runtime, found, version, tier, "check_failed", why)
     return CheckReport(runtime.id, runtime.provider, str(found), version, tier.value, None)
+
+
+def _gate_drift(runtime_id: str, environ: Mapping[str, str]) -> list[str]:
+    """Rule 4b's comparison: of the run home ``SCOUT_AGENT_HOME`` names when it is set (one that isn't a run home of
+    this runtime is drift), else of the template."""
+    if not environ.get(run_home.ENV):
+        return install.gate_drift(runtime_id)
+    try:
+        home = run_home.from_env(runtime_id, environ)
+    except run_home.RunHomeError as e:
+        return [str(e)]
+    return install.gate_drift(runtime_id, home=home)
 
 
 def needs_connectors(runtime: AgentRuntime, slot: str | None, kind: str | None) -> str:

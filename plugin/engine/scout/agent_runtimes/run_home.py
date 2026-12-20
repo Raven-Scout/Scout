@@ -92,20 +92,25 @@ FORBIDDEN: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity
 # access as Claude runs (2026-12-08).
 ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {
     "antigravity": ("git", "gh"),
-    # The same as agy's: a default for runs on a vault, until Jordan says otherwise (#889).
+    # The same as agy's: Jordan decided codex and gemini runs get git and gh config by default (2026-12-19, #889).
     "codex": ("git", "gh"),
     "gemini": ("git", "gh"),
 }
 # How the owner signs a runtime's template in, by registered id, for the doctor's and health's fix; a runtime with
 # none here can't be signed in yet (agy: findings §7.4.5).
 SIGN_IN: Mapping[str, str] = {
+    # `install` after a sign-in, before `--check`: it removes what the sign-in left in the template (codex's log or
+    # history, a PRUNE entry `--check` would count as drift, and skip recording the sign-in for) and makes the
+    # sign-in files readable by the owner only.
     "codex": (
-        "sign the template in once: CODEX_HOME=~/.scout-agent-homes/codex/template/.codex codex login "
-        "(an API key is the one that lasts: see docs/runtimes.md), then scoutctl agent-runtime install codex --check"
+        "sign the template in once with your ChatGPT account: CODEX_HOME=~/.scout-agent-homes/codex/template/.codex "
+        "codex login (an API key works too: see docs/runtimes.md), then scoutctl agent-runtime install codex, then "
+        "scoutctl agent-runtime install codex --check"
     ),
     "gemini": (
         "sign the template in once: a sign-in method in ~/.scout-agent-homes/gemini/template/.gemini/settings.json "
-        "and its key in that folder's .env (see docs/runtimes.md), then scoutctl agent-runtime install gemini --check"
+        "and its key in that folder's .env (see docs/runtimes.md), then scoutctl agent-runtime install gemini, then "
+        "scoutctl agent-runtime install gemini --check"
     ),
 }
 
@@ -391,6 +396,10 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
                 f"the {runtime_id} template has a link agy would write through ({links[0]}): "
                 f"scoutctl agent-runtime install {runtime_id} --check"
             )
+        # A sign-in file that is a link, has another name or others can read: the CLI (a run, or the doctor's
+        # sign-in check, which runs unsandboxed) would read or refresh it outside the clone (#889 review, B1).
+        if problems := _sign_in_problems(runtime_id, dest):
+            raise RunHomeError(problems[0])
         prune(dest, runtime_id, clone=True)
         make_xdg_folders(dest)  # a template an older install made has none (#906 review)
         return check(dest, runtime_id, base)
@@ -403,6 +412,12 @@ def _clone_links(runtime_id: str, home: Path) -> list[str]:
     from scout.agent_runtimes import install
 
     return install.links(runtime_id, home)
+
+
+def _sign_in_problems(runtime_id: str, home: Path) -> list[str]:
+    from scout.agent_runtimes import install
+
+    return install.sign_in_file_problems(runtime_id, home)[1]
 
 
 def remove(path: Path | str, runtime_id: str, base: Path | None = None) -> None:

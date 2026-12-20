@@ -128,16 +128,13 @@ ANYWHERE_SUFFIXES: tuple[str, ...] = (
 # runtime may carve out only these exact data folders there, by its registered id, each relative to every home
 # (review of #806): its adapter can't choose, or a carve-out could re-open ~/.codex/hooks or ~/.gemini/settings.json.
 AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli",)}
-# What a per-run-home runtime's runs can't read under the account's own home, by registered id: all of the account's
-# ~/.gemini, not only agy's data folder (#900 review, N1). The IDE keeps its conversations in ~/.gemini/antigravity,
-# and agy itself reads only its run home's ~/.gemini ($HOME), never the account's.
-ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {
-    "antigravity": (".gemini",),
-    # Codex and Gemini CLI runs read only their run home's .codex or .gemini, never the account's: its sign-in, its
-    # sessions and its transcripts (#889).
-    "codex": (".codex",),
-    "gemini": (".gemini",),
-}
+# What a per-run-home runtime's runs can't read under the account's own home: every agent CLI's folder
+# (hook_paths.AGENT_DIRS), not only the runtime's own, and Claude Code's (~/.claude, ~/.claude.json; and
+# $CLAUDE_CONFIG_DIR, from hook_paths.claude_dirs) (#900 review, N1; #889 review, S1). Each holds that CLI's sign-in,
+# sessions and transcripts (the IDE keeps its conversations in ~/.gemini/antigravity), and a run's CLI reads only its
+# run home's folder ($HOME), never the account's. The one read allowed back is the plugin this engine ships in, when it
+# is installed under ~/.claude/plugins: a run's hooks start the engine from there (_engine_plugin_root).
+ACCOUNT_READ_DENY: tuple[str, ...] = (*hook_paths.AGENT_DIRS, ".claude", ".claude.json")
 # A runtime that runs in a per-run HOME (scout.agent_runtimes.run_home) gets its data-folder carve-out under that
 # home only, never under the account's: a profile built with HOME set to anything else carves out nothing, so the
 # adapter's writable path is refused and the run is skipped (findings §7.4.5). Its runs also can't read the
@@ -302,18 +299,31 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
     }
 
 
+def _engine_plugin_root() -> Path:
+    """The plugin folder this engine ships in (``<plugin>/engine/scout/sandbox/profile.py``)."""
+    return Path(__file__).resolve().parents[3]
+
+
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
     """No reads in any per-run-home runtime's run homes (each holds a clone of that CLI's sign-in: #911 review, round
-    2, B1), for every run. For a per-run-home runtime: its own home excepted, and none in the account's own agent
-    folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the CLI's
-    and the IDE's)."""
+    2, B1) or in its run template (which holds the sign-in every clone is made from: #889 review, B1), for every run.
+    For a per-run-home runtime: its own home excepted, and none in the account's own agent folders or Claude Code's
+    (:data:`ACCOUNT_READ_DENY` under the account home, and ``$CLAUDE_CONFIG_DIR``), but for the plugin this engine
+    ships in when it is installed there (:func:`_engine_plugin_root`)."""
     from scout.agent_runtimes import run_home
 
     account = hook_paths.account_home()
     if account == hook_paths.NO_ACCOUNT_HOME:
         return []  # with no account home there is no run home either, so the carve-out check refuses the profile
-    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    # Only `agent-runtime install` and `home prepare` read a template, outside every run; a run's own check reads its
+    # clone instead (check.evaluate).
     rules = [
+        Rule("deny", "file-read-data", "subpath", f)
+        for rt in run_home.PRUNE
+        for f in _forms(str(run_home.template_dir(rt)), env)
+    ]
+    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    rules += [
         Rule("deny", "file-read-data", "subpath", f) for rt in every for f in _forms(str(run_home.runs_dir(rt)), env)
     ]
     if not runtime_id or not run_home.uses_run_home(runtime_id):
@@ -322,11 +332,13 @@ def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[
     own = _run_home(runtime_id, env)
     if own is not None:
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
-    rules += [
-        Rule("deny", "file-read-data", "subpath", f)
-        for rel in ACCOUNT_READ_DENY.get(runtime_id, ())
-        for f in _forms(str(account / rel), env)
-    ]
+    denied = [account / rel for rel in ACCOUNT_READ_DENY]
+    denied += [d for d in hook_paths.claude_dirs(env) if d not in denied]
+    rules += [Rule("deny", "file-read-data", "subpath", f) for d in denied for f in _forms(str(d), env)]
+    plugin = os.path.realpath(_engine_plugin_root())
+    claude_roots = [os.path.realpath(d) for d in hook_paths.claude_dirs(env)]
+    if any(_under(plugin, root) and plugin.casefold() != root.casefold() for root in claude_roots):
+        rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(plugin, env)]
     return rules
 
 
