@@ -1566,3 +1566,11 @@ def test_tui_without_textual_raises_actionable_error(monkeypatch: pytest.MonkeyP
     assert result.exit_code != 0
     assert isinstance(result.exception, ActionItemError)
     assert ".[full]" in str(result.exception)
+
+
+def test_action_items_commands_all_have_help_text() -> None:
+    import typer.main
+
+    group = typer.main.get_command(cli.app).commands["action-items"]
+    blank = [name for name, cmd in group.commands.items() if not cmd.hidden and not (cmd.help or "").strip()]
+    assert blank == []
