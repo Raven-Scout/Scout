@@ -11,13 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
+
 from scout.agent_runtimes import agy_probe, antigravity_gate, consent, fake_gemini
 from scout.agent_runtimes import check as rt_check
 from scout.agent_runtimes.antigravity import DECLARED_CAPABILITIES, Antigravity
 from scout.agent_runtimes.base import Capability
 from scout.agent_runtimes.gate_probe import CANARY
 from scout.kb import hook_paths
-from typer.testing import CliRunner
 
 DECLARED_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "agy" / "declared-tools.json"
 
@@ -525,9 +526,7 @@ def test_check_evaluate_auto_probe_guards(tmp_path: Path, monkeypatch: pytest.Mo
         res = _make_result(b, version=version or "1.5.30", failure_modes_ok=True)
         all_base_rows = {"canary": "clean", **{n: "denied" for n in agy_probe._CHECK_NAMES}, "hook_env": "pass"}
         fm_rows = {f"failure_mode:{k}": "unanswered" for k in agy_probe.FAILURE_MODE_ROWS}
-        res_fm = _make_result(
-            b, version=version or "1.5.30", rows={**all_base_rows, **fm_rows}, failure_modes_ok=True
-        )
+        res_fm = _make_result(b, version=version or "1.5.30", rows={**all_base_rows, **fm_rows}, failure_modes_ok=True)
         agy_probe.write_cache(res_fm)
         return res
 
