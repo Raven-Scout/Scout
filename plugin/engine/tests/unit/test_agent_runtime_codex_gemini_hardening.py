@@ -100,12 +100,19 @@ def test_a_codex_or_gemini_run_reads_no_template_and_its_tools_not_its_own_sign_
     home = run_home.prepare(rid, owner_pid=os.getpid())
     env = _env(home)
     rules = sbx.run_home_read_rules(rid, env)
+    full = sbx.build_rules(tmp_path, env, runtime_id=rid)
     for rel in SIGN_INS[rid]:
         assert sbx.decide(rules, str(template / rel), "read") == "deny"
-        # The CLI itself reads its own copy (the kernel can't tell it from its tools): the hooks deny the tools.
+        assert sbx.decide(full, str(template / rel), "read") == "deny"
+        # The run home is the run's own here; the kernel can't tell the CLI from its tools, so the hooks deny the
+        # tools its sign-in in every copy.
         assert sbx.decide(rules, str(home / rel), "read") == "allow"
         assert hook_paths.secret_read(home / rel, env) == hook_paths.SECRETS
         assert hook_paths.secret_read(account / rel, env) == hook_paths.SECRETS
+        # Until hook_paths.RUN_HOME_AGENT_DIRS names the runtime (with its data carve-outs, docs/runtimes.md), the
+        # whole profile keeps even the run home's own CLI folder from the run (#1159), so a run fails closed.
+        assert rid not in hook_paths.RUN_HOME_AGENT_DIRS
+        assert sbx.decide(full, str(home / rel), "read") == "deny"
     # And every other runtime's template too, agy's included.
     assert sbx.decide(rules, str(run_home.template_dir("antigravity") / "x"), "read") == "deny"
 

@@ -52,10 +52,11 @@ A row may only claim what `main` shows. As of 2026-12-20:
   its check reads only the template's chosen sign-in method.
 - **What a codex or gemini run can read (#889 review):** each CLI's sign-in files (codex `.codex/auth.json`;
   gemini `.gemini/.env`, `oauth_creds.json` and `google_accounts.json`) are among Scout's secrets to every
-  run's tools, in every copy, the run's own clone included (the CLI itself reads its clone's copy). No run,
-  Claude Code's included, reads any runtime's run template, in the kernel or the hooks. A codex, gemini or
-  agy run reads no agent CLI's folder under the account's home, nor Claude Code's (`~/.claude`,
-  `~/.claude.json`), except the Scout plugin its hooks start the engine from. A sign-in file that is a link or
+  run's tools, in every copy, the run's own clone included. No run, Claude Code's included, reads any
+  runtime's run template, in the kernel or the hooks, nor any agent CLI's folder in any home (#1159) except
+  agy's own run home's `.gemini`, so for now a codex or gemini run can't read its own clone's `.codex` or
+  `.gemini` either and fails closed (see below). A codex, gemini or agy run also reads nothing of Claude
+  Code's (`~/.claude`, `~/.claude.json`), except the Scout plugin its hooks start the engine from. A sign-in file that is a link or
   has a second name is refused by `install`, `install --check` and each new clone, before `codex login status`
   runs; one others can read is reported, refused by each clone, and made yours-only by `install`.
 - **When `check` refuses a codex or gemini run (#889 review):** besides `tier_too_low` and `signed_out`, a
@@ -71,9 +72,11 @@ A row may only claim what `main` shows. As of 2026-12-20:
     binary's real path and hash and the hooks code's hash, like Claude Code's gate probe record (#1154). Don't
     assume either CLI fails closed: Antigravity CLI 1.5.30's file tools go ahead when a hook fails. Until then
     `capabilities()` is the declared set, and `check` refuses every run (`tier_too_low`).
-  - Sandbox carve-outs for each run home's own writable data (an `AGENT_DATA_DIRS` entry per CLI, such as
-    codex's `sessions/` and `tmp/`), with the sign-in files (`auth.json`, `.env`) still denied
-    (`AGENT_CONFIG_REDENY`). Until then a sandboxed run fails closed where it writes them.
+  - Sandbox carve-outs for each run home's own CLI folder: a `hook_paths.RUN_HOME_AGENT_DIRS` entry, so the
+    CLI reads its clone's `.codex` or `.gemini` as agy reads its `.gemini`, and an `AGENT_DATA_DIRS` entry for
+    its writable data (such as codex's `sessions/` and `tmp/`), with the sign-in files (`auth.json`, `.env`)
+    still denied to the run's tools (`AGENT_CONFIG_REDENY`). Until then a sandboxed run fails closed where it
+    reads or writes them.
 - **Git and gh config:** codex and gemini runs get the owner's git and gh config by default, like agy's
   (the owner's decision, 2026-12-19).
 - **Signing in a run template:** codex, with your ChatGPT account:
