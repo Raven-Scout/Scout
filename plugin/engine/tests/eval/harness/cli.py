@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .build import EVAL_ROOT, build_vault
+from .build import EVAL_ROOT, build_vault, parse_brain_files
 
 if TYPE_CHECKING:
     from .scenario import Scenario
@@ -46,7 +46,12 @@ def _cmd_build(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
-    print(build_vault(Path(args.dest).resolve(), today=today, scenario_dir=scenario))
+    try:
+        brain_files = parse_brain_files(args.brain_file)
+    except ValueError as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print(build_vault(Path(args.dest).resolve(), today=today, scenario_dir=scenario, brain_files=brain_files))
     return 0
 
 
@@ -97,6 +102,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         plan = session_plan(scenarios, reps=args.reps, opus=args.opus, many=args.many)
         local = _local_target(args.endpoint, args.model)
         timeout = _timeout(args.timeout)
+        brain_files = parse_brain_files(args.brain_file)
     except (FileNotFoundError, PlanRefused, ValueError) as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
@@ -120,6 +126,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(plan.describe().replace(f"on {plan.model} via your Claude login", f"on {model} at {endpoint} (local)"))
     else:
         print(plan.describe())
+    if brain_files:
+        named = ", ".join(f"{name} from {path}" for name, path in sorted(brain_files.items()))
+        print(f"Brain: {named}, in place of the assembled one (results are labelled 'brain').")
     if not args.yes:
         input("Press Enter to start, Ctrl-C to cancel: ")
     results_root = Path(args.results).resolve()
@@ -137,6 +146,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                         results_root=results_root,
                         real_claude=real_claude,
                         endpoint=endpoint,
+                        arm="brain" if brain_files else "head",
+                        brain_files=brain_files or None,
                         **timeout,
                     )
                 )
@@ -526,6 +537,141 @@ def _cmd_track_r_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_track_s_build(args: argparse.Namespace) -> int:
+    """Build Track S set-recall items (hindsight meeting prep, masked links, computed sets) from a vault."""
+    import json
+
+    from .track_s import (
+        DEFAULT_PREP_GLOBS,
+        build_computed_items,
+        build_link_recovery_items,
+        build_meeting_prep_items,
+        summarize_set_items,
+        write_set_items,
+    )
+
+    vault = Path(args.vault).expanduser().resolve()
+    if not (vault / "knowledge-base").is_dir() or not (vault / ".git").exists():
+        print(f"eval: {vault} is not a git vault with a knowledge-base/ directory", file=sys.stderr)
+        return 2
+    families = args.family or ["meeting-prep", "mask", "questions"]
+    try:
+        items = []
+        if "meeting-prep" in families:
+            items += build_meeting_prep_items(
+                vault,
+                ref=args.ref,
+                since=date.fromisoformat(args.since) if args.since else None,
+                max_items=args.max_items,
+                prep_globs=tuple(args.prep_glob) if args.prep_glob else DEFAULT_PREP_GLOBS,
+                allow_prep_links=not args.hindsight_only,
+                source_notes=not args.no_source_notes,
+            )
+        if "mask" in families:
+            items += build_link_recovery_items(
+                vault,
+                ref=args.ref,
+                reader=args.reader,
+                fraction=args.fraction,
+                max_edits=args.max_edits,
+                seed=args.seed,
+            )
+        if "questions" in families:
+            items += build_computed_items(
+                vault,
+                ref=args.ref,
+                reader=args.reader,
+                max_per_family=args.max_items,
+                max_gold=args.max_gold,
+                hub_share=args.hub_share,
+                exclude_people=tuple(args.exclude_person or ()),
+                seed=args.seed,
+            )
+        written = write_set_items(Path(args.out), items)
+    except (PermissionError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({"written": str(written), **summarize_set_items(items)}, indent=2))
+    return 0
+
+
+def _cmd_track_s_run(args: argparse.Namespace) -> int:
+    """Run Track S items interleaved across KB arms and report set recall against the decision rule."""
+    from scout.errors import ScoutError
+
+    from .plan import DEFAULT_MODEL, MAX_WITHOUT_MANY
+    from .runner import LoginRequired
+    from .track_r_golden import refuse_public_repo_destination
+    from .track_r_runner import parse_track_r_arms
+    from .track_s import format_track_s_summary, load_set_items, run_track_s
+
+    try:
+        arm_specs = parse_track_r_arms(args.arms)
+        refuse_public_repo_destination(Path(args.results))
+        items_path = Path(args.items).expanduser().resolve()
+        preview = load_set_items(items_path)
+    except (OSError, PermissionError, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    vault_repo = Path(args.vault).expanduser().resolve()
+    if not (vault_repo / "knowledge-base").is_dir():
+        print(f"eval: {vault_repo} has no knowledge-base/ directory", file=sys.stderr)
+        return 2
+    if args.family:
+        preview = [it for it in preview if it.family in set(args.family)]
+    if args.limit is not None:
+        preview = preview[: max(0, args.limit)]
+    if not preview:
+        print("eval: no Track S items matched the requested filters", file=sys.stderr)
+        return 2
+    real_claude = args.claude or shutil.which("claude")
+    if not real_claude:
+        print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
+        return 2
+    model = "opus" if args.opus else DEFAULT_MODEL
+    if args.rescore_only and not args.resume:
+        print("eval: --rescore-only needs --resume RUN_DIR", file=sys.stderr)
+        return 2
+    sessions = len(preview) * len(arm_specs) * args.reps
+    if sessions > MAX_WITHOUT_MANY and not args.many and not args.rescore_only:
+        print(f"eval: {sessions} sessions is more than {MAX_WITHOUT_MANY}; pass --many", file=sys.stderr)
+        return 2
+    arm_desc = ", ".join(f"{a.id} ({a.slug})" for a in arm_specs)
+    if args.rescore_only:
+        print(f"Re-scoring the finished samples in {args.resume}; no sessions will start.")
+    else:
+        print(
+            f"Will start up to {sessions} read-only Track S sessions ({len(preview)} items × [{arm_desc}] × "
+            f"{args.reps} reps, interleaved) on {model} via your Claude login."
+            + (f" Resuming {args.resume}: finished samples are re-scored, not re-run." if args.resume else "")
+        )
+    if not args.yes and not args.rescore_only:
+        input("Press Enter to start, Ctrl-C to cancel: ")
+    try:
+        report = run_track_s(
+            items_path,
+            vault_repo=vault_repo,
+            arm_specs=arm_specs,
+            results_root=Path(args.results),
+            real_claude=real_claude,
+            model=model,
+            budget=args.budget,
+            timeout_s=args.timeout,
+            reader=args.reader,
+            families=args.family,
+            limit=args.limit,
+            reps=args.reps,
+            extra_pythonpath=args.extra_pythonpath,
+            resume_dir=Path(args.resume) if args.resume else None,
+            rescore_only=args.rescore_only,
+        )
+    except (LoginRequired, PermissionError, RuntimeError, ScoutError, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print("\n" + format_track_s_summary(report))
+    return 3 if report.get("stopped") else 0
+
+
 def _cmd_compare(args: argparse.Namespace) -> int:
     if getattr(args, "arms", None):
         return _cmd_compare_arms(args)
@@ -636,6 +782,145 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 1 if regressions else 0
 
 
+def _cmd_validate(args: argparse.Namespace) -> int:
+    """Check scenarios offline: load, build, score an untouched vault. Starts no session (#945)."""
+    from .validate import format_validations, scenario_names, validate_all
+
+    today = date.fromisoformat(args.today) if args.today else _utc_today()
+    names = args.scenarios or scenario_names()
+    keep = Path(args.keep).resolve() if args.keep else None
+    if keep is not None and keep.exists() and any(keep.iterdir()):
+        print(f"eval: --keep {keep} is not empty", file=sys.stderr)
+        return 2
+    results = validate_all(names, today=today, keep=keep)
+    print(format_validations(results))
+    bad = [v.name for v in results if not v.ok]
+    print(f"\n{len(results) - len(bad)}/{len(results)} scenarios valid" + (f"; fix: {', '.join(bad)}" if bad else ""))
+    return 1 if bad else 0
+
+
+def _baselines_dir(args: argparse.Namespace) -> Path:
+    from .baseline import BASELINES_DIR
+
+    return Path(args.dir).resolve() if args.dir else BASELINES_DIR
+
+
+def _cmd_baseline_record(args: argparse.Namespace) -> int:
+    """Run the scenarios and write this minor release's baseline; the previous release's stays (#945)."""
+    import scout
+
+    from .baseline import (
+        baseline_path,
+        compare_baselines,
+        earlier_baselines,
+        format_baseline_comparison,
+        load_baseline,
+        release_label,
+        summarize,
+        write_baseline,
+    )
+    from .kb_gate import checkout_state
+    from .plan import PlanRefused, session_plan
+    from .report import summarize as summarize_samples
+    from .runner import LoginRequired, run_sample
+    from .scenario import load_scenario
+    from .validate import scenario_names
+
+    root = _baselines_dir(args)
+    today = date.fromisoformat(args.today) if args.today else _utc_today()
+    try:
+        label = release_label(args.release or scout.__version__)
+        path = baseline_path(label, root)
+        if path.exists() and not args.replace:
+            raise ValueError(f"{path.name} is already recorded; pass --replace to record {label} again")
+        scenarios = [load_scenario(n) for n in (args.scenarios or scenario_names())]
+        plan = session_plan(scenarios, reps=args.reps, opus=args.opus, many=args.many)
+    except (FileNotFoundError, PlanRefused, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    weekday_only = [s.name for s in scenarios if s.weekdays_only]
+    if today.weekday() >= 5 and weekday_only and not args.allow_weekend:
+        print(
+            f"eval: {', '.join(weekday_only)} needs a weekday; pass --allow-weekend or leave them out", file=sys.stderr
+        )
+        return 2
+    real_claude = args.claude or shutil.which("claude")
+    if not real_claude:
+        print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
+        return 2
+    earlier = earlier_baselines(label, root)  # never a later release's, when an older one is re-recorded
+    print(plan.describe())
+    print(f"Baseline: {label}, written to {path}" + (f"; compared with {earlier[-1].stem} after" if earlier else ""))
+    if not args.yes:
+        input("Press Enter to start, Ctrl-C to cancel: ")
+    cli_version = args.cli_version or _cli_version(real_claude)
+    checkout = checkout_state(REPO_ROOT)  # before the run: what code the baseline is of
+    results_root = Path(args.results).resolve()
+    samples = []
+    try:
+        for scenario in plan.scenarios:
+            for rep in range(1, plan.reps + 1):
+                print(f"… {scenario.name} sample {rep}/{plan.reps}", flush=True)
+                samples.append(
+                    run_sample(
+                        scenario,
+                        today=today,
+                        rep=rep,
+                        model=plan.model,
+                        results_root=results_root,
+                        real_claude=real_claude,
+                        arm=f"baseline-{label}",
+                        cli_version=cli_version,
+                    )  # fmt: skip
+                )
+    except LoginRequired as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    print(summarize_samples(samples))
+    doc = summarize(
+        samples, release=label, engine_version=scout.__version__, model=plan.model, cli_version=cli_version,
+        checkout=checkout, modes={s.name: s.mode for s in plan.scenarios},
+    )  # fmt: skip
+    write_baseline(doc, path, replace=args.replace)
+    print(f"\nWrote {path}: commit it with the release PR.")
+    if earlier:
+        print("\n" + format_baseline_comparison(compare_baselines(load_baseline(earlier[-1]), doc)))
+    return 0
+
+
+def _cmd_baseline_compare(args: argparse.Namespace) -> int:
+    """Report the difference between two recorded baselines (default: the two newest). Starts no session."""
+    from .baseline import baseline_path, compare_baselines, format_baseline_comparison, list_baselines, load_baseline
+
+    root = _baselines_dir(args)
+    try:
+        if args.old or args.new:
+            if not (args.old and args.new):
+                raise ValueError("pass both --from and --to, or neither (the two newest baselines)")
+            old_path, new_path = baseline_path(args.old, root), baseline_path(args.new, root)
+        else:
+            found = list_baselines(root)
+            if len(found) < 2:
+                raise ValueError(
+                    f"{len(found)} baseline(s) in {root}; a comparison needs two (eval.sh baseline record)"
+                )
+            old_path, new_path = found[-2], found[-1]
+        old, new = load_baseline(old_path), load_baseline(new_path)
+    except (OSError, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    cmp = compare_baselines(old, new)
+    print(format_baseline_comparison(cmp))
+    return 1 if cmp.regressions else 0
+
+
+def _cmd_baseline_list(args: argparse.Namespace) -> int:
+    from .baseline import format_list, list_baselines
+
+    print(format_list(list_baselines(_baselines_dir(args))))
+    return 0
+
+
 _MODEL_RE = re.compile(r"^(opus|sonnet|haiku|claude-[a-z0-9][a-z0-9.\-]*)$")
 
 
@@ -736,6 +1021,12 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("dest", help="an empty or missing directory")
     build.add_argument("--scenario", help="overlay a scenario from tests/eval/scenarios/")
     build.add_argument("--today", help="render dates as if today were YYYY-MM-DD")
+    build.add_argument(
+        "--brain-file",
+        action="append",
+        help="run against this brain file instead of the assembled one: PATH (named SKILL.md etc.) or NAME=PATH; "
+        "repeatable. Its BASE_DIR vault is rewritten to the fixture's",
+    )
     build.set_defaults(func=_cmd_build)
     run = sub.add_parser("run", help="run scenarios as real sessions on your Claude login (prints the plan first)")
     run.add_argument("scenarios", nargs="+", help="scenario names from tests/eval/scenarios/")
@@ -750,6 +1041,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--model", help="the model name that server serves (with --endpoint); uses no Claude login")
     run.add_argument("--timeout", type=int, help="seconds a session may run (default 1800); a local model is slower")
     run.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
+    run.add_argument(
+        "--brain-file",
+        action="append",
+        help="run against this brain file instead of the assembled one: PATH (named SKILL.md etc.) or NAME=PATH; "
+        "repeatable. Its BASE_DIR vault is rewritten to the fixture's",
+    )
     run.set_defaults(func=_cmd_run)
     cmp = sub.add_parser("compare", help="score the working tree against a base ref (reuses cached base samples)")
     cmp.add_argument("scenarios", nargs="+", help="scenario names from tests/eval/scenarios/")
@@ -809,6 +1106,41 @@ def main(argv: list[str] | None = None) -> int:
     score.add_argument("--max-growth", type=int, help="bytes the front page may grow (default: the scenario's)")
     score.add_argument("--report", help="also write the JSON report here")
     score.set_defaults(func=_cmd_kb_score)
+    val = sub.add_parser(
+        "validate",
+        help="check scenarios offline: load, build the fixture, score an untouched vault (starts no session)",
+    )
+    val.add_argument("scenarios", nargs="*", help="scenario names (default: every scenario)")
+    val.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
+    val.add_argument("--keep", help="build the vaults in this empty folder and keep them, to look at")
+    val.set_defaults(func=_cmd_validate)
+    base = sub.add_parser("baseline", help="record a release's eval baseline, or compare two (one per minor release)")
+    base_sub = base.add_subparsers(dest="baseline_command", required=True)
+    rec = base_sub.add_parser(
+        "record", help="run scenarios on your Claude login and write tests/eval/baselines/v<MAJOR>.<MINOR>.json"
+    )
+    rec.add_argument("scenarios", nargs="*", help="scenario names (default: every scenario)")
+    rec.add_argument("--release", help="the release it is a baseline of (default: this engine's version's minor)")
+    rec.add_argument("--replace", action="store_true", help="record this release again over its existing baseline")
+    rec.add_argument("--reps", type=int, default=3, help="samples per scenario (default 3)")
+    rec.add_argument("--opus", action="store_true", help="use Opus instead of the default Sonnet")
+    rec.add_argument("--many", action="store_true", help="allow more than 10 sessions")
+    rec.add_argument("--yes", action="store_true", help="don't wait for Enter after printing the plan")
+    rec.add_argument("--allow-weekend", action="store_true", help="run weekday-only scenarios on a weekend")
+    rec.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
+    rec.add_argument("--results", default=str(REPO_ROOT / ".eval-results"), help="where result dirs go")
+    rec.add_argument("--dir", help=argparse.SUPPRESS)  # the baselines folder, for tests
+    rec.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
+    rec.add_argument("--cli-version", help=argparse.SUPPRESS)  # skip `claude --version`, for tests
+    rec.set_defaults(func=_cmd_baseline_record)
+    bcmp = base_sub.add_parser("compare", help="report the difference between two baselines (starts no session)")
+    bcmp.add_argument("--from", dest="old", help="the earlier release (default: the second-newest baseline)")
+    bcmp.add_argument("--to", dest="new", help="the later release (default: the newest baseline)")
+    bcmp.add_argument("--dir", help=argparse.SUPPRESS)
+    bcmp.set_defaults(func=_cmd_baseline_compare)
+    blist = base_sub.add_parser("list", help="list the recorded baselines")
+    blist.add_argument("--dir", help=argparse.SUPPRESS)
+    blist.set_defaults(func=_cmd_baseline_list)
     tr = sub.add_parser(
         "track-r-seed",
         help="mine candidate Track R read-eval items from a vault into a local owner-only JSONL file",
@@ -844,6 +1176,86 @@ def main(argv: list[str] | None = None) -> int:
     tr_run.add_argument("--claude", help=argparse.SUPPRESS)
     tr_run.add_argument("--cli-version", help=argparse.SUPPRESS)
     tr_run.set_defaults(func=_cmd_track_r_run)
+    ts = sub.add_parser(
+        "track-s-build",
+        help="build Track S set-recall items (meeting prep, masked links, computed sets) into an owner-only JSONL",
+    )
+    ts.add_argument("--vault", required=True, help="source Scout vault git repo")
+    ts.add_argument("--out", required=True, help="local output JSONL path outside the public repo")
+    ts.add_argument(
+        "--family",
+        action="append",
+        choices=["meeting-prep", "mask", "questions"],
+        help="which builder to run (repeatable; default all three)",
+    )
+    ts.add_argument("--ref", default="HEAD", help="vault ref to build from (default HEAD)")
+    ts.add_argument("--since", help="meeting prep: only meetings on or after YYYY-MM-DD")
+    ts.add_argument(
+        "--max-items",
+        type=int,
+        default=20,
+        help="item cap for prep notes, meeting source notes and each computed family",
+    )
+    ts.add_argument("--fraction", type=float, default=0.07, help="mask: share of maskable links to hide")
+    ts.add_argument("--max-edits", type=int, default=120, help="mask: cap on masked links")
+    ts.add_argument("--seed", type=int, default=20261128, help="seed for masking and sampling")
+    ts.add_argument("--reader", default="autonomous", help="reader whose view the masks and computed gold use")
+    ts.add_argument(
+        "--prep-glob",
+        action="append",
+        help="meeting prep: where dated prep notes live (repeatable; default meetings/*/, "
+        "knowledge-base/meetings/*/ and action-items/meeting-prep/**/)",
+    )
+    ts.add_argument(
+        "--hindsight-only",
+        action="store_true",
+        help="meeting prep: drop prep notes with no post-meeting section instead of using their own links as gold",
+    )
+    ts.add_argument(
+        "--no-source-notes",
+        action="store_true",
+        help="meeting prep: skip items built from kind: meeting notes in knowledge-base/sources/",
+    )
+    ts.add_argument("--max-gold", type=int, default=12, help="computed questions: drop items with a larger answer")
+    ts.add_argument(
+        "--hub-share",
+        type=float,
+        default=0.25,
+        help="people questions: leave out people on more than this share of active projects (default 0.25)",
+    )
+    ts.add_argument("--exclude-person", action="append", help="people questions: also leave out this person")
+    ts.set_defaults(func=_cmd_track_s_build)
+    ts_run = sub.add_parser(
+        "track-s-run",
+        help="run Track S items interleaved across KB arms and score set recall",
+    )
+    ts_run.add_argument("--items", required=True, help="local Track S JSONL from track-s-build")
+    ts_run.add_argument("--vault", required=True, help="source Scout vault git repo")
+    ts_run.add_argument("--arms", default="a,r,b,bf,c", help="comma-separated arms (default a,r,b,bf,c)")
+    ts_run.add_argument(
+        "--results",
+        default=str(Path.home() / ".scout-worktrees" / "relatedb-eval-data" / "runs"),
+        help="owner-only local results root outside any public repo",
+    )
+    ts_run.add_argument("--family", action="append", help="filter to a Track S family (repeatable)")
+    ts_run.add_argument("--limit", type=int, help="run only the first N matching items")
+    ts_run.add_argument("--reps", type=int, default=1, help="samples per item and arm (default 1)")
+    ts_run.add_argument("--reader", default="autonomous", help="Scout reader identity (default autonomous)")
+    ts_run.add_argument("--budget", default="0.60", help="max USD budget per session (default 0.60)")
+    ts_run.add_argument("--timeout", type=int, default=300, help="timeout seconds per session (default 300)")
+    ts_run.add_argument("--opus", action="store_true", help="use Opus instead of the default Sonnet")
+    ts_run.add_argument("--many", action="store_true", help="allow more than 10 sessions")
+    ts_run.add_argument("--yes", action="store_true", help="don't wait for Enter after printing the plan")
+    ts_run.add_argument("--extra-pythonpath", help="extra PYTHONPATH (e.g. relate-db site-packages)")
+    ts_run.add_argument(
+        "--resume",
+        help="continue this earlier run directory (same --items and filters): re-score finished samples, run the rest",
+    )
+    ts_run.add_argument(
+        "--rescore-only", action="store_true", help="with --resume: re-score finished samples, start no sessions"
+    )
+    ts_run.add_argument("--claude", help=argparse.SUPPRESS)
+    ts_run.set_defaults(func=_cmd_track_s_run)
     args = parser.parse_args(argv)
     return int(args.func(args))
 

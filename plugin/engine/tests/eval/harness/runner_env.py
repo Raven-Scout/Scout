@@ -97,6 +97,8 @@ def build_env(
         SCOUT_EVAL_TODAY=today,
         SCOUT_EVAL_SESSION_PYTHONPATH=os.pathsep.join(py_entries),
         SCOUT_SECRETS_DIR=str(result_dir / "secrets"),
+        # The runners' gate-probe cache, an owner store, stays in the result folder, out of the owner's real one.
+        SCOUT_STATE_DIR=str(result_dir / "owner-state"),
     )
     if linear_api_url:
         env["SCOUT_LINEAR_API_URL"] = linear_api_url

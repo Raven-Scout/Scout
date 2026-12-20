@@ -290,7 +290,9 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     if errors:
         return errors, []
     data_dirs = [line.split("=", 1)[1] for line in block if line.startswith("SCOUT_DATA_DIR=")]
-    scheduled = Path(data_dirs[-1]) if data_dirs else home / "Scout"
+    from scout.paths import default_vault  # the one ~/Scout fallback (#946)
+
+    scheduled = Path(data_dirs[-1]) if data_dirs else default_vault(home)
     if scheduled.resolve() != vault.resolve():
         errors.append(f"cron: the scout jobs run the vault at {scheduled}, not {vault}. {fix}")
     return errors, []
@@ -632,9 +634,9 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
-            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
-            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
-            f"your own {name} doesn't change that."
+            f"{name} runs each scheduled run in a HOME of its own, cloned from a template that isn't signed in "
+            f"({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it "
+            f"is. Signing in to your own {name} doesn't reach it. Fix: scoutctl agent-runtime signin {runtime}"
         ], []
     if auth.signed_in is False:
         return [
@@ -642,9 +644,21 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
             f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it fail until it is. Sign in to {name}, then "
             "start one of them to check."
         ], []
+    notes = [f"{name} signs in by {auth.mode} ({auth.detail})"]
     if auth.signed_in is None:
-        return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
-    return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+        notes = [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
+    if run_home.uses_run_home(runtime):
+        notes.append(_RUN_HOME_TOKEN_RISK.format(name=name))
+    return [], notes
+
+
+# Plan 2C.5 (the owner's decision): the residual risk of a sign-in each run's HOME carries, said where the owner
+# looks. Never the account or the token.
+_RUN_HOME_TOKEN_RISK = (
+    "Each {name} run gets its own copy of your {name} sign-in, because {name} needs it to work. Scout blocks the "
+    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy, for "
+    "example with a program that builds the file's name from pieces. That is the risk you accepted for {name} runs"
+)
 
 
 def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
@@ -1166,6 +1180,74 @@ def _check_plugin_drift(*, vault: Path) -> tuple[list[str], list[str]]:
     return warnings, notes
 
 
+def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
+    """How far each live brain file has drifted from its assembly plus ``phases.local/`` (#929), as (warnings, notes).
+
+    One note with every known figure, when any file has drifted at all; a warning per file at or above
+    ``brain_overlay.DRIFT_WARN_SHARE``; a warning when ``phases.local/`` holds rules its brain file doesn't carry
+    yet, or a local rule file was left out.
+    """
+    from scout.scripts import brain_overlay
+
+    warnings: list[str] = []
+    notes: list[str] = []
+    report = brain_overlay.brain_drift(vault)
+    known = [d for d in report if d.share is not None]
+    if any(d.drift_bytes for d in known):
+        figures = ", ".join(f"{d.name} {d.percent()}" for d in known)
+        notes.append(
+            f"brain drift (share of each brain file not from its assembly plus phases.local/): {figures} — "
+            "`scoutctl phases drift` for the figures"
+        )
+    for d in report:
+        if d.warns:
+            warnings.append(
+                f"{d.name}: {d.percent()} of it ({d.drift_bytes} of {d.live_bytes} bytes) was edited in place, not "
+                f"assembled from the plugin's phases or phases.local/, so runs follow rules no eval tests — move the "
+                f"rules to keep into phases.local/{d.name.removesuffix('.md')}/ (then `scoutctl phases apply-local`) "
+                "and offer the rest upstream with `scoutctl phases backport`"
+            )
+        if d.overlay_pending:
+            warnings.append(
+                f"phases.local/{d.name.removesuffix('.md')}/ has rules {d.name} doesn't carry yet — "
+                "run `scoutctl phases apply-local`"
+            )
+        warnings += [f"{p} — it is left out of {d.name}" for p in d.problems]
+    uncommitted = _uncommitted_overlay(vault)
+    if uncommitted:
+        shown = ", ".join(uncommitted[:3]) + (f" and {len(uncommitted) - 3} more" if len(uncommitted) > 3 else "")
+        it = "it" if len(uncommitted) == 1 else "them"
+        warnings.append(
+            f"{count(len(uncommitted), 'phases.local/ path')} not committed ({shown}) — assembly folds a rule into "
+            "the brain files all the same, but the Changes tab shows one only once it's committed: commit "
+            f"{it}, or delete {it} and run `scoutctl phases apply-local`"
+        )
+    return warnings, notes
+
+
+def _uncommitted_overlay(vault: Path) -> list[str]:
+    """``phases.local/`` paths git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
+    uncommitted, in any case of the folder's name, a nested repository included (listed as its folder). Assembly
+    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. Empty when the
+    vault isn't a git repository or git can't say."""
+    from scout.changes.backstop import OVERLAY_PATHSPEC
+    from scout.changes.scan import _git, is_overlay_path
+
+    args = ("--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional")
+    raw = _git(vault, "status", *args, "--", OVERLAY_PATHSPEC)
+    if not raw:
+        return []
+    out: set[str] = set()
+    fields = iter(raw.split("\0"))
+    for entry in fields:
+        code, path = entry[:2], entry[3:]
+        if code[:1] in "RC":
+            next(fields, None)  # a rename or copy names its source next
+        if is_overlay_path(path):
+            out.add(path.rstrip("/"))
+    return sorted(out)
+
+
 def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
     """A warning when a lab thread holds comments attributed to the owner that the owner's record doesn't vouch for
     (:mod:`scout.lab.vouch`, review of #831): a line a run wrote by hand, or one the owner typed in an editor. Runs
@@ -1379,6 +1461,21 @@ def _check_kb_search_rg(*, home: Path) -> list[str]:
     ]
 
 
+def _check_engine_errors(*, vault: Path, now: datetime | None) -> list[str]:
+    """Exceptions the engine caught and went on from in the last days (``scout.error_log``, #941): a note with how
+    many, and when, where and what the newest was. Never the exception's text: the log keeps none."""
+    from scout import error_log
+
+    found = error_log.summary(vault, now=now)
+    if not found.recent or found.newest is None:
+        return []
+    newest = found.newest
+    return [
+        f"engine: {count(found.recent, 'caught error')} in the last {error_log.RECENT_DAYS} days "
+        f"(.scout-logs/{error_log.FILENAME}); the newest at {newest['ts']}, a {newest['type']} in {newest['where']}"
+    ]
+
+
 def _check_fact_check_skips(*, vault: Path, now: datetime | None) -> list[str]:
     """The dreaming fact-check pass skipped (``kb check-fact-check --skipped``) again and again:
     a connector the pass needs is probably down. A note, not a warning."""
@@ -1586,6 +1683,25 @@ def _check_delegate_mirrors(*, vault: Path, now: datetime | None) -> tuple[list[
                     "tick running? (scoutctl delegate sync --all syncs now)"
                 )
     return warnings, notes
+
+
+def _check_delegate_markup_parser(*, vault: Path) -> list[str]:
+    """A vault with a delegate inbox needs markdown-it-py with linkify-it-py in the engine's venv: without them
+    every agent note edit is refused at accept ("can't be read here", #1043). An editable venv never picks up a
+    dependency a `git pull` adds, so name the fix."""
+    if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
+        return []
+    from scout.delegate_markup import parser_missing
+
+    missing = parser_missing()
+    if not missing:
+        return []
+    root = Path(__file__).resolve().parents[3]  # <plugin-root>/engine/scout/scripts/bootstrap_doctor.py
+    return [
+        f"delegate inboxes: the engine's venv lacks {' and '.join(missing)} (markdown-it-py[linkify]), which "
+        "checks an agent's note edit, so every note edit is refused at accept. Install the engine's "
+        f"dependencies: bash {root / 'scripts' / 'install-venv.sh'} --if-stale (Scout.app: update the app)"
+    ]
 
 
 def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[str], list[str]]:
@@ -1930,6 +2046,13 @@ def run_doctor(
     for bak in vault.glob("run-*.sh.bak.*"):
         warnings.append(f"runner backup present: {bak.name} (hand-edit detected on prior update)")
 
+    try:  # brain drift and the phases.local/ overlay (#929)
+        brain_warnings, brain_notes = _check_brain_drift(vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        brain_warnings, brain_notes = [], [f"could not measure brain drift: {e}"]
+    warnings.extend(brain_warnings)
+    notes.extend(brain_notes)
+
     warnings.extend(_check_custom_connectors(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
@@ -1945,6 +2068,14 @@ def run_doctor(
         warnings.extend(vault_maintenance.doctor_warnings(vault, now=now))
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the size of the vault's git store and Scout's state folders: {e}")
+    try:  # each JSONL log under .scout-logs and .scout-state against a threshold (#939)
+        from scout import log_retention
+
+        log_warnings, log_notes = log_retention.doctor_report(vault, now=now)
+        warnings.extend(log_warnings)
+        notes.extend(log_notes)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the size of Scout's logs: {e}")
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
@@ -1965,13 +2096,26 @@ def run_doctor(
         notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_kb_search_rg(home=home))
+    try:  # the MCP server's engine against the vault's (#946)
+        from scout import mcp_handshake
+
+        mcp_warnings, mcp_notes = mcp_handshake.doctor_check(home=home, vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        mcp_warnings, mcp_notes = [], [f"MCP server: could not compare its engine with the vault's: {e}"]
+    warnings.extend(mcp_warnings)
+    notes.extend(mcp_notes)
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
+    try:
+        notes.extend(_check_engine_errors(vault=vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not read the engine error log: {type(e).__name__}")
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
     warnings.extend(delegate_warnings)
     notes.extend(delegate_notes)
     inbox_warnings, inbox_notes = _check_delegate_inboxes(vault=vault, now=now)
     warnings.extend(inbox_warnings)
     notes.extend(inbox_notes)
+    warnings.extend(_check_delegate_markup_parser(vault=vault))
     timeout_warnings, timeout_notes = _check_run_timeouts(vault=vault, now=now)
     warnings.extend(timeout_warnings)
     notes.extend(timeout_notes)

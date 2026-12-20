@@ -1,6 +1,7 @@
 {
   "accept": {
-    "commit": "e249a26135ed2f366d964b2b633687bc44c7c540",
+    "audience": null,
+    "commit": "c333886a86d272f6c37c820bcfc7880c13f628bc",
     "delegate": "grok-personal",
     "note": "knowledge-base/from-agents/grok-personal/01M7SSPFM000000000000000GH.md",
     "notes": [
@@ -36,7 +37,8 @@
     }
   ],
   "promote": {
-    "commit": "82b57c113ac600634a61af82a97b06eba59d4916",
+    "audience": null,
+    "commit": "b5f513b7501e618b5f9771c1ecc60f981fa8401d",
     "delegate": "grok-personal",
     "note": "knowledge-base/from-agents/grok-personal/01M7ST8SJ000000000000000JK.md",
     "notes": [
@@ -47,7 +49,7 @@
     "ulid": "01M7ST8SJ000000000000000JK"
   },
   "promote_preview": {
-    "about": "Observation from grok-personal",
+    "about": null,
     "audience": [
       "grok-personal",
       "duet",
@@ -61,7 +63,7 @@
     "ok": true,
     "op": null,
     "proposed": "2026-11-19T11:50:00Z",
-    "sha256": "5b1dac7154ace241fba063394ab879dce343a4c69498ed74a7fa93669c5020dd",
+    "sha256": "73722d42c9f11bfedced4d69482169a58ae7c2b40380f8a85dfe8c2898a026f7",
     "source": null,
     "status": "accepted",
     "tag": null,
@@ -129,7 +131,7 @@
     }
   ],
   "unpromote_preview": {
-    "about": "Observation from grok-personal",
+    "about": null,
     "audience": [
       "grok-personal",
       "duet",
@@ -143,7 +145,7 @@
     "ok": true,
     "op": null,
     "proposed": "2026-11-19T11:50:00Z",
-    "sha256": "004dcda7593a3c700f9b1db08f64a86f0eafd085d114469e775ae2bb09ac81a7",
+    "sha256": "cc6a23aab355eb4970fb149fae99ac2f5b46483ca1ef54879bd06f097b2a9cf0",
     "source": null,
     "status": "promoted",
     "tag": null,

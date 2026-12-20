@@ -2,8 +2,10 @@ import SwiftUI
 
 /// The Health page: are scheduled runs happening, and is there anything the
 /// owner has to do? One sentence says so (`HealthVerdict`), then every
-/// run-health finding and engine warning in three groups by who has to act
-/// (`HealthGroup`): "Needs you" open, the other two closed behind a count.
+/// run-health finding and engine line in five groups by who has to act
+/// (`HealthGroup`): the three that ask something of the owner open, the two
+/// that don't ("Stopped by Scout's safety checks", "For your information")
+/// closed behind a count.
 /// Each is a card in plain words (`HealthCardView`), with the engine's own
 /// behind "Technical details".
 /// Then the last two weeks, a row per day (`RunHistory`): like days fold into
@@ -19,10 +21,11 @@ struct HealthView: View {
     var openSettings: () -> Void = {}
     /// The vault's `.scout-logs/`, for "Show log" on a run.
     var logsDirectory: URL? = nil
+    /// The app's own screens a card's button opens.
+    var handlers = HealthCardHandlers()
 
-    @State private var everythingElseExpanded = false
     @State private var reviewedExpanded = false
-    /// The closed groups the owner has opened. "Needs you" is always open.
+    /// The folded groups the owner has opened. The others are always open.
     @State private var openGroups: Set<HealthGroup> = []
     /// The history rows the owner opened, by their newest day.
     @State private var openDays: Set<Date> = []
@@ -91,7 +94,8 @@ struct HealthView: View {
                         .font(DS.font(.label))
                         .foregroundStyle(DS.Ink.p3)
                 }
-                Button("Check now") { Task { await ledgerService.refresh() } }
+                // The run history and the engine's own check, both read anew.
+                Button("Check now") { Task { await checkAgain() } }
                     .buttonStyle(.ds(.secondary, size: .small))
             }
             // The engine's notice stands alone when the run history can't be read at all.
@@ -132,7 +136,7 @@ struct HealthView: View {
         // A group with no cards isn't in `cardGroups`, so it isn't drawn; with none at all the
         // sentence above is the whole answer.
         ForEach(model.cardGroups) { group in
-            if group.group == .needsYou {
+            if !group.group.isFolded {
                 VStack(alignment: .leading, spacing: 8) {
                     sectionLabel(Self.groupLabel(group))
                     cards(group)
@@ -161,7 +165,7 @@ struct HealthView: View {
                         .font(DS.font(.label)).foregroundStyle(DS.Ink.p3)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(model.reviewedCards) { card in
-                        HealthCardView(card: card, group: .upkeep,
+                        HealthCardView(card: card, group: HealthPanelModel.group(for: card),
                                        vaultDirectory: logsDirectory?.deletingLastPathComponent(),
                                        openSettings: openSettings, setReviewed: setReviewed)
                     }
@@ -169,22 +173,6 @@ struct HealthView: View {
                 .padding(.top, 6)
             } label: {
                 Text("Reviewed (\(model.reviewedIssues.count))")
-                    .font(DS.font(.body, weight: .medium))
-                    .foregroundStyle(DS.Ink.p2)
-            }
-        }
-        if !model.everythingElse.isEmpty {
-            DisclosureGroup(isExpanded: $everythingElseExpanded) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(model.everythingElse.enumerated()), id: \.offset) { _, note in
-                        Text(PlainText.codeSpans(note)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }
-                }
-                .padding(.top, 6)
-            } label: {
-                Text("Everything else (\(model.everythingElse.count))")
                     .font(DS.font(.body, weight: .medium))
                     .foregroundStyle(DS.Ink.p2)
             }
@@ -245,9 +233,10 @@ struct HealthView: View {
 
     // MARK: Groups
 
-    /// "Needs you (2)": a group's name and how many cards it holds.
+    /// An open group's name; a folded one's with how many cards it holds behind it:
+    /// "For your information (3)".
     nonisolated static func groupLabel(_ group: HealthPanelModel.CardGroup) -> String {
-        "\(group.group.title) (\(group.cards.count))"
+        group.group.isFolded ? "\(group.group.title) (\(group.cards.count))" : group.group.title
     }
 
     private func isOpen(_ group: HealthGroup) -> Binding<Bool> {
@@ -262,11 +251,12 @@ struct HealthView: View {
             HealthCardView(card: card, group: group.group,
                            vaultDirectory: logsDirectory?.deletingLastPathComponent(),
                            runs: ledgerService.ledger?.runs ?? [],
-                           openSettings: openSettings, checkAgain: checkAgain, setReviewed: setReviewed)
+                           openSettings: openSettings, checkAgain: checkAgain, setReviewed: setReviewed,
+                           handlers: handlers)
         }
     }
 
-    /// A card's "Check again": the run history and the engine's own check, both read anew.
+    /// "Check now" and a card's "Check again": the run history and the engine's own check, both read anew.
     private func checkAgain() async {
         await ledgerService.refresh()
         await engineHealth.refresh()

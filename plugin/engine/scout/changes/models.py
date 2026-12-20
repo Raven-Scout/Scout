@@ -14,7 +14,16 @@ SUMMARY_MAX = 120
 CHANGE_KINDS = frozenset({"brain-edit", "driver", "phase", "kb-structure", "wishlist-done", "upgrade", "rollback"})
 WHY_TYPES = frozenset({"pattern", "owner-ask", "wishlist", "research", "verdict", "unknown"})
 # ``run``: a Scout run whose mode names no other lane (manual, respond, a custom slot); see scout.changes.run_commits.
-LANES = frozenset({"briefing", "consolidation", "dreaming", "research", "work", "run", "interactive", "update"})
+# Every commit the delegate inbox makes (scout.delegate_apply, delegate_review, delegate_inbox_sync) is titled
+# "inbox: …": an agent's op applied, an agent's text the owner accepted, a promote, a revert. Its own lane, never
+# the owner's: an accepted text holding a marker line must not count as the owner's inline comment. Here, not in
+# scan, so scout.kb.delta can read it without loading the scanner.
+INBOX_PREFIX = "inbox:"
+# "agent_accepted" (a delegate-inbox commit, INBOX_PREFIX) is never written to a row; it is
+# read, so a row from a later engine that did write one still parses. (An engine older than it drops such a row.)
+LANES = frozenset(
+    {"briefing", "consolidation", "dreaming", "research", "work", "run", "interactive", "update", "agent_accepted"}
+)
 OWNER_KINDS = frozenset({"session-reliance", "app-edit", "inline-comment", "approval", "verdict-wrong"})
 RUN_KINDS = frozenset({"dm-reply", "dm-reaction", "dm-sent", "red-carried", "recurrence", "owner-away"})
 # Kinds whose row means nothing without an id to dedupe on and to join to: the CLI refuses them without --ref.

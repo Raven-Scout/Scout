@@ -10,13 +10,14 @@ import contextvars
 import os
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scout.changes import run_commits
-from scout.changes.models import CHANGE_ID_RE, SUMMARY_MAX, WHY_TYPES, Change, Why
+from scout.changes.models import CHANGE_ID_RE, INBOX_PREFIX, SUMMARY_MAX, WHY_TYPES, Change, Why
 from scout.changes.run_commits import Ledger, RunCommit, Window
 from scout.changes.store import append_change, read_changes, read_scan_mark, write_scan_mark
 
@@ -31,6 +32,35 @@ DERIVE_CHUNK = 500
 FALLBACK_WINDOW = timedelta(days=14)
 
 BRAIN_FILES = frozenset({"SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md"})
+# The vault's own brain rules, folded into the brain files at assembly (scout.scripts.brain_overlay, #929).
+OVERLAY_PREFIX = "phases.local/"
+
+
+_RULE_KINDS = frozenset(name.removesuffix(".md") for name in BRAIN_FILES)
+
+
+def is_overlay_path(path: str) -> bool:
+    """Anything in the ``phases.local/`` overlay, or the folder itself (a gitlink): a brain change, whether or not
+    its brain file was reassembled. Any case of it counts (``PHASES.LOCAL/skill/10-x.md``): on a case-insensitive
+    disk that is the same folder. So does what assembly never reads (a nested repository, a note, a subfolder):
+    it can hide a rule from git, so the guards judge it rather than skip it (:func:`is_rule_path`)."""
+    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", path).casefold())  # brain_overlay.fold
+    return folded.rstrip("/") == OVERLAY_PREFIX.rstrip("/") or folded.startswith(OVERLAY_PREFIX)
+
+
+def is_rule_path(path: str) -> bool:
+    """A local rule as assembly reads one: ``phases.local/<KIND>/<name>.md``, spelled exactly, directly in a brain
+    kind's folder and not a dotfile (scout.scripts.brain_overlay.read_overlay)."""
+    parts = path.split("/")
+    return (
+        len(parts) == 3
+        and parts[0] == OVERLAY_PREFIX.rstrip("/")
+        and parts[1] in _RULE_KINDS
+        and parts[2].endswith(".md")
+        and not parts[2].startswith(".")
+    )
+
+
 _PHASE_LANES = ("briefing", "consolidation", "dreaming", "research", "work")
 _UPDATE_PREFIXES = ("scout-update:", "upgrade", "chore(scout-update)")
 _PREFIX_RE = re.compile(r"^(?:(?:briefing|consolidation|dreaming|research|work|trading) \[[^\]]*\]|scout):\s*")
@@ -61,11 +91,12 @@ def parse_trailers(message: str) -> dict[str, str]:
 
 
 def is_self_path(status: str, path: str) -> bool:
-    """A path a self-change is made of, and so what undoing one restores: a brain file, anything under ``scripts/``
-    or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never session logs, the mistake
-    audit or action items: a later run's own bookkeeping there is not part of the change."""
+    """A path a self-change is made of, and so what undoing one restores: a brain file or ``phases.local/`` rule,
+    anything under ``scripts/`` or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never
+    session logs, the mistake audit or action items: a later run's own bookkeeping there is not part of the change."""
     return (
         path in BRAIN_FILES
+        or is_overlay_path(path)
         or path.startswith(("scripts/", "docs/wishlist/"))
         or (status[:1] == "R" and path.startswith("knowledge-base/"))
     )
@@ -88,7 +119,14 @@ def lane_of(subject: str, run: RunCommit | None = None) -> str | None:
     run can't: a commit a run made is in that run's lane whatever its subject says, the lane its mode names, else
     the one its prefix names, else the generic ``run`` lane; never ``interactive``, ``update`` or None. A commit
     with no ledger row, or one an owner worktree vouched for, is classified by its subject prefix: history from
-    before the ledger existed, and the owner's own commits."""
+    before the ledger existed, and the owner's own commits.
+
+    ``agent_accepted`` is the delegate inbox's lane (:data:`INBOX_PREFIX`): agent text and agent ops, even once
+    the owner accepted them, never the owner's own engagement. The ledger check above comes first, so a run's
+    commit titled ``inbox:`` stays in its run's lane, judged and undoable (#1039 H11). A subject can only move a
+    commit out of ``interactive`` this way, never into it. An engine that predates the lane calls these commits
+    ``interactive``; nothing stores the lane (:func:`_change_from_commit` writes no row for it), so no older
+    reader meets it."""
     if run is not None and run.by in ("broker", "run"):
         lane = run_commits.mode_lane(run.mode)
         if lane == "run":
@@ -101,6 +139,8 @@ def lane_of(subject: str, run: RunCommit | None = None) -> str | None:
             return lane
     if subject.startswith(_UPDATE_PREFIXES):
         return "update"
+    if subject.startswith(INBOX_PREFIX):
+        return "agent_accepted"
     return "interactive"
 
 
@@ -123,6 +163,8 @@ def classify(
         return "rollback"
     if any(p in BRAIN_FILES and s[:1] in ("A", "M") for s, p in paths):
         return "brain-edit"
+    if any(is_overlay_path(p) and s[:1] in ("A", "M", "D", "R", "T") for s, p in paths):
+        return "brain-edit"  # a local rule added, changed or dropped: what runs follow once it is applied
     if any(p.startswith("scripts/") and s[:1] in ("A", "M") for s, p in paths):
         return "driver"
     if any(s[:1] == "R" and p.startswith("knowledge-base/") for s, p in paths):
@@ -536,7 +578,7 @@ def _change_from_commit(
     """The row the scanner writes for one commit, or None when it is not a self-change. ``runs`` is the run-commit
     ledger (scout.changes.run_commits)."""
     lane = lane_of(subject, runs.get(sha))
-    if lane is None:
+    if lane is None or lane == "agent_accepted":  # an agent's change the owner reviewed item by item: not a self-change
         return None
 
     def diff_of(path: str) -> str:

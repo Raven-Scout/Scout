@@ -69,7 +69,6 @@ _TARGETS = [
 ]
 
 _CHANGELOGS = ("plugin/CHANGELOG.md", "apps/macos/CHANGELOG.md")
-_UNRELEASED_HEADING = re.compile(r"(?m)^## \[Unreleased\][^\n]*$")
 _RELEASE_TAG = re.compile(r"^(?P<prefix>app/|plugin/)?v(\d+)\.(\d+)\.(\d+)$")
 _APP_DIR = "apps/macos"
 ARTIFACTS = ("app", "plugin")
@@ -145,20 +144,6 @@ def set_version(
         if n < 1:
             raise ValueError(f"failed to rewrite version in {path}")
         path.write_text(new_text, encoding="utf-8")
-
-
-def _promote(path: Path, *, version: str, date: str) -> None:
-    # Anchored to a heading line: header prose may quote `## [Unreleased]` inline (the app's does).
-    text = path.read_text(encoding="utf-8")
-    new_text, n = _UNRELEASED_HEADING.subn(lambda m: f"{m.group(0)}\n\n## [{version}] - {date}", text, count=1)
-    if n == 0:
-        raise ValueError(f"{path} has no '## [Unreleased]' section")
-    path.write_text(new_text, encoding="utf-8")
-
-
-def promote_changelog(root: Path = PLUGIN_ROOT, *, version: str, date: str) -> None:
-    """Plugin changelog only. Its one caller, release-plugin.sh, is retired; only its tests call it now."""
-    _promote(root / "CHANGELOG.md", version=version, date=date)
 
 
 def promote_changelogs(repo_root: Path, *, version: str, date: str) -> None:

@@ -98,7 +98,7 @@ from __future__ import annotations
 
 import posixpath
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1099,12 +1099,13 @@ class PrivacyReport:
     problems: list[tuple[str, str, str]] = field(default_factory=list)
 
 
-def privacy_report(repo: Path) -> PrivacyReport:
+def privacy_report(repo: Path, hidden: Collection[str] = ()) -> PrivacyReport:
+    """The report over the tracked files, less those at ``hidden`` (notes whoever reads it may not see)."""
     policy = load_policy(repo)
     terms: PrivateTerms | None = None
     rep = PrivacyReport()
     for rel in tracked_files(repo):
-        if rel == CONFIG_FILE or not in_privacy_scope(rel, policy.shared_files):
+        if rel == CONFIG_FILE or rel in hidden or not in_privacy_scope(rel, policy.shared_files):
             continue
         path = repo / rel
         if not path.is_file():

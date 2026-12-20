@@ -6,45 +6,43 @@ import Testing
 
 @Suite("Health panel model")
 struct HealthPanelModelTests {
-    @Test func groupsFindingsWorstFirstAndFoldsNotes() throws {
+    @Test func groupsFindingsByWhoActsAndListsNotesAsCards() throws {
         let doctor = DoctorReport(severity: .green, errors: [], warnings: [], notes: ["write protection is on"])
         let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture(), doctor: doctor)
-        #expect(model.severity == .red)
-        #expect(model.headline == "Scheduled runs need attention · 2 problems · 2 warnings")
-        #expect(model.groups.map(\.group) == [.red, .yellow])
-        #expect(model.groups.first?.findings.map(\.id) == ["gates.probe_unsafe", "run.integrity_restored"])
-        #expect(model.groups.last?.findings.map(\.id) == ["agent_runtime.denied_calls", "runs.failed_today"])
-        #expect(model.engineIssues.isEmpty)
-        #expect(model.everythingElse.count == 2)
-        #expect(model.everythingElse.last == "write protection is on")
+        #expect(model.cardGroups.map(\.group) == [.broken, .waiting, .guarded, .fyi])
+        #expect(model.cardGroups[0].cards.map(\.id) == ["finding:gates.probe_unsafe"])
+        #expect(model.cardGroups[1].cards.map(\.id) == ["finding:run.integrity_restored"])
+        #expect(model.cardGroups[2].cards.map(\.id) == ["finding:agent_runtime.denied_calls"])
+        // The run notes, then the doctor's: "Everything else" is gone, its lines are FYI cards.
+        #expect(model.cardGroups[3].cards.map(\.id) == ["finding:lease.held", "finding:runs.failed_today", "issue:note.0"])
+        let note = model.cardGroups[3].cards[2]
+        // The engine's own sentence is never the title (spec §4.2): it is under Technical details.
+        #expect(HealthPlainWords.words(for: note, context: .init(group: .fyi)).title == HealthPlainWords.noteTitle)
+        #expect(HealthCardDetails(card: note).parts.map(\.summary) == ["write protection is on"])
     }
 
     /// T4 review: healthy runs beside an engine problem named the runs healthy next to
-    /// Settings' "Needs attention". The engine's problem leads; engine warnings keep R1's wording.
-    @Test func anEngineProblemBesideHealthyRunsNamesTheEngine() {
+    /// Settings' "Needs attention". Now every surface leads with the same headline.
+    @Test func anEngineProblemBesideHealthyRunsIsBroken() {
         let green = RunHealth(severity: .green, evaluatedAt: "x", lastOkAt: nil, findings: [], slots: [])
-        let problem = HealthSummary(doctor: DoctorReport(severity: .red, errors: ["launchd job missing"], warnings: []),
-                                    runHealth: .some(green))
-        #expect(HealthPanelModel.headline(runs: .green, shared: problem) == "Scout's engine needs attention · 1 problem")
+        let problem = HealthPanelModel(ledger: RunLedger(runs: [], health: green),
+                                       doctor: DoctorReport(severity: .red, errors: ["launchd job missing"], warnings: []))
+        #expect(problem.verdict.level == .problem)
+        #expect(problem.verdict.sentence.hasPrefix("Scout isn't working: "))
         let warning = HealthSummary(doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w"]), runHealth: .some(green))
-        #expect(HealthPanelModel.headline(runs: .green, shared: warning) == "Scheduled runs are healthy · 1 warning")
-        let red = RunHealth(severity: .red, evaluatedAt: "x", lastOkAt: nil, findings: [
-            .init(id: "runs.failing", severity: "red", since: nil, summary: "Runs keep failing", fix: "f", source: "ledger"),
-        ], slots: [])
-        let both = HealthSummary(doctor: DoctorReport(severity: .red, errors: ["e"], warnings: []), runHealth: .some(red))
-        #expect(HealthPanelModel.headline(runs: .red, shared: both) == "Scheduled runs need attention · 2 problems")
+        #expect(warning.headline == "1 thing waits for you")
     }
 
     @Test func summarisesTheRuns() throws {
         let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        #expect(model.summary == "16 runs in the last two weeks: 4 finished, 4 failed, 8 skipped.")
+        #expect(model.summary == "17 runs in the last two weeks: 4 finished, 4 failed, 9 skipped.")
         #expect(HealthPanelModel.summary([]) == "No scheduled runs in the last two weeks.")
     }
 
     @Test func linesSpeakPlainly() throws {
         // A day's runs are worded when the day is opened, one line each.
         let runs = try RunLedgerContractTests.fixture().runs.map(HealthPanelModel.line)
-        #expect(runs.count == 16)
+        #expect(runs.count == 17)
         let gates = try #require(runs.first)
         #expect(gates.title == "Morning briefing")
         #expect(gates.outcome == DisplayName.runStatus("skipped_gates"))
@@ -81,8 +79,8 @@ struct HealthPanelModelTests {
 
     @Test func emptyLedger() {
         let model = HealthPanelModel(ledger: nil)
-        #expect(model.headline == "Run health unknown")
-        #expect(model.groups.isEmpty && model.everythingElse.isEmpty)
+        #expect(model.verdict.level == .loading)
+        #expect(model.cardGroups.isEmpty)
     }
 
     @Test(arguments: [(nil, nil), (0, nil), (30, "1 min"), (360, "6 min"), (3600, "1 h"), (5400, "1 h 30 min")] as [(Int?, String?)])

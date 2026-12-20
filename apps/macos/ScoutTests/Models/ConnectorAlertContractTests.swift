@@ -4,9 +4,9 @@ import Foundation
 
 /// `connector-alerts.json` is written by the engine
 /// (`scout.scripts.connector_health_report.render_alerts_state`) and read by
-/// `ConnectorAlert.parseFile`. `Fixtures/connector-alerts.json` is a byte copy
-/// of the engine's generated `plugin/engine/tests/fixtures/contract/connector-alerts.json`
-/// (`contract.yml` compares them), so these pins break if either side moves.
+/// `ConnectorAlert.parseFile`. The test target bundles the engine's generated
+/// `plugin/engine/tests/fixtures/contract/connector-alerts.json`, so these pins
+/// break if either side moves.
 @Suite("ConnectorAlert contract")
 struct ConnectorAlertContractTests {
     private static func fixtureURL() throws -> URL {

@@ -4,9 +4,15 @@
     "evaluated_at": "2026-11-16T12:00:00Z",
     "findings": [
       {
+        "action": {
+          "kind": "investigate",
+          "target": null
+        },
         "cause": null,
+        "check": "gates.probe_unsafe",
         "detail": null,
         "fix": "Run `scoutctl gates probe` to see which setting, and remove or rename it in your Claude settings' env, or run Scout where the check's network sandbox is available (macOS). Runs resume on their own once `scoutctl gates probe` passes.",
+        "group": "broken",
         "id": "gates.probe_unsafe",
         "log": ".scout-logs/scout-2026-11-16_08-30.log",
         "severity": "red",
@@ -16,51 +22,72 @@
         "until": null
       },
       {
+        "action": {
+          "kind": "investigate",
+          "target": null
+        },
         "cause": null,
+        "check": "run.integrity_restored",
         "detail": null,
         "fix": "Read that run's log (the `integrity check:` lines name the files and the restoring commit) and its session, to see what made it change them.",
+        "group": "waiting",
         "id": "run.integrity_restored",
         "log": ".scout-logs/scout-2026-11-14_08-56.log",
-        "severity": "red",
+        "severity": "yellow",
         "since": "2026-11-14T09:00:00Z",
         "source": "ledger",
         "summary": "1 scheduled run in the last 7 days changed a protected file (a runner script, agent settings or Scout's schedule) in git. Scout put it back in a new commit.",
         "until": null
       },
       {
+        "action": {
+          "kind": "investigate",
+          "target": null
+        },
         "cause": null,
+        "check": "agent_runtime.denied_calls",
         "detail": null,
         "fix": "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, run `scoutctl agent-runtime check --slot evening-consolidation`; if the denials kept private files private, there is nothing to do.",
+        "group": "guarded",
         "id": "agent_runtime.denied_calls",
         "log": ".scout-logs/scout-2026-11-13_17-57.log",
-        "severity": "yellow",
+        "severity": "note",
         "since": "2026-11-13T18:00:00Z",
         "source": "ledger",
         "summary": "Slot evening-consolidation's last run had 3 tool calls denied, by Scout's privacy gate or the agent runtime's own permissions. The run carried on without them, so it may have missed something.",
         "until": null
       },
       {
+        "action": null,
         "cause": null,
-        "detail": null,
-        "fix": "Read the failed run's log (.scout-logs/research-2026-11-16_04-58.log). This clears when that schedule next finishes a run, or run it again now.",
-        "id": "runs.failed_today",
-        "log": ".scout-logs/research-2026-11-16_04-58.log",
-        "severity": "yellow",
-        "since": "2026-11-16T05:00:00Z",
-        "source": "ledger",
-        "summary": "weekly-research (at 05:00, network) failed today and hasn't finished a run since. Other scheduled runs have finished since.",
-        "until": null
-      },
-      {
-        "cause": null,
+        "check": "lease.held",
         "detail": null,
         "fix": "Nothing to fix if Agnes runs that work. To stop the overlap, give each slot one place to run.",
+        "group": "fyi",
         "id": "lease.held",
         "log": null,
         "severity": "note",
         "since": null,
         "source": "ledger",
         "summary": "1 run skipped in the last 24 h because Agnes held the repository writer lease (an Agnes-hosted run): evening-consolidation.",
+        "until": null
+      },
+      {
+        "action": {
+          "kind": "investigate",
+          "target": null
+        },
+        "cause": null,
+        "check": "runs.failed_today",
+        "detail": null,
+        "fix": "Read the failed run's log (.scout-logs/research-2026-11-16_04-58.log). This clears when that schedule next finishes a run, or run it again now.",
+        "group": "fyi",
+        "id": "runs.failed_today",
+        "log": ".scout-logs/research-2026-11-16_04-58.log",
+        "severity": "note",
+        "since": "2026-11-16T05:00:00Z",
+        "source": "ledger",
+        "summary": "weekly-research (at 05:00, network) failed today and hasn't finished a run since. Other scheduled runs have finished since.",
         "until": null
       }
     ],
@@ -179,6 +206,33 @@
       "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-16T07:00:00Z",
+      "trigger": null
+    },
+    {
+      "agent_runtime": null,
+      "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
+      "commits_in_window": 0,
+      "denied_actions": null,
+      "duration_s": 0,
+      "exit_code": 0,
+      "failure_class": "ok",
+      "finished_at": "2026-11-16T06:30:00Z",
+      "integrity": null,
+      "log": "scout-2026-11-16_06-30.log",
+      "mode": "scout",
+      "model": null,
+      "newest_commit": null,
+      "outcome": "queued",
+      "resets_at": null,
+      "runner": "scout",
+      "sandbox": null,
+      "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
+      "slot": "evening-consolidation",
+      "started_at": "2026-11-16T06:30:00Z",
       "trigger": null
     },
     {

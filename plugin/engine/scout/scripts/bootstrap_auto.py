@@ -12,6 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from scout import doctor_items, health_groups
 from scout.plural import noun
 from scout.scripts.bootstrap import (
     BootstrapConfig,
@@ -105,6 +106,13 @@ def doctor_dict(report: DoctorReport | None) -> dict[str, Any] | None:
         # Every warning ranked by risk (high, medium, low), open or reviewed by the owner (UI audit R13):
         # a reviewed one has `reviewed_at` and is in neither "warnings" nor "warning_groups".
         "warning_triage": [e.to_dict() for e in getattr(report, "warning_triage", None) or []],
+        # Every line above as an item with its check, group and action (health messages redesign, step 1).
+        "items": doctor_items.build_items(
+            getattr(report, "errors", None) or [],
+            getattr(report, "notes", None) or [],
+            getattr(report, "warning_triage", None) or [],
+            run_health=[(health_groups.check_of(f.id), f.summary) for f in rh.findings] if rh else (),
+        ),
     }
 
 

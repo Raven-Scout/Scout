@@ -181,13 +181,25 @@ def _strip(words: list[str]) -> _Stripped:
         if prefix == "runner" and not word.startswith("-") and re.search(r"\.py[w]?$", _unquoted(word)):
             words.insert(0, "python3")  # `uv run x.py`: python runs it
             break
-        if base in _PREFIX_WORDS and (fold(_unquoted(word)) == base or "/" in word):
+        if base in shell_prefixes.MULTICALL and len(words) > 1:
+            words.pop(0)  # `busybox xargs rg x`: the applet named next is what runs
+            continue
+        spelled = fold(_unquoted(word))
+        if base in shell_prefixes.GNU and (spelled == base or "/" in word):
+            base, spelled = shell_prefixes.GNU[base], shell_prefixes.GNU[base]  # `gnice` is nice
+        if base in _PREFIX_WORDS and (spelled == base or "/" in word):
             if base == "command" and len(words) > 1 and words[1] in ("-v", "-V") and not _names_kb(" ".join(words[2:])):
                 return _Stripped([], fed, chdir)  # a lookup: nothing runs (main denied one naming a KB path)
             word = base
             prefix = word
             fed = fed or word in ("xargs", "parallel")
             pending = _PREFIX_POSITIONAL.get(word, 0)
+            words.pop(0)
+        elif prefix == "env" and not word.startswith("-") and "=" in _unquoted(word)[1:]:
+            # env sets any word with an `=` before its program (`env a.b=1 rg …`, `env é=1 rg …`), not only a
+            # shell name's (review of #1036, round 20); one that starts with it is zsh's `=rg`, the program
+            env_name, _eq, env_value = _unquoted(word).partition("=")
+            assignments.append((env_name, env_value))
             words.pop(0)
         elif word.startswith("-") and prefix is not None:
             words.pop(0)
@@ -257,37 +269,34 @@ def _names_kb(text: str) -> bool:
 _KB_PATHS = "knowledge-base/__scoutctl_kb_paths__"
 
 
-def _substitutions(command: str) -> list[tuple[int, int]]:
-    """The ``(start, end)`` spans of each outermost ``$(…)`` and backtick substitution."""
-    spans: list[tuple[int, int]] = []
+def _substitutions(command: str, *, bash: bool = False) -> list[tuple[int, int, bool]]:
+    """The ``(start, end, odd)`` of each outermost ``$(…)`` and backtick substitution, ended where zsh ends it, or
+    bash 3.2 (``bash``), as live_run finds it.
+    ``odd``: its end can't be placed, so ``end`` is only past its opening and what follows is read on."""
+    from scout.kb.live_run import _bash_close, _zsh_close  # live_run imports this module
+
+    spans: list[tuple[int, int, bool]] = []
     i, n = 0, len(command)
     while i < n:
-        if command.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if command.startswith("$(", j):
-                    depth, j = depth + 1, j + 2
-                    continue
-                depth += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
-            spans.append((i, j))
-            i = j
-        elif command[i] == "`":
-            j = command.find("`", i + 1)
-            j = n if j < 0 else j + 1
-            spans.append((i, j))
-            i = j
-        else:
+        opening = 2 if command.startswith("$(", i) else int(command[i] == "`")
+        if not opening:
             i += 1
+            continue
+        close, odd = (_bash_close if bash else _zsh_close)(command, i + opening, ")" if opening == 2 else "`")
+        end = i + opening if odd else min(close + 1, n)
+        spans.append((i, end, odd))
+        i = end
     return spans
 
 
-def _with_kb_paths(command: str) -> str:
+def _with_kb_paths(command: str, *, bash: bool = False) -> str:
     """``command`` with each substitution that runs a path-printing ``scoutctl kb`` replaced by
-    :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``."""
+    :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``. One whose end can't be placed
+    may run any ``scoutctl kb`` after it: the paths are put in and its own text stays."""
     out, last = [], 0
-    for start, end in _substitutions(command):
-        if _KB_SOURCE.search(command[start:end]) and _SCOUTCTL_KB.search(command[start:end]):
+    for start, end, odd in _substitutions(command, bash=bash):
+        body = command[start:] if odd else command[start:end]
+        if _KB_SOURCE.search(body) and _SCOUTCTL_KB.search(body):
             out += [command[last:start], " ", _KB_PATHS, " "]
             last = end
     return "".join(out) + command[last:] if out else command
@@ -561,6 +570,11 @@ _FILES0 = "-files0-from"  # bfs: the paths to search, NUL-separated, in a file (
 
 
 def _find_roots(args: list[str], bfs: bool) -> list[str]:
+    """:func:`_roots_read` with each end an ``-exec`` command may have: at a ``;``, and at a quoted ``'\\;'`` too."""
+    return list(dict.fromkeys([*_roots_read(args, bfs, quoted=False), *_roots_read(args, bfs, quoted=True)]))
+
+
+def _roots_read(args: list[str], bfs: bool, *, quoted: bool) -> list[str]:
     """The paths ``find args`` searches, as written (none: bfs searches ``.``, BSD find stops). BSD find takes them
     after its flags (``-L``, ``-s``, ``-f PATH``) and before the expression. bfs takes them anywhere: ``find docs
     -name '*.md' .`` searches ``.`` too (words its expression takes are not paths: ``-name x``, ``-exec … ;``)."""
@@ -588,7 +602,8 @@ def _find_roots(args: list[str], bfs: bool) -> list[str]:
         if a in _FIND_EXEC:  # the command runs up to `;`, or a `+` right after `{}`
             while (
                 i < len(args)
-                and args[i].strip("\"'\\") != ";"
+                and args[i] != ";"  # a quoted `'\\;'` is the command's own argument, or ends it (``quoted``)
+                and not (quoted and args[i].strip("\"'\\") == ";")
                 and not (args[i].strip("\"'") == "+" and args[i - 1].strip("\"'") == "{}")
             ):
                 i += 1
@@ -977,17 +992,20 @@ def _recursive_read(name: str, args: list[str], word: str | None = None) -> _Rec
 
 def _fd_without_exec(args: list[str]) -> tuple[list[str], bool]:
     """fd's own words, and whether it runs a command: ``-x``/``-X`` take the words after them up to a
-    ``;``, and fd reads options and paths again after it (``fd x scripts -X cat ';' .``)."""
-    out: list[str] = []
-    runs = skipping = False
-    for a in args:
-        if skipping:
-            skipping = a not in (";", "\\;")
-        elif _fd_exec_starts(a):
-            runs = skipping = True
-        else:
-            out.append(a)
-    return out, runs
+    ``;``, and fd reads options and paths again after it (``fd x scripts -X cat ';' .``). A word is fd's own where
+    it is one whether a quoted ``'\\;'`` ends a command or is its argument."""
+    own: set[int] = set()
+    runs = False
+    for ends in ((";",), (";", "\\;")):
+        skipping = False
+        for k, a in enumerate(args):
+            if skipping:
+                skipping = a not in ends
+            elif _fd_exec_starts(a):
+                runs = skipping = True
+            else:
+                own.add(k)
+    return [a for k, a in enumerate(args) if k in own], runs
 
 
 def _fd_exec_starts(word: str) -> bool:
@@ -1712,6 +1730,64 @@ def _zipapp_source(words: list[str]) -> str | None:
     return source
 
 
+# Programs that never print or pass on what is in a file their operands name: they make, remove, rename or stamp
+# it, test or print its name, or print text they are given. Every other program the gate has no model for may read
+# any operand it is given (unmodelled_program).
+_NO_CONTENT = frozenset({
+    "echo", "printf", "print", "true", "false", ":", "test", "[", "[[", "mkdir", "rmdir", "rm", "unlink", "touch",
+    "chmod", "chown", "chgrp", "chflags", "truncate", "shred", "basename", "dirname", "realpath",
+    "readlink", "pwd", "sleep", "wait", "kill", "pkill", "pgrep", "ps", "which", "whence", "where", "type",
+    "hash", "command", "printenv", "env", "id", "whoami", "hostname", "uname", "sw_vers", "seq", "yes", "expr",
+    "tput", "clear", "mktemp", "umask", "ulimit", "pathchk", "getconf", "nproc", "uptime", "tee",
+    "tr",  # reads only stdin: its operands are character sets, and a here-document it gets is data, not a program
+})  # fmt: skip
+# The programs live_run judges by name on top of raw_read's readers and scout.kb.other_reads' models.
+_JUDGED_ELSEWHERE = frozenset({"git", "scoutctl", "security", "ssh", "mosh", "xargs", "find", "bfs", "sqlite3",
+                               "sqlite", "git-safe-commit.sh"})  # fmt: skip
+
+
+# Programs no read model covers whose only reads of a file's content go through some options: their values are
+# judged as unmodelled operands, and nothing else they are given (`date -r F` only looks at F's time).
+_OPTION_READS: dict[str, frozenset[str]] = {"date": frozenset({"-f", "--file"})}
+
+
+def option_reads(name: str, args: list[str]) -> list[str] | None:
+    """The words of an unmodelled program's call that it may read, when it reads only through some options
+    (:data:`_OPTION_READS`): each option's value (`-f F`, `-fF`, `--file=F`); None for any other program."""
+    options = _OPTION_READS.get(program_name(name))
+    if options is None:
+        return None
+    out: list[str] = []
+    for i, word in enumerate(args):
+        plain = word.replace("\ue005", "$")
+        if plain in options and i + 1 < len(args):
+            out.append(args[i + 1])
+        for option in options:
+            if option.startswith("--") and plain.startswith(option + "="):
+                out.append(word[len(option) + 1 :])
+            elif not option.startswith("--") and plain.startswith(option) and len(plain) > len(option):
+                out.append(word[len(option) :])
+    return out
+
+
+def unmodelled_program(name: str) -> bool:
+    """Whether ``name`` (a command word's program, as :func:`_command_name` reads it) is one no read model covers:
+    not one of this module's readers, archivers or compressors, not one :mod:`scout.kb.other_reads` models (copies,
+    moves, senders, interpreters, sed, awk, perl, sqlite), not a shell word or prefix, and not one known to read no
+    file's content (:data:`_NO_CONTENT`). Such a program (`aa archive -d DIR`, `hdiutil create -srcfolder DIR`) may
+    read every operand it is given, so live_run judges each one (live_run.UNMODELLED)."""
+    from scout.kb.other_reads import _MOVES, COPY_PROGRAMS, NAMES
+    from scout.kb.program_reads import INTERPRETER
+
+    folded = program_name(name)
+    if not folded or folded in SHELL_ONLY or name in SHELL_ONLY or folded in _PREFIX_WORDS or folded in _KEYWORDS:
+        return False
+    known = (_READ_COMMANDS, _ARCHIVERS, _COMPRESSORS, NAMES, _MOVES, COPY_PROGRAMS, _NO_CONTENT, _JUDGED_ELSEWHERE)
+    if any(folded in table for table in known) or _ALIASES.get(folded, folded) in _READ_COMMANDS:
+        return False
+    return INTERPRETER.fullmatch(folded) is None and re.fullmatch(r"perl[0-9.]*", folded) is None
+
+
 def _archive_reads(name: str, args: list[str]) -> list[str | None]:
     """The archives (or compressed files that may hold one) whose members this command reads; :data:`_STDIN` for one
     it reads from stdin or from where it doesn't say. Empty for a call that reads no archive (``tar -czf out docs``,
@@ -2191,8 +2267,12 @@ def raw_kb_read(
     # The command as written, with each `\<newline>` joined as zsh joins it (`ca\<NL>t knowledge-base/a.md` is
     # `cat`), and with `$'…'` decoded (`$'gr\x65p' -r TODO .` is grep): a read any of them makes counts. The
     # written form stays judged, since a join inside a comment or a quoted here-document would hide what follows.
+    # Each also with a separator after a `[[ … ]]` test that a command follows with none (`if [[ -n x ]] rg x`).
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     joined = join_continuations(command)
-    for text in dict.fromkeys((command, joined, _decode_ansi_c(joined))):
+    texts = (command, joined, _decode_ansi_c(joined))
+    for text in dict.fromkeys((*texts, *(zsh_ended_tests(t)[0] for t in texts))):
         if _raw_kb_read(text, in_kb, cwd, vault, env):
             return True
     return False
@@ -2202,13 +2282,23 @@ def _raw_kb_read(command: str, in_kb: bool, cwd: str | None, vault: str | None, 
     command = _MESSAGE_ARG.sub(r"\1 ''", command)
     if _judge(command, in_kb, cwd, vault, env):
         return True
-    expanded = _with_kb_paths(command)
-    if expanded != command and _judge(expanded, in_kb, cwd, vault, env):
-        return True
+    # As zsh ends each substitution, and as bash 3.2 does.
+    for expanded in {_with_kb_paths(command), _with_kb_paths(command, bash=True)} - {command}:
+        if _judge(expanded, in_kb, cwd, vault, env):
+            return True
     return _judge_recursive(command, in_kb, cwd, vault, env) or _judge_other(command, in_kb, cwd, vault, env)
 
 
 _COMMENT_STARTS = ("", " ", "\t", "\n", ";", "&", "|", "(")  # what may come before a `#` that starts a word
+
+
+def _comment_after(chunks: list[str]) -> bool:
+    """Whether a ``#`` after ``chunks`` (what the word or line holds so far) starts a comment: nothing yet, or one of
+    :data:`_COMMENT_STARTS` no backslash escapes (``echo \\ #x; cat …`` has none: #911 review, round 8, B2)."""
+    if not chunks:
+        return True
+    last = chunks[-1]
+    return last[-1:] in _COMMENT_STARTS and not (len(last) == 2 and last[0] == "\\")
 
 
 def join_continuations(command: str) -> str:
@@ -2239,7 +2329,7 @@ def join_continuations(command: str) -> str:
                 out.append(command[i : i + 2])
             i += 2  # `\<newline>`: both go, in double quotes too
         else:
-            if quote is None and c == "#" and (not out or out[-1][-1:] in _COMMENT_STARTS):
+            if quote is None and c == "#" and _comment_after(out):
                 # A comment ends at the next raw newline, a backslash before it and all: zsh's lexer cuts it
                 # before any continuation, so `true # \<NL>cat x` runs cat.
                 end = command.find("\n", i)
@@ -2573,7 +2663,7 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
                 buf.append(command[i : i + 2])
             i += 2
             continue
-        if quote is None and c == "#" and (not buf or buf[-1][-1:] in _COMMENT_STARTS):
+        if quote is None and c == "#" and _comment_after(buf):
             end = command.find("\n", i)  # a comment, to the raw newline: a backslash in it continues nothing
             i = n if end < 0 else end
             continue
@@ -3098,7 +3188,7 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     arithmetic, its delimiter the whole word after it, the delimiter line found, and both readings of `$$'`
     agreeing (live_run's reader); otherwise the command stays whole, every line walked as a command. A data body
     under an unquoted delimiter keeps its substitutions, which the shell runs, each as a statement."""
-    from scout.kb.live_run import _heredocs
+    from scout.kb.live_run import _heredocs, heredoc_text
 
     docs = _heredocs(command, even_dollars_escape=False)
     if "$" in command and "'" in command:
@@ -3126,10 +3216,10 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     quiet = _runs_nothing(outer, message_takers=all(c in _MESSAGE_TAKERS for c in consumers))
     run_bodies: list[str] = []
     text, kept = "", 0
-    for (_at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
+    for (at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
         text += command[kept:body]
         kept = after
-        content = command[body:body_end]
+        content = heredoc_text(command, at, body, body_end)
         if not quiet or consumer not in _HEREDOC_DATA:
             run_bodies.append(content)
         elif expands:
@@ -3289,6 +3379,15 @@ def _lister_reaches(
     return any(reaches(_Recursive([root], True, levels), where) for root, levels in listed)
 
 
+def _trap_code(args: list[str]) -> str:
+    """What ``trap`` given ``args`` (their own quotes gone) runs later (``trap 'rm -f x' EXIT``), or "" when it sets
+    nothing."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
+    args = args[1:] if args[:1] == ["--"] else args
+    return zsh_ended_tests(args[0])[0] if len(args) > 1 and args[0] not in ("-", "-l", "-p") else ""
+
+
 def _judge_recursive(
     command: str,
     in_kb: bool,
@@ -3301,6 +3400,8 @@ def _judge_recursive(
     """The recursive-read rule: a search that gets to a KB note from the folder it starts in. ``read``: what
     ``command`` prints is handed to a reader as its files (``cat $(find .)``), so a name listing counts as a read
     of what it lists."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     if vault is None or depth > 4:
         return False
     command, run_bodies = _heredoc_parts(command)
@@ -3403,6 +3504,7 @@ def _judge_recursive(
     # the walk can't follow. `dirs` with operands writes the stack itself.
     stack_written = bool(re.search(r"\bdirstack\b", command))  # `dirstack=(…)`, `set -A dirstack`, `read -A dirstack`
     visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
+    trapped: list[str] = []  # the code each `trap` sets
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
             folders, certain = chain, sure and landed
@@ -3443,11 +3545,13 @@ def _judge_recursive(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'rg x'`
-                text = _restored(" ".join(words), substitutions)
+                text = zsh_ended_tests(_restored(" ".join(words), substitutions))[0]
                 if any(_judge_recursive(text, in_kb, f, vault, env, depth + 1) for f in folders):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap":
+                trapped.append(_restored(_trap_code(args), substitutions))
             if name == "dirs" and args:
                 stack_written = True  # `dirs ../x /y`: the stack is what it says
             spelled = _expand(words[0], env, local)
@@ -3494,6 +3598,10 @@ def _judge_recursive(
     # folder a statement of the command may run in.
     for body in run_bodies:
         if any(_judge_recursive(body, in_kb, f, vault, env, depth + 1) for f in _union(visited)):
+            return True
+    # A trap's code runs later, in whatever folder the shell is in by then.
+    for code in trapped:
+        if any(_judge_recursive(code, in_kb, f, vault, env, depth + 1) for f in _union(visited, after)):
             return True
     # A substitution no piece holds (none should be): judged from where the command starts, as before.
     rest = [s for i, s in enumerate(substitutions) if i not in judged]
@@ -3593,6 +3701,7 @@ def _judge_other(
     the KB, or any relative one run from inside it; a recursive one rooted where it reaches a KB note (``cwd``
     and ``vault`` given); a stdin list from a pipe that carries KB paths (``find knowledge-base | cpio -o``); and
     the shell commands such a program runs. A copy into the KB reads nothing out of it."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
     from scout.kb.other_reads import into_kb_counts, other_reads
 
     if depth > 4:
@@ -3610,10 +3719,17 @@ def _judge_other(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'tar cf - .'`
-                if _judge_other(" ".join(words), in_kb, here, vault, env, depth + 1):
+                text = " ".join(words)
+                ended = zsh_ended_tests(text)[0]
+                if ended != text and _judge(ended, in_kb, here, vault, env):  # it splits inside quotes, not at a `]]`
+                    return True
+                if _judge_other(ended, in_kb, here, vault, env, depth + 1):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap" and (code := _trap_code(args)):
+                if _judge(code, in_kb, here, vault, env) or _judge_other(code, in_kb, here, vault, env, depth + 1):
+                    return True
             if name in ("cd", "pushd"):
                 in_kb = _names_kb(" ".join(args))
                 here = _cd(here, args[0] if args else "~", env, local)

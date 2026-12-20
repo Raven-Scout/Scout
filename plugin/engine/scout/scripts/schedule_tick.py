@@ -12,7 +12,9 @@ design spec at
      yesterday's while its missed window is open. A slot already fired for
      its target is due again when the run ledger says that run did not happen
      (``REOFFER_SKIPS``, ``REOFFER_FAILURES``) or a budget skip for a limit
-     that has lifted (``REOFFER_BUDGET_REASONS``), twice at most.
+     that has lifted (``REOFFER_BUDGET_REASONS``), or its run left no row because it was killed
+     while it waited for the session lock (``_killed_before_session``, from the run's own step
+     events), twice at most: every run spawned since the target counts.
   4. Apply per-slot ``on_miss`` policy (fire / skip / collapse-within-type).
      A ``skip`` slot whose time fell while the Mac was asleep or off is dropped
      for that target first (``_asleep_skips``): every tick stamps the time it
@@ -25,7 +27,11 @@ design spec at
   7. Spawn the runner with ``SCOUT_FORCE_MODE=<slot_key>``; record fire
      timestamp; emit ``slot.fired``. The fire's second phase is the run
      ledger's row, written when the run ends: step 3 reads it.
-  8. Emit ``schedule.tick.completed`` summarizing the tick. A skip is
+  8. Drain the run queue (``_drain_queue``, ``scout.run_queue``): drop expired
+     and superseded runs and, on a tick that started no slot and while no run
+     is going or starting (``scout.run_state``), start one run that lost its
+     wait for the session lock (#936).
+  9. Emit ``schedule.tick.completed`` summarizing the tick. A skip is
      reported once per slot, target and reason (``_SkipsReported``).
 
 ``explain`` (``scoutctl schedule tick --explain``) runs steps 1-4 and 6
@@ -42,6 +48,7 @@ tick to emit ``schedule.tick.skipped`` and exit cleanly.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as _dt
 import fcntl
 import json
@@ -51,14 +58,15 @@ import subprocess
 import sys
 import time as _time
 import traceback
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, paths, safe_write
+from scout import events, jsonl_log, paths, run_queue, run_state, run_steps, safe_write
+from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
@@ -115,6 +123,22 @@ REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=60)  # budget_check.DEFAULT_FAILURE_BACKOFF_MIN
+
+# A fire whose run left no ledger row at all (#919): the runner was killed, or the Mac went down, before
+# run-outcome.sh could write one. Its own step events (run-events.jsonl, #941) say how far it got. It is offered
+# again, as a run that did not happen is, only when it was killed while it waited, the one place a run spends long
+# before its session (up to half an hour for the lock): every event its runner wrote is the start or end of one of
+# the steps every runner takes first (WAITING_STEPS), the last a start it never ended, and no process that wrote
+# one is still alive. A runner killed by a signal there (a logout, a launchd bootout) ends its `run` step from its
+# EXIT trap: that end, with the signal's exit code (over 128), may follow the start. Any other step, of a runner
+# that wrote no events (one rendered before #941) or that ended its `run` step otherwise, leaves the fire as it is:
+# its session may have run, and a completed run whose later events were all lost (a full disk) must not look killed.
+# The tick looks only while no run is going or starting. Every run spawned since the target counts toward
+# REOFFER_MAX, the ledger's rows and the spawns that left none (`spawn` events, Run now's included), so a run
+# killed again and again is offered twice at most, as any other.
+WAITING_STEPS = frozenset({"run", "lock", "redundant_wait", "lease"})
+SPAWN_STEP = "spawn"  # the tick's own event for a runner it started (_spawn)
+_SIGNALLED = 128  # a shell killed by signal N exits 128 + N
 _DAY = _dt.timedelta(days=1)
 
 # A skip is reported once per slot, target and reason: a slot that went stale at noon used to log a
@@ -283,38 +307,23 @@ def _read_last_fire_index(tracker_path: Path) -> dict[str, _dt.datetime]:
     """
     out: dict[str, _dt.datetime] = {}
     log_dir = tracker_path.parent
-    candidates = [tracker_path, log_dir / SESSION_TOKENS_FILENAME]
-    for path in candidates:
-        if not path.exists():
-            continue
-        try:
-            with path.open("r", encoding="utf-8") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    raw_key = row.get("scout_mode") or row.get("slot_key")
-                    if not isinstance(raw_key, str) or not raw_key:
-                        continue
-                    slot_key = _LEGACY_MODE_RENAME.get(raw_key, raw_key)
-                    ts_str = row.get("ts")
-                    if not isinstance(ts_str, str) or not ts_str:
-                        continue
-                    try:
-                        ts = _parse_iso_z(ts_str)
-                    except ValueError:
-                        continue
-                    prev = out.get(slot_key)
-                    if prev is None or ts > prev:
-                        out[slot_key] = ts
-        except OSError:
-            continue
+    # Through scout.jsonl_log: usage-tracker.1.jsonl, where the tracker moves at its cap, is read too (#939).
+    for path in (tracker_path, log_dir / SESSION_TOKENS_FILENAME):
+        for row in jsonl_log.newest_first(path):
+            raw_key = row.get("scout_mode") or row.get("slot_key")
+            if not isinstance(raw_key, str) or not raw_key:
+                continue
+            slot_key = _LEGACY_MODE_RENAME.get(raw_key, raw_key)
+            ts_str = row.get("ts")
+            if not isinstance(ts_str, str) or not ts_str:
+                continue
+            try:
+                ts = _parse_iso_z(ts_str)
+            except ValueError:
+                continue
+            prev = out.get(slot_key)
+            if prev is None or ts > prev:
+                out[slot_key] = ts
     return out
 
 
@@ -510,6 +519,135 @@ def _clock(dt: _dt.datetime, now: _dt.datetime) -> str:
     return local.strftime("%H:%M") if local.date() == now.date() else local.strftime("%a %H:%M")
 
 
+@dataclass(frozen=True)
+class Killed:
+    """The run of a slot's latest fire, which left no ledger row: it was killed inside its ``step`` step, started
+    at ``at``, while it waited for its session, and no process of it is left."""
+
+    step: str
+    at: _dt.datetime
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether ``pid`` names a live process. One this user may not signal is alive; so is a pid reused since
+    (after a restart): either way the run is left as it is."""
+    if pid <= 1:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _signalled_end(rows: list[dict[str, Any]]) -> bool:
+    """Whether ``rows`` end with the `run` end a runner's EXIT trap writes when a signal kills it (a logout, a
+    launchd bootout), right after the start of a waiting step it never ended: a run killed while it waited."""
+    if len(rows) < 2:
+        return False
+    end, before = rows[-1], rows[-2]
+    code = end.get("exit_code")
+    return (
+        end.get("step") == "run"
+        and end.get("event") == run_steps.EVENT_END
+        and end.get("status") == "failed"
+        and isinstance(code, int)
+        and not isinstance(code, bool)
+        and code > _SIGNALLED
+        and before.get("event") == run_steps.EVENT_START
+        and before.get("step") in WAITING_STEPS - {"run"}
+    )
+
+
+def _stopped_before_session(
+    rows: list[dict[str, Any]], alive: Callable[[int], bool]
+) -> tuple[str, _dt.datetime] | None:
+    """The step a run was killed inside, and when that step started, from the events its runner wrote (``rows``,
+    in file order, the tick's ``spawn`` excluded); None unless it was killed while it waited and is gone."""
+    if not rows:
+        return None  # a runner that writes no events: nothing says how far it got
+    pids: set[int] = set()
+    for row in rows:
+        if row.get("step") not in WAITING_STEPS or row.get("event") not in (
+            run_steps.EVENT_START,
+            run_steps.EVENT_END,
+        ):
+            return None
+        pid = row.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            return None
+        pids.add(pid)
+    last = rows[-2] if _signalled_end(rows) else rows[-1]
+    at = jsonl_log.parse_ts(last.get("ts"))
+    if last.get("event") != run_steps.EVENT_START or at is None:
+        return None  # it ended a step, or the whole run, and wrote nothing after: not a run that was killed
+    if any(alive(pid) for pid in pids):
+        return None
+    return str(last["step"]), at
+
+
+def _slot_spawns(
+    events: Iterable[dict[str, Any]], *, slot_key: str, target: _dt.datetime
+) -> list[tuple[str, _dt.datetime]]:
+    """The run id and time of each of ``slot_key``'s spawns since ``target`` in ``events`` (run-events.jsonl),
+    oldest first: the ``spawn`` starts the tick writes, Run now's and the run queue's included."""
+    floor = target - FIRE_MATCH_SLACK
+    spawns: list[tuple[str, _dt.datetime]] = []
+    for row in events:
+        rid = row.get("run_id")
+        if row.get("step") != SPAWN_STEP or not isinstance(rid, str) or not run_ids.valid(rid):
+            continue
+        at = jsonl_log.parse_ts(row.get("ts"))
+        if row.get("event") == run_steps.EVENT_START and row.get("mode") == slot_key and at is not None and at >= floor:
+            spawns.append((rid, at))
+    return spawns
+
+
+def _killed_before_session(
+    events: list[dict[str, Any]],
+    *,
+    slot_key: str,
+    target: _dt.datetime,
+    fired: _dt.datetime,
+    row_ids: Collection[str],
+    alive: Callable[[int], bool] | None = None,
+) -> Killed | None:
+    """Whether the run of ``slot_key``'s latest fire, at ``fired``, was killed while it waited for its session.
+
+    ``events`` is run-events.jsonl, oldest first. The slot's spawns since ``target`` (``_slot_spawns``) are matched
+    to their runs by run id, and ``row_ids`` (the ledger rows' run ids) says which of them ended with a row. The
+    latest spawn must be the fire the index holds: one the index does not hold (its fire was never recorded) leaves
+    the slot as it is. Every spawn with no row, not only the latest, must have been killed while it waited
+    (``_stopped_before_session``): an earlier one that may still be going, or whose session may have run, leaves
+    the slot as it is too.
+    """
+    spawns = _slot_spawns(events, slot_key=slot_key, target=target)
+    if not spawns or abs(fired - spawns[-1][1]) > FIRE_MATCH_SLACK:
+        return None  # the fire the index holds is not the latest spawn the events have
+    by_run: dict[str, list[dict[str, Any]]] = {}
+    for row in events:
+        rid = row.get("run_id")
+        if isinstance(rid, str) and row.get("step") != SPAWN_STEP:
+            by_run.setdefault(rid, []).append(row)
+    check = _pid_alive if alive is None else alive
+    stopped = [_stopped_before_session(by_run.get(rid, []), check) for rid, _ in spawns if rid not in row_ids]
+    last = stopped[-1] if stopped and spawns[-1][0] not in row_ids else None
+    if last is None or None in stopped:
+        return None
+    return Killed(step=last[0], at=last[1])
+
+
+def _read_run_events(vault: Path) -> list[dict[str, Any]]:
+    """run-events.jsonl, oldest first; empty when it can't be read, which leaves every fire with no row as it is."""
+    try:
+        return list(run_steps.read(vault))
+    except Exception as exc:  # noqa: BLE001 - an event log the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: run events not read: {type(exc).__name__}", file=sys.stderr)
+        return []
+
+
 def _next_attempt(
     rows: list[OutcomeRow],
     slot_key: str,
@@ -518,6 +656,9 @@ def _next_attempt(
     fired: _dt.datetime,
     now: _dt.datetime,
     budget_backoff: Callable[[], _dt.timedelta] = lambda: _DEFAULT_BUDGET_BACKOFF,
+    queued_slots: Callable[[], frozenset[str]] = frozenset,
+    killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
+    spawned: Callable[[], Iterable[str]] = tuple,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
 
@@ -531,26 +672,70 @@ def _next_attempt(
     the slot's key. One of them that happened, or that stopped for a reason that does not clear
     by itself, ends the offers for this target. So a slot that ran is not run again because a
     later Run now failed early.
+
+    A latest fire with no row is asked about with ``killed`` (``_killed_before_session``, given the run ids of the
+    slot's rows since ``target``): a run killed while it waited is offered again as one that did not happen.
+    ``spawned`` gives the run ids of the slot's spawns since ``target``: those that left no row count toward
+    ``REOFFER_MAX`` with the rows, so a killed run and the rows after it share the cap.
     """
-    attempts = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
+    mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
+    capped = Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
+    named = frozenset(r.run_id for _, r in mine if r.run_id is not None)
+
+    def runs(rowed: int) -> int:
+        # The runs for this target: ``rowed`` the rows count, and the spawns that left none (killed before they
+        # could write one). A row with no run id (an older run-outcome.sh) may be any spawn's.
+        unnamed = sum(1 for _, r in mine if r.run_id is None)
+        rowless = sum(1 for rid in spawned() if rid not in named)
+        return rowed + max(0, rowless - unnamed)
+
+    def unended(why: str, earlier: int) -> Reoffer:
+        # The latest fire has no row. ``earlier`` fires for this target ended with one, each of them cleared.
+        dead = killed(named)
+        if dead is None:
+            return Reoffer(None, why)
+        fires = max(runs(earlier), earlier + 1)
+        if fires > REOFFER_MAX:
+            return capped
+        ended = f"its run stopped in its {dead.step} step at {_clock(dead.at, now)}, before a session, and left no row"
+        clears = max(dead.at, fired) + REOFFER_GAP
+        if now < clears:
+            return Reoffer(None, f"{ended}; offered again from {_clock(clears, now)}")
+        return Reoffer(fires + 1, ended)
+
+    # A `queued` row is not how a run ended: the run queue starts that run again, and its own row says (#936).
+    # One that is the slot's newest row with no live queue entry behind it (the tick died between the queue's write
+    # and the spawn, the entry was unreadable, its row was never written) is a lost wait: skipped_lock, as before.
+    newest_at = max((r.finished_at for _, r in mine), default=None)
+    attempts = []
+    for i, r in mine:
+        if r.outcome != run_queue.QUEUED:
+            attempts.append((i, r))
+        elif r.finished_at == newest_at and slot_key not in queued_slots():
+            attempts.append((i, dataclasses.replace(r, outcome="skipped_lock")))
     if not attempts:
-        return Reoffer(None, f"fired at {_clock(fired, now)}; its run has not ended yet")
+        if mine:
+            return Reoffer(None, "its run lost its wait for the lock and is queued: the run queue starts it again")
+        return unended(f"fired at {_clock(fired, now)}; its run has not ended yet", 0)
     clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff) for i, r in attempts]
     for (_, r), at in zip(attempts, clears, strict=True):
         if at is None:
             return Reoffer(None, f"a run for this target ended {_ended_as(r)} at {_clock(r.finished_at, now)}")
     if len(attempts) > REOFFER_MAX:
-        return Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
+        return capped
     newest = max(range(len(attempts)), key=lambda n: attempts[n][1].finished_at)
     last, last_clears = attempts[newest][1], clears[newest]
     # The index holds the dispatch or the session's end, a moment before the row's finished_at
     # (health._schedule_findings matches them the same way).
     if last.finished_at < fired - FIRE_MATCH_SLACK:
-        return Reoffer(None, f"fired again at {_clock(fired, now)}; that run has not ended yet")
+        return unended(f"fired again at {_clock(fired, now)}; that run has not ended yet", len(attempts))
+    fires = runs(len(attempts))
+    if fires > REOFFER_MAX:
+        return capped
     ended = f"its run ended {_ended_as(last)} at {_clock(last.finished_at, now)}"
     if last_clears is not None and now < last_clears:
         return Reoffer(None, f"{ended}; offered again from {_clock(last_clears, now)}")
-    return Reoffer(len(attempts) + 1, ended)
+    return Reoffer(fires + 1, ended)
 
 
 def _compute_due_slots(
@@ -561,6 +746,9 @@ def _compute_due_slots(
     outcomes: Callable[[], Iterable[OutcomeRow]] | None = None,
     budget_backoff: Callable[[], _dt.timedelta] | None = None,
     notes: dict[str, str] | None = None,
+    queued_slots: Callable[[], frozenset[str]] | None = None,
+    run_events: Callable[[], list[dict[str, Any]]] | None = None,
+    busy: Callable[[], bool] | None = None,
 ) -> list[SlotCandidate]:
     """Return slots whose target has passed and that are not blocked by a cooldown.
 
@@ -569,6 +757,12 @@ def _compute_due_slots(
     ledger's rows; read once, and only if such a slot exists) says its run did not happen
     (``_next_attempt``). Without ``outcomes`` a fired slot stays fired. ``budget_backoff`` is the
     budget check's failure backoff a budget skip waits out (read once, and only for such a skip).
+
+    A fire whose run left no row is offered again when ``run_events`` (run-events.jsonl) says it was killed while
+    it waited (``_killed_before_session``). That is asked only while ``busy`` says no run is going or starting.
+    Without both, such a fire is still running, as before. The slot's spawns there that left no row count toward
+    ``REOFFER_MAX`` with its rows (``_slot_spawns``). The events are read once, and only when a fired slot needs
+    them.
 
     With ``notes``, each slot that is not a candidate gets the reason why, for ``--explain``.
     """
@@ -585,6 +779,40 @@ def _compute_due_slots(
     def note(key: str, why: str) -> None:
         if notes is not None:
             notes[key] = why
+
+    live: frozenset[str] | None = None
+
+    def read_queued() -> frozenset[str]:
+        nonlocal live
+        if live is None:
+            live = queued_slots() if queued_slots is not None else frozenset()
+        return live
+
+    events: list[dict[str, Any]] | None = None
+    idle: bool | None = None
+
+    def killed_for(key: str, target: _dt.datetime, fired: _dt.datetime) -> Callable[[Collection[str]], Killed | None]:
+        def killed(row_ids: Collection[str]) -> Killed | None:
+            nonlocal idle
+            if run_events is None or busy is None:
+                return None
+            if idle is None:
+                idle = not busy()
+            if not idle:
+                return None  # a run is going: a killed one is judged once it has ended, as its re-offer would wait
+            return _killed_before_session(read_events(), slot_key=key, target=target, fired=fired, row_ids=row_ids)
+
+        return killed
+
+    def read_events() -> list[dict[str, Any]]:
+        nonlocal events
+        if events is None:
+            events = run_events() if run_events is not None else []
+        return events
+
+    def spawned_for(key: str, target: _dt.datetime) -> Callable[[], list[str]]:
+        # Asked whether a run is going or not: a spawn still running counts, which only holds an offer back.
+        return lambda: [rid for rid, _ in _slot_spawns(read_events(), slot_key=key, target=target)]
 
     for key, slot in schedule.items():
         target = _due_target(slot, now)
@@ -608,7 +836,17 @@ def _compute_due_slots(
                 continue
             if rows is None:
                 rows = list(outcomes())
-            reoffer = _next_attempt(rows, key, target=target, fired=prev_fire, now=now, budget_backoff=read_backoff)
+            reoffer = _next_attempt(
+                rows,
+                key,
+                target=target,
+                fired=prev_fire,
+                now=now,
+                budget_backoff=read_backoff,
+                queued_slots=read_queued,
+                killed=killed_for(key, target, prev_fire),
+                spawned=spawned_for(key, target),
+            )
             if reoffer.attempt is None:
                 note(key, f"{fired}: {reoffer.why}")
                 continue
@@ -1012,9 +1250,21 @@ def _report_closed_holds(
         result.skipped.append({"slot_key": key, "reason": WINDOW_CLOSED_WHILE_HELD})
 
 
+def _once(ask: Callable[[], bool]) -> Callable[[], bool]:
+    """``ask``, asked once: a tick reads the run state at most once however many steps need it."""
+    answer: list[bool] = []
+
+    def once() -> bool:
+        if not answer:
+            answer.append(ask())
+        return answer[0]
+
+    return once
+
+
 def _run_busy(vault: Path, log_dir: Path, now: _dt.datetime) -> bool:
     """Whether a run holds the vault's session lock, or a runner spawned for one has not taken it yet."""
-    return _live_run_mode(vault) is not None or _starting_run(log_dir, now) is not None
+    return run_state.run_state(vault, now=now, log_dir=log_dir).busy
 
 
 # ----- priority filter ----------------------------------------------------
@@ -1068,7 +1318,20 @@ def _network_ready(
 # ----- runner spawn -------------------------------------------------------
 
 
-def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None) -> int:
+class UnrecordedSpawn(OSError):
+    """A runner that must not start unless its ``spawn`` event is written (``_spawn``'s ``recorded_spawn``)
+    whose event could not be: it was not started."""
+
+
+def _spawn_runner(
+    vault: Path,
+    slot_key: str,
+    slot: Slot,
+    *,
+    trigger: str | None = None,
+    run_id: str | None = None,
+    recorded_spawn: bool = False,
+) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
 
     ``trigger`` goes to the run as ``SCOUT_TRIGGER``, which the run ledger's
@@ -1081,6 +1344,9 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
     disk. We deliberately do NOT pre-check existence so that mocked
     Popen calls in tests still see the call.
 
+    ``run_id`` is the run's id (``SCOUT_RUN_ID``, #941), which the caller puts in its event too; one
+    is minted when it passes none.
+
     Raises ``ConfigError`` if ``slot.runtime == SlotRuntime.REMOTE`` — remote
     routine integration is reserved for a future plan and cannot be
     dispatched until that work lands.
@@ -1092,15 +1358,44 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
-    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger)
+    return _spawn(
+        vault,
+        slot.runner,
+        slot_key,
+        where=f"slot {slot_key}",
+        trigger=trigger,
+        run_id=run_id,
+        recorded_spawn=recorded_spawn,
+    )
 
 
-def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | None = None) -> int:
-    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID."""
+def _spawn(
+    vault: Path,
+    runner: str,
+    mode: str,
+    *,
+    where: str,
+    trigger: str | None = None,
+    run_id: str | None = None,
+    base_env: Mapping[str, str] | None = None,
+    recorded_spawn: bool = False,
+) -> int:
+    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID.
+
+    The run gets its id in ``SCOUT_RUN_ID`` (``run_id``, else a new one) with ``SCOUT_RUN_ID_FRESH=1``, which
+    tells the runner it is its own (:mod:`scout.run_id`), and the start is the run's ``spawn`` step in
+    ``run-events.jsonl``. ``base_env`` is the environment to start from instead of the tick's own (a queued
+    run's, ``run_queue.spawn_env``).
+
+    With ``recorded_spawn`` the runner is started only once that ``spawn`` start is written, and
+    ``UnrecordedSpawn`` is raised instead. A slot offered again is (#919): the next tick counts it, and
+    knows it is not the killed run before it, only from that event. On a full disk the fire's own record in
+    the usage tracker is lost too, and the slot would otherwise be started on every tick.
+    """
     from scout.schedule import check_runner
 
     runner_path = vault / check_runner(runner, where)  # again: a Slot can be built in code
-    env = os.environ.copy()
+    env = dict(os.environ if base_env is None else base_env)
     env["SCOUT_FORCE_MODE"] = mode
     env["SCOUT_DATA_DIR"] = str(vault)
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
@@ -1108,15 +1403,21 @@ def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | No
     env["SCOUT_READER"] = "autonomous"
     if trigger is not None:
         env["SCOUT_TRIGGER"] = trigger
-    proc = subprocess.Popen(
-        [str(runner_path)],
-        cwd=str(vault),
-        env=env,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    rid = run_id if run_id is not None and run_ids.valid(run_id) else run_ids.mint()
+    env[run_ids.ENV] = rid
+    env[run_ids.FRESH_ENV] = "1"
+    with run_steps.step(vault, "spawn", run_id=rid, mode=mode) as recorded:
+        if recorded_spawn and not recorded:
+            raise UnrecordedSpawn(f"{where}: its spawn could not be written to {run_steps.FILENAME}; not started")
+        proc = subprocess.Popen(
+            [str(runner_path)],
+            cwd=str(vault),
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     return proc.pid
 
 
@@ -1389,6 +1690,83 @@ def _sync_inboxes(
         )
 
 
+# Research notes from Agnes (repo_research): git hides them on every tick; the owner's pull runs between runs.
+_RESEARCH_STATE = ".scout-state/research-pull.json"
+_RESEARCH_LOG = "research-pull.log"
+
+
+def _spawn_research_pull(vault: Path, log_dir: Path) -> int:
+    """Start ``scoutctl repo pull-research`` detached, as the owner: ``SCOUT_MODE`` and ``SCOUT_READER`` are removed,
+    since the pull refuses a run's reader, and it holds the session lock only for its commits."""
+    env = os.environ.copy()
+    env["SCOUT_DATA_DIR"] = str(vault)
+    env.pop("SCOUT_MODE", None)
+    env.pop("SCOUT_READER", None)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    from scout._spawn import python_module_argv
+
+    with safe_write.open_append(log_dir / _RESEARCH_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
+        proc = subprocess.Popen(
+            python_module_argv("scout", "repo", "pull-research"),
+            cwd=str(Path.home()),  # never the vault: the vault reaches it as SCOUT_DATA_DIR
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    return proc.pid
+
+
+def _pull_research(
+    *, vault: Path, log_dir: Path, now: _dt.datetime, spawn: Callable[[Path, Path], int] | None = None
+) -> None:
+    """Have git hide agents' notes when the vault's history holds one, pulling on or off, then start a research pull
+    when the owner turned it on, none started for 15 minutes, no slot fires within the next 5 and no run is going.
+    Never raises; a failure is an event. Outside a run only, as the other owner steps."""
+    if _in_a_run():
+        return
+    try:
+        from scout import repo_research
+
+        repo_research.keep_hidden(vault)
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="research_pull.hide_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+    if not (vault / _RESEARCH_STATE).exists():
+        return
+    try:
+        from scout import delegate_inbox_sync, repo_research
+
+        schedule = _load_or_default(vault)
+        soon = now + delegate_inbox_sync.SLOT_GUARD
+        targets = [
+            t for slot in schedule.values() for t in (slot.target_today(now=now), slot.target_today(now=soon)) if t
+        ]
+        if not repo_research.due(vault, now=now, slot_times=targets) or _run_busy(vault, log_dir, now):
+            return
+        repo_research.mark_started(vault, now=now)
+        pid = (spawn or _spawn_research_pull)(vault, log_dir)
+        _emit_event(log_dir, kind="research_pull.started", source="cli:schedule_tick", payload={"pid": pid})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="research_pull.spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+        try:
+            from scout import repo_research
+
+            repo_research.record(vault, last_error=f"spawn_failed: {type(exc).__name__}")
+        except Exception:
+            pass
+
+
 # The run brokers' queue (Phase 1d, scout.sandbox.broker): what a run asked for while its broker didn't answer.
 _BROKER_QUEUE = ".scout-state/broker-queue"
 _BROKER_LOG = "broker-drain.log"
@@ -1535,11 +1913,13 @@ def _do_tick(
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
     _sync_inboxes(vault=vault, log_dir=log_dir, now=_now())
+    _pull_research(vault=vault, log_dir=log_dir, now=_now())
     _drain_brokers(vault=vault, log_dir=log_dir)
 
     schedule = _load_or_default(vault)
     last_fire = _get_last_fire_index(state_dir, tracker_path)
     now = _now()
+    busy = _once(lambda: _run_busy(vault, log_dir, now))
 
     candidates = _compute_due_slots(
         schedule,
@@ -1547,6 +1927,9 @@ def _do_tick(
         now,
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
+        queued_slots=lambda: _queued_slots(vault, now),
+        run_events=lambda: _read_run_events(vault),
+        busy=busy,
     )
     cand_index = candidates_by_key(candidates)
     asleep_already = _read_asleep_skips(state_dir)
@@ -1557,7 +1940,7 @@ def _do_tick(
 
     result = _TickResult()
     reported = _SkipsReported.read(state_dir)
-    held = _hold_reoffers(decisions, cand_index, lambda: _run_busy(vault, log_dir, now))
+    held = _hold_reoffers(decisions, cand_index, busy)
     result.deferred.extend(held)
     _report_closed_holds(log_dir, reported, cand_index, now, result)
     for k in held:
@@ -1590,8 +1973,10 @@ def _do_tick(
         winner_slot = schedule[winner_key]
         winner_target = cand_index[winner_key].target
         winner_attempt = cand_index[winner_key].attempt
+        run_id = run_ids.mint()
         try:
-            pid = _spawn_runner(vault, winner_key, winner_slot)
+            # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
+            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id, recorded_spawn=winner_attempt > 1)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
@@ -1602,6 +1987,7 @@ def _do_tick(
                     "slot_type": winner_slot.type.value,
                     "target_local": winner_target.isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
+                    "run_id": run_id,
                 },
             )
             result.skipped.append({"slot_key": winner_key, "reason": "fire_failed"})
@@ -1628,6 +2014,7 @@ def _do_tick(
                     "target_utc": _target_utc_iso(winner_target),
                     "runner": winner_slot.runner,
                     "pid_spawned": pid,
+                    "run_id": run_id,
                     # Only when the slot is offered again: its earlier run for this target did not happen.
                     **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
                 },
@@ -1636,7 +2023,133 @@ def _do_tick(
             reported.release(winner_key)  # a held re-offer that fired is settled
 
     reported.save(schedule)
+    # A run that lost its wait for the lock (scout.run_queue) starts again on a tick that started nothing else.
+    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=winner_key is None)
     return _finalize_tick(log_dir, result, started_at=started_at)
+
+
+# ----- the run queue (#936) -----------------------------------------------
+
+_QUEUE_SOURCE = "cli:schedule_tick"
+
+
+def _spawn_queued(vault: Path, entry: run_queue.Entry, run_id: str) -> int:
+    """Start a queued run's runner again, detached, with what made it that run (``run_queue.spawn_env``) and
+    ``run_id`` as its own id: as the tick starts a slot's runner (``_spawn``)."""
+    return _spawn(
+        vault,
+        run_queue.RUNNER_SCRIPTS[entry.runner],
+        entry.slot or entry.mode,
+        where=f"queued {entry.kind} run",
+        trigger=entry.trigger,
+        run_id=run_id,
+        base_env=run_queue.spawn_env(vault, entry),
+    )
+
+
+def _queue_payload(entry: run_queue.Entry) -> dict[str, Any]:
+    payload = {
+        "kind": entry.kind,
+        "mode": entry.mode,
+        "slot_key": entry.slot or entry.mode,
+        "runner": run_queue.RUNNER_SCRIPTS[entry.runner],
+        "trigger": entry.trigger,
+        "requested_utc": _utc_iso(_dt.datetime.fromtimestamp(entry.requested_at, _dt.UTC)),
+    }
+    if entry.run_id:  # the run that was queued; a queued run started again gets its own id (`run_id`)
+        payload["queued_run_id"] = entry.run_id
+    return payload
+
+
+def _queued_slots(vault: Path, now: _dt.datetime) -> frozenset[str]:
+    """The slots with a live (unexpired) run queue entry: their `queued` rows are still waiting (``_next_attempt``)."""
+    stamp = int(now.timestamp())
+    try:
+        entries = run_queue.read(vault).values()
+    except Exception:  # noqa: BLE001 - a queue that can't be read holds nothing
+        return frozenset()
+    return frozenset(e.slot for e in entries if e.slot and not e.trigger_id and e.expires_at > stamp)
+
+
+def _queue_wanted(vault: Path, schedule: Schedule) -> Callable[[run_queue.Entry], bool]:
+    """Whether a queued run is still set up: an event trigger's run while its trigger is in triggers.yaml, a run the
+    tick fired for a slot while that slot is in the schedule. A person's run, a one-off, or triggers.yaml that can't
+    be read keeps it: only a run known to be gone is dropped."""
+    trigger_ids: list[set[str] | None] = []
+
+    def wanted(entry: run_queue.Entry) -> bool:
+        if entry.trigger_id:
+            if not trigger_ids:
+                trigger_ids.append(_trigger_ids(vault))
+            known = trigger_ids[0]
+            return known is None or entry.trigger_id in known
+        if entry.trigger not in ("schedule", "heartbeat") or not entry.slot:
+            return True
+        return entry.slot in schedule
+
+    return wanted
+
+
+def _trigger_ids(vault: Path) -> set[str] | None:
+    """The ids in the vault's triggers.yaml (none when there is no file), or None when it can't be read."""
+    from scout.triggers.config import load_triggers, triggers_path
+
+    path = triggers_path(vault)
+    if not path.exists():
+        return set()
+    try:
+        return {t.id for t in load_triggers(path)}
+    except Exception:  # noqa: BLE001 - a file that can't be read can't say a trigger is gone
+        return None
+
+
+def _drain_queue(*, vault: Path, log_dir: Path, now: _dt.datetime, schedule: Schedule, may_start: bool) -> None:
+    """Settle the run queue and, when ``may_start`` and no run is going or starting, start one queued run
+    (``run_queue.drain``). Each start, expiry and supersession is an event; the last two also get the ledger row
+    the run's lost wait would have had. Never raises: the queue must not stop the schedule."""
+    run_id = run_ids.mint()  # a drain starts one run at most
+    try:
+        drained = run_queue.drain(
+            vault,
+            now=now,
+            busy=lambda: not may_start or _run_busy(vault, log_dir, now),
+            ready=lambda: _network_ready(retries=2),
+            spawn=lambda entry: _spawn_queued(vault, entry, run_id),
+            outcomes=lambda: _run_outcomes(vault),
+            schedule=schedule,
+            wanted=_queue_wanted(vault, schedule),
+        )
+    except Exception as exc:  # noqa: BLE001 - a queue the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: run queue not drained: {type(exc).__name__}", file=sys.stderr)
+        return
+    for entry in drained.expired:
+        # It ended at its expiry, not at the tick that noticed (a Friday expiry the Monday tick sees).
+        ended = min(int(now.timestamp()), entry.expires_at)
+        run_queue.record_row(vault, entry, "skipped_lock", "it expired before the lock was free", finished=ended)
+        _emit_event(log_dir, kind="queue.expired", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
+    for entry in drained.unwanted:
+        what = f"trigger {entry.trigger_id}" if entry.trigger_id else f"slot {entry.slot}"
+        run_queue.record_row(vault, entry, "skipped_lock", f"its {what} is no longer set up")
+        _emit_event(log_dir, kind="queue.dropped", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
+    for entry in drained.superseded:
+        run_queue.record_row(vault, entry, "skipped_redundant", f"a {entry.kind} run finished ok while it was queued")
+        _emit_event(log_dir, kind="queue.superseded", source=_QUEUE_SOURCE, payload=_queue_payload(entry))
+    for entry, error in drained.failed:
+        run_queue.record_row(vault, entry, "skipped_lock", f"its runner couldn't be started ({error})")
+        _emit_event(
+            log_dir,
+            kind="queue.fire_failed",
+            source=_QUEUE_SOURCE,
+            payload={**_queue_payload(entry), "error": error, "run_id": run_id},
+        )
+    if drained.started is not None and drained.pid is not None:
+        # `pid_spawned` and `runner` make it a starting run until it takes the lock (run_state.starting_run).
+        _emit_event(
+            log_dir,
+            kind="queue.fired",
+            source=_QUEUE_SOURCE,
+            payload={**_queue_payload(drained.started), "pid_spawned": drained.pid, "run_id": run_id},
+        )
 
 
 def _candidate_target_iso(candidates: list[SlotCandidate], slot_key: str) -> str | None:
@@ -1751,10 +2264,11 @@ def fire_now(slot_key: str) -> Event:
         # when the fire happened, and a manual fire has no scheduled target.
         target_local = now.isoformat()
         target_utc = _target_utc_iso(now)
+        run_id = run_ids.mint()
         try:
             # A person started it: the ledger says `trigger: manual` while the
             # slot names the schedule, so the app can mark it "Started by you".
-            pid = _spawn_runner(vault, slot_key, slot, trigger="manual")
+            pid = _spawn_runner(vault, slot_key, slot, trigger="manual", run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _emit_event(
                 log_dir,
@@ -1765,6 +2279,7 @@ def fire_now(slot_key: str) -> Event:
                     "slot_type": slot.type.value,
                     "target_local": target_local,
                     "error": f"{type(exc).__name__}: {exc}",
+                    "run_id": run_id,
                 },
             )
         # Snapshot the index BEFORE _record_fire so we don't lose entries:
@@ -1790,13 +2305,13 @@ def fire_now(slot_key: str) -> Event:
                 "target_utc": target_utc,
                 "runner": slot.runner,
                 "pid_spawned": pid,
+                "run_id": run_id,
                 "manual": True,
             },
         )
 
 
 _RUN_ONCE_SOURCE = "cli:schedule_run_once"
-_SESSION_LOCK = Path(".scout-logs") / ".scout-session.lock"
 
 
 def _run_once_refused(log_dir: Path, kind: str, reason: str, error: str) -> Event:
@@ -1807,94 +2322,15 @@ def _run_once_refused(log_dir: Path, kind: str, reason: str, error: str) -> Even
 
 def _live_run_mode(vault: Path) -> str | None:
     """The mode of the run holding the vault's session lock, "" when that can't be told, or None when no live
-    process holds the lock. bootstrap and other scoutctl work take it too, without a run marker: the marker
-    names the mode only when it is the holder's own, since a crashed run can leave its marker behind."""
-    from scout.scripts.bootstrap_lock import _pid_alive, _read_lock_pid
-
-    lock = vault / _SESSION_LOCK
-    holder = _read_lock_pid(lock)
-    if holder is None or not _pid_alive(holder):
-        return None
-    try:
-        parts = lock.with_name(lock.name + ".run").read_text(encoding="utf-8").split()
-    except OSError:
-        return ""
-    if len(parts) != 2 or parts[0] != str(holder) or not parts[1].replace("-", "").isalnum():
-        return ""
-    return parts[1]
-
-
-# A runner is spawned before it takes the session lock (run-scout.sh takes it a few lines in). Until it does,
-# the lock says nothing, so a second start in that gap would spawn a second runner that waits for the first
-# and then runs again: a queued duplicate. The schedule events name every runner the tick, Run now, run-once
-# and a trigger's run_skill spawned (`pid_spawned`); one that is still alive inside the window and is still its
-# runner is a run starting. The window covers the runner's own wait for a busy lock (scout-lock.sh's
-# SCOUT_LOCK_WAIT_SECS) and bounds how far back a reused PID could be mistaken for one.
-_LOCK_WAIT_DEFAULT_S = 1800  # scout-lock.sh's LOCK_WAIT_SECS default
-_STARTING_MARGIN = _dt.timedelta(minutes=5)
-# Every event that names a runner it spawned: the tick and Run now, run-once, and a trigger's run_skill action.
-_STARTED_KINDS = ("slot.fired", "oneoff.started", "trigger.fired")
-
-
-def _starting_window() -> _dt.timedelta:
-    """How far back a spawned runner can still be starting: its wait for a busy lock plus a margin. The wait is
-    ``SCOUT_LOCK_WAIT_SECS``, read as scout-lock.sh reads it (digits, else 1800); a runner inherits the
-    environment of whatever started it, the same one this reads."""
-    raw = os.environ.get("SCOUT_LOCK_WAIT_SECS", "")
-    wait = int(raw) if raw.isdigit() else _LOCK_WAIT_DEFAULT_S
-    return _dt.timedelta(seconds=wait) + _STARTING_MARGIN
-
-
-def _process_command(pid: int) -> str | None:
-    """The command line of ``pid`` (``ps``), or None when it can't be read. A seam for tests."""
-    try:
-        out = subprocess.run(
-            ["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5, check=False
-        )
-    except Exception:  # noqa: BLE001 - can't tell: the caller counts an alive PID
-        return None
-    if out.returncode != 0 or not isinstance(out.stdout, str):
-        return None
-    return out.stdout.strip()
+    process holds the lock (:func:`scout.run_state.run_state`)."""
+    return run_state.run_state(vault).mode
 
 
 def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
-    """The mode of a runner spawned in the last ``_starting_window()`` that is still running, or None.
-
-    Called once no live process holds the session lock, so such a runner has not taken it yet: it is starting.
-    A PID that is alive but now runs something else (reused) is not one; when ``ps`` can't say, a PID still
-    alive after it counts, since refusing a start is the safe side of a duplicate run.
-    """
-    from scout.scripts.bootstrap_lock import _pid_alive
-
-    since = now - _starting_window()
-    found: tuple[_dt.datetime, str] | None = None
-    for log in sorted(log_dir.glob(f"{EVENT_LOG_PREFIX}*.jsonl"))[-2:]:  # UTC-dated: the window spans two at most
-        try:
-            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            try:
-                row = json.loads(line)
-                if row.get("kind") not in _STARTED_KINDS:
-                    continue
-                ts = _parse_iso_z(row["ts"])
-                payload = row["payload"]
-                pid = int(payload["pid_spawned"])
-                mode = str(payload.get("mode") or payload.get("slot_key") or "")
-                runner = str(payload.get("runner") or "")
-            except (ValueError, TypeError, KeyError, AttributeError):
-                continue
-            if ts < since or (found is not None and ts <= found[0]) or not _pid_alive(pid):
-                continue
-            command = _process_command(pid)
-            if command is None and not _pid_alive(pid):
-                continue  # it exited between the two looks: ps found nothing
-            if command is not None and (not runner or runner not in command):
-                continue  # the PID was reused
-            found = (ts, mode)
-    return found[1] if found is not None else None
+    """The mode of a runner spawned recently that has not taken the session lock yet, or None
+    (:func:`scout.run_state.starting_run`). A spawned runner's lock says nothing until it takes it, so a second
+    start in that gap would spawn a second runner that waits for the first and then runs again."""
+    return run_state.starting_run(log_dir, now)
 
 
 def _usage_hold_until(vault: Path, now: _dt.datetime, *, caller: str = "run-once") -> _dt.datetime | None:
@@ -1958,8 +2394,9 @@ def run_once(kind: str) -> Event:
             return _run_once_refused(
                 log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
             )
+        run_id = run_ids.mint()
         try:
-            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual")
+            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual", run_id=run_id)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _run_once_refused(
                 log_dir, kind, "spawn_failed", f"couldn't start {run.runner}: {type(exc).__name__}: {exc}"
@@ -1975,6 +2412,7 @@ def run_once(kind: str) -> Event:
                 "runner": run.runner,
                 "started_local": now.isoformat(),
                 "pid_spawned": pid,
+                "run_id": run_id,
                 "manual": True,
             },
         )
@@ -1999,6 +2437,7 @@ def explain() -> str:
         tracker_path
     )
     now = _now()
+    busy = _once(lambda: _run_busy(vault, log_dir, now))
 
     notes: dict[str, str] = {}
     candidates = _compute_due_slots(
@@ -2008,6 +2447,9 @@ def explain() -> str:
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
         notes=notes,
+        queued_slots=lambda: _queued_slots(vault, now),
+        run_events=lambda: _read_run_events(vault),
+        busy=busy,
     )
     cand_index = candidates_by_key(candidates)
     kept, asleep = _asleep_skips(
@@ -2015,7 +2457,7 @@ def explain() -> str:
     )
     decisions = _apply_miss_rules(kept, now=now)
     decisions.update(asleep)
-    _hold_reoffers(decisions, cand_index, lambda: _run_busy(vault, log_dir, now))
+    _hold_reoffers(decisions, cand_index, busy)
     winner = _filter_winner_by_priority(schedule, decisions)
     reported = _SkipsReported.read(state)
 
@@ -2043,6 +2485,13 @@ def explain() -> str:
         lines.append(
             f"  {key} [{slot.fires_at_local} {','.join(slot.weekdays)}, on_miss {slot.on_miss.value}, "
             f"window {slot.missed_window_hours}h]: {verdict}"
+        )
+    for entry in sorted(run_queue.read(vault).values(), key=lambda e: run_queue.KINDS.index(e.kind)):
+        asked = _dt.datetime.fromtimestamp(entry.requested_at, _dt.UTC)
+        until = _dt.datetime.fromtimestamp(entry.expires_at, _dt.UTC)
+        lines.append(
+            f"Queued: a {entry.kind} run ({entry.mode}) that lost its wait for the lock, asked for at "
+            f"{_clock(asked, now)}; it starts on a tick once no run is going, until {_clock(until, now)}."
         )
     lifts = _usage_hold_until(vault, now, caller="schedule tick --explain")
     if lifts is not None:

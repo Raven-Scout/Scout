@@ -294,8 +294,16 @@ def test_a_usage_tracker_that_isnt_a_plain_file_is_neither_waited_on_nor_followe
         unblock=fifos,
     )
 
-    assert added == 0.0  # read as no earlier rows, and the append refuses the name too
-    assert _snapshot(target) == before
+    if kind != "fifo":  # a FIFO at the name itself is replaced (below); one behind a link is never touched
+        assert _snapshot(target) == before  # never waited on, read or written through
+    if kind == "folder":
+        assert added == 0.0  # a folder can't be replaced: nothing written
+    else:
+        # Read as no earlier rows; the append (scout.jsonl_log, #939) puts a plain file at the name in place of
+        # the link or FIFO, so the session's spend still reaches the budget gate.
+        assert added == 1.0
+        assert usage.is_file() and not usage.is_symlink()
+        assert [json.loads(line)["budget_spent"] for line in usage.read_text().splitlines()] == [1.0]
 
 
 def test_a_usage_line_nested_too_deep_is_skipped_not_raised(tmp_path: Path) -> None:

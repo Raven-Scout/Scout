@@ -340,10 +340,13 @@ def test_a_cli_that_prints_its_token_and_lingers_is_ended_once_quiet(
     claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "linger")
+    # A short quiet spell, so the run ends in about half a second; the CLI lingers for 60 s, the time limit is
+    # 60 s, and the bound sits halfway (dozens of times the run, however loaded the machine).
+    monkeypatch.setattr(si, "_SETTLED_SECONDS", 0.3)
     started = time.monotonic()
     code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None, timeout=60)
     assert code == 0 and si.find_token(raw) == FAKE
-    assert time.monotonic() - started < si._SETTLED_SECONDS + 8  # not the time limit
+    assert time.monotonic() - started < 30  # ended once quiet, not at the time limit
 
 
 def _gone(pid: int, within: float = 5.0) -> bool:
@@ -362,9 +365,10 @@ def test_a_child_left_writing_to_the_terminal_neither_holds_the_run_nor_outlives
 ) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "leftover")
     monkeypatch.setenv("FAKE_CLAUDE_CHILD", str(tmp_path / "child.pid"))
+    monkeypatch.setattr(si, "_DRAIN_SECONDS", 0.3)  # the child writes for ever: the drain runs to its end
     started = time.monotonic()
     code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None)  # the 15-minute limit
-    assert time.monotonic() - started < si._DRAIN_SECONDS + 6
+    assert time.monotonic() - started < 30  # the drain's end, not the limit's
     assert code == 0 and si.find_token(raw) == FAKE
     child = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
     assert _gone(child), "the child the CLI left behind outlived the sign-in"
@@ -384,10 +388,19 @@ def test_the_drain_stops_at_its_limit_even_while_output_keeps_coming() -> None:
 
     writer = threading.Thread(target=chatter, daemon=True)
     writer.start()
+    # On a clock that moves 0.1 s per reading, not the wall clock: the drain reads it once per chunk, so one that
+    # stops at `until` reads it at most 6 times however slow the machine is; one that ran on to the 2 s
+    # _DRAIN_SECONDS would read it 20 times. The writer is still going when it stops.
+    readings: list[float] = []
+
+    def clock() -> float:
+        readings.append(0.1 * (len(readings) + 1))
+        return readings[-1]
+
     try:
-        started = time.monotonic()
-        si._drain(master, si._Screen(), lambda _e: None, until=started + 0.6)
-        assert time.monotonic() - started < 2
+        si._drain(master, si._Screen(), lambda _e: None, until=0.6, clock=clock)
+        assert writer.is_alive()
+        assert 1 <= len(readings) <= 6, readings
     finally:
         stop.set()
         writer.join()

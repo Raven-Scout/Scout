@@ -1,6 +1,6 @@
 [project]
 name = "scout-engine"
-version = "0.18.34"
+version = "0.18.38"
 description = "Scout engine: CLI, hooks, runners, and Python library for the Scout productivity system."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,6 +15,9 @@ dependencies = [
     "jinja2>=3.1",
     "python-ulid>=2.2",
     "rich>=13.7",
+    # Rich's own dependency, imported directly by scout.delegate_markup, with linkify-it-py for bare links: it
+    # parses a note as the app's reader does (code, HTML and table blocks, links).
+    "markdown-it-py[linkify]>=3.0",
     "watchdog>=4.0",
     "requests>=2.31",
 ]
@@ -78,6 +81,12 @@ ignore_missing_imports = true
 # of 2026-04). Treat as untyped — same pattern as textual.
 [[tool.mypy.overrides]]
 module = ["watchdog", "watchdog.*"]
+ignore_missing_imports = true
+
+# linkify-it-py (markdown-it-py's [linkify] extra) ships no py.typed; scout.delegate_markup only imports it to
+# fail closed when it is missing.
+[[tool.mypy.overrides]]
+module = ["linkify_it", "linkify_it.*"]
 ignore_missing_imports = true
 
 # requests has `types-requests` available, but pinning it to the dev extras

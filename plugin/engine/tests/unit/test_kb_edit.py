@@ -441,7 +441,7 @@ def test_one_note_refused_writes_neither(vault) -> None:
     os.link(vault / CONTEXT, vault / "elsewhere.md")
     doc = {NOTE: [{"op": "append", "text": "x"}], CONTEXT: [{"op": "append", "text": "y"}]}
     result = kb(vault, "--ops", "-", stdin=json.dumps(doc))
-    assert result.exit_code == 3 and text(vault) == BODY
+    assert result.exit_code == 2 and "hard link" in result.output and text(vault) == BODY  # read refuses it first
 
 
 def test_one_note_changed_meanwhile_writes_neither(vault, monkeypatch) -> None:
@@ -606,10 +606,11 @@ def test_a_note_that_isnt_utf8(vault) -> None:
     assert run_ops(vault, NOTE, [{"op": "append", "text": "x"}]).exit_code == 2
 
 
-def test_a_hard_linked_note_is_refused_by_the_write_gate(vault) -> None:
+def test_a_hard_linked_note_is_refused(vault) -> None:
+    """Refused when it is read (kb.read.read_no_follow), before the write gate, which refuses it as well."""
     os.link(vault / NOTE, vault / "elsewhere.md")
     result = run_ops(vault, NOTE, [{"op": "replace", "old": "budget is TBD", "new": "x"}])
-    assert result.exit_code == 3 and "write gate" in result.stdout and text(vault) == BODY
+    assert result.exit_code == 2 and "hard link" in result.output and text(vault) == BODY
 
 
 def test_making_a_note_private_is_allowed(vault) -> None:

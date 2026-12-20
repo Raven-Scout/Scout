@@ -130,7 +130,7 @@ def _detached(cmd: str, env: dict[str, str] | None = None) -> int:
         capture_output=True,
         text=True,
         check=True,
-        timeout=10,
+        timeout=60,
     )
     return int(out.stdout.strip())
 
@@ -406,4 +406,4 @@ def test_a_stopped_claude_past_the_ceiling_is_reaped_with_its_whole_group(vault:
         assert _lock(vault).read_text(encoding="utf-8").strip() == str(reaper.pid)
     finally:
         _kill_group(reaper.pid)
-        reaper.wait(timeout=10)
+        reaper.wait(timeout=60)

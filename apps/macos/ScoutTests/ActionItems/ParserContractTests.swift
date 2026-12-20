@@ -1,19 +1,15 @@
 import Testing
 import Foundation
-import CryptoKit
 @testable import Scout
 
 @Suite("Parser contract — Swift side")
 struct ParserContractTests {
     static let bundle = Bundle(for: ActionItemsFixtureAnchor.self)
 
-    /// Must equal the canonical scout-plugin corpus digest (Task M3.3).
-    /// If this fails, the two corpus copies have drifted — re-copy from the
-    /// plugin, do not edit only one side.
-    /// On an intentional corpus change: re-copy the canonical corpus into both
-    /// repos, then update this digest to the output of
-    /// `shasum -a 256 ScoutTests/Fixtures/parser-corpus.json`.
-    static let canonicalSHA256 = "17c3b75c31d182b2d321a79d05d6230c7ce7afc42f1a8f64e8d970d7dec199fe"
+    // The corpus is the engine's canonical file,
+    // plugin/engine/tests/fixtures/contract/parser-corpus.json: the test target
+    // bundles that folder (its ContractFixtures group), so there is no app copy
+    // to drift and no checksum to pin (#944).
 
     struct Corpus: Decodable {
         let entries: [Entry]
@@ -90,13 +86,6 @@ struct ParserContractTests {
             throw CocoaError(.fileReadNoSuchFile)
         }
         return url
-    }
-
-    @Test func corpusMatchesCanonicalChecksum() throws {
-        let data = try Data(contentsOf: try Self.corpusURL())
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        #expect(digest == Self.canonicalSHA256,
-                "Corpus drift: scout-app copy != scout-plugin canonical. Re-copy, don't edit one side.")
     }
 
     @Test func parserMatchesContract() throws {

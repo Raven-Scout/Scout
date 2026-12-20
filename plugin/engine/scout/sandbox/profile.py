@@ -23,7 +23,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -31,8 +30,7 @@ from pathlib import Path
 
 from scout.agent_runtimes.base import SandboxPaths
 from scout.kb import hook_paths
-
-SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
+from scout.sandbox import backend
 
 # What git writes under the git dir for commit, checkout, switch, restore, stash, reset, fetch, push, tag, rm,
 # mv, merge and gc (spec §6), plus git-lfs's object store. An allowlist: any other file git adds later stays
@@ -299,15 +297,22 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
 
 
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
-    """For a per-run-home runtime: no reads in any other run's home, its own excepted, and none in the account's own
-    agent folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the
-    CLI's and the IDE's). Empty for every other runtime."""
+    """No reads in any per-run-home runtime's run homes (each holds a clone of that CLI's sign-in: #911 review, round
+    2, B1), for every run. For a per-run-home runtime: its own home excepted, and none in the account's own agent
+    folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the CLI's
+    and the IDE's)."""
     from scout.agent_runtimes import run_home
 
     account = hook_paths.account_home()
-    if not runtime_id or not run_home.uses_run_home(runtime_id) or account == hook_paths.NO_ACCOUNT_HOME:
+    if account == hook_paths.NO_ACCOUNT_HOME:
         return []  # with no account home there is no run home either, so the carve-out check refuses the profile
-    rules = [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
+    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    rules = [
+        Rule("deny", "file-read-data", "subpath", f) for rt in every for f in _forms(str(run_home.runs_dir(rt)), env)
+    ]
+    if not runtime_id or not run_home.uses_run_home(runtime_id):
+        return rules
+    rules += [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
     own = _run_home(runtime_id, env)
     if own is not None:
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
@@ -316,6 +321,36 @@ def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[
         for rel in ACCOUNT_READ_DENY.get(runtime_id, ())
         for f in _forms(str(account / rel), env)
     ]
+    return rules
+
+
+def agent_dir_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
+    """No reads in any other agent CLI's folder (``hook_paths.AGENT_DIRS``) under each of ``homes``, for every run:
+    their sign-ins (Codex's ``auth.json``, the Gemini CLI's OAuth credentials), sessions, transcripts and config,
+    which a run never needs. The one exception is a per-run-home runtime's own run home, where its CLI reads its
+    ``hook_paths.RUN_HOME_AGENT_DIRS`` (agy's ``~/.gemini``: its config, its data folder and its sign-in) as
+    :func:`run_home_read_rules` allows; another runtime's folders there stay denied. The account's copy of the
+    sign-in and the template's stay denied as well (``hook_paths.agent_token_files``). The shared skills folder
+    (``hook_paths.AGENT_DIRS_READABLE``: ``~/.agents/skills``) is read back in every home, and a folder a variable
+    moves one to (``hook_paths.AGENT_DIRS_ENV``: ``$CODEX_HOME``) is denied too."""
+    from scout.agent_runtimes import run_home
+
+    own = _run_home(runtime_id, env) if runtime_id and run_home.uses_run_home(runtime_id) else None
+    own_tops = {name.casefold() for name in hook_paths.RUN_HOME_AGENT_DIRS.get(runtime_id or "", ())}
+    rules: list[Rule] = []
+    for home in hook_paths.homes(env):
+        mine = own is not None and hook_paths._same_folder(home, own)
+        for name in hook_paths.AGENT_DIRS:
+            if mine and name.casefold() in own_tops:
+                continue
+            rules += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(home / name), env)]
+            rules += [
+                Rule("allow", "file-read-data", "subpath", form)
+                for sub in hook_paths.AGENT_DIRS_READABLE.get(name, ())
+                for form in _forms(str(home / name / sub), env)
+            ]
+    for moved in hook_paths.agent_env_dirs(env):
+        rules += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(moved), env)]
     return rules
 
 
@@ -413,6 +448,14 @@ def build_rules(
         # Writes are denied above (a protected spec); this adds the kernel's read deny.
         for form in _forms(str(token), env):
             secrets.append(Rule("deny", "file-read-data", "literal", form))
+    # The other agent CLIs' folders (hook_paths.AGENT_CLI_DATA): no reads, not even a listing, but a per-run-home
+    # runtime's own (agent_dir_read_rules). A run has network access, so a sign-in it could read it could send.
+    secrets += agent_dir_read_rules(runtime_id, env)
+    for token in hook_paths.agent_token_files(env, own_home=False):
+        # An agent CLI's sign-in (plan 2C.5): the template's and the account's copies, which no run's agy reads.
+        # A run home's own copy stays readable: agy reads it there (the hook layer denies it to the run's tools).
+        for form in _forms(str(token), env):
+            secrets.append(Rule("deny", "file-read-data", "literal", form))
     # The owner's credential files (hook_paths.credential_paths): no reads. A run has network access, so a key it
     # could read it could send; its pushes and clones go through the broker, outside the sandbox. ssh still reads
     # its config, known hosts and the public keys, allowed back below (after the carve-outs, with the deny's own
@@ -437,6 +480,13 @@ def build_rules(
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.
         for form in _forms(str(vault.joinpath(*hook_paths.AGENT_TEXT_DIR)), env):
             secrets.append(Rule("deny", "file-read-data", "subpath", form))
+    # The note index (scout.kb.note_index): every note's links and frontmatter, private ones included, which runs
+    # never use. A run reading it would see private rows past the KB read gate, and its read lock would stall the
+    # owner's writes. Writes are denied above (an owner store); this denies every read, listing included, with both
+    # operations: a file-read-data allow earlier in the profile would win over a file-read* deny alone.
+    for home in hook_paths.homes(env):
+        for form in _forms(str(home.joinpath(".local", "state", "scout", hook_paths.NOTE_INDEX_NAME)), env):
+            secrets += [Rule("deny", op, "subpath", form) for op in ("file-read*", "file-read-data")]
     _check_runtime_paths(extra, [r.path for r in (*protected, *secrets)], env, runtime_id)
     for tree in extra.protected:
         for form in _forms(str(tree), env):
@@ -675,7 +725,8 @@ def decide(rules: Iterable[Rule], path: str, op: str = "write") -> str:
 
 
 def available() -> bool:
-    return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
+    """Whether this platform's sandbox backend (:func:`scout.sandbox.backend.current`) can run a command now."""
+    return backend.current().available()
 
 
 def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | None:
@@ -685,9 +736,14 @@ def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | 
         canary, ordinary = f"{root}/canary", f"{root}/ordinary"
         probe = profile + f"(deny file-write* (literal {_quote(canary)}))\n"
         script = 'echo x > "$1" 2>/dev/null && exit 9; echo y > "$2" || exit 8; exit 0'
+        box = backend.current()
+        try:
+            argv = box.wrap(probe, ["/bin/sh", "-c", script, "sh", canary, ordinary])
+        except backend.SandboxUnavailable as e:
+            return str(e)  # no backend here: the profile is never taken as tested
         try:
             proc = subprocess.run(
-                [str(SANDBOX_EXEC), "-p", probe, "/bin/sh", "-c", script, "sh", canary, ordinary],
+                argv,
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
@@ -695,7 +751,7 @@ def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | 
                 stdin=subprocess.DEVNULL,
             )
         except (OSError, subprocess.SubprocessError) as e:
-            return f"sandbox-exec didn't run: {e}"
+            return f"{box.name} didn't run: {e}"
         stderr = proc.stderr.strip()[-300:]
         detail = f": {stderr}" if stderr else ""
         if proc.returncode == 9 or os.path.exists(canary):
@@ -705,7 +761,7 @@ def self_test(profile: str, *, timeout_s: float = SELF_TEST_TIMEOUT_S) -> str | 
         if proc.returncode != 0:
             # The script never ran: a profile sandbox-exec can't parse, or a sandbox it can't start (inside
             # another sandbox: `sandbox_apply: Operation not permitted`, exit 71).
-            return f"sandbox-exec failed (exit {proc.returncode}){detail}"
+            return f"{box.name} failed (exit {proc.returncode}){detail}"
         if not os.path.exists(ordinary):
             return "the sandbox refused an ordinary temp-file write"
     return None

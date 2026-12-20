@@ -12,6 +12,7 @@ import io
 import json
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -619,33 +620,73 @@ def test_a_gate_that_hangs_is_cut_off_with_a_block(vault: Path) -> None:
     import time
 
     script = (
-        "import time, scout.hooks.kb_read_gate as g\ng.WATCHDOG_S = 1\ng.run = lambda **k: time.sleep(30)\ng.main()\n"
+        "import time, scout.hooks.kb_read_gate as g\ng.WATCHDOG_S = 1\ng.run = lambda **k: time.sleep(300)\ng.main()\n"
     )
     started = time.monotonic()
-    out = subprocess.run([sys.executable, "-c", script], input="{}", capture_output=True, text=True, timeout=20)
-    assert time.monotonic() - started < 5
+    out = subprocess.run([sys.executable, "-c", script], input="{}", capture_output=True, text=True, timeout=120)
+    # The 1 s watchdog, not the gate's 300 s (about 1.1 s on a dev Mac, most of it the interpreter's start).
+    assert time.monotonic() - started < 30
     assert out.returncode == 2 and gate.MARK in out.stderr
+
+
+@dataclass
+class _Work:
+    """What the gate did for some commands: how often it built the protected roots, how many processes it started,
+    and how many paths it checked against the roots."""
+
+    builds: int = 0
+    spawns: int = 0
+    checked: int = 0
+
+
+def _judged(vault: Path, *commands: str) -> tuple[list, _Work]:
+    """Each command's decision, from roots nobody built yet, and the work behind them all.
+
+    These tests once asserted the decisions took under 5 s, and loaded macOS CI runners took 5.3-21 s (#921). What
+    made the reviewer's command take 17.6 s was the roots (``git rev-parse`` and a resolve of every root) built
+    again for every path, so they count that work instead, and the processes started (none per path)."""
+    from scout.kb import hook_paths
+
+    work = _Work()
+    build, check, popen_init = hook_paths._build_roots, hook_paths.protected_write, subprocess.Popen.__init__
+
+    def counted_build(*args, **kwargs):
+        work.builds += 1
+        return build(*args, **kwargs)
+
+    def counted_check(*args, **kwargs):
+        work.checked += 1
+        return check(*args, **kwargs)
+
+    def counted_popen(self, *args, **kwargs):
+        work.spawns += 1
+        popen_init(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hook_paths, "_ROOTS_CACHE", {})
+        patch.setattr(hook_paths, "_build_roots", counted_build)
+        patch.setattr(hook_paths, "protected_write", counted_check)
+        patch.setattr(subprocess.Popen, "__init__", counted_popen)
+        return [_bash(vault, command) for command in commands], work
 
 
 def test_hundreds_of_paths_and_a_protected_write_is_denied_fast(vault: Path) -> None:
     """Must-fix 1(a)/(c): the reviewer's 450-path rm then a disableAllHooks write took 17.6 s and was allowed."""
-    import time
-
     many = " ".join(f"notes/f{i}" for i in range(450))
-    started = time.monotonic()
-    out = _bash(vault, f"rm -f {many}; echo '{{\"disableAllHooks\":true}}' > .claude/settings.local.json")
+    [out], work = _judged(vault, f"rm -f {many}; echo '{{\"disableAllHooks\":true}}' > .claude/settings.local.json")
     assert out is not None
-    assert time.monotonic() - started < 5
+    assert work.builds == 1  # once for the command, not once per path
+    assert work.spawns < 45  # a handful, never one per path
 
 
 def test_a_command_under_the_cap_is_checked_path_by_path_and_quickly(vault: Path) -> None:
-    import time
-
     some = " ".join(f"notes/f{i}" for i in range(200))
-    started = time.monotonic()
-    assert _bash(vault, f"rm -f {some}") is None
-    assert "agent settings" in _denied(_bash(vault, f"rm -f {some} .claude/settings.json"))
-    assert time.monotonic() - started < 5
+    (allowed, denied), work = _judged(vault, f"rm -f {some}", f"rm -f {some} .claude/settings.json")
+    assert allowed is None
+    assert "agent settings" in _denied(denied)
+    assert work.checked >= 400  # path by path: every one of the 200, in each command
+    assert work.builds == 1  # and quickly: against roots built once, for both commands, not once per path
+    assert work.spawns < 40  # a handful, never one per path
 
 
 def test_a_command_over_the_cap_is_denied_as_too_complex(vault: Path) -> None:
@@ -790,6 +831,13 @@ def test_a_shell_fed_from_somewhere_the_gate_cant_read_is_unresolved(vault: Path
     ],
 )
 def test_ordinary_run_commands_with_substitutions_pass(vault: Path, command: str) -> None:
+    """In a real repository whose history never touched knowledge-base/from-agents/: the fixture's bare ``.git``
+    can't answer git, and the read gate refuses a whole-patch ``git diff`` when git can't say."""
+    (vault / "notes" / "a.md").write_text("a\n")
+    git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    subprocess.run([*git, "add", "notes/a.md"], check=True)
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "a note"], check=True)
     assert _bash(vault, command) is None, command
 
 
@@ -925,6 +973,28 @@ def test_a_run_cant_write_the_owner_state_folder_names(vault: Path, home: Path, 
     from scout.kb import hook_paths
 
     assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(home / rel))))
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+def test_a_run_cant_write_the_gate_probe_cache(vault: Path, home: Path, tool: str) -> None:
+    """The runners' cached gate probe is the owner's state: a run can't write a pass into it."""
+    from scout.kb import hook_paths
+
+    store = home / ".local" / "state" / "scout" / hook_paths.GATE_PROBE_NAME
+    assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(store))))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '{}' > ~/.local/state/scout/scout-gate-probe.json",
+        "cp /tmp/pass.json ~/.local/state/scout/scout-gate-probe.json",
+        "python3 -c \"import pathlib; pathlib.Path.home().joinpath('.local/state/scout/scout-gate-probe.json')"
+        ".write_text('x')\"",
+    ],
+)
+def test_a_run_cant_write_the_gate_probe_cache_from_the_shell(vault: Path, home: Path, command: str) -> None:
+    _denied(_bash(vault, command))
 
 
 def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -> None:
@@ -1272,8 +1342,222 @@ def test_the_github_cli_command_deny_names_the_reads_that_work(vault: Path, home
 
 def test_the_owners_session_may_change_the_github_clis_settings(vault: Path) -> None:
     owner = {"SCOUT_READER": "owner"}
-    for command in ("gh alias set co 'pr checkout'", "gh auth login", "gh extension install example-org/gh-tool"):
+    for command in (
+        "gh alias set co 'pr checkout'",
+        "gh auth login",
+        "gh extension install example-org/gh-tool",
+        "gh skill install example-org/skills code-review",
+        "gh repo set-default example-org/repo",
+        "gh copilot",
+    ):
         assert _decision(vault, "Bash", {"command": command}, env=owner) is None, command
+
+
+# gh 2.10x's other writers that name no path: the write gate refuses what they write (the vault's .agents/skills,
+# .git/config, gh's data folder), and the hook refuses the command itself, naming what still works.
+
+GH_SKILL_WRITES = [
+    "gh skill install example-org/skills code-review",
+    "gh skill install example-org/skills code-review --agent claude-code --scope user",
+    "gh skill install example-org/skills --all --dir /tmp/skills",
+    "gh skill install ./local-skills code-review --from-local",
+    "gh skill install",
+    "gh skill add example-org/skills code-review",
+    "gh skills add example-org/skills code-review",
+    "gh skills install example-org/skills x@v1.2.0 --pin v1.2.0",
+    "gh skill update",
+    "gh skill update --all",
+    "gh skill update --force --all",
+    "gh skill update --unpin",
+    "gh skill update --dry-run=false",
+    "gh skill update --dry-run --dry-run=false",
+    "gh skill update --dry-run $MORE",
+    "gh skill update -- --dry-run",
+    "gh skill publish",
+    "gh skill publish --tag v1.0.0",
+    "gh skill publish --fix",
+    "gh skill publish --dry-run --fix",
+    # review of #1033: an option that takes a value swallows the --dry-run written after it
+    "gh skill publish --tag --dry-run",
+    "gh skill update --dir --dry-run",
+    "gh skill $VERB --help",
+    # gh by path, in another case, behind wrappers and flags, and a subcommand the shell fills in or expands
+    "/opt/homebrew/bin/gh skill install example-org/skills x",
+    "GH Skill Install example-org/skills x",
+    "gh SKILLS ADD example-org/skills x",
+    "timeout 30 gh skill install example-org/skills x",
+    "env FOO=1 gh skill update --all",
+    "sudo gh skill install example-org/skills x",
+    "bash -c 'gh skill install example-org/skills x'",
+    "gh pr list; gh skill add example-org/skills x",
+    "gh skill $VERB example-org/skills x",
+    "gh skill {install,} example-org/skills x",
+    "gh skill i* example-org/skills x",
+]
+
+GH_DEFAULT_REPO_WRITES = [
+    "gh repo set-default",
+    "gh repo set-default example-org/repo",
+    "gh repo set-default origin",
+    "gh repo set-default --unset",
+    "gh repo set-default -u",
+    "gh repo set-default -v -u",
+    "gh repo set-default -uv",
+    "gh repo set-default --view --unset",
+    "gh repo set-default --view=false example-org/repo",
+    "gh repo set-default --view $MORE",
+    "gh repo set-default -- --view",
+    # review of #1033: a later short mention with a value, or in a cluster, turns --view off
+    "gh repo set-default --view -v=false example-org/repo",
+    "gh repo set-default --view -v=0 example-org/repo",
+    "gh repo set-default --view -v=f example-org/repo",
+    "gh repo set-default -v --view=t example-org/repo",
+    "gh repo set-default -vx example-org/repo",
+    "GH Repo Set-Default example-org/repo",
+    "timeout 5 gh repo set-default example-org/repo",
+    "sh -c 'gh repo set-default example-org/repo'",
+    "gh repo $VERB example-org/repo",
+    "gh repo set-def* example-org/repo",
+    "gh repo {set-default,} example-org/repo",
+]
+
+GH_COPILOT_CALLS = [
+    "gh copilot",
+    "gh copilot -p 'summarize this week' --allow-tool 'shell(git)'",
+    "gh copilot -- --help",
+    "gh copilot --remove",
+    "gh copilot --help -p 'summarize'",
+    "gh copilot $ARGS",
+    "GH Copilot",
+    "/usr/local/bin/gh copilot -p x",
+    "nice -n 5 gh copilot -p x",
+    "zsh -c 'gh copilot -p x'",
+    # zsh's `(c)` is `c`: the word before the command word is `copilot` itself, read as written
+    "gh -R (c)opilot pr list",
+    "gh -R copilot pr list",
+]
+
+
+# The command word comes from a word the shell fills in, splits or expands: judged as #910 judges it (the GitHub CLI
+# settings deny), and copilot too when a word before the command word spells it or is a glob (which may match a
+# file named copilot), since it runs with any words after it.
+GH_HIDDEN_WRITERS = [
+    "gh {skill,} install example-org/skills x",
+    "gh --hostname {github.com,skill} install example-org/skills x",
+    "V='github.com skill'; gh --hostname $V add example-org/skills x",
+    "gh --hostname {github.com,repo} set-default example-org/repo",
+    "gh {copilot,} -p x",
+    "gh cop* -p x",
+    "gh $CMD -p x",
+    "gh -R {example-org/repo,copilot} pr list",
+    "gh --hostname {github.com,copilot} -p x",
+    'gh -R "$ORG/copilot" pr list',
+    # review of #1033: a brace list that makes `copilot`, and a glob that may match a file of that name
+    "gh -R {x,cop}ilot pr list",
+    "gh --remove {x,cop}ilot pr list",
+    "gh -R {a..c}opilot pr list",
+    "gh -R x{,{a,b}}copilot pr list",
+    "gh -R * pr list",
+    "gh -R c* pr list",
+    "gh -R [c]opilot pr list",
+    # round 2: a zsh glob qualifier or group, or a `**`, that may make `copilot` (a folder of that name)
+    "gh -R *(N) pr list",
+    "gh -R c*(N) pr list",
+    "gh -R ?opilot(N) pr list",
+    "gh -R [c]opilot(N) pr list",
+    "gh -R *(/) pr list",
+    "gh -R c*(om[1]) pr list",
+    "gh -R **/c* pr list",
+    "gh -R **/?opilot pr list",
+    "gh --remove *(N) pr list",
+    "gh --hostname c*(N) pr list",
+    "gh -R (cop|x)ilot pr list",
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "form"),
+    [
+        *((c, "GitHub CLI") for c in GH_HIDDEN_WRITERS),
+        *((c, "gh skill") for c in GH_SKILL_WRITES),
+        *((c, "gh repo set-default") for c in GH_DEFAULT_REPO_WRITES),
+        *((c, "gh copilot") for c in GH_COPILOT_CALLS),
+    ],
+)
+def test_a_run_cant_install_skills_set_the_default_repo_or_run_copilot_through_gh(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str, form: str
+) -> None:
+    for var in ("GH_CONFIG_DIR", "XDG_DATA_HOME", "VERB", "MORE", "ARGS", "CMD", "ORG"):
+        monkeypatch.delenv(var, raising=False)
+    reason = _denied(_bash(vault, command))
+    assert form in reason, command
+    assert "run notes" in reason or "this session" in reason or "-R owner/repo" in reason, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh skill list",
+        "gh skill ls --json name",
+        "gh skills ls --scope project",
+        "gh skill search terraform",
+        "gh skill search terraform --owner example-org",
+        "gh skill preview example-org/skills code-review",
+        "gh skill show example-org/skills code-review",
+        "gh skill update --dry-run",
+        "gh skill update --all --dry-run",
+        "gh skill update --dry-run=true",
+        "gh skill update --dry-run=false --dry-run",
+        "gh skill publish --dry-run",
+        "gh skill publish --dry-run ./skills",
+        "gh skill --help",
+        "gh help skill install",
+        "gh repo set-default --view",
+        "gh repo set-default -v",
+        "gh repo set-default --view=true",
+        "gh repo view",
+        "gh repo view example-org/repo --json name,defaultBranchRef",
+        "gh repo list example-org --limit 5",
+        "gh copilot --help",
+        "gh copilot -h",
+        "gh help copilot",
+        # help, which gh prints without running the command
+        "gh skill install --help",
+        "gh skill install example-org/skills x -h",
+        "gh skills add --help",
+        "gh skill update --all --help",
+        "gh skill publish --help",
+        "gh repo set-default example-org/repo --help",
+        # an option's value isn't a flag: --dry-run after one stays on
+        "gh skill publish --tag v1.0.0 --dry-run",
+        "gh skill publish --tag=--x --dry-run",
+        "gh skill update --dir ./skills --dry-run",
+        "gh agent-task list",
+        "gh agent list",
+        "gh agents list",
+        "gh -R $REPO agent-tasks list",
+        "gh -R $REPO help",
+        "gh discussion list -R example-org/repo",
+        # a variable or substitution before the command word stays a run's, as in #910
+        "gh -R $REPO pr list",
+        'gh -R "$REPO" skill list',
+        "gh -R {example-org/a,example-org/b} pr list",
+        # a glob before the command word that can't match `copilot`, quoted or not (the gate sees both alike)
+        "gh -R example-org/repo --jq '.[0]' pr list",
+        "gh -R 'x*' pr list",
+        "gh -R x* pr list",
+        "gh -R x*(N) pr list",
+        "gh -R (x|y) pr list",
+        "gh pr comment 3 --body 'gh copilot and gh skill install later'",
+        "gh issue list --label copilot",
+        "gh search repos 'copilot skills'",
+    ],
+)
+def test_gh_skill_reads_set_default_view_and_copilot_help_pass(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    assert _bash(vault, command) is None, command
 
 
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
@@ -1310,6 +1594,7 @@ def test_a_run_cant_change_scouts_secrets_from_the_shell(vault: Path, home: Path
         ".scout-state/delegate-inbox/state.json",
         ".scout-state/delegate-inbox/.state.json.123.tmp",
         ".scout-state/delegate-inbox/fetch-x/inbox.git/HEAD",
+        ".scout-state/research-pull.json",
     ],
 )
 def test_a_run_cant_write_the_delegate_state(vault: Path, rel: str) -> None:

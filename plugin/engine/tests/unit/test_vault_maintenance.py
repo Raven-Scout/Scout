@@ -747,6 +747,7 @@ def test_bytes_that_are_not_utf8_are_read_as_what_a_terminal_would_make_of_them(
 
 
 _LONG = 50_000
+_LINE_OVER_CONTROL = 50  # of the time a plain line as long takes; measured 0.2-2x
 
 
 @pytest.mark.parametrize(
@@ -775,14 +776,30 @@ _LONG = 50_000
 def test_a_very_long_line_is_read_in_time_that_grows_with_its_length(vault: Path, line: str) -> None:
     """Reading the message comes after git has ended, so no timeout covers it, and the run's lock is held
     throughout. Read one start at a time, 50,000 "~" took about 20 seconds; read once through, a line of this
-    length takes a few milliseconds. The bound is far from both, and it is on the time this process worked, not
-    the time that passed, so a slow or busy machine does not fail it."""
-    done = subprocess.CompletedProcess(["git", "gc"], 128, "", line.format(vault=vault) + "\n")
+    length takes a few milliseconds. The patterns run in the C regex engine, where no step can be counted, so the
+    line is timed against a control on the same runner: a line of plain letters as long, which every pattern
+    reads once through, rereading or not. On a dev Mac each line costs 0.2-2x the control; the ceiling is far
+    from that and from the thousands of times a reread costs. It is CPU time, and a loaded runner slows both alike,
+    so neither a slow nor a busy machine fails it."""
+    text = line.format(vault=vault)
+    done = subprocess.CompletedProcess(["git", "gc"], 128, "", text + "\n")
+    control = subprocess.CompletedProcess(["git", "gc"], 128, "", "a" * len(text) + "\n")
 
-    started = time.process_time()
-    vm._why(done, vault)
+    def cpu_seconds(message: subprocess.CompletedProcess[str]) -> float:
+        started = time.process_time()
+        vm._why(message, vault)
+        return time.process_time() - started
 
-    assert time.process_time() - started < 2.0
+    control_s = max(min(cpu_seconds(control) for _ in range(5)), 0.001)  # a floor, should a clock tick be coarse
+    tries = []
+    for _ in range(5):  # best of five, stopping at the first under the ceiling: a spike only slows one
+        tries.append(cpu_seconds(done))
+        if not _LINE_OVER_CONTROL * control_s <= tries[-1] < 10 * _LINE_OVER_CONTROL * control_s:
+            break  # under the ceiling, or so far over it that no spike explains it
+    print(f"\nline {min(tries) * 1e3:.2f} ms, control {control_s * 1e3:.2f} ms ({min(tries) / control_s:.1f}x)")
+    assert min(tries) < _LINE_OVER_CONTROL * control_s, (
+        f"the line took {min(tries):.3f}s, over {_LINE_OVER_CONTROL}x the {control_s:.4f}s control"
+    )
 
 
 def test_a_message_of_only_escape_codes_leaves_the_exit_code(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
