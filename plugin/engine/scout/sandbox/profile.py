@@ -132,9 +132,12 @@ AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antig
 # (hook_paths.AGENT_DIRS), not only the runtime's own, and Claude Code's (~/.claude, ~/.claude.json; and
 # $CLAUDE_CONFIG_DIR, from hook_paths.claude_dirs) (#900 review, N1; #889 review, S1). Each holds that CLI's sign-in,
 # sessions and transcripts (the IDE keeps its conversations in ~/.gemini/antigravity), and a run's CLI reads only its
-# run home's folder ($HOME), never the account's. The one read allowed back is the plugin this engine ships in, when it
-# is installed under ~/.claude/plugins: a run's hooks start the engine from there (_engine_plugin_root).
+# run home's folder ($HOME), never the account's. The one read allowed back is the engine the hooks run, when it is
+# installed under a Claude Code plugins folder: a run's hooks start it from there (_engine_read_backs).
 ACCOUNT_READ_DENY: tuple[str, ...] = (*hook_paths.AGENT_DIRS, ".claude", ".claude.json")
+# Files next to ~/.claude.json with its name as their start (Claude Code's .claude.json.backup.<n>, a lock): each is a
+# copy of it, so they are denied by that prefix too (#889 re-review, N4).
+ACCOUNT_READ_DENY_PREFIXES: tuple[str, ...] = (".claude.json",)
 # A runtime that runs in a per-run HOME (scout.agent_runtimes.run_home) gets its data-folder carve-out under that
 # home only, never under the account's: a profile built with HOME set to anything else carves out nothing, so the
 # adapter's writable path is refused and the run is skipped (findings §7.4.5). Its runs also can't read the
@@ -299,9 +302,53 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
     }
 
 
-def _engine_plugin_root() -> Path:
-    """The plugin folder this engine ships in (``<plugin>/engine/scout/sandbox/profile.py``)."""
-    return Path(__file__).resolve().parents[3]
+def _engine_plugin_root(start: Path | None = None) -> Path | None:
+    """The plugin folder this engine ships in: the nearest folder above this file (or ``start``) that holds the
+    plugin manifest (``.claude-plugin/plugin.json``), whether the package runs from the checkout
+    (``<plugin>/engine/scout``) or is installed into the plugin's venv (``<plugin>/.venv/lib/…/site-packages/scout``);
+    None when there is none."""
+    for parent in (start or Path(__file__)).resolve().parents:
+        if (parent / ".claude-plugin" / "plugin.json").is_file():
+            return parent
+    return None
+
+
+def _claude_read_denies(env: Mapping[str, str], keep: Sequence[Path]) -> list[Path]:
+    """Claude Code's folders a per-run-home run may not read: ``~/.claude`` under each of ``homes``, and
+    ``$CLAUDE_CONFIG_DIR`` unless it is unset, relative, a home, ``/``, a temp folder or the vault (the floor a moved
+    credential store has, ``hook_paths._store_floor``), or is or holds one of ``keep`` (the run home) or the vault
+    (``SCOUT_DATA_DIR``): a deny that
+    broad, placed after the run home's allow, would keep the run from its own files (#889 re-review, N3)."""
+    dirs = [home / ".claude" for home in hook_paths.homes(env)]
+    moved = env.get("CLAUDE_CONFIG_DIR") or ""
+    if not moved or not os.path.isabs(moved):
+        return dirs
+    floor = hook_paths._store_floor(env)
+    forms = {Path("/" + os.path.normpath(moved).lstrip("/")), Path(os.path.realpath(moved))}
+    if forms & floor:
+        return dirs
+    vault = env.get("SCOUT_DATA_DIR") or ""
+    kept = [os.path.realpath(k) for k in [*keep, *([Path(vault)] if os.path.isabs(vault) else [])]]
+    if any(_under(k, str(form)) for k in kept for form in forms):
+        return dirs
+    return [*dirs, Path(moved)]
+
+
+def _engine_read_backs(env: Mapping[str, str], claude: Sequence[Path]) -> list[str]:
+    """The engine the hooks run (``hook_paths.engine_roots``: the package, its venv, ``$CLAUDE_PLUGIN_ROOT``) and the
+    plugin it ships in (:func:`_engine_plugin_root`), each where it lies strictly under a ``plugins`` folder of one
+    of ``claude`` (where Claude Code installs plugins): what a per-run-home run reads back from Claude Code's denied
+    folders, so its hooks can start (#889 re-review, N2). Resolved; folders only."""
+    plugins = [os.path.realpath(c / "plugins") for c in claude]
+    root = _engine_plugin_root()
+    out: list[str] = []
+    for path in [*hook_paths.engine_roots(env), *([root] if root is not None else [])]:
+        real = os.path.realpath(path)
+        if not os.path.isdir(real) or real in out:
+            continue
+        if any(_under(real, p) and real.casefold() != p.casefold() for p in plugins):
+            out.append(real)
+    return out
 
 
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
@@ -332,13 +379,16 @@ def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[
     own = _run_home(runtime_id, env)
     if own is not None:
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
+    claude = _claude_read_denies(env, [own] if own is not None else [])
     denied = [account / rel for rel in ACCOUNT_READ_DENY]
-    denied += [d for d in hook_paths.claude_dirs(env) if d not in denied]
+    denied += [d for d in claude if d not in denied]
     rules += [Rule("deny", "file-read-data", "subpath", f) for d in denied for f in _forms(str(d), env)]
-    plugin = os.path.realpath(_engine_plugin_root())
-    claude_roots = [os.path.realpath(d) for d in hook_paths.claude_dirs(env)]
-    if any(_under(plugin, root) and plugin.casefold() != root.casefold() for root in claude_roots):
-        rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(plugin, env)]
+    rules += [
+        Rule("deny", "file-read-data", "regex", f"^{_rx_escape(form)}/{_rx_any_case(prefix)}[^/]*(/.*)?$")
+        for prefix in ACCOUNT_READ_DENY_PREFIXES
+        for form in _forms(str(account), env)
+    ]
+    rules += [Rule("allow", "file-read-data", "subpath", path) for path in _engine_read_backs(env, claude)]
     return rules
 
 
@@ -613,6 +663,11 @@ def _rx_escape(path: str) -> str:
     if '"' in path:
         raise ProfileError(f"a git dir path SBPL can't carry in a regex: {path!r}")
     return "".join("\\" + c if c in _RX_META else c for c in path)
+
+
+def _rx_any_case(name: str) -> str:
+    """``name`` as an SBPL regex that matches it in any case (the kernel's regexes are case-sensitive; APFS isn't)."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.lower() != c.upper() else _rx_escape(c) for c in name)
 
 
 def _check_path(path: str) -> None:

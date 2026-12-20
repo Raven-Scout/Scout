@@ -150,8 +150,9 @@ def evaluate(
 
         # Rule 4b (plan 2C.4): a runtime whose runs start in a clone of its template loads Scout's gate from the
         # template's hook config. Tier F says the hook *can* block; this says it is the hook this engine writes.
-        # With the run's own home named (SCOUT_AGENT_HOME: the runners prepare it first), that clone is what is
-        # compared: it is what the run loads, and inside the run sandbox the template can't be read (#889 review, B1).
+        # With the run's own home named (SCOUT_AGENT_HOME: the runners prepare it before their check, which runs
+        # outside the sandbox), that clone is what is compared: it is what the run loads, and `agent-runtime exec`'s
+        # second check runs inside the run sandbox, where the template can't be read (#889 review, B1).
         if run_home.uses_run_home(runtime.id) and (drift := _gate_drift(runtime.id, environ)):
             return _report(
                 runtime,
@@ -217,7 +218,8 @@ def evaluate(
                     f"(scoutctl privacy consent-provider {runtime.provider})",
                 )
             # Another vendor's CLI runs only inside Scout's run sandbox (#889 review, S4): the runners skip such a run
-            # (skipped_sandbox) and exec refuses it too; this is the refusal rule's own line.
+            # (skipped_sandbox) and exec refuses it too; this is the refusal rule's own line. The runner's check runs
+            # outside the sandbox, so it reads the status the runner exports for the run (SCOUT_SANDBOX_STATUS).
             if not interactive and environ.get("SCOUT_SANDBOX_STATUS") != "enforced":
                 return _report(
                     runtime,

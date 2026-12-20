@@ -233,37 +233,103 @@ def test_a_hard_linked_or_open_sign_in_is_refused_and_install_tightens_its_mode(
 # -- S1: a per-run-home run's reads under the account's home ---------------------------------------------------------
 
 
+def _plugin(account: Path, *, venv: bool) -> tuple[Path, Path]:
+    """A Scout plugin installed under Claude Code's plugins folder, and the engine package in it: the checkout's
+    layout (``<plugin>/engine/scout``) or a non-editable install into the plugin's venv."""
+    plugin = account / ".claude" / "plugins" / "cache" / "mkt" / "scout" / "1.0.0"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text("{}\n")
+    lib = plugin / ".venv" / "lib" / "python3.12" / "site-packages"
+    package = lib / "scout" if venv else plugin / "engine" / "scout"
+    (package / "sandbox").mkdir(parents=True)
+    (plugin / "engine" / "bin").mkdir(parents=True, exist_ok=True)
+    return plugin, package
+
+
+@pytest.mark.parametrize("venv", [False, True], ids=["checkout", "non-editable"])
 @pytest.mark.parametrize("rid", ["antigravity", "codex", "gemini"])
 def test_a_per_run_home_run_reads_no_agent_cli_folder_nor_claudes(
-    rid: str, account: Path, monkeypatch: pytest.MonkeyPatch
+    rid: str, venv: bool, account: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_home.make_template(rid)
     home = run_home.prepare(rid, owner_pid=os.getpid())
-    plugin = account / ".claude" / "plugins" / "cache" / "mkt" / "scout" / "1.0.0"
-    monkeypatch.setattr(sbx, "_engine_plugin_root", lambda: plugin)
+    plugin, package = _plugin(account, venv=venv)
+    found = sbx._engine_plugin_root(package / "sandbox" / "profile.py")
+    assert found == plugin
+    monkeypatch.setattr(sbx, "_engine_plugin_root", lambda: found)
+    prefix = plugin / ".venv"  # sys.prefix: the plugin's venv (install-venv.sh's default)
+    (prefix / "bin").mkdir(parents=True, exist_ok=True)
+    roots = [package, package.parents[1], prefix]  # as hook_paths.engine_roots names them
+    monkeypatch.setattr(hook_paths, "engine_roots", lambda _env: roots)
     rules = sbx.run_home_read_rules(rid, _env(home))
     for path in [
         *(account / name / "x" for name in hook_paths.AGENT_DIRS),
         account / ".claude" / "projects" / "p" / "s.jsonl",
+        account / ".claude" / "plugins" / "other" / "x",
         account / ".claude.json",
+        account / ".claude.json.backup.1765432100",
+        account / ".CLAUDE.JSON.lock",
     ]:
         assert sbx.decide(rules, str(path), "read") == "deny", path
-    # The plugin a run's hooks start the engine from stays readable; the run home is its own.
-    assert sbx.decide(rules, str(plugin / "engine" / "bin" / "scoutctl"), "read") == "allow"
+    # The plugin and the engine a run's hooks start from stay readable; the run home is its own.
+    for path in [
+        plugin / "engine" / "bin" / "scoutctl",
+        package / "sandbox" / "profile.py",
+        prefix / "bin" / "python3",
+    ]:
+        assert sbx.decide(rules, str(path), "read") == "allow", path
     assert sbx.decide(rules, str(home / "anything"), "read") == "allow"
+    assert sbx.decide(rules, str(account / ".claude.jsonnet-notes" / "x"), "read") == "deny"  # its name starts so
 
 
-def test_a_plugin_outside_claude_adds_no_allow(account: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_plugin_manifest_no_plugin_root(tmp_path: Path) -> None:
+    (tmp_path / "engine" / "scout" / "sandbox").mkdir(parents=True)
+    assert sbx._engine_plugin_root(tmp_path / "engine" / "scout" / "sandbox" / "profile.py") is None
+
+
+def test_only_what_lies_under_a_plugins_folder_is_read_back(account: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_home.make_template("codex")
     home = run_home.prepare("codex", owner_pid=os.getpid())
-    monkeypatch.setattr(sbx, "_engine_plugin_root", lambda: account / "src" / "scout" / "plugin")
+    outside = account / "src" / "scout" / "plugin"
+    broad = [account / ".claude", account / ".claude" / "plugins", account / ".claude" / "projects"]
+    for path in [outside, *broad]:
+        path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sbx, "_engine_plugin_root", lambda: outside)
+    monkeypatch.setattr(hook_paths, "engine_roots", lambda _env: [*broad, account / ".claude" / "plugins" / "x.json"])
     rules = sbx.run_home_read_rules("codex", _env(home))
-    assert all("src" not in r.path for r in rules if r.action == "allow")
+    for path in [outside / "x", *(b / "x" for b in broad)]:
+        assert all(r.action != "allow" or not sbx._matches(r, str(path)) for r in rules), path
 
 
 def test_the_engine_plugin_root_is_this_checkouts_plugin() -> None:
     root = sbx._engine_plugin_root()
-    assert (root / "engine" / "scout" / "sandbox" / "profile.py").is_file()
+    assert root is not None and (root / "engine" / "scout" / "sandbox" / "profile.py").is_file()
+
+
+@pytest.mark.parametrize("moved", ["{a}", "/", "relative/cc", "{runs}", "{a}/.scout-agent-homes", "{v}", "/tmp"])
+def test_a_claude_config_dir_too_broad_is_left_out(moved: str, account: Path, tmp_path: Path) -> None:
+    """``$CLAUDE_CONFIG_DIR`` set to a home, ``/``, a temp folder, the vault, or a folder holding the run home is no
+    read deny: placed after the run home's allow, it would keep the run from its own files (#889 re-review, N3)."""
+    run_home.make_template("codex")
+    home = run_home.prepare("codex", owner_pid=os.getpid())
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    value = moved.format(a=account, runs=run_home.runs_dir("codex"), v=vault)
+    env = {**_env(home, vault), "CLAUDE_CONFIG_DIR": value}
+    rules = sbx.run_home_read_rules("codex", env)
+    assert sbx.decide(rules, str(home / "anything"), "read") == "allow"
+    assert sbx.decide(rules, str(vault / "note.md"), "read") == "allow"
+    assert sbx.decide(rules, str(account / ".claude" / "x"), "read") == "deny"
+
+
+def test_a_claude_config_dir_of_its_own_is_denied(account: Path) -> None:
+    run_home.make_template("codex")
+    home = run_home.prepare("codex", owner_pid=os.getpid())
+    moved = account / "claude-config"
+    moved.mkdir()
+    rules = sbx.run_home_read_rules("codex", {**_env(home), "CLAUDE_CONFIG_DIR": str(moved)})
+    assert sbx.decide(rules, str(moved / ".credentials.json"), "read") == "deny"
+    assert sbx.decide(rules, str(home / "anything"), "read") == "allow"
 
 
 # -- S3: managed settings and vault config --------------------------------------------------------------------------

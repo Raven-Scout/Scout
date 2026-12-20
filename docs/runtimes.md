@@ -63,7 +63,7 @@ A row may only claim what `main` shows. As of 2026-12-20:
   scheduled run outside the enforced run sandbox (`sandbox_not_enforced`; the runners and `agent-runtime exec`
   refuse it too), and a run while the vault holds a file the CLI would load as its own hooks or settings
   (`.codex/config.toml`, `.codex/hooks.json`, `.gemini/settings.json`: `vault_agent_config`).
-- **Before codex or gemini runs are switched on** (each stays refused until both are done):
+- **Before codex or gemini runs are switched on** (each stays refused until all of these are done):
   - A probe-backed `capabilities()`. `PRE_TOOL_FAIL_CLOSED` and `TOOL_COVERAGE` are granted only once the
     hook probe measures them: for each tool kind (shell, file read, write and edit including codex's
     `apply_patch`, web, MCP, `view_image`), a row per hook failure (exit 1, exit 2, garbage output, empty
@@ -74,9 +74,16 @@ A row may only claim what `main` shows. As of 2026-12-20:
     `capabilities()` is the declared set, and `check` refuses every run (`tier_too_low`).
   - Sandbox carve-outs for each run home's own CLI folder: a `hook_paths.RUN_HOME_AGENT_DIRS` entry, so the
     CLI reads its clone's `.codex` or `.gemini` as agy reads its `.gemini`, and an `AGENT_DATA_DIRS` entry for
-    its writable data (such as codex's `sessions/` and `tmp/`), with the sign-in files (`auth.json`, `.env`)
-    still denied to the run's tools (`AGENT_CONFIG_REDENY`). Until then a sandboxed run fails closed where it
-    reads or writes them.
+    its writable data (such as codex's `sessions/` and `tmp/`). The sign-in files (`auth.json`, `.env`) stay
+    denied to the run's tools by path in the hook layer (`hook_paths.agent_token_files`), and writes to them stay
+    denied in the kernel (`AGENT_CONFIG_REDENY`, which re-denies writes only). Until then a sandboxed run fails
+    closed where it reads or writes them.
+  - With that entry, the clone's own `auth.json` and `.env` become readable in the kernel. Add a kernel read
+    deny for them, and hook tests that the run's tools can't read them through `python -c`, `find -exec`,
+    `cp`/`tar` and codex's `apply_patch`.
+  - Check whether Gemini CLI loads workspace extensions from the vault's `.gemini/extensions/` (an extension
+    can add MCP servers or hooks). If it does, add that folder to `check.VAULT_CONFIG`, so a run is refused
+    while the vault holds one.
 - **Git and gh config:** codex and gemini runs get the owner's git and gh config by default, like agy's
   (the owner's decision, 2026-12-19).
 - **Signing in a run template:** codex, with your ChatGPT account:
