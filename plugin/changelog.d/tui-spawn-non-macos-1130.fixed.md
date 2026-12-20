@@ -1,1 +1,0 @@
-- **TUI session spawning handles non-macOS hosts cleanly** (`engine/scout/tui/screens/spawn.py`). Confirming session spawn when not on macOS or when `osascript` is unavailable now shows a warning with the manual `claude` command instead of crashing the TUI in a background worker and reporting that a session launched.

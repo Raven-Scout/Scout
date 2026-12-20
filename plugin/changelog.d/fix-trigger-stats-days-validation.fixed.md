@@ -1,1 +1,0 @@
-- **`scoutctl trigger stats --days` rejects a value outside 1–365 with a usage error** (`engine/scout/cli.py`, #1095). `--days 0` or `--days -3` used to be accepted and reported "no trigger fires in the last -3 days"; it now exits 2 and names the allowed range.

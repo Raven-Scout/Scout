@@ -78,6 +78,7 @@ import functools
 import html
 import os
 import re
+import sys
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -1062,13 +1063,16 @@ def _refuse_agents(reader: str) -> None:
 def cmd_check_outbound(vault: Path, reader: str, path: str, surface: str) -> Output:
     """``kb check-outbound``: exit 1 with the offending line numbers, else 0 (``ok``).
 
-    A file that can't be read is a ``UsageError`` (exit 2); its content is never echoed.
-    So is a ledger of shared reads that can't be read: the check can't say what it covers.
+    ``-`` reads the draft from stdin. A file that can't be read is a ``UsageError`` (exit 2); its content is never
+    echoed. So is a ledger of shared reads that can't be read: the check can't say what it covers.
     """
     _refuse_agents(reader)
     try:
-        with open(os.fspath(path), "rb") as fh:
-            text = fh.read().decode("utf-8", errors="replace")  # bad UTF-8 never skips the check
+        if path == "-":  # the draft on stdin: how a sandboxed run's broker gets it (scout.sandbox.kb_broker)
+            text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        else:
+            with open(os.fspath(path), "rb") as fh:
+                text = fh.read().decode("utf-8", errors="replace")  # bad UTF-8 never skips the check
     except OSError as e:
         raise UsageError(f"can't read {path}: {e.strerror or type(e).__name__}") from e
     lines = _checked(vault, text, surface)

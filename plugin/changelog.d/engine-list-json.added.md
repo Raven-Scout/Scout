@@ -1,1 +1,0 @@
-- `scoutctl engine list --json` prints the staged engine branches as a JSON array (`[]` when none), like the other `list` commands (`engine/scout/cli.py`).

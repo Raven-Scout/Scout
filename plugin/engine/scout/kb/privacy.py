@@ -190,6 +190,9 @@ DELEGATE_NEVER = (".scout-inbox/**",)
 # here counts as an agent's text (``Label.delegate_source``) unless its frontmatter records the
 # owner's promotion (``promoted_from: delegate:<id>``): a hand-made or broken note here fails closed.
 FROM_AGENTS = "knowledge-base/from-agents/"
+# What the owner's agents proposed (#550 V4b, ``hook_paths.AGENT_TEXT_DIR``): untrusted text no reader but the owner
+# sees, through any verb. A scheduled run's sandbox also denies reading it.
+AGENT_TEXT_PREFIX = ".scout-inbox/agents/"
 _FROM_AGENT = "[from-agent] "
 _DELEGATE_REF_RE = re.compile(r"^delegate:([a-z0-9][a-z0-9-]{0,39})\Z")
 
@@ -1581,6 +1584,11 @@ def reads_any(reader: str) -> bool:
     return reader in FULL_READERS or reader == ELSEWHERE_READER or delegate_id(reader) is not None
 
 
+def agent_text(rel_path: str) -> bool:
+    """Whether the vault-relative ``rel_path`` is in the agent text folder (:data:`AGENT_TEXT_PREFIX`, any case)."""
+    return (rel_path.casefold().rstrip("/") + "/").startswith(AGENT_TEXT_PREFIX)
+
+
 def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     """Whether ``reader`` may see the labelled file at all (spec §4.1; #550 §4.1).
 
@@ -1613,6 +1621,8 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     unpromoted text: everything the owner sees, less those.
     """
     if label.unaccepted and reader == "autonomous":
+        return False
+    if reader != "owner" and agent_text(label.path):
         return False
     if reader in FULL_READERS:
         return True

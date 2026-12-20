@@ -262,7 +262,11 @@ def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: No
     a test that re-points HOME moves the stores with it and no protected list names the real home. The same folder
     goes in the environment (hook_paths.ACCOUNT_HOME_OVERRIDE), so a process a test starts (a spawned worker, a
     ``scoutctl`` child) inherits it and never reaches the real stores either. Returns the real lookup
-    (hook_paths.account_home_from_pwd) for the tests that exercise it."""
+    (hook_paths.account_home_from_pwd) for the tests that exercise it.
+
+    Not a scheduled run's processes: they ignore the override and read the account database. A test that starts a
+    runner on the real engine adds ``tests._gate_probe.runner_state_env`` to its environment, so the runners'
+    gate-probe cache (the one owner store a runner writes) stays in the test's folder."""
     from scout.kb import hook_paths
 
     monkeypatch.setenv(hook_paths.ACCOUNT_HOME_OVERRIDE, os.environ["HOME"])

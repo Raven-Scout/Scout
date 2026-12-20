@@ -712,6 +712,32 @@ def test_the_changes_owner_store_the_engine_writes_is_the_one_denied(world, acco
         assert sbx.decide(rules, str(owner / rel)) == "deny", rel
 
 
+def test_the_gate_probe_store_the_engine_writes_is_the_one_denied(world, account) -> None:
+    """The cache gate_probe reads and writes (the account's home, whatever HOME says) is denied to a run whose HOME is
+    a temp dir, in both layers, as is the copy under the run's own HOME: a run can't cache a pass for the next runs."""
+    from scout.agent_runtimes import gate_probe
+
+    home, vault, env = world
+    store = gate_probe.store_path()
+    assert store == account / ".local" / "state" / "scout" / hook_paths.GATE_PROBE_NAME
+    assert not store.is_relative_to(home) and not store.is_relative_to(vault)
+    rules = _rules(vault, env)
+    for path in (store, home / ".local" / "state" / "scout" / hook_paths.GATE_PROBE_NAME):
+        assert hook_paths.protected_write(path, vault, env) == hook_paths.OWNER_STATE, path
+        assert sbx.decide(rules, str(path)) == "deny", path
+
+
+def test_the_gate_probe_store_in_a_state_dir_is_denied(world) -> None:
+    """A test, eval or replay keeps the cache in $SCOUT_STATE_DIR: a run with that environment can't write it there."""
+    home, vault, env = world
+    state = home.parent / "state-dir"
+    env = {**env, "SCOUT_STATE_DIR": str(state)}
+    store = hook_paths.gate_probe_store_path(env)
+    assert store == state / hook_paths.GATE_PROBE_NAME
+    assert hook_paths.protected_write(store, vault, env) == hook_paths.OWNER_STATE
+    assert sbx.decide(_rules(vault, env), str(store)) == "deny"
+
+
 def test_the_lab_veto_store_is_denied_under_both_homes(world, account) -> None:
     """The run brokers' owner folder (its limits, counts and the Lab's vetoes) is protected as a tree."""
     home, vault, env = world
