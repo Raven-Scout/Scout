@@ -110,6 +110,49 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
 enforces it). It says nothing about who may read a note, so :func:`classify`
 never looks at it and no label depends on it. Delegate mirrors keep it too,
 except for a delegate set to ``ignore_sync_only: true``.
+
+Rules this module always keeps. ``tests/unit/test_privacy_properties.py`` checks each one on
+thousands of generated cases seeded from the contract corpus; a change that breaks one is a
+privacy bug, not a reason to reword the rule.
+
+- R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
+  policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
+- R2 Fail closed: a file that can't be read, or whose frontmatter doesn't parse, is private
+  (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
+  ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
+- R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
+  effective ``federation_scope`` and ``ceiling`` ``none``.
+- R4 Sharing stays inside its bounds: the effective scope never passes the label's ceiling,
+  never admits anyone the note (or its folder default) didn't ask for, is ``none`` while
+  ``federation.enabled`` is false, and a note's own ``federation_scope: none`` beats every
+  default. :func:`cap_scope` only narrows.
+- R5 Marking a note ``visibility: private`` or ``federation_scope: none``, or the note becoming
+  unreadable, never lets a reader see it who couldn't before and never widens its scope.
+- R6 Narrowing the overlay never exposes more: adding a ``local_only_add`` glob, a
+  ``visibility_defaults`` private entry in front, a ``federation_ceilings`` ``none`` entry in
+  front or a delegate ``never`` glob; turning ``federation.enabled``, ``include_private`` or
+  ``profile: owner`` off; or removing a delegate.
+- R7 No overlay widens the engine default: ``local_only.always``, ``sync_allow`` and
+  ``visibility_forced_private`` stay the engine's, ``local_only.default`` only grows, no engine
+  shared surface becomes ``owner_only``, and no folder ceiling rises above the engine's.
+- R8 Readers nest: ``owner`` sees every file; whatever ``elsewhere`` sees, ``autonomous`` sees; a
+  delegate that doesn't see private notes sees no more than ``elsewhere``; ``include_private``
+  and the owner's trust only add. An unlisted delegate, an ``agent:`` reader, any other id and
+  every delegate when no policy is given see nothing.
+- R9 Some files reach no delegate under any grant, nor ``elsewhere``: machine plumbing
+  (``local_only.always`` less ``sync_allow``), the phone inbox (:data:`DELEGATE_NEVER`), agent
+  text (:data:`AGENT_TEXT_PREFIX`; only ``owner`` sees it), shared-in notes, an agent's
+  unpromoted text, and a delegate's own ``never`` globs in any letter case.
+- R10 A file under ``visibility_forced_private`` is private and unshared whatever it says.
+- R11 Order means nothing where the input is a set: frontmatter key order, the overlay's key
+  order, ``local_only_add``, ``shared_files_add``, the ``delegates`` order and each ``never``
+  list change no label and no reader's view. (``visibility_defaults``, ``federation_defaults``
+  and ``federation_ceilings`` are first-match lists, so their order does matter.)
+
+Known gap (R8/R9, a test marked xfail): :func:`holds_delegate` matches :data:`FROM_AGENTS`
+case-sensitively while :func:`under_from_agents` folds case, so an unpromoted agent note at a
+case-variant path (``knowledge-base/From-Agents/…``) is hidden from ``autonomous`` but shown to
+listed delegates and ``elsewhere``.
 """
 
 from __future__ import annotations
