@@ -1359,6 +1359,14 @@ def test_a_run_cant_write_the_title_rewrite_records(vault: Path) -> None:
     assert "title-rewrite records" in _denied(_bash(vault, f"echo x >> {rel}"))
 
 
+def test_a_run_cant_write_the_question_state(vault: Path) -> None:
+    """Review of #1086: a run that wrote it could hide questions from the owner (a stoplist or snooze row)."""
+    rel = ".scout-state/questions.json"
+    assert "question state" in _denied(_decision(vault, "Write", _input("Write", str(vault / rel))))
+    assert "question state" in _denied(_bash(vault, f"echo x > {rel}"))
+    assert _decision(vault, "Write", _input("Write", str(vault / "inbox" / "notes.md"))) is None
+
+
 def test_a_run_cant_read_scouts_secrets_but_the_telegram_two(vault: Path, home: Path) -> None:
     d = _secrets(home)
     assert "Scout's secrets" in _denied(_decision(vault, "Read", {"file_path": str(d / "linear-api-key")}))

@@ -415,24 +415,29 @@ def test_the_document_scans_the_vault_once(vault: Path, monkeypatch: pytest.Monk
     assert doc["counts"]["open"] == 2
 
 
-def test_done_drops_the_entry_and_the_snooze_and_a_run_may_call_it(
+def test_done_drops_the_entry_and_a_run_may_call_it(
     vault: Path,
     run,
     monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
 ) -> None:
-    """Review I7: a run removes the entry it acted on through the engine, under the lock, never by hand."""
+    """Review I7: a run removes the entry it acted on through the engine, under the lock, never by hand. Review of
+    #1086: it never writes the state file; the owner's answer already dropped the snooze."""
     q1, q2 = _qid(vault, Q1), _qid(vault, Q2)
     run("snooze", q1)
-    run("answer", q1, "--text", "Priya, since 3 Dec.")
+    code, out, _ = run("answer", q1, "--text", "Priya, since 3 Dec.", "--json")
+    assert json.loads(out)["changed"] == ["inbox/answers.md", ".scout-state/questions.json"]
+    state_file = vault / ".scout-state" / "questions.json"
+    assert json.loads(state_file.read_text(encoding="utf-8"))["snoozed"] == {}
     run("decide", q2)
     monkeypatch.setenv("SCOUT_MODE", "briefing")
+    before = state_file.read_bytes()
 
     code, out, _ = run("done", q1, "--json")
     assert code == 0
-    assert json.loads(out) == {"schema_version": 1, "changed": ["inbox/answers.md", ".scout-state/questions.json"]}
+    assert json.loads(out) == {"schema_version": 1, "changed": ["inbox/answers.md"]}
     text = (vault / "inbox" / "answers.md").read_text(encoding="utf-8")
     assert q1 not in text and q2 in text and text.startswith("# Answers\n")
-    assert json.loads((vault / ".scout-state" / "questions.json").read_text(encoding="utf-8"))["snoozed"] == {}
+    assert state_file.read_bytes() == before
 
     code, out, _ = run("done", q2)
     assert code == 0 and out.strip() == "changed inbox/answers.md"

@@ -121,6 +121,11 @@ def _put(ctx: typer.Context, qid: str, verb: str, text: str, as_json: bool, *, s
         # Stoplist first: if the inbox write then fails, the question stays hidden rather than answered without a row.
         state.stop(vault, found)
         changed.append(STATE_REL)
+    elif qid in state.load(vault).snoozed:
+        # Answered or handed to Scout: its snooze goes now, in the owner's write, since a run's `done` never
+        # writes the state file (runs can't: it is on their protected list).
+        state.unsnooze(vault, qid)
+        changed.append(STATE_REL)
     inbox.put(vault, inbox.Entry(qid, verb, _now_stamp(vault), found.file, found.reason, found.question, text))
     changed.insert(0, _inbox_rel(vault))
     _changed(changed, as_json)
@@ -216,22 +221,16 @@ def cli_done(
     id: str = typer.Argument(..., help="The id of the inbox entry the run has acted on (q-...)."),
     as_json: bool = _JsonOpt,
 ) -> None:
-    """A run's own verb: remove the answers inbox entry it has acted on, and the question's snooze if it has one.
+    """A run's own verb: remove the answers inbox entry it has acted on.
 
     The one write a scheduled run makes here. It takes the questions lock, so an answer the owner sends while the
-    run works is never lost to a hand edit of the file. A dismissed question stays on the stoplist.
+    run works is never lost to a hand edit of the file. It never writes ``.scout-state/questions.json``, which is
+    the owner's (on a run's protected list): a dismissed question stays on the stoplist, and the owner's answer
+    already dropped any snooze.
     """
-    from scout.questions import inbox, state
+    from scout.questions import inbox
 
     vault = _vault(ctx)
-    try:
-        snoozed = id in state.load(vault).snoozed
-    except QuestionError:
-        snoozed = False  # an unreadable state file must not keep a run from clearing its entry
     if not inbox.drop(vault, id):
         raise QuestionError(GONE)
-    changed = [_inbox_rel(vault)]
-    if snoozed:
-        state.unsnooze(vault, id)
-        changed.append(STATE_REL)
-    _changed(changed, as_json)
+    _changed([_inbox_rel(vault)], as_json)
