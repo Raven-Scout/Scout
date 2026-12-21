@@ -124,7 +124,9 @@ def remember_plugin_folders(vault: Path | None, env: Mapping[str, str]) -> None:
         from scout.kb import hook_paths, plugin_folders
 
         store = hook_paths.plugin_folders_store_path(env)
-        now = hook_paths.plugin_scan(vault, env).known
+        scan = hook_paths.plugin_scan(vault, env)
+        scan.places()  # past the profile's limit, it keeps only what fits
+        now = scan.known
         if now != plugin_folders.load(store, vault):
             plugin_folders.save(store, vault, now, home=hook_paths.account_home())
     except Exception as e:  # noqa: BLE001 - the profile reads the folders again, and that failing does stop the run

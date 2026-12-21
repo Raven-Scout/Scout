@@ -73,9 +73,9 @@ PLUGIN_PARTS = (
 )  # fmt: skip
 # What Claude Code reads beside a settings file, each of which may be, or hold, a link to somewhere else.
 CONFIG_PARTS = ("skills", "commands", "agents", "hooks", "output-styles", "rules", "workflows", "themes", "CLAUDE.md")
-# The folders Claude Code reads components from, in a plugin or beside a settings file, and those it reads at any depth.
+# The folders Claude Code reads components from, in a plugin or beside a settings file.
 COMPONENTS = frozenset(n.casefold() for n in (*PLUGIN_PARTS, *CONFIG_PARTS) if not n.endswith((".md", ".json")))
-DEEP = frozenset({"commands", "agents", "rules"})
+PLUGIN = "/"  # in ``at``, alone: a plugin's own folder, which no file name can be
 # Folders in a home where many programs keep files of their own.
 SHARED = (
     "Library", "Library/Caches", "Library/Application Support", ".cache", ".config", ".local", ".local/share",
@@ -132,9 +132,8 @@ def _in_tree(key: str, trees: set[str]) -> bool:
 
 def _is_component(at: Sequence[str]) -> bool:
     """Whether Claude Code reads what is at ``at`` (its names below a plugin's folder or a settings file's) as a
-    component, or as the folder of one."""
-    names = [name.casefold() for name in at]
-    return not COMPONENTS.isdisjoint(names[-2:]) or not DEEP.isdisjoint(names)
+    component, as the folder of one or as a plugin's own folder: anything below a component's folder counts."""
+    return tuple(at) == (PLUGIN,) or not COMPONENTS.isdisjoint(name.casefold() for name in at)
 
 
 def _keys(paths: Iterable[Path | str]) -> list[str]:
@@ -227,7 +226,9 @@ class Scan:
         for config in configs:  # first: these are small, and every session reads them
             for name in CONFIG_PARTS:
                 self._add(os.path.join(config, name), own=False, at=(name,))
-        for folder in (*named[PLUGIN_DIRS_ENV], *named[SEED_DIRS_ENV]):
+        for folder in named[PLUGIN_DIRS_ENV]:
+            self._add(folder, at=(PLUGIN,))
+        for folder in named[SEED_DIRS_ENV]:
             self._add(folder)
         for config in configs:
             base = self.vault if self.vault is not None and config == os.path.join(self.vault, ".claude") else None
@@ -289,7 +290,7 @@ class Scan:
         if now:
             self.known.markets[store] = now
         for folder in self._installed(store):
-            self._add(folder, own=not self._in_store(folder, store))
+            self._add(folder, own=not self._in_store(folder, store), at=(PLUGIN,))
 
     def _in_store(self, path: str, store: str) -> bool:
         """Whether ``path`` is in the store, where runs can't write already. Its data folder isn't: they can there."""
@@ -342,7 +343,7 @@ class Scan:
             self._add(root)
             listed = [p for p in listed if not _under(_key(p), _key(root))][:MAX_LISTED]
         for folder in listed:
-            self._add(folder)
+            self._add(folder, at=(PLUGIN,))
         return listed
 
     def _listed(self, root: str, listing: str) -> tuple[list[str] | None, bool]:
@@ -404,7 +405,7 @@ class Scan:
 
     def _add(self, top: str, *, own: bool = True, at: tuple[str, ...] = ()) -> None:
         """Protects ``top`` and what its links lead to; without ``own`` (it is protected already, or needs nothing of
-        its own) only the latter. ``at``: the component folder it is, for one beside the settings."""
+        its own) only the latter. ``at``: the component folder it is, for one beside the settings, or ``(PLUGIN,)``."""
         if self._added.get(top) or (not own and (top in self._added or _gone(top))):
             return
         self._added[top] = own
@@ -575,6 +576,8 @@ class Scan:
         fit = _that_fit(out)
         if fit < len(out):
             self._note(f"there are too many plugin folders and links to protect them all: {len(out) - fit} left out")
+            kept = set(out[:fit])  # and only what fits is kept for next time, so the list stays one that can be read
+            self.known.links = {top: [p for p in places if p in kept] for top, places in self.known.links.items()}
         return out[:fit]
 
 

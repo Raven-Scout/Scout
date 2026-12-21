@@ -911,6 +911,9 @@ def test_the_folders_runs_keep_records_in_are_never_moved(world: World) -> None:
         ("home/code/market/one/skills", "vault/skills", "bar/SKILL.md"),
         ("home/code/market/one/commands/x", "vault/one-skill", "x.md"),
         ("home/code/market/one/Skills", "vault/skills", "bar/SKILL.md"),
+        ("home/code/market/one/hooks/lib/x", "vault/lib", "run.sh"),
+        ("home/code/market/one/output-styles/a/b", "vault/styles", "s.md"),
+        ("home/.claude/skills/foo/scripts", "vault/scripts-of-a-skill", "go.sh"),
     ],
 )
 def test_a_linked_component_in_the_vault_is_protected_whole(world: World, link: str, target: str, read: str) -> None:
@@ -923,6 +926,40 @@ def test_a_linked_component_in_the_vault_is_protected_whole(world: World, link: 
     assert world.denied(root / target / read)
     assert not world.denied(root / target.split("/")[0] / "notes.md")
     assert f"{root / target}, so runs can't write there" in world.notes()
+
+
+@pytest.mark.parametrize("how", ["listed", "plugin-dirs", "installed"])
+@pytest.mark.parametrize("target", ["home/.scout-worktrees/dev/plugin", "vault/plugins/one"])
+def test_a_plugin_folder_that_is_a_link_where_runs_write_is_protected_whole(
+    world: World, how: str, target: str
+) -> None:
+    plugin = world.home.parent / target
+    (plugin / "scripts").mkdir(parents=True)
+    link = {"listed": world.market / "one", "plugin-dirs": world.home / "dev-plugin"}.get(
+        how, world.store / "cache" / "m" / "p" / "1.0"
+    )
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(plugin)
+    if how == "listed":
+        world.local_market("./one")
+    elif how == "plugin-dirs":
+        world.env["CLAUDE_CODE_PLUGIN_DIRS"] = str(link)
+    else:
+        world.json(world.store / "installed_plugins.json", {"plugins": {"p@m": [{"installPath": str(link)}]}})
+    for rel in ("scripts/h.sh", "hooks/hooks.json", "x"):  # a hook can run anything in its plugin's folder
+        assert world.denied(plugin / rel), rel
+    assert not world.denied(plugin.parent / "other.md")
+    if how != "plugin-dirs":  # the doctor reads its own environment
+        assert f"{plugin}, so runs can't write there" in world.notes()
+
+
+def test_a_link_in_a_plugin_but_no_component_protects_only_what_names_one(world: World) -> None:
+    world.local_market("./one")
+    (world.market / "one" / "data").mkdir(parents=True)
+    (world.vault / "out").mkdir()
+    (world.market / "one" / "data" / "out").symlink_to(world.vault / "out")
+    assert not world.denied(world.vault / "out" / "a.md")
+    assert world.denied(world.vault / "out" / "hooks" / "hooks.json")
 
 
 @pytest.mark.parametrize("name", ["knowledge-base", "action-items", ".scout-logs", ""])
@@ -1005,6 +1042,15 @@ def test_folders_come_first_when_there_are_too_many_places(
     assert 7 < len(some) <= 60 and some == every[: len(some)]
     assert [p.tree for p in some] == [True] * 7 + [False] * (len(some) - 7)
     assert f"{67 - len(some)} left out" in world.notes()  # the doctor asks for the places itself
+
+
+def test_only_what_fits_is_kept_for_next_time(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    linked(world, 30, "file")
+    monkeypatch.setattr(plugin_folders, "MAX_PLACES", 10)
+    launch.remember_plugin_folders(world.vault, world.env)
+    kept = plugin_folders.load(hook_paths.plugin_folders_store_path(world.env), world.vault)
+    assert sum(len(places) for places in kept.links.values()) <= 10
+    assert {p.path for places in kept.links.values() for p in places} == {p.path for p in places(world)}
 
 
 def test_the_size_counts_the_folders_above_each_place_once() -> None:

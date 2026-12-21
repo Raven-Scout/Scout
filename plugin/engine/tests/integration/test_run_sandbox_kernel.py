@@ -1390,6 +1390,37 @@ def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> N
     assert world.sh(f"echo x > '{market}/other.md'").returncode != 0
 
 
+def test_a_plugin_folder_or_a_deep_component_linked_to_where_runs_write_is_protected_whole(world: World) -> None:
+    market, plugin = world.home / "code" / "market", world.home / ".scout-worktrees" / "dev" / "plugin"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (plugin / "scripts").mkdir(parents=True)
+    (plugin / "scripts" / "h.sh").write_text("#!/bin/sh\n")
+    (market / "one").symlink_to(plugin)
+    (market / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./one"}]})
+    )
+    entry = {"source": {"source": "directory", "path": str(market)}, "installLocation": str(market)}
+    (world.home / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps({"market": entry}))
+    scripts = world.vault / "scripts" / "of-a-skill"
+    scripts.mkdir()
+    (world.home / ".claude" / "skills" / "foo").mkdir(parents=True)
+    (world.home / ".claude" / "skills" / "foo" / "scripts").symlink_to(scripts)
+    hook_paths._ROOTS_CACHE.clear()
+    result = launch.prepare(world.vault, world.env)
+    assert result.status == "enforced", result.reason
+    world.profile = result.profile
+    for command in (
+        f"echo x >> '{plugin}/scripts/h.sh'",
+        f"echo x > '{plugin}/hooks.json'",
+        f"rm -f '{plugin}/scripts/h.sh'",
+        f"echo x > '{scripts}/go.sh'",
+    ):
+        assert world.sh(command).returncode != 0, command
+    assert (plugin / "scripts" / "h.sh").read_text() == "#!/bin/sh\n"
+    for command in (f"echo x > '{plugin.parent}/other.md'", "echo x > scripts/beside.sh", "echo x > notes/a.md"):
+        assert world.sh(command).returncode == 0, command
+
+
 CLONE = """
 import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
