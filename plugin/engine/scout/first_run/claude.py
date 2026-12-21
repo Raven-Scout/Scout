@@ -111,7 +111,7 @@ def _sanitize(text: str) -> str:
     return text
 
 
-_LINK_RE = re.compile(r"\b[a-z][a-z0-9+.-]{0,20}://\S*|\bwww\.\S*|\bmailto:\S*", re.IGNORECASE)
+_LINK_RE = re.compile(r"[a-z0-9+.-]{0,20}://\S*|www\.\S*|mailto:\S*", re.IGNORECASE)
 
 
 def _text(raw: str, n: int) -> str:

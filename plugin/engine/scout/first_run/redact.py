@@ -11,6 +11,7 @@ hostile text can't outlast the scan's deadline.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 
 from scout.redact import redact_secrets
@@ -19,15 +20,29 @@ from scout.sessions.cli_home import encode_dirname
 RAW_MAX = 2048
 _MASK = "[redacted]"
 # Stands for a masked secret while the patterns run, so scrub() can tell one from a masked hash or path. A private-use
-# character: strip_controls() removes it from the input, so mined text can't forge one.
+# character: strip_controls() removes those from the input, so mined text can't forge one.
 _SECRET = "\ue000"
 
-# Terminal escapes (ESC, OSC, CSI and every other C0/C1 control) and bidi overrides, which could rewrite the user's
-# terminal or disguise text in the vault, and invisible characters, which could split a name the patterns look for.
-# Tab and newline stay: clip() collapses them where they don't belong.
-_CONTROLS = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ue000\ud800-\udfff]"
+# Characters that show as nothing but aren't in a control or format category: joiners, fillers, variation selectors.
+_BLANK = frozenset(
+    [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10)]
+    + [*range(0xE0100, 0xE01F0)]
 )
+
+
+class _Unseen(dict[int, int | None]):
+    """A ``str.translate`` table, filled in as characters come up, that drops what a reader wouldn't see: control and
+    format characters (terminal escapes, bidi overrides, zero-width and tag characters), private-use characters, lone
+    surrogates and blanks. Tab and newline stay: clip() collapses them where they don't belong."""
+
+    def __missing__(self, code: int) -> int | None:
+        drop = code in _BLANK or (code not in (9, 10) and unicodedata.category(chr(code)) in ("Cc", "Cf", "Co", "Cs"))
+        self[code] = None if drop else code
+        return self[code]
+
+
+_UNSEEN = _Unseen()
+_TERMINAL_CODE = re.compile(r"\x1b\[[0-9;?]{0,40}[@-~]")  # a colour, say: whole, so no "[31m" is left behind
 
 # --- secrets known by their own shape ---------------------------------------------------------------------------------
 _PRIVATE_BLOCK = re.compile(
@@ -72,19 +87,50 @@ _NEXT_WORD = re.compile(r"""\s{1,20}(?:(is|was|are|will be)\s{1,20})?["'`]?(?=\S
 _BENIGN_VALUE = re.compile(r"""["']?(?:\d{1,7}|true|false|null|none|nil|undefined)\b(?![\w-])""", re.IGNORECASE)
 _BENIGN_WORD = re.compile(
     r"(?:a|an|the|not|never|no|in|on|at|to|for|too|set|being|now|still|also|only|always|wrong|required|incorrect|correct"
-    r"|missing|invalid|valid|expired|empty|reset|stored|hashed|sent|shown|visible|logged|optional|broken|gone)\b",
+    r"|missing|invalid|valid|expired|empty|reset|stored|hashed|sent|shown|visible|logged|optional|broken|gone"
+    r"|and|or|but|if|when|then|so|it|we|you|they|there|this|that|what|why|how|who|where|which|only|just|very"
+    r"|slow|fine|ok|okay|bad|weak|safe|unsafe|unused|needed|used|done|handled|working|failing|saved|changed|updated"
+    r"|removed|added|rotated|leaked|encrypted|plain|blank|null|none|nil|undefined|true|false|yes)",
     re.IGNORECASE,
 )
 _COMMAND = re.compile(  # a password with no name of its own: mysql -pX, sshpass -p X, redis-cli -a X, a netrc line
     r"\b(?:(?:mysql|mariadb)[\w-]{0,20}|sshpass|(?:docker|podman|helm)\b[^\n]{0,80}?\blogin|7z|unzip|zip)\b"
     r"[^\n]{0,200}?\s-p[ \t]?(?=[^\s-])"
     r"|\bredis-cli\b[^\n]{0,200}?\s-a[ \t]?(?=[^\s-])"
-    r"|\blogin\s{1,20}\S{1,80}\s{1,20}password\s{1,20}(?=\S)",
+    r"|\blogin\s{1,20}\S{1,80}\s{1,20}password\s{1,20}(?=\S)"
+    r"|\b(?:log|sign)(?:ged|ging)?[ -]?in\s{1,20}(?:as|with|using)\s{1,20}[\"'`]?[^\s:]{1,80}:(?=\S)"
+    r"|\bidentified\s{1,20}by\s{1,20}(?=\S)"
+    r"|\b(?:echo|printf)\s{1,20}(?=[^\n|]{1,200}\|[^\n]{0,200}(?:-stdin\b|\bsudo\s{1,20}-S\b))",
     re.IGNORECASE,
 )
 _CLI_USER = re.compile(  # curl -u alex:pw, where the user part stays; docker's -u 1000:1000 is no secret
     r"""(?:^|\s)(?:-u|--(?:proxy-)?user)[ \t=]{0,4}["']?(?!\d+:\d+(?:\s|$))[^\s:]{1,80}:(?=\S)"""
 )
+
+# --- a secret-looking name in a sentence, a table row or a call: the value may stand further along the line -----------
+_ENV_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_PLAIN_KEY = re.compile(
+    r"\b(?:primary|foreign|composite|unique|partition|sort|index|cache|hot)\s{1,5}\Z", re.IGNORECASE
+)
+_SCOPE = re.compile(r"(?m)^\s*[a-z]{2,12}\(\Z")  # fix(auth): …, a commit's scope
+_LINKING = re.compile(  # the word after the name, when the sentence is still about the secret: "password for X is …"
+    r"(?:for|on|of|in|at|to|from|with|as|is|are|was|were|be|will|would|should|must|can|could|has|have|now|and|value)",
+    re.IGNORECASE,
+)
+_CONNECTOR = re.compile(
+    r"(?:!={1,2}|:=|=>|->|={1,3}|:(?![:/])|→|\|{1,2}|\s--?(?:body|value|b)\b|\b(?:is|are|was|were|be)\b)[\s\"'`“”‘’*(\[]{0,20}(?=\S)"
+)
+_DASH = re.compile(r"[\"'`“”*]{0,4}\s{1,20}[-–—]\s{1,20}(?=\S)")
+_CHANGED_TO = re.compile(r"\bto\b[\s\"'`“”‘’*:]{1,20}(?=\S)", re.IGNORECASE)
+_CHANGING = re.compile(r"\b(?:chang|set|updat|reset|rotat|switch|renam)", re.IGNORECASE)
+_QUOTED = re.compile(r"""(?<![\w"'`“‘])["'`“‘]([^\s"'`”’]{4,200})["'`”’]""")
+_TOKEN = re.compile(r"[^\s\"'`“”‘’,;()\[\]{}<>|]{1,300}")
+_HARMLESS = re.compile(  # mixes letters and digits, or holds a symbol, but is no value
+    r"[A-Z]{2,10}-\d+|[vV]?\d[\d.,:/-]*[a-zA-Z%]{0,3}|\d{4}-\d\d-\d\d\S*|[#@]\S*|https?:.*"
+    r"|(?:[\w.@~+-]*/)+[\w.@~+-]*|[\w-]+(?:\.[\w-]+)*\.[a-z]{1,5}(?::\d+)*|[^\s@]+@[^\s@]+\.[a-z]+"
+)
+_NUMBERED = re.compile(r"[A-Za-z]?[a-z]+-?\d{1,3}")  # step12, python3: a value only where one is expected
+_SYMBOL_INSIDE = re.compile(r"[A-Za-z0-9][!@#$%^&*~+?\\][A-Za-z0-9]")
 
 # --- masked where they stand ------------------------------------------------------------------------------------------
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,20}://)(\S*)")
@@ -135,12 +181,12 @@ def _looks_random(token: str) -> bool:
 
 
 def strip_controls(text: str) -> str:
-    """``text`` without terminal control bytes (all but tab and newline), bidi controls, invisible characters and lone
-    surrogates (an emoji cut in half by an escape: it can't be written out as UTF-8)."""
-    return _CONTROLS.sub("", text)
+    """``text`` without control and invisible characters (all but tab and newline) and lone surrogates (an emoji cut in
+    half by an escape: it can't be written out as UTF-8)."""
+    return _TERMINAL_CODE.sub("", text).translate(_UNSEEN)
 
 
-def _head(text: str) -> str:
+def head(text: str) -> str:
     """At most :data:`RAW_MAX` characters of ``text``, cut on whitespace so no half of a value is left behind."""
     if len(text) <= RAW_MAX:
         return text
@@ -153,12 +199,120 @@ def _is_secret_name(word: str) -> bool:
     return any(_SECRET_WORD.search(s) and not _ORDINARY.fullmatch(s) for s in segments)
 
 
+def _is_strong(name: str) -> bool:
+    """Whether ``name`` means a secret by itself: a password word, or a setting such as ``API_TOKEN``."""
+    segments = [t.lower() for t in _SEGMENT.findall(name)]
+    return any(_PASS_WORD.search(t) and not _ORDINARY.fullmatch(t) for t in segments) or bool(_ENV_NAME.fullmatch(name))
+
+
+def _names(text: str) -> list[re.Match[str]]:
+    """The secret-looking names in ``text``, without a database's ``primary key`` and the like."""
+    return [
+        w
+        for w in _WORD.finditer(text)
+        if _is_secret_name(w.group(0))
+        and not (w.group(0).lower() in ("key", "keys") and _PLAIN_KEY.search(text, max(0, w.start() - 20), w.start()))
+    ]
+
+
+def _is_prose(name: re.Match[str], text: str, at: int) -> bool:
+    """Whether a colon after ``name`` opens a sentence: a commit's ``fix(auth): …``, or ``auth: handle expired …``."""
+    if _SCOPE.search(text, max(0, name.start() - 20), name.start()):
+        return True
+    return name.group(0).lower() == "auth" and bool(re.match(r"[a-z]{2,20} [a-z]{2,}", text[at : at + 60]))
+
+
+def _looks_like_value(token: str, *, strong: bool, near: bool = False) -> bool:
+    """Whether ``token`` reads as a password or key and not as a word, a version, a path or an address.
+
+    ``near``: it stands right after ``is`` or a sign, so less is asked of it.
+    """
+    token = token.strip(".:!?*_=")
+    if len(token) < 6 or _HARMLESS.fullmatch(token) or (not near and _NUMBERED.fullmatch(token)):
+        return False
+    digits = sum(c.isdigit() for c in token)
+    if digits and any(c.isalpha() for c in token):
+        return strong or near or (len(token) >= 8 and digits >= 2 and not _is_slug(token))
+    return _SYMBOL_INSIDE.search(token) is not None
+
+
+def _value_after(name: re.Match[str], line: str, *, strong: bool) -> int | None:
+    """Where the value ``name`` leads up to starts, when something on the way points at it (``is``, ``=``, ``→``…)."""
+    rest = line[name.end() : name.end() + 200]
+    following = re.match(r"[\s\"'`“”*]{0,20}([A-Za-z]+)", rest)
+    # In "password reset flow: …" the name only describes the next noun, so a plain word after the sign is no value.
+    compound = following is not None and not _LINKING.fullmatch(following.group(1))
+    prose = _SCOPE.search(line, max(0, name.start() - 20), name.start()) is not None
+    signs = list(_CONNECTOR.finditer(rest))
+    if dash := _DASH.match(rest):
+        signs.append(dash)
+    if _CHANGING.search(line, 0, name.end() + 200):
+        signs += _CHANGED_TO.finditer(rest)
+    for sign in sorted(signs, key=lambda m: m.end()):
+        token = _TOKEN.match(rest, sign.end())
+        if token is None:
+            continue
+        word = token.group(0).rstrip(".:!?")
+        if strong and not compound and not prose and word and not _BENIGN_WORD.fullmatch(word):
+            return name.end() + sign.end()
+        if _looks_like_value(word, strong=strong, near=True):
+            return name.end() + sign.end()
+    return None
+
+
+def _lines(text: str) -> list[tuple[int, str]]:
+    """(offset, line) for each line, run on into the next one with text when it ends right after a name."""
+    lines = [(m.start(), m.group(0)) for m in re.finditer(r"[^\n]+", text) if m.group(0).strip()]
+    out = []
+    for n, (at, line) in enumerate(lines):
+        last = re.search(r"([A-Za-z][A-Za-z0-9_-]{0,79})[\W_]{0,10}\Z", line)
+        if last and n + 1 < len(lines) and _is_secret_name(last.group(1)):
+            start, after = lines[n + 1]
+            if not re.match(r"\s*(?:[-*+#>]|\d+[.)])\s", after):  # the next point of a list
+                line = text[at : start + len(after)]
+        out.append((at, line))
+    return out
+
+
+def _sentence_value(text: str) -> int | None:
+    """Where the first value on a line that also has a secret-looking name starts, or None."""
+    for at, line in _lines(text):
+        names = _names(line)
+        if not names:
+            continue
+        strong = any(_is_strong(n.group(0)) for n in names)
+        spans = {n.span() for n in names}
+        starts = []
+        for t in _TOKEN.finditer(line):
+            sign = re.search(r"[:=]", t.group(0))  # name=value: from the value on
+            value = t.start() + (sign.end() if sign and not _HARMLESS.fullmatch(t.group(0)) else 0)
+            if t.span() not in spans and _looks_like_value(line[value : t.end()], strong=strong):
+                starts.append(value)
+                break
+        if strong:
+            starts += [
+                q.start(1)
+                for q in _QUOTED.finditer(line, names[0].end())
+                if q.span(1) not in spans and not _HARMLESS.fullmatch(q.group(1))
+            ]
+        for name in names:
+            found = _value_after(name, line, strong=_is_strong(name.group(0)))
+            if found is not None:
+                starts.append(found)
+                break
+        if starts:
+            return at + min(starts)
+    return None
+
+
 def _word_value(name: str, text: str, m: re.Match[str]) -> bool:
     """Whether the word after ``name``, with no operator between them, reads as its value (``password is x``)."""
     word = re.split(r"[\s\"'`,;)]", text[m.end() : m.end() + 200], maxsplit=1)[0].rstrip(".:!?")
     mixed = any(c.isdigit() for c in word) and any(c.isalpha() for c in word)
     if _PASS_WORD.search(name.lower()):
-        return bool(word) and ((m.group(1) is not None and not _BENIGN_WORD.match(word)) or (mixed and len(word) >= 6))
+        return bool(word) and (
+            (m.group(1) is not None and not _BENIGN_WORD.fullmatch(word)) or (mixed and len(word) >= 6)
+        )
     if not re.fullmatch(r"[A-Za-z0-9+/=_.~-]+", word) or _is_slug(word):
         return False
     return (mixed and len(word) >= 8 and sum(c.isdigit() for c in word) >= 2) or (len(word) >= 24 and "/" not in word)
@@ -167,11 +321,14 @@ def _word_value(name: str, text: str, m: re.Match[str]) -> bool:
 def _named_value(text: str) -> int | None:
     """Where the value of the first secret-looking name starts, or None."""
     starts = [m.end() for m in (_COMMAND.search(text), _CLI_USER.search(text)) if m]
-    for w in _WORD.finditer(text):
+    sentence = _sentence_value(text)
+    if sentence is not None:
+        starts.append(sentence)
+    for w in _names(text):
         name, before = w.group(0), text[max(0, w.start() - 1) : w.start()]
-        if not _is_secret_name(name):
-            continue
         m = _ASSIGNED.match(text, w.end())
+        if m is not None and _is_prose(w, text, m.end()):
+            continue
         if m is None and before in ("<", ":"):
             m = _XML_VALUE.match(text, w.end())
         if m is None and before == "-":
@@ -228,9 +385,14 @@ def _mask_user(text: str, home: Path) -> str:
     return re.sub(rf"(?i)(?<![A-Za-z0-9]){re.escape(user)}(?![A-Za-z0-9])", "<user>", text)
 
 
+def _mask_opaque(text: str) -> str:
+    text = _OPAQUE.sub(lambda m: _MASK if _looks_opaque(m.group(0)) else m.group(0), text)
+    return _OPAQUE_SHORT.sub(lambda m: _MASK if _looks_random(m.group(0)) else m.group(0), text)
+
+
 def _masked(text: str, home: Path) -> str:
     """``text`` cut and masked, with :data:`_SECRET` where a secret was."""
-    text = _head(strip_controls(text))
+    text = head(strip_controls(text))
     text = _PRIVATE_BLOCK.sub(_SECRET, text)
     text = _KNOWN.sub(_SECRET, text)
     start = _named_value(text)
@@ -250,8 +412,12 @@ def _masked(text: str, home: Path) -> str:
     text = _mask_user(text, home)
     text = _SSN.sub("[number]", _CARD.sub(_mask_card, text))
     text = _PHONE.sub("[number]", text)
-    text = _OPAQUE.sub(lambda m: _MASK if _looks_opaque(m.group(0)) else m.group(0), text)
-    return _OPAQUE_SHORT.sub(lambda m: _MASK if _looks_random(m.group(0)) else m.group(0), text)
+    # An address goes part by part, so a long path isn't taken for one opaque token.
+    pieces = re.split(r"([A-Za-z][A-Za-z0-9+.-]{0,20}://\S*)", text)
+    return "".join(
+        "/".join(map(_mask_opaque, piece.split("/"))) if n % 2 else _mask_opaque(piece)
+        for n, piece in enumerate(pieces)
+    )
 
 
 def redact(text: str, *, home: Path) -> str:

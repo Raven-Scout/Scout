@@ -162,25 +162,29 @@
   <p><b>Trying Scout before you connect anything.</b> <code>scoutctl try</code> needs no connectors. It reads files
   already on your machine, writes a starter <code>~/Scout</code> folder and, unless you pass
   <code>--local-only</code>, sends short snippets to Claude for a first briefing. The installer runs it on a first
-  interactive install, shows you what it found on this machine, and asks before sending anything to Claude.</p>
+  interactive install, shows you what it found on this machine, and asks before sending anything to Claude. If you
+  run <code>scoutctl try</code> yourself, it tells you it is about to send and does not ask.</p>
   <ul>
-    <li><b>What it reads.</b> Your Claude Code sessions from the last 14 days, including the start of what you
-    typed. Git repositories those sessions ran in, or in the folders <code>code</code>, <code>src</code>,
-    <code>projects</code>, <code>dev</code>, <code>Developer</code>, <code>GitHub</code>, <code>repos</code> and
-    <code>work</code> in your home folder: branch names, commit subjects, TODO lines you added, and files such as
-    <code>TODO.md</code>. Markdown notes in your <code>notes</code> and <code>Documents/Notes</code> folders and
-    in every Obsidian vault registered on this computer, wherever it is. Claude's own memory files
+    <li><b>What it reads.</b> Your Claude Code sessions from the last 14 days: the start of what you typed, and
+    the end of each session, to see whether it stopped on a question. Git repositories those sessions ran in, or
+    in the folders <code>code</code>, <code>src</code>, <code>projects</code>, <code>dev</code>,
+    <code>Developer</code>, <code>GitHub</code>, <code>repos</code> and <code>work</code> in your home folder:
+    branch names, commit subjects, TODO lines you added, and files such as <code>TODO.md</code>. Markdown notes in
+    your <code>notes</code> and <code>Documents/Notes</code> folders and in the Obsidian vaults registered on this
+    Mac, wherever they are, except hidden folders and Scout's own. Claude's own memory files
     (<code>~/.claude/CLAUDE.md</code> and each project's <code>memory</code> folder). Notes in a folder named
-    Private, or marked <code>private: true</code>, are left out.</li>
+    Private, or marked <code>private: true</code> at the top of the note, are left out. This applies to notes
+    only: Claude Code sessions and code in such a folder are still read.</li>
     <li><b>What it sends.</b> Up to 80 snippets of up to 200 characters each, with the name of the project each
     came from, what kind of item it is and its age. They go to Claude through your own Claude Code login, as
     scheduled runs do, so the same Anthropic terms apply and nothing reaches us.</li>
-    <li><b>What it removes first.</b> Your home folder path and account name, and what it recognises as passwords,
-    keys, tokens, email addresses and phone, card and social security numbers. It recognises these by their
-    pattern, so it can miss some. It does not remove other people's names, client names or anything else you
-    wrote.</li>
-    <li><b>What it keeps.</b> The snippets it used are saved in <code>~/Scout</code> on this machine. If you go on
-    to set Scout up, they become part of that folder's local git history.</li>
+    <li><b>What it removes first.</b> Your home folder path, your account name (unless it is under three letters
+    or a common word such as <code>admin</code> or <code>dev</code>), and what it recognises as passwords, keys,
+    tokens, email addresses and phone, card and social security numbers. It recognises these by their pattern, so
+    it can miss some. It does not remove other people's names, client names or anything else you wrote.</li>
+    <li><b>What it keeps.</b> What it found is saved in <code>~/Scout</code> on this machine: the briefing, and up
+    to 10 redacted snippets for each project with the file or branch each came from, including snippets it did not
+    send. If you go on to set Scout up, they become part of that folder's local git history.</li>
     <li><b>How to limit it.</b> <code>--dry-run</code> prints the exact text Scout would send, without sending it
     or writing anything. (Claude Code adds its own instructions to what it sends.) With <code>--local-only</code>,
     Scout sends nothing. To install without running it: <code>curl -fsSL

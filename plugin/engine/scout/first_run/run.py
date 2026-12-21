@@ -251,7 +251,8 @@ def _said_yes(sent: list[dict[str, str]], out: TextIO) -> bool:
     if not sys.stdin.isatty():
         print("\nThere's no terminal to ask on, so nothing goes to Claude.", file=out)
         return False
-    print(f"\nClaude can turn these {_count(len(sent), 'snippet')} into a first briefing. All it would get:", file=out)
+    snippets = _count(len(sent), "snippet")
+    print(f"\nClaude can turn these {snippets} into a first briefing. All it would get from this Mac:", file=out)
     for p in sent:
         print(f"  {p['id']:<4} {p['project']} · {p['kind']} · {p['age']} · {p['text']}", file=out)
     out.flush()

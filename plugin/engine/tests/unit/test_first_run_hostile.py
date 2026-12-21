@@ -15,6 +15,7 @@ from scout.first_run import claude
 from scout.first_run.model import Item, MineContext
 from scout.first_run.redact import RAW_MAX, redact, redact_path, scrub
 from scout.first_run.sources import git as git_source
+from scout.first_run.sources import notes as notes_source
 from scout.first_run.sources.git import discover_repos, mine_git
 from scout.first_run.sources.notes import _lines_to_items, mine_notes, note_roots
 from scout.first_run.sources.sessions import mine_sessions
@@ -93,6 +94,37 @@ NAMED = [
     "use key Ab12Cd34Ef56Gh78Ij90Kl12",
     "key " + "abcdefgh" * 5,
 ]
+IN_A_SENTENCE = [
+    f"the password is: {S}",
+    f"the password for the test user is {S}",
+    f"password for the staging db: {S}",
+    f"password (staging): {S}",
+    f"change the admin password to {S}",
+    f"set password to {S}",
+    f"password should be {S}",
+    f"password - {S}",
+    f"password → {S}",
+    f"| password | {S} |",
+    f"log in as admin:{S} on staging",
+    f"new token is {S}",
+    f"api key for acme: {S}",
+    f"{S} is the password for staging",
+    f'os.getenv("DB_PASSWORD", "{S}")',
+    f'process.env.DB_PASSWORD || "{S}"',
+    f'setPassword("{S}")',
+    f'{{"name": "DB_PASSWORD", "value": "{S}"}}',
+    f"- name: DB_PASSWORD\n  value: {S}",
+    f"gh secret set API_TOKEN --body {S}",
+    f"echo {S} | docker login --password-stdin",
+    f"CREATE USER priya IDENTIFIED BY '{S}'",
+    "the password is correct-onlyletters-word",
+    "password should be onlyletters",
+    "change the admin password to onlyletters",
+    "password for the staging db: onlyletters",
+    "| password | onlyletters |",
+    "echo onlyletters | docker login --password-stdin",
+    "password is required, admin password: onlyletters",
+]
 SHAPED = [
     "MTk4" + "Ab1c" * 5 + ".Cl2FMQ." + "Zn3" * 9,
     "SG." + "ng7" * 7 + "A." + "Tw2" * 14 + "B",
@@ -105,7 +137,7 @@ SHAPED = [
 ]
 
 
-@pytest.mark.parametrize("text", NAMED + SHAPED)
+@pytest.mark.parametrize("text", NAMED + IN_A_SENTENCE + SHAPED)
 def test_text_with_a_secret_is_dropped_whole(text: str) -> None:
     assert scrub(text, home=HOME) is None
     out = redact(text, home=HOME)
@@ -164,10 +196,30 @@ def test_personal_details_and_addresses_are_masked_in_place(text: str, secret: s
         "rename createOAuth2ClientFromConfig",
         "retry at 1791624082 or 2026-12-18",
         "it is ~5 minutes",
+        "fix the password reset flow",
+        "the password reset flow: handle expired links",
+        "Add a password reset flow to the settings page",
+        "add a password field to the login page",
+        "password reset email is not sent",
+        "make password hashing use argon2",
+        "store the token in the keychain",
+        "fix credential refresh in ABC-123 before v0.18.27",
+        "auth: handle expired sessions",
+        "fix(password-reset): handle expired links",
+        "rename primary key = id to uuid",
+        "see https://github.com/example-org/Widget-App/pull/1152/files for the plan",
+        "- reset the password\n- ask Sam",
     ],
 )
 def test_ordinary_work_text_is_kept(text: str) -> None:
-    assert scrub(text, home=HOME) == text
+    assert scrub(text, home=HOME) == " ".join(text.split())
+
+
+def test_what_a_reader_cannot_see_is_dropped() -> None:
+    unseen = [0x34F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x180F, 0x200B, 0x202E, 0x3164, 0xE000, 0xFE0F, 0xFFA0]
+    unseen += [0x1B, 0x9B, 0xD83D, 0xE0001, 0xE0041, 0xE0100, 0xE01EF, 0xF0000]
+    assert scrub("plan" + "".join(map(chr, unseen)) + " it\u0301 \U0001f680", home=HOME) == "plan it\u0301 \U0001f680"
+    assert scrub("\x1b[1;31mred\x1b[0m alert", home=HOME) == "red alert"
 
 
 def test_a_generic_home_name_is_not_masked() -> None:
@@ -253,6 +305,68 @@ def test_a_repos_signature_program_is_not_run(program: Callable[[str], tuple[str
     assert not mark.exists()
 
 
+def test_a_submodules_own_settings_run_nothing(program: Callable[[str], tuple[str, Path]]) -> None:
+    script, mark = program("exit 0")
+    repo = own_repo(Path.home() / "code" / "app")
+    sub = own_repo(repo / "sub")
+    for n in range(2):
+        _commit(sub, "x.txt", f"{n}\n")
+        _commit(repo, "a.py", "# TODO: one thing\n" * (n + 1))
+        git(repo, "add", "sub")
+        git(repo, "commit", "-q", "-m", "move sub")
+    git(repo, "config", "diff.submodule", "diff")
+    git(sub, "config", "diff.external", script)
+    git(repo, "log", "-p")
+    assert mark.exists()  # git itself would run it
+    mark.unlink()
+    assert "one thing" in _mine_git()
+    assert not mark.exists()
+
+
+def test_a_branch_named_like_an_option_is_not_one(tmp_path: Path) -> None:
+    repo = own_repo(Path.home() / "code" / "app")
+    _commit(repo, "a.py", "x\n")
+    name = f"refs/heads/--output={tmp_path / 'file'}"
+    git(repo, "update-ref", name, "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", name)
+    git(repo, "checkout", "-q", "-b", "feat")
+    _commit(repo, "b.py", "y\n")
+    victim = tmp_path / "file..feat"
+    victim.write_text("keep me\n")
+    assert [i.split(":")[0] for i in _mine_git()] == ["feat"]
+    assert victim.read_text() == "keep me\n"
+
+
+def test_personal_git_settings_and_odd_names_hide_nothing() -> None:
+    repo = own_repo(Path.home() / "code" / "app")
+    _commit(repo, "HEAD", "a file named like a revision\n")
+    git(repo, "checkout", "-q", "-b", "fix/password-reset")
+    _commit(repo, "a.py", "# TODO: one thing\n")
+    git(repo, "config", "diff.noprefix", "true")
+    assert sorted(_mine_git()) == ['fix/password-reset: 1 commit ahead of main, last "add a.py"', "one thing"]
+
+
+def test_a_long_line_is_not_cut_inside_a_word() -> None:
+    """Half of a value would no longer look like one."""
+    repo = own_repo(Path.home() / "code" / "app")
+    line = "word " * 407 + "0a1b2c3d" * 40
+    _commit(repo, "a.py", f"# TODO: {line}\n")
+    _commit(repo, "TODO.md", f"- [ ] {line}\n")
+    texts: list[str] = []
+
+    def spy(text: str, **kw: object) -> str:
+        texts.append(text)
+        return "x"
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(git_source, "scrub", spy)
+        m.setattr(notes_source, "scrub", spy)
+        _mine_git()
+        mine_notes(_ctx(), [repo])
+    long = [t for t in texts if t.startswith("word")]
+    assert len(long) == 2 and not any("0a1b" in t for t in long)
+
+
 @pytest.mark.parametrize("keep", [None, "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"])
 def test_a_partial_clone_is_not_fetched_into(
     program: Callable[[str], tuple[str, Path]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, keep: str | None
@@ -319,6 +433,25 @@ def test_private_notes_are_left_out() -> None:
     _note(notes / "Private" / "d.md", "- [ ] in the folder\n")
     _note(notes / "e.md", "private: true\n- [ ] not frontmatter\n")
     assert sorted(i.text for i in mine_notes(_ctx(), []).items) == ["kept", "not frontmatter"]
+
+
+def test_links_into_a_private_or_skipped_folder_are_not_followed(tmp_path: Path) -> None:
+    notes = Path.home() / "notes"
+    _note(notes / "a.md", "- [ ] kept\n")
+    _note(notes / "sub" / "b.md", "- [ ] kept too\n")
+    (notes / "zz-b.md").symlink_to(notes / "sub" / "b.md")
+    for folder in ("Private", ".trash", "archive"):
+        _note(notes / folder / "x.md", f"- [ ] from {folder}\n")
+        (notes / f"link-{folder.strip('.')}.md").symlink_to(notes / folder / "x.md")
+    (notes / "loop.md").symlink_to(notes / "loop.md")
+    vault = Path.home() / "Private" / "v"
+    _note(vault / "a.md", "- [ ] hidden\n")
+    (Path.home() / "work-notes").symlink_to(vault)
+    _obsidian(Path.home() / "work-notes")
+    memory = claude_home() / "projects" / "-x" / "memory"
+    memory.mkdir(parents=True)
+    (memory / "m.md").symlink_to(vault / "a.md")
+    assert sorted(i.text for i in mine_notes(_ctx(), []).items) == ["kept", "kept too"]
 
 
 def test_a_vault_in_a_private_folder_is_not_a_root(tmp_path: Path) -> None:
@@ -393,6 +526,12 @@ def test_addresses_are_removed_from_claudes_words() -> None:
     (entry,) = _ask(json.dumps(reply), seen=seen).focus
     assert (entry.title, entry.body) == ("Ship it at or or now", "See")
     assert seen["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+
+
+def test_an_address_glued_to_other_text_is_taken_out() -> None:
+    said = {"title": "Plan _https://e.example/x now", "body": "xwww.e.example/y _mailto:a@e.example ok", "ids": ["g1"]}
+    text = str(_ask(json.dumps({"focus": [said], "todo": [], "watching": [], "summaries": {}})))
+    assert "Plan" in text and "e.example" not in text
 
 
 def test_a_deeply_nested_reply_falls_back() -> None:

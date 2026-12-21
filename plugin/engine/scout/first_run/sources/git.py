@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
-from scout.first_run.redact import RAW_MAX, clip, redact, redact_path, scrub
+from scout.first_run.redact import clip, head, redact, redact_path, scrub
 from scout.first_run.sources.sessions import HOME_PROJECT, _excluded, same_folder
 
 CODE_DIRS = ("code", "src", "projects", "dev", "Developer", "GitHub", "repos", "work")
@@ -132,7 +132,7 @@ def _last_commit(repo: Path, ctx: MineContext, *, mine_only: bool) -> float | No
     email = _email(repo, ctx) if mine_only else ""
     if email:
         args += _author(email)
-    return _stamp(_git(repo, *args, deadline=ctx.deadline))
+    return _stamp(_git(repo, *args, "--", deadline=ctx.deadline))
 
 
 def has_own_commit(repo: Path, ctx: MineContext) -> bool:
@@ -140,7 +140,7 @@ def has_own_commit(repo: Path, ctx: MineContext) -> bool:
     email = _email(repo, ctx)
     since = f"--since={(ctx.now - timedelta(days=OWN_DAYS)).astimezone(UTC):%Y-%m-%d}"
     args = ["log", "-1", "--format=%ct", since, *_author(email), "--branches", "HEAD"]
-    return bool(email) and _stamp(_git(repo, *args, deadline=ctx.deadline)) is not None
+    return bool(email) and _stamp(_git(repo, *args, "--", deadline=ctx.deadline)) is not None
 
 
 def _common_dir(repo: Path, deadline: float | None) -> Path | None:
@@ -198,7 +198,7 @@ def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
         last = _last_commit(repo, ctx, mine_only=n >= from_sessions)
         if last is None:
             continue
-        head = _stamp(_git(repo, "log", "-1", "--format=%ct", "HEAD", deadline=ctx.deadline)) or 0.0
+        head = _stamp(_git(repo, "log", "-1", "--format=%ct", "HEAD", "--", deadline=ctx.deadline)) or 0.0
         common = _common_dir(repo, ctx.deadline)
         key = common.resolve() if common is not None else repo
         kept_last, kept_head, kept = best.get(key, (last, head, repo))
@@ -259,6 +259,9 @@ def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, in
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
+        "--submodule=short",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         f"--format={_COMMIT_MARK}%ct",
         deadline=ctx.deadline,
     )
@@ -272,7 +275,7 @@ def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, in
                 new_left -= 1
                 m = _TODO.search(raw[1:]) if path else None
                 if m:
-                    text = _todo_text(m.group(2)[:RAW_MAX]) or raw[1:].strip()
+                    text = _todo_text(head(m.group(2))) or raw[1:].strip()
                     found.append((path, line, text, when))
                 line += 1
             elif raw.startswith("-"):
@@ -355,14 +358,19 @@ def _branch_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
         stamp, _, subject = rest.partition("\t")
         if not stamp.isdigit() or float(stamp) < horizon:
             continue
-        count = (_git(repo, "rev-list", "--count", f"{default}..{branch}", deadline=ctx.deadline) or "").strip()
+        count = (
+            _git(repo, "rev-list", "--count", "--end-of-options", f"{default}..{branch}", "--", deadline=ctx.deadline)
+            or ""
+        ).strip()
         if not count.isdigit() or int(count) == 0:
             continue
         n = int(count)
-        text = f'{branch}: {n} commit{"s" if n != 1 else ""} ahead of {default}, last "{subject}"'
-        kept = scrub(text, home=ctx.home)
-        if kept is None:
+        # Each by itself: in "fix/password-reset: 3 commits" the number is no password.
+        name_kept, last = scrub(branch, home=ctx.home, limit=80), scrub(subject, home=ctx.home)
+        if name_kept is None or last is None:
             continue
+        into = redact(default, home=ctx.home)
+        kept = clip(f'{name_kept}: {n} commit{"s" if n != 1 else ""} ahead of {into}, last "{last}"')
         items.append(
             Item(
                 project=name,

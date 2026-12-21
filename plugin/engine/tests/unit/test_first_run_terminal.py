@@ -108,7 +108,7 @@ def test_yes_sends_exactly_the_snippets_shown(tmp_path: Path, answer: bytes) -> 
     code, out = _curl_pipe_bash(env, answer=answer)
     assert code == 0, out
     sent = json.loads(re.search(r"<<<ITEMS\n(.*)\nITEMS>>>", got.read_text(), re.DOTALL).group(1))  # type: ignore[union-attr]
-    shown = out.split("All it would get:\n")[1].split(f"\n\n{QUESTION}")[0].splitlines()
+    shown = out.split("All it would get from this Mac:\n")[1].split(f"\n\n{QUESTION}")[0].splitlines()
     assert len(sent) == 3
     assert [" ".join(line.split()) for line in shown] == [
         f"{p['id']} {p['project']} · {p['kind']} · {p['age']} · {p['text']}" for p in sent

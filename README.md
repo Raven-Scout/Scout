@@ -53,12 +53,12 @@ instructions, with every such change listed in the app for you to check or undo.
 
 ## Try it in two minutes
 
-You can see what Scout finds before you install it or connect a single tool. One command reads three things already on your
-Mac: your recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and
-unmerged branches) and your Markdown notes, including Obsidian vaults. It prints a ranked list, then asks Claude for a short
-briefing and writes a starter `~/Scout` folder. It needs [`uv`](https://docs.astral.sh/uv/) and no connectors. The
-briefing uses a signed-in Claude Code; without one, `try` builds the briefing from the local ranking instead and still
-writes the folder.
+You can see what Scout finds before you install it or connect a single tool. One command reads three things already on
+your Mac: your recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and
+unmerged branches) and your Markdown notes, including Obsidian vaults, Claude's memory files and files such as
+`TODO.md`. It prints a ranked list, then asks Claude for a short briefing and writes a starter `~/Scout` folder. It
+needs [`uv`](https://docs.astral.sh/uv/) and no connectors. The briefing uses a signed-in Claude Code; without one,
+`try` builds the briefing from the local ranking instead and still writes the folder.
 
 ```bash
 uvx --from 'git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/engine' scoutctl try

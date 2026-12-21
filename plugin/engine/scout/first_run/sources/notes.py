@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout.first_run.model import Item, Kind, MineContext, SourceReport
-from scout.first_run.redact import RAW_MAX, clip, redact, redact_path, scrub
+from scout.first_run.redact import RAW_MAX, clip, head, redact, redact_path, scrub
 from scout.first_run.sources.git import _shown, has_own_commit, repo_name, shown_unreadable
 from scout.first_run.sources.sessions import _excluded, same_folder
 
@@ -104,7 +104,19 @@ def _clean(name: str, ctx: MineContext) -> str:
 
 
 def _in_private(path: Path, ctx: MineContext) -> bool:
-    """True for a path in (or itself) a folder named Private, below the home folder or anywhere else."""
+    """True for a path in (or itself) a folder named Private, as it is spelled or once its links are followed."""
+    return _named_private(path, ctx) or _named_private(_real(path), ctx)
+
+
+def _real(path: Path) -> Path:
+    """``path`` with its links followed, or as it is when they can't be (a loop)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
+def _named_private(path: Path, ctx: MineContext) -> bool:
     for home in (ctx.home, ctx.home.resolve()):
         if path.is_relative_to(home):
             return any(part.lower() == "private" for part in path.relative_to(home).parts)
@@ -201,15 +213,17 @@ def _markdown_files(root: Path, ctx: MineContext) -> Iterator[Path]:
         dirnames[:] = sorted(d for d in dirnames if not _pruned(here / d, ctx))
         for name in sorted(filenames):
             note = here / name
-            if name.lower().endswith(".md") and (not note.is_symlink() or _leads_inside(note, top)):
+            if name.lower().endswith(".md") and (not note.is_symlink() or _link_ok(note, top, ctx)):
                 yield note
 
 
-def _leads_inside(link: Path, top: Path) -> bool:
-    try:
-        return link.resolve().is_relative_to(top)
-    except (OSError, RuntimeError):  # RuntimeError: a link loop
+def _link_ok(link: Path, top: Path, ctx: MineContext) -> bool:
+    """Whether ``link`` leads to a note that walking ``top`` would have reached too."""
+    real = _real(link)
+    if not real.is_relative_to(top):
         return False
+    folders = [p for p in real.parents if p != top and p.is_relative_to(top)]
+    return not real.name.startswith(".") and not any(_pruned(f, ctx) for f in folders)
 
 
 def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
@@ -220,7 +234,7 @@ def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
     level = 0
     bullets = 0
     for number, whole in enumerate(text.splitlines(), 1):
-        line = whole[:RAW_MAX]
+        line = head(whole)
         if _FENCE.match(line):
             in_fence = not in_fence
             continue
