@@ -492,3 +492,60 @@ def test_real_claude_commits_and_sends_through_the_brokers(tmp_path: Path, broke
     assert "REFUSED-token" in texts[4] and "123:abc" not in texts[4]
     assert json.loads((w.vault / ".scout-logs" / broker.STATUS_FILE).read_text())["status"] == "on"
     assert any((w.home / ".claude" / "projects").rglob("*.jsonl"))  # claude wrote its transcript
+
+
+# -- the system log ------------------------------------------------------------------------------------------------
+
+_LOOK_UP = """
+import ctypes, sys
+lib = ctypes.CDLL(None)
+port = ctypes.c_uint.in_dll(lib, "bootstrap_port")
+for name in sys.argv[1:]:
+    found = ctypes.c_uint(0)
+    print(name, lib.bootstrap_look_up(port, name.encode(), ctypes.byref(found)) == 0)
+"""
+
+
+def _reachable(profile: str, *names: str) -> dict[str, bool]:
+    argv = ["/usr/bin/sandbox-exec", "-p", profile, sys.executable, "-c", _LOOK_UP, *names]
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    return {name: found == "True" for name, found in (line.split() for line in out.splitlines())}
+
+
+@pytest.mark.parametrize("which", ["1c", "tightened", "kb"])
+def test_a_run_cant_read_the_system_log_and_can_still_write_to_it(world: World, which: str) -> None:
+    kb = (world.broker_dir / broker.KB_PROFILE).read_text()
+    profile = {"1c": world.base, "tightened": world.profile, "kb": kb}[which]
+    services = _reachable(profile, *sbx.SYSTEM_LOG_MACH, "com.apple.logd")
+    assert services == {**dict.fromkeys(sbx.SYSTEM_LOG_MACH, False), "com.apple.logd": True}
+    run = ["/usr/bin/sandbox-exec", "-p", profile]
+    for tree in sbx.SYSTEM_LOG_TREES:
+        res = subprocess.run([*run, "/bin/ls", tree], capture_output=True, text=True)
+        assert res.returncode != 0 and "Operation not permitted" in res.stderr, (tree, res)
+        file = next((p for p in Path(tree).rglob("*") if p.is_file() and os.access(p, os.R_OK)), None)
+        if file is not None:  # an account outside the admin group can list neither
+            assert subprocess.run([*run, "/bin/dd", f"if={file}", "of=/dev/null", "count=1"],
+                                  capture_output=True).returncode != 0  # fmt: skip
+    line = f"scout-sandbox-test-{os.getpid()}-{time.time_ns()}"
+    show = ["/usr/bin/log", "show", "--last", "2m", "--predicate", f'process == "logger" AND eventMessage == "{line}"']
+    if subprocess.run(show, capture_output=True).returncode != 0:
+        pytest.skip("this account may not read the system log, so the write can't be checked")
+    assert subprocess.run([*run, "/usr/bin/logger", line], capture_output=True).returncode == 0
+    deadline = time.monotonic() + 30
+    while line not in subprocess.run(show, capture_output=True, text=True).stdout.split("logger:", 1)[-1]:
+        assert time.monotonic() < deadline, "the line never reached the log"
+        time.sleep(0.5)
+
+
+def test_a_service_this_macos_doesnt_have_doesnt_stop_the_profile(world: World) -> None:
+    profile = world.base + '(deny mach-lookup (global-name "com.example.no-such-service"))\n'
+    assert sbx.self_test(profile) is None
+
+
+@pytest.mark.parametrize("tool", ["git --version", "gh --version", "python3 --version", "curl --version"])
+def test_the_programs_a_run_starts_still_start(world: World, tool: str) -> None:
+    name = tool.split()[0]
+    if shutil.which(name) is None:
+        pytest.skip(f"no {name} here")
+    res = world.sh(tool)
+    assert res.returncode == 0, res.stderr
