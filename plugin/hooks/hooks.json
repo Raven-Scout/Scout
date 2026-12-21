@@ -51,6 +51,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "Monitor|Skill|NotebookEdit|ReadMcpResourceTool|ReadMcpResourceDirTool|LSP|Workflow|ShareOnboardingGuide|PublishPlugin|DesignSync|RemoteTrigger",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$SCOUT_MODE\" ] || { [ -n \"${SCOUT_READER+set}\" ] && [ \"$SCOUT_READER\" != owner ]; } || exit 0; echo \"[scout:unused-tools] Scheduled runs don't use this tool, and trying it again won't help. Instead of Monitor, run the command with Bash (to wait for something, a loop with sleep and an end). Instead of Skill, follow your own instructions and do the steps with your other tools. Instead of NotebookEdit, change the .ipynb file with Edit or Write. Instead of reading an MCP resource, use that connector's own tools. For the others, go on without it and note what you couldn't do.\" >&2; exit 2",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "PostToolUse": [

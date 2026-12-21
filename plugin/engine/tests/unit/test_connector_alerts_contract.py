@@ -56,7 +56,7 @@ def _seed(
 @pytest.fixture
 def vault(fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (fake_data_dir / "scout-config.yaml").write_text("user:\n  timezone: America/New_York\n", encoding="utf-8")
-    monkeypatch.setattr(chr_mod, "fire_macos_notification", lambda _alerts: None)
+    monkeypatch.setattr(chr_mod, "fire_desktop_notification", lambda _alerts: None)
     log_dir = fake_data_dir / ".scout-logs"
     # Two healthy runs give Slack a baseline its failures then break.
     for d, sid in ((3, "s_prev1"), (2, "s_prev2")):

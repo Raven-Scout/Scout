@@ -30,11 +30,10 @@ Each morning you also get a short, sourced list of what needs you, and in the **
 
 <br>
 
-<img src="docs/assets/scout-demo.svg" alt="Illustration of a Scout morning briefing: three action items, tagged verified, single-source and contradicted, with the sources behind each" width="820">
+<img src="docs/assets/scout-replay.svg" alt="Replay of a real Scout run: it reads GitHub, Linear, Slack, Calendar and Gmail, writes four cited knowledge-base bullets, each citing one source, sends a 200,000 versus 100,000 row-cap conflict to the review queue as contradicted, updates the action items and commits" width="820">
 
-<sub>An illustration, not a screenshot, with invented names and items. In a real vault the confidence tags sit on
-knowledge-base notes, as in the <a href="#claude-duet-your-vault-on-your-phone">real output below</a>, and each item
-links to its note.</sub>
+<sub>A real Scout consolidation run, sped up: Claude Code on a demo vault of invented names and data, with its connectors
+stubbed (<a href="docs/demo/record-replay.sh">how it was recorded</a>).</sub>
 
 </div>
 

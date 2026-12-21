@@ -343,7 +343,6 @@ def test_installer_runs_try_before_setup_when_interactive(tmp_path):
         ({"SCOUT_DATA_DIR": "/somewhere/else"}, ()),
         ({}, ("--vault", "/somewhere/else")),
         ({}, ("--vault=/somewhere/else",)),
-        ({}, ("--help",)),
         ({}, ("--nmae", "Alex")),
         ({"engine_pointer": True}, ()),
         ({"dangling_scout": True}, ()),
@@ -358,7 +357,6 @@ def test_installer_runs_try_before_setup_when_interactive(tmp_path):
         "scout-data-dir-set",
         "vault-flag",
         "vault-flag-equals",
-        "help",
         "mistyped-flag",
         "engine-already-set-up",
         "dangling-link",
@@ -377,6 +375,16 @@ def test_try_reads_the_terminal_and_never_the_piped_script(tmp_path):
     calls, _ = _install_curl_pipe(tmp_path, stdin="echo the rest of install.sh\n", STUB_TRY_STDIN=str(seen))
     assert calls[0] == "try"
     assert seen.read_text() == "a terminal\n"
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_help_names_every_switch_and_runs_nothing(tmp_path, flag):
+    env, log = _world(tmp_path)
+    done = subprocess.run(["bash", str(INSTALL_SH), flag], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert not log.exists() and not (tmp_path / "plugin-root" / ".venv").exists()  # nothing installed, nothing run
+    for switch in ("--check", "--help", "SCOUT_SKIP_TRY=1 bash", "SCOUT_NO_RELEASE_CHECK=1 bash", "DO_NOT_TRACK=1"):
+        assert switch in done.stdout
 
 
 def test_the_header_says_any_value_of_scout_skip_try_skips():

@@ -5,6 +5,7 @@
 # the vault, the schedule). Re-running it on an existing vault upgrades it.
 #
 # Flags: --check  (verify preconditions only; make no changes)
+#        -h, --help  (print the usage below and exit; keep that text in step with this comment)
 # Anything else goes to `scoutctl setup`, e.g. headless:
 #   curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
 # Environment: SCOUT_SKIP_TRY set to any non-empty value (e.g. SCOUT_SKIP_TRY=1) skips the first look
@@ -25,6 +26,30 @@ MARKETPLACE="Raven-Scout/Scout"
 PLUGIN_ID="scout@scout-plugin"
 CHECK_ONLY=0
 if [ "${1:-}" = "--check" ]; then CHECK_ONLY=1; shift; fi
+# Help comes before every precondition and install step: asking for usage
+# must never install anything.
+case "${1:-}" in
+  -h | --help)
+    cat <<'EOF'
+Scout one-command installer.
+  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+Installs the plugin + engine, then runs `scoutctl setup` (your details, connectors,
+the vault, the schedule). Re-running it on an existing vault upgrades it.
+
+Flags: --check  (verify preconditions only; make no changes)
+       -h, --help  (print this usage and exit)
+Anything else goes to `scoutctl setup`, e.g. headless:
+  curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
+Environment: SCOUT_SKIP_TRY=1 skips the first look (`scoutctl try`) that a first install
+runs before setup. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_SKIP_TRY=1 bash
+SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check,
+which downloads one public file from GitHub Releases. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
+EOF
+    exit 0
+    ;;
+esac
 
 # The native Claude Code and uv installers both put binaries in ~/.local/bin,
 # which a fresh login shell may not have on PATH yet.
@@ -265,7 +290,7 @@ echo
 # "A person is there" is judged as setup judges it: under `curl | bash` stdin is the pipe, so test that
 # stdout is a terminal and that the controlling terminal (SCOUT_TTY_DEVICE, default /dev/tty; a test seam)
 # can really be opened. SCOUT_SKIP_TRY (any non-empty value) skips it. So does any argument: they are
-# setup's (--yes, --vault, --help, a typo), and setup should answer them first. So does a vault named by
+# setup's (--yes, --vault, a typo), and setup should answer them first. So does a vault named by
 # SCOUT_DATA_DIR, a ~/Scout of any kind, or an engine already set up here (engine.json; its vault can be
 # anywhere): try only seeds a ~/Scout that doesn't exist. An engine older than `try` skips it too.
 # try's stdin is the terminal, never the piped script: it asks there before it sends anything to Claude,

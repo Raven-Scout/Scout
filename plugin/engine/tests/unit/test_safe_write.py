@@ -589,6 +589,7 @@ REVIEWED: dict[str, str] = {
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
     "scout/repo_sync.py::_merge3::write_bytes": _TMP,
     "scout/scripts/three_way_merge.py::three_way_merge::write_text": _TMP,
+    "scout/replay/cli.py::play_file::os.open": "os.devnull, write-only: quiets stdout after a broken pipe",
     "scout/sandbox/broker.py::_open_dir::os.open": "_DIR_FLAGS is O_RDONLY | O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_step::os.open": "_DIR_FLAGS: a read-only folder fd, O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_open_file::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",

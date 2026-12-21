@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from scout.replay.transcript import Call, ToolUse, calls_of, parse_tool_uses
+
+
+def _use(uid: str, name: str, inp: dict, ts: str | None = None) -> str:
+    entry = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}}
+    if ts:
+        entry["timestamp"] = ts
+    return json.dumps(entry)
+
+
+def _result(uid: str, *, error: bool = False) -> str:
+    block = {"type": "tool_result", "tool_use_id": uid, "content": "ok", "is_error": error}
+    return json.dumps({"type": "user", "message": {"content": [block]}})
+
+
+def test_parses_transcript_with_timestamps() -> None:
+    lines = [_use("a", "Read", {"file_path": "x.md"}, "2026-12-18T08:00:00.000Z"), _result("a")]
+    (use,) = parse_tool_uses(lines)
+    assert (use.seq, use.name, use.error) == (0, "Read", "")
+    assert use.ts == pytest.approx(1797580800.0)
+
+
+def test_parses_stream_without_timestamps() -> None:
+    uses = parse_tool_uses([_use("a", "Read", {}), _result("a"), _use("b", "Write", {}), _result("b")])
+    assert [(u.seq, u.name, u.ts) for u in uses] == [(0, "Read", None), (1, "Write", None)]
+
+
+def test_error_result_marks_use() -> None:
+    (use,) = parse_tool_uses([_use("a", "Bash", {"command": "gh pr list"}), _result("a", error=True)])
+    assert use.error == "failed"
+
+
+def test_unmatched_tool_use_has_no_result() -> None:
+    """A call with no result at all (the run was cut off) did not complete."""
+    (use,) = parse_tool_uses([_use("a", "mcp__slack__slack_read_channel", {"channel_id": "C0123456789"})])
+    assert use.name.endswith("read_channel") and use.error == "no result"
+
+
+def test_malformed_lines_skipped() -> None:
+    lines = ["", "not json", "[1]", '{"type": "assistant", "message": "x"}', _use("a", "Read", {})]
+    assert [u.name for u in parse_tool_uses(lines)] == ["Read"]
+
+
+def _calls(name: str, inp: dict | None = None, error: str = "") -> list[tuple[str, str, str]]:
+    return [(c.connector, c.kind, c.what) for c in calls_of(ToolUse(0, name, inp or {}, None, error))]
+
+
+UUID = "mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__"
+
+
+@pytest.mark.parametrize(
+    ("name", "inp", "want"),
+    [
+        ("mcp__slack__slack_read_channel", {}, ("slack", "read", "read channel")),
+        ("mcp__claude_ai_Linear__list_issues", {}, ("linear", "read", "list issues")),
+        ("mcp__claude_ai_Google_Calendar__gcal_list_events", {}, ("calendar", "read", "list events")),
+        ("mcp__claude_ai_Gmail__gmail_search_messages", {"q": "from:zed"}, ("gmail", "read", "search messages")),
+        ("mcp__claude_ai_Notion__notion-search", {}, ("notion", "read", "search")),
+        (
+            "mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql",
+            {},
+            ("atlassian", "read", "search jira issues using jql"),
+        ),
+        ("mcp__claude_ai_Granola__query_granola_meetings", {}, ("granola", "read", "query granola meetings")),
+        ("mcp__plugin_slack_slack__slack_read_channel", {}, ("slack", "read", "read channel")),
+        ("mcp__plugin_linear_linear__list_issues", {}, ("linear", "read", "list issues")),
+        (UUID + "slack_send_message", {}, ("slack", "send", "send message")),
+        (UUID + "list_issues", {}, ("other", "read", "list")),
+        ("mcp__acme-client-crm__get_hush_account", {"id": "PROJ-1"}, ("other", "read", "get")),
+        ("mcp__acme-client-crm__hush_sync", {}, ("other", "call", "a tool")),
+        ("mcp__claude_ai_Slack__slack_user_profile", {}, ("slack", "call", "user profile")),
+        ("mcp__claude_ai_Slack__slack_schedule_message", {}, ("slack", "send", "schedule message")),
+        ("mcp__claude_ai_Gmail__gmail_label_message", {}, ("gmail", "send", "label message")),
+        ("mcp__claude_ai_Google_Calendar__respond_to_event", {}, ("calendar", "send", "respond to event")),
+        ("mcp__claude_ai_Linear__save_issue", {"id": "PROJ-1"}, ("linear", "send", "save issue")),
+        ("mcp__claude_ai_Gmail__create_draft", {}, ("gmail", "draft", "create draft")),
+        ("mcp__claude_ai_Slack__slack_send_message_draft", {}, ("slack", "draft", "send message draft")),
+        ("mcp__claude_ai_Gmail__list_drafts", {}, ("gmail", "read", "list drafts")),
+        # what a read was about: only in the shape that connector's identifiers have
+        ("mcp__claude_ai_Slack__slack_read_channel", {"channel_id": "C0123456789"}, ("slack", "read", "C0123456789")),
+        ("mcp__claude_ai_Slack__slack_read_channel", {"channel": "#project-hush"}, ("slack", "read", "read channel")),
+        ("mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1241"}, ("linear", "read", "PROJ-1241")),
+        ("mcp__claude_ai_Linear__get_issue", {"id": "Layoff plan"}, ("linear", "read", "get issue")),
+        ("mcp__claude_ai_Google_Calendar__get_event", {"id": "zed@example.com"}, ("calendar", "read", "get event")),
+        ("mcp__claude_ai_Notion__fetch", {"id": "Layoff plan for March"}, ("notion", "read", "fetch")),
+        ("mcp__claude_ai_Gmail__get_thread", {"threadId": "thr-hush-notes"}, ("gmail", "read", "get thread")),
+    ],
+)
+def test_connector_calls(name: str, inp: dict, want: tuple[str, str, str]) -> None:
+    assert _calls(name, inp) == [want]
+
+
+@pytest.mark.parametrize(
+    ("name", "inp"),
+    [
+        ("Read", {"file_path": "x.md"}),
+        ("Bash", {"command": "git commit -m x"}),
+        ("Bash", {"command": "scripts/scoutctl health --json"}),
+        ("Bash", {"command": "mycli send 'a private message'"}),
+        ("mcp__scout__search", {}),
+        ("mcp__claude_ai_Scout__get", {}),
+        ("mcp__broken", {}),
+    ],
+)
+def test_vault_and_engine_work_is_no_connector_call(name: str, inp: dict) -> None:
+    assert _calls(name, inp) == []
+
+
+API = "repos/example-org/api/issues/5"
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        ("gh pr view 57 --repo example-org/api --json state", [("read", "example-org/api#57")]),
+        ("gh pr view 57 -R example-org/api 2>&1 | head -40", [("read", "example-org/api#57")]),
+        ("gh -R example-org/api pr view 57", [("read", "example-org/api#57")]),
+        ("gh issue list --repo=example-org/api", [("read", "issue list example-org/api")]),
+        ("gh pr list --repo example-org/api --limit 100", [("read", "pr list example-org/api")]),
+        ("gh pr view --json number 57 --repo example-org/api", [("read", "pr view example-org/api")]),
+        ("gh pr view 57 --repo ../../etc/passwd", [("read", "pr view")]),
+        ("gh pr edit list", [("send", "pr edit")]),
+        ("gh pr merge 57 --squash", [("send", "pr merge")]),
+        ("gh pr comment 5 --body 'see --repo acme/hush && gh pr merge 9'", [("send", "pr comment")]),
+        ("gh pr acme-codename 5", [("call", "pr")]),
+        ("gh repo clone example-org/api", [("read", "repo clone")]),
+        ("gh pr checkout 57", [("read", "pr checkout")]),
+        ("gh search prs acquisition --repo example-org/api", [("read", "search prs")]),
+        ("gh search divorce-lawyer", [("read", "search")]),
+        # every gh command on the line, however it is run
+        ("gh pr view 57 && gh pr comment 57 --body hi", [("read", "pr view"), ("send", "pr comment")]),
+        ("gh pr list; gh pr merge 57", [("read", "pr list"), ("send", "pr merge")]),
+        ("gh pr list\ngh pr merge 57", [("read", "pr list"), ("send", "pr merge")]),
+        ("n=$(gh pr list | wc -l)", [("read", "pr list")]),
+        ("cd /tmp && gh pr view 57", [("read", "pr view")]),
+        ("GH_TOKEN=x timeout 10 /opt/homebrew/bin/gh pr merge 57", [("send", "pr merge")]),
+        ("if ! gh pr checks 57; then echo no; fi", [("read", "pr checks")]),
+        ("gh pr create --body \"$(sed 1d <<'EOF'\nx\ngh pr merge 9 isn't run\nEOF\n)\"", [("send", "pr create")]),
+        ("sed 1d > notes.md <<EOF\ngh pr merge 9\nEOF\ngh pr list > gh 2> err", [("read", "pr list")]),
+        ("gh pr list; echo 'open quote", [("read", "pr list")]),
+        ("gh pr list | xargs -n1 -I {} gh pr merge {}", [("read", "pr list"), ("send", "pr merge")]),
+        ("bash -lc 'gh pr merge 57'", [("send", "pr merge")]),
+        ('echo "open: $(gh pr list --json number)"; n=`gh pr list`', [("read", "pr list")] * 2),
+        # the API: by its method, else by whether it sends fields; GraphQL by its query
+        (f"gh api {API}", [("read", "api")]),
+        (f"gh api {API} -f body=hi", [("send", "api")]),
+        (f"gh api {API} -fbody=hi", [("send", "api")]),
+        (f"gh api {API} --field=body=hi", [("send", "api")]),
+        (f"gh api {API} --input body.json", [("send", "api")]),
+        (f"gh api -X POST {API}", [("send", "api")]),
+        (f"gh api -XDELETE {API}", [("send", "api")]),
+        (f"gh api {API} --method=PATCH", [("send", "api")]),
+        ("gh api -X GET search/issues -f q=widgets", [("read", "api")]),
+        ("gh api graphql -f query='query { viewer { login } }' -F first=5", [("read", "api")]),
+        ("gh api graphql -f query='mutation { closeIssue }'", [("send", "api")]),
+        ("gh api graphql -f query='query { search(q: \"mutation\") { id } }'", [("read", "api")]),
+        ("gh api graphql -F query=@q.graphql", [("call", "api")]),
+        # nothing on GitHub
+        ("gh --version", []),
+        ("gh auth status", []),
+        ("gh pr view --help", []),
+        ("echo gh pr merge 57", []),
+    ],
+)
+def test_gh_commands(command: str, want: list[tuple[str, str]]) -> None:
+    assert _calls("Bash", {"command": command}) == [("github", *w) for w in want]
+
+
+def test_how_a_call_ended() -> None:
+    def errors(command: str, error: str) -> list[str]:
+        return [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None, error))]
+
+    assert errors("gh pr merge 57", "failed") == ["failed"]
+    assert errors("gh pr list; gh pr merge 57", "failed") == ["may have failed"] * 2  # the line failed, not which
+    assert errors("gh pr list; gh pr merge 57", "no result") == ["no result"] * 2
+    (call,) = calls_of(ToolUse(0, "mcp__slack__slack_send_message", {}, None, "failed"))
+    assert call == Call("slack", "send", "send message", "failed")

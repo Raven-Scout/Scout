@@ -409,3 +409,11 @@ Recent
 FORWARDED
 Forwarded
 MCP
+
+# --- replay-demo scenario and its recorded run (docs/demo/replay) ---
+Cap
+Is
+Raise
+Raised
+That
+Set
