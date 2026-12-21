@@ -19,17 +19,20 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from scout import delegate_apply as da
 from scout import repo_sync as rs
 from scout.cli import app
 from scout.health import research_pull_findings
 from scout.kb import agent_git
 from scout.repo_research import FOLDER, SUBJECT, due, load, mark_started, pull, record
+from scout.research_review import accept, reject
 
 from .privacy_vault_helpers import git, git_env
 from .test_repo_sync import PERSONAL, _bare_git, _commit, _commit_on_mirror, mirror_history_paths
 from .test_repo_sync import host as host  # noqa: F401  (fixture)
 from .test_repo_sync import vault as vault  # noqa: F401  (fixture)
 from .test_repo_sync_only import _linked
+from .test_research_review import commit
 
 
 def note(**fm: str) -> str:
@@ -248,6 +251,30 @@ def test_a_rejected_note_does_not_come_back(pulling: SimpleNamespace) -> None:
     git(pulling.vault, "rm", "-q", NAME("a"))
     git(pulling.vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "inbox: x")
     assert pull(pulling.vault, pulling.host).pulled == [] and not (pulling.vault / NAME("a")).exists()
+
+
+def test_a_decided_note_stays_decided_through_later_pulls_and_a_full_sync(
+    pulling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(da, "_default_commit", commit)
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    _commit_on_mirror(*pulling.mirror, {NAME("b"): note(title="Another question")}, SUBJECT)
+    assert len(pull(pulling.vault, pulling.host).pulled) == 2
+    accepted = accept(pulling.vault, "a" * 32, confirm="a" * 32).path
+    reject(pulling.vault, "b" * 32)
+    _commit_on_mirror(*pulling.mirror, {NAME("c"): note()}, SUBJECT)
+    assert len(pull(pulling.vault, pulling.host).pulled) == 1
+
+    def here() -> list[str]:
+        return sorted(p.relative_to(pulling.vault).as_posix() for p in (pulling.vault / FOLDER).iterdir())
+
+    assert here() == sorted([accepted, NAME("c")])
+    rs.sync(pulling.vault, pulling.host)
+    assert here() == sorted([accepted, NAME("c")])
+    tip = _bare_git(pulling.host.bare, "ls-tree", "-r", "--name-only", "main", "--", FOLDER).splitlines()
+    assert sorted(tip) == here()
+    assert "accepted_at:" in _bare_git(pulling.host.bare, "show", f"main:{accepted}")
+    assert pull(pulling.vault, pulling.host).pulled == [] and here() == sorted([accepted, NAME("c")])
 
 
 def test_the_pull_stops_at_the_first_commit_that_is_not_research(pulling: SimpleNamespace) -> None:

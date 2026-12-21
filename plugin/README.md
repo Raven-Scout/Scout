@@ -341,6 +341,14 @@ Agnes can host a private copy of the vault, which Agnes calls your **Personal Kn
 - **It waits rather than collide.** It commits under the Repository Writer Lease and the vault's session lock, and waits for the next tick while a run or Agnes holds either, while your HEAD is detached or in a merge, rebase, cherry-pick or revert, and while an earlier pull is still going. One pull brings home at most 50 notes; the next tick's pull goes on from there. A `scoutctl repo sync` started in the few seconds it commits is refused with `repository_lease_held`; run it again a moment later.
 - **Notes arrive unaccepted, as Agnes.** Scheduled runs see neither their text nor their titles until you accept them, and each note's commit names `Agnes <noreply@agnes.invalid>`, whatever name the hosted copy's commit carried.
 
+**You decide on each note (`scoutctl inbox review research`).** The list shows every research note that waits for you, newest first, with its text (hidden characters as `\u{...}`) and its id, the 32 characters in its file name. `--json` prints it for programs, and `scoutctl inbox review` names the waiting notes too. Only you can run these; a scheduled run is refused, and they wait while one is live.
+
+- `scoutctl inbox review research-accept <id>` asks you to type the id again (or takes `--confirm <id>`). It adds `accepted_at` to the note and names the file after its title (`2026-12-15-how-solar-tariffs-work.md`), in one commit; the text doesn't change and the note stays private. Scheduled runs read it from then on. It refuses a note with uncommitted edits, and one that holds `//==<<`, `>>==//` or `scout: user:`, which a run would take for your own words: edit the note and commit it first.
+- `scoutctl inbox review research-reject <id>` removes the note in a commit. Git history keeps it, and a later pull doesn't bring it back.
+- A note you leave alone stays as it is, unread by runs: nothing expires. A briefing may say how many notes wait, never what they say.
+
+The commit hook doesn't check these notes for size, long lines, citations or links, since the text is the agent's; its privacy checks hold as everywhere.
+
 `scoutctl health` and `scoutctl bootstrap doctor` report a stopped pull at once, with the fix (usually `scoutctl repo sync`), a pull that hasn't reached Agnes for a day (pulls that only waited count as not reaching it), and a vault whose git would print the notes. There is no separate notification. The state is in `.scout-state/research-pull.json`, which a scheduled run can't change.
 
 **Only named folders (`privacy.sync_only`).** To put only some folders on the server, list them in `scout-config.yaml`:
