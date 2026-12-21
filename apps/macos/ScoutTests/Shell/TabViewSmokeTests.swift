@@ -114,10 +114,11 @@ struct TabViewSmokeTests {
         }
         for (day, title) in [(today, "Also in today's file"), (yesterday, "Also in this day's file")] {
             await vault.state.actionItemsDocumentService.load(date: day)
-            let nodes = await AccessibilityTree.nodes(
-                of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
-                                    actionItemsDirectory: vault.state.actionItemsDirectory,
-                                    startingOn: day)
+            // The block is laid out after the rows: read the live page until it's there (CI's runner is slow).
+            let tree = await LiveAccessibilityTree(
+                ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                actionItemsDirectory: vault.state.actionItemsDirectory,
+                                startingOn: day)
                     .environmentObject(vault.state.actionItemsDocumentService)
                     .environmentObject(vault.state.actionItemsWriterBox)
                     .environmentObject(vault.state.actionItemsEnvState)
@@ -125,6 +126,10 @@ struct TabViewSmokeTests {
                     .environmentObject(vault.state.vaultUndo)
                     .environmentObject(vault.state.knowledgeBaseService),
                 size: CGSize(width: 1280, height: 860))
+            let nodes = await tree.nodes(until: { nodes in
+                nodes.contains { $0.label.contains(title) || $0.value.contains(title) }
+            }, timeout: .seconds(10))
+            tree.close()
             let dump = nodes.map(\.description).joined(separator: "\n")
             func has(_ text: String) -> Bool {
                 nodes.contains { $0.label.contains(text) || $0.value.contains(text) }

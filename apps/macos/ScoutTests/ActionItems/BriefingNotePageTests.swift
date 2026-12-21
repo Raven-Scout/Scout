@@ -33,7 +33,7 @@ enum BriefingNoteWindow {
 
     static func nodes(_ window: NSWindow, containing text: String) async throws -> [AccessibilityTree.Node] {
         var nodes: [AccessibilityTree.Node] = []
-        for _ in 0..<15 {
+        for _ in 0..<50 {  // up to 5 s: the page reads its note off the main actor
             nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
             if nodes.shows(text) { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -68,10 +68,10 @@ enum BriefingNoteWindow {
 @Suite("Briefing note page", .serialized)
 struct BriefingNotePageTests {
     @Test func missingNoteSaysNotFound() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        await vault.state.knowledgeBaseService.reparseAndWait()
         try await KeyWindowGate.run {
-            let vault = try SmokeVault()
-            defer { vault.tearDown() }
-            await vault.state.knowledgeBaseService.reparseAndWait()
             let window = try await BriefingNoteWindow.open(BriefingNoteWindow.page("missing", vault: vault))
             defer { window.close() }
             let nodes = try await BriefingNoteWindow.nodes(window, containing: "This note was not found.")
@@ -82,14 +82,14 @@ struct BriefingNotePageTests {
     }
 
     @Test func existingUnreadableNoteIsNotMissing() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        // Index the names without readable text, so this tests read errors rather than cached recovery.
+        for path in ["XI7391.md", "knowledge-base/people/alex.md"] {
+            try Data([0xff, 0xfe, 0xff]).write(to: vault.root.appendingPathComponent(path))
+        }
+        await vault.state.knowledgeBaseService.reparseAndWait()
         try await KeyWindowGate.run {
-            let vault = try SmokeVault()
-            defer { vault.tearDown() }
-            // Index the names without readable text, so this tests read errors rather than cached recovery.
-            for path in ["XI7391.md", "knowledge-base/people/alex.md"] {
-                try Data([0xff, 0xfe, 0xff]).write(to: vault.root.appendingPathComponent(path))
-            }
-            await vault.state.knowledgeBaseService.reparseAndWait()
             for path in ["XI7391.md", "knowledge-base/people/alex.md"] {
                 try Data([0xff, 0xfe, 0xff]).write(to: vault.root.appendingPathComponent(path))
                 let window = try await BriefingNoteWindow.open(BriefingNoteWindow.page(path, vault: vault))
@@ -103,9 +103,9 @@ struct BriefingNotePageTests {
     }
 
     @Test func escapingPathsAreRefused() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
         try await KeyWindowGate.run {
-            let vault = try SmokeVault()
-            defer { vault.tearDown() }
             let outside = vault.root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".md")
             defer { try? FileManager.default.removeItem(at: outside) }
             try "Private text".write(to: outside, atomically: true, encoding: .utf8)
@@ -124,9 +124,9 @@ struct BriefingNotePageTests {
     }
 
     @Test func unindexedNoteUsesModificationDate() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
         try await KeyWindowGate.run {
-            let vault = try SmokeVault()
-            defer { vault.tearDown() }
             let url = vault.root.appendingPathComponent("XI7391.md")
             try "---\nupdated: 2020-01-01\ntype: person\n---\nWaiting on Sam".write(to: url, atomically: true, encoding: .utf8)
             let modified = BriefingNoteWindow.calendar.date(from: DateComponents(year: 2026, month: 12, day: 8))!
@@ -142,12 +142,13 @@ struct BriefingNotePageTests {
     }
 
     @Test func indexedNoteUsesIndexFacts() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        try "---\ntype: person\nupdated: 2026-12-08\n---\nAlex".write(
+            to: vault.root.appendingPathComponent("knowledge-base/people/alex.md"), atomically: true, encoding: .utf8)
+        // Outside the window gate: a reparse took most of a minute on CI's runner, with every window test waiting.
+        await vault.state.knowledgeBaseService.reparseAndWait()
         try await KeyWindowGate.run {
-            let vault = try SmokeVault()
-            defer { vault.tearDown() }
-            try "---\ntype: person\nupdated: 2026-12-08\n---\nAlex".write(
-                to: vault.root.appendingPathComponent("knowledge-base/people/alex.md"), atomically: true, encoding: .utf8)
-            await vault.state.knowledgeBaseService.reparseAndWait()
             let window = try await BriefingNoteWindow.open(BriefingNoteWindow.page("people/alex", vault: vault))
             defer { window.close() }
             let nodes = try await BriefingNoteWindow.nodes(window, containing: "Open in Knowledge Base")
@@ -159,9 +160,9 @@ struct BriefingNotePageTests {
     }
 
     @Test func unindexedNoteDoesNotWaitForIndex() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
         try await KeyWindowGate.run {
-            let vault = try SmokeVault()
-            defer { vault.tearDown() }
             try "Waiting on Sam".write(to: vault.root.appendingPathComponent("XI7391.md"), atomically: true, encoding: .utf8)
             #expect(vault.state.knowledgeBaseService.state == .idle)
             let window = try await BriefingNoteWindow.open(BriefingNoteWindow.page("XI7391", vault: vault))

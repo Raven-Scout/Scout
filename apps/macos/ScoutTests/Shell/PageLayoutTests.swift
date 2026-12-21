@@ -171,25 +171,31 @@ struct PageLayoutTests {
         """
 
     /// The Daily Briefing hosted at `width`, on a temp vault holding `day` as today's file.
-    static func briefingNodes(width: CGFloat, day: String = briefingDay) async throws -> [AccessibilityTree.Node] {
+    /// `until`: read the live page until it holds (for cards filled in after the first layout), not once.
+    static func briefingNodes(width: CGFloat, day: String = briefingDay,
+                              until condition: (([AccessibilityTree.Node]) -> Bool)? = nil) async throws
+        -> [AccessibilityTree.Node] {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let today = ActionItemsDay.today()
         try day.write(to: vault.state.actionItemsDirectory
             .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
                               atomically: true, encoding: .utf8)
         await vault.state.actionItemsDocumentService.load(date: today)
-        return await AccessibilityTree.nodes(
-            of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
-                                actionItemsDirectory: vault.state.actionItemsDirectory,
-                                startingOn: today)
-                .environmentObject(vault.state.actionItemsDocumentService)
-                .environmentObject(vault.state.actionItemsWriterBox)
-                .environmentObject(vault.state.actionItemsEnvState)
-                .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo)
-                .environmentObject(vault.state.knowledgeBaseService)
-                .environment(\.locale, Locale(identifier: "en_US")),
-            size: CGSize(width: width, height: 860))
+        let page = ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                   actionItemsDirectory: vault.state.actionItemsDirectory,
+                                   startingOn: today)
+            .environmentObject(vault.state.actionItemsDocumentService)
+            .environmentObject(vault.state.actionItemsWriterBox)
+            .environmentObject(vault.state.actionItemsEnvState)
+            .environmentObject(vault.state.displayProfileService)
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environment(\.locale, Locale(identifier: "en_US"))
+        let size = CGSize(width: width, height: 860)
+        guard let condition else { return await AccessibilityTree.nodes(of: page, size: size) }
+        let tree = await LiveAccessibilityTree(page, size: size)
+        defer { tree.close() }
+        return await tree.nodes(until: condition, timeout: .seconds(10))
     }
 
     /// Wide enough for both: the meetings and digest cards sit in their own column beside the list.
@@ -237,7 +243,9 @@ struct PageLayoutTests {
             - Two new people notes, one for Priya
 
             """
-        let nodes = try await Self.briefingNodes(width: 1280, day: day)
+        let nodes = try await Self.briefingNodes(width: 1280, day: day, until: {
+            $0.shows("Meetings today") && $0.shows("What Scout did") && $0.shows("Two new people notes")
+        })
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
         #expect(nodes.shows("Yesterday, the as-run table"), "archive line missing:\n\(dump)")

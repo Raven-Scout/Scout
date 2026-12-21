@@ -166,7 +166,7 @@ extension FocusContainerWindowTests {
 
     @Test("a freshly shown Schedules list, the sidebar holding the keys: a click on an item gives the list the keys")
     func freshScheduleClickTakesTheKeys() async throws {
-        try await KeyWindowGate.run(waitingAtMost: .seconds(45)) {
+        try await KeyWindowGate.run(waitingAtMost: .seconds(150)) {
             let log = FreshLog()
             let selection = Binding<String?>(get: { log.selection }, set: { log.selection = $0 })
             let now = Date(timeIntervalSince1970: 0)

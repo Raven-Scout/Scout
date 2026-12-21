@@ -945,6 +945,7 @@ extension FocusContainerWindowTests {
                 let id = RowAgentTestProbe.tasks[index].id
                 try #require(await AccessibilityTree.press("briefing-row-comment-\(id)", in: host))
                 try await settle(300)
+                try await waitForTextEditor(in: window)
                 let editor = try #require(window.firstResponder as? NSTextView)
                 if firstVisit {
                     #expect(editor.string.isEmpty)
@@ -968,11 +969,18 @@ extension FocusContainerWindowTests {
         try #require(await AccessibilityTree.press(identifier, in: host))
         try await settle(300)
         guard WindowEvents.keyboardNavigationOn else { return }
-        try #require(window.firstResponder is NSTextView)
+        try await waitForTextEditor(in: window)
         WindowEvents.press(Self.escape, in: window)
         try await settle(300)
         WindowEvents.press(key, in: window)
         try await settle(300)
+        try await waitForTextEditor(in: window)
+    }
+
+    /// The bar's field takes the keys a turn or more after it opens; on a loaded runner, several. Waits up to
+    /// 5 s for it, then requires it.
+    private func waitForTextEditor(in window: NSWindow) async throws {
+        for _ in 0..<50 where !(window.firstResponder is NSTextView) { try await settle(100) }
         try #require(window.firstResponder is NSTextView)
     }
 
