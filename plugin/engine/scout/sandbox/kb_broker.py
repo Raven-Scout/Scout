@@ -21,6 +21,8 @@ What the broker holds fixed, whatever the request says:
   check-outbound <draft>``) has the client read it, inside the sandbox as before, and send its content as stdin,
   so the broker reads nothing the run couldn't;
 - **the verbs**: only those in :data:`ALLOWED`; every other kb verb runs in the run's process, as before;
+- **the revision and the paths**: ``kb lint``'s lossless check compares with ``HEAD`` alone, and ``kb
+  check-fact-check`` reads the vault's own pre-fetched context (:class:`Verb`'s ``pinned`` and ``refused``);
 - **the code**: the command is today's ``scoutctl kb`` with today's labels, denials and audit line, which also
   records the run (``run`` in ``kb-reads.jsonl``, from :data:`ENV_RUN`).
 
@@ -40,7 +42,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -87,14 +89,18 @@ def _file_on_stdin(argv: Sequence[str]) -> bool:
 class Verb:
     """A kb verb the broker runs. ``stdin(argv)``: whether the call reads its standard input (sent along).
     ``file``: the verb's one positional argument is a file the caller names; the client reads it and sends its
-    content as stdin, with :data:`STDIN` in its place (the broker reads no file a request names)."""
+    content as stdin, with :data:`STDIN` in its place (the broker reads no file a request names). ``refused``: the
+    parameters, as the command's parser names them, no request may set. ``pinned``: those that take one value only."""
 
     stdin: Callable[[Sequence[str]], bool] = _never
     file: bool = False
+    refused: tuple[str, ...] = ()
+    pinned: tuple[tuple[str, str], ...] = ()
 
 
 # The kb verbs a sandboxed run's broker runs for it, by their command path below ``kb``: the reads, the graph
-# walks, the privacy checks and ``edit`` (spec §5.4). Never one that writes outside the vault or reads a file a
+# walks, the privacy checks, the KB's own checks (``lint``, ``check-fact-check``), the hooks' ``label`` and ``edit``
+# (spec §5.4). Never one that writes outside the vault or reads a file a
 # request names (``export``, ``share``, ``unshare``, ``install-hook``); those, and every verb not listed, run in the
 # run's process as before.
 ALLOWED: dict[tuple[str, ...], Verb] = {
@@ -126,6 +132,9 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
             "via",
         )
     },
+    ("check-fact-check",): Verb(refused=("data_dir", "context")),
+    ("label",): Verb(),
+    ("lint",): Verb(pinned=(("lossless_rev", "HEAD"),)),
     ("check-outbound",): Verb(stdin=_file_on_stdin, file=True),
     ("edit",): Verb(stdin=_ops_on_stdin),
     ("git", "head"): Verb(),
@@ -133,6 +142,10 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
     ("git", "diff"): Verb(),
     ("git", "show"): Verb(),
 }
+
+
+class Refused(Exception):
+    """The broker answered a hook's question (:func:`ask`) with a failure."""
 
 
 class NotHandedOver(Exception):
@@ -165,11 +178,12 @@ def path_of(ctx: Any) -> tuple[str, ...] | None:
     return tuple(words[words.index("kb") + 1 :]) if "kb" in words else None
 
 
-def argv_of(ctx: Any) -> tuple[tuple[str, ...], list[str]]:
+def argv_of(ctx: Any, *, leave_out: Collection[str] = ()) -> tuple[tuple[str, ...], list[str]]:
     """The command path below ``kb`` and an argv that gives the command what ``ctx`` was given on its command line.
 
     Options come first, then ``--`` and the positional arguments, so a value that starts with ``-`` stays one. A
-    parameter that was left at its default isn't spelled. ``NotHandedOver`` for a form this can't spell."""
+    parameter that was left at its default isn't spelled, nor is one named in ``leave_out``. ``NotHandedOver`` for a
+    form this can't spell."""
     from typer._click.core import ParameterSource  # typer vendors click (pinned below 0.29 in pyproject)
     from typer.core import TyperArgument, TyperOption
 
@@ -180,7 +194,7 @@ def argv_of(ctx: Any) -> tuple[tuple[str, ...], list[str]]:
     positional: list[str] = []
     for param in ctx.command.params:
         name = param.name
-        if name is None or ctx.get_parameter_source(name) is not ParameterSource.COMMANDLINE:
+        if name is None or name in leave_out or ctx.get_parameter_source(name) is not ParameterSource.COMMANDLINE:
             continue
         value = ctx.params.get(name)
         if isinstance(param, TyperArgument):
@@ -207,8 +221,9 @@ def argv_of(ctx: Any) -> tuple[tuple[str, ...], list[str]]:
 
 
 def _named_options(path: Sequence[str], argv: Sequence[str]) -> list[str] | None:
-    """The refused parameters the request's argv sets, read by the command's own parser (an option may take ``--`` as
-    its value, so a scan for the words alone can be led astray), or None when the parser refuses the argv."""
+    """The refused parameters the request's argv sets (:data:`_REFUSED_PARAMS` and the verb's own), read by the
+    command's own parser (an option may take ``--`` as its value, so a scan for the words alone can be led astray), or
+    None when the parser refuses the argv."""
     from typer.main import get_command
 
     from scout.cli import app
@@ -220,7 +235,9 @@ def _named_options(path: Sequence[str], argv: Sequence[str]) -> list[str] | None
         ctx = cmd.make_context("kb", list(argv), resilient_parsing=True)
     except Exception:  # noqa: BLE001 - any parse failure refuses the request
         return None
-    return [n for n in _REFUSED_PARAMS if ctx.params.get(n) is not None]
+    verb = ALLOWED[tuple(path)]
+    named = [n for n in (*_REFUSED_PARAMS, *verb.refused) if ctx.params.get(n) is not None]
+    return named + [n for n, only in verb.pinned if ctx.params.get(n) not in (None, only)]
 
 
 def _refusal(path: Any, argv: Any, stdin: Any) -> str | None:
@@ -239,7 +256,9 @@ def _refusal(path: Any, argv: Any, stdin: Any) -> str | None:
     if named is None:
         return "bad arguments"
     if named:
-        return f"--{named[0].replace('_', '-')} is refused: a run's kb calls read its own vault"
+        only = dict(ALLOWED[tuple(path)].pinned).get(named[0])
+        why = f"in a run it can only be {only}" if only else "a run's kb calls read its own vault"
+        return f"--{named[0].replace('_', '-')} is refused: {why}"
     if stdin is not None and (not isinstance(stdin, str) or len(stdin.encode()) > MAX_STDIN_BYTES):
         return "bad stdin"
     verb = ALLOWED[tuple(path)]
@@ -372,9 +391,22 @@ def _read_file_arg(argv: list[str]) -> tuple[list[str], bytes | str]:
     return [*argv[:-1], STDIN], data
 
 
-def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None) -> int | None:
+def ask(env: Mapping[str, str], path: tuple[str, ...], argv: Sequence[str], *, timeout: float) -> bytes:
+    """A hook's own question to the run's broker: the verb's output. :class:`scout.sandbox.broker.Unreachable` with no
+    answer, :class:`Refused` when the verb failed."""
+    from scout.sandbox import broker
+
+    req = {"v": broker.PROTOCOL, "verb": "kb", "path": list(path), "argv": list(argv), "stdin": None}
+    reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=timeout, cap=MAX_REPLY_BYTES)
+    if reply.exit != 0:
+        raise Refused(f"exit {reply.exit}")
+    return reply.out_bytes or b""
+
+
+def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None, *, leave_out: Collection[str] = ()) -> int | None:
     """In-session: send this kb call to the run's broker and print its reply. Its exit code, or None when the call
-    isn't one the broker runs (not a sandboxed run with a broker, or a verb not in :data:`ALLOWED`)."""
+    isn't one the broker runs (not a sandboxed run with a broker, or a verb not in :data:`ALLOWED`). ``leave_out``:
+    parameters that say what the broker holds fixed anyway, so they aren't sent."""
     from scout.sandbox import broker
 
     env = os.environ if env is None else env
@@ -388,7 +420,7 @@ def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None) -> int | No
     if verb is None:
         return None
     try:
-        path, argv = argv_of(ctx)
+        path, argv = argv_of(ctx, leave_out=leave_out)
     except NotHandedOver as e:  # never run here instead: the broker runs this verb
         print(f"kb: this call can't go through the run broker ({e})", file=sys.stderr)
         return 1

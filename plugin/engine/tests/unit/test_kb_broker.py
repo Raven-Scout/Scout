@@ -142,7 +142,7 @@ def test_outside_a_sandbox_nothing_is_sent(monkeypatch: pytest.MonkeyPatch, vaul
 
 
 def test_a_call_it_cant_spell_fails_rather_than_running_here(sent: Sent, monkeypatch: pytest.MonkeyPatch) -> None:
-    def cant(ctx: Any) -> Any:
+    def cant(ctx: Any, **_: Any) -> Any:
         raise kb_broker.NotHandedOver("an odd option")
 
     monkeypatch.setattr(kb_broker, "argv_of", cant)

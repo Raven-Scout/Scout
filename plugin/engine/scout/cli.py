@@ -1655,6 +1655,43 @@ def _kb_repo(repo: Path | None) -> Path:
         return repo or paths.data_dir()
 
 
+def _to_run_broker(*, leave_out: tuple[str, ...] = (), **pinned: object) -> None:
+    """In a sandboxed run with a broker, have the broker run this kb command and exit with its code; else return.
+
+    ``pinned``: this call's parameters the broker holds fixed. In the call the broker itself runs, one that is set is
+    refused, however its arguments were spelled."""
+    import os
+
+    from scout.sandbox import kb_broker
+
+    handed = kb_broker.hand_over(os.environ, leave_out=leave_out)
+    if handed is not None:
+        raise typer.Exit(handed)
+    named = [f"--{name.replace('_', '-')}" for name, value in pinned.items() if value is not None]
+    if named and kb_broker.served(os.environ):
+        print(f"kb: {' and '.join(named)} refused in a call a run's broker runs", file=sys.stderr)
+        raise typer.Exit(2)
+
+
+def _lints_the_runs_vault(root: Path) -> bool:
+    """Whether this is a run with a broker, and ``kb lint`` of ``root`` is of its own vault, which the broker can do.
+    Not in a git hook: git names the index of the commit it is making, which may be another one, or another
+    repository's. Always in the call a broker runs, where :func:`_to_run_broker` refuses another vault."""
+    import os
+
+    from scout import paths
+    from scout.sandbox import kb_broker
+
+    if not kb_broker.wanted(os.environ):
+        return kb_broker.served(os.environ)
+    if os.environ.get("GIT_INDEX_FILE") or os.environ.get("GIT_DIR"):
+        return False
+    try:
+        return os.path.samefile(root, _kb_repo(paths.data_dir()))
+    except OSError:
+        return False
+
+
 @kb_app.command("lint")
 def kb_lint(
     staged: bool = typer.Option(
@@ -1676,6 +1713,8 @@ def kb_lint(
     from scout.kb.reader import resolve_reader
 
     root = _kb_repo(repo)
+    if _lints_the_runs_vault(root):
+        _to_run_broker(repo=repo)
     reader = resolve_reader(None, os.environ)
     if lossless_rev or lossless_path:
         from scout.kb.lossless import lossless_check
@@ -1784,6 +1823,35 @@ def kb_classify(
         )
 
     _kb_run(args, reader, repo, as_json, body)
+
+
+@kb_app.command("label", hidden=True)
+def kb_label(
+    note: str = typer.Argument(..., help="A vault file (vault-relative)."),
+    knowledge: bool = typer.Option(
+        False, "--knowledge", help="For a project's front page: the notes in its knowledge/ folder instead."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Accepted for symmetry: always JSON."),
+) -> None:
+    """What the session's hooks ask about a note the run's sandbox won't let them read (scout.kb.hook_labels): its
+    label, or a front page's ``knowledge/`` notes. Paths and labels only, never a note's text."""
+
+    def body(who: str, root: Path) -> object:
+        from scout.kb import hook_labels
+        from scout.kb.privacy import FULL_READERS, normalize_rel
+        from scout.kb.read import Output, UsageError
+
+        try:
+            rel = normalize_rel(root, note)
+        except ValueError as e:
+            raise UsageError(str(e)) from e
+        if who not in FULL_READERS:
+            return Output(data={"denied": True}, denied=1)
+        if knowledge:
+            return Output(data=hook_labels.knowledge(root, rel, who))
+        return Output(data=hook_labels.to_json(hook_labels.compute(root, rel, who)[0]))
+
+    _kb_run(_kb_args("label", dict(locals())), None, None, True, body)
 
 
 @kb_app.command("policy")
@@ -2190,15 +2258,7 @@ def _kb_run(
     import json
     import os
 
-    from scout.sandbox import kb_broker
-
-    handed = kb_broker.hand_over(os.environ)
-    if handed is not None:
-        raise typer.Exit(handed)
-    if kb_broker.served(os.environ) and (repo is not None or kb_root is not None):
-        # a call a run's broker runs reads the broker's vault, however its arguments were spelled
-        print("kb: --repo and --kb-root are refused in a call a run's broker runs", file=sys.stderr)
-        raise typer.Exit(2)
+    _to_run_broker(repo=repo, kb_root=kb_root)
 
     from scout.errors import KBError
     from scout.kb.read import Output, UsageError, audit, graph_vault
@@ -3258,6 +3318,22 @@ def kb_structure(
     _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_structure(vault, who, next_))
 
 
+def _fact_check_through_broker(data_dir: Path | None, context: Path | None) -> None:
+    """:func:`_to_run_broker` for the run's own vault. Its own path and its default context aren't sent, since the
+    broker uses them anyway; another vault is checked here, as before."""
+    import os
+
+    from scout import paths
+    from scout.action_items.prefetched import context_path
+    from scout.sandbox import kb_broker
+
+    served = kb_broker.served(os.environ)
+    if not served and data_dir is not None and paths.data_dir(data_dir).resolve() != paths.data_dir().resolve():
+        return
+    same = context is not None and os.path.abspath(context) == os.path.abspath(context_path(None, None))
+    _to_run_broker(leave_out=("data_dir", *(("context",) if same else ())), data_dir=data_dir, context=context)
+
+
 @kb_app.command("check-fact-check")
 def kb_check_fact_check(
     date: str | None = typer.Option(
@@ -3291,6 +3367,7 @@ def kb_check_fact_check(
     from scout.config import today as _today
     from scout.kb.fact_check import SKIP_MARK, check_fact_check
 
+    _fact_check_through_broker(data_dir, context)
     name = "check-fact-check"
     if date is not None:
         try:

@@ -4,7 +4,8 @@
 files asks it. Two kinds of code can't: a report that holds only paths (:func:`unaccepted_paths`), and one that passes
 on what another note links to, where a link that resolves to nothing would still name the hidden note
 (:func:`unaccepted_keys`). Both are empty for a reader who sees every note, and for a vault with no
-:data:`~scout.kb.privacy.FROM_AGENTS` folder, where nothing is read.
+:data:`~scout.kb.privacy.FROM_AGENTS` folder, where nothing is read. A folder that can't be listed is never taken for
+an empty one: they raise :class:`Unlistable`, and :func:`may_hold_unaccepted`, the read gate's question, says yes.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import yaml
 
+from scout.errors import KBError
 from scout.kb.privacy import (
     FROM_AGENTS,
     Policy,
@@ -29,23 +31,60 @@ from scout.kb.wikilinks import frontmatter_head_info, norm_target, path_keys_for
 _KB, _FOLDER = FROM_AGENTS.strip("/").split("/")
 
 
+_PC_CASE_SENSITIVE = 11  # macOS <unistd.h>; Python's os.pathconf_names doesn't have it
+
+
+class Unlistable(KBError):
+    """The agents' folder is there and this process may not list it, so which notes to hide is unknown."""
+
+
 def agent_folders(vault: Path) -> list[str]:
-    """The vault's :data:`~scout.kb.privacy.FROM_AGENTS` folder, in each letter case it is there in; usually none."""
+    """The vault's :data:`~scout.kb.privacy.FROM_AGENTS` folder, in each letter case it is there in; usually none.
+
+    Where the KB can't be listed (a run's sandbox may refuse that), the folder counts as there unless its own name
+    is missing on a disk that ignores letter case."""
+    kb = vault / _KB
     try:
-        found = [e for e in os.scandir(vault / _KB) if e.name.casefold() == _FOLDER]
+        found = [e for e in os.scandir(kb) if e.name.casefold() == _FOLDER]
+    except PermissionError:
+        folder = kb / _FOLDER
+        return [] if folder.is_symlink() or (not os.path.lexists(folder) and _ignores_case(kb)) else [str(folder)]
     except OSError:
         return []
     return [e.path for e in found if not e.is_symlink()]
 
 
+def _ignores_case(folder: Path) -> bool:
+    try:
+        return os.pathconf(folder, _PC_CASE_SENSITIVE) == 0
+    except (OSError, ValueError):
+        return False
+
+
+def _unlistable(e: OSError) -> None:
+    if isinstance(e, PermissionError):
+        raise Unlistable("the agents' notes in this vault can't be listed, so none can be hidden") from None
+
+
+def may_hold_unaccepted(vault: Path, reader: str, below: str = "") -> bool:
+    """Whether the vault-relative folder ``below`` (``""``: the vault) holds a note ``reader`` can't see, or may:
+    where the agents' folder can't be listed, any folder that reaches it counts."""
+    top = f"{below.strip('/')}/".casefold() if below else ""
+    try:
+        return any(p.casefold().startswith(top) for p in unaccepted_paths(vault, reader))
+    except Unlistable:
+        return FROM_AGENTS.startswith(top) or top.startswith(FROM_AGENTS)
+
+
 def unaccepted_paths(vault: Path, reader: str, policy: Policy | None = None) -> frozenset[str]:
-    """The vault-relative paths under :data:`~scout.kb.privacy.FROM_AGENTS` that ``reader`` can't see."""
+    """The vault-relative paths under :data:`~scout.kb.privacy.FROM_AGENTS` that ``reader`` can't see.
+    :class:`Unlistable` when a folder there can't be listed."""
     if reader == "owner":
         return frozenset()
     root = vault.resolve()
     out: set[str] = set()
     for top in agent_folders(root):
-        for folder, _dirs, files in os.walk(top, followlinks=False):
+        for folder, _dirs, files in os.walk(top, onerror=_unlistable, followlinks=False):
             for name in files:
                 rel = (Path(folder) / name).relative_to(root).as_posix()
                 policy = policy or load_policy(root)

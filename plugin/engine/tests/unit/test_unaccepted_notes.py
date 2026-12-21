@@ -954,6 +954,7 @@ REVIEWED = {
     "kb/delta.py::_labelled": "a commit whose changes are unknown, and inbox subjects, which name no note",
     "kb/delta.py::_SubjectCheck.__init__": "subjects: every commit that brings a research note says the same words",
     "cli.py::kb_classify.body": "only words the answer for a missing file or one in .git; visible_to is asked first",
+    "cli.py::kb_label.body": "who may ask a hook's question; its answer says a note is unaccepted, never its text",
     "cli.py::kb_shares.body": "who gets the list; list_shares leaves out what the reader can't see",
     "cli.py::_register_bootstrap.cli_bootstrap_privacy_migrate": "who gets the report; hidden notes are dropped",
     "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",
