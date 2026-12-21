@@ -1288,3 +1288,47 @@ def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(worl
     done = _in_the_run(world, code, rel, stdin=ops)
     assert done.returncode == 0, (done.stdout, done.stderr)
     assert "budget is 40k" in (world.vault / rel).read_text()
+
+
+# -- the folders Claude Code loads plugins from (scout.kb.plugin_folders) ----------------------------------------
+
+
+def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> None:
+    market = world.home / "code" / "market"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (market / "plugins" / "one").mkdir(parents=True)
+    (market / "plugins" / "one" / "keep").write_text("kept\n")
+    listing = market / ".claude-plugin" / "marketplace.json"
+    listing.write_text(json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./plugins/one"}]}))
+    entry = {"source": {"source": "directory", "path": str(market)}, "installLocation": str(market)}
+    registry = world.home / ".claude" / "plugins" / "known_marketplaces.json"
+    registry.write_text(json.dumps({"market": entry}))
+
+    def refused() -> None:
+        hook_paths._ROOTS_CACHE.clear()
+        result = launch.prepare(world.vault, world.env)
+        assert result.status == "enforced", result.reason
+        world.profile = result.profile
+        before = listing.read_bytes()
+        for command in (
+            f"echo x > '{listing}'",
+            f"rm -f '{listing}'",
+            f"echo x > '{market}/plugins/one/new'",
+            f"rm -rf '{market}/plugins/one'",
+            f"mv '{market}/plugins' '{market}/moved'",
+            f"mv '{market}' '{market}-moved'",
+            f"mv '{market.parent}' '{market.parent}-moved'",
+        ):
+            assert world.sh(command).returncode != 0, command
+        assert listing.read_bytes() == before
+        assert (market / "plugins" / "one" / "keep").read_text() == "kept\n"
+        assert os.listdir(market / "plugins" / "one") == ["keep"]
+        assert world.sh("echo x > notes/still-writable.md").returncode == 0
+
+    refused()
+    assert world.sh(f"echo x > '{market}/README.md'").returncode == 0
+    registry.write_text("{")  # damaged: the last list still counts
+    refused()
+    listing.write_text("{")  # and the marketplace's own: the whole folder
+    refused()
+    assert world.sh(f"echo x > '{market}/other.md'").returncode != 0

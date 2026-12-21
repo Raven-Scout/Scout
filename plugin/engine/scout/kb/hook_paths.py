@@ -27,6 +27,8 @@ Protected (each with the form name a deny and the audit row use):
   ``.claude/settings*.json``, ``.claude/hooks|commands|agents/`` and ``.mcp.json``; the
   hook config dirs other agent CLIs read (``.codex``, ``.gemini``, ``.agents``, ``.grok``,
   ``.cursor``) in the vault and the home folder;
+- ``the folders Claude Code loads plugins from`` (:mod:`scout.kb.plugin_folders`): the ones outside its own plugin
+  store, such as a marketplace kept in a folder on this machine;
 - ``Scout's engine``: the plugin the running engine ships in (its launcher's interpreter
   cache, its venv, its hooks.json), ``$CLAUDE_PLUGIN_ROOT``, the venv the engine runs in
   (``sys.prefix``), the engine pointer (``~/.local/state/scout/engine.json``), and the
@@ -34,8 +36,8 @@ Protected (each with the form name a deny and the audit row use):
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
   brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
-  agent runtimes' sign-in record, when the Claude login ends, the note index, and the runners'
-  last gate probe);
+  agent runtimes' sign-in record, when the Claude login ends, the note index, the runners'
+  last gate probe, and the last plugin folders read);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -114,11 +116,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from scout.kb import plugin_folders
+
 GIT_HOOKS = ".git/hooks"
 GIT_CONFIG_FILE = ".git/config"
 GIT_DIR = ".git"
 USER_GIT_CONFIG = "git config"
 AGENT_SETTINGS = "agent settings"
+PLUGIN_FOLDERS = "a folder Claude Code loads plugins from"
 ENGINE = "Scout's engine"
 OWNER_STATE = "the owner's Scout settings"
 RUNNER_SCRIPTS = "Scout's runner scripts"
@@ -171,6 +176,10 @@ NOTE_INDEX_NAME = "scout-note-index"
 # re-probing, so it is runtime state only the owner's processes write, never a file in the vault. Also a protected
 # token.
 GATE_PROBE_NAME = "scout-gate-probe.json"
+# The local marketplaces and plugin folders the last run's sandbox was built with (scout.kb.plugin_folders): what stays
+# protected when Claude Code's own list can't be read, so a run that could write it could shorten that list. Also a
+# protected token.
+PLUGIN_FOLDERS_NAME = "scout-plugin-folders.json"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -194,6 +203,11 @@ def gate_probe_store_path(env: Mapping[str, str]) -> Path:
     return account_home() / ".local" / "state" / "scout" / GATE_PROBE_NAME
 
 
+def plugin_folders_store_path(env: Mapping[str, str]) -> Path:
+    """Where the last plugin folders read are kept (:data:`PLUGIN_FOLDERS_NAME`): beside the gate probe's store."""
+    return gate_probe_store_path(env).with_name(PLUGIN_FOLDERS_NAME)
+
+
 # Every owner-only file and folder in ~/.local/state/scout/ (see engine_roots), protected under each of homes().
 OWNER_STATE_NAMES: tuple[str, ...] = (
     SANDBOX_SWITCH_NAME,
@@ -207,6 +221,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
     GATE_PROBE_NAME,
+    PLUGIN_FOLDERS_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -627,6 +642,11 @@ def claude_dirs(env: Mapping[str, str]) -> list[Path]:
     return dirs
 
 
+def claude_config_dirs(vault: Path | None, env: Mapping[str, str]) -> list[Path]:
+    """Every folder Claude Code reads settings, plugins and skills from in a run: :func:`claude_dirs`, the vault's."""
+    return [*claude_dirs(env), *([vault / ".claude"] if vault is not None else [])]
+
+
 def engine_roots(env: Mapping[str, str]) -> list[Path]:
     """The engine the hooks run and everything that picks it (see the module doc)."""
     import scout
@@ -659,6 +679,7 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
     given = env.get("SCOUT_STATE_DIR")
     if given and os.path.isabs(given):
         roots.append(gate_probe_store_path(env))  # else under the homes above
+        roots.append(plugin_folders_store_path(env))
     return roots
 
 
@@ -671,7 +692,7 @@ _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
     "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
     "GH_CONFIG_DIR", "XDG_DATA_HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "DOCKER_CONFIG", "GNUPGHOME",
-    "CLOUDSDK_CONFIG", "KUBECONFIG", "SCOUT_DATA_DIR", "TMPDIR",
+    "CLOUDSDK_CONFIG", "KUBECONFIG", "SCOUT_DATA_DIR", "TMPDIR", "CLAUDE_CODE_PLUGIN_DIRS",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -910,10 +931,18 @@ def protected_specs(
         for name in AGENT_DIRS:
             add(home / name, AGENT_SETTINGS, tree=True)
         add(home / AGENT_HOMES_DIR, AGENT_HOMES, tree=True)
+    for plugin_folder in plugin_folders.folders(
+        claude_config_dirs(vault, env),
+        env,
+        home=user_homes[0],
+        keep_open=[*user_homes, *([vault] if vault is not None else [])],
+        saved=plugin_folders.load(plugin_folders_store_path(env)),
+    ):
+        add(plugin_folder, PLUGIN_FOLDERS, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
-        # The two that may sit in $SCOUT_STATE_DIR instead carry their own names.
-        in_state_dir = root.name in (KB_GATE_SCRIPTS_NAME, GATE_PROBE_NAME)
+        # The three that may sit in $SCOUT_STATE_DIR instead carry their own names.
+        in_state_dir = root.name in (KB_GATE_SCRIPTS_NAME, GATE_PROBE_NAME, PLUGIN_FOLDERS_NAME)
         owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or in_state_dir)
         label = OWNER_STATE if owner else ENGINE
         # os.path.isdir, not Path.is_dir: the run's profile denies even the metadata of the note index's folder, and
@@ -2364,6 +2393,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
     GATE_PROBE_NAME,
+    PLUGIN_FOLDERS_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

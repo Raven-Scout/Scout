@@ -116,6 +116,23 @@ def precheck(
     return None
 
 
+def remember_plugin_folders(vault: Path | None, env: Mapping[str, str]) -> None:
+    """Keep the plugin folders this run protects in the owner's state, for a later run that can't read Claude Code's
+    own list (:mod:`scout.kb.plugin_folders`). Best effort: inside a run the sandbox refuses it."""
+    from scout.kb import hook_paths, plugin_folders
+
+    try:
+        store = hook_paths.plugin_folders_store_path(env)
+        saved = plugin_folders.load(store)
+        now = plugin_folders.remember(
+            hook_paths.claude_config_dirs(vault, env), home=hook_paths.homes(env)[0], saved=saved
+        )
+        if now != saved:
+            plugin_folders.save(store, now, home=hook_paths.account_home())
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
 def prepare(
     vault: Path | None,
     env: Mapping[str, str] | None = None,
@@ -134,6 +151,7 @@ def prepare(
     is the run's own ``HOME`` (:mod:`scout.agent_runtimes.run_home`): the switch and Claude's settings are still read
     from ``env``, and the profile is built for ``env`` with ``HOME`` set to it, as the run will see it."""
     env = os.environ if env is None else env
+    remember_plugin_folders(vault, env)
     decided = precheck(vault, env, available=available, platform=platform)
     if decided is not None:
         return decided
