@@ -2,7 +2,8 @@
 
 Repos come from the working directories of recent Claude Code sessions plus a few conventional code
 folders under the home directory. Only repos with a commit in the last 30 days count: anyone's for a
-session's repo, the user's own for one found in a code folder. TODOs count only when the user added them.
+session's repo, the user's own for one found in a code folder. TODOs count only when the user added them, never in a
+Markdown file (the notes source reads those) or a private file (:mod:`scout.first_run.privacy`).
 Every git call is bounded (5 s) and read-only; a repo that misbehaves is skipped, never fatal. A repo's own
 config is untrusted: no program it names is run, and no object is fetched from its remote.
 """
@@ -18,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
+from scout.first_run.privacy import in_private, is_private
 from scout.first_run.redact import clip, head, redact, redact_path, scrub
 from scout.first_run.sources.sessions import HOME_PROJECT, _excluded, same_folder
 
@@ -30,6 +32,8 @@ _MAX_TODOS_PER_REPO = 50
 _MAX_BRANCHES_PER_REPO = 10
 _MAX_FILE_BYTES = 2_000_000
 _SKIP_DIRS = {"node_modules", "venv", "site-packages", "target", "build", "dist"}
+# Notes: the notes source reads these, with the same privacy rules, so a TODO in one is never found twice.
+_NOTE_SUFFIXES = (".md", ".markdown")
 _TODO = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s]*(.*)")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _COMMIT_MARK = "scout-commit-time:"
@@ -185,7 +189,7 @@ def discover_repos(ctx: MineContext, extra_roots: list[Path]) -> list[Path]:
         if repo in seen:
             continue
         seen.add(repo)
-        if _excluded(repo, ctx.vault):
+        if _excluded(repo, ctx.vault) or in_private(repo, ctx):
             continue
         last = _last_commit(repo, ctx, mine_only=n >= from_sessions)
         if last is None:
@@ -304,7 +308,11 @@ def _todo_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
     for rel, _line, text, when in _added_todos(repo, ctx, email):
         if len(items) >= _MAX_TODOS_PER_REPO or time.monotonic() > ctx.deadline:
             break
+        if rel.lower().endswith(_NOTE_SUFFIXES) or in_private(repo / rel, ctx):
+            continue
         lines = _still_present(repo, rel, heads, ctx.deadline)
+        if is_private(repo / rel, ctx, "\n".join(lines)):
+            continue
         now_at = [n for n, cur in enumerate(lines, 1) if text in cur and _TODO.search(cur)]
         if not now_at:
             continue  # removed or rewritten since
@@ -376,12 +384,21 @@ def _branch_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
     return items
 
 
+def _enclosing_repo(folder: Path) -> Path | None:
+    """The nearest folder at or above ``folder`` that has a ``.git`` entry, found without reading the ``.git``."""
+    for d in (folder, *folder.parents):
+        if os.path.lexists(d / ".git"):
+            return d
+    return None
+
+
 def _locked(ctx: MineContext, session_roots: list[Path]) -> list[Path]:
-    """What discovery had to pass over: code folders, folders in them and session folders (or their ``.git``) that
-    can't be listed."""
+    """What discovery had to pass over: code folders, folders in them, session folders and the repos holding them (or
+    their ``.git``) that can't be listed."""
     level1 = [d for name in CODE_DIRS for d in _subfolders(ctx.home / name)]
     level2 = [c for d in level1 if d.name not in _SKIP_DIRS and not os.path.exists(d / ".git") for c in _subfolders(d)]
     places = [*(ctx.home / name for name in CODE_DIRS), *level1, *level2, *session_roots]
+    places += [repo for root in session_roots if (repo := _enclosing_repo(root)) is not None]
     out: list[Path] = []
     for path in (p for place in places for p in (place, place / ".git")):
         if time.monotonic() > ctx.deadline:

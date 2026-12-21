@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pty
+import shutil
 import signal
 import subprocess
 import sys
@@ -567,3 +568,54 @@ def test_a_closed_terminal_or_a_stop_ends_the_run(monkeypatch: pytest.MonkeyPatc
     assert _invoke().exit_code == 128 + sig
     assert not (Path.home() / "Scout").exists()
     assert signal.getsignal(sig) == before
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_file_in_the_way_is_found_before_anything_is_sent(monkeypatch: pytest.MonkeyPatch, as_json: bool) -> None:
+    _fake_mine(monkeypatch, _fixed_items())
+    vault = Path.home() / "Scout"
+    (vault / "knowledge-base").mkdir(parents=True)
+    (vault / ".scout-try.json").write_text(json.dumps({"schema_version": 1, "files": {}}))
+    (vault / "knowledge-base" / "projects").write_text("a file of mine\n")
+    asked: list[int] = []
+
+    def ask(items: list[Item], now: datetime, **_: object) -> Briefing:
+        asked.append(len(items))
+        return _briefing(items)
+
+    out = io.StringIO()
+    assert run_mod.run_try(_opts(ask=ask, as_json=as_json), out) == 1
+    assert asked == []
+    text = out.getvalue()
+    assert "~/Scout/knowledge-base/projects is in the way" in text and "nothing was sent or written" in text
+    if as_json:
+        assert json.loads(text)["write_refused"] == "foreign"
+    assert (vault / "knowledge-base" / "projects").read_text() == "a file of mine\n"
+
+
+def test_a_folder_that_changes_while_claude_works_fails_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_mine(monkeypatch, _fixed_items())
+    projects = Path.home() / "Scout" / "knowledge-base" / "projects"
+    assert run_mod.run_try(_opts(local_only=True), io.StringIO()) == 0
+
+    def ask(items: list[Item], now: datetime, **_: object) -> Briefing:
+        shutil.rmtree(projects)
+        projects.write_text("made while Claude worked\n")
+        return _briefing(items)
+
+    out = io.StringIO()
+    assert run_mod.run_try(_opts(ask=ask), out) == 1
+    text = out.getvalue()
+    assert "~/Scout/knowledge-base/projects is in the way" in text and "so nothing was written" in text
+    assert projects.read_text() == "made while Claude worked\n"
+
+
+def test_local_only_later_the_same_day_keeps_claudes_briefing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_mine(monkeypatch, _fixed_items())
+    assert run_mod.run_try(_opts(ask=lambda items, now, **_: _briefing(items)), io.StringIO()) == 0
+    (day,) = (Path.home() / "Scout" / "action-items").glob("*.md")
+    before = day.read_text()
+    out = io.StringIO()
+    assert run_mod.run_try(_opts(local_only=True), out) == 0
+    assert day.read_text() == before and "Finish the install path" in before
+    assert "Claude's briefing from earlier today is still in ~/Scout" in out.getvalue()

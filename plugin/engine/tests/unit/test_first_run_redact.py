@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import scout.first_run.redact as redact_mod
-from scout.first_run.redact import clip, redact
+from scout.first_run.redact import clip, redact, redact_path
 
 HOME = Path("/Users/alex")
 
@@ -144,6 +144,17 @@ def test_control_and_bidi_characters_are_stripped() -> None:
     assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", out)
     assert "pwned" in out and "red" in out and "evil" in out
     assert redact("tab\tand\nnewline", home=HOME) == "tab\tand\nnewline"
+
+
+@pytest.mark.parametrize("hidden", ["\u2065", "\ufff0", "\U000e0002", "\U000e01f5", "\u2800", "\u200b"])
+def test_an_invisible_character_never_splits_a_secret_name(hidden: str) -> None:
+    out = redact(f"pass{hidden}word = hunter2-and-more", home=HOME)
+    assert "hunter2" not in out and hidden not in out
+
+
+def test_a_claude_project_folder_in_a_path_loses_its_control_characters() -> None:
+    shown = redact_path(["~", ".claude", "projects", "-x\x1b[31m\u202e\x9bred"], home=HOME)
+    assert shown == "~/.claude/projects/-xred"
 
 
 def test_encoded_home_in_claude_project_dirs_is_masked() -> None:

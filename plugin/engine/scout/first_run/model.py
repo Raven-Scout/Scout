@@ -12,6 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+# The file an earlier `scoutctl try` leaves in a folder it wrote: that folder is Scout's own, never a source.
+TRY_MARKER = ".scout-try.json"
+
 Kind = Literal["session_open", "session_ask", "branch", "todo", "checkbox", "note_line"]
 
 

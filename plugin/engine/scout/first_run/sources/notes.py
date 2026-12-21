@@ -16,8 +16,9 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scout.first_run.model import Item, Kind, MineContext, SourceReport
-from scout.first_run.redact import RAW_MAX, clip, head, redact, redact_path, scrub
+from scout.first_run.model import TRY_MARKER, Item, Kind, MineContext, SourceReport
+from scout.first_run.privacy import in_private, is_private, real
+from scout.first_run.redact import clip, head, redact, redact_path, scrub
 from scout.first_run.sources.git import _shown, has_own_commit, repo_name, shown_unreadable
 from scout.first_run.sources.sessions import _excluded, same_folder
 
@@ -37,8 +38,6 @@ _LEAD = rf"^\s*(?:>\s*)*(?:{_BULLET}\s+)?"
 _TODO = re.compile(_LEAD + r"(?:TODO|FIXME)\b\s*:\s*(\S.*)$")
 _NEXT = re.compile(_LEAD + r"(?:next(?: up)?|up next|ideas?)\s*:\s*(\S.*)$", re.IGNORECASE)
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(\S.*)$")
-_PRIVATE = re.compile(r"""^["']?private["']?\s*:\s*["']?(?:true|yes|on)\b""", re.IGNORECASE)
-_FRONTMATTER_LINES = 200
 _NEXT_HEADING = re.compile(r"^(?:next(?: up)?|up next|to-?do|todos?|backlog|ideas?)\b", re.IGNORECASE)
 _PLAIN_BULLET = re.compile(rf"^\s*{_BULLET}\s+(\S.*)$")
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
@@ -72,9 +71,19 @@ def _obsidian_vaults(ctx: MineContext) -> list[Path]:
     try:
         data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
         vaults = data["vaults"].values()
-        return [Path(v["path"]) for v in vaults if isinstance(v, dict) and isinstance(v.get("path"), str)]
+        paths = [v["path"] for v in vaults if isinstance(v, dict) and isinstance(v.get("path"), str)]
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return []
+    return [Path(p) for p in paths if _usable(p)]
+
+
+def _usable(path: str) -> bool:
+    """Whether ``path`` can name a folder at all: one bad entry costs only that vault."""
+    try:
+        os.fsencode(path)
+    except UnicodeError:  # a lone surrogate
+        return False
+    return bool(path) and "\0" not in path
 
 
 def _claude_memory(ctx: MineContext) -> list[Path]:
@@ -103,44 +112,11 @@ def _clean(name: str, ctx: MineContext) -> str:
     return clip(redact(name, home=ctx.home), 80)
 
 
-def _in_private(path: Path, ctx: MineContext) -> bool:
-    """True for a path in (or itself) a folder named Private, as it is spelled or once its links are followed."""
-    return _named_private(path, ctx) or _named_private(_real(path), ctx)
-
-
-def _real(path: Path) -> Path:
-    """``path`` with its links followed, or as it is when they can't be (a loop)."""
-    try:
-        return path.resolve()
-    except (OSError, RuntimeError):
-        return path
-
-
-def _named_private(path: Path, ctx: MineContext) -> bool:
-    for home in (ctx.home, ctx.home.resolve()):
-        if path.is_relative_to(home):
-            return any(part.lower() == "private" for part in path.relative_to(home).parts)
-    return any(part.lower() == "private" for part in path.parts[2:])  # macOS keeps /tmp and /var under /private
-
-
-def _marked_private(text: str) -> bool:
-    """Whether the note's frontmatter says ``private: true``."""
-    lines = text.lstrip("\ufeff").splitlines()[:_FRONTMATTER_LINES]
-    if not lines or lines[0].rstrip() != "---":
-        return False
-    for line in lines[1:]:
-        if line.rstrip() in ("---", "..."):
-            return False
-        if _PRIVATE.match(line[:RAW_MAX]):
-            return True
-    return False
-
-
 def _note_dirs(ctx: MineContext) -> list[tuple[str, Path]]:
     """(project, folder) for every vault and conventional notes folder ``try`` may read, whether or not it exists."""
     dirs = [(_clean(v.name, ctx), v) for v in _obsidian_vaults(ctx)]
     dirs += [("notes", ctx.home.joinpath(*parts)) for parts in _NOTE_DIRS]
-    return [(p, d) for p, d in dirs if not _hidden(d, ctx) and not _in_private(d, ctx)]
+    return [(p, d) for p, d in dirs if not _hidden(d, ctx) and not in_private(d, ctx)]
 
 
 def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path]]:
@@ -180,7 +156,7 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     listed: set[_Key] = set()
     for project, f in files:
         try:
-            if not f.is_file() or _hidden(f, ctx) or _in_private(f, ctx) or _excluded(f.parent, ctx.vault):
+            if not f.is_file() or _hidden(f, ctx) or in_private(f, ctx) or _excluded(f.parent, ctx.vault):
                 continue
             st = f.stat()
         except OSError:
@@ -198,7 +174,8 @@ def _pruned(d: Path, ctx: MineContext) -> bool:
         return True
     if d.name == "Library" and same_folder(d.parent, ctx.home):  # a vault registered at the home folder itself
         return True
-    return os.path.exists(d / "scout-config.yaml") or same_folder(d, ctx.vault)
+    # Scout's own folders: a vault, or a seed folder an earlier `try` wrote somewhere else.
+    return any(os.path.exists(d / name) for name in ("scout-config.yaml", TRY_MARKER)) or same_folder(d, ctx.vault)
 
 
 def _markdown_files(root: Path, ctx: MineContext) -> Iterator[Path]:
@@ -219,11 +196,11 @@ def _markdown_files(root: Path, ctx: MineContext) -> Iterator[Path]:
 
 def _link_ok(link: Path, top: Path, ctx: MineContext) -> bool:
     """Whether ``link`` leads to a note that walking ``top`` would have reached too."""
-    real = _real(link)
-    if not real.is_relative_to(top):
+    real_path = real(link)
+    if not real_path.is_relative_to(top):
         return False
-    folders = [p for p in real.parents if p != top and p.is_relative_to(top)]
-    return not real.name.startswith(".") and not any(_pruned(f, ctx) for f in folders)
+    folders = [p for p in real_path.parents if p != top and p.is_relative_to(top)]
+    return not real_path.name.startswith(".") and not any(_pruned(f, ctx) for f in folders)
 
 
 def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
@@ -279,7 +256,7 @@ def _file_items(path: Path, root: Path, project: str, ctx: MineContext) -> list[
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    if _marked_private(text):
+    if is_private(path, ctx, text):
         return []
     at = datetime.fromtimestamp(st.st_mtime, tz=UTC)
     shown = _shown(path, ctx)

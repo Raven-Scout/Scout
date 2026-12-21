@@ -254,6 +254,43 @@ def test_a_session_folder_that_cannot_be_checked_is_left_out(tmp_path: Path) -> 
         write_transcript(claude_home(), f"-x-{n}", f"{n}1111111-1111-4111-8111-111111111111", [row])
     with _locked(parent):
         assert session_cwds(_ctx()) == [ok]
+        report = mine_sessions(_ctx())
+    assert report.counts["sessions"] == 1  # only the one that could be checked
+    assert report.unreadable == [sessions_source._display_folder(parent, _ctx())]  # left out, but named
+
+
+@needs_permissions
+def test_a_session_folder_that_is_locked_itself_is_named(tmp_path: Path) -> None:
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    write_transcript(
+        claude_home(), "-x", "11111111-1111-4111-8111-111111111111", [{**_user("x" * 20), "cwd": str(folder)}]
+    )
+    with _locked(folder):
+        assert mine_sessions(_ctx()).unreadable == [sessions_source._display_folder(folder, _ctx())]
+
+
+@needs_permissions
+def test_a_repo_above_a_session_folder_with_a_locked_git_is_named() -> None:
+    repo = _init(Path.home() / "clients" / "two")
+    (repo / "sub").mkdir()
+    with _locked(repo / ".git"):
+        report = git_source.mine_git(_ctx(), [], [repo / "sub"])
+    assert report.unreadable == ["~/clients/two/.git"]
+
+
+def test_mine_hands_the_session_folders_to_the_git_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[object] = []
+    monkeypatch.setattr(mine_module, "session_cwds", lambda _ctx: [tmp_path])
+    monkeypatch.setattr(mine_module, "discover_repos", lambda _ctx, _cwds: [])
+
+    def mine_git(_ctx: MineContext, _repos: list[Path], roots: list[Path]) -> SourceReport:
+        seen.append(roots)
+        return SourceReport("git", [], {})
+
+    monkeypatch.setattr(mine_module, "mine_git", mine_git)
+    mine_module.mine(_ctx())
+    assert seen == [[tmp_path]]
 
 
 def test_a_session_whose_tail_cannot_be_read_counts_as_an_ask(monkeypatch: pytest.MonkeyPatch) -> None:

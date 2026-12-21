@@ -2,8 +2,9 @@
 
 The folder is the real vault's first draft, so it only ever lands on a place that is empty or was made by an earlier
 ``try`` (the ``.scout-try.json`` marker). A marker records the sha256 of every file written, which is how a re-run
-tells a file it can replace from one the user has since edited. A folder that ``scoutctl setup`` has finished
-(``scout-config.yaml`` or ``.scout-state``) or anything else is refused before a single byte is written.
+tells a file it can replace from one the user has since edited, and the page name each project was given, which no
+other project ever gets. A folder that ``scoutctl setup`` has finished (``scout-config.yaml`` or ``.scout-state``) or
+anything else is refused before a single byte is written.
 
 Item-derived text is untrusted: it is neutralised by :func:`_inline` before it reaches Markdown, so the only
 ``[[...]]`` in the output are the ``[[slug]]`` links this module emits itself.
@@ -24,11 +25,11 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 
 from scout.first_run.claude import Briefing, Entry, _sanitize
-from scout.first_run.model import Item, SourceReport
+from scout.first_run.model import TRY_MARKER, Item, SourceReport
 from scout.ids import new_short_prefix
 from scout.safe_write import atomic_write_text
 
-MARKER = ".scout-try.json"
+MARKER = TRY_MARKER
 # What a first write of the marker leaves behind if the process is killed during it (scout.safe_write's temp name).
 _MARKER_TEMP = re.compile(re.escape(f".{MARKER}.") + r"[0-9a-f]{12}\.tmp")
 SCHEMA_VERSION = 1
@@ -80,13 +81,17 @@ class TargetState(Enum):
 
 
 class TargetRefused(Exception):
-    """The target folder is not one ``try`` may write to; nothing was written."""
+    """The target folder is not one ``try`` may write to; nothing was written.
 
-    def __init__(self, state: TargetState, vault: Path | None = None) -> None:
+    ``blocked``: the path (relative to the folder) of a file or link of the user's where ``try`` needs a folder.
+    """
+
+    def __init__(self, state: TargetState, vault: Path | None = None, blocked: str | None = None) -> None:
         super().__init__(
             f"{vault or 'the target'} is {state.value}: scoutctl try only writes to a new or its own folder"
         )
         self.state = state
+        self.blocked = blocked
 
 
 @dataclass
@@ -180,16 +185,25 @@ def _yaml_scalar(text: str) -> str:
 # --- slugs -----------------------------------------------------------------------------------------------------------
 
 
-def _slug_map(names: set[str]) -> dict[str, str]:
-    """Project name -> unique page slug. Deterministic: names are taken in sorted order, collisions get ``-2``, ..."""
-    taken: set[str] = set()
-    out: dict[str, str] = {}
-    for name in sorted(names):
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def _slug_map(names: set[str], recorded: dict[str, str] | None = None, taken: set[str] | None = None) -> dict[str, str]:
+    """Project name -> unique page slug.
+
+    A name in ``recorded`` (name -> slug, from earlier runs) keeps its slug. Every other name is given one that is in
+    neither ``recorded`` nor ``taken``, so a page never passes to another project: new names in sorted order,
+    collisions get ``-2``, ...
+    """
+    recorded = recorded or {}
+    used = set(recorded.values()) | (taken or set())
+    out = {name: recorded[name] for name in names if name in recorded}
+    for name in sorted(names - out.keys()):
         base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "misc"
         slug, n = base, 2
-        while slug in taken or slug in RESERVED_SLUGS:
+        while slug in used or slug in RESERVED_SLUGS:
             slug, n = f"{base}-{n}", n + 1
-        taken.add(slug)
+        used.add(slug)
         out[name] = slug
     return out
 
@@ -339,16 +353,32 @@ def _hashes(raw: object) -> dict[str, str]:
     return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and _safe_rel(k)}
 
 
-def _parents_are_plain(vault: Path, rel: str) -> bool:
+def _in_the_way(vault: Path, rel: str) -> str | None:
+    """The first folder on the way to ``rel`` that is a link or not a folder (relative to ``vault``), or None."""
     cur = vault
     for part in PurePosixPath(rel).parts[:-1]:
         cur = cur / part
         if cur.is_symlink() or (os.path.lexists(cur) and not cur.is_dir()):
-            return False
-    return True
+            return cur.relative_to(vault).as_posix()
+    return None
 
 
 _PROJECT_PAGE = re.compile(r"knowledge-base/projects/([^/]+)/\1\.md")
+
+
+def _recorded_slugs(marker: dict[str, object]) -> dict[str, str]:
+    """Project name -> the slug its page was given by an earlier run: the marker's ``slugs``, then what Claude's
+    recorded summaries show. A slug claimed twice stays with its first claimant."""
+    claims: list[tuple[str, str]] = []
+    raw = marker.get("slugs")
+    if isinstance(raw, dict):
+        claims += sorted((k, v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str))
+    claims += sorted((s["project"], slug) for slug, s in _claude_summaries(marker.get("claude_summaries")).items())
+    out: dict[str, str] = {}
+    for name, slug in claims:
+        if name not in out and slug not in out.values() and _SLUG.fullmatch(slug) and slug not in RESERVED_SLUGS:
+            out[name] = slug
+    return out
 
 
 def _claude_summaries(raw: object) -> dict[str, dict[str, str]]:
@@ -365,6 +395,45 @@ def _claude_summaries(raw: object) -> dict[str, dict[str, str]]:
     }
 
 
+@dataclass
+class _Layout:
+    """Where this run's files go, worked out from the folder's marker and the items."""
+
+    state: TargetState
+    marker: dict[str, object]
+    files: dict[str, str]  # rel -> sha256 of what an earlier run wrote there
+    slugs: dict[str, str]  # project name -> page slug, for this run's projects
+    known: dict[str, str]  # every project name -> slug on record, this run's included
+    today: str
+
+
+def _layout(vault: Path, items: list[Item], day: date) -> _Layout:
+    """Raises :class:`TargetRefused` for a folder ``try`` may not write to, or one with something in the way."""
+    state = target_state(vault)
+    if state not in (TargetState.NEW, TargetState.OURS):
+        raise TargetRefused(state, vault)
+    marker = _load_marker(vault) if state is TargetState.OURS else {}
+    files = _hashes(marker.get("files"))
+    recorded = _recorded_slugs(marker)
+    pages = {m.group(1) for rel in files if (m := _PROJECT_PAGE.fullmatch(rel))}
+    slugs = _slug_map({i.project for i in items}, recorded, pages)
+    today = f"action-items/action-items-{day.isoformat()}.md"
+    for rel in (today, PROJECTS_INDEX, *(_page(slug) for slug in slugs.values()), *files):
+        blocked = _in_the_way(vault, rel)
+        if blocked is not None:
+            raise TargetRefused(TargetState.FOREIGN, vault, blocked)
+    return _Layout(state=state, marker=marker, files=files, slugs=slugs, known={**recorded, **slugs}, today=today)
+
+
+def _page(slug: str) -> str:
+    return f"knowledge-base/projects/{slug}/{slug}.md"
+
+
+def check_target(vault: Path, items: list[Item], *, now: datetime, tz: tzinfo) -> None:
+    """Raise :class:`TargetRefused` now if :func:`write_vault` would refuse these items, so nothing is sent first."""
+    _layout(vault, items, now.astimezone(tz).date())
+
+
 def write_vault(
     vault: Path,
     briefing: Briefing,
@@ -374,44 +443,42 @@ def write_vault(
     now: datetime,
     tz: tzinfo,
     engine_version: str,
-    keep_claude: bool = False,
 ) -> WriteResult:
     """Write or refresh the seed folder.
 
-    ``keep_claude``: this briefing is local only because Claude couldn't be used, so if Claude wrote today's file
-    earlier, leave the folder as it is.
+    A local briefing never replaces one Claude wrote earlier the same day: then the folder is left as it is.
 
     Nothing is ever deleted: a project missing from this run may only be out of its window or behind a locked folder,
     and an earlier day's briefing may be the only one Claude wrote. What Claude said about a project outlives a run
-    that has nothing newer from Claude.
+    that has nothing newer from Claude, and its page name is never given to another project.
     """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
-    state = target_state(vault)
-    if state not in (TargetState.NEW, TargetState.OURS):
-        raise TargetRefused(state, vault)
-    old_marker = _load_marker(vault) if state is TargetState.OURS else {}
-    files = _hashes(old_marker.get("files"))
-    old_pending = _hashes(old_marker.get("pending"))  # left by a run that crashed between a write and its record
-
     now_local = now.astimezone(tz)
     day = now_local.date()
+    layout = _layout(vault, items, day)
+    old_marker, files, slugs, today = layout.marker, layout.files, layout.slugs, layout.today
+    old_pending = _hashes(old_marker.get("pending"))  # left by a run that crashed between a write and its record
+
     tz_label = now_local.strftime("%Z")
-    today = f"action-items/action-items-{day.isoformat()}.md"
     claude_wrote_today = old_marker.get("local_only") is False and today in files and _is_plain_file(vault / today)
-    if keep_claude and briefing.by == "local" and claude_wrote_today:
+    if briefing.by == "local" and claude_wrote_today:
         return WriteResult(kept_briefing=True)
     items_by_id = {i.id: i for i in items if i.id}
-    slugs = _slug_map({i.project for i in items})
-    recorded = {m.group(1): rel for rel in files if (m := _PROJECT_PAGE.fullmatch(rel))}
-    by_claude = _claude_summaries(old_marker.get("claude_summaries"))
+    owner = {slug: name for name, slug in layout.known.items()}
+    by_claude = {
+        slug: said
+        for slug, said in _claude_summaries(old_marker.get("claude_summaries")).items()
+        if owner.get(slug) == said["project"]
+    }
     if briefing.by == "claude":
         by_claude |= {slugs[p]: {"project": p, "text": t} for p, t in briefing.summaries.items() if p in slugs}
 
     def summary_for(name: str, slug: str) -> str:
         said = by_claude.get(slug)
-        return said["text"] if said and said["project"] == name else briefing.summaries.get(name, "")
+        return said["text"] if said else briefing.summaries.get(name, "")
 
+    recorded = {m.group(1): rel for rel in files if (m := _PROJECT_PAGE.fullmatch(rel))}
     summary_of = {
         s: by_claude.get(s, {}).get("text", "") for s, rel in recorded.items() if os.path.lexists(vault / rel)
     }
@@ -433,24 +500,20 @@ def write_vault(
         PROJECTS_INDEX: _render_index(summary_of),
     }
     for name, slug in slugs.items():
-        planned[f"knowledge-base/projects/{slug}/{slug}.md"] = render_project(
-            name, summary_of[slug], by_project[name], day=day
-        )
-
-    for rel in (*planned, *files):
-        if not _parents_are_plain(vault, rel):
-            raise TargetRefused(TargetState.FOREIGN, vault)
+        planned[_page(slug)] = render_project(name, summary_of[slug], by_project[name], day=day)
 
     # A file is ours when it still holds what we recorded, or what a crashed run was about to record (pending).
     ours = {rel: {h for h in (files.get(rel), old_pending.get(rel)) if h} for rel in planned}
     pending = {**old_pending, **{rel: _sha(text) for rel, text in planned.items()}}
 
     def save(created: str | None) -> None:
-        _write_marker(vault, _marker(briefing, reports, now, engine_version, files, created, pending, by_claude))
+        _write_marker(
+            vault, _marker(briefing, reports, now, engine_version, files, created, pending, by_claude, layout.known)
+        )
 
     prior = old_marker.get("created_at")
     created = prior if isinstance(prior, str) else None
-    if state is TargetState.NEW and os.path.isdir(vault):
+    if layout.state is TargetState.NEW and os.path.isdir(vault):
         for leftover in vault.iterdir():
             if leftover.name not in FINDER_METADATA and is_leftover(leftover):
                 leftover.unlink()
@@ -485,6 +548,7 @@ def _marker(
     created_at: str | None,
     pending: dict[str, str],
     by_claude: dict[str, dict[str, str]],
+    slugs: dict[str, str],
 ) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -493,6 +557,7 @@ def _marker(
         "updated_at": now.isoformat(),
         "local_only": briefing.by == "local",
         "counts": {r.name: dict(r.counts) for r in reports},
+        "slugs": dict(sorted(slugs.items())),
         "claude_summaries": dict(sorted(by_claude.items())),
         "files": dict(sorted(files.items())),
         "pending": dict(sorted(pending.items())),

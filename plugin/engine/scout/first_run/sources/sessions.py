@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
+from scout.first_run.model import TRY_MARKER, Item, MineContext, SourceReport, cannot_list
 from scout.first_run.redact import clip, redact, redact_path, scrub
 from scout.sessions.cli_home import project_path_from_dirname, transcript_paths
 
@@ -158,16 +158,30 @@ def _ends_on_question(path: Path, size: int) -> bool:
 
 
 def _excluded(cwd: Path, vault: Path) -> bool:
-    """True for the Scout vault, anything under it, and anything under a directory with scout-config.yaml."""
+    """True for Scout's own folders (see :func:`_scouts`), and for a folder where that can't be told."""
+    return _scouts(cwd, vault) is not False
+
+
+def _scouts(cwd: Path, vault: Path) -> bool | None:
+    """Whether ``cwd`` is the Scout vault or under it, under a folder with scout-config.yaml, or under a seed folder an
+    earlier ``try`` wrote. None when that can't be told: the folder is locked, isn't a possible path, or loops."""
     try:
         resolved = cwd.resolve()
         vaults = {vault, vault.resolve()}
         for d in (cwd, resolved, *resolved.parents):
-            if d in vaults or (d / "scout-config.yaml").exists():
+            if d in vaults or (d / "scout-config.yaml").exists() or (d / TRY_MARKER).exists():
                 return True
-    except (OSError, ValueError, RuntimeError):  # locked, not a possible path, or a link loop
-        return True  # can't tell, so leave it out
+    except (OSError, ValueError, RuntimeError):
+        return None
     return False
+
+
+def _locked_part(cwd: Path) -> Path:
+    """The outermost folder on the way to ``cwd`` that can't be listed (``cwd`` itself when none can be found)."""
+    for d in reversed([cwd, *cwd.parents]):
+        if cannot_list(d):
+            return d
+    return cwd
 
 
 def same_folder(a: Path, b: Path) -> bool:
@@ -202,8 +216,11 @@ def _repo_name(cwd: Path, home: Path) -> str:
     return cwd.name or "(unknown)"
 
 
-def _sessions(ctx: MineContext) -> Iterator[_Session]:
-    """In-window, non-sidechain, non-Scout-vault transcripts, newest first. Stops at the deadline."""
+def _sessions(ctx: MineContext, passed_over: list[Path] | None = None) -> Iterator[_Session]:
+    """In-window, non-sidechain, non-Scout-vault transcripts, newest first. Stops at the deadline.
+
+    A session whose folder can't be checked is left out, and the locked folder in its way is added to ``passed_over``.
+    """
     horizon = ctx.now.timestamp() - ctx.days * 86400
     found: list[tuple[float, Path]] = []
     for path in transcript_paths(ctx.claude_home).values():
@@ -224,7 +241,10 @@ def _sessions(ctx: MineContext) -> Iterator[_Session]:
         except OSError:
             continue
         cwd = Path(recorded or project_path_from_dirname(path.parent.name))
-        if _excluded(cwd, ctx.vault):
+        scouts = _scouts(cwd, ctx.vault)
+        if scouts is None and passed_over is not None and (locked := _locked_part(cwd)) not in passed_over:
+            passed_over.append(locked)
+        if scouts is not False:
             continue
         yield _Session(
             path=path,
@@ -254,7 +274,8 @@ def mine_sessions(ctx: MineContext) -> SourceReport:
         counts = {"sessions": 0, "projects": 0}
         return SourceReport(name="sessions", items=[], counts=counts, unreadable=[_display_folder(root, ctx)])
     groups: dict[tuple[str, str], list[tuple[_Session, str]]] = {}
-    for s in _sessions(ctx):
+    passed_over: list[Path] = []
+    for s in _sessions(ctx, passed_over):
         if s.prompt is not None:
             groups.setdefault(_repeat_key(s.project, s.prompt), []).append((s, s.prompt))
 
@@ -287,5 +308,8 @@ def mine_sessions(ctx: MineContext) -> SourceReport:
         name="sessions",
         items=items,
         counts={"sessions": sessions, "projects": len({i.project for i in items})},
-        unreadable=[_display_folder(d, ctx) for d in sorted(root.glob("*")) if cannot_list(d)],
+        unreadable=[
+            *(_display_folder(d, ctx) for d in sorted(root.glob("*")) if cannot_list(d)),
+            *(_display_folder(d, ctx) for d in passed_over),
+        ],
     )

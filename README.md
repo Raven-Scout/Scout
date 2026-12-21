@@ -65,15 +65,17 @@ uvx --from 'git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/
 
 This runs the latest release. If it answers `No such command 'try'`, the release that adds it isn't out yet.
 
-What leaves your machine: up to 80 short snippets of that list go to Claude through your own Claude Code sign-in, the
-same way Scout's scheduled runs do. Nothing goes to Scout's makers. Scout first removes your home folder path, your
-account name and what it recognises as passwords, keys, tokens, email addresses and phone or card numbers. It can miss
+What leaves your machine: up to 80 short snippets of what it found (more than the list shows) go to Claude through your
+own Claude Code sign-in, the same way Scout's scheduled runs do. Nothing goes to Scout's makers. Scout first removes your
+home folder path, your account name (unless it is under three letters or a common word such as `admin` or `dev`) and
+what it recognises as passwords, keys, tokens, email addresses and phone, card and social security numbers. It can miss
 some, and it does not remove names, client names or other content. Add `--dry-run` to read the exact text Scout would
 send, without sending or writing anything, or `--local-only` to send nothing. [The privacy policy](PRIVACY.md) lists
 everything it reads.
 
 To connect Slack, email, your calendar and the rest, run the installer. It finishes the folder `try` wrote instead of
-starting over. On a machine with no `~/Scout` yet, it runs `try` for you and asks before it sends anything to Claude:
+starting over. On a first install at a terminal, with no installer options, it runs `try` for you and asks before it
+sends anything to Claude:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash

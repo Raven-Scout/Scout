@@ -23,20 +23,23 @@ _MASK = "[redacted]"
 # character: strip_controls() removes those from the input, so mined text can't forge one.
 _SECRET = "\ue000"
 
-# Characters that show as nothing but aren't in a control or format category: joiners, fillers, variation selectors.
+# Characters that show as nothing but aren't in a control or format category: joiners, fillers, variation selectors, the
+# blank braille cell, and all of U+E0000-U+E0FFF (tag characters and variation selectors, assigned or not).
 _BLANK = frozenset(
-    [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10)]
-    + [*range(0xE0100, 0xE01F0)]
+    [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10)]
+    + [*range(0xE0000, 0xE1000)]
 )
 
 
 class _Unseen(dict[int, int | None]):
     """A ``str.translate`` table, filled in as characters come up, that drops what a reader wouldn't see: control and
-    format characters (terminal escapes, bidi overrides, zero-width and tag characters), private-use characters, lone
-    surrogates and blanks. Tab and newline stay: clip() collapses them where they don't belong."""
+    format characters (terminal escapes, bidi overrides, zero-width and tag characters), unassigned code points (a newer
+    Unicode may make one a format character), private-use characters, lone surrogates and blanks. Tab and newline stay:
+    clip() collapses them where they don't belong."""
 
     def __missing__(self, code: int) -> int | None:
-        drop = code in _BLANK or (code not in (9, 10) and unicodedata.category(chr(code)) in ("Cc", "Cf", "Co", "Cs"))
+        category = unicodedata.category(chr(code))
+        drop = code in _BLANK or (code not in (9, 10) and category in ("Cc", "Cf", "Cn", "Co", "Cs"))
         self[code] = None if drop else code
         return self[code]
 
@@ -446,7 +449,7 @@ def redact_path(parts: list[str], *, home: Path) -> str:
     shown: list[str] = []
     for n, part in enumerate(parts):
         if n and parts[n - 1] == "projects" and part.startswith("-"):
-            shown.append(_mask_user(mask_encoded_home(part, home=home), home))
+            shown.append(_mask_user(mask_encoded_home(strip_controls(part), home=home), home))
         else:
             shown.append(redact(part, home=home))
     return "/".join(shown).replace("//", "/")

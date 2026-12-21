@@ -24,7 +24,8 @@ from scout.first_run import claude, rank
 from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
 from scout.first_run.mine import mine
 from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
-from scout.first_run.write import TargetRefused, TargetState, WriteResult, target_state, write_vault
+from scout.first_run.redact import strip_controls
+from scout.first_run.write import TargetRefused, TargetState, WriteResult, check_target, target_state, write_vault
 
 SCHEMA_VERSION = 1
 DEADLINE_S = 15.0
@@ -297,6 +298,27 @@ def _refuse(opts: TryOptions, out: TextIO) -> int:
     return 1
 
 
+def _cannot_write(
+    opts: TryOptions, exc: TargetRefused, reports: list[SourceReport], out: TextIO, *, before_sending: bool
+) -> int:
+    """The folder turned out not to take what this run found: say why and fail."""
+    shown = _tilde(opts.vault, opts.home)
+    nothing = "nothing was sent or written" if before_sending else "nothing was written"
+    if exc.blocked is not None:
+        blocked = strip_controls(f"{shown}/{exc.blocked}")  # a name in the user's folder: show it, never run it
+        why = f"{blocked} is in the way (a file or link of yours where Scout needs a folder), so {nothing}."
+        fix = "Move it, or pick an empty folder with --vault."
+    else:
+        why = f"{shown} isn't empty and wasn't made by scoutctl try, so {nothing}."
+        fix = "Pick an empty folder with --vault."
+    if opts.as_json:
+        doc = _json_doc(reports, [], None, None, None, exc.state, opts.home, why)
+        print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
+    else:
+        print(f"\n{why}\n{fix}", file=out)
+    return 1
+
+
 def _run_try(opts: TryOptions, out: TextIO) -> int:
     now = opts.now or datetime.now(UTC)
     home = opts.home
@@ -339,6 +361,14 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
             out.write(prompt)  # byte for byte what ask() writes to claude's stdin
         return 0
 
+    # Resolved before anything is sent: a folder that can't take what was found is reported now, not after Claude.
+    tz = config.resolve_timezone(opts.vault if os.path.isfile(opts.vault / "scout-config.yaml") else None)
+    if not opts.no_write and target_state(opts.vault) is not TargetState.INSTALLED:
+        try:
+            check_target(opts.vault, items, now=now, tz=tz)
+        except TargetRefused as exc:
+            return _cannot_write(opts, exc, mined.reports, out, before_sending=True)
+
     briefing: Briefing | None = None
     skipped: str | None = None
     sent = claude.payload(items, now)  # what ask() sends: the same items, the same clock, no second scan
@@ -379,19 +409,13 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
     refused: TargetState | None = None
     write_error: str | None = None
     if not opts.no_write:
-        tz = config.resolve_timezone(opts.vault if os.path.isfile(opts.vault / "scout-config.yaml") else None)
         try:
             result = write_vault(
-                opts.vault,
-                briefing,
-                items,
-                mined.reports,
-                now=now,
-                tz=tz,
-                engine_version=_engine_version(),
-                keep_claude=not opts.local_only,
+                opts.vault, briefing, items, mined.reports, now=now, tz=tz, engine_version=_engine_version()
             )
         except TargetRefused as exc:
+            if exc.state is not TargetState.INSTALLED:  # it changed while Claude was working
+                return _cannot_write(opts, exc, mined.reports, out, before_sending=False)
             refused = exc.state
         except OSError as exc:
             write_error = f"Couldn't write to {_tilde(opts.vault, home)}: {exc.strerror or exc}"
@@ -413,12 +437,6 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
         print(
             f"You already have Scout set up in {vault_shown}, so this was a preview: nothing was written.\n"
             "To keep a seed folder, point --vault at an empty one.",
-            file=out,
-        )
-    elif refused is not None:
-        print(
-            f"{vault_shown} isn't empty and wasn't made by scoutctl try, so nothing was written.\n"
-            "Pick an empty folder with --vault.",
             file=out,
         )
     elif result is not None and result.kept_briefing:

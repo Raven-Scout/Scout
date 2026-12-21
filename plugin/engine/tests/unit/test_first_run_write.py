@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from importlib.resources import files
@@ -489,14 +490,13 @@ def _tree(vault: Path) -> dict[str, bytes]:
     return {str(p.relative_to(vault)): p.read_bytes() for p in sorted(vault.rglob("*")) if p.is_file()}
 
 
-def _again(vault: Path, briefing: Briefing, *, now: datetime = DAY1, keep: bool = True, **kw: Any) -> WriteResult:
+def _again(vault: Path, briefing: Briefing, *, now: datetime = DAY1, **kw: Any) -> WriteResult:
     args: dict[str, Any] = {"items": _items(), "reports": _reports(), **kw}
-    return write_vault(
-        vault, briefing, args["items"], args["reports"], now=now, tz=TZ, engine_version="9.9.9", keep_claude=keep
-    )
+    return write_vault(vault, briefing, args["items"], args["reports"], now=now, tz=TZ, engine_version="9.9.9")
 
 
-def test_a_failed_claude_step_keeps_todays_claude_briefing(tmp_path: Path) -> None:
+def test_a_local_briefing_keeps_todays_claude_briefing(tmp_path: Path) -> None:
+    """Whether Claude couldn't be used or --local-only was asked for: Claude's briefing of the day stays."""
     vault = tmp_path / "v"
     _write(vault)
     before = _tree(vault)
@@ -506,21 +506,18 @@ def test_a_failed_claude_step_keeps_todays_claude_briefing(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    ("first", "second", "keep", "now"),
+    ("first", "second", "now"),
     [
-        ("claude", "claude", True, DAY1),  # a newer Claude briefing
-        ("claude", "local", False, DAY1),  # --local-only was asked for
-        ("local", "local", True, DAY1),  # nothing better to keep
-        ("claude", "local", True, DAY3),  # another day needs its own file
+        ("claude", "claude", DAY1),  # a newer Claude briefing
+        ("local", "local", DAY1),  # nothing better to keep
+        ("claude", "local", DAY3),  # another day needs its own file
     ],
-    ids=["claude-again", "local-only", "both-local", "next-day"],
+    ids=["claude-again", "both-local", "next-day"],
 )
-def test_otherwise_a_second_run_refreshes_the_folder(
-    tmp_path: Path, first: str, second: str, keep: bool, now: datetime
-) -> None:
+def test_otherwise_a_second_run_refreshes_the_folder(tmp_path: Path, first: str, second: str, now: datetime) -> None:
     vault = tmp_path / "v"
     _write(vault, briefing=_briefing(first))
-    result = _again(vault, _briefing(second), keep=keep, now=now)
+    result = _again(vault, _briefing(second), now=now)
     assert not result.kept_briefing and any(rel.startswith("action-items/") for rel in result.written)
 
 
@@ -541,3 +538,83 @@ def test_a_killed_first_marker_write_does_not_lose_the_folder(tmp_path: Path) ->
     (other / temp.name).unlink()
     (other / ".something.0123456789ab.tmp").write_text("mine")
     assert target_state(other) is TargetState.FOREIGN
+
+
+# --- a page belongs to one project ------------------------------------------------------------------------------------
+
+
+def _pages(vault: Path) -> dict[str, str]:
+    projects = vault / "knowledge-base" / "projects"
+    return {p.parent.name: p.read_text() for p in projects.glob("*/*.md")}
+
+
+@pytest.mark.parametrize("second", ["my-app", "my app"])
+def test_a_page_never_passes_to_another_project(tmp_path: Path, second: str) -> None:
+    vault = tmp_path / "v"
+    first = [_item("s1", "my app", "session_ask", "ALPHA work", "a"), _item("s2", "my-app", "session_ask", "BETA", "b")]
+    _write(vault, items=first, briefing=_briefing("local"))
+    pages = _pages(vault)
+    assert "ALPHA" in pages["my-app"] and "BETA" in pages["my-app-2"]
+    only = [i for i in first if i.project == second]
+    result = _write(vault, now=DAY3, items=only, briefing=_briefing("local"))
+    pages = _pages(vault)
+    assert "ALPHA" in pages["my-app"] and "BETA" in pages["my-app-2"]  # each kept its own page, neither was rewritten
+    assert len(result.written) == 3  # the day, the index and the one project's own page
+    marker = json.loads((vault / MARKER).read_text())
+    assert marker["slugs"] == {"my app": "my-app", "my-app": "my-app-2"}
+
+
+def test_a_new_project_never_takes_a_recorded_page(tmp_path: Path) -> None:
+    vault = tmp_path / "v"
+    _write(vault, items=[_item("s1", "Notes!", "session_ask", "ALPHA", "a")], briefing=_briefing("local"))
+    _write(vault, now=DAY3, items=[_item("s2", "notes", "session_ask", "BETA", "b")], briefing=_briefing("local"))
+    pages = _pages(vault)
+    assert "ALPHA" in pages["notes"] and "BETA" in pages["notes-2"]
+
+
+@pytest.mark.parametrize(
+    "slugs",
+    [
+        {"Notes!": "notes", "other": "notes"},  # one page claimed twice
+        {"Notes!": "../escape"},  # not a page name
+        {"Notes!": "projects"},  # a reserved name
+        "not a mapping",
+    ],
+)
+def test_a_damaged_record_of_page_names_is_ignored(tmp_path: Path, slugs: object) -> None:
+    vault = tmp_path / "v"
+    _write(vault, items=[_item("s1", "Notes!", "session_ask", "ALPHA", "a")], briefing=_briefing("local"))
+    marker = json.loads((vault / MARKER).read_text())
+    marker["slugs"] = slugs
+    (vault / MARKER).write_text(json.dumps(marker))
+    _write(vault, now=DAY3, items=[_item("s1", "Notes!", "session_ask", "ALPHA", "a")], briefing=_briefing("local"))
+    assert not (vault / "knowledge-base" / "projects" / "escape").exists()
+    assert "ALPHA" in _pages(vault)["notes"]
+
+
+def test_claudes_summary_stays_with_its_project(tmp_path: Path) -> None:
+    vault = tmp_path / "v"
+    items = [_item("s1", "my app", "session_ask", "ALPHA", "a"), _item("s2", "my-app", "session_ask", "BETA", "b")]
+    said = Briefing([], [], [], {"my app": "About ALPHA.", "my-app": "About BETA."}, "claude")
+    _write(vault, items=items, briefing=said)
+    _write(vault, now=DAY3, items=items[1:], briefing=_briefing("local"))
+    pages = _pages(vault)
+    assert "About ALPHA." in pages["my-app"] and "About BETA." in pages["my-app-2"]
+
+
+# --- something in the way -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["knowledge-base/projects/docs", "action-items", "knowledge-base"])
+def test_a_file_where_a_folder_belongs_is_found_before_anything_is_written(tmp_path: Path, where: str) -> None:
+    vault = tmp_path / "v"
+    _write(vault, briefing=_briefing("local"))
+    shutil.rmtree(vault / where)
+    (vault / where).write_text("mine\n")
+    before = _tree(vault)
+    with pytest.raises(TargetRefused) as refused:
+        write.check_target(vault, _items(), now=DAY3, tz=TZ)
+    assert refused.value.blocked == where
+    with pytest.raises(TargetRefused):
+        _write(vault, now=DAY3)
+    assert _tree(vault) == before and (vault / where).read_text() == "mine\n"

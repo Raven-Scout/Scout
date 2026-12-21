@@ -187,8 +187,8 @@ def test_deadline_passing_before_the_tail_read_skips_it(monkeypatch) -> None:  #
     real = sessions_source._sessions
     tails: list[Path] = []
 
-    def heads_then_expire(c: MineContext):  # type: ignore[no-untyped-def]
-        found = list(real(c))
+    def heads_then_expire(c: MineContext, passed_over: list[Path] | None = None):  # type: ignore[no-untyped-def]
+        found = list(real(c, passed_over))
         monkeypatch.setattr(sessions_source.time, "monotonic", lambda: ctx.deadline + 1)
         yield from found
 
