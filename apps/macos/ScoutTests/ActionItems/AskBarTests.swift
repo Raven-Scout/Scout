@@ -75,16 +75,39 @@ struct AskContextTests {
         let note = AskContext.note(title: "Notes", path: path)
         try "Priya covers.".write(to: url, atomically: true, encoding: .utf8)
         for context in [meeting, note] {
-            let prompt = await context.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false)
+            let prompt = await context.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false,
+                                                    isLocalOnly: { _ in false })
             #expect(prompt == "Review\n\nAbout: \(path)\nPriya covers.")
         }
         let long = String(repeating: "a", count: 16_000)
         try (long + "omitted").write(to: url, atomically: true, encoding: .utf8)
-        let cut = await note.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false)
+        let cut = await note.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false,
+                                                    isLocalOnly: { _ in false })
         #expect(cut == "Review\n\nAbout: \(path)\n\(long)\n[File truncated after 16000 characters.]")
         let refused = AskContext.note(title: "Notes", path: "../outside.md")
-        let missing = await refused.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false)
+        let missing = await refused.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false,
+                                                    isLocalOnly: { _ in false })
         #expect(missing == "Review\n\nAbout: ../outside.md\n[File contents unavailable.]")
+    }
+
+    @Test func chatNamesALocalOnlyFileWithoutItsText() async throws {
+        let vault = try SmokeVault()
+        defer { vault.tearDown() }
+        let path = "knowledge-base/work/trading/plan.md"
+        let url = vault.root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "Sell PROJ-1234 at noon.".write(to: url, atomically: true, encoding: .utf8)
+        for context in [AskContext.note(title: "Plan", path: path), .meeting(title: "Plan", path: path)] {
+            var asked: [String] = []
+            let chat = await context.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: false,
+                                                  isLocalOnly: { asked.append($0); return true })
+            #expect(chat == "Review\n\nAbout: \(path)\n\(AskContext.localOnlyNotice)")
+            #expect(asked == [path])
+            // A session on this Mac reads the file itself, so nothing is asked and the prompt names it.
+            let code = await context.launchPrompt("Review", scoutDirectory: vault.root, usesReferences: true,
+                                                  isLocalOnly: { _ in Issue.record("asked"); return true })
+            #expect(code == "Review\n\nAbout: \(path)\nRead this file in this vault before you start.")
+        }
     }
 
     @Test func draftKeysFollowTheFileOrTheTagAndDay() {

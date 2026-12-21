@@ -2,7 +2,7 @@
 - The agent bar floats below a Daily Briefing row and spans its full width without moving the rows below. Near the bottom of the list it opens above the row. Esc closes it even after you scroll past it.
 - The launcher picker defaults to "Claude Desktop - new Claude Code session" until you choose another destination.
 - Daily Briefing, its pages, Board and Meetings use thin overlay scroll bars. The hover shade and card borders draw over the content so they stay visible.
-- Ask keeps separate drafts for each action item, meeting, note and the vault. A new Chat includes the meeting or note text and flags any cut to a long file.
+- Ask keeps separate drafts for each action item, meeting, note and the vault. A new Chat includes the meeting or note text and flags any cut to a long file. A local-only file (one that never leaves this Mac) is named in a Chat but its text is left out, because a Chat is stored in your Claude account.
 - A space filter keeps its rows and badges while Scout refreshes the same day.
 - Quit warns when the latest meeting edits are still unsaved, even if an earlier version has been written.
 - A partial swipe, or a swipe inside an editor or web content, no longer goes Back.

@@ -49,8 +49,15 @@ nonisolated enum AskContext: Equatable, Sendable {
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Pasted for a session that can't read the vault, in place of a local-only file's text.
+    static let localOnlyNotice = "[Not included: this file is local-only, so its text stays on this Mac.]"
+
+    /// `isLocalOnly` answers for a vault-relative path (`KBPrivacyLabelService.isLocalOnly`, which fails
+    /// closed). A Chat (`usesReferences` false) stores what it is sent in the owner's Claude account, off
+    /// this Mac, so a local-only note or meeting (privacy spec §4.3) is named there, never pasted.
     @MainActor
-    func launchPrompt(_ text: String, scoutDirectory: URL, usesReferences: Bool) async -> String? {
+    func launchPrompt(_ text: String, scoutDirectory: URL, usesReferences: Bool,
+                      isLocalOnly: @MainActor (String) async -> Bool) async -> String? {
         guard canSend(text) else { return nil }
         switch self {
         case .actionItem(let task, _):
@@ -59,6 +66,7 @@ nonisolated enum AskContext: Equatable, Sendable {
             return prompt(text, usesReferences: usesReferences, contextNote: note.body, hasContextNote: note.exists)
         case .meeting(_, let path), .note(_, let path):
             if usesReferences { return prompt(text) }
+            if await isLocalOnly(path) { return prompt(text, usesReferences: false, fileContents: Self.localOnlyNotice) }
             let contents = await Task.detached(priority: .userInitiated) { () -> String? in
                 guard case .found(let file) = BriefingNoteFile.read(target: path, scoutDirectory: scoutDirectory)
                 else { return nil }

@@ -76,7 +76,10 @@ struct MainWindowView: View {
                     }
                 } else {
                     detail
-                        .modifier(AskBar(scoutDirectory: appState.scoutDirectory))
+                        .modifier(AskBar(scoutDirectory: appState.scoutDirectory,
+                                         isLocalOnly: { [privacy = appState.knowledgeBasePrivacy] in
+                                             await privacy.isLocalOnly($0)
+                                         }))
                         // Keep the entire Ask group, including its background, above the status strip.
                         .padding(.bottom, statusClearance)
                 }
