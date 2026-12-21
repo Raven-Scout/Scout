@@ -184,6 +184,11 @@ SPAWN_MACH: tuple[str, ...] = ("com.apple.coreservices.launchservicesd",)
 SPAWN_SOCKETS: tuple[str, ...] = (r"docker\.sock$", r"^/private/tmp/tmux-[0-9]+/", r"/\.?screens?/")
 SPAWN_WRITE_TREES: tuple[str, ...] = ("/private/var/at", "/usr/lib/cron")
 LOOPBACK_SSH = "localhost:22"
+# macOS's system log, which every program on the Mac writes to: its files, and the services that replay it, stream it
+# and manage it. No scheduled run reads it. Writing to it is another service, com.apple.logd, which stays open. A
+# program hands its lines to diagnosticd only for a live stream, so a run's own show in `log show`, not `log stream`.
+SYSTEM_LOG_TREES: tuple[str, ...] = ("/private/var/db/diagnostics", "/private/var/db/uuidtext")
+SYSTEM_LOG_MACH: tuple[str, ...] = ("com.apple.diagnosticd", "com.apple.logd.admin", "com.apple.logd.events")
 
 SELF_TEST_TIMEOUT_S = 10.0
 
@@ -614,6 +619,7 @@ def build_rules(
     for path_dir in hook_paths.path_dirs(env):
         rules.append(Rule("deny", "file-write*", "regex", f"^{_rx_escape(path_dir)}/[^/]+$"))
         rules.append(Rule("deny", "file-write-unlink", "literal", path_dir))
+    rules += [Rule("deny", "file-read-data", "subpath", p) for p in SYSTEM_LOG_TREES]
     # Drop repeats, keeping each rule's LAST copy: with last-match-wins only that one decides (a protected root
     # denied again after a carve-out must stay after it).
     seen: set[Rule] = set()
@@ -712,7 +718,9 @@ def render(rules: Sequence[Rule], *, network: str = "") -> str:
         "(deny job-creation)",
         "(deny appleevent-send)",
         "(deny process-exec\n" + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS) + ")",
-        "(deny mach-lookup\n" + "\n".join(f"  (global-name {_quote(n)})" for n in SPAWN_MACH) + ")",
+        "(deny mach-lookup\n"
+        + "\n".join(f"  (global-name {_quote(n)})" for n in (*SPAWN_MACH, *SYSTEM_LOG_MACH))
+        + ")",
         "(deny network-outbound\n"
         + "\n".join(f'  (remote unix-socket (path-regex #"{rx}"))' for rx in SPAWN_SOCKETS)
         + f"\n  (remote tcp {_quote(LOOPBACK_SSH)}))",

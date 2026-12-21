@@ -2,6 +2,7 @@
 
 The golden (``tests/fixtures/sandbox/backend-golden.json``) was written by main's code before the backend existed,
 for the inputs below: every profile text and argv the engine builds must stay byte-identical to it on macOS.
+Changed since, on purpose: the system log's services in the profile's ``mach-lookup`` denies.
 """
 
 from __future__ import annotations
