@@ -188,6 +188,7 @@ def _find(vault: Path, note_id: str) -> tuple[str, bytes]:
     if len(found) > 1:
         raise RepoSyncError("ambiguous", f"refused: {len(found)} notes have the id {note_id}: {', '.join(found)}")
     rel = found[0]
+    _tidy(vault, rel)
     try:
         data = da._read_plain(vault, rel)  # before the comparison with HEAD, so a later edit is never taken for it
     except OSError as e:
@@ -202,11 +203,13 @@ def _find(vault: Path, note_id: str) -> tuple[str, bytes]:
 
 
 def preview(vault: Path, note_id: str, *, env: Mapping[str, str] | None = None) -> ResearchItem:
-    """The waiting note with this id, to show the owner before they accept it. Writes nothing."""
+    """The waiting note with this id, to show the owner before they accept it. Writes nothing but what :func:`_tidy`
+    removes."""
     _checked_id(note_id, "research-accept")
     headless_gate(os.environ if env is None else env, "Reviewing the research an agent saved")
     vault = vault.resolve()
-    return _item(*_find(vault, note_id))
+    with da._session(vault, "inbox review research-accept"):
+        return _item(*_find(vault, note_id))
 
 
 def _on_a_branch(vault: Path) -> None:
@@ -427,6 +430,35 @@ def _rel(vault: Path, path: Path) -> str:
     return path.relative_to(vault).as_posix()
 
 
+def _asides(note: Path) -> list[Path]:
+    """The files beside ``note`` under the names :func:`_take_away` moves it to."""
+    shape = re.compile(rf"\.{re.escape(note.stem)}\.[0-9a-f]{{8}}\.md")
+    return sorted(path for path in note.parent.iterdir() if shape.fullmatch(path.name))
+
+
+def _tidy(vault: Path, rel: str) -> None:
+    """Remove a second name of the note that an accept or reject stopped part-way left beside it. Another file left
+    there may hold an edit of the note: it stays, and that is refused."""
+    note = vault / rel
+    try:
+        others = []
+        for aside in _asides(note):
+            if os.path.samestat(os.lstat(aside), os.lstat(note)):
+                aside.unlink()
+            else:
+                others.append(_rel(vault, aside))
+    except OSError as e:
+        raise RepoSyncError(
+            "note_unreadable", f"refused: the files beside {rel} can't be checked ({e}); nothing was changed"
+        ) from e
+    if others:
+        raise RepoSyncError(
+            "dirty",
+            f"refused: {', '.join(others)} is left beside {rel} by an accept or reject that stopped part-way and may "
+            "hold an edit of it, so nothing was changed; keep what you need from it, remove it, then try again",
+        )
+
+
 def _take_away(vault: Path, note: Path, data: bytes) -> None:
     """Remove ``note`` if it still holds ``data``; otherwise it stays as the owner saved it, and that is refused.
 
@@ -450,14 +482,36 @@ def _take_away(vault: Path, note: Path, data: bytes) -> None:
 def _move_back(vault: Path, aside: Path, note: Path, data: bytes) -> None:
     """Give ``note`` its name back, never over a file saved there since. That one stays, and ``aside`` goes when it
     only holds ``data``, which git has; an edit in it is kept, and the refusal names it."""
+    kept: bytes | None = None
     try:
-        with contextlib.suppress(FileExistsError):
+        try:
             os.link(aside, note, follow_symlinks=False)  # unlike a rename, it fails when the name is taken
-        if os.path.samestat(os.lstat(aside), os.lstat(note)) or da._read_plain(vault, _rel(vault, aside)) == data:
+        except FileExistsError:
+            pass
+        except OSError:
+            if not os.path.lexists(note):  # a filesystem without hard links
+                os.rename(aside, note)
+                return
+        if os.path.samestat(os.lstat(aside), os.lstat(note)):
             aside.unlink()
             return
-    except OSError:
-        pass
+        kept = da._read_plain(vault, _rel(vault, aside))
+        if kept == data:
+            aside.unlink()
+            return
+    except BaseException as e:
+        raise RepoSyncError(
+            "commit_unclear",
+            f"refused: this stopped while {_rel(vault, note)} was given its name back from {_rel(vault, aside)} "
+            f"({str(e) or type(e).__name__}); check both files (git status, git diff). The next accept or reject "
+            f"removes {_rel(vault, aside)} when it is only a second name of the note",
+        ) from e
+    if kept is None:
+        raise RepoSyncError(
+            "commit_unclear",
+            f"refused: a file was saved as {_rel(vault, note)} while this ran, and the note before it, in "
+            f"{_rel(vault, aside)}, isn't a plain file; check both files (git status, git diff)",
+        )
     raise RepoSyncError(
         "commit_unclear",
         f"refused: {_rel(vault, note)} was edited while this ran, and an edit is kept in {_rel(vault, aside)}; check "

@@ -7,6 +7,7 @@ classifier and (in one test) the vault's real commit hook run for real.
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hashlib
 import io
 import json
@@ -687,6 +688,8 @@ def moved_aside(monkeypatch: pytest.MonkeyPatch, before: Callable[[], None], aft
     real = os.rename
 
     def rename(src: Path, dst: Path) -> None:
+        if not Path(dst).name.startswith("."):
+            return real(src, dst)
         before()
         real(src, dst)
         after(Path(dst))
@@ -759,6 +762,75 @@ def test_ctrl_c_while_the_note_is_moved_aside_puts_it_back(
         STEPS[name](research_vault)
     assert e.type is KeyboardInterrupt and untouched(research_vault, head)
     assert os.listdir(research_vault / FOLDER) == [Path(NAME("a")).name]
+
+
+def _stop(_: Path) -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP])
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("name", STEPS)
+def test_without_hard_links_the_note_gets_its_name_back(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, edited: bool, code: int
+) -> None:
+    note = research_vault / NAME("a")
+    head = git(research_vault, "rev-parse", "HEAD")
+
+    def no_hard_links(*_: object, **__: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "link", no_hard_links)
+    if edited:
+        moved_aside(monkeypatch, lambda: _save(note, "The edit.\n"), lambda _: None)
+        assert refusal(lambda: STEPS[name](research_vault)) == "dirty"
+        assert note.read_text(encoding="utf-8") == "The edit.\n"
+    else:
+        moved_aside(monkeypatch, lambda: None, _stop)
+        with pytest.raises(BaseException) as e:
+            STEPS[name](research_vault)
+        assert e.type is KeyboardInterrupt and untouched(research_vault, head)
+    assert os.listdir(research_vault / FOLDER) == [note.name] and git(research_vault, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize(("name", "preview_first"), [("accept", False), ("accept", True), ("reject", False)])
+def test_a_second_ctrl_c_while_the_note_is_put_back_names_its_second_name(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, preview_first: bool
+) -> None:
+    note = research_vault / NAME("a")
+    before = note.read_bytes()
+    real, stops = Path.unlink, [KeyboardInterrupt()]
+
+    def stopped_again(path: Path, missing_ok: bool = False) -> None:
+        if path.name.startswith(".") and stops:
+            raise stops.pop()
+        real(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        moved_aside(patch, lambda: None, _stop)
+        patch.setattr(Path, "unlink", stopped_again)
+        message = unclear(lambda: STEPS[name](research_vault))
+    (aside,) = [p for p in (research_vault / FOLDER).iterdir() if p.name.startswith(".")]
+    assert aside.name in message and note.read_bytes() == before and os.path.samefile(aside, note)
+    if preview_first:
+        assert rr.preview(research_vault, A).sha256 == hashlib.sha256(before).hexdigest()
+    assert STEPS[name](research_vault).commit and git(research_vault, "status", "--porcelain") == ""
+    assert os.listdir(research_vault / FOLDER) == ([Path(ACCEPTED).name] if name == "accept" else [])
+
+
+@pytest.mark.parametrize("name", STEPS)
+def test_another_file_left_beside_the_note_is_named_and_kept(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    note = research_vault / NAME("a")
+    head = git(research_vault, "rev-parse", "HEAD")
+    left = note.with_name(f".{note.stem}.0123abcd.md")
+    _save(left, "The owner's edit.\n")
+    with pytest.raises(RepoSyncError) as e:
+        STEPS[name](research_vault)
+    assert e.value.code == "dirty" and left.name in e.value.message and "nothing was changed" in e.value.message
+    assert left.read_text(encoding="utf-8") == "The owner's edit.\n" and note.exists()
+    assert git(research_vault, "rev-parse", "HEAD") == head
 
 
 def test_a_change_that_stays_staged_is_reported(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
