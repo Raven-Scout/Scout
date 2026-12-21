@@ -270,7 +270,10 @@ echo
 # anywhere): try only seeds a ~/Scout that doesn't exist. An engine older than `try` skips it too.
 # try's stdin is the terminal, never the piped script: it asks there before it sends anything to Claude,
 # and Enter, end of input or Ctrl-C all mean nothing is sent.
+# The trap covers the moments before try can answer Ctrl-C itself (its Python is still starting): without
+# it, that Ctrl-C would end this script too, and setup would never run. Setup gets the default back.
 run_try=1
+trap 'run_try=0' INT
 [ "$#" = 0 ] || run_try=0
 [ -z "${SCOUT_SKIP_TRY:-}" ] || run_try=0
 [ -z "${SCOUT_DATA_DIR:-}" ] || run_try=0
@@ -284,8 +287,9 @@ if [ "$run_try" = 1 ] && "$ROOT/.venv/bin/scoutctl" try --help </dev/null >/dev/
   echo "Ctrl-C skips it. To install without it:"
   echo "  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash"
   echo
-  "$ROOT/.venv/bin/scoutctl" try --from-installer <"${SCOUT_TTY_DEVICE:-/dev/tty}" || true
+  [ "$run_try" = 0 ] || "$ROOT/.venv/bin/scoutctl" try --from-installer <"${SCOUT_TTY_DEVICE:-/dev/tty}" || true
   echo
 fi
+trap - INT
 
 exec "$ROOT/.venv/bin/scoutctl" setup --managed-by install.sh "$@"

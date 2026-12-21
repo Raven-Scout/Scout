@@ -8428,12 +8428,16 @@ def try_cmd(
     from_installer: bool = typer.Option(False, "--from-installer", hidden=True),
 ) -> None:
     """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    import io as _io
     import os as _os
 
     from scout import paths as _paths
     from scout.first_run import claude as _claude
     from scout.first_run.run import TryOptions, run_try
 
+    for stream in (sys.stdout, sys.stderr):  # a terminal that can't show "·" or "✅" gets "?", not a crash
+        if isinstance(stream, _io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
     home = Path.home()
     opts = TryOptions(
         # Resolved exactly as `setup` resolves it: --vault, else SCOUT_DATA_DIR, else the vault around the working

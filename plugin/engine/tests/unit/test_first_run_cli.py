@@ -338,7 +338,7 @@ def test_try_says_it_is_about_to_send_before_it_sends(monkeypatch: pytest.Monkey
     assert "About to send" in _invoke("--json").stderr
 
 
-def test_try_reports_kept_and_removed_files(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_try_keeps_what_an_earlier_run_wrote(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_home(Path.home())
     assert _invoke().exit_code == 0
 
@@ -349,8 +349,8 @@ def test_try_reports_kept_and_removed_files(fake_ask: list[int], monkeypatch: py
         m.setattr(claude_mod, "ask", _down)
         assert "Claude's briefing from earlier today is still in ~/Scout" in _invoke().stdout
     (Path.home() / "notes" / "today.md").unlink()
-    result = _invoke()
-    assert "knowledge-base/projects/notes/notes.md (an earlier try wrote it" in result.stdout
+    assert _invoke("--days", "1").exit_code == 0
+    assert (Path.home() / "Scout/knowledge-base/projects/notes/notes.md").is_file()
 
 
 def test_try_ctrl_c_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:

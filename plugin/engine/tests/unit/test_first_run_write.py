@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from importlib.resources import files
 from pathlib import Path
@@ -208,31 +209,57 @@ def test_every_seeded_page_stem_is_reserved() -> None:
     assert slugs == {"People": "people-2", "schema": "schema-2", "Session Log": "session-log-2"}
 
 
-def test_rerun_keeps_edits_and_removes_stale(tmp_path: Path) -> None:
+def test_a_later_run_deletes_nothing_and_leaves_edits_alone(tmp_path: Path) -> None:
+    """A project missing from a run may only be out of its window or behind a locked folder."""
     vault = tmp_path / "Scout"
-    first = _write(vault)
+    _write(vault)
     old_daily = vault / "action-items" / "action-items-2026-12-19.md"
-    assert old_daily.exists() and "action-items/action-items-2026-12-19.md" in first.written
     notes_page = vault / "knowledge-base/projects/notes/notes.md"
     app_page = vault / "knowledge-base/projects/example-org-app/example-org-app.md"
     app_page.write_text(app_page.read_text(encoding="utf-8") + "\nMy own note.\n", encoding="utf-8")
+    before = {p: p.read_bytes() for p in (old_daily, notes_page, app_page)}
     keep = [i for i in _items() if i.project != "notes"]
     b = Briefing(focus=[Entry("Fix the retry loop", "", ("g1",))], todo=[], watching=[], summaries={}, by="local")
     second = _write(vault, now=DAY3, items=keep, briefing=b)
-    assert not old_daily.exists()
+    assert {p: p.read_bytes() for p in before} == before
     assert (vault / "action-items" / "action-items-2026-12-21.md").exists()
-    assert "action-items/action-items-2026-12-19.md" in second.removed
-    assert not notes_page.exists() and not notes_page.parent.exists()
-    assert "knowledge-base/projects/notes/notes.md" in second.removed
-    assert "My own note." in app_page.read_text(encoding="utf-8")
+    assert "[[notes]]" in (vault / write.PROJECTS_INDEX).read_text(encoding="utf-8")  # still reachable
     assert second.kept_edited == ["knowledge-base/projects/example-org-app/example-org-app.md"]
-    marker = json.loads((vault / MARKER).read_text(encoding="utf-8"))
-    assert "action-items/action-items-2026-12-21.md" in marker["files"]
-    assert "action-items/action-items-2026-12-19.md" not in marker["files"]
-    assert "knowledge-base/projects/notes/notes.md" not in marker["files"]
-    # the kept page keeps its old recorded hash, so it is still seen as edited next time
-    third = _write(vault, now=DAY3, items=keep, briefing=b)
-    assert third.kept_edited == ["knowledge-base/projects/example-org-app/example-org-app.md"]
+    # the edited page keeps its old recorded hash, so it is still seen as edited next time
+    assert _write(vault, now=DAY3, items=keep, briefing=b).kept_edited == second.kept_edited
+    # a page the user deleted is forgotten, and leaves the index
+    notes_page.unlink()
+    _write(vault, now=DAY3, items=keep, briefing=b)
+    assert "[[notes]]" not in (vault / write.PROJECTS_INDEX).read_text(encoding="utf-8")
+    assert "knowledge-base/projects/notes/notes.md" not in json.loads((vault / MARKER).read_text())["files"]
+
+
+def test_claudes_summaries_outlive_a_run_without_claude(tmp_path: Path) -> None:
+    vault = tmp_path / "Scout"
+    said = {"example-org/app": "Claude says: the retry work.", "Docs": "Claude says: the docs."}
+    _write(vault, briefing=replace(_briefing(), summaries=said))
+    fewer = [i for i in _items() if i.project != "Docs"]
+    counted = dict.fromkeys(("example-org/app", "notes"), "2 items found.")
+    for _ in range(2):  # and the run after that
+        _write(vault, now=DAY3, items=fewer, briefing=replace(_briefing("local"), summaries=counted))
+    projects = vault / "knowledge-base/projects"
+    assert "Claude says: the retry work." in (projects / "example-org-app/example-org-app.md").read_text()
+    assert "2 items found." in (projects / "notes/notes.md").read_text()  # Claude never said anything about this one
+    index = (vault / write.PROJECTS_INDEX).read_text()
+    assert "[[docs]] — Claude says: the docs." in index and "[[example-org-app]] — Claude says" in index
+    newer = replace(_briefing(), summaries={"example-org/app": "Claude says: something newer."})
+    _write(vault, now=DAY3, items=fewer, briefing=newer)
+    assert "something newer" in (projects / "example-org-app/example-org-app.md").read_text()
+
+
+@pytest.mark.parametrize("bad", [None, [], {"notes": "text"}, {"notes": {"project": 1, "text": "x"}}, {"notes": {}}])
+def test_a_damaged_record_of_summaries_is_ignored(tmp_path: Path, bad: object) -> None:
+    vault = tmp_path / "Scout"
+    _write(vault)
+    marker = json.loads((vault / MARKER).read_text())
+    (vault / MARKER).write_text(json.dumps({**marker, "claude_summaries": bad}))
+    _write(vault, now=DAY3, briefing=replace(_briefing("local"), summaries={"notes": "1 item found."}))
+    assert "1 item found." in (vault / "knowledge-base/projects/notes/notes.md").read_text()
 
 
 def test_unrecorded_file_is_never_overwritten(tmp_path: Path) -> None:
@@ -388,7 +415,7 @@ def test_crash_midway_on_existing_folder_recovers(tmp_path: Path, monkeypatch: p
     vault = tmp_path / "Scout"
     _write(vault)
     changed = Briefing(
-        focus=[Entry("Fix the retry loop", "", ("g1",))], todo=[], watching=[], summaries={"notes": "New."}, by="local"
+        focus=[Entry("Fix the retry loop", "", ("g1",))], todo=[], watching=[], summaries={"notes": "New."}, by="claude"
     )
     with monkeypatch.context() as m:
         _crash_on(m, 3)
@@ -424,32 +451,19 @@ def test_recorded_file_turned_symlink_is_left_alone(tmp_path: Path) -> None:
     page = vault / "knowledge-base/projects/notes/notes.md"
     page.unlink()
     page.symlink_to(target)
-    stale = vault / "knowledge-base/projects/docs/docs.md"
-    # The stale page's link points at a byte-identical copy, so a check that followed the link would take it for
-    # the recorded file and delete it.
+    # This page's link points at a byte-identical copy, so a check that followed the link would take it for the
+    # recorded file and write to it.
+    docs = vault / "knowledge-base/projects/docs/docs.md"
     twin = tmp_path / "docs-twin.md"
-    twin.write_bytes(stale.read_bytes())
-    stale.unlink()
-    stale.symlink_to(twin)
-    keep = [i for i in _items() if i.project != "Docs"]
-    assert "docs" not in write._slug_map({i.project for i in keep}).values()  # docs.md is stale, not planned
-    res = _write(vault, now=DAY3, items=keep)
+    twin.write_bytes(docs.read_bytes())
+    docs.unlink()
+    docs.symlink_to(twin)
+    before = twin.read_bytes()
+    res = _write(vault, now=DAY3)
     assert target.read_text(encoding="utf-8") == "secret"
-    assert twin.read_bytes() and page.is_symlink() and stale.is_symlink()
+    assert twin.read_bytes() == before and page.is_symlink() and docs.is_symlink()
     assert "knowledge-base/projects/notes/notes.md" in res.kept_edited
     assert "knowledge-base/projects/docs/docs.md" in res.kept_edited
-    assert "knowledge-base/projects/docs/docs.md" not in res.removed
-
-
-def test_edited_stale_file_stays_recorded(tmp_path: Path) -> None:
-    vault = tmp_path / "Scout"
-    _write(vault)
-    docs = vault / "knowledge-base/projects/docs/docs.md"
-    docs.write_text("mine\n", encoding="utf-8")
-    res = _write(vault, now=DAY3, items=[i for i in _items() if i.project != "Docs"])
-    assert docs.read_text(encoding="utf-8") == "mine\n"
-    assert "knowledge-base/projects/docs/docs.md" in res.kept_edited
-    assert "knowledge-base/projects/docs/docs.md" in json.loads((vault / MARKER).read_text())["files"]
 
 
 def test_naive_now_is_rejected_and_caps_hold(tmp_path: Path) -> None:
@@ -487,7 +501,7 @@ def test_a_failed_claude_step_keeps_todays_claude_briefing(tmp_path: Path) -> No
     _write(vault)
     before = _tree(vault)
     result = _again(vault, _briefing("local"), items=_items()[:1])
-    assert result.kept_briefing and not (result.written or result.removed or result.kept_edited)
+    assert result.kept_briefing and not (result.written or result.kept_edited)
     assert _tree(vault) == before
 
 
@@ -508,20 +522,6 @@ def test_otherwise_a_second_run_refreshes_the_folder(
     _write(vault, briefing=_briefing(first))
     result = _again(vault, _briefing(second), keep=keep, now=now)
     assert not result.kept_briefing and any(rel.startswith("action-items/") for rel in result.written)
-
-
-@pytest.mark.parametrize("gap", [{"skipped": "timed out"}, {"unreadable": ["~/notes"]}], ids=["skipped", "unreadable"])
-def test_a_missing_source_removes_no_project_page(tmp_path: Path, gap: dict[str, Any]) -> None:
-    vault = tmp_path / "v"
-    _write(vault)
-    page = "knowledge-base/projects/docs/docs.md"
-    fewer = [i for i in _items() if i.project != "Docs"]
-    result = _again(vault, _briefing(), items=fewer, reports=[*_reports(), SourceReport("notes", [], {}, **gap)])
-    assert (vault / page).is_file() and page not in result.removed
-    assert "[[docs]]" in (vault / write.PROJECTS_INDEX).read_text()  # still reachable
-    result = _again(vault, _briefing(), items=fewer)  # a run that saw everything
-    assert page in result.removed and not (vault / page).exists()
-    assert "[[docs]]" not in (vault / write.PROJECTS_INDEX).read_text()
 
 
 def test_a_killed_first_marker_write_does_not_lose_the_folder(tmp_path: Path) -> None:

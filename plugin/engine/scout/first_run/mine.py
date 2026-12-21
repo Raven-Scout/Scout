@@ -86,7 +86,7 @@ def mine(ctx: MineContext) -> MineResult:
     # Daemon threads (not a ThreadPoolExecutor): concurrent.futures joins its workers at interpreter
     # exit, which would keep a hung source alive past the deadline.
     out: queue.Queue = queue.Queue()
-    jobs = {"git": lambda: mine_git(ctx, repos), "notes": lambda: mine_notes(ctx, repos)}
+    jobs = {"git": lambda: mine_git(ctx, repos, cwds), "notes": lambda: mine_notes(ctx, repos)}
     for name, fn in jobs.items():
         threading.Thread(target=_worker, args=(name, fn, out), name=f"try-mine-{name}", daemon=True).start()
     while True:

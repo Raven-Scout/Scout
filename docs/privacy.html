@@ -184,7 +184,8 @@
     it can miss some. It does not remove other people's names, client names or anything else you wrote.</li>
     <li><b>What it keeps.</b> What it found is saved in <code>~/Scout</code> on this machine: the briefing, and up
     to 10 redacted snippets for each project with the file or branch each came from, including snippets it did not
-    send. If you go on to set Scout up, they become part of that folder's local git history.</li>
+    send. Running it again updates these files but never deletes one, so text you have since deleted or made private
+    can still be in them. If you go on to set Scout up, they become part of that folder's local git history.</li>
     <li><b>How to limit it.</b> <code>--dry-run</code> prints the exact text Scout would send, without sending it
     or writing anything. (Claude Code adds its own instructions to what it sends.) With <code>--local-only</code>,
     Scout sends nothing. To install without running it: <code>curl -fsSL

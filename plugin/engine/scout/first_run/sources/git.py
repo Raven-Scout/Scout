@@ -85,6 +85,13 @@ def _email(repo: Path, ctx: MineContext) -> str:
     return (_git(repo, "config", "user.email", deadline=ctx.deadline) or "").strip()
 
 
+def _subfolders(folder: Path) -> list[Path]:
+    try:
+        return sorted(p for p in folder.iterdir() if os.path.isdir(p) and not p.name.startswith("."))
+    except OSError:
+        return []
+
+
 def _scan_candidates(ctx: MineContext) -> list[Path]:
     """Directories holding a ``.git`` entry, one or two levels below each conventional code folder.
 
@@ -93,27 +100,12 @@ def _scan_candidates(ctx: MineContext) -> list[Path]:
     """
     found: list[Path] = []
     for name in CODE_DIRS:
-        base = ctx.home / name
-        try:
-            level1 = sorted(p for p in base.iterdir() if os.path.isdir(p) and not p.name.startswith("."))
-        except OSError:
-            continue
-        for d in level1:
+        for d in _subfolders(ctx.home / name):
             if os.path.exists(d / ".git"):
                 found.append(d)
                 continue
-            if d.name in _SKIP_DIRS:
-                continue
-            try:
-                found.extend(
-                    sorted(
-                        c
-                        for c in d.iterdir()
-                        if os.path.isdir(c) and not c.name.startswith(".") and os.path.exists(c / ".git")
-                    )
-                )
-            except OSError:
-                continue
+            if d.name not in _SKIP_DIRS:
+                found.extend(c for c in _subfolders(d) if os.path.exists(c / ".git"))
     return found
 
 
@@ -384,7 +376,22 @@ def _branch_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
     return items
 
 
-def mine_git(ctx: MineContext, repos: list[Path]) -> SourceReport:
+def _locked(ctx: MineContext, session_roots: list[Path]) -> list[Path]:
+    """What discovery had to pass over: code folders, folders in them and session folders (or their ``.git``) that
+    can't be listed."""
+    level1 = [d for name in CODE_DIRS for d in _subfolders(ctx.home / name)]
+    level2 = [c for d in level1 if d.name not in _SKIP_DIRS and not os.path.exists(d / ".git") for c in _subfolders(d)]
+    places = [*(ctx.home / name for name in CODE_DIRS), *level1, *level2, *session_roots]
+    out: list[Path] = []
+    for path in (p for place in places for p in (place, place / ".git")):
+        if time.monotonic() > ctx.deadline:
+            break
+        if cannot_list(path) and not any(seen in path.parents for seen in out):
+            out.append(path)
+    return out
+
+
+def mine_git(ctx: MineContext, repos: list[Path], session_roots: list[Path] | None = None) -> SourceReport:
     """TODOs the user added in the last 30 days and local branches ahead of the default branch."""
     if shutil.which("git") is None:
         return SourceReport(
@@ -406,5 +413,5 @@ def mine_git(ctx: MineContext, repos: list[Path]) -> SourceReport:
             "todos": sum(i.kind == "todo" for i in items),
             "branches": sum(i.kind == "branch" for i in items),
         },
-        unreadable=shown_unreadable([ctx.home / name for name in CODE_DIRS], ctx),
+        unreadable=shown_unreadable(_locked(ctx, session_roots or []), ctx),
     )

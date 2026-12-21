@@ -87,7 +87,7 @@ def _init(repo: Path) -> Path:
 def test_a_crashing_sessions_source_leaves_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mine_module, "mine_sessions", _raise)
     monkeypatch.setattr(mine_module, "discover_repos", lambda ctx, roots: [])
-    monkeypatch.setattr(mine_module, "mine_git", lambda ctx, repos: SourceReport("git", [_item()], {"repos": 1}))
+    monkeypatch.setattr(mine_module, "mine_git", lambda ctx, repos, roots: SourceReport("git", [_item()], {"repos": 1}))
     monkeypatch.setattr(mine_module, "mine_notes", lambda ctx, repos: SourceReport("notes", [], {}))
     result = mine_module.mine(_ctx())
     assert [(r.name, r.skipped) for r in result.reports] == [
@@ -200,6 +200,21 @@ def test_notes_outside_home_with_dangling_and_twin_files(tmp_path_factory: pytes
 
 
 @needs_permissions
+def test_a_locked_repo_or_session_folder_is_named_once() -> None:
+    home = Path.home()
+    locked = [home / "code" / "app", home / "code" / "example-org" / "api", home / "elsewhere"]
+    for repo in locked:
+        _init(repo)
+    _init(home / "code" / "open")
+    sessions = home / ".claude" / "projects" / "-tmp-app"
+    sessions.mkdir(parents=True)
+    with _locked(locked[0]), _locked(locked[1] / ".git"), _locked(locked[2]), _locked(sessions):
+        git = git_source.mine_git(_ctx(), [], [locked[2], locked[0]])
+        assert git.unreadable == ["~/code/app", "~/code/example-org/api/.git", "~/elsewhere"]
+        assert sessions_source.mine_sessions(_ctx()).unreadable == ["~/.claude/projects/-tmp-app"]
+    assert git_source.mine_git(_ctx(), [], [locked[2]]).unreadable == []
+
+
 def test_an_unreadable_folder_does_not_cost_the_other_notes() -> None:
     vault = Path.home() / "notes"
     _note(vault / "a.md", "- [ ] call Priya\n")

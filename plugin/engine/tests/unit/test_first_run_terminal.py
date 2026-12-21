@@ -61,9 +61,17 @@ def _install_world(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
     return env, log, got
 
 
-def _at_terminal(argv: list[str], env: dict[str, str], *, answer: bytes, typed_early: bytes = b"") -> tuple[int, str]:
+def _at_terminal(
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    answer: bytes = b"",
+    typed_early: bytes = b"",
+    then: tuple[str, bytes, Path] | None = None,
+) -> tuple[int, str]:
     """Run ``argv`` with a new pseudo-terminal as its controlling terminal, as a shell would. ``answer`` is typed when
-    the question shows, ``typed_early`` at once."""
+    the question shows, ``typed_early`` at once. ``then`` is ``(text, keys, file)``: when ``text`` shows, type ``keys``
+    and create ``file``."""
     master, slave = pty.openpty()
 
     def take_terminal() -> None:
@@ -91,6 +99,10 @@ def _at_terminal(argv: list[str], env: dict[str, str], *, answer: bytes, typed_e
             if not answered and QUESTION.encode() in seen:
                 answered = True
                 os.write(master, answer)
+            if then and then[0].encode() in seen:
+                os.write(master, then[1])
+                then[2].touch()
+                then = None
     finally:
         os.close(master)
         if time.monotonic() >= end:
@@ -138,6 +150,53 @@ def test_ctrl_c_at_the_question_sends_nothing_and_setup_carries_on(tmp_path: Pat
     assert not got.exists() and "Stopped." in out
     assert not (Path(env["HOME"]) / "Scout").exists()
     assert log.read_text().splitlines() == ["setup", "--managed-by", "install.sh"]
+
+
+@pytest.mark.parametrize("during", ["try --help", "try --from-installer"])
+def test_ctrl_c_before_try_can_answer_it_still_runs_setup(tmp_path: Path, during: str) -> None:
+    env, log, got = _install_world(tmp_path)
+    env["STUB_HANG_AT"] = during
+    code, out = _curl_pipe_bash(env, then=("[[try waits]]", b"\x03", tmp_path / "typed"))
+    assert code == 0, out
+    assert not got.exists()
+    assert log.read_text().splitlines() == ["setup", "--managed-by", "install.sh"]
+
+
+def test_ctrl_c_inside_setup_still_ends_it(tmp_path: Path) -> None:
+    env, _log, _got = _install_world(tmp_path)
+    env["STUB_HANG_AT"] = "setup --managed-by"
+    code, out = _curl_pipe_bash(env, answer=b"n\n", then=("[[setup waits]]", b"\x03", tmp_path / "typed"))
+    assert "[[setup waits]]" in out and code != 0
+
+
+def test_a_key_pressed_while_claude_works_does_not_answer_setup(tmp_path: Path) -> None:
+    env, _log, got = _install_world(tmp_path)
+    typed, read = tmp_path / "typed", tmp_path / "setup-read.txt"
+    stub = (tmp_path / "bin" / "claude").read_text()
+    waits = f"until [ -e {shlex.quote(str(typed))} ]; do sleep 0.05; done\nprintf"
+    (tmp_path / "bin" / "claude").write_text(stub.replace("\nprintf", "\n" + waits))
+    env["STUB_SETUP_READS"] = str(read)
+    code, out = _curl_pipe_bash(env, answer=b"y\n", then=("Writing your briefing with Claude", b"stray\n", typed))
+    assert code == 0, out
+    assert got.exists() and "written by Claude" in out
+    assert read.read_text() == "nothing\n"
+
+
+def test_a_terminal_that_is_not_utf8_gets_question_marks(tmp_path: Path) -> None:
+    env, _log, _got = _install_world(tmp_path)
+    env["PYTHONIOENCODING"] = "ascii"
+    for extra in ([], ["--dry-run"], ["--from-installer"]):
+        done = subprocess.run([*CLI, *extra], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        assert done.returncode == 0, done.stderr.decode()
+        assert b"book the venue" in done.stdout
+
+
+def test_a_closed_stdin_means_no(tmp_path: Path) -> None:
+    env, _log, got = _install_world(tmp_path)
+    line = " ".join(map(shlex.quote, [*CLI, "--from-installer"])) + " <&-"
+    done = subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "Nothing was sent" in done.stdout and not got.exists()
 
 
 def test_a_yes_typed_before_the_question_does_not_count(tmp_path: Path) -> None:

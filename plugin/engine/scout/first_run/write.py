@@ -93,7 +93,6 @@ class TargetRefused(Exception):
 class WriteResult:
     written: list[str] = field(default_factory=list)
     kept_edited: list[str] = field(default_factory=list)
-    removed: list[str] = field(default_factory=list)
     kept_briefing: bool = False  # today's briefing from Claude was left in place, and nothing else was touched
 
 
@@ -283,12 +282,11 @@ def render_project(name: str, summary: str | None, items: list[Item], *, day: da
     return "\n".join(fm + body)
 
 
-def _render_index(slugs: dict[str, str], summaries: dict[str, str], kept: set[str]) -> str:
-    """The projects page: this run's projects, and the ``kept`` slugs whose pages an earlier run wrote."""
-    summary_of = {slug: _inline(summaries.get(name, "")) for name, slug in slugs.items()}
+def _render_index(summary_of: dict[str, str]) -> str:
+    """The projects page: every page's slug with its summary (empty when there is none)."""
     lines = ["# Projects", ""]
-    for slug in sorted({*summary_of, *kept}):
-        summary = summary_of.get(slug, "")
+    for slug, raw in sorted(summary_of.items()):
+        summary = _inline(raw)
         lines.append(f"- [[{slug}]] — {_first_sentence(summary) if summary else INDEX_FALLBACK}")
     return "\n".join(lines) + "\n"
 
@@ -353,14 +351,18 @@ def _parents_are_plain(vault: Path, rel: str) -> bool:
 _PROJECT_PAGE = re.compile(r"knowledge-base/projects/([^/]+)/\1\.md")
 
 
-def _rmdirs(vault: Path, rel: str) -> None:
-    cur = (vault / rel).parent
-    while cur != vault and vault in cur.parents:
-        try:
-            cur.rmdir()
-        except OSError:
-            return
-        cur = cur.parent
+def _claude_summaries(raw: object) -> dict[str, dict[str, str]]:
+    """The marker's record of what Claude wrote about each project: ``slug -> {"project", "text"}``."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        slug: {"project": s["project"], "text": s["text"]}
+        for slug, s in raw.items()
+        if isinstance(slug, str)
+        and isinstance(s, dict)
+        and isinstance(s.get("project"), str)
+        and isinstance(s.get("text"), str)
+    }
 
 
 def write_vault(
@@ -377,8 +379,11 @@ def write_vault(
     """Write or refresh the seed folder.
 
     ``keep_claude``: this briefing is local only because Claude couldn't be used, so if Claude wrote today's file
-    earlier, leave the folder as it is. A project page is removed once its project is gone from the user's work,
-    but only by a run that could read every source.
+    earlier, leave the folder as it is.
+
+    Nothing is ever deleted: a project missing from this run may only be out of its window or behind a locked folder,
+    and an earlier day's briefing may be the only one Claude wrote. What Claude said about a project outlives a run
+    that has nothing newer from Claude.
     """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -399,8 +404,18 @@ def write_vault(
     items_by_id = {i.id: i for i in items if i.id}
     slugs = _slug_map({i.project for i in items})
     recorded = {m.group(1): rel for rel in files if (m := _PROJECT_PAGE.fullmatch(rel))}
-    saw_everything = all(r.skipped is None and not r.unreadable for r in reports)
-    kept_slugs = set() if saw_everything else {s for s, rel in recorded.items() if os.path.lexists(vault / rel)}
+    by_claude = _claude_summaries(old_marker.get("claude_summaries"))
+    if briefing.by == "claude":
+        by_claude |= {slugs[p]: {"project": p, "text": t} for p, t in briefing.summaries.items() if p in slugs}
+
+    def summary_for(name: str, slug: str) -> str:
+        said = by_claude.get(slug)
+        return said["text"] if said and said["project"] == name else briefing.summaries.get(name, "")
+
+    summary_of = {
+        s: by_claude.get(s, {}).get("text", "") for s, rel in recorded.items() if os.path.lexists(vault / rel)
+    }
+    summary_of |= {slug: summary_for(name, slug) for name, slug in slugs.items()}
     by_project: dict[str, list[Item]] = {}
     for item in items:
         by_project.setdefault(item.project, []).append(item)
@@ -415,11 +430,11 @@ def write_vault(
             tags=_item_tags(),
             slugs=slugs,
         ),
-        PROJECTS_INDEX: _render_index(slugs, briefing.summaries, kept_slugs),
+        PROJECTS_INDEX: _render_index(summary_of),
     }
     for name, slug in slugs.items():
         planned[f"knowledge-base/projects/{slug}/{slug}.md"] = render_project(
-            name, briefing.summaries.get(name), by_project[name], day=day
+            name, summary_of[slug], by_project[name], day=day
         )
 
     for rel in (*planned, *files):
@@ -431,7 +446,7 @@ def write_vault(
     pending = {**old_pending, **{rel: _sha(text) for rel, text in planned.items()}}
 
     def save(created: str | None) -> None:
-        _write_marker(vault, _marker(briefing, reports, now, engine_version, files, created, pending))
+        _write_marker(vault, _marker(briefing, reports, now, engine_version, files, created, pending, by_claude))
 
     prior = old_marker.get("created_at")
     created = prior if isinstance(prior, str) else None
@@ -454,23 +469,10 @@ def write_vault(
         result.written.append(rel)
         save(created)
 
-    for rel in sorted(files.keys() - planned.keys()):
-        path = vault / rel
-        if not os.path.lexists(path):
-            del files[rel]
-        elif rel in {recorded[s] for s in kept_slugs}:
-            continue
-        elif _disk_sha(path) == files[rel]:
-            path.unlink()
-            _rmdirs(vault, rel)
-            del files[rel]
-            result.removed.append(rel)
-        else:  # edited: left alone, and still recorded so the folder's origin survives
-            result.kept_edited.append(rel)
-
+    for rel in [r for r in files if not os.path.lexists(vault / r)]:
+        del files[rel]  # the user deleted it
     pending.clear()
     save(created)
-    result.kept_edited.sort()
     return result
 
 
@@ -482,6 +484,7 @@ def _marker(
     files: dict[str, str],
     created_at: str | None,
     pending: dict[str, str],
+    by_claude: dict[str, dict[str, str]],
 ) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -490,6 +493,7 @@ def _marker(
         "updated_at": now.isoformat(),
         "local_only": briefing.by == "local",
         "counts": {r.name: dict(r.counts) for r in reports},
+        "claude_summaries": dict(sorted(by_claude.items())),
         "files": dict(sorted(files.items())),
         "pending": dict(sorted(pending.items())),
     }

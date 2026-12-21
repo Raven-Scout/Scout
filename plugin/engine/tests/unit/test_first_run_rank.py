@@ -70,7 +70,9 @@ def _patch(monkeypatch, git=None, notes=None) -> None:
     monkeypatch.setattr(mine_mod, "mine_sessions", _sessions)
     monkeypatch.setattr(mine_mod, "session_cwds", lambda ctx: [])
     monkeypatch.setattr(mine_mod, "discover_repos", lambda ctx, extra_roots: [])
-    monkeypatch.setattr(mine_mod, "mine_git", git or (lambda ctx, repos: SourceReport("git", [_item("branch")], {})))
+    monkeypatch.setattr(
+        mine_mod, "mine_git", git or (lambda ctx, repos, roots: SourceReport("git", [_item("branch")], {}))
+    )
     monkeypatch.setattr(
         mine_mod, "mine_notes", notes or (lambda ctx, roots: SourceReport("notes", [_item("note_line")], {}))
     )
@@ -87,7 +89,7 @@ def test_mine_assigns_ids_in_ranked_order(monkeypatch) -> None:
 
 
 def test_mine_isolates_failing_source(monkeypatch) -> None:
-    def boom(ctx, repos):
+    def boom(ctx, repos, roots):
         raise RuntimeError("x")
 
     _patch(monkeypatch, git=boom)
@@ -109,7 +111,7 @@ def test_mine_does_not_wait_for_a_hung_source(monkeypatch) -> None:
                 return super().get(timeout=60)  # the notes
             raise queue.Empty  # that wait is over, and git is still hung
 
-    def hung(ctx, repos):
+    def hung(ctx, repos, roots):
         release.wait(60)
         return SourceReport("git", [_item("branch")], {})
 
@@ -131,7 +133,7 @@ def test_a_source_that_stops_at_the_deadline_still_hands_over(monkeypatch) -> No
     ctx = _ctx(deadline_in=30)
     now = [ctx.deadline - 30]
 
-    def stops_at_deadline(ctx, repos):
+    def stops_at_deadline(ctx, repos, roots):
         now[0] = ctx.deadline + 0.2  # finishing the file it was in, sorting, a busy machine
         return SourceReport("git", [_item("branch")], {"repos": 1})
 
@@ -151,7 +153,7 @@ def test_mine_sessions_past_deadline_skips_rest(monkeypatch) -> None:
         time.sleep(0.3)
         return SourceReport("sessions", [_item("session_open")], {})
 
-    _patch(monkeypatch, git=lambda c, r: ran.append("g") or SourceReport("git", [], {}))
+    _patch(monkeypatch, git=lambda c, r, s: ran.append("g") or SourceReport("git", [], {}))
     monkeypatch.setattr(mine_mod, "mine_sessions", slow_sessions)
     res = mine_mod.mine(_ctx(deadline_in=0.1))
     assert ran == []
@@ -194,7 +196,7 @@ def test_slow_discovery_skips_git_and_notes(monkeypatch) -> None:
         time.sleep(0.3)
         return []
 
-    _patch(monkeypatch, git=lambda c, r: ran.append("g") or SourceReport("git", [], {}))
+    _patch(monkeypatch, git=lambda c, r, s: ran.append("g") or SourceReport("git", [], {}))
     monkeypatch.setattr(mine_mod, "discover_repos", slow_discover)
     res = mine_mod.mine(_ctx(deadline_in=0.15))
     assert ran == []

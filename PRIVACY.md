@@ -157,7 +157,9 @@ shows you what it found on this machine, and asks before sending anything to Cla
   you wrote.
 - **What it keeps.** What it found is saved in `~/Scout` on this machine: the briefing, and up to 10
   redacted snippets for each project with the file or branch each came from, including snippets it did
-  not send. If you go on to set Scout up, they become part of that folder's local git history.
+  not send. Running it again updates these files but never deletes one, so text you have since deleted
+  or made private can still be in them. If you go on to set Scout up, they become part of that folder's
+  local git history.
 - **How to limit it.** `--dry-run` prints the exact text Scout would send, without sending it or
   writing anything. (Claude Code adds its own instructions to what it sends.) With `--local-only`,
   Scout sends nothing. To install without running it: `curl -fsSL

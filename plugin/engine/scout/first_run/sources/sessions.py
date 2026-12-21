@@ -287,4 +287,5 @@ def mine_sessions(ctx: MineContext) -> SourceReport:
         name="sessions",
         items=items,
         counts={"sessions": sessions, "projects": len({i.project for i in items})},
+        unreadable=[_display_folder(d, ctx) for d in sorted(root.glob("*")) if cannot_list(d)],
     )

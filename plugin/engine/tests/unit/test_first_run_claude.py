@@ -156,6 +156,19 @@ def test_ask_uses_login_only_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(b, Briefing) and b.by == "claude" and b.focus[0].item_ids == ("n1",)
 
 
+def test_an_error_result_is_a_failure_even_with_exit_0_and_a_usable_reply() -> None:
+    item = _item(1)
+    reply = json.dumps({"focus": [{"title": "Do it", "body": "", "ids": [item.id]}]})
+    assert claude.ask([item], NOW, runner=lambda *a, **k: (0, _result(reply), [])).focus
+    with pytest.raises(ClaudeUnavailable):
+        claude.ask([item], NOW, runner=lambda *a, **k: (0, _result(reply, is_error=True), []))
+
+
+def test_a_silent_claude_is_stopped_at_the_given_timeout(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    code, events, _ = retitle._stream_claude(["/bin/sleep", "60"], "", env={}, cwd=str(tmp_path), timeout_s=0.2)
+    assert code < 0 and events == []  # stopped by a signal: left alone it would have ended with 0
+
+
 def test_retitle_defaults_unchanged() -> None:
     assert retitle.model_argv("sonnet")[-1] == retitle.MAX_BUDGET_USD
     assert retitle.model_argv("sonnet", max_budget_usd="0.50")[-1] == "0.50"

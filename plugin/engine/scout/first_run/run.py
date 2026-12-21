@@ -23,7 +23,7 @@ from scout import config
 from scout.first_run import claude, rank
 from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
 from scout.first_run.mine import mine
-from scout.first_run.model import Item, MineContext, SourceReport
+from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
 from scout.first_run.write import TargetRefused, TargetState, WriteResult, target_state, write_vault
 
 SCHEMA_VERSION = 1
@@ -169,7 +169,6 @@ def _json_doc(
         "briefing_by": briefing.by if briefing else None,
         "written": list(result.written) if result else [],
         "kept_edited": list(result.kept_edited) if result else [],
-        "removed": list(result.removed) if result else [],
         "kept_briefing": result.kept_briefing if result else False,
         "claude_skipped": skipped,
         "write_error": write_error,
@@ -234,6 +233,17 @@ def _stops_cleanly() -> Iterator[None]:
             signal.signal(signum, handler)  # type: ignore[arg-type]
 
 
+def _forget_typing() -> bool:
+    """Drop what was typed at the terminal and not read yet; False if that can't be done."""
+    try:
+        import termios
+
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except (AttributeError, ImportError, OSError, ValueError, termios.error):  # AttributeError: stdin is closed
+        return False
+    return True
+
+
 def run_try(opts: TryOptions, out: TextIO) -> int:
     try:
         with _stops_cleanly():
@@ -243,12 +253,15 @@ def run_try(opts: TryOptions, out: TextIO) -> int:
         return 130
     except _Stopped as exc:
         return 128 + exc.signum
+    finally:
+        if opts.from_installer:  # setup asks next: a key pressed while Claude was working must not answer it
+            _forget_typing()
 
 
 def _said_yes(sent: list[dict[str, str]], out: TextIO) -> bool:
     """Show every snippet in ``sent`` and ask. Only a typed yes counts: Enter, end of input, anything typed before the
     question was shown, or no terminal to ask on all mean no."""
-    if not sys.stdin.isatty():
+    if sys.stdin is None or not sys.stdin.isatty():
         print("\nThere's no terminal to ask on, so nothing goes to Claude.", file=out)
         return False
     snippets = _count(len(sent), "snippet")
@@ -256,11 +269,7 @@ def _said_yes(sent: list[dict[str, str]], out: TextIO) -> bool:
     for p in sent:
         print(f"  {p['id']:<4} {p['project']} · {p['kind']} · {p['age']} · {p['text']}", file=out)
     out.flush()
-    try:
-        import termios
-
-        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
-    except (ImportError, OSError, ValueError, termios.error):
+    if not _forget_typing():
         return False  # can't rule out an answer typed before the question
     out.write(f"\n{QUESTION}")
     out.flush()
@@ -280,7 +289,7 @@ def _refuse(opts: TryOptions, out: TextIO) -> int:
         print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
         return 1
     shown = _tilde(opts.vault, opts.home)
-    if os.path.isdir(opts.vault) and not os.access(opts.vault, os.R_OK | os.X_OK):
+    if cannot_list(opts.vault) or (os.path.isdir(opts.vault) and not os.access(opts.vault, os.X_OK)):
         why = f"Scout can't open {shown} (permission denied)"
     else:
         why = f"{shown} isn't empty and wasn't made by scoutctl try"
@@ -419,9 +428,7 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
             print(f"✅ {vault_shown}/{rel}", file=out)
         for rel in result.kept_edited:
             print(f"✋ {vault_shown}/{rel} (you edited it, so it was left alone)", file=out)
-        for rel in result.removed:
-            print(f"🗑  {vault_shown}/{rel} (an earlier try wrote it; out of date, so it was removed)", file=out)
-        if not (result.written or result.kept_edited or result.removed):
+        if not (result.written or result.kept_edited):
             print("Nothing new to write.", file=out)
     else:
         print("--no-write: nothing was written.", file=out)

@@ -220,12 +220,12 @@ validated in tests against the packaged schema.
 **Re-runs replace only `try`'s own, unedited files.** `.scout-try.json` records
 every file `try` wrote with the SHA-256 of what it wrote. A re-run overwrites a
 recorded file only if its current hash still matches; a file the user edited is
-left alone and named in the output. A re-run on a later day deletes its own
-earlier daily file (if unedited), so the folder never holds two `try`
-briefings, and removes its own unedited pages for projects that no longer
-appear; removals are listed in the output. A run where a source was skipped or
-unreadable removes no project page. If Claude can't be used and Claude wrote
-today's file earlier, the folder is left as it is.
+left alone and named in the output. Nothing is ever deleted (changed 2026-12-21
+after review): a project missing from a run may only be out of its window or
+behind a locked folder, so its page stays and stays in the index, and earlier
+daily files stay too. What Claude wrote about a project is recorded in the marker
+and kept until Claude writes something newer. If Claude can't be used and Claude
+wrote today's file earlier, the folder is left as it is.
 
 ## Handing off to setup
 

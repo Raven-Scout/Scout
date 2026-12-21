@@ -40,6 +40,8 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "cat > \"$d/scoutctl\" <<'STUB'\n"
         "#!/bin/bash\n"
         '[ "$1" = --help ] && exit 0\n'
+        # STUB_HANG_AT names a call ("try --help") that says so on the terminal and then waits, as a slow start does.
+        '[ "$1 ${2:-}" = "${STUB_HANG_AT:-}" ] && { echo "[[$1 waits]]" > /dev/tty; exec sleep 45; }\n'
         # STUB_TRY_REAL names a python that runs the real `try`.
         '[ "$1" = try ] && [ -n "${STUB_TRY_REAL:-}" ] && '
         'exec "$STUB_TRY_REAL" -c \'from scout.cli import main; main()\' "$@"\n'
@@ -48,6 +50,9 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
         f"printf '%s\\n' \"$@\" >> '{log}'\n"
         # `try` can be told to fail, to show the installer carries on.
         # STUB_TRY_STDIN names a file that receives "a terminal", or whatever `try` could read on its stdin.
+        # STUB_SETUP_READS names a file that receives what is already typed when `setup` asks its first question.
+        '[ "$1" = setup ] && [ -n "${STUB_SETUP_READS:-}" ] && '
+        '{ x=nothing; read -r -t 1 x < /dev/tty; echo "${x:-nothing}" > "$STUB_SETUP_READS"; }\n'
         '[ "$1" = try ] || exit 0\n'
         '[ -z "${STUB_TRY_STDIN:-}" ] || { [ -t 0 ] && echo "a terminal" || cat; } > "$STUB_TRY_STDIN"\n'
         'exit "${STUB_TRY_EXIT:-0}"\n'
