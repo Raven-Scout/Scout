@@ -94,7 +94,12 @@ _FENCE_RUN = re.compile(r"`{3}|~{3}")
 # line break (CommonMark), so no pattern for the label is safe; with ``]:`` and ``][`` tokens, a label can't be
 # finished either (#1043 B1).
 _LINE_BRACKET = re.compile(rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[", re.MULTILINE)
-_VARIATION = re.compile("[\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+# Default_Ignorable_Code_Point, from Unicode's DerivedCoreProperties.txt for unicodedata.unidata_version (14.0.0;
+# the same in 15.0 to 16.0): characters that show nothing, so one inside a marker hides it from the eye.
+_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    "\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
 _LONE_CR = re.compile(r"\r(?!\n)")
 _SPACE = re.compile(r"\s")
 # Past this many tokens a note's structure isn't checked: every edit is refused (fail closed, and bounded).
@@ -154,8 +159,8 @@ def _both_folds(text: str) -> tuple[str, str]:
 
 
 def _without_invisible(text: str) -> str:
-    """``text`` without format characters (a zero-width space) and variation selectors."""
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf" and not _VARIATION.match(ch))
+    """``text`` without format characters (a zero-width space) and the other characters Unicode says show nothing."""
+    return "".join(ch for ch in _IGNORABLE.sub("", text) if unicodedata.category(ch) != "Cf")
 
 
 def owner_marker(text: str) -> str | None:

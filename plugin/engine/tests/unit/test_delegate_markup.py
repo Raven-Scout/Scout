@@ -553,3 +553,10 @@ def test_the_engine_parses_notes_with_the_readers_options() -> None:
 )
 def test_an_owner_marker_is_found_whatever_stands_before_it(text: str, kind: str | None) -> None:
     assert markup.owner_marker(text) == kind
+
+
+@pytest.mark.parametrize("hidden", ["\u034f", "\u115f", "\u3164", "\u180b", "\U000e0001"])
+def test_a_character_that_shows_nothing_never_hides_a_marker(hidden: str) -> None:
+    assert markup.owner_marker(f"//=={hidden}<< do it") == "directive_open"
+    assert markup.owner_marker(f"done >{hidden}>==//") == "directive_close"
+    assert markup.owner_marker(f"sc{hidden}out: user{hidden}: do it") == "owner_comment"
