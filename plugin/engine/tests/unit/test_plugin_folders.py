@@ -384,6 +384,21 @@ def test_every_hop_of_a_chain_of_links_is_protected(world: World) -> None:
     assert not world.denied(links / "other")
 
 
+def test_a_chain_is_followed_as_far_as_the_system_follows_one(world: World) -> None:
+    world.local_market("./one")
+    real, links = world.home / "real", world.home / "links"
+    real.mkdir()
+    links.mkdir()
+    for n in range(1, plugin_folders.MAX_HOPS + 1):  # link n is n links from the folder
+        (links / f"{n}").symlink_to(links / f"{n - 1}" if n > 1 else real)
+    one = world.market / "one"
+    one.symlink_to(links / f"{plugin_folders.MAX_HOPS - 1}")
+    assert world.denied(real / "x")
+    one.unlink()
+    one.symlink_to(links / f"{plugin_folders.MAX_HOPS}")  # one too many, for the system as well
+    assert not os.path.exists(one) and not world.denied(real / "x")
+
+
 def test_a_link_that_leads_round_in_a_ring_ends(world: World) -> None:
     world.local_market("./one")
     one = world.market / "one"
