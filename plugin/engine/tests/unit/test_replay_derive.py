@@ -123,7 +123,7 @@ def test_derive_orders_and_times_events(tmp_path: Path) -> None:
     (commit,) = [e for e in events if e.kind == "commit"]
     assert (commit.t, commit.data["subject"]) == (90.0, "consolidation [08:01]: catalog quota")
     assert (events[-1].data["claims"], events[-1].data["marked"]) == (2, {"contradicted": 2})
-    assert events[-1].data["status"] == "ok" and events[-1].data["items"] is None  # the run wrote no list
+    assert events[-1].data["status"] == "ok" and events[-1].data["items"] == "no list committed for the day"
 
 
 def test_reads_merge_repeats(tmp_path: Path) -> None:
@@ -203,6 +203,22 @@ def test_a_sample_without_its_session_is_refused(tmp_path: Path) -> None:
         derive_eval_result(result)
     stream.unlink()
     with pytest.raises(LookupError, match="no recorded session"):
+        derive_eval_result(result)
+
+
+def test_work_the_run_never_committed_is_refused(tmp_path: Path) -> None:
+    """It wrote something, so "0 claims" would be wrong."""
+    result = _eval_result(tmp_path)
+    _write(result / "vault/action-items/action-items-2026-12-18.md", "# Action Items\n")
+    with pytest.raises(LookupError, match="left 1 file uncommitted"):
+        derive_eval_result(result)
+
+
+@pytest.mark.parametrize("at", [T0 - 60, T0 + 101])
+def test_a_commit_from_outside_the_run_is_refused(tmp_path: Path, at: float) -> None:
+    result = _eval_result(tmp_path)
+    _git(result / "vault", "commit", "-q", "--allow-empty", "-m", "by hand", at=at)
+    with pytest.raises(LookupError, match="commit made outside the run"):
         derive_eval_result(result)
 
 

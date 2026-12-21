@@ -121,6 +121,37 @@ def test_replay_does_not_write_files_during_a_scheduled_run(
     assert runner.invoke(app, ["replay", "play", events]).exit_code == 0  # playing one is fine
 
 
+def test_a_run_elsewhere_does_not_stop_the_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run is live, but this terminal isn't part of it."""
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(live_run, "commit_source_now", lambda _vault: live_run.CommitSource(False, "research", "host"))
+    out = tmp_path / "out.svg"
+    result = runner.invoke(app, ["replay", "play", str(_file(tmp_path)), "--svg", str(out)])
+    assert result.exit_code == 0 and out.exists(), result.output
+
+
+def test_a_run_in_the_default_vault_counts_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    default = tmp_path / "home" / "Scout"
+    default.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    run = live_run.CommitSource(True, "research", "ancestry")
+    monkeypatch.setattr(live_run, "commit_source_now", lambda vault: run if vault == default.resolve() else None)
+    out = tmp_path / "out.svg"
+    result = runner.invoke(app, ["replay", "play", str(_file(tmp_path)), "--svg", str(out)])
+    assert result.exit_code == 2 and not out.exists()
+
+
+def test_the_svg_never_replaces_the_recording(tmp_path: Path) -> None:
+    events, link = _file(tmp_path), tmp_path / "link.svg"
+    before = events.read_bytes()
+    link.symlink_to(events)
+    for svg in (events, link):
+        result = runner.invoke(app, ["replay", "play", str(events), "--svg", str(svg), "--force"])
+        assert result.exit_code == 1 and "is the recording itself" in result.output
+    assert events.read_bytes() == before
+
+
 def test_an_output_that_cannot_be_written_is_an_error_not_a_crash(tmp_path: Path) -> None:
     events = _file(tmp_path)
     for path in (tmp_path, events / "x.svg"):

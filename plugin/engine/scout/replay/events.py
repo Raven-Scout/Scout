@@ -13,7 +13,8 @@ fields are in the design (docs/superpowers/specs/2026-12-18-scout-replay-design.
 - ``item``: ``change`` (new, done, moved), ``priority``, ``title``
 - ``commit``: ``sha``, ``subject``, ``files``, ``insertions``
 - ``end``: ``status``, ``duration_s``, ``connectors``, ``reads``, ``failed`` and ``unclear`` (calls), ``claims``,
-  ``marked`` (claims per marker), ``queue``, ``items`` (null when there was no list to compare with), ``commits``
+  ``marked`` (claims per marker), ``queue``, ``items`` (counts, or why there is nothing to count),
+  ``commits``
 
 Every value comes from a run artifact; paths are vault-relative.
 """
@@ -21,7 +22,6 @@ Every value comes from a run artifact; paths are vault-relative.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,10 +55,6 @@ def write_events(path: Path, events: Sequence[ReplayEvent]) -> None:
     safe_write.atomic_write_text(path, text + "\n")
 
 
-def _sane(t: float) -> bool:
-    return math.isfinite(t) and abs(t) < 1e9
-
-
 def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:
     events: list[ReplayEvent] = []
     for line in lines:
@@ -75,7 +71,9 @@ def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:
                 raise ValueError(f"replay file has schema_version {row['schema_version']}; this Scout reads 1")
             continue
         kind, t = row.pop("kind", None), row.pop("t", None)
-        if kind not in KINDS or isinstance(t, bool) or not isinstance(t, (int, float)) or not _sane(t):
+        if not isinstance(kind, str) or kind not in KINDS:
+            continue
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not abs(t) < 1e9:  # NaN and infinity, too
             continue
         events.append(ReplayEvent(round(float(t), 1), kind, row))
     return events

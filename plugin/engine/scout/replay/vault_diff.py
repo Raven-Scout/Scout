@@ -20,9 +20,14 @@ from pathlib import Path
 
 from scout.action_items.parser import ActionItem, parse_lines
 
-MARKERS = ("contradicted", "single-source", "unverified", "stale", "speculative")
-# ``[unverified]`` or, with its reason, ``[unverified — not queried this run]``; not a link's text.
-_MARKER = re.compile(r"(?<!\[)\[(" + "|".join(MARKERS) + r")\b[^\[\]]*\](?!\()", re.IGNORECASE)
+MARKERS = ("contradicted", "unverified", "speculative", "stale", "single-source")  # the most serious first
+# ``[unverified]`` or, with its reason, ``[unverified — not queried this run]``, which may hold a link. Not a link's
+# text, and not another term that starts with the same word (``[stale-while-revalidate]``).
+_REASON = r"(?=\]|\s*[—–:;,(]|\s+(?:-|\[|\d|(?:since|as of|per|by|via|until)\b))"
+_MARKER = re.compile(
+    r"(?<!\[)\[(" + "|".join(MARKERS) + r")" + _REASON + r"(?:[^\[\]]|\[\[[^\[\]]*\]\]|\[[^\[\]]*\])*\](?!\()",
+    re.IGNORECASE,
+)
 _CLAIM_DIRS = ("projects", "people", "topics")
 _URL = re.compile(r"https?://(?:[^\s()\]>\"'`|]|\([^\s()]*\))+", re.IGNORECASE)
 _REPO_REF = re.compile(r"\b([\w.-]+/[\w.-]+)#(\d+)\b")
@@ -86,7 +91,7 @@ class _Block:
 
 def _git(vault: Path, *args: str) -> str:
     """git's answer, whatever the owner's git config says. Never a silent empty one: that would read as "nothing"."""
-    out = subprocess.run(["git", "-C", str(vault), *args], capture_output=True, check=False)
+    out = subprocess.run(["git", "--no-optional-locks", "-C", str(vault), *args], capture_output=True, check=False)
     if out.returncode != 0:
         reason = out.stderr.decode("utf-8", errors="replace").strip().split("\n")[0]
         raise GitError(f"git {args[0]} failed in the vault: {reason or out.returncode}")
@@ -182,10 +187,15 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip(" -—·")
 
 
+def _marker(text: str) -> str | None:
+    """The marker the run wrote in a text, struck-out ones aside; the most serious when there are several."""
+    found = {m.lower() for m in _MARKER.findall(_STRUCK.sub("", text))}
+    return min(found, key=MARKERS.index) if found else None
+
+
 def _said(text: str) -> set[tuple[str, ...]]:
     """What a block says, one entry per sentence: its words in any order, with the block's marker."""
-    marker = _MARKER.search(text)
-    tag = marker.group(1).lower() if marker else ""
+    tag = _marker(text) or ""
     sentences = re.split(r"(?<=[.!?;])\s+", _plain(text))
     bags = (tuple(sorted(re.findall(r"\w+(?:[.,:/-]\w+)*", s.lower()))) for s in sentences)
     return {(tag, *bag) for bag in bags if bag}
@@ -229,12 +239,11 @@ def claims_added(vault: Path, base: str, head: str = "HEAD", *, trackers: frozen
     notes = _source_notes(vault, head)
     claims: list[Claim] = []
     for path, body in bodies:
-        marker = _MARKER.search(body)
+        marker = _marker(body)
         sources = count_sources(body, trackers=known, source_notes=notes)
         if marker is None and sources == 0:
             continue
-        tag = marker.group(1).lower() if marker else "cited"
-        claims.append(Claim(tag, _shorten(_plain(body)), path.removesuffix(".md"), sources))
+        claims.append(Claim(marker or "cited", _shorten(_plain(body)), path.removesuffix(".md"), sources))
     return claims
 
 
@@ -292,7 +301,7 @@ def count_sources(
 
 
 def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[QueueEntry]:
-    """Review-queue entries that are new, each with the marker written in its own lines, if any."""
+    """Review-queue entries that are new, each with the marker written in its title or its lines, if any."""
     before = {_queue_key(title) for title, _ in _queue_entries(vault, base)}
     return [
         QueueEntry(_shorten(_plain(title)), tag)
@@ -302,22 +311,22 @@ def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[QueueEntry]:
 
 
 def _queue_key(title: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"\w+", title.lower()))
+    return tuple(re.findall(r"\w+", _MARKER.sub("", title).lower()))
 
 
 def _queue_entries(vault: Path, rev: str) -> list[tuple[str, str | None]]:
-    entries: list[tuple[str, str | None]] = []
+    entries: list[tuple[str, list[str]]] = []
     inside = False
     for line in _visible_lines(_text_at(vault, rev, "knowledge-base/review-queue.md")):
         if line.startswith("### "):
             title = re.sub(r"^###\s+(?:\[?\d{4}-\d{2}-\d{2}\]?\s*[—–:-]?\s*)?", "", line).strip()
-            entries.append((title, None))
+            entries.append((title, [title]))
             inside = True
         elif re.match(r"#{1,2} ", line):
             inside = False
-        elif inside and entries[-1][1] is None and (marker := _MARKER.search(line)):
-            entries[-1] = (entries[-1][0], marker.group(1).lower())
-    return entries
+        elif inside:
+            entries[-1][1].append(line)
+    return [(title, _marker(" ".join(lines))) for title, lines in entries]
 
 
 def _items_at(vault: Path, rev: str, path: str) -> dict[str, ActionItem]:
@@ -331,17 +340,19 @@ def _title(item: ActionItem) -> str:
     return _shorten(_plain(item.title.split(" — ")[0].strip(" *")))
 
 
-def item_changes(vault: Path, day: str, base: str, head: str = "HEAD") -> tuple[list[ItemChange], int] | None:
+def item_changes(vault: Path, day: str, base: str, head: str = "HEAD") -> tuple[list[ItemChange], int] | str:
     """The day's list after the run against the list as the run found it: (changes, carried).
 
     The list it found is the newest one at ``base``: today's when an earlier run made it, else the last day that has
-    one (Friday's on a Monday). None when there is no list to compare: the replay then says so, not "0 new".
+    one (Friday's on a Monday). With a list missing, the answer says which one: the replay shows that, not "0 new".
     """
     today = f"action-items/action-items-{day}.md"
     dated = [f for f in _files(vault, base, "action-items") if re.fullmatch(r"action-items/action-items-[\d-]+\.md", f)]
     earlier = [f for f in dated if f <= today]
-    if not earlier or today not in _files(vault, head, today):
-        return None
+    if today not in _files(vault, head, today):
+        return "no list committed for the day"
+    if not earlier:
+        return "no earlier list to compare"
     before = _items_at(vault, base, max(earlier))
     changes: list[ItemChange] = []
     carried = 0
@@ -358,6 +369,13 @@ def item_changes(vault: Path, day: str, base: str, head: str = "HEAD") -> tuple[
             changes.append(ItemChange("moved", item.priority, _title(item)))
         carried += not done
     return changes, carried
+
+
+def uncommitted(vault: Path) -> list[str]:
+    """The notes and lists the run changed but never committed."""
+    paths = ("knowledge-base", "action-items")
+    rows = _git(vault, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", *paths)
+    return [row[3:] for row in rows.split("\0") if row]
 
 
 def commits_between(vault: Path, base: str, head: str = "HEAD") -> list[Commit]:

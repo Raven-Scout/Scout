@@ -147,7 +147,8 @@ def test_the_end_line_leads_with_what_went_wrong() -> None:
         " run timeout · 1 call failed · 2 calls unclear · 2m22s · 2 connectors"
     )
     assert "failed" not in _end() and "ok" not in _end(status="ok")
-    assert "no earlier list to compare" in _end(items=None) and " new" not in _end(items=None)
+    why = _end(items="no earlier list to compare")
+    assert "no earlier list to compare" in why and " new" not in why
     assert "2 claims (1 contradicted, 1 stale)" in _end(marked={"contradicted": 1, "stale": 1})
 
 

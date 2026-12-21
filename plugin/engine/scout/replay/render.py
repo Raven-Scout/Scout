@@ -151,7 +151,7 @@ def _layout(event: ReplayEvent) -> list[Span]:
     if event.kind == "commit":
         return [at, (f"● commit {d.get('sha', '')}  ", "commit"), (str(d.get("subject", "")), "plain")]
     if event.kind == "end":
-        items = d.get("items")
+        items = d.get("items") or "no list to compare"
         marked = ", ".join(f"{int(n)} {tag}" for tag, n in (d.get("marked") or {}).items())
         status, failed, unclear = str(d.get("status", "ok")), int(d.get("failed", 0)), int(d.get("unclear", 0))
         parts = [
@@ -160,8 +160,8 @@ def _layout(event: ReplayEvent) -> list[Span]:
             _count(int(d.get("claims", 0)), "claim") + (f" ({marked})" if marked else ""),
             f"{int(d.get('queue', 0))} to review",
             f"{items.get('new', 0)} new · {items.get('done', 0)} done · {items.get('carried', 0)} carried"
-            if items is not None
-            else "no earlier list to compare",
+            if not isinstance(items, str)
+            else items,  # why there is nothing to count
             _count(int(d.get("commits", 0)), "commit"),
         ]
         wrong = [f"run {status}"] if status != "ok" else []

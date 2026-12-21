@@ -64,7 +64,8 @@ eval sample ──► scoutctl replay record ──► replay.jsonl ──► sc
 | `vault/.scout-logs/run-events.jsonl` | the run's mode, start, end and outcome |
 | the vault's git, first commit to HEAD | the claims and review-queue entries it wrote, the daily list before and after, the commits |
 
-A sample without a recorded session, without times, or without exactly one finished run is refused. A zero in the
+A sample without a recorded session, without times, or without exactly one finished run is refused, and so is one
+where the run left notes or lists uncommitted, or where a commit was made outside the run. A zero in the
 replay always means "none", never "unknown".
 
 ### Event file (`replay.jsonl`, schema_version 1)
@@ -88,15 +89,17 @@ never enter the file.
    or cites a source. Session logs, `sources/`, log files, code blocks, comments, open tasks and struck-out lines
    don't count. Wrapped lines are part of their bullet. A bullet with the same words as before (moved, reformatted,
    reordered) isn't new; a changed word, number or marker makes it new, because it then says something else.
-5. **Markers.** The run's own marker, with or without its reason (`[unverified — not queried this run]`). A missing
+5. **Markers.** The run's own marker, with or without its reason (`[unverified — not queried this run]`), and the
+   most serious one when a line has several. A missing
    marker is never read as "verified". An unmarked line shows how many distinct sources it cites, with no tick and no
    colour: a count is not a check.
 6. **Sources.** URLs, `org/repo#N`, ticket keys of a tracker the run read or linked (so `UTF-8` isn't one), and links
    to source notes. One page linked in several ways counts once, and so do a source note and the page it is about.
    Links to people and topic notes are not sources.
-7. **Review queue.** A new `###` entry, with the marker written in it.
+7. **Review queue.** A new `###` entry, with the marker written in its title or its lines.
 8. **Items.** The day's list after the run against the newest list it found: today's if there was one, else the last
-   day's. With neither, the end line says there was no earlier list to compare.
+   day's. With neither, the end line says there was no earlier list to compare; with no list committed for the day,
+   it says that.
 9. **Times** are elapsed (`+01:15`), never a clock. A claim, queue entry or item is timed at the last successful write
    of its file. The README caption says "sped up".
 

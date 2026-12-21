@@ -97,6 +97,8 @@ def play_file(
 
     if svg is not None:
         _check_output(svg, force=force)
+        if svg.exists() and svg.samefile(file):
+            _fail(f"{svg} is the recording itself; name another file for the SVG")
     try:
         events = read_events(file)
     except (ValueError, OSError) as exc:

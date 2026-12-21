@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from scout.replay.events import SCHEMA_VERSION, ReplayEvent, read_events, write_events
+from scout.replay.events import SCHEMA_VERSION, ReplayEvent, parse_events, read_events, write_events
 
 
 def test_roundtrip(tmp_path: Path) -> None:
@@ -46,3 +46,8 @@ def test_odd_characters_and_numbers_survive_a_round_trip(tmp_path: Path) -> None
     assert [e.data["text"] for e in read_events(path)] == ["a\u2028b", "a\x85b", "a?"]
     path.write_text('{"kind":"end","t":NaN}\n{"kind":"end","t":Infinity}\n{"kind":"end","t":1e999}\n', encoding="utf-8")
     assert read_events(path) == []
+
+
+def test_damaged_lines_are_skipped() -> None:
+    bad = ['{"kind":["end"],"t":1}', '{"kind":{"a":1},"t":1}', '{"kind":"end","t":1' + "0" * 400 + "}", "[" * 100_000]
+    assert parse_events([*bad, '{"kind":"end","t":1}']) == [ReplayEvent(1.0, "end", {})]

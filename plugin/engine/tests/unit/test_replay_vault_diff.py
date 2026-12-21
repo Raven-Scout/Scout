@@ -15,6 +15,7 @@ from scout.replay.vault_diff import (
     count_sources,
     item_changes,
     queue_added,
+    uncommitted,
 )
 
 ENV = {
@@ -177,7 +178,7 @@ def test_item_changes_vs_yesterday(tmp_path: Path) -> None:
     )
     _commit(vault, "run")
     found = item_changes(vault, "2026-12-18", base)
-    assert found is not None
+    assert not isinstance(found, str)
     changes, carried = found
     assert changes == [
         ItemChange("new", "🔴", "Decide the quota"),
@@ -200,7 +201,7 @@ def test_item_changes_count_only_this_run(tmp_path: Path) -> None:
     )
     _commit(vault, "the 11:00 consolidation")
     found = item_changes(vault, "2026-12-18", base)
-    assert found is not None
+    assert not isinstance(found, str)
     changes, carried = found
     assert changes == [ItemChange("done", "🔴", "Send the numbers")]
     assert carried == 3
@@ -210,7 +211,7 @@ def test_item_changes_without_a_baseline_are_unknown(tmp_path: Path) -> None:
     vault, base = _vault(tmp_path)
     _write(vault, "action-items/action-items-2026-12-18.md", YESTERDAY)
     _commit(vault, "run")
-    assert item_changes(vault, "2026-12-18", base) is None
+    assert item_changes(vault, "2026-12-18", base) == "no earlier list to compare"
 
 
 def test_commits_between(tmp_path: Path) -> None:
@@ -256,7 +257,16 @@ def _claims(tmp_path: Path, before: str, after: str) -> list[tuple[str, int, str
         ("[Contradicted]", "contradicted"),
         ("[[contradicted]]", "cited"),  # a link to a note of that name
         (f"[stale data]({A})", "cited"),  # a link's text
+        (f"[stale]({A})", "cited"),
         ("[unverifiedly]", "cited"),
+        ("[stale-while-revalidate]", "cited"),
+        ("[Speculative decoding]", "cited"),
+        (f"[contradicted — see [PR]({A})]", "contradicted"),
+        ("[contradicted — see [[sync]]]", "contradicted"),
+        ("[stale since 2026-12-01]", "stale"),
+        ("[single-source] [contradicted]", "contradicted"),
+        ("[stale] [unverified — not queried this run]", "unverified"),
+        ("~~[contradicted]~~ [single-source]", "single-source"),
     ],
 )
 def test_marker_forms(tmp_path: Path, marker: str, tag: str) -> None:
@@ -420,6 +430,36 @@ def test_a_queue_entry_that_was_there_is_not_new(tmp_path: Path) -> None:
     assert queue_added(vault, base) == [QueueEntry("Cap: which one?", "unverified")]
 
 
+def test_a_queue_entry_shows_its_most_serious_marker_wherever_it_is(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path)
+    path = "knowledge-base/review-queue.md"
+    _write(vault, path, "# Queue\n### Who owns it? [unverified]\n")
+    base = _commit(vault, "before")
+    _write(
+        vault,
+        path,
+        "# Queue\n### Who owns it? [single-source]\n### Which cap? [contradicted]\n- A [single-source]\n"
+        f"### Which date?\n- A [stale]\n- B\n  [unverified — see\n  [PR]({A})]\n### Which name?\n- A\n",
+    )
+    _commit(vault, "run")
+    assert queue_added(vault, base) == [
+        QueueEntry("Which cap?", "contradicted"),
+        QueueEntry("Which date?", "unverified"),
+        QueueEntry("Which name?", None),
+    ]
+
+
+def test_uncommitted_notes_and_lists_are_reported(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path)
+    _write(vault, WIDGETS, "- A\n")
+    _commit(vault, "run")
+    _write(vault, "scratch.txt", "not the run's record")
+    assert uncommitted(vault) == []
+    _write(vault, WIDGETS, "- B\n")
+    _write(vault, "action-items/new/list é.md", "- C\n")
+    assert sorted(uncommitted(vault)) == ["action-items/new/list é.md", WIDGETS]
+
+
 def test_items_after_a_gap_compare_with_the_last_list(tmp_path: Path) -> None:
     """Monday's run compares with Friday's list; a list dated later is never the baseline."""
     vault, _ = _vault(tmp_path)
@@ -430,7 +470,7 @@ def test_items_after_a_gap_compare_with_the_last_list(tmp_path: Path) -> None:
     _write(vault, "action-items/action-items-2026-12-18.md", YESTERDAY + "- [ ] [#QUOTA] **Decide the quota** — new\n")
     _commit(vault, "run")
     assert item_changes(vault, "2026-12-18", base) == ([ItemChange("new", "🟡", "Decide the quota")], 3)
-    assert item_changes(vault, "2026-12-20", base) is None  # the run wrote no list for that day
+    assert item_changes(vault, "2026-12-20", base) == "no list committed for the day"
 
 
 @pytest.mark.parametrize(

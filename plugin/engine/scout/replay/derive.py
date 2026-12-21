@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from scout.plural import count
 from scout.replay import vault_diff
 from scout.replay.events import ReplayEvent
 from scout.replay.transcript import FAILED, MAY_HAVE_FAILED, NO_RESULT, ToolUse, calls_of, parse_tool_uses
@@ -129,7 +130,7 @@ def derive(uses: Sequence[ToolUse], vault: Path, window: RunWindow, *, base: str
         data = {"text": entry.text, **({"tag": entry.tag} if entry.tag else {})}
         add(_last_write(uses, "knowledge-base/review-queue.md") or written, "queue", data)
     compared = vault_diff.item_changes(vault, day, base)
-    changes, carried = compared or ([], 0)
+    changes, carried = ([], 0) if isinstance(compared, str) else compared
     for change in changes:
         data = {"change": change.change, "priority": change.priority, "title": change.title}
         add(_last_write(uses, f"action-items/action-items-{day}.md") or written, "item", data)
@@ -149,7 +150,7 @@ def derive(uses: Sequence[ToolUse], vault: Path, window: RunWindow, *, base: str
         "claims": len(claims),
         "marked": dict(sorted(Counter(c.tag for c in claims if c.tag != "cited").items())),
         "queue": len(queue),
-        "items": items if compared else None,
+        "items": compared if isinstance(compared, str) else items,
         "commits": len(commits),
     }
     head = ReplayEvent(0.0, "run", {"mode": window.mode, "date": day, "label": EVAL_LABEL})
@@ -185,6 +186,13 @@ def derive_eval_result(result_dir: Path) -> list[ReplayEvent]:
     day, base = _harness_sample(result_dir)
     vault = result_dir / "vault"
     window = run_window(vault)
+    if left := vault_diff.uncommitted(vault):
+        raise LookupError(
+            f"the run left {count(len(left), 'file')} uncommitted in {vault}, so what it wrote is unclear"
+        )
+    # git keeps whole seconds
+    if any(not int(window.start) <= c.ts <= window.end for c in vault_diff.commits_between(vault, base)):
+        raise LookupError(f"{vault} has a commit made outside the run, which can't be told from the run's own")
     stream = result_dir / "stream.jsonl"
     lines = stream.read_text(encoding="utf-8", errors="replace").split("\n") if stream.is_file() else []
     uses = parse_tool_uses(lines)
