@@ -6,7 +6,8 @@ from the deterministic vault below, never by hand.
 One document holds each output, under a key per command:
 
 - ``research``: ``inbox review research --json``, newest first: a note with a no-break space in its title (shown as
-  ``\\u{00A0}``), a plain one, and one whose frontmatter doesn't parse (its file name for a title, the rest empty).
+  ``\\u{00A0}``), a plain one, and one whose frontmatter doesn't parse (its file name for a title, the whole file
+  for its text, the rest empty).
 - ``accept``: ``inbox review research-accept <id> --confirm <id> --json``, with the note's new path.
 - ``reject``: ``inbox review research-reject <id> --json``.
 - ``refusal``: a refused command's ``--json`` (accepting the note that doesn't parse).
@@ -86,7 +87,8 @@ def test_the_fixture_exercises_every_shape() -> None:
     assert [i["note_id"] for i in doc["research"]] == [A, B, C]
     assert first["title"] == "How solar\\u{00A0}tariffs work" and first["agent_name"] and first["agnes_run"]
     assert first["created_at"] > second["created_at"] and "## Sources" in second["text"]
-    assert broken["title"] == Path(NAME("c")).name and broken["text"] == broken["created_at"] == ""
+    assert broken["title"] == Path(NAME("c")).name and broken["created_at"] == ""
+    assert broken["text"].startswith("---\ntitle: Broken:") and broken["text"].endswith("\n\nText.")
     assert doc["accept"]["path"].endswith("/2026-12-15-how-solar-tariffs-work.md") and doc["accept"]["commit"]
     assert doc["reject"]["outcome"] == "rejected" and doc["reject"]["path"] == NAME("d")
     assert doc["refusal"]["ok"] is False and doc["refusal"]["code"] == "note_unreadable"

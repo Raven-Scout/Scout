@@ -9921,9 +9921,6 @@ def _register_inbox() -> None:
             typer.echo(f"  agent: {note.agent_name}")
         if note.agnes_run:
             typer.echo(f"  run: {note.agnes_run}")
-        if not note.text:
-            typer.echo(f"  No text to show: it is empty, or its frontmatter doesn't parse. The file: {note.path}")
-            return
         for line in note.text.split("\n"):
             typer.echo(f"  | {line}")
 

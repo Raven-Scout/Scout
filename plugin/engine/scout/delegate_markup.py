@@ -83,6 +83,12 @@ _TOKENS: tuple[tuple[str, str], ...] = (
 )
 TOKEN_RE = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in _TOKENS), re.IGNORECASE | re.MULTILINE)
 KINDS = tuple(name for name, _ in _TOKENS)
+# The owner's own words to a run, each searched for on its own (:func:`owner_marker`).
+_OWNER_MARKERS = tuple(
+    (name, re.compile(pattern, re.IGNORECASE))
+    for name, pattern in _TOKENS
+    if name in ("directive_open", "directive_close", "owner_comment")
+)
 _FENCE_RUN = re.compile(r"`{3}|~{3}")
 # Agent text never starts a line with "[": a link (or footnote) definition's label may hold an escaped "\]" or a
 # line break (CommonMark), so no pattern for the label is safe; with ``]:`` and ``][`` tokens, a label can't be
@@ -141,11 +147,24 @@ def tokens(text: str) -> list[str]:
     return [kind for _a, _b, kind, _t in located(text)]
 
 
+def _both_folds(text: str) -> tuple[str, str]:
+    """``text`` folded whole and one character at a time: a token can hide from either way alone."""
+    return _LONE_CR.sub("\n", fold(text)), _Folded(text).text
+
+
+def owner_marker(text: str) -> str | None:
+    """The kind of the first owner's marker ``text`` holds (an owner directive's open or close, ``scout: user:``), or
+    None. :func:`tokens` can miss one: its matches don't overlap, so in ``<//==<<`` the tag's ``</`` takes the
+    marker's first character."""
+    folds = _both_folds(text)
+    return next((kind for kind, pattern in _OWNER_MARKERS if any(pattern.search(f) for f in folds)), None)
+
+
 def banned(text: str, allow: frozenset[str] = frozenset()) -> str | None:
     """The first kind of markup ``text`` holds (a :data:`KINDS` name, or ``fence`` for ``` or ~~~ anywhere), or
     None when it holds none; ``allow`` names kinds a field may hold. Folded whole and one character at a time,
     so neither way hides a token."""
-    for folded in (_LONE_CR.sub("\n", fold(text)), _Folded(text).text):
+    for folded in _both_folds(text):
         found = next((m for m in TOKEN_RE.finditer(folded) if m.lastgroup not in allow), None)
         if found is not None:
             return found.lastgroup

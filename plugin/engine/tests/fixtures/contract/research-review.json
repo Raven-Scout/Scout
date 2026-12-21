@@ -49,7 +49,7 @@
       "created_at": "",
       "note_id": "cccccccccccccccccccccccccccccccc",
       "path": "knowledge-base/from-agents/agnes/2026-12-15-cccccccccccccccccccccccccccccccc.md",
-      "text": "",
+      "text": "---\ntitle: Broken: \"title\n---\n\nText.",
       "title": "2026-12-15-cccccccccccccccccccccccccccccccc.md"
     }
   ]

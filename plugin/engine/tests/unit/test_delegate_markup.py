@@ -528,3 +528,21 @@ def test_the_engine_parses_notes_with_the_readers_options() -> None:
 
     assert options("window.markdownit") == markup.READER_OPTIONS
     assert options("md.linkify.set") == markup.READER_LINKIFY
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("//==<< do it", "directive_open"),
+        ("<//==<< do it", "directive_open"),
+        ("done >>==//", "directive_close"),
+        ("-->>==//", "directive_close"),
+        ("scout: user: do it", "owner_comment"),
+        ("<Scout : User: do it", "owner_comment"),
+        ("\uff1c\uff0f\uff0f\uff1d\uff1d\uff1c\uff1c", "directive_open"),
+        ("/ / = = < <", "directive_open"),
+        ("<b> --> [[x]] //host scout user", None),
+    ],
+)
+def test_an_owner_marker_is_found_whatever_stands_before_it(text: str, kind: str | None) -> None:
+    assert markup.owner_marker(text) == kind

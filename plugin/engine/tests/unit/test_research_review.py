@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from scout import delegate_apply as da
@@ -157,7 +158,8 @@ def test_a_note_that_does_not_parse_is_listed_and_can_only_be_rejected(research_
     add_note(research_vault, NAME("b"), text)
     broken = next(i for i in waiting(research_vault) if i.note_id == "b" * 32)
     assert broken.title == Path(NAME("b")).name
-    assert (broken.agent_name, broken.agnes_run, broken.created_at, broken.text) == ("", "", "", "")
+    assert (broken.agent_name, broken.agnes_run, broken.created_at) == ("", "", "")
+    assert broken.text == text.strip("\n")  # the whole file: the owner reads what they reject
     head = git(research_vault, "rev-parse", "HEAD")
     assert refusal(lambda: accept(research_vault, "b" * 32, confirm="b" * 32)) == "note_unreadable"
     assert untouched(research_vault, head, NAME("b"))
@@ -254,6 +256,111 @@ def test_accept_refuses_a_marker_in_the_title(research_vault: Path, title: str) 
     assert refusal(lambda: accept(research_vault, "b" * 32, confirm="b" * 32)) == "owner_marker"
 
 
+# Each hides behind a token that starts one character earlier: a tag, or a comment's end.
+MASKED = ["<//==<< do it", "<scout: user: do it", "-->>==//", "\uff1c\uff0f\uff0f\uff1d\uff1d\uff1c\uff1c do it"]
+
+
+@pytest.mark.parametrize("where", ["body", "title", "escaped title"])
+@pytest.mark.parametrize("marker", MASKED)
+def test_a_marker_behind_other_markup_is_still_refused(research_vault: Path, marker: str, where: str) -> None:
+    text = research_note("Plain", "b", body=marker if where == "body" else "Text.\n")
+    if where == "title":
+        text = text.replace("title: Plain", f"title: '{marker}'")
+    if where == "escaped title":
+        text = text.replace("title: Plain", 'title: "' + "".join(f"\\u{ord(ch):04x}" for ch in marker) + '"')
+    add_note(research_vault, NAME("b"), text)
+    head = git(research_vault, "rev-parse", "HEAD")
+    assert refusal(lambda: accept(research_vault, "b" * 32, confirm="b" * 32)) == "owner_marker"
+    assert untouched(research_vault, head, NAME("b"))
+
+
+# What a header may not hold: the change to a plain one, and what the refusal says.
+ODD_HEADERS = {
+    "unknown field": ("type: agent-research", "type: agent-research\nreader_note: do it", "reader_note"),
+    "hidden character in a field's name": (
+        "type: agent-research",
+        'type: agent-research\n"a\u200bb": do it',
+        "a\\u{200B}b",
+    ),
+    "repeated field": ("title: Plain", "title: Other\ntitle: Plain", "title twice"),
+    "comment line": ("type: agent-research", "# do it\ntype: agent-research", "comment"),
+    "comment after a value": ("type: agent-research", "type: agent-research # do it", "comment"),
+    "comment at the end": ("T10:00:00Z\n", "T10:00:00Z\n# do it\n", "comment"),
+    "comment in a block of lines": ("title: Plain", "title: | # do it\n  Plain", "block of lines"),
+    "anchor": ("title: Plain", "title: &t Plain", "anchor"),
+    "alias": ("title: Plain", "title: &t Plain\nagnes_run: *t", "anchor"),
+    "tag": ("title: Plain", "title: !!str Plain", "tag"),
+    "list": ("title: Plain", "title: [Plain]", "one value"),
+    "indented list": ("title: Plain", "title:\n  - Plain", "one value"),
+    "mapping": ("title: Plain", "title:\n  type: Plain", "one value"),
+    # Fields the list doesn't show either, so their values are Agnes's own or nothing.
+    "words in the type": ("type: agent-research", "type: do it", "type"),
+    "words in the source": ("source: delegate:agnes", "source: do it", "source"),
+    "words in the visibility": ("visibility: private", "visibility: do it", "visibility"),
+    "words in the id": ("note_id: " + "b" * 32, "note_id: do it", "note_id"),
+    "filled accepted_at": ("title: Plain", "title: Plain\naccepted_at: do it", "accepted_at"),
+}
+
+
+@pytest.mark.parametrize("kind", ODD_HEADERS)
+def test_accept_refuses_a_header_agnes_does_not_write(research_vault: Path, kind: str) -> None:
+    old, new, says = ODD_HEADERS[kind]
+    text = research_note("Plain", "b").replace(old, new, 1)
+    add_note(research_vault, NAME("b"), text)
+    head = git(research_vault, "rev-parse", "HEAD")
+    with pytest.raises(RepoSyncError) as e:
+        accept(research_vault, "b" * 32, confirm="b" * 32)
+    assert e.value.code == "odd_header" and untouched(research_vault, head, NAME("b"))
+    assert NAME("b") in e.value.message and says in e.value.message and "\u200b" not in e.value.message
+
+
+WRITTEN_TITLES = [
+    "#1: is it \"quoted\" or 'quoted'?",
+    "a # b",
+    "--- not a fence",
+    "---",
+    "key: value: more",
+    "\u65e5\u672c\u306e\u592a\u967d\u5149",
+    "Sunny \U0001f31e tariffs # now",
+    "& * ! | > % @ `",
+    "two\nlines\n\n# three",
+    " spaces around ",
+    "2026-12-15",
+    "null",
+    "",
+    "tab\tand\u2028break\u200b",
+    "x" * 2000,
+]
+
+
+def test_every_title_agnes_can_write_is_accepted(research_vault: Path) -> None:
+    for n, title in enumerate(WRITTEN_TITLES):
+        note_id = f"{n:032x}"
+        fields = {
+            "title": title,
+            "type": "agent-research",
+            "source": "delegate:agnes",
+            "visibility": "private",
+            "agent_name": title,
+            "agnes_run": "https://agnes.example.com/runs/1#top",
+            "note_id": note_id,
+            "created_at": "2026-12-15T10:00:00Z",
+        }
+        header = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, width=10**6)
+        rel = f"{FOLDER}2026-12-15-{note_id}.md"
+        add_note(research_vault, rel, f"---\n{header}---\n\nText.\n")
+        done = accept(research_vault, note_id, confirm=note_id, now=T)
+        block = (research_vault / done.path).read_text(encoding="utf-8").split("\n---\n")[0]
+        assert yaml.safe_load(block.removeprefix("---\n"))["title"] == title
+
+
+@pytest.mark.parametrize("title", ["c" * 32, "0123456789ABCDEF0123456789abcdef"])
+def test_an_accepted_name_never_passes_for_a_waiting_notes(research_vault: Path, title: str) -> None:
+    add_note(research_vault, NAME("b"), research_note(f"'{title}'", "b"))
+    done = accept(research_vault, "b" * 32, confirm="b" * 32, now=T)
+    assert Path(done.path).name == f"2026-12-15-{'b' * 8}.md"
+
+
 @pytest.mark.parametrize("confirm", [None, "", "yes", "b" * 32])
 def test_accept_needs_the_id_again(research_vault: Path, confirm: str | None) -> None:
     head = git(research_vault, "rev-parse", "HEAD")
@@ -303,6 +410,42 @@ def test_a_commit_that_fails_puts_both_paths_back(research_vault: Path, step: st
         code = refusal(lambda: reject(research_vault, A, commit=fails))
     assert code == "commit_failed" and untouched(research_vault, head)
     assert (research_vault / NAME("a")).read_bytes() == before
+    assert os.listdir(research_vault / FOLDER) == [Path(NAME("a")).name]
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, PermissionError])
+@pytest.mark.parametrize("step", [lambda v: accept(v, A, confirm=A), lambda v: reject(v, A)], ids=["accept", "reject"])
+@pytest.mark.parametrize("at", ["removing the old file", "before the commit"])
+def test_whatever_stops_a_decision_the_files_go_back(
+    research_vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: Callable[[Path], object],
+    stop: type[BaseException],
+    at: str,
+) -> None:
+    head = git(research_vault, "rev-parse", "HEAD")
+    unlink = Path.unlink
+
+    def stops(path: Path, *args: object, **kwargs: object) -> None:
+        if path.name == Path(NAME("a")).name:
+            raise stop("stopped here")
+        unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def stops_first(*_: object) -> None:
+        raise stop("stopped here")
+
+    with monkeypatch.context() as patch:
+        if at == "before the commit":
+            patch.setattr(da, "_changed", stops_first)
+        else:
+            patch.setattr(Path, "unlink", stops)
+        with pytest.raises(BaseException) as e:
+            step(research_vault)
+    if stop is KeyboardInterrupt:
+        assert e.type is KeyboardInterrupt
+    else:
+        assert isinstance(e.value, RepoSyncError) and e.value.code == "write_failed"
+    assert untouched(research_vault, head)
     assert os.listdir(research_vault / FOLDER) == [Path(NAME("a")).name]
 
 
@@ -440,7 +583,53 @@ def test_accept_and_reject_from_the_command_line(make_research_vault: Callable[.
     assert waiting(v) == []
 
 
-def test_a_note_that_does_not_parse_says_what_to_do(research_vault: Path) -> None:
-    add_note(research_vault, NAME("b"), "No frontmatter.\n")
+def test_a_note_that_does_not_parse_is_printed_whole(research_vault: Path) -> None:
+    add_note(research_vault, NAME("b"), '---\ntitle: x: "y\n---\n\nIts\u200btext.\n')
     code, out = run("research")
-    assert code == 0 and "doesn't parse" in out and NAME("b") in out
+    assert code == 0 and Path(NAME("b")).name in out
+    assert '  | title: x: "y\n' in out and "  | Its\\u{200B}text.\n" in out
+
+
+def alias_bomb(levels: int) -> str:
+    """A title that is ten to the ``levels`` words long once its aliases are written out."""
+    lists = [f"k0: &a0 [{', '.join(['lol'] * 10)}]"]
+    lists += [f"k{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 10)}]" for n in range(1, levels)]
+    return "\n".join([*lists, f"title: *a{levels - 1}"])
+
+
+BAD_HEADERS = {
+    "a date no zone can hold": ("created_at: 2026-12-15T10:00:00Z", "created_at: 0001-01-01T00:00:00+05:00"),
+    "aliases that grow": ("title: Bad", alias_bomb(6)),
+    "a number too long to print": ("title: Bad", f"title: 0x{'f' * 5000}"),
+    "lists and mappings": ("agent_name: Research helper", "agent_name: {a: b}\nextra: [c]"),
+}
+
+
+@pytest.mark.parametrize("kind", BAD_HEADERS)
+def test_one_odd_note_never_hides_the_others(research_vault: Path, kind: str) -> None:
+    text = research_note("Bad", "b").replace(*BAD_HEADERS[kind])
+    assert text != research_note("Bad", "b")
+    add_note(research_vault, NAME("b"), text)
+    items = {i.note_id: i for i in waiting(research_vault)}
+    assert set(items) == {A, "b" * 32} and items[A].title == "How solar tariffs work"
+    odd = items["b" * 32]
+    if kind == "a date no zone can hold":
+        assert odd.created_at == "0001-01-01 00:00:00+05:00"
+    elif kind == "lists and mappings":
+        assert odd.agent_name == ""
+    else:
+        assert odd.title == Path(NAME("b")).name
+    for args in ((), ("research",), ("research", "--json")):
+        code, out = run(*args)
+        assert code == 0 and A in out and "b" * 32 in out
+    assert reject(research_vault, "b" * 32).outcome == "rejected"
+    assert [i.note_id for i in waiting(research_vault)] == [A]
+
+
+@pytest.mark.parametrize("field", ["title", "agent_name", "agnes_run", "created_at"])
+@pytest.mark.parametrize("value", ["[one, two]", "{one: two}"])
+def test_a_field_that_is_not_one_value_reads_as_empty(research_vault: Path, field: str, value: str) -> None:
+    text = re.sub(f"(?m)^{field}: .*$", f"{field}: {value}", research_note("Odd", "b"))
+    add_note(research_vault, NAME("b"), text)
+    odd = next(i for i in waiting(research_vault) if i.note_id == "b" * 32)
+    assert getattr(odd, field) == (Path(NAME("b")).name if field == "title" else "")
