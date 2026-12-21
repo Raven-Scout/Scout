@@ -169,7 +169,7 @@ def test_labels_do_not_depend_on_the_key() -> None:
     text = "---\nvisibility: normal\n---\nBody.\n"
     plain, scoped = policy_from_overlay({}), policy_from_overlay({"sync_only": ["notes/**"]})
     assert classify(HOME, text, plain) == classify(HOME, text, scoped)
-    assert CLASSIFIER_VERSION == 7  # sync_only never bumped it; 7: unaccepted agent notes
+    assert CLASSIFIER_VERSION == 8  # sync_only never bumped it; 7: unaccepted agent notes; 8: from-agents in any case
 
 
 # ----- link: what goes up ------------------------------------------------------------------
