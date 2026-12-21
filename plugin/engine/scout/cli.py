@@ -8427,6 +8427,8 @@ def try_cmd(
     as_json: bool = typer.Option(False, "--json", help="Print one JSON result document and nothing else."),
 ) -> None:
     """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    import os as _os
+
     from scout import paths as _paths
     from scout.first_run import claude as _claude
     from scout.first_run.run import TryOptions, run_try
@@ -8437,7 +8439,7 @@ def try_cmd(
         # directory, else ~/Scout. So `try` previews an installed vault instead of seeding a second one.
         vault=_paths.data_dir(vault.expanduser() if vault is not None else None),
         home=home,
-        claude_home=home / ".claude",
+        claude_home=Path(_os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser(),
         days=days,
         local_only=local_only,
         dry_run=dry_run,

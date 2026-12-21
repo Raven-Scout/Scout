@@ -10,6 +10,7 @@ from scout.first_run.model import MineContext
 from scout.first_run.sources import notes as notes_source
 from scout.first_run.sources.notes import mine_notes, note_roots
 from scout.sessions.cli_home import encode_dirname
+from tests.unit.first_run_helpers import own_repo
 
 
 def _ctx(deadline_in: float = 60) -> MineContext:
@@ -112,7 +113,7 @@ def test_conventional_folders_and_claude_memory_and_repo_files() -> None:
     _write(home / "Documents" / "Notes" / "b.md", "- [ ] from documents notes\n")
     _write(home / ".claude" / "CLAUDE.md", "TODO: global rule\n")
     _write(home / ".claude" / "projects" / "p1" / "memory" / "MEMORY.md", "- [ ] remember this\n")
-    repo = home / "code" / "widgets"
+    repo = own_repo(home / "code" / "widgets")
     _write(repo / "TODO.md", "- [ ] ship widgets\n")
     _write(repo / "README.md", "- [ ] not a root file\n")
 
@@ -180,11 +181,10 @@ def test_vault_inside_notes_mined_once() -> None:
 
 def test_redacts_text_and_ref() -> None:
     vault = Path.home() / "v"
-    _write(vault / "a.md", "- [ ] mail alex@example.com about token=abc123secret\n")
+    _write(vault / "a.md", "- [ ] mail priya@example.com\n- [ ] rotate token=abc123secret\n")
     _obsidian(vault)
     (item,) = mine_notes(_ctx(), []).items
-    assert "alex@example.com" not in item.text
-    assert "abc123secret" not in item.text
+    assert item.text == "mail [email]"
 
 
 def test_file_cap_and_deadline(monkeypatch) -> None:
@@ -210,7 +210,7 @@ def test_old_window_is_fixed_60_days_not_ctx_days() -> None:
 def test_idea_lines_sections_and_ideas_md() -> None:
     vault = Path.home() / "v"
     _write(vault / "a.md", "Idea: a podcast\n## Ideas\n- tiny tool\n")
-    repo = Path.home() / "code" / "widgets"
+    repo = own_repo(Path.home() / "code" / "widgets")
     _write(repo / "IDEAS.md", "- [ ] an idea box\n")
     _obsidian(vault)
     texts = {i.text for i in mine_notes(_ctx(), [repo]).items}

@@ -23,6 +23,7 @@ from scout.first_run.sources.git import discover_repos
 from scout.first_run.sources.notes import mine_notes
 from scout.first_run.sources.sessions import mine_sessions, session_cwds
 from scout.first_run.write import TargetState, target_state, write_vault
+from tests.unit.first_run_helpers import own_repo
 from tests.unit.sessions_helpers import claude_home, write_transcript
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -138,7 +139,7 @@ def test_scan_skips_vendored_and_unreadable_folders() -> None:
 
 
 def test_notes_outside_home_with_dangling_and_twin_files(tmp_path_factory: pytest.TempPathFactory) -> None:
-    repo = tmp_path_factory.mktemp("elsewhere") / "work"
+    repo = own_repo(tmp_path_factory.mktemp("elsewhere") / "work")
     todo = _note(repo / "TODO.md", "- [ ] book the venue\n")
     os.link(todo, repo / "ROADMAP.md")  # the same file under a second name counts once
     vault = Path.home() / "notes"

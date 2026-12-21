@@ -18,12 +18,13 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 from scout.action_items import retitle
 from scout.first_run import rank
 from scout.first_run.model import Item
-from scout.first_run.redact import strip_controls
+from scout.first_run.redact import redact, strip_controls
 
 MODEL = "sonnet"
 MAX_BUDGET_USD = "0.50"
@@ -108,8 +109,12 @@ def _sanitize(text: str) -> str:
     return text
 
 
+_LINK_RE = re.compile(r"\b[a-z][a-z0-9+.-]{0,20}://\S*|\bwww\.\S*|\bmailto:\S*", re.IGNORECASE)
+
+
 def _text(raw: str, n: int) -> str:
-    return _sanitize(_clip(raw, n * 2))[:n].rstrip()
+    """Claude's words as plain text. Addresses go too: hostile text among the items could have asked for a link."""
+    return _sanitize(_LINK_RE.sub(" ", strip_controls(_clip(raw, n * 2))))[:n].rstrip()
 
 
 def _age(item: Item, now: datetime) -> str:
@@ -228,6 +233,11 @@ def local_briefing(items: list[Item], now: datetime) -> Briefing:
     )
 
 
+def _reason(text: str) -> str:
+    """The CLI's own words about a failure, safe to print."""
+    return _clip(redact(text, home=Path.home()), 120)
+
+
 def ask(
     items: list[Item], now: datetime, *, runner: Runner | None = None, env: Mapping[str, str] | None = None
 ) -> Briefing:
@@ -244,7 +254,7 @@ def ask(
             code, events, other = run(
                 retitle.model_argv(MODEL, max_budget_usd=MAX_BUDGET_USD),
                 prompt_text(sent),
-                env=retitle.model_env(os.environ if env is None else env),
+                env={**retitle.model_env(os.environ if env is None else env), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
                 cwd=cwd,
                 timeout_s=TIMEOUT_S,
             )
@@ -260,12 +270,12 @@ def ask(
         raise ClaudeUnavailable("claude sent no init message, so its login couldn't be checked")
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if code != 0 or result is None:
-        raise ClaudeUnavailable(f"claude exited {code}: {' '.join(other)[-120:]}".strip(": "))
+        raise ClaudeUnavailable(f"claude exited {code}: {_reason(' '.join(other[-5:]))}".strip(": "))
     if result.get("is_error"):
-        raise ClaudeUnavailable(f"claude reported an error: {str(result.get('result'))[:120]}")
+        raise ClaudeUnavailable(f"claude reported an error: {_reason(str(result.get('result')))}")
     try:
         return parse_reply(
             str(result.get("result", "")), known, projects={i.project for i in items}, recent_ids=recent_ids
         )
-    except ValueError as e:  # includes json.JSONDecodeError
+    except (ValueError, RecursionError) as e:  # ValueError includes json.JSONDecodeError
         raise ClaudeUnavailable(f"claude's reply wasn't usable ({e})") from e

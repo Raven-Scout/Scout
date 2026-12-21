@@ -3,7 +3,8 @@
 Repos come from the working directories of recent Claude Code sessions plus a few conventional code
 folders under the home directory. Only repos with a commit in the last 30 days count: anyone's for a
 session's repo, the user's own for one found in a code folder. TODOs count only when the user added them.
-Every git call is bounded (5 s) and read-only; a repo that misbehaves is skipped, never fatal.
+Every git call is bounded (5 s) and read-only; a repo that misbehaves is skipped, never fatal. A repo's own
+config is untrusted: no program it names is run, and no object is fetched from its remote.
 """
 
 from __future__ import annotations
@@ -17,11 +18,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout.first_run.model import Item, MineContext, SourceReport
-from scout.first_run.redact import clip, redact
-from scout.first_run.sources.sessions import _excluded
+from scout.first_run.redact import RAW_MAX, clip, redact, redact_path, scrub
+from scout.first_run.sources.sessions import HOME_PROJECT, _excluded, same_folder
 
 CODE_DIRS = ("code", "src", "projects", "dev", "Developer", "GitHub", "repos", "work")
 GIT_DAYS = 30
+OWN_DAYS = 365
 MAX_REPOS = 25
 _MAX_COMMITS = 300
 _MAX_TODOS_PER_REPO = 50
@@ -31,7 +33,12 @@ _SKIP_DIRS = {"node_modules", "venv", "site-packages", "target", "build", "dist"
 _TODO = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s]*(.*)")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _COMMIT_MARK = "scout-commit-time:"
-_COMMENT_TAIL = re.compile(r"\s*(?:\*/|-->)\s*$")
+# Settings a repo's own .git/config could use to have a read run a program. (An external diff and a textconv filter
+# are turned off by option, where the command that would use them is built.)
+_SAFE_CONFIG = ("core.fsmonitor=false", "core.quotepath=false", "core.hooksPath=/dev/null", "log.showSignature=false")
+# In a partial clone, reading a missing object fetches it. GIT_NO_LAZY_FETCH needs git 2.44; on an older git, allowing
+# no transport stops the same fetch.
+_NO_FETCH = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def _git(repo: Path, *args: str, deadline: float | None = None) -> str | None:
@@ -42,8 +49,8 @@ def _git(repo: Path, *args: str, deadline: float | None = None) -> str | None:
     timeout = 5.0 if deadline is None else min(5.0, deadline - time.monotonic())
     if timeout <= 0:
         return None
-    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", str(repo), *args]
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    cmd = ["git", *(a for c in _SAFE_CONFIG for a in ("-c", c)), "-C", str(repo), *args]
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", **_NO_FETCH}
     try:
         done = subprocess.run(
             cmd,
@@ -124,21 +131,32 @@ def _last_commit(repo: Path, ctx: MineContext, *, mine_only: bool) -> float | No
     return _stamp(_git(repo, *args, deadline=ctx.deadline))
 
 
+def has_own_commit(repo: Path, ctx: MineContext) -> bool:
+    """Whether the user committed to ``repo`` in the last year; False when no address is configured."""
+    email = _email(repo, ctx)
+    since = f"--since={(ctx.now - timedelta(days=OWN_DAYS)).astimezone(UTC):%Y-%m-%d}"
+    args = ["log", "-1", "--format=%ct", since, *_author(email), "--branches", "HEAD"]
+    return bool(email) and _stamp(_git(repo, *args, deadline=ctx.deadline)) is not None
+
+
 def _common_dir(repo: Path, deadline: float | None) -> Path | None:
     out = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=deadline)
     return Path(out.strip()) if out and out.strip() else None
 
 
-def repo_name(repo: Path, deadline: float | None = None) -> str:
+def repo_name(repo: Path, deadline: float | None = None, *, home: Path | None = None) -> str:
     """The repository's own name, the same for every checkout of it.
 
     A linked worktree (``.claude/worktrees/<random>``, ``~/.scout-worktrees/x``) is named after its main repo, as
     the sessions source names it: the parent of a ``.git`` common dir, or a bare common dir minus ``.git``. Falls
-    back to the folder name when git can't say.
+    back to the folder name when git can't say. A repo that is ``home`` itself (dotfiles) gets a neutral name: the
+    folder's own name is the account name.
     """
     common = _common_dir(repo, deadline)
     if common is not None:
         name = common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
+        if common.name == ".git" and home is not None and same_folder(common.parent, home):
+            return HOME_PROJECT
         if name:
             return name
     return repo.name
@@ -191,10 +209,10 @@ def _shown(path: Path, ctx: MineContext) -> str:
     """``path`` with the home directory as ``~``, then redacted."""
     for home in (ctx.home, ctx.home.resolve()):
         try:
-            return redact("/".join(["~", *path.relative_to(home).parts]), home=ctx.home)
+            return redact_path(["~", *path.relative_to(home).parts], home=ctx.home)
         except ValueError:
             continue
-    return redact(str(path), home=ctx.home)
+    return redact_path([*path.parts], home=ctx.home)
 
 
 def _default_branch(repo: Path, ctx: MineContext) -> str | None:
@@ -205,6 +223,14 @@ def _default_branch(repo: Path, ctx: MineContext) -> str | None:
         if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", deadline=ctx.deadline):
             return name
     return None
+
+
+def _todo_text(text: str) -> str:
+    """The rest of a TODO line without the comment's closing ``*/`` or ``-->``."""
+    text = text.strip()
+    for end in ("*/", "-->"):
+        text = text.removesuffix(end).rstrip()
+    return text
 
 
 def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, int, str, float]]:
@@ -219,6 +245,7 @@ def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, in
         "-U0",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         f"--format={_COMMIT_MARK}%ct",
         deadline=ctx.deadline,
     )
@@ -232,7 +259,7 @@ def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, in
                 new_left -= 1
                 m = _TODO.search(raw[1:]) if path else None
                 if m:
-                    text = _COMMENT_TAIL.sub("", m.group(2)).strip() or raw[1:].strip()
+                    text = _todo_text(m.group(2)[:RAW_MAX]) or raw[1:].strip()
                     found.append((path, line, text, when))
                 line += 1
             elif raw.startswith("-"):
@@ -255,7 +282,7 @@ def _added_todos(repo: Path, ctx: MineContext, email: str) -> list[tuple[str, in
 def _still_present(repo: Path, rel: str, cache: dict[str, list[str]], deadline: float) -> list[str]:
     """Lines of ``rel`` at HEAD (empty when the file is gone, binary or huge)."""
     if rel not in cache:
-        body = _git(repo, "show", f"HEAD:{rel}", deadline=deadline)
+        body = _git(repo, "cat-file", "blob", f"HEAD:{rel}", deadline=deadline)
         cache[rel] = body.splitlines() if body is not None and len(body) <= _MAX_FILE_BYTES else []
     return cache[rel]
 
@@ -273,13 +300,16 @@ def _todo_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
         now_at = [n for n, cur in enumerate(lines, 1) if text in cur and _TODO.search(cur)]
         if not now_at:
             continue  # removed or rewritten since
+        kept = scrub(text, home=ctx.home)
+        if kept is None:
+            continue
         current = now_at[0]
         shown = _shown(repo / rel, ctx)
         items.append(
             Item(
                 project=name,
                 kind="todo",
-                text=clip(redact(text, home=ctx.home)),
+                text=kept,
                 ref=f"{shown}:{current}",
                 at=datetime.fromtimestamp(when, tz=UTC),
                 path=shown,
@@ -317,11 +347,14 @@ def _branch_items(repo: Path, ctx: MineContext, name: str) -> list[Item]:
             continue
         n = int(count)
         text = f'{branch}: {n} commit{"s" if n != 1 else ""} ahead of {default}, last "{subject}"'
+        kept = scrub(text, home=ctx.home)
+        if kept is None:
+            continue
         items.append(
             Item(
                 project=name,
                 kind="branch",
-                text=clip(redact(text, home=ctx.home)),
+                text=kept,
                 ref=f"branch {clip(redact(branch, home=ctx.home), 80)}",
                 at=datetime.fromtimestamp(float(stamp), tz=UTC),
                 path=_shown(repo, ctx),
@@ -340,7 +373,7 @@ def mine_git(ctx: MineContext, repos: list[Path]) -> SourceReport:
     for repo in repos:
         if time.monotonic() > ctx.deadline:
             break
-        name = clip(redact(repo_name(repo, ctx.deadline), home=ctx.home), 80)
+        name = clip(redact(repo_name(repo, ctx.deadline, home=ctx.home), home=ctx.home), 80)
         items += _todo_items(repo, ctx, name)
         items += _branch_items(repo, ctx, name)
     items.sort(key=lambda i: i.at, reverse=True)

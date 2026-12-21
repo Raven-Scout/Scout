@@ -128,21 +128,33 @@ covers everything downstream: the terminal list, the files written to the vault
 payload. Raw mined text never leaves the source readers. Built on
 `scout.redact.redact_secrets` plus:
 
-- Anthropic `sk-ant-…`, OpenAI `sk-…`/`sk-proj-…`, GitHub `ghp_…`/`gho_…`/
-  `github_pat_…`, GitLab `glpat-…`, AWS `AKIA…`/`ASIA…`, Google `AIza…`, Stripe
-  `sk_live_…`/`rk_live_…`, npm `npm_…`, Slack `xox…` (existing), JWTs
-  (`eyJ….….…`), `-----BEGIN … PRIVATE KEY-----` blocks;
-- `key=value` / `"key": "value"` where the key looks like a secret (`password`,
-  `passwd`, `secret`, `token`, `api_key`, `apikey`, `auth`, `credential`,
-  `private_key`), value replaced;
-- URLs: userinfo (`https://user:pass@`) and query strings/fragments dropped;
-- email addresses → `[email]`;
-- the user's home path → `~`, and other `/Users/<name>` → `/Users/<user>`;
-- long opaque strings (≥32 chars of base64/hex with mixed classes) → `[redacted]`.
+- **Named values.** After a word containing `pass`, `pwd`, `secret`, `token`, `key`,
+  `auth`, `cookie` or `cred` (ordinary words such as `author` and `keyboard`
+  aside) and an operator, a flag's space or an XML tag, everything from the value
+  to the end of the text is masked. So are command options that take a password.
+- **Known shapes.** Anthropic, OpenAI, GitHub, GitLab, AWS, Google, Stripe, npm,
+  Hugging Face, Slack, SendGrid, Discord and Azure keys, JWTs, private-key blocks.
+- **URLs.** Sign-in part, query string, fragment, key-like path parts and webhook
+  addresses.
+- **Personal details.** Emails, `user@host`, phone, card and social security
+  numbers; the home path → `~`, other home folders → `/Users/<user>`, and the
+  account name → `<user>`.
+- **Long random-looking strings** → `[redacted]`.
+
+An item whose kept text would hold a masked secret is **dropped whole**, so a
+value whose edges were misjudged is never half shown. Input is cut to 2,048
+characters before any pattern runs, so hostile text can't outlast the deadline.
+Matching is by pattern and can miss some: the privacy text says so.
 
 Snippets sent are ≤200 characters each, ≤80 items total. The payload is mined
 text only: no file bodies, no tool output, no transcripts. `--dry-run` shows the
 exact payload. A test corpus of planted secrets asserts none survive.
+
+**Untrusted folders.** Git runs no program a repo's own config names (text filter,
+external diff, signature check, file watcher, hooks) and fetches nothing, partial
+clones included. `TODO.md`-style files count only in repos the user commits to.
+Notes in a folder named Private or with `private: true` are left out, and links
+out of a notes folder are not followed. Links are removed from Claude's words.
 
 ## Claude step
 

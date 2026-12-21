@@ -83,12 +83,13 @@ def test_removed_todo_is_not_an_item() -> None:
     assert [i for i in report.items if i.kind == "todo"] == []
 
 
-def test_todo_text_is_redacted() -> None:
+def test_todo_text_is_redacted_and_one_with_a_secret_is_dropped() -> None:
     repo = _repo(Path.home() / "code" / "app")
-    _commit(repo, "cli.py", "# TODO: mail bob@example.org the token=abc123def\n", days_ago=1)
+    _commit(repo, "cli.py", "# TODO: mail bob@example.org\n# TODO: use token=abc123def\n", days_ago=1)
+    _git(repo, "checkout", "-q", "-b", "feat/x")
+    _commit(repo, "b.py", "b = 1\n", days_ago=1, msg="set password=hunter2fake")
     report = mine_git(_ctx(), discover_repos(_ctx(), []))
-    text = report.items[0].text
-    assert "bob@example.org" not in text and "abc123def" not in text
+    assert [i.text for i in report.items] == ["mail [email]"]
 
 
 def test_unmerged_branch() -> None:

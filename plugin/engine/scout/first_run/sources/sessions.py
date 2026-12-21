@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from scout.first_run.model import Item, MineContext, SourceReport
-from scout.first_run.redact import clip, mask_encoded_home, redact
+from scout.first_run.redact import clip, redact, redact_path, scrub
 from scout.sessions.cli_home import project_path_from_dirname, transcript_paths
 
 _HEAD_PROMPTS = 20
@@ -28,6 +28,7 @@ _TAIL_BYTES = 256 * 1024
 _MIN_PROMPT_CHARS = 15
 _REF_CHARS = 60
 _REPEAT_KEY_CHARS = 60
+HOME_PROJECT = "home"  # the project name of work done in the home folder itself
 
 
 @dataclass(frozen=True)
@@ -43,27 +44,13 @@ _UUID_FILE = re.compile(r"[0-9A-Fa-f-]{8,40}\.jsonl")
 
 
 def _display_path(path: Path, ctx: MineContext) -> str:
-    """The transcript path with the home directory masked, component by component.
-
-    Whole-path redaction would read ``projects/<encoded-cwd>/<uuid>`` as one opaque token and
-    drop it. The uuid file name and Claude Code's encoded-cwd directory are structure, not
-    secrets; the encoded home prefix (which spells the username) becomes ``~``. Every other
-    component still goes through :func:`redact`.
-    """
+    """The transcript path with the home directory masked. Its uuid file name is structure, not a secret."""
     try:
-        parts = ["~", *path.relative_to(ctx.home).parts]
+        parts = ["~", *path.parent.relative_to(ctx.home).parts]
     except ValueError:
-        parts = [*path.parts]
-    shown = []
-    for part in parts:
-        if _UUID_FILE.fullmatch(part):
-            shown.append(part)
-        elif part == path.parent.name:
-            masked = mask_encoded_home(part, home=ctx.home)
-            shown.append(masked if re.fullmatch(r"[A-Za-z0-9~-]+", masked) else redact(part, home=ctx.home))
-        else:
-            shown.append(redact(part, home=ctx.home))
-    return "/".join(shown).replace("//", "/")
+        parts = [*path.parent.parts]
+    name = path.name if _UUID_FILE.fullmatch(path.name) else redact(path.name, home=ctx.home)
+    return f"{redact_path(parts, home=ctx.home)}/{name}"
 
 
 def _row(raw: bytes) -> dict[str, Any] | None:
@@ -172,24 +159,36 @@ def _excluded(cwd: Path, vault: Path) -> bool:
             if d in vaults or (d / "scout-config.yaml").exists():
                 return True
     except OSError:
-        return False
+        return True  # can't tell, so leave it out
     return False
 
 
-def _repo_name(cwd: Path) -> str:
-    """The repository a directory belongs to: a worktree reports its main repo, no git means the dir name."""
+def same_folder(a: Path, b: Path) -> bool:
+    try:
+        return a == b or a.samefile(b)
+    except OSError:
+        return False
+
+
+def _repo_name(cwd: Path, home: Path) -> str:
+    """The repository a directory belongs to: a worktree reports its main repo, no git means the dir name.
+
+    The home folder itself (no repo, or a dotfiles one) gets a neutral name: its own is the account name.
+    """
+    if same_folder(cwd, home):
+        return HOME_PROJECT
     try:
         for d in (cwd, *cwd.parents):
             dot_git = d / ".git"
             if dot_git.is_dir():
-                return d.name
+                return HOME_PROJECT if same_folder(d, home) else d.name
             if dot_git.is_file():
                 with dot_git.open("rb") as f:
                     first = f.readline(2048).decode("utf-8", "replace").strip()
                 if first.startswith("gitdir:"):
                     for anc in Path(first.removeprefix("gitdir:").strip()).parents:
                         if anc.name == ".git":
-                            return anc.parent.name or d.name
+                            return HOME_PROJECT if same_folder(anc.parent, home) else anc.parent.name or d.name
                 return d.name
     except OSError:
         pass
@@ -221,7 +220,11 @@ def _sessions(ctx: MineContext) -> Iterator[_Session]:
         if _excluded(cwd, ctx.vault):
             continue
         yield _Session(
-            path=path, at=datetime.fromtimestamp(mtime, tz=UTC), cwd=cwd, project=_repo_name(cwd), prompt=prompt
+            path=path,
+            at=datetime.fromtimestamp(mtime, tz=UTC),
+            cwd=cwd,
+            project=_repo_name(cwd, ctx.home),
+            prompt=prompt,
         )
 
 
@@ -253,13 +256,15 @@ def mine_sessions(ctx: MineContext) -> SourceReport:
                 is_open = _ends_on_question(session.path, session.path.stat().st_size)
             except OSError:
                 pass
-        text = clip(redact(prompt, home=ctx.home))
+        text = scrub(prompt, home=ctx.home)
+        if text is None:
+            continue
         items.append(
             Item(
                 project=clip(redact(session.project, home=ctx.home), 80),
                 kind="session_open" if is_open else "session_ask",
                 text=text,
-                ref=f'session "{clip(redact(prompt, home=ctx.home), _REF_CHARS)}"',
+                ref=f'session "{clip(text, _REF_CHARS)}"',
                 at=session.at,
                 path=_display_path(session.path, ctx),
                 repeats=len(members),

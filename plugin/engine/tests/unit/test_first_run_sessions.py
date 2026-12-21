@@ -157,13 +157,13 @@ def test_sessions_survive_garbage_lines() -> None:
     assert item.kind == "session_ask"
 
 
-def test_secret_in_prompt_is_redacted() -> None:
+def test_session_with_a_secret_in_its_prompt_is_dropped() -> None:
     token = "ghp_" + "a1B2c3D4e5" * 4
     write_transcript(claude_home(), ENC, "s1", [_user(f"push using {token} to example-org/repo")])
+    write_transcript(claude_home(), ENC, "s2", [_user("mail bob@example.org about the launch")])
     (item,) = mine_sessions(_ctx()).items
-    assert token not in item.text
-    assert token not in item.ref
-    assert "[redacted]" in item.text
+    assert item.text == "mail [email] about the launch"
+    assert item.ref == 'session "mail [email] about the launch"'
 
 
 def test_home_path_masked_in_item_path() -> None:

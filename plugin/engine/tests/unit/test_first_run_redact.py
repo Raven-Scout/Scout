@@ -108,18 +108,15 @@ def test_ordinary_text_untouched() -> None:
     assert redact(slug, home=HOME) == slug
 
 
-def test_password_masks_to_the_end_of_the_clause_only() -> None:
+def test_a_named_value_is_masked_to_the_end() -> None:
     assert redact("password: correct horse battery staple", home=HOME) == "password: [redacted]"
-    assert redact("password=a b c, user=alex; then go", home=HOME) == "password=[redacted], user=alex; then go"
-    assert redact("password:\nnext line stays", home=HOME).endswith("next line stays")
+    assert redact("password=a b c, user=priya; then go", home=HOME) == "password=[redacted]"
+    assert redact("password:\n  value on the next line", home=HOME) == "password:\n  [redacted]"
+    assert redact("Authorization: Basic YWxleDpodW50ZXIy", home=HOME) == "Authorization: [redacted]"
 
 
 def test_curl_user_keeps_the_user_part() -> None:
-    assert redact("curl -u alex:hunter2pass https://x", home=HOME) == "curl -u alex:[redacted] https://x"
-
-
-def test_auth_header_keeps_the_scheme() -> None:
-    assert redact("Authorization: Basic YWxleDpodW50ZXIy", home=HOME) == "Authorization: Basic [redacted]"
+    assert redact("curl -u priya:hunter2pass https://x", home=HOME) == "curl -u priya:[redacted]"
 
 
 @pytest.mark.parametrize(

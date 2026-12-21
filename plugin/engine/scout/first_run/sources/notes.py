@@ -1,8 +1,9 @@
 """Markdown notes as ``scoutctl try`` items: open checkboxes, TODO/Next lines and "Next" sections.
 
 Roots are the user's Obsidian vaults, conventional notes folders, Claude Code memory files and the
-``TODO.md``-style files at the top of each repo. Everything is read-only; unreadable or oversized files are
-skipped, never fatal.
+``TODO.md``-style files at the top of each repo the user commits to. Everything is read-only; unreadable or
+oversized files are skipped, never fatal. Notes in a folder named Private, or with ``private: true`` in their
+frontmatter, are left out, as is a link that leads out of the folder being read.
 """
 
 from __future__ import annotations
@@ -16,16 +17,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout.first_run.model import Item, Kind, MineContext, SourceReport
-from scout.first_run.redact import clip, redact
-from scout.first_run.sources.git import _shown, repo_name
-from scout.first_run.sources.sessions import _excluded
+from scout.first_run.redact import RAW_MAX, clip, redact, redact_path, scrub
+from scout.first_run.sources.git import _shown, has_own_commit, repo_name
+from scout.first_run.sources.sessions import _excluded, same_folder
 
 NOTES_DAYS = 60
 MAX_FILES = 2000
 _MAX_FILE_BYTES = 1_000_000
 _MAX_ITEMS_PER_FILE = 30
 _MAX_SECTION_BULLETS = 10
-_SKIP_DIRS = {"archive", "node_modules", "templates"}  # plus every dot-directory (.trash, .obsidian, .git…)
+_SKIP_DIRS = {"archive", "node_modules", "private", "templates"}  # plus every dot-directory (.trash, .obsidian, .git…)
 _NOTE_DIRS = (("notes",), ("Notes",), ("Documents", "Notes"))
 _REPO_FILES = ("TODO.md", "IDEAS.md", "ROADMAP.md", "BACKLOG.md", "NEXT.md")
 
@@ -35,17 +36,12 @@ _CALLOUT = re.compile(r"^\s*>\s*\[!(?:todo|task)\][-+]?\s*(.*)$", re.IGNORECASE)
 _LEAD = rf"^\s*(?:>\s*)*(?:{_BULLET}\s+)?"
 _TODO = re.compile(_LEAD + r"(?:TODO|FIXME)\b\s*:\s*(\S.*)$")
 _NEXT = re.compile(_LEAD + r"(?:next(?: up)?|up next|ideas?)\s*:\s*(\S.*)$", re.IGNORECASE)
-_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(\S.*)$")
+_PRIVATE = re.compile(r"""^["']?private["']?\s*:\s*["']?(?:true|yes|on)\b""", re.IGNORECASE)
+_FRONTMATTER_LINES = 200
 _NEXT_HEADING = re.compile(r"^(?:next(?: up)?|up next|to-?do|todos?|backlog|ideas?)\b", re.IGNORECASE)
 _PLAIN_BULLET = re.compile(rf"^\s*{_BULLET}\s+(\S.*)$")
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
-
-
-def _same(a: Path, b: Path) -> bool:
-    try:
-        return a.samefile(b)
-    except OSError:
-        return False
 
 
 _Key = tuple[int, int]
@@ -107,6 +103,27 @@ def _clean(name: str, ctx: MineContext) -> str:
     return clip(redact(name, home=ctx.home), 80)
 
 
+def _in_private(path: Path, ctx: MineContext) -> bool:
+    """True for a path in (or itself) a folder named Private, below the home folder or anywhere else."""
+    for home in (ctx.home, ctx.home.resolve()):
+        if path.is_relative_to(home):
+            return any(part.lower() == "private" for part in path.relative_to(home).parts)
+    return any(part.lower() == "private" for part in path.parts[2:])  # macOS keeps /tmp and /var under /private
+
+
+def _marked_private(text: str) -> bool:
+    """Whether the note's frontmatter says ``private: true``."""
+    lines = text.lstrip("\ufeff").splitlines()[:_FRONTMATTER_LINES]
+    if not lines or lines[0].rstrip() != "---":
+        return False
+    for line in lines[1:]:
+        if line.rstrip() in ("---", "..."):
+            return False
+        if _PRIVATE.match(line[:RAW_MAX]):
+            return True
+    return False
+
+
 def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path]]:
     """(project, root) pairs: directories to walk or single files, de-duplicated and never the Scout vault.
 
@@ -119,13 +136,17 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     dirs += [("notes", ctx.home.joinpath(*parts)) for parts in _NOTE_DIRS]
     files: list[tuple[str, Path]] = [("claude-memory", f) for f in _claude_memory(ctx)]
     for repo in repo_roots:
-        project = _clean(repo_name(repo, ctx.deadline), ctx)  # a worktree is its main repo, as in the git source
-        files += [(project, repo / name) for name in _REPO_FILES]
+        # Only a real file in the repo (a link could lead anywhere), and only where the user commits: a list in someone
+        # else's repo isn't theirs, and its author is a stranger.
+        listed_here = [f for name in _REPO_FILES if os.path.isfile(f := repo / name) and not f.is_symlink()]
+        if listed_here and has_own_commit(repo, ctx):
+            project = _clean(repo_name(repo, ctx.deadline, home=ctx.home), ctx)  # a worktree is its main repo
+            files += [(project, f) for f in listed_here]
 
     cands: list[tuple[str, Path]] = []
     for project, d in dirs:
         try:
-            if d.is_dir() and not _hidden(d, ctx) and not _excluded(d, ctx.vault):
+            if d.is_dir() and not _hidden(d, ctx) and not _in_private(d, ctx) and not _excluded(d, ctx.vault):
                 cands.append((project, d))
         except OSError:
             continue
@@ -145,7 +166,7 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     listed: set[_Key] = set()
     for project, f in files:
         try:
-            if not f.is_file() or _hidden(f, ctx) or _excluded(f.parent, ctx.vault):
+            if not f.is_file() or _hidden(f, ctx) or _in_private(f, ctx) or _excluded(f.parent, ctx.vault):
                 continue
             st = f.stat()
         except OSError:
@@ -161,21 +182,32 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
 def _pruned(d: Path, ctx: MineContext) -> bool:
     if d.name.startswith(".") or d.name.lower() in _SKIP_DIRS:
         return True
-    return os.path.exists(d / "scout-config.yaml") or _same(d, ctx.vault)
+    if d.name == "Library" and same_folder(d.parent, ctx.home):  # a vault registered at the home folder itself
+        return True
+    return os.path.exists(d / "scout-config.yaml") or same_folder(d, ctx.vault)
 
 
 def _markdown_files(root: Path, ctx: MineContext) -> Iterator[Path]:
     if root.is_file():
         yield root
         return
+    top = root.resolve()
     for current, dirnames, filenames in os.walk(root):
         if time.monotonic() > ctx.deadline:
             return
         here = Path(current)
         dirnames[:] = sorted(d for d in dirnames if not _pruned(here / d, ctx))
         for name in sorted(filenames):
-            if name.lower().endswith(".md"):
-                yield here / name
+            note = here / name
+            if name.lower().endswith(".md") and (not note.is_symlink() or _leads_inside(note, top)):
+                yield note
+
+
+def _leads_inside(link: Path, top: Path) -> bool:
+    try:
+        return link.resolve().is_relative_to(top)
+    except (OSError, RuntimeError):  # RuntimeError: a link loop
+        return False
 
 
 def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
@@ -185,7 +217,8 @@ def _lines_to_items(text: str) -> list[tuple[int, Kind, str]]:
     in_section = False
     level = 0
     bullets = 0
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, whole in enumerate(text.splitlines(), 1):
+        line = whole[:RAW_MAX]
         if _FENCE.match(line):
             in_fence = not in_fence
             continue
@@ -230,22 +263,18 @@ def _file_items(path: Path, root: Path, project: str, ctx: MineContext) -> list[
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
+    if _marked_private(text):
+        return []
     at = datetime.fromtimestamp(st.st_mtime, tz=UTC)
     shown = _shown(path, ctx)
     if root.is_file():
         base = shown
     else:
-        base = redact("/".join([root.name, *path.relative_to(root).parts]), home=ctx.home)
+        base = redact_path([root.name, *path.relative_to(root).parts], home=ctx.home)
     return [
-        Item(
-            project=project,
-            kind=kind,
-            text=clip(redact(raw, home=ctx.home)),
-            ref=f"{base}:{number}",
-            at=at,
-            path=shown,
-        )
+        Item(project=project, kind=kind, text=kept, ref=f"{base}:{number}", at=at, path=shown)
         for number, kind, raw in _lines_to_items(text)
+        if (kept := scrub(raw, home=ctx.home)) is not None
     ]
 
 
