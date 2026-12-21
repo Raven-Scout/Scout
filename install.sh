@@ -20,6 +20,27 @@ MARKETPLACE="Raven-Scout/Scout"
 PLUGIN_ID="scout@scout-plugin"
 CHECK_ONLY=0
 if [ "${1:-}" = "--check" ]; then CHECK_ONLY=1; shift; fi
+# Help comes before every precondition and install step: asking for usage
+# must never install anything.
+case "${1:-}" in
+  -h | --help)
+    cat <<'EOF'
+Scout one-command installer.
+  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+Installs the plugin + engine, then runs `scoutctl setup` (your details, connectors,
+the vault, the schedule). Re-running it on an existing vault upgrades it.
+
+Flags: --check  (verify preconditions only; make no changes)
+       -h, --help  (print this usage and exit)
+Anything else goes to `scoutctl setup`, e.g. headless:
+  curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
+Environment: SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check,
+which downloads one public file from GitHub Releases. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
+EOF
+    exit 0
+    ;;
+esac
 
 # The native Claude Code and uv installers both put binaries in ~/.local/bin,
 # which a fresh login shell may not have on PATH yet.
