@@ -5,6 +5,8 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.39] - 2026-12-21
+
 ## [0.18.38] - 2026-12-19
 
 ### Documentation
