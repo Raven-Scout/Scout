@@ -133,8 +133,10 @@ def test_list_valid_states_filter_fake_index(monkeypatch: pytest.MonkeyPatch, st
     from scout.sessions import index
     from scout.sessions.model import STATES
 
-    sessions = [{"id": state, "state": state, "project_key": "demo", "is_archived": False,
-                 "is_scout_run": False} for state in STATES]
+    sessions = [
+        {"id": state, "state": state, "project_key": "demo", "is_archived": False, "is_scout_run": False}
+        for state in STATES
+    ]
     monkeypatch.setattr(index, "_load_index_dict", lambda: {"sessions": sessions})
     flags = [argument for state in states for argument in ("--state", state)]
     result = runner.invoke(app, ["session", "list", "--json", *flags])
