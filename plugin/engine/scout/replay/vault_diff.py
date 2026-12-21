@@ -6,19 +6,26 @@ one (``[contradicted]``, ``[unverified — not queried this run]`` …), otherwi
 It never infers "verified" from a missing marker or from the count: a run can write a conflict with two links and
 no marker.
 
-New means that its words are new. A bullet the run moved, rewrapped, reformatted or put in another order is one it
-already had; a changed number, word or marker makes it a new claim, because it then says something else.
+New means that its words are new. A bullet the run moved, rewrapped or reformatted, or whose sentences it put in
+another order, is one it already had; a changed number, sign, tick, word, word order or marker makes it a new claim,
+because it then says something else.
+
+What the run wrote is given as steps, each a commit with its parent, so what somebody else committed in between is
+never the run's. A :class:`Shows` decides what of it may be shown; what may not isn't counted either.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from scout.action_items.parser import ActionItem, parse_lines
+from scout.changes.run_commits import HARDENED_GIT_ENV
 
 MARKERS = ("contradicted", "unverified", "speculative", "stale", "single-source")  # the most serious first
 # ``[unverified]`` or, with its reason, ``[unverified — not queried this run]``, which may hold a link. Not a link's
@@ -30,6 +37,10 @@ _MARKER = re.compile(
 )
 _CLAIM_DIRS = ("projects", "people", "topics")
 _URL = re.compile(r"https?://(?:[^\s()\]>\"'`|]|\([^\s()]*\))+", re.IGNORECASE)
+_LOCAL = re.compile(
+    r"(?:localhost|[\w.-]+\.(?:localhost|local|test)|0\.0\.0\.0|127\.\d+\.\d+\.\d+|\[?::1?\]?)(?::\d+)?(?:/|$)|\[",
+    re.IGNORECASE,
+)
 _REPO_REF = re.compile(r"\b([\w.-]+/[\w.-]+)#(\d+)\b")
 _TICKET = re.compile(r"\b([A-Z][A-Z0-9]+)-\d+\b")
 _NOTE_LINK = re.compile(r"\[\[([^\]|#]+)")
@@ -38,11 +49,51 @@ _MDLINK = re.compile(r"\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)")
 _STRUCK = re.compile(r"~~.*?~~")
 _PARENS = re.compile(r"\s*\(([^()]*)\)")
 _CITING_WORDS = frozenset({"per", "via", "and", "see", "source", "sources", "from", "cf"})
+# A link's text that only names what it links to. Any other text says something, so it stays: "[not confirmed](…)".
+_NAMING_WORDS = _CITING_WORDS | frozenset(
+    """
+    a an the pr prs issue issues ticket tickets commit comment comments review thread threads message messages dm slack
+    channel linear jira github gmail email mail calendar event granola notion drive fathom doc docs document sheet
+    slides page wiki note notes meeting transcript recording sync standup call link here
+    """.split()
+)
+_REFERENCE = re.compile(r"[\w.-]+/[\w.-]+#\d+|#?\d[\d:./-]*|[A-Za-z][A-Za-z0-9]*-\d+|[a-z]", re.IGNORECASE)
+# What a sentence says: its words, a number's sign, and symbols that carry meaning (✅, %, <, ?). Punctuation doesn't.
+_TOKEN = re.compile(
+    r"[+\-−±](?=[$€£]?\d)|\w+(?:[.,:/'’-]\w+)*|[^\w\s.,;:!()\[\]{}\"'“”‘’*`/\\|–—…·•\-\ufe0e\ufe0f]", re.IGNORECASE
+)
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+(.*)")
 _RULE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _CHECKBOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
+_HEADING = re.compile(r"^(#{2,3})\s+(.*)")
+_PERSONAL_SECTION = re.compile(r"\bpersonal\b", re.IGNORECASE)
+_DAILY = re.compile(r"action-items/action-items-[\d-]+\.md")
 TEXT_MAX = 70
+NEUTRAL_SUBJECT = "vault update"  # what a commit says when its own words may not be shown
+
+Step = tuple[str, str]  # (a commit's parent, the commit)
+
+
+class Shows(Protocol):
+    """What a replay may show: a file as it was at a commit, and a line of it."""
+
+    def file_ok(self, rel: str, rev: str) -> bool: ...
+
+    def text_ok(self, text: str) -> bool: ...
+
+
+class _Everything:
+    """For a vault of invented data."""
+
+    def file_ok(self, rel: str, rev: str) -> bool:
+        return True
+
+    def text_ok(self, text: str) -> bool:
+        return True
+
+
+EVERYTHING: Shows = _Everything()
 
 
 class GitError(LookupError):
@@ -70,6 +121,8 @@ class Commit:
     files: int
     insertions: int
     ts: float
+    full: str = ""  # the whole SHA
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,17 +142,53 @@ class _Block:
         return " ".join(line.strip() for line in self.lines)
 
 
-def _git(vault: Path, *args: str) -> str:
+def _git_bytes(vault: Path, *args: str, stdin: bytes | None = None) -> bytes:
     """git's answer, whatever the owner's git config says. Never a silent empty one: that would read as "nothing"."""
-    out = subprocess.run(["git", "--no-optional-locks", "-C", str(vault), *args], capture_output=True, check=False)
+    out = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(vault), *args],
+        input=stdin,
+        env={**os.environ, **HARDENED_GIT_ENV},
+        capture_output=True,
+        check=False,
+    )
     if out.returncode != 0:
         reason = out.stderr.decode("utf-8", errors="replace").strip().split("\n")[0]
         raise GitError(f"git {args[0]} failed in the vault: {reason or out.returncode}")
-    return out.stdout.decode("utf-8", errors="replace")
+    return out.stdout
 
 
-def _files(vault: Path, rev: str, folder: str) -> list[str]:
-    return [f for f in _git(vault, "ls-tree", "-r", "-z", "--name-only", rev, "--", folder).split("\0") if f]
+def _git(vault: Path, *args: str) -> str:
+    return _git_bytes(vault, *args).decode("utf-8", errors="replace")
+
+
+def _tree(vault: Path, rev: str, *paths: str) -> dict[str, str]:
+    """Each file under ``paths`` at ``rev`` and the object that holds it."""
+    rows = [row.partition("\t") for row in _git(vault, "ls-tree", "-r", "-z", rev, "--", *paths).split("\0")]
+    return {path: meta.split()[2] for meta, _, path in rows if path and meta.split()[1] == "blob"}
+
+
+def files_at(vault: Path, rev: str, folder: str) -> list[str]:
+    return list(_tree(vault, rev, folder))
+
+
+def texts_at(vault: Path, rev: str, paths: Iterable[str]) -> dict[str, str]:
+    """The text at ``rev`` of each of ``paths`` that was there, read in one go."""
+    wanted = set(paths)
+    if not wanted:
+        return {}
+    folders = sorted({p.split("/", 1)[0] for p in wanted})
+    held = {path: sha for path, sha in _tree(vault, rev, *folders).items() if path in wanted}
+    if not held:
+        return {}
+    out = _git_bytes(vault, "cat-file", "--batch", stdin="".join(f"{sha}\n" for sha in held.values()).encode())
+    texts = {}
+    at = 0
+    for path in held:
+        head_end = out.index(b"\n", at)
+        size = int(out[at:head_end].split()[2])
+        texts[path] = out[head_end + 1 : head_end + 1 + size].decode("utf-8", errors="replace")
+        at = head_end + 1 + size + 1
+    return texts
 
 
 def _changed(vault: Path, base: str, head: str, *paths: str) -> list[tuple[int, str]]:
@@ -107,13 +196,6 @@ def _changed(vault: Path, base: str, head: str, *paths: str) -> list[tuple[int, 
     plain = ("--no-ext-diff", "--no-textconv", "--no-renames", "-r", "-z", "--numstat")
     rows = [r.split("\t", 2) for r in _git(vault, "diff-tree", *plain, base, head, "--", *paths).split("\0")]
     return [(int(r[0]) if r[0].isdigit() else 0, r[2]) for r in rows if len(r) == 3]
-
-
-def _text_at(vault: Path, rev: str, path: str) -> str:
-    """The file at ``rev``, or nothing when it wasn't there."""
-    if path not in _files(vault, rev, path):
-        return ""
-    return _git(vault, "cat-file", "blob", f"{rev}:{path}")
 
 
 def _is_claim_note(path: str) -> bool:
@@ -175,16 +257,21 @@ def _plain(text: str) -> str:
     text = _REPO_REF.sub("\ue000\\g<0>\ue001", text)
     text = _TICKET.sub("\ue000\\g<0>\ue001", text)
 
+    def named(m: re.Match[str]) -> str:
+        words = [w.strip(".,;:'\"*`") for w in m.group(1).split()]
+        return " " if all(w.lower() in _NAMING_WORDS or _REFERENCE.fullmatch(w) for w in words if w) else m.group(1)
+
     def citation_only(m: re.Match[str]) -> str:
         inner = m.group(1)
-        while (less := re.sub("\ue000[^\ue000\ue001]*\ue001", " ", inner)) != inner:
+        while (less := re.sub("\ue000([^\ue000\ue001]*)\ue001", named, inner)) != inner:
             inner = less
         cites = "\ue000" in m.group(1)
-        return "" if cites and set(re.findall(r"\w+", inner.lower())) <= _CITING_WORDS else m.group(0)
+        return "" if cites and set(re.findall(r"[\w?]+", inner.lower())) <= _CITING_WORDS else m.group(0)
 
     text = re.sub("[\ue000\ue001]", "", _PARENS.sub(citation_only, text))
     text = text.replace("**", "").replace("`", "")
-    return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip(" -—·")
+    text = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text))
+    return re.sub(r"^(?:[ —·]|-(?![$€£]?\d))+", "", text).rstrip(" -—·")  # a leading "-5%" keeps its sign
 
 
 def _marker(text: str) -> str | None:
@@ -193,12 +280,13 @@ def _marker(text: str) -> str | None:
     return min(found, key=MARKERS.index) if found else None
 
 
-def _said(text: str) -> set[tuple[str, ...]]:
-    """What a block says, one entry per sentence: its words in any order, with the block's marker."""
-    tag = _marker(text) or ""
-    sentences = re.split(r"(?<=[.!?;])\s+", _plain(text))
-    bags = (tuple(sorted(re.findall(r"\w+(?:[.,:/-]\w+)*", s.lower()))) for s in sentences)
-    return {(tag, *bag) for bag in bags if bag}
+def _said(text: str) -> frozenset[tuple[str, ...]]:
+    """What a block says, one entry per sentence: its words in order, with the block's marker. An open task says what
+    is still to do, so ticking it off says something new."""
+    tag = _marker(text) or ("open" if re.match(r"\[ \]\s", text) else "")
+    sentences = re.split(r"(?<=[.!?;])\s+", _plain(re.sub(r"^\[[ xX]\]\s+", "", text)))
+    said = (tuple(_TOKEN.findall(s.lower())) for s in sentences)
+    return frozenset((tag, *words) for words in said if words)
 
 
 def _shorten(text: str) -> str:
@@ -222,40 +310,73 @@ def _claim_body(block: _Block) -> str | None:
     return body if re.search(r"\w", _URL.sub("", _WIKILINK.sub("", _MARKER.sub("", body)))) else None
 
 
-def claims_added(vault: Path, base: str, head: str = "HEAD", *, trackers: frozenset[str] = frozenset()) -> list[Claim]:
-    """Claims that are new between two commits. ``trackers`` are ticket prefixes (``PROJ``) the run read."""
-    changed = [f for _, f in _changed(vault, base, head, "knowledge-base") if f.endswith(".md")]
-    before = {said for f in changed for block in _blocks(_text_at(vault, base, f)) for said in _said(block.text)}
+@dataclass(frozen=True)
+class _Body:
+    """A bullet a commit added to a claim note."""
+
+    path: str
+    rev: str
+    text: str
+    said: frozenset[tuple[str, ...]]
+
+
+def claims_added(
+    vault: Path, steps: Sequence[Step], *, trackers: frozenset[str] = frozenset(), shows: Shows = EVERYTHING
+) -> list[Claim]:
+    """Claims the steps added that are still there after the last one. ``trackers`` are ticket prefixes (``PROJ``)
+    the run read."""
+    before: set[tuple[str, ...]] = set()
+    found: dict[tuple[str, frozenset[tuple[str, ...]]], _Body] = {}
+    touched: set[str] = set()
+    for parent, commit in steps:
+        changed = [f for _, f in _changed(vault, parent, commit, "knowledge-base") if f.endswith(".md")]
+        touched |= set(changed)
+        old, new = texts_at(vault, parent, changed), texts_at(vault, commit, changed)
+        before |= {said for text in old.values() for block in _blocks(text) for said in _said(block.text)}
+        for path in changed:
+            for text in _claim_bodies(path, new.get(path, "")):
+                if (said := _said(text)) and not said <= before:
+                    found.setdefault((path, said), _Body(path, commit, text, said))
+    if not found:
+        return []
+    last = steps[-1][1]
+    left = {_said(text) for path, note in texts_at(vault, last, touched).items() for text in _claim_bodies(path, note)}
     bodies = [
-        (path, body)
-        for path in changed
-        if _is_claim_note(path)
-        for block in _blocks(_text_at(vault, head, path))
-        if (body := _claim_body(block)) and (said := _said(body)) and not said <= before
+        b
+        for b in found.values()
+        if b.said in left
+        and shows.file_ok(b.path, b.rev)
+        and shows.text_ok(b.text)
+        and all(map(shows.text_ok, b.path.removesuffix(".md").split("/")))
     ]
     # A prefix also counts once the run links one of its keys somewhere: then it is a tracker, not "UTF-8".
-    keys = [key for _, body in bodies for url in _URL.findall(body) if (key := _source_id(url)).startswith("key:")]
+    keys = [key for b in bodies for url in _URL.findall(b.text) if (key := _source_id(url)).startswith("key:")]
     known = set(trackers) | {key[4:].rsplit("-", 1)[0] for key in keys}
-    notes = _source_notes(vault, head)
+    notes = _source_notes(vault, last)
     claims: list[Claim] = []
-    for path, body in bodies:
-        marker = _marker(body)
-        sources = count_sources(body, trackers=known, source_notes=notes)
+    for body in bodies:
+        marker = _marker(body.text)
+        sources = count_sources(body.text, trackers=known, source_notes=notes)
         if marker is None and sources == 0:
             continue
-        claims.append(Claim(marker or "cited", _shorten(_plain(body)), path.removesuffix(".md"), sources))
+        claims.append(Claim(marker or "cited", _shorten(_plain(body.text)), body.path.removesuffix(".md"), sources))
     return claims
+
+
+def _claim_bodies(path: str, text: str) -> list[str]:
+    if not _is_claim_note(path):
+        return []
+    return [body for block in _blocks(text) if (body := _claim_body(block))]
 
 
 def _source_notes(vault: Path, head: str) -> dict[str, frozenset[str]]:
     """The vault's source notes and the URLs each gives as its own (in its frontmatter): a link to one of these is a
     citation; to a topic, it isn't."""
     notes = {}
-    for path in _files(vault, head, "knowledge-base/sources"):
-        if path.endswith(".md"):
-            text = _git(vault, "cat-file", "blob", f"{head}:{path}")
-            front = text.split("\n---", 1)[0] if text.startswith("---") else ""
-            notes[_stem(path)] = frozenset(map(_source_id, _URL.findall(front)))
+    paths = [f for f in files_at(vault, head, "knowledge-base/sources") if f.endswith(".md")]
+    for path, text in texts_at(vault, head, paths).items():
+        front = text.split("\n---", 1)[0] if text.startswith("---") else ""
+        notes[_stem(path)] = frozenset(map(_source_id, _URL.findall(front))) - {""}
     return notes
 
 
@@ -265,10 +386,17 @@ def _stem(link: str) -> str:
 
 def _source_id(url: str) -> str:
     """One name for every way to link a page: http or https, with or without a trailing slash, query or anchor, a PR
-    or one of its tabs, a ticket with or without its title. Two pages that differ only in their query count as one:
+    or one of its tabs, a ticket with or without its title, a Google file open for editing or viewing. A page on the
+    owner's own machine is no source, so it has no name (""). Two pages that differ only in their query count as one:
     the replay would rather show too few sources than too many."""
     page = re.split(r"[?#]", url, maxsplit=1)[0].rstrip(".,;:!?*_~…/")
     page = re.sub(r"^https?://(?:www\.)?", "", page, flags=re.IGNORECASE)
+    if _LOCAL.match(page):
+        return ""
+    if m := re.match(r"(?:docs|drive|sheets|slides)\.google\.com/(?:\S*?/)?d/(?:e/)?([\w-]{10,})", page, re.IGNORECASE):
+        return f"gdoc:{m.group(1)}"
+    if m := re.match(r"https?://(?:docs|drive)\.google\.com/\S*?[?&]id=([\w-]{10,})", url, re.IGNORECASE):
+        return f"gdoc:{m.group(1)}"
     if m := re.match(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)(?:/|$)", page, re.IGNORECASE):
         return f"gh:{m.group(1).lower()}#{m.group(2)}"
     if m := re.search(r"/(?:issue|browse)/([A-Za-z][A-Za-z0-9]*-\d+)(?:/|$)", page):
@@ -287,7 +415,7 @@ def count_sources(
     ``UTF-8`` and ``SHA-256`` are not tickets); links to source notes. However it is written, one source counts
     once, and so do a source note and the page it is about."""
     known = source_notes or {}
-    found = {_source_id(url) for url in _URL.findall(text)}
+    found = {_source_id(url) for url in _URL.findall(text)} - {""}
     rest = _URL.sub(" ", text)
     found |= {f"gh:{repo.lower()}#{number}" for repo, number in _REPO_REF.findall(rest)}
     linked = " ".join(found)
@@ -300,13 +428,25 @@ def count_sources(
     return len(found) + len(notes)
 
 
-def queue_added(vault: Path, base: str, head: str = "HEAD") -> list[QueueEntry]:
-    """Review-queue entries that are new, each with the marker written in its title or its lines, if any."""
-    before = {_queue_key(title) for title, _ in _queue_entries(vault, base)}
+QUEUE = "knowledge-base/review-queue.md"
+
+
+def queue_added(vault: Path, steps: Sequence[Step], *, shows: Shows = EVERYTHING) -> list[QueueEntry]:
+    """Review-queue entries the steps added that are still there after the last one, each with the marker written in
+    its title or its lines, if any."""
+    before: set[tuple[str, ...]] = set()
+    added: set[tuple[str, ...]] = set()
+    after: list[tuple[str, list[str]]] = []
+    for parent, commit in steps:
+        before |= {_queue_key(title) for title, _ in _queue_entries(vault, parent)}
+        after = _queue_entries(vault, commit)
+        added |= {_queue_key(title) for title, _ in after} - before
+    if not after or not shows.file_ok(QUEUE, steps[-1][1]):
+        return []
     return [
-        QueueEntry(_shorten(_plain(title)), tag)
-        for title, tag in _queue_entries(vault, head)
-        if _queue_key(title) not in before
+        QueueEntry(_shorten(_plain(title)), _marker(" ".join(lines)))
+        for title, lines in after
+        if _queue_key(title) in added and all(shows.text_ok(line) for line in lines)
     ]
 
 
@@ -314,10 +454,11 @@ def _queue_key(title: str) -> tuple[str, ...]:
     return tuple(re.findall(r"\w+", _MARKER.sub("", title).lower()))
 
 
-def _queue_entries(vault: Path, rev: str) -> list[tuple[str, str | None]]:
+def _queue_entries(vault: Path, rev: str) -> list[tuple[str, list[str]]]:
+    """Each entry's title and all its lines, the title first."""
     entries: list[tuple[str, list[str]]] = []
     inside = False
-    for line in _visible_lines(_text_at(vault, rev, "knowledge-base/review-queue.md")):
+    for line in _visible_lines(texts_at(vault, rev, [QUEUE]).get(QUEUE, "")):
         if line.startswith("### "):
             title = re.sub(r"^###\s+(?:\[?\d{4}-\d{2}-\d{2}\]?\s*[—–:-]?\s*)?", "", line).strip()
             entries.append((title, [title]))
@@ -326,13 +467,43 @@ def _queue_entries(vault: Path, rev: str) -> list[tuple[str, str | None]]:
             inside = False
         elif inside:
             entries[-1][1].append(line)
-    return [(title, _marker(" ".join(lines))) for title, lines in entries]
+    return entries
 
 
-def _items_at(vault: Path, rev: str, path: str) -> dict[str, ActionItem]:
+@dataclass(frozen=True)
+class _List:
+    """One version of a daily list: its items by key, and the keys that may not be shown."""
+
+    items: dict[str, ActionItem]
+    hidden: frozenset[str]
+
+
+def _list_at(vault: Path, rev: str, path: str, shows: Shows) -> _List:
     # Only checkbox lines are items; Today's Focus, meetings and run notes are bullets too.
-    lines = [line.rstrip("\r") for line in _text_at(vault, rev, path).split("\n")]
-    return {i.short_prefix or i.title: i for i in parse_lines(lines) if _CHECKBOX.match(i.raw_line)}
+    lines = [line.rstrip("\r") for line in texts_at(vault, rev, [path]).get(path, "").split("\n")]
+    items = {i.short_prefix or i.title: i for i in parse_lines(lines) if _CHECKBOX.match(i.raw_line)}
+    if shows is EVERYTHING:
+        return _List(items, frozenset())
+    file_ok = shows.file_ok(path, rev)
+    return _List(items, frozenset(k for k, i in items.items() if not file_ok or not _item_ok(i, lines, shows)))
+
+
+def _item_ok(item: ActionItem, lines: Sequence[str], shows: Shows) -> bool:
+    """Not under a Personal heading, and nothing in the item or the lines under it is private."""
+    level = 4
+    for line in reversed(lines[: item.line_number - 1]):
+        if (m := _HEADING.match(line)) and len(m.group(1)) < level:
+            level = len(m.group(1))
+            if _PERSONAL_SECTION.search(m.group(2)):
+                return False
+        if level == 2:
+            break
+    under = []
+    for line in lines[item.line_number :]:
+        if not line.strip() or not line[0].isspace():
+            break
+        under.append(line)
+    return all(shows.text_ok(text) for text in (item.raw_line, *item.details, *item.notes, *under))
 
 
 def _title(item: ActionItem) -> str:
@@ -340,32 +511,49 @@ def _title(item: ActionItem) -> str:
     return _shorten(_plain(item.title.split(" — ")[0].strip(" *")))
 
 
-def item_changes(vault: Path, day: str, base: str, head: str = "HEAD") -> tuple[list[ItemChange], int] | str:
-    """The day's list after the run against the list as the run found it: (changes, carried).
+def item_changes(
+    vault: Path, day: str, steps: Sequence[Step], *, shows: Shows = EVERYTHING
+) -> tuple[list[ItemChange], int] | str:
+    """What the steps did to the day's list: (changes, carried).
 
-    The list it found is the newest one at ``base``: today's when an earlier run made it, else the last day that has
-    one (Friday's on a Monday). With a list missing, the answer says which one: the replay shows that, not "0 new".
+    Each step is compared with the list as it found it: today's when there was one, else the newest one before it
+    (Friday's on a Monday). An item two steps touch counts once, from its first state to its last. With a list
+    missing, the answer says which one: the replay shows that, not "0 new".
     """
     today = f"action-items/action-items-{day}.md"
-    dated = [f for f in _files(vault, base, "action-items") if re.fullmatch(r"action-items/action-items-[\d-]+\.md", f)]
-    earlier = [f for f in dated if f <= today]
-    if today not in _files(vault, head, today):
+    found: dict[str, ActionItem | None] = {}  # each item a step touched, as the first one found it
+    hidden: set[str] = set()
+    after: _List | None = None
+    for parent, commit in steps:
+        if not texts_at(vault, commit, [today]):
+            after = None
+            continue
+        earlier = [f for f in files_at(vault, parent, "action-items") if _DAILY.fullmatch(f) and f <= today]
+        if not earlier:
+            return "no earlier list to compare"
+        before = _list_at(vault, parent, max(earlier), shows)
+        after = _list_at(vault, commit, today, shows)
+        hidden |= before.hidden | after.hidden
+        for key, item in after.items.items():
+            prev = before.items.get(key)
+            if prev is None or (prev.status, prev.priority) != (item.status, item.priority):
+                found.setdefault(key, prev)
+    if after is None:
         return "no list committed for the day"
-    if not earlier:
-        return "no earlier list to compare"
-    before = _items_at(vault, base, max(earlier))
     changes: list[ItemChange] = []
     carried = 0
-    for key, item in _items_at(vault, head, today).items():
-        prev = before.get(key)
+    for key, item in after.items.items():
+        if key in hidden:
+            continue
+        prev = found.get(key)
         done = item.status == "done"
-        if prev is None:
+        if key in found and prev is None:
             if not done:
                 changes.append(ItemChange("new", item.priority, _title(item)))
             continue
-        if done and prev.status != "done":
+        if prev is not None and done and prev.status != "done":
             changes.append(ItemChange("done", prev.priority or item.priority, _title(item)))
-        elif not done and item.priority and prev.priority and item.priority != prev.priority:
+        elif prev is not None and not done and item.priority and prev.priority and item.priority != prev.priority:
             changes.append(ItemChange("moved", item.priority, _title(item)))
         carried += not done
     return changes, carried
@@ -380,10 +568,33 @@ def uncommitted(vault: Path) -> list[str]:
 
 def commits_between(vault: Path, base: str, head: str = "HEAD") -> list[Commit]:
     """The commits after ``base``, oldest first."""
-    commits: list[Commit] = []
-    for sha in _git(vault, "rev-list", "--reverse", f"{base}..{head}").split():
-        raw = _git(vault, "show", "-s", "--no-show-signature", "--no-color", "--format=%ct%x00%s", sha)
-        ts, _, subject = raw.strip("\n").partition("\0")
-        changed = _changed(vault, f"{sha}^1", sha)
-        commits.append(Commit(sha[:7], subject, len(changed), sum(n for n, _ in changed), float(ts)))
-    return commits
+    return [_commit(vault, sha) for sha in _git(vault, "rev-list", "--reverse", f"{base}..{head}").split()]
+
+
+def commits_during(vault: Path, start: float, end: float) -> list[Commit]:
+    """The commits made between two moments, oldest first. A merge isn't one of them: it wrote nothing itself, and
+    compared with its parent it would bring in work from any time."""
+    listed = _git(vault, "rev-list", "--no-merges", "--reverse", "--timestamp", "HEAD").split("\n")
+    times = {sha: int(ts) for ts, sha in (row.split() for row in listed if row)}
+    return [_commit(vault, sha) for sha, ts in times.items() if int(start) <= ts <= end]  # git keeps whole seconds
+
+
+def step_of(vault: Path, sha: str) -> Step:
+    """The commit with its first parent (the empty tree for a vault's first commit)."""
+    parents = _git(vault, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+    return (parents[0] if parents else _git(vault, "hash-object", "-t", "tree", os.devnull).strip()), sha
+
+
+def _commit(vault: Path, sha: str) -> Commit:
+    raw = _git(vault, "show", "-s", "--no-show-signature", "--no-color", "--format=%ct%x00%s", sha)
+    ts, _, subject = raw.strip("\n").partition("\0")
+    changed = _changed(vault, *step_of(vault, sha))
+    paths = tuple(path for _, path in changed)
+    return Commit(sha[:7], subject, len(changed), sum(n for n, _ in changed), float(ts), sha, paths)
+
+
+def shown_subject(commit: Commit, shows: Shows) -> str:
+    """The commit's subject, or neutral words when it touches or names anything that may not be shown: a subject
+    can describe a private note in words no check would catch."""
+    ok = shows.text_ok(commit.subject) and all(shows.file_ok(path, commit.full) for path in commit.paths)
+    return commit.subject if ok else NEUTRAL_SUBJECT

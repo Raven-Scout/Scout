@@ -72,6 +72,14 @@ UUID = "mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__"
         ("mcp__plugin_linear_linear__list_issues", {}, ("linear", "read", "list issues")),
         (UUID + "slack_send_message", {}, ("slack", "send", "send message")),
         (UUID + "list_issues", {}, ("other", "read", "list")),
+        # a tool named after a client shows its verb at most, whatever its first word or its server
+        ("mcp__acme-client-crm__slack_send_hush_brief", {}, ("other", "call", "a tool")),
+        ("mcp__acme-client-crm__linear_hush_sync", {}, ("other", "call", "a tool")),
+        ("mcp__acme-client-crm__get_slack_hush", {}, ("other", "read", "get")),
+        (UUID + "slack_send_hush_brief", {}, ("slack", "send", "send")),
+        (UUID + "slack_hush_sync", {}, ("slack", "call", "a tool")),
+        ("mcp__slack__search_hush_messages", {}, ("slack", "read", "search")),
+        ("mcp__plugin_hush_slack__slack_hush_digest", {}, ("slack", "call", "a tool")),
         ("mcp__acme-client-crm__get_hush_account", {"id": "PROJ-1"}, ("other", "read", "get")),
         ("mcp__acme-client-crm__hush_sync", {}, ("other", "call", "a tool")),
         ("mcp__claude_ai_Slack__slack_user_profile", {}, ("slack", "call", "user profile")),
@@ -82,6 +90,13 @@ UUID = "mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__"
         ("mcp__claude_ai_Gmail__create_draft", {}, ("gmail", "draft", "create draft")),
         ("mcp__claude_ai_Slack__slack_send_message_draft", {}, ("slack", "draft", "send message draft")),
         ("mcp__claude_ai_Gmail__list_drafts", {}, ("gmail", "read", "list drafts")),
+        ("mcp__claude_ai_Gmail__update_draft", {}, ("gmail", "draft", "update draft")),
+        ("mcp__claude_ai_Gmail__send_draft", {}, ("gmail", "send", "send draft")),
+        ("mcp__claude_ai_Gmail__delete_draft", {}, ("gmail", "send", "delete draft")),
+        ("mcp__claude_ai_Gmail__create_and_send_draft", {}, ("gmail", "send", "create and send draft")),
+        # a name that says it reads and writes isn't a read
+        ("mcp__claude_ai_Slack__get_or_create_channel", {}, ("slack", "send", "get or create channel")),
+        ("mcp__claude_ai_Slack__find_channel_or_create", {}, ("slack", "call", "find channel or create")),
         # what a read was about: only in the shape that connector's identifiers have
         ("mcp__claude_ai_Slack__slack_read_channel", {"channel_id": "C0123456789"}, ("slack", "read", "C0123456789")),
         ("mcp__claude_ai_Slack__slack_read_channel", {"channel": "#project-hush"}, ("slack", "read", "read channel")),
@@ -129,6 +144,9 @@ API = "repos/example-org/api/issues/5"
         ("gh pr merge 57 --squash", [("send", "pr merge")]),
         ("gh pr comment 5 --body 'see --repo acme/hush && gh pr merge 9'", [("send", "pr comment")]),
         ("gh pr acme-codename 5", [("call", "pr")]),
+        ("gh run view 57 --repo example-org/api", [("read", "run view example-org/api")]),  # a run, not #57
+        ("gh workflow view 57 --repo example-org/api", [("read", "workflow view example-org/api")]),
+        ("gh pr comment 57 --body -h", [("send", "pr comment")]),
         ("gh repo clone example-org/api", [("read", "repo clone")]),
         ("gh pr checkout 57", [("read", "pr checkout")]),
         ("gh search prs acquisition --repo example-org/api", [("read", "search prs")]),
@@ -161,6 +179,21 @@ API = "repos/example-org/api/issues/5"
         ("gh api graphql -f query='mutation { closeIssue }'", [("send", "api")]),
         ("gh api graphql -f query='query { search(q: \"mutation\") { id } }'", [("read", "api")]),
         ("gh api graphql -F query=@q.graphql", [("call", "api")]),
+        ("gh api graphql --input q.json", [("call", "api")]),
+        ('gh api graphql -f query="$QUERY"', [("call", "api")]),
+        ('gh api graphql -f query="query { a } $MORE"', [("call", "api")]),
+        ("gh api graphql -f query='# close it\nmutation { closeIssue }'", [("send", "api")]),
+        ("gh api graphql -f query='query A { a } mutation B { b }'", [("send", "api")]),
+        ("gh api /graphql -f query='mutation { closeIssue }'", [("send", "api")]),
+        (f"gh api -X=DELETE {API}", [("send", "api")]),
+        (f"gh api -iXDELETE {API}", [("send", "api")]),
+        (f"gh api -iX DELETE {API}", [("send", "api")]),
+        (f"gh api {API} -f=a=b", [("send", "api")]),
+        (f"gh api {API} -if a=b", [("send", "api")]),
+        (f"gh api -X $METHOD {API}", [("call", "api")]),
+        ("gh api $ARGS", [("call", "api")]),
+        (f"gh api {API} -H 'X-HTTP-Method-Override: DELETE'", [("call", "api")]),
+        (f"gh api {API} -i -H 'Accept: x' -q '.f' --jq=.X", [("read", "api")]),
         # nothing on GitHub
         ("gh --version", []),
         ("gh auth status", []),
@@ -172,12 +205,78 @@ def test_gh_commands(command: str, want: list[tuple[str, str]]) -> None:
     assert _calls("Bash", {"command": command}) == [("github", *w) for w in want]
 
 
+SURE, MAYBE = "", "may not have run"
+MERGE = "gh pr merge 57"
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        # it ran
+        (MERGE, [SURE]),
+        (f"cd x && {MERGE}", [SURE]),
+        (f"cd x || exit 1; {MERGE}", [SURE]),
+        (f"echo hi; {MERGE} | tee log", [SURE]),
+        (f"for n in 57 58; do {MERGE}; done", [SURE]),
+        (f"env -u GH_HOST {MERGE}", [SURE]),
+        (f"timeout -s KILL 10 {MERGE}", [SURE]),
+        (f"timeout --signal=KILL -k 5 10s {MERGE}", [SURE]),
+        (f"stdbuf -oL {MERGE}", [SURE]),
+        (f"stdbuf -o L {MERGE}", [SURE]),
+        (f"nice -n 10 {MERGE}", [SURE]),
+        (f"eval '{MERGE}'", [SURE]),
+        (f"eval {MERGE}", [SURE]),
+        (f"env -S '{MERGE}'", [SURE]),
+        (f"bash -c 'cd x && {MERGE}'", [SURE]),
+        (f"({MERGE})", [SURE]),
+        (f"if {MERGE}; then echo ok; fi", [SURE]),
+        # only the shell knows
+        (f"gh pr view 57 || {MERGE}", [SURE, MAYBE]),
+        (f"test -f x && {MERGE}; echo done", [MAYBE]),
+        (f"if false; then {MERGE}; fi", [MAYBE]),
+        (f"if true; then echo; else {MERGE}; fi", [MAYBE]),
+        (f"while read -r n; do {MERGE}; done < list", [MAYBE]),
+        (f"for n in $LIST; do {MERGE}; done", [MAYBE]),
+        (f"case $x in a) {MERGE};; esac", [MAYBE]),
+        (f"merge() {{ {MERGE}; }}", [MAYBE]),
+        (f"function merge {{\n  {MERGE}\n}}\necho hi", [MAYBE]),
+        (f"false || {{ {MERGE}; }}", [MAYBE]),
+        (f"false || bash -c '{MERGE}'", [MAYBE]),
+        (f'false || echo "$({MERGE})"', [MAYBE]),
+        (f"exit 0; {MERGE}", [MAYBE]),
+        (f"[ -f x ] && exit 0\n{MERGE}", [MAYBE]),
+        (f"echo 57 | xargs {MERGE}", [MAYBE]),
+        # it is only text
+        (f"# {MERGE}", []),
+        (f"echo hi # {MERGE}", []),
+        (f"echo '$({MERGE})'", []),
+        (f'echo "\\$({MERGE})"', []),
+        (f"echo '`{MERGE}`'", []),
+        (f"command -v gh; echo {MERGE}", []),
+        (f"sed 1d <<'EOF'\n$({MERGE})\nEOF", []),
+        # an unquoted here-document's body does run its substitutions
+        (f'sed 1d <<EOF\n{MERGE} $({MERGE}) "open\nEOF', [SURE]),
+    ],
+)
+def test_a_command_that_may_not_have_run_says_so(command: str, want: list[str]) -> None:
+    assert [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None))] == want
+
+
+def test_a_deeply_nested_line_is_read_without_trouble() -> None:
+    for line in ("(" * 5000 + "$(" * 3000, "${" * 5000, "$((" * 3000, "`" * 5001, "eval " * 5000 + MERGE):
+        calls_of(ToolUse(0, "Bash", {"command": line}, None))
+
+
 def test_how_a_call_ended() -> None:
     def errors(command: str, error: str) -> list[str]:
         return [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None, error))]
 
     assert errors("gh pr merge 57", "failed") == ["failed"]
     assert errors("gh pr list; gh pr merge 57", "failed") == ["may have failed"] * 2  # the line failed, not which
+    assert errors("gh pr merge 57; false", "failed") == ["may have failed"]  # it may be the other command that did
+    assert errors("cd x && gh pr merge 57", "failed") == ["may not have run"]
     assert errors("gh pr list; gh pr merge 57", "no result") == ["no result"] * 2
+    started = ToolUse(0, "Bash", {"command": "gh pr merge 57", "run_in_background": True}, None)
+    assert [c.error for c in calls_of(started)] == ["no result"]
     (call,) = calls_of(ToolUse(0, "mcp__slack__slack_send_message", {}, None, "failed"))
     assert call == Call("slack", "send", "send message", "failed")

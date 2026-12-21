@@ -159,7 +159,7 @@ def test_a_source_count_gets_no_tick_and_no_colour() -> None:
 
 
 def test_text_that_hides_or_breaks_is_never_drawn() -> None:
-    bad = "\u202e\u2066\u200b\u2028\ufeff\ufffe\uffff\ud83d\U0001ffff"
+    bad = "\u202e\u2066\u200b\u2028\ufeff\ufffe\uffff\ud83d\U0001ffff\xad\u3164\ufe00\U000e0041\U000e007f\U000e0100"
     event = ReplayEvent(1.0, "claim", {"tag": "cited", "sources": 1, "text": f"a{bad}b 👩\u200d💻", "note": "n"})
     assert "ab 👩\u200d💻" in _text(event)
     ET.fromstring(to_svg([event]).encode("utf-8"))

@@ -66,7 +66,10 @@ def test_play_in_a_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_
 
 def test_a_closed_pipe_ends_quietly(tmp_path: Path) -> None:
     path = tmp_path / "long.jsonl"
-    write_events(path, [ReplayEvent(float(i), "commit", {"sha": "a", "subject": "x" * 500}) for i in range(2000)])
+    head = ReplayEvent(0.0, "run", {"label": "demo vault · invented data"})
+    write_events(
+        path, [head, *(ReplayEvent(float(i), "commit", {"sha": "a", "subject": "x" * 500}) for i in range(2000))]
+    )
     command = [sys.executable, "-m", "scout", "replay", "play", str(path)]
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=os.environ.copy())
     assert child.stdout is not None and child.stderr is not None
@@ -187,9 +190,49 @@ def test_record_refuses_a_folder_the_harness_did_not_make(tmp_path: Path) -> Non
     assert result.exit_code == 1 and "not a sample from the eval harness" in result.output and not out.exists()
 
 
-def test_a_vault_is_not_something_to_replay(tmp_path: Path) -> None:
-    """Only recordings play; there is no command, or option, that reads an owner's vault."""
-    out = str(tmp_path / "x.jsonl")
-    for args in (["--data-dir", str(tmp_path)], ["--run", "RUN1"], ["record", "-o", out], ["record", "--run", "RUN1"]):
-        assert runner.invoke(app, ["replay", *args]).exit_code == 2, args
-    assert "Commands" in runner.invoke(app, ["replay"]).output
+@pytest.fixture
+def own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A vault whose latest run replays as EVENTS."""
+    seen = [ReplayEvent(0.0, "run", {**EVENTS[0].data, "label": "your vault"}), *EVENTS[1:]]
+    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda vault, run_id: seen if vault == tmp_path else [])
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    return tmp_path
+
+
+def test_replay_plays_the_vaults_latest_run(own: Path) -> None:
+    for args in ([], ["--data-dir", str(own)], ["--run", "RUN1"]):
+        result = runner.invoke(app, ["replay", *args])
+        assert result.exit_code == 0 and "PROJ-1207" in result.output, result.output
+
+
+def test_what_comes_from_a_vault_goes_out_with_the_notice(own: Path) -> None:
+    """Whichever way the replay leaves the terminal; the harness's invented data needs none."""
+    events, svg = str(own / "x.jsonl"), str(own / "x.svg")
+    for args in (["--svg", svg], ["record", "-o", events], ["play", events, "--svg", svg, "--force"], ["play", events]):
+        result = runner.invoke(app, ["replay", *args])
+        assert result.exit_code == 0 and "Read it all before you share it" in result.stderr, args
+        assert "Read it all" not in result.stdout
+    for named in ("channel names and ids", "repo names", "issue keys", "thread ids"):
+        assert named in result.stderr
+    write_events(own / "demo.jsonl", [ReplayEvent(0.0, "run", {"label": "demo vault · invented data"}), *EVENTS[1:]])
+    assert "Read it all" not in runner.invoke(app, ["replay", "play", str(own / "demo.jsonl")]).stderr
+
+
+def test_a_scheduled_run_does_not_replay_the_vault(own: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCOUT_MODE", "research")
+    for args in ([], ["--svg", str(own / "x.svg")], ["record", "-o", str(own / "x.jsonl")]):
+        result = runner.invoke(app, ["replay", *args])
+        assert result.exit_code == 2 and "try again after the run" in result.output
+    assert not list(own.iterdir())
+
+
+def test_options_in_the_wrong_place_are_not_ignored(own: Path) -> None:
+    result = runner.invoke(app, ["replay", "--run", "RUN1", "record", "-o", str(own / "x.jsonl")])
+    assert result.exit_code == 2 and "put the options after `record`" in result.output
+    args = ["record", "--eval-result", str(own), "--run", "RUN1", "-o", str(own / "x.jsonl")]
+    assert runner.invoke(app, ["replay", *args]).exit_code == 2
+
+
+def test_a_folder_that_is_no_vault_is_an_error(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["replay", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 1 and "is not a Scout vault" in result.output

@@ -12,7 +12,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Sequence
 from datetime import date
-from typing import TextIO
+from typing import Any, TextIO
 
 from scout.replay.events import ReplayEvent
 from scout.replay.pacing import HOLD_S, schedule
@@ -76,9 +76,11 @@ def _short_note(note: str) -> str:
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Never drawn: C0/C1 controls (terminal escapes when an events file is played), characters XML can't hold
-# (surrogates, noncharacters), and the invisible ones that reorder or hide text (bidi marks, zero-width).
+# (surrogates, noncharacters), and the invisible ones that reorder or hide text (bidi marks, zero-width, soft
+# hyphens, fillers, tag characters). The joiner and U+FE0F stay: emoji are made with them.
 _CONTROL = re.compile(
-    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff"
+    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\xad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164"
+    "\\ufe00-\\ufe0e\\ufeff\\uffa0\\U0001d173-\\U0001d17a\\U000e0000-\\U000e0fff"
     "\\ud800-\\udfff\\ufdd0-\\ufdef\\ufff9-\\ufffb"
     + "".join(rf"\U{plane:04x}fffe\U{plane:04x}ffff" for plane in range(17))
     + "]"
@@ -107,12 +109,21 @@ def _mode(run: ReplayEvent) -> str:
     return str(run.data.get("mode", "run")).replace("-", " ")
 
 
+def _reads(end: dict[str, Any]) -> str:
+    if end.get("reads_known") == "none":
+        return "what it read is unknown"
+    least = "at least " if end.get("reads_known") else ""
+    connectors, reads = int(end.get("connectors", 0)), int(end.get("reads", 0))
+    return f"{least}{_count(connectors, 'connector')} · {least}{_count(reads, 'read')}"
+
+
 def _layout(event: ReplayEvent) -> list[Span]:
     d = event.data
     at = (f" {_elapsed(event.t)}  ", "dim")
     if event.kind == "run":
         tail = " · ".join(x for x in (_date(str(d.get("date", ""))), str(d.get("label", ""))) if x)
-        return [(" scout ▸ ", "head"), (_mode(event), "head"), (f" · {tail}", "dim")]
+        guess = [(" · its commits are a guess, by their subject", "single")] if d.get("guess") else []
+        return [(" scout ▸ ", "head"), (_mode(event), "head"), *guess, (f" · {tail}", "dim")]
     if event.kind in VERBS:
         error = d.get("error") or ""
         verb = "send" if error and event.kind == "send" else VERBS[event.kind]  # a failed send sent nothing
@@ -149,20 +160,21 @@ def _layout(event: ReplayEvent) -> list[Span]:
         glyph = ITEM_GLYPH.get(change, str(d.get("priority") or "·"))
         return [at, (f"{glyph} {change:<6}  ", "item"), (str(d.get("title", "")), "plain")]
     if event.kind == "commit":
-        return [at, (f"● commit {d.get('sha', '')}  ", "commit"), (str(d.get("subject", "")), "plain")]
+        guess = [("a guess: ", "single")] if d.get("guess") else []
+        return [at, (f"● commit {d.get('sha', '')}  ", "commit"), *guess, (str(d.get("subject", "")), "plain")]
     if event.kind == "end":
         items = d.get("items") or "no list to compare"
         marked = ", ".join(f"{int(n)} {tag}" for tag, n in (d.get("marked") or {}).items())
         status, failed, unclear = str(d.get("status", "ok")), int(d.get("failed", 0)), int(d.get("unclear", 0))
         parts = [
             _duration(float(d.get("duration_s", 0))),
-            f"{_count(int(d.get('connectors', 0)), 'connector')} · {_count(int(d.get('reads', 0)), 'read')}",
+            _reads(d),
             _count(int(d.get("claims", 0)), "claim") + (f" ({marked})" if marked else ""),
             f"{int(d.get('queue', 0))} to review",
             f"{items.get('new', 0)} new · {items.get('done', 0)} done · {items.get('carried', 0)} carried"
             if not isinstance(items, str)
             else items,  # why there is nothing to count
-            _count(int(d.get("commits", 0)), "commit"),
+            _count(int(d.get("commits", 0)), "commit") + (" (a guess)" if d.get("guess") else ""),
         ]
         wrong = [f"run {status}"] if status != "ok" else []
         wrong += [f"{_count(failed, 'call')} failed"] if failed else []

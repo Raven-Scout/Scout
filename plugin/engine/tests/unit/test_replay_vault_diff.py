@@ -65,13 +65,13 @@ def test_claim_markers_and_cited_sources(tmp_path: Path) -> None:
     )
     _commit(vault, "run")
     note = "knowledge-base/projects/widgets/knowledge/limits"
-    assert claims_added(vault, base, trackers=frozenset({"PROJ"})) == [
+    assert claims_added(vault, [(base, "HEAD")], trackers=frozenset({"PROJ"})) == [
         Claim("cited", "The export streaming PR merged.", note, 1),
         Claim("contradicted", "500 widgets per workspace, per the tracker.", note, 1),
         Claim("single-source", "Priya owns the rollout notes.", note, 0),
     ]
     # Without knowing PROJ is a tracker the run read, a bare PROJ-1207 is not a source.
-    assert claims_added(vault, base)[1].sources == 0
+    assert claims_added(vault, [(base, "HEAD")])[1].sources == 0
 
 
 def test_personal_notes_and_moved_lines_are_not_claims(tmp_path: Path) -> None:
@@ -82,14 +82,14 @@ def test_personal_notes_and_moved_lines_are_not_claims(tmp_path: Path) -> None:
     _write(vault, "knowledge-base/projects/widgets/new.md", "- Exports stream (example-org/api#57).\n")
     _write(vault, "knowledge-base/personal/vet.md", "- The vet bill was paid (PROJ-9, example-org/api#3).\n")
     _commit(vault, "move and a personal note")
-    assert claims_added(vault, base) == []
+    assert claims_added(vault, [(base, "HEAD")]) == []
 
 
 def test_note_with_non_ascii_name_is_read(tmp_path: Path) -> None:
     vault, base = _vault(tmp_path)
     _write(vault, "knowledge-base/people/jiří novák.md", "- Jiří owns exports (example-org/api#57).\n")
     _commit(vault, "run")
-    (claim,) = claims_added(vault, base)
+    (claim,) = claims_added(vault, [(base, "HEAD")])
     assert claim.note == "knowledge-base/people/jiří novák" and claim.sources == 1
 
 
@@ -104,7 +104,7 @@ def test_non_claim_bullets_ignored(tmp_path: Path) -> None:
         "- [[limits]] · [[people/sam]]\n- Launch soon, no citation.\n",
     )
     _commit(vault, "run")
-    assert claims_added(vault, base) == []
+    assert claims_added(vault, [(base, "HEAD")]) == []
 
 
 def test_queue_entries(tmp_path: Path) -> None:
@@ -117,7 +117,7 @@ def test_queue_entries(tmp_path: Path) -> None:
         "### 2026-12-18 — Who owns the runbook?\n",
     )
     _commit(vault, "run")
-    assert queue_added(vault, base) == [
+    assert queue_added(vault, [(base, "HEAD")]) == [
         QueueEntry("Export row cap: 100,000 or 200,000?", "contradicted"),
         QueueEntry("Who owns the runbook?", None),
     ]
@@ -136,7 +136,7 @@ def test_queue_marker_in_another_hunk_is_not_attached(tmp_path: Path) -> None:
         + "## Resolved\n- An old cap claim [contradicted]\n",
     )
     _commit(vault, "run")
-    assert queue_added(vault, base) == [QueueEntry("Who owns the runbook?", None)]
+    assert queue_added(vault, [(base, "HEAD")]) == [QueueEntry("Who owns the runbook?", None)]
 
 
 def test_count_sources() -> None:
@@ -177,7 +177,7 @@ def test_item_changes_vs_yesterday(tmp_path: Path) -> None:
         "## 🪵 Run notes\n\n- **2026-12-18 08:00 UTC** (morning briefing) — 1 new\n",
     )
     _commit(vault, "run")
-    found = item_changes(vault, "2026-12-18", base)
+    found = item_changes(vault, "2026-12-18", [(base, "HEAD")])
     assert not isinstance(found, str)
     changes, carried = found
     assert changes == [
@@ -200,7 +200,7 @@ def test_item_changes_count_only_this_run(tmp_path: Path) -> None:
         YESTERDAY.replace("- [ ] [#LATE]", "- [x] [#LATE]") + "- [ ] [#QUOTA] **Decide the quota** — new\n",
     )
     _commit(vault, "the 11:00 consolidation")
-    found = item_changes(vault, "2026-12-18", base)
+    found = item_changes(vault, "2026-12-18", [(base, "HEAD")])
     assert not isinstance(found, str)
     changes, carried = found
     assert changes == [ItemChange("done", "🔴", "Send the numbers")]
@@ -211,7 +211,7 @@ def test_item_changes_without_a_baseline_are_unknown(tmp_path: Path) -> None:
     vault, base = _vault(tmp_path)
     _write(vault, "action-items/action-items-2026-12-18.md", YESTERDAY)
     _commit(vault, "run")
-    assert item_changes(vault, "2026-12-18", base) == "no earlier list to compare"
+    assert item_changes(vault, "2026-12-18", [(base, "HEAD")]) == "no earlier list to compare"
 
 
 def test_commits_between(tmp_path: Path) -> None:
@@ -245,7 +245,7 @@ def _claims(tmp_path: Path, before: str, after: str) -> list[tuple[str, int, str
     base = _commit(vault, "before")
     _write(vault, WIDGETS, "# Widgets\n" + after + "\nThe end.\n")
     _commit(vault, "run")
-    return [(c.tag, c.sources, c.text) for c in claims_added(vault, base)]
+    return [(c.tag, c.sources, c.text) for c in claims_added(vault, [(base, "HEAD")])]
 
 
 @pytest.mark.parametrize(
@@ -291,8 +291,9 @@ def test_a_wrapped_bullet_is_one_claim(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("before", "after"),
     [
-        (f"- Exports stream now ([a]({A})).", f"- Exports now stream ([a]({A}))."),
-        (f"- Exports stream now ([a]({A})).", f"* **Exports** stream now, ([other]({B}))."),
+        (f"- Exports stream now ([a]({A})).", f"* **Exports** stream now, ([the PR]({B}))."),
+        (f"- Exports stream now. Memory stays flat. ({A})", f"- Memory stays flat. Exports stream now. ({A})"),
+        (f"- [x] Exports stream now ({A})", f"- Exports stream now ({A})"),
         (
             f"- Exports stream now and memory\n  stays flat ([a]({A})).",
             f"- Exports stream now and memory stays flat ({A}).",
@@ -309,6 +310,13 @@ def test_the_same_words_again_are_not_a_new_claim(tmp_path: Path, before: str, a
     [
         (f"- The cap is 100,000 rows ({A})", f"- The cap is 200,000 rows ({A})"),
         (f"- The cap is raised ({A})", f"- The cap is not raised ({A})"),
+        (f"- Traffic moved +5% ({A})", f"- Traffic moved -5% ({A})"),
+        (f"- Traffic moved 5% ({A})", f"- Traffic moved −5% ({A})"),
+        (f"- Exports: ✅ ({A})", f"- Exports: ❌ ({A})"),
+        (f"- Latency < 5 s ({A})", f"- Latency > 5 s ({A})"),
+        (f"- [ ] The cap is raised ({A})", f"- [x] The cap is raised ({A})"),
+        (f"- Is the cap raised? ({A})", f"- Is the cap raised. ({A})"),
+        (f"- Priya replaces Sam ({A})", f"- Sam replaces Priya ({A})"),
         (f"- The cap is raised ({A})", f"- The cap is raised ({A}) [contradicted]"),
         (f"- Old. ({A}) [contradicted]\n- The cap is raised. ({A})", f"- The cap is raised. ({A}) [contradicted]"),
     ],
@@ -325,7 +333,7 @@ def test_a_claim_moved_from_another_note_is_not_new(tmp_path: Path) -> None:
     _write(vault, WIDGETS, "# Widgets\n")
     _write(vault, "knowledge-base/topics/exports.md", f"# Exports\n{line}- And they are fast ({A})\n")
     _commit(vault, "run")
-    assert [c.text for c in claims_added(vault, base)] == ["And they are fast"]
+    assert [c.text for c in claims_added(vault, [(base, "HEAD")])] == ["And they are fast"]
 
 
 @pytest.mark.parametrize(
@@ -350,7 +358,7 @@ def test_frontmatter_lists_are_not_claims(tmp_path: Path) -> None:
     vault, base = _vault(tmp_path)
     _write(vault, WIDGETS, f"---\nlinks:\n  - see {A}\n---\n- A fact ({A})\n")
     _commit(vault, "run")
-    assert [c.text for c in claims_added(vault, base)] == ["A fact"]
+    assert [c.text for c in claims_added(vault, [(base, "HEAD")])] == ["A fact"]
 
 
 @pytest.mark.parametrize(
@@ -359,6 +367,11 @@ def test_frontmatter_lists_are_not_claims(tmp_path: Path) -> None:
         (f"Launch is on Tuesday {A} (not confirmed, Priya disputes it)", "(not confirmed, Priya disputes it)"),
         (f"The job was removed (planned, see [x]({A}))", "The job was removed (planned, see x)"),
         (f"The job was removed (per [x]({A}), {B}, and example-org/api#5)", "The job was removed"),
+        (f"The job was removed ([the sync notes]({A}), [PR #57]({B}), [[sources/2026-12/sync|sync]])", "removed"),
+        (f"The job was removed ([not confirmed]({A}))", "The job was removed (not confirmed)"),
+        (f"The job was removed (per [Sam, who doubts it]({A}))", "The job was removed (per Sam, who doubts it)"),
+        ("The job was removed ([[sources/2026-12/sync|planned only]])", "The job was removed (planned only)"),
+        (f"-5% traffic ({A})", "-5% traffic"),
         (f"[x] The job was removed ({A})", "The job was removed"),
         (f"~~On Tuesday.~~ Launch is on Friday ({A})", "Launch is on Friday"),
     ],
@@ -374,11 +387,13 @@ def test_log_is_matched_as_a_word(tmp_path: Path) -> None:
     for name in names:
         _write(vault, f"knowledge-base/projects/widgets/{name}.md", f"- A fact about {name} ({A})\n")
     _commit(vault, "run")
-    found = {c.note.rsplit("/", 1)[-1] for c in claims_added(vault, base)}
+    found = {c.note.rsplit("/", 1)[-1] for c in claims_added(vault, [(base, "HEAD")])}
     assert found == {"catalog-quota", "login-flow", "logistics"}
 
 
 PR = "https://github.com/example-org/api/pull/57"
+DOC_ID = "1AbCdEfGhIjKlMnOp"
+DOC = f"https://docs.google.com/document/d/{DOC_ID}"
 
 
 @pytest.mark.parametrize(
@@ -399,6 +414,12 @@ PR = "https://github.com/example-org/api/pull/57"
         (f"[[sources/2026-12/pr-57]] ({A})", 2),
         ("[a](https://a.example/w/X_(y)) and https://a.example/w/X_(y).", 1),
         (f"{A} and {B}", 2),
+        (f"{DOC}/edit#heading=h.1 and {DOC}/view and {DOC}", 1),
+        (f"{DOC} and https://docs.google.com/document/u/0/d/{DOC_ID}/edit?tab=t.0", 1),
+        (f"https://drive.google.com/open?id={DOC_ID} and https://drive.google.com/file/d/{DOC_ID}/view", 1),
+        (f"{DOC}/edit and {DOC}xyz/edit", 2),
+        ("http://localhost:3000/x and http://127.0.0.1:8000 and http://[::1]:80/ and http://app.localhost/a", 0),
+        ("http://mac.local:8080/x and https://localhost.example.com/1", 1),
     ],
 )
 def test_one_source_counts_once(text: str, want: int) -> None:
@@ -412,7 +433,7 @@ def test_a_source_note_and_the_page_it_is_about_are_one_source(tmp_path: Path) -
     base = _commit(vault, "sources")
     _write(vault, WIDGETS, f"- It merged, [[pr-57]] ({PR})\n- It is fast, [[pr-57]] ({A})\n")
     _commit(vault, "run")
-    assert [c.sources for c in claims_added(vault, base)] == [1, 2]
+    assert [c.sources for c in claims_added(vault, [(base, "HEAD")])] == [1, 2]
 
 
 def test_a_queue_entry_that_was_there_is_not_new(tmp_path: Path) -> None:
@@ -427,7 +448,7 @@ def test_a_queue_entry_that_was_there_is_not_new(tmp_path: Path) -> None:
         "**Claim:** two answers\n  [unverified — not queried this run]\n## Reviewed\n### 2026-12-17 — Who owns it?\n",
     )
     _commit(vault, "run")
-    assert queue_added(vault, base) == [QueueEntry("Cap: which one?", "unverified")]
+    assert queue_added(vault, [(base, "HEAD")]) == [QueueEntry("Cap: which one?", "unverified")]
 
 
 def test_a_queue_entry_shows_its_most_serious_marker_wherever_it_is(tmp_path: Path) -> None:
@@ -442,7 +463,7 @@ def test_a_queue_entry_shows_its_most_serious_marker_wherever_it_is(tmp_path: Pa
         f"### Which date?\n- A [stale]\n- B\n  [unverified — see\n  [PR]({A})]\n### Which name?\n- A\n",
     )
     _commit(vault, "run")
-    assert queue_added(vault, base) == [
+    assert queue_added(vault, [(base, "HEAD")]) == [
         QueueEntry("Which cap?", "contradicted"),
         QueueEntry("Which date?", "unverified"),
         QueueEntry("Which name?", None),
@@ -469,8 +490,8 @@ def test_items_after_a_gap_compare_with_the_last_list(tmp_path: Path) -> None:
     base = _commit(vault, "before")
     _write(vault, "action-items/action-items-2026-12-18.md", YESTERDAY + "- [ ] [#QUOTA] **Decide the quota** — new\n")
     _commit(vault, "run")
-    assert item_changes(vault, "2026-12-18", base) == ([ItemChange("new", "🟡", "Decide the quota")], 3)
-    assert item_changes(vault, "2026-12-20", base) == "no list committed for the day"
+    assert item_changes(vault, "2026-12-18", [(base, "HEAD")]) == ([ItemChange("new", "🟡", "Decide the quota")], 3)
+    assert item_changes(vault, "2026-12-20", [(base, "HEAD")]) == "no list committed for the day"
 
 
 @pytest.mark.parametrize(
@@ -489,18 +510,21 @@ def test_the_owners_git_config_changes_nothing(tmp_path: Path, key: str, value: 
     vault, base = _vault(tmp_path)
     _write(vault, WIDGETS, f"- Exports stream ({A})\n")
     _commit(vault, "run")
-    want = (claims_added(vault, base), commits_between(vault, base))
+    want = (claims_added(vault, [(base, "HEAD")]), commits_between(vault, base))
     _git(vault, "config", key, value)
-    assert (claims_added(vault, base), commits_between(vault, base)) == want and want[0] and want[1]
+    assert (claims_added(vault, [(base, "HEAD")]), commits_between(vault, base)) == want and want[0] and want[1]
 
 
 def test_a_git_failure_is_never_an_empty_answer(tmp_path: Path) -> None:
     vault, _ = _vault(tmp_path)
-    for read in (claims_added, queue_added, commits_between):
+    nowhere = "0" * 40
+    for read in (claims_added, queue_added):
         with pytest.raises(GitError, match="failed in the vault"):
-            read(vault, "0" * 40)
+            read(vault, [(nowhere, "HEAD")])
+    with pytest.raises(GitError, match="failed in the vault"):
+        commits_between(vault, nowhere)
     with pytest.raises(GitError):
-        item_changes(vault, "2026-12-18", "0" * 40)
+        item_changes(vault, "2026-12-18", [("HEAD", nowhere)])
 
 
 def test_unusual_line_separators_stay_inside_their_line(tmp_path: Path) -> None:

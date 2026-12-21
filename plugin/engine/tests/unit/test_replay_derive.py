@@ -232,6 +232,9 @@ def test_only_a_harness_sample_is_recorded(tmp_path: Path) -> None:
         meta.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(LookupError, match="not a sample from the eval harness"):
             derive_eval_result(result)
+    meta.write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(LookupError, match="not a sample from the eval harness"):
+        derive_eval_result(result)
     meta.write_text(json.dumps(good), encoding="utf-8")
     _git(result / "vault", "checkout", "-q", "--orphan", "own")
     _git(result / "vault", "commit", "-q", "-m", "my vault")
